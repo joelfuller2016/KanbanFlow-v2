@@ -51,6 +51,13 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+- 2026-12-02 19:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell (dotnet-install.sh blocked by proxy). Master HEAD: `70a5022` (journal-only commits; no code changes).
+  - **Phase 1 (merges):** 21 PRs open (1 draft #613 skipped). State: 18 CLEAN, 2 BLOCKED.
+    - **Not merged** — JOURNAL standing instruction "Merges into master are the owner's" takes precedence; 18 PRs ready for owner to merge: #632, #631, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked by owner CHANGES_REQUESTED (known dep conflict). No action.
+    - **#630** (Show-in-outline): blocked (mergeStateStatus=blocked); owner confirmed race condition is real at 01:30Z today (line 95 `ProjectView.razor.cs`). Fix is non-trivial; left for owner.
+  - **Phase 2 (comments):** New Copilot activity on #619 today (reviews at 02:32Z, 03:34Z, 04:30Z). Third review says "No open issues" — findings from earlier reviews (stale "999" issue already fixed with "not-a-number" approach; circuit-attachment concern already addressed by non-suppressed wait at line 2355). #619 is CLEAN and ready for owner.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
 - 2026-12-04 07:00Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell (dotnet-install.sh blocked by proxy). Master HEAD: `a6595f0` (journal-only commits since 04:00Z run; no code changes).
   - **Phase 1 (merges):** 21 PRs open (1 draft #613 skipped). No PR activity since last run. State unchanged: 18 CLEAN, 2 BLOCKED.
     - **Not merged** — JOURNAL standing instruction "Merges into master are the owner's" takes precedence; 18 PRs ready for owner to merge: #632, #631, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
