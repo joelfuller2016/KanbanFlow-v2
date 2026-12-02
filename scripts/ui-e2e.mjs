@@ -2352,6 +2352,7 @@ async function main() {
           await filter.selectOption({ label: "Triaging" });
           await newCard.waitFor({ state: "detached", timeout: 1500 }).catch(() => {});
         }
+        await newCard.waitFor({ state: "detached" });
         await filter.selectOption({ label: "All statuses" });
         await newCard.waitFor({ state: "visible" });
         // Inject a real option with a non-numeric value so the browser actually sends it in the
