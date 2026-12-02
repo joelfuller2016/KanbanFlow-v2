@@ -2354,10 +2354,17 @@ async function main() {
         }
         await filter.selectOption({ label: "All statuses" });
         await newCard.waitFor({ state: "visible" });
-        // Dispatch an undefined ordinal directly; Blazor receives this via the change event.
+        // Inject a real option with a non-numeric value so the browser actually sends it in the
+        // change event. "999" with no matching <option> causes the browser to clear the selection
+        // to "" before the event fires, which exercises the IsNullOrWhiteSpace guard only — not
+        // the Enum.TryParse path that #472 is about.
         await filter.evaluate((el) => {
-          el.value = "999";
+          const opt = document.createElement("option");
+          opt.value = "not-a-number";
+          el.appendChild(opt);
+          el.value = "not-a-number";
           el.dispatchEvent(new Event("change", { bubbles: true }));
+          el.removeChild(opt);
         });
         // Guard falls back to null (All statuses): both cards stay visible, no error.
         await triaging.waitFor({ state: "visible" });
