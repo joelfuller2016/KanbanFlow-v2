@@ -51,6 +51,13 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+- 2026-12-02 04:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `7fa2d3c` (no new merges since last run).
+  - **Phase 1 (merges):** 20 PRs open (1 draft #613 skipped). Same 17 CLEAN / 3 BLOCKED as prior run.
+    - **Not merged** — JOURNAL standing instruction "Merges into master are the owner's" takes precedence; 17 PRs ready for owner to merge: #632, #631, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #618, #617, #616, #615, #614.
+    - **Skipped #608** (OpenApi 2→3): blocked; owner comment confirms build fails (OpenApi 3.x requires net11.0 provider, incompatible with net10.0). No action.
+    - **Skipped #630** (Show-in-outline): 1 unresolved CodeRabbit thread (race condition in `ProjectView.razor.cs:95`, real and non-trivial). Analysis already posted; no new action.
+  - **Phase 2 (comments):** #619 — added browser test for invalid status ordinal ("999") dispatched to `idea-status-filter`, verifying EnumParse guard fallback and circuit continuity (commit `48052e7` on `fix/472-guard-idea-enum-conversions`); CodeRabbit thread `4714133011` resolved. #619 now has 0 unresolved threads.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
 - 2026-12-02 01:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `4b597a9` (#604 merged since last run).
   - **Phase 1 (merges):** 20 PRs open (1 draft #613 skipped). 17 CLEAN / 0 unresolved threads; 3 BLOCKED.
     - **Not merged** — JOURNAL standing instruction "Merges into master are the owner's" takes precedence over task auto-merge directive; 17 PRs ready for owner to merge: #632, #631, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #618, #617, #616, #615, #614.
