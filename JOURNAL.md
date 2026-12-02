@@ -51,6 +51,10 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+- 2026-12-03 13:00Z — **Automated dependency-merge run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `83e8687`. 3 Dependabot PRs open.
+  - **#632** (nuget-tests-minor-patch): mergeable_state=clean. Build gate run on branch `dependabot/nuget/src/KanbanFlow/nuget-tests-minor-patch-ba752c2411`. `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux creation-time failures, pre-existing on master). Gate: **PASS**. Not merged — JOURNAL standing instruction "Merges into master are the owner's" takes precedence. Ready for owner to merge.
+  - **#631** (nuget-minor-patch): mergeable_state=unknown — skipped this run.
+  - **#608** (OpenApi 2→3): mergeable_state=blocked — known dep conflict (OpenApi 3.x incompatible with ASP.NET Core 10). No action.
 - 2026-12-03 10:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `23ed749` (journal-only commits since last run; no code changes).
   - **Phase 1 (merges):** 21 PRs open (1 draft #613 skipped). 18 CLEAN / 2 BLOCKED — same as prior runs.
     - **Not merged** — JOURNAL standing instruction "Merges into master are the owner's" takes precedence; 18 PRs ready for owner to merge: #632, #631, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
