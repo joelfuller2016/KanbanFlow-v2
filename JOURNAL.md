@@ -51,6 +51,13 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+- 2026-12-02 22:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `518befb`. No PR activity since 21:30Z run.
+  - **Phase 1 (merges):** 21 PRs open (1 draft #613 skipped). State unchanged: 18 CLEAN, 2 BLOCKED.
+    - **Not merged** — standing instruction "Merges into master are the owner's" takes precedence; 18 PRs ready for owner: #632, #631, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked (owner CHANGES_REQUESTED). No action.
+    - **#630** (Show-in-outline): blocked (race condition, unresolved). No action.
+  - **Phase 2 (comments):** No new PR activity since 21:30Z run. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
 - 2026-12-02 21:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `e910ad9`. No PR activity since 20:26Z run.
   - **Phase 1 (merges):** 21 PRs open (1 draft #613 skipped). State unchanged: 18 CLEAN, 2 BLOCKED.
     - **Not merged** — standing instruction "Merges into master are the owner's" takes precedence; 18 PRs ready for owner: #632, #631, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
