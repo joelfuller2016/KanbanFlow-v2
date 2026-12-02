@@ -51,6 +51,14 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+- 2026-12-02 01:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `4b597a9` (#604 merged since last run).
+  - **Phase 1 (merges):** 20 PRs open (1 draft #613 skipped). 17 CLEAN / 0 unresolved threads; 3 BLOCKED.
+    - **Not merged** — JOURNAL standing instruction "Merges into master are the owner's" takes precedence over task auto-merge directive; 17 PRs ready for owner to merge: #632, #631, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #618, #617, #616, #615, #614.
+    - **Skipped #608** (Microsoft.OpenApi 2→3): `mergeable_state=blocked`, 1 unresolved thread (owner confirmed dep conflict). No action.
+    - **Skipped #619** (Guard idea enum conversions): `mergeable_state=blocked`, 1 unresolved CodeRabbit thread requesting browser test for invalid input (owner already replied with in-process tests). No new action.
+    - **Skipped #630** (Show-in-outline): `mergeable_state=blocked`, 1 unresolved CodeRabbit thread (race condition in `ShowInOutline` — real but non-trivial). Replied at comment r4763490845 with analysis; left open.
+  - **Phase 2 (comments):** #608 — no new action. #619 — no new action (owner already replied). #630 — analysis comment posted.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform failures). Master GREEN.
 - 2026-11-26 01:50Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `8238ad1`.
   - **Phase 1 (merges):** 2 PRs open; both `mergeable_state=unknown` at query time → skipped per rule.
     - **Skipped #608** (Microsoft.OpenApi 2→3): `mergeable_state=unknown` → skipped. Known NU1608 build failure; failure comment posted 01:31:23Z.
