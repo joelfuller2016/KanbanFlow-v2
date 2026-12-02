@@ -2337,6 +2337,44 @@ async function main() {
       }
     });
 
+    await test("An invalid status value falls back to All statuses and the circuit keeps working", async () => {
+      const other = await api("POST", "/api/ideas", { title: `E2E invalid status ${stamp}` });
+      const newCard = page.getByTestId(`idea-card-${other.id}`);
+      const triaging = page.getByTestId(`idea-card-${createdIdea.id}`);
+      const filter = page.getByTestId("idea-status-filter");
+      try {
+        await page.goto(`${baseUrl}/ideas/board`);
+        await triaging.waitFor({ state: "visible" });
+        await newCard.waitFor({ state: "visible" });
+        // Wait for the interactive circuit to attach before dispatching the invalid value.
+        for (let attempt = 0; attempt < 3 && await newCard.isVisible(); attempt++) {
+          await filter.selectOption({ label: "All statuses" });
+          await filter.selectOption({ label: "Triaging" });
+          await newCard.waitFor({ state: "detached", timeout: 1500 }).catch(() => {});
+        }
+        await filter.selectOption({ label: "All statuses" });
+        await newCard.waitFor({ state: "visible" });
+        // Dispatch an undefined ordinal directly; Blazor receives this via the change event.
+        await filter.evaluate((el) => {
+          el.value = "999";
+          el.dispatchEvent(new Event("change", { bubbles: true }));
+        });
+        // Guard falls back to null (All statuses): both cards stay visible, no error.
+        await triaging.waitFor({ state: "visible" });
+        await newCard.waitFor({ state: "visible" });
+        assert(!await page.getByTestId("idea-load-error").isVisible(), "invalid status value rendered an error");
+        // The circuit must remain operational: selecting Triaging should still filter.
+        for (let attempt = 0; attempt < 3 && await newCard.isVisible(); attempt++) {
+          await filter.selectOption({ label: "Triaging" });
+          await newCard.waitFor({ state: "detached", timeout: 1500 }).catch(() => {});
+        }
+        await newCard.waitFor({ state: "detached" });
+        await triaging.waitFor({ state: "visible" });
+      } finally {
+        await api("DELETE", `/api/ideas/${other.id}`);
+      }
+    });
+
     await test("An idea edited elsewhere renders a save error and preserves the newer card", async () => {
       const other = await api("POST", "/api/ideas", { title: `E2E stale idea ${stamp}` });
       const modal = page.getByTestId("idea-modal");
