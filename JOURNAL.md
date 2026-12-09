@@ -51,6 +51,12 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+- 2026-12-09 09:04Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `fb717d5` (journal commit from 07:36Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). **NEW:** #630 now has 0 unresolved review threads (was 1 in prior runs — race condition thread resolved by owner). 
+    - **Not merged** — standing instruction "Merges into master are the owner's" takes precedence; 20 PRs now ready for owner: #635, #634, #633, #630 (newly ready), #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked (owner CHANGES_REQUESTED). No action.
+  - **Phase 2 (comments):** #619 had copilot-pull-request-reviewer activity on 2026-12-02 ("Changes recommended"/"Needs a closer look") — 4 total threads, 0 unresolved. No new bot activity since 07:36Z. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
 - 2026-12-09 07:36Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `d3ea6f0` (journal commit from 06:19Z run; no code changes).
   - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). State unchanged: 19 CLEAN, 2 BLOCKED.
     - **Not merged** — standing instruction "Merges into master are the owner's" takes precedence; 19 PRs ready for owner: #635, #634, #633, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
