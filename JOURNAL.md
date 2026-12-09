@@ -51,6 +51,13 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+- 2026-12-09 15:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `64f2776` (journal commit from 14:30Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). State unchanged from 14:30Z run.
+    - **Not merged** — standing instruction "Merges into master are the owner's" takes precedence; 19 PRs ready for owner: #635, #634, #633, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked (owner CHANGES_REQUESTED still active). No action.
+    - **#630** (outline target): blocked (1 unresolved coderabbitai thread at ProjectView.razor.cs:95; fix non-trivial per owner). No action.
+  - **Phase 2 (comments):** No new bot review activity since 14:30Z run. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
 - 2026-12-09 14:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `47b5cdd` (journal commit from 13:17Z Dependabot run; no code changes).
   - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). **NEW:** #630 now `state=blocked` (1 unresolved coderabbitai review thread at ProjectView.razor.cs:95 — owner commented on 2026-12-02 confirming race condition is real and non-trivial, needs author fix).
     - **Not merged** — standing instruction "Merges into master are the owner's" takes precedence; 19 PRs ready for owner: #635, #634, #633, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
