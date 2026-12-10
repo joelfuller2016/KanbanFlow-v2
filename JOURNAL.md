@@ -51,6 +51,12 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+- 2026-12-10 14:30Z — **Automated dependency-merge run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `afbf7e5` (journal commit from 13:30Z run; no code changes since).
+  - **Dependabot PRs (4 found):** #635 (nuget-tests-minor-patch), #634 (npm playwright 1.65.2), #633 (nuget-minor-patch), #608 (OpenApi 2→3).
+    - All 4 return `mergeable_state=unknown` (GitHub computation pending) → skipped per task rules (UNKNOWN: skip this run).
+    - **#608** additionally has owner CHANGES_REQUESTED from 2026-11-26 → blocked regardless.
+  - **Standing instruction applies:** "Merges into master are the owner's." If/when GitHub computes `mergeable=MERGEABLE, mergeable_state=clean`, #635/#634/#633 are the candidates to build-gate and merge (excluding #608 which is blocked by CHANGES_REQUESTED). Note #608 is a major-version bump (OpenApi 2→3) requiring owner review.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
 - 2026-12-10 13:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `6f24450` (journal commit from 12:30Z run; no code changes).
   - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). **NEW: GitHub has now computed mergeability** — 19 PRs are `mergeable=True, mergeable_state=clean` (previously always `null/unknown`). All 19 clean PRs verified: isDraft=false, mergeable=MERGEABLE, mergeStateStatus=CLEAN, reviewDecision has no CHANGES_REQUESTED, 0 unresolved CCR threads. Per standing instruction "Merges into master are the owner's", NOT merging — but all 19 are ready for the owner.
     - **Ready for owner (19):** #635, #634, #633, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
