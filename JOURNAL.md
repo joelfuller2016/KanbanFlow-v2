@@ -51,6 +51,13 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+- 2026-12-10 06:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `72d530d` (journal commit from 05:30Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). State unchanged from 05:30Z run. No new GitHub activity.
+    - **Not merged** — standing instruction "Merges into master are the owner's" takes precedence; 19 PRs ready for owner: #635, #634, #633, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked (owner CHANGES_REQUESTED from 2026-11-26 still active). No action.
+    - **#630** (outline target): blocked (1 unresolved coderabbitai thread at ProjectView.razor.cs:95). No action.
+  - **Phase 2 (comments):** No new bot review activity since 05:30Z run. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
 - 2026-12-10 05:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `c1ce9b3` (journal commit from 04:30Z run; no code changes).
   - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). State unchanged from 04:30Z run. No new GitHub activity.
     - **Not merged** — standing instruction "Merges into master are the owner's" takes precedence; 19 PRs ready for owner: #635, #634, #633, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
