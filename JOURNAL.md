@@ -51,6 +51,13 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+- 2026-12-10 13:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `6f24450` (journal commit from 12:30Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). **NEW: GitHub has now computed mergeability** — 19 PRs are `mergeable=True, mergeable_state=clean` (previously always `null/unknown`). All 19 clean PRs verified: isDraft=false, mergeable=MERGEABLE, mergeStateStatus=CLEAN, reviewDecision has no CHANGES_REQUESTED, 0 unresolved CCR threads. Per standing instruction "Merges into master are the owner's", NOT merging — but all 19 are ready for the owner.
+    - **Ready for owner (19):** #635, #634, #633, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked (owner CHANGES_REQUESTED from 2026-11-26 still active, `mergeable_state=blocked`). No action.
+    - **#630** (outline target): blocked (`mergeable_state=blocked`, 1 unresolved CCR thread). No action.
+  - **Phase 2 (comments):** No new bot review activity. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
 - 2026-12-10 12:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `12d6048` (journal commit from 11:30Z run; no code changes).
   - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). State unchanged from 11:30Z run. All PRs return `mergeable=null` (GitHub computation pending), so `mergeable=MERGEABLE` condition not met for any PR.
     - **Not merged** — `mergeable=null` for all PRs (condition not satisfied); 19 PRs ready for owner once GitHub computes state: #635, #634, #633, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
