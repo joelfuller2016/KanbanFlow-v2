@@ -51,6 +51,10 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+- 2026-12-11 21:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD `0b02255` (journal commit from 20:27Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped, 21 non-draft). All 21 non-draft PRs return `mergeable=null, mergeStateStatus=null` (GitHub computation still pending — 9th consecutive run) — merge gate not satisfied for any PR. No merges attempted.
+  - **Phase 2 (comments):** #630 — 0 unresolved threads. #608 — 0 unresolved threads. All other non-draft PRs: 0 unresolved threads. No comment action needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
 - 2026-12-11 20:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD `8253fa4` (journal commit from 19:27Z run; no code changes).
   - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped, 21 non-draft). All 21 non-draft PRs return `mergeable=null, merge_state_status=null` (GitHub computation still pending — 8th consecutive run) — merge gate not satisfied for any PR. No merges attempted.
   - **Phase 2 (comments):** Previously-open threads on #630 (`ProjectView.razor.cs:95`) and #608 (`KanbanFlow.csproj:39`) now show 0 unresolved threads (resolved since last run). Spot-checked PRs #620–#629: all 0 unresolved threads. No comment action needed.
