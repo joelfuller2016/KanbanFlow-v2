@@ -51,6 +51,10 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+- 2026-12-11 01:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD `b78167a` (journal commit from 00:27Z run; no code changes).
+  - **Phase 1 (merges):** 23 PRs open (1 draft #613 skipped). All 22 non-draft PRs return `mergeable=null, mergeable_state=null` (GitHub computation pending) — merge gate not satisfied for any PR. Per standing instruction "Merges into master are the owner's", no merges attempted.
+  - **Phase 2 (comments):** #630 — 1 unresolved CCR thread at `ProjectView.razor.cs:95` (race condition; owner comment already present, non-trivial, leaving for PR author). No new action. #608 — 1 unresolved CCR thread at `KanbanFlow.csproj:39` (OpenApi 3.x incompatibility; owner comment already present, real issue, PR needs rework). No new action. All other 20 non-draft PRs: 0 unresolved threads.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
 - 2026-12-11 00:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD updated to `18988ba` (journal commit from 23:27Z run; no code changes).
   - **Phase 1 (merges):** 23 PRs open (1 draft #613 skipped). All 22 non-draft PRs return `mergeable=null, mergeable_state=null` (GitHub computation pending) — merge gate not satisfied for any PR. No merges attempted.
   - **Phase 2 (comments):** All 22 non-draft PRs checked — 0 unresolved CCR threads on every PR. No comment work needed.
