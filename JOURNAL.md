@@ -51,6 +51,9 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+- 2026-12-11 13:27Z — **Automated dependency-merge run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD `c03d3b0` (journal commit from 12:27Z run; no code changes).
+  - **Dependabot PRs:** 4 open — #635 (nuget tests minor/patch), #634 (npm minor/patch), #633 (nuget minor/patch), #608 (Microsoft.OpenApi-3.11.1). All 4 return `mergeable=null, mergeStateStatus=null` (GitHub computation pending). Per task rules step 3c: all skipped (UNKNOWN/pending).
+  - **Summary:** merged=0, blocked-by-failure=0, rebased=0, skipped=4 (mergeable=null for all — GitHub merge computation pending).
 - 2026-12-11 12:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD `9917882` (journal commit from 11:27Z run; no code changes).
   - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped, 21 non-draft). All 21 non-draft PRs return `mergeable=null, mergeStateStatus=null` (GitHub computation pending) — merge gate not satisfied for any PR. No merges attempted.
   - **Phase 2 (comments):** #630 — 1 unresolved CCR thread at `ProjectView.razor.cs:95` (race condition; owner-acknowledged non-trivial, leaving for PR author). #608 — 1 unresolved thread at `KanbanFlow.csproj:39` (Microsoft.OpenApi 3.x incompatibility; owner comment present, real issue, leaving for Dependabot/owner). All other 19 non-draft PRs: 0 unresolved threads. No new action needed.
