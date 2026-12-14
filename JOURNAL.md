@@ -51,6 +51,9 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+- 2026-12-14 15:35Z — **Opened PR #638 (`feat/board-readability-columns-and-filters`, commit `3833753d8154f0228f4dd25c379a0df00a867962`).**
+  - **Scope:** Board/card readability updates, project documentation wiki (`ProjectDocument`), GitHub/Azure DevOps sync (`ProjectSyncService`), decoupled `CompletionOrder` Outline ordering, and executive VP report export (`ExportPlanModal`, `ProjectPlanReportBuilder`, `ReportDescriptionParser`, headless Edge/Chrome PDF generation, `SystemMapLoader`, `SystemMapSvgRenderer`).
+  - **Verification:** `scripts/verify.ps1` exited `0` (`0` warnings/`0` errors under `-warnaserror`; `2,276` passed, `0` failed, `0` skipped in `KanbanFlow.Tests`; existing pre-existing advisory formatting drift logged); `node --test scripts/mcp-parity.test.mjs` passed `28/28`. PR #638 left open against `master` for owner review and merge.
 - 2026-12-12 13:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD `378656e` (journal commit from 12:27Z run; no code changes).
   - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped, 21 non-draft). All 21 non-draft PRs return `mergeable=null` (GitHub computation pending — consistent across all runs today). Per JOURNAL standing instruction "Merges into master are the owner's", no merges attempted.
   - **Phase 2 (comments):** #630 — 1 unresolved CCR thread confirmed (race condition; non-trivial, leaving for PR author). #608 — 1 unresolved CCR thread confirmed (Microsoft.OpenApi 3.x incompatibility; owner comment present, leaving for Dependabot/owner). All other 19 non-draft PRs: 0 unresolved threads. No new action taken.
