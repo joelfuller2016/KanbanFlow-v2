@@ -51,6 +51,9 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+- 2026-12-14 16:32Z — **Updated PR #638 (`feat/board-readability-columns-and-filters`, commit `836bb653ab8dc31f792b406785bab6b89ebf5373`).**
+  - **Scope:** Eliminated duplicate outline hover items (removed native `title` attributes on task/step rows, removed conflicting `.outline-item:hover` CSS rule, enforced singleton `.outline-hover-preview`) and added full ancestor hierarchy highlighting across Steps, Parent Steps, Tickets, Phases, and bidirectional Board card hovers (`OutlineHierarchy`, `OutlineHierarchyTests`, `ProjectOutline`, `ProjectOutline.razor.js`, `ProjectOutline.razor.css`, `app.css`).
+  - **Verification:** `scripts/verify.ps1` exited `0` (`0` warnings/`0` errors under `-warnaserror`; `2,295` passed, `0` failed, `0` skipped in `KanbanFlow.Tests`); `node --test scripts/mcp-parity.test.mjs` passed `28/28`.
 - 2026-12-14 16:13Z — **Updated PR #638 (`feat/board-readability-columns-and-filters`, commit `8fb77ffeb9917d403060501bbe62ed431e361bf5`).**
   - **Scope:** Standardized severity pill palette so red is strictly reserved for `Critical` items (`High`=yellow, `Medium`=blue, `Low`/`Blocked`/Step/People=gray), matched card and outline left borders by Phase (`TaskVisuals`), moved card step pill top-left and severity pill top-right, deepened outline hover/preview shadows, and thickened linked board card highlight borders while preserving drag suppression (`TaskVisuals`, `TaskVisualsTests`, `IdeaBadge`, `KanbanCard`, `ProjectOutline`, `ProjectOutline.razor.js`, `ProjectOutline.razor.css`, `ProjectView`, `TaskDetailPanel`, `app.css`).
   - **Verification:** `scripts/verify.ps1` exited `0` (`0` warnings/`0` errors under `-warnaserror`; `2,290` passed, `0` failed, `0` skipped in `KanbanFlow.Tests`); `node --test scripts/mcp-parity.test.mjs` passed `28/28`.
