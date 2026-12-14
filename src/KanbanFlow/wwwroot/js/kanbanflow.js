@@ -7,6 +7,8 @@ window.KanbanFlow = {
     _observedShell: null,
     _sidebarStorageKey: 'kanbanflow.projectSidebarState.v1',
     _orderModesStorageKey: 'kanbanflow.projectOrderModes.v1',
+    _taskPanelWidthStorageKey: 'kanbanflow.taskPanelWidthPx.v1',
+    _taskDescHeightStorageKey: 'kanbanflow.taskDescHeightPx.v1',
 
     getProjectOrderModes: function () {
         try {
@@ -1277,5 +1279,171 @@ window.KanbanFlow = {
             .forEach(function (el) {
                 el.classList.remove('drop-before', 'drop-after', 'drop-inside', 'drop-root-target', 'is-drag-source');
             });
+    },
+
+    // ── TaskDetailPanel Stretchable Width & Description Box Height ──
+    initTaskDetailResize: function (panelEl) {
+        if (!panelEl) return;
+
+        var self = this;
+        var applySavedPanelWidth = function () {
+            try {
+                var rawW = window.localStorage.getItem(self._taskPanelWidthStorageKey);
+                if (rawW) {
+                    var w = Number(rawW);
+                    var maxW = Math.max(400, Math.floor(window.innerWidth * 0.96));
+                    if (Number.isFinite(w) && w >= 360) {
+                        panelEl.style.setProperty('--kf-task-panel-width', Math.min(w, maxW) + 'px');
+                    }
+                }
+            } catch (_) { }
+        };
+
+        var applySavedDescHeight = function () {
+            var descSection = panelEl.querySelector('[data-testid="task-detail-description-section"]');
+            if (!descSection) return;
+            try {
+                var rawH = window.localStorage.getItem(self._taskDescHeightStorageKey);
+                if (rawH) {
+                    var h = Number(rawH);
+                    var maxH = Math.max(120, Math.floor(window.innerHeight * 0.78));
+                    if (Number.isFinite(h) && h >= 80) {
+                        descSection.classList.add('has-custom-height');
+                        descSection.style.setProperty('--kf-task-desc-height', Math.min(h, maxH) + 'px');
+                    }
+                }
+            } catch (_) { }
+        };
+
+        applySavedPanelWidth();
+        applySavedDescHeight();
+
+        if (panelEl._kfPanelResizeAbort) {
+            return;
+        }
+
+        var controller = new AbortController();
+        var signal = controller.signal;
+        panelEl._kfPanelResizeAbort = controller;
+
+        var activeMode = null; // 'width' | 'desc'
+        var activeHandle = null;
+        var startY = 0;
+        var startDescHeight = 0;
+
+        panelEl.addEventListener('pointerdown', function (e) {
+            if (e.button !== 0) return;
+
+            var widthEdge = e.target && e.target.closest ? e.target.closest('[data-testid="task-detail-resize-handle"]') : null;
+            if (widthEdge && panelEl.contains(widthEdge) && panelEl.getAttribute('data-size') !== 'full') {
+                e.preventDefault();
+                e.stopPropagation();
+                activeMode = 'width';
+                activeHandle = widthEdge;
+                panelEl.classList.add('is-resizing');
+                document.body.classList.add('kf-resizing-ew');
+                try { if (widthEdge.setPointerCapture) widthEdge.setPointerCapture(e.pointerId); } catch (_) { }
+                return;
+            }
+
+            var descHandle = e.target && e.target.closest ? e.target.closest('[data-testid="task-detail-description-resize-handle"]') : null;
+            if (descHandle && panelEl.contains(descHandle)) {
+                e.preventDefault();
+                e.stopPropagation();
+                var descSection = panelEl.querySelector('[data-testid="task-detail-description-section"]');
+                var box = descSection ? descSection.querySelector('.markdown-editable-read, textarea.form-control') : null;
+                activeMode = 'desc';
+                activeHandle = descHandle;
+                startY = e.clientY;
+                startDescHeight = box ? Math.round(box.getBoundingClientRect().height) : 160;
+                panelEl.classList.add('is-resizing');
+                document.body.classList.add('kf-resizing-ns');
+                try { if (descHandle.setPointerCapture) descHandle.setPointerCapture(e.pointerId); } catch (_) { }
+            }
+        }, { signal: signal });
+
+        window.addEventListener('pointermove', function (e) {
+            if (!activeMode) return;
+
+            if (activeMode === 'width') {
+                var minW = 360;
+                var maxW = Math.max(minW, Math.floor(window.innerWidth * 0.96));
+                var nextW = Math.round(Math.max(minW, Math.min(maxW, window.innerWidth - e.clientX)));
+                panelEl.style.setProperty('--kf-task-panel-width', nextW + 'px');
+                panelEl._kfPendingPanelWidth = nextW;
+            } else if (activeMode === 'desc') {
+                var descSection = panelEl.querySelector('[data-testid="task-detail-description-section"]');
+                if (!descSection) return;
+                var minH = 80;
+                var maxH = Math.max(minH, Math.floor(window.innerHeight * 0.78));
+                var nextH = Math.round(Math.max(minH, Math.min(maxH, startDescHeight + (e.clientY - startY))));
+                descSection.classList.remove('is-expanded');
+                descSection.classList.add('has-custom-height');
+                descSection.style.setProperty('--kf-task-desc-height', nextH + 'px');
+                panelEl._kfPendingDescHeight = nextH;
+            }
+        }, { signal: signal });
+
+        var finishDrag = function (e) {
+            if (!activeMode) return;
+            var mode = activeMode;
+            if (activeHandle && e && typeof e.pointerId === 'number') {
+                try {
+                    if (activeHandle.hasPointerCapture && activeHandle.hasPointerCapture(e.pointerId)) {
+                        activeHandle.releasePointerCapture(e.pointerId);
+                    }
+                } catch (_) { }
+            }
+            activeMode = null;
+            activeHandle = null;
+            panelEl.classList.remove('is-resizing');
+            document.body.classList.remove('kf-resizing-ew', 'kf-resizing-ns');
+
+            try {
+                if (mode === 'width' && panelEl._kfPendingPanelWidth) {
+                    window.localStorage.setItem(self._taskPanelWidthStorageKey, String(panelEl._kfPendingPanelWidth));
+                    panelEl._kfPendingPanelWidth = null;
+                } else if (mode === 'desc' && panelEl._kfPendingDescHeight) {
+                    window.localStorage.setItem(self._taskDescHeightStorageKey, String(panelEl._kfPendingDescHeight));
+                    panelEl._kfPendingDescHeight = null;
+                }
+            } catch (_) { }
+        };
+
+        window.addEventListener('pointerup', finishDrag, { signal: signal });
+        window.addEventListener('pointercancel', finishDrag, { signal: signal });
+
+        panelEl.addEventListener('dblclick', function (e) {
+            var widthEdge = e.target && e.target.closest ? e.target.closest('[data-testid="task-detail-resize-handle"]') : null;
+            if (widthEdge && panelEl.contains(widthEdge)) {
+                e.preventDefault();
+                e.stopPropagation();
+                panelEl.style.removeProperty('--kf-task-panel-width');
+                try { window.localStorage.removeItem(self._taskPanelWidthStorageKey); } catch (_) { }
+                return;
+            }
+
+            var descHandle = e.target && e.target.closest ? e.target.closest('[data-testid="task-detail-description-resize-handle"]') : null;
+            if (descHandle && panelEl.contains(descHandle)) {
+                e.preventDefault();
+                e.stopPropagation();
+                var descSection = panelEl.querySelector('[data-testid="task-detail-description-section"]');
+                if (descSection) {
+                    descSection.classList.remove('has-custom-height');
+                    descSection.style.removeProperty('--kf-task-desc-height');
+                }
+                try { window.localStorage.removeItem(self._taskDescHeightStorageKey); } catch (_) { }
+            }
+        }, { signal: signal });
+    },
+
+    destroyTaskDetailResize: function (panelEl) {
+        if (!panelEl) return;
+        if (panelEl._kfPanelResizeAbort) {
+            panelEl._kfPanelResizeAbort.abort();
+            panelEl._kfPanelResizeAbort = null;
+        }
+        panelEl.classList.remove('is-resizing');
+        document.body.classList.remove('kf-resizing-ew', 'kf-resizing-ns');
     }
 };

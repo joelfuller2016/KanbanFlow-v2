@@ -101,8 +101,10 @@ Dragging in **Outline `Order` mode** calls `MoveInOutlineByCompletionOrderAsync`
 Clicking any card or outline item opens the half-page / full-page slide-over panel (`TaskDetailPanel`):
 
 - **Breadcrumbs**: When viewing any nested subtask, a folder breadcrumb trail at the top (`📂 Root Task › Subtask › Current Subtask`) lets you jump up to any ancestor in one click.
+- **Stretchable Task Panel & Description Borders**: Drag the left edge of the drawer wider/narrower (`task-detail-resize-handle`) or drag the bottom border of the description box taller/shorter (`task-detail-description-resize-handle`) for long specifications (preferences persist in `localStorage`; double-click either handle to reset).
 - **Collapsible Summary & Properties Header**: Keeps Status, Severity, Phase, Assignee, Blockers, GitHub link, `Completion order`, and **`Details`** tucked into a compact summary bar so the **Description** and **Comments & History** fit immediately on screen.
 - **Description (`### Overview` + `### Technical Details & Workflow`)**: Inline click-to-edit Markdown with split preview and optional `Show full description` expansion for long specs.
+- **Collapsible `Comments & History` (Section & Per-Item)**: Collapse or expand the entire **`Comments & History`** disclosure (`task-comments-toggle`), collapse or expand any individual comment/history entry into a single-line summary preview (`activity-entry-toggle`), or click **`Collapse all`** / **`Expand all`** over the timeline.
 
 ### The Windows File-Explorer `Subtasks & Folder` Tree
 
@@ -165,7 +167,7 @@ Grab any subtask row (using the `⋮⋮` drag handle or anywhere on the row titl
 - **Acceptance Criteria (Definition-of-Done Gate)**: Toggleable verification checkboxes that guard completion. A task with unfinished criteria cannot move to `Done` from the board, Outline, REST, or MCP without either completing every criterion or supplying an explicit `overrideReason` (recorded as a `Verification` comment and `TaskDoneOverridden` audit event).
 - **Dependencies (Cycle-Guarded DAG)**: Link prerequisite tasks (`DependsOnTaskItemId`). Incomplete prerequisites flag the dependent task as **Blocked** (`Blocked (N)` pill), exclude it from `get_next_tasks`, and surface blockers automatically in the Executive Plan Export.
 - **Agent Claims (`ClaimedBy` / `ClaimedAt`)**: Time-bounded exclusive worker leases (`claim_task` / `release_task`) prevent two engineers or AI sessions from modifying the same card simultaneously. Same-actor re-claims act as heartbeats without cluttering the timeline.
-- **Typed Comments & Complete Audit History (`ActivityTimeline`)**: Every comment carries a semantic type (`Note`, `Decision`, `Question`, `Blocked`, `Handoff`, `Verification`), and every task mutation records an append-only `ActivityEvent` (`TaskCreated`, `TaskStatusChanged`, `TaskUpdated`, `TaskCommentAdded`, `TaskDeleted`) that survives deletion.
+- **Typed Comments & Complete Audit History (`ActivityTimeline`)**: Every comment carries a semantic type (`Note`, `Decision`, `Question`, `Blocked`, `Handoff`, `Verification`), and every task mutation records an append-only `ActivityEvent` (`TaskCreated`, `TaskStatusChanged`, `TaskUpdated`, `TaskCommentAdded`, `TaskDeleted`) that survives deletion. Both the entire **Comments & History** section and each individual timeline entry can be collapsed into single-line summaries for compact reading.
 
 ---
 

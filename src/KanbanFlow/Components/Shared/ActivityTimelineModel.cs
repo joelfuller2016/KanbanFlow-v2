@@ -1,5 +1,7 @@
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using KanbanFlow.Models;
 
 namespace KanbanFlow.Components.Shared;
@@ -834,5 +836,66 @@ public static class ActivityTimelineBuilder
         if (delta.TotalDays < 30) return $"{(int)delta.TotalDays}d ago";
         if (delta.TotalDays < 365) return $"{(int)(delta.TotalDays / 30)}mo ago";
         return $"{(int)(delta.TotalDays / 365)}y ago";
+    }
+
+    private static readonly Regex HtmlCommentRegex = new(@"<!--[\s\S]*?-->", RegexOptions.Compiled);
+    private static readonly Regex MarkdownLinkRegex = new(@"\[([^\]]+)\]\([^)]+\)", RegexOptions.Compiled);
+    private static readonly Regex WhitespaceRegex = new(@"\s+", RegexOptions.Compiled);
+
+    /// <summary>
+    /// Formats a clean single-line summary for a collapsed timeline entry from its field diffs,
+    /// stripped Markdown comment text, headline, or subject.
+    /// </summary>
+    public static string CollapsedPreview(TimelineEntry? entry, int maxLength = 90)
+    {
+        if (entry is null || maxLength <= 0)
+            return string.Empty;
+
+        string raw;
+        if (entry.Changes.Count > 0)
+        {
+            var sb = new StringBuilder();
+            var shown = Math.Min(2, entry.Changes.Count);
+            for (var i = 0; i < shown; i++)
+            {
+                if (i > 0) sb.Append(", ");
+                var c = entry.Changes[i];
+                sb.Append(c.Label).Append(": ").Append(c.Before).Append(" → ").Append(c.After);
+            }
+            if (entry.Changes.Count > 2)
+                sb.Append($", +{entry.Changes.Count - 2} more");
+            raw = sb.ToString();
+        }
+        else if (!string.IsNullOrWhiteSpace(entry.Markdown))
+        {
+            var text = HtmlCommentRegex.Replace(entry.Markdown, " ");
+            text = MarkdownLinkRegex.Replace(text, "$1");
+            text = text
+                .Replace("###", " ", StringComparison.Ordinal)
+                .Replace("##", " ", StringComparison.Ordinal)
+                .Replace("#", " ", StringComparison.Ordinal)
+                .Replace("**", "", StringComparison.Ordinal)
+                .Replace("__", "", StringComparison.Ordinal)
+                .Replace('`', ' ')
+                .Replace('*', ' ');
+            raw = WhitespaceRegex.Replace(text, " ").Trim();
+        }
+        else if (!string.IsNullOrWhiteSpace(entry.Headline))
+        {
+            raw = WhitespaceRegex.Replace(entry.Headline, " ").Trim();
+        }
+        else if (!string.IsNullOrWhiteSpace(entry.Subject))
+        {
+            raw = WhitespaceRegex.Replace(entry.Subject, " ").Trim();
+        }
+        else
+        {
+            return string.Empty;
+        }
+
+        if (raw.Length <= maxLength)
+            return raw;
+
+        return raw[..Math.Max(1, maxLength - 1)].TrimEnd() + Ellipsis;
     }
 }

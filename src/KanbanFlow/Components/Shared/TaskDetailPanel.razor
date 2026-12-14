@@ -10,6 +10,14 @@
      data-testid="task-detail-panel" data-size="@(fullPage ? "full" : "half")" @ref="panelRoot"
      @onclick:stopPropagation="true">
 
+    <div class="task-detail-resize-edge"
+         role="separator"
+         aria-orientation="vertical"
+         aria-label="Resize task panel width"
+         title="Drag left or right to stretch task panel (double-click to reset)"
+         data-testid="task-detail-resize-handle"
+         @onclick:stopPropagation="true"></div>
+
     <div class="offcanvas-header task-detail-header border-bottom">
         <div class="task-detail-heading">
         @if (Task is not null)
@@ -309,6 +317,15 @@
                                   ResetToken="descriptionResetToken"
                                   @bind-Value="editingDescription"
                                   OnCommit="SaveDescriptionAsync" />
+                <div class="task-detail-desc-resize-handle"
+                     role="separator"
+                     aria-orientation="horizontal"
+                     aria-label="Resize description box height"
+                     title="Drag up or down to stretch description box (double-click to reset)"
+                     data-testid="task-detail-description-resize-handle"
+                     @onclick:stopPropagation="true">
+                    <span class="task-detail-desc-resize-grip" aria-hidden="true"></span>
+                </div>
                 @if (!string.IsNullOrWhiteSpace(editingDescription) && editingDescription.Length > 260)
                 {
                     <button type="button"
@@ -819,87 +836,100 @@
                 </section>
             </div>
 
-            @* ── D. Comments & History: the task's COMPLETE trail (#328) — always open & visible ── *@
-            <section class="task-detail-comments-section pt-2 mt-2 border-top" data-testid="task-comments-section" aria-labelledby="task-comments-heading">
-                <div class="d-flex align-items-center mb-2">
-                    <h6 id="task-comments-heading" class="form-label small fw-semibold text-muted mb-0">Comments &amp; History</h6>
+            @* ── D. Comments & History: collapsible disclosure panel + collapsible timeline items (#328) ── *@
+            <section class="task-detail-comments-section task-detail-disclosure mt-2" data-testid="task-comments-section" aria-labelledby="task-comments-heading">
+                <button type="button"
+                        class="task-detail-disclosure-trigger"
+                        data-testid="task-comments-toggle"
+                        aria-expanded="@(commentsExpanded ? "true" : "false")"
+                        aria-controls="task-comments-body"
+                        @onclick="() => commentsExpanded = !commentsExpanded">
+                    <svg class="task-detail-chevron" width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                        <path fill-rule="evenodd" d="M1.646 4.646a.5.5 0 0 1 .708 0L8 10.293l5.646-5.647a.5.5 0 0 1 .708.708l-6 6a.5.5 0 0 1-.708 0l-6-6a.5.5 0 0 1 0-.708"/>
+                    </svg>
+                    <span id="task-comments-heading" class="task-detail-disclosure-title">Comments &amp; History</span>
                     @if (!commentsLoading)
                     {
                         @* Counts COMMENTS, not history entries — the timeline's own chips carry the
                            per-category totals. Labelled so "12" next to "History" cannot be misread. *@
-                        <span class="ms-2 badge bg-secondary small" data-testid="task-comments-count"
+                        <span class="badge bg-secondary small" data-testid="task-comments-count"
                               title="Comments" aria-label="@($"{comments.Count} comments")">@comments.Count</span>
                     }
-                </div>
+                </button>
 
-                @if (commentsLoading)
+                @if (commentsExpanded)
                 {
-                    <div class="d-flex align-items-center small text-muted" data-testid="task-comments-loading">
-                        <div class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></div>
-                        Loading comments...
-                    </div>
-                }
-                else
-                {
-                    @* A failed COMMENT load no longer hides the audit trail: the timeline still
-                       renders the events, and the alert says which half is missing. *@
-                    @if (commentsError is not null)
-                    {
-                        <div class="alert alert-danger py-2 small" data-testid="task-comments-error">We couldn't load comments right now. Please try reopening the task.</div>
-                    }
-                    else if (comments.Count == 0)
-                    {
-                        <div class="text-muted small border rounded p-2 mb-2" data-testid="task-comments-empty-state">
-                            No comments yet. Add a note for the next human or AI agent.
-                        </div>
-                    }
-
-                    var latestHandoff = GetLatestHandoffComment();
-                    @if (latestHandoff is not null)
-                    {
-                        <div class="alert alert-warning py-2 mb-2" data-testid="latest-handoff-comment">
-                            <div class="d-flex flex-wrap align-items-center gap-2 mb-1">
-                                <span class="badge text-bg-warning" data-testid="latest-handoff-comment-badge">Latest Handoff</span>
-                                <span class="small fw-semibold">@(!string.IsNullOrWhiteSpace(latestHandoff.Author) ? latestHandoff.Author : "Anonymous")</span>
-                                <span class="small text-muted ms-auto" title="@ActivityTimelineBuilder.FormatTooltip(latestHandoff.CreatedAt)">@ActivityTimelineBuilder.FormatLocal(latestHandoff.CreatedAt)</span>
+                    <div id="task-comments-body" class="task-detail-disclosure-body" data-testid="task-comments-body">
+                        @if (commentsLoading)
+                        {
+                            <div class="d-flex align-items-center small text-muted" data-testid="task-comments-loading">
+                                <div class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></div>
+                                Loading comments...
                             </div>
-                            <div data-testid="latest-handoff-comment-text">
-                                <MarkdownContent Markdown="@latestHandoff.Text"
-                                                 CssClass="small text-break"
-                                                 EmptyText="" />
-                            </div>
-                        </div>
-                    }
-
-                    <div class="mb-2">
-                        <ActivityTimeline TaskId="Task.Id"
-                                          Comments="comments"
-                                          RefreshToken="activityRefreshToken"
-                                          CollapseAfter="6" />
-                    </div>
-                }
-
-                <div class="mt-2">
-                    <label class="form-label small text-muted mb-1" for="task-comment-input">Add comment</label>
-                    <textarea id="task-comment-input" class="form-control form-control-sm" rows="2"
-                              placeholder="Write a handoff note or update..."
-                              data-testid="task-comment-input"
-                              @bind="newCommentText"
-                              @bind:event="oninput"></textarea>
-                    <div class="d-flex justify-content-between align-items-center gap-2 mt-2">
-                        <select class="form-select form-select-sm w-auto" aria-label="Comment type" data-testid="task-comment-type-select" @bind="newCommentType">
-                            @foreach (var type in UserCommentTypes)
+                        }
+                        else
+                        {
+                            @* A failed COMMENT load no longer hides the audit trail: the timeline still
+                               renders the events, and the alert says which half is missing. *@
+                            @if (commentsError is not null)
                             {
-                                <option value="@type">@GetCommentTypeDisplayName(type)</option>
+                                <div class="alert alert-danger py-2 small" data-testid="task-comments-error">We couldn't load comments right now. Please try reopening the task.</div>
                             }
-                        </select>
-                        <button class="btn btn-sm btn-primary" data-testid="task-comment-add-button"
-                                @onclick="AddCommentAsync"
-                                disabled="@(addingComment || string.IsNullOrWhiteSpace(newCommentText))">
-                            @(addingComment ? "Adding..." : "Add Comment")
-                        </button>
+                            else if (comments.Count == 0)
+                            {
+                                <div class="text-muted small border rounded p-2 mb-2" data-testid="task-comments-empty-state">
+                                    No comments yet. Add a note for the next human or AI agent.
+                                </div>
+                            }
+
+                            var latestHandoff = GetLatestHandoffComment();
+                            @if (latestHandoff is not null)
+                            {
+                                <div class="alert alert-warning py-2 mb-2" data-testid="latest-handoff-comment">
+                                    <div class="d-flex flex-wrap align-items-center gap-2 mb-1">
+                                        <span class="badge text-bg-warning" data-testid="latest-handoff-comment-badge">Latest Handoff</span>
+                                        <span class="small fw-semibold">@(!string.IsNullOrWhiteSpace(latestHandoff.Author) ? latestHandoff.Author : "Anonymous")</span>
+                                        <span class="small text-muted ms-auto" title="@ActivityTimelineBuilder.FormatTooltip(latestHandoff.CreatedAt)">@ActivityTimelineBuilder.FormatLocal(latestHandoff.CreatedAt)</span>
+                                    </div>
+                                    <div data-testid="latest-handoff-comment-text">
+                                        <MarkdownContent Markdown="@latestHandoff.Text"
+                                                         CssClass="small text-break"
+                                                         EmptyText="" />
+                                    </div>
+                                </div>
+                            }
+
+                            <div class="mb-2">
+                                <ActivityTimeline TaskId="Task.Id"
+                                                  Comments="comments"
+                                                  RefreshToken="activityRefreshToken"
+                                                  CollapseAfter="6" />
+                            </div>
+                        }
+
+                        <div class="mt-2">
+                            <label class="form-label small text-muted mb-1" for="task-comment-input">Add comment</label>
+                            <textarea id="task-comment-input" class="form-control form-control-sm" rows="2"
+                                      placeholder="Write a handoff note or update..."
+                                      data-testid="task-comment-input"
+                                      @bind="newCommentText"
+                                      @bind:event="oninput"></textarea>
+                            <div class="d-flex justify-content-between align-items-center gap-2 mt-2">
+                                <select class="form-select form-select-sm w-auto" aria-label="Comment type" data-testid="task-comment-type-select" @bind="newCommentType">
+                                    @foreach (var type in UserCommentTypes)
+                                    {
+                                        <option value="@type">@GetCommentTypeDisplayName(type)</option>
+                                    }
+                                </select>
+                                <button class="btn btn-sm btn-primary" data-testid="task-comment-add-button"
+                                        @onclick="AddCommentAsync"
+                                        disabled="@(addingComment || string.IsNullOrWhiteSpace(newCommentText))">
+                                    @(addingComment ? "Adding..." : "Add Comment")
+                                </button>
+                            </div>
+                        </div>
                     </div>
-                </div>
+                }
             </section>
 
             @* E. Timestamps (local face + UTC tooltip, #306) & Delete action *@
@@ -972,10 +1002,12 @@
     private DotNetObjectReference<TaskDetailPanel>? _selfRef;
     private bool _dialogInited;
     private bool _folderDndAttached;
+    private bool _panelResizeInited;
 
     private bool detailsExpanded;
     private bool criteriaExpanded;
     private bool subtasksExpanded;
+    private bool commentsExpanded = true;
     private bool descriptionExpanded;
     private readonly HashSet<int> expandedFolderNodeIds = [];
     private int? addingChildTaskParentId;
@@ -1073,6 +1105,7 @@
             detailsExpanded = false;
             criteriaExpanded = false;
             subtasksExpanded = AddSubtaskParentId.HasValue || ExpandSubtasksOnOpen;
+            commentsExpanded = true;
             descriptionExpanded = false;
             addingChildTaskParentId = null;
             newChildTaskText = null;
@@ -1202,6 +1235,29 @@
             catch (InvalidOperationException) { }
         }
 
+        if (IsOpen && Task is not null)
+        {
+            try
+            {
+                await JS.InvokeVoidAsync("KanbanFlow.initTaskDetailResize", panelRoot);
+                _panelResizeInited = true;
+            }
+            catch (JSDisconnectedException) { }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
+        }
+        else if (_panelResizeInited)
+        {
+            _panelResizeInited = false;
+            try
+            {
+                await JS.InvokeVoidAsync("KanbanFlow.destroyTaskDetailResize", panelRoot);
+            }
+            catch (JSDisconnectedException) { }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
+        }
+
         // Re-keying the <select> after a refusal replaces the focused node, so browser focus
         // falls back to the document. Move it to the reason input instead — that is both the
         // fix for the dropped focus and the correct destination, since the reason is now the
@@ -1243,6 +1299,14 @@
 
     public async ValueTask DisposeAsync()
     {
+        if (_panelResizeInited)
+        {
+            _panelResizeInited = false;
+            try { await JS.InvokeVoidAsync("KanbanFlow.destroyTaskDetailResize", panelRoot); }
+            catch (JSDisconnectedException) { }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
+        }
         if (_folderDndAttached)
         {
             _folderDndAttached = false;

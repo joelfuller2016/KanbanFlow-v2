@@ -1322,6 +1322,10 @@ h1:focus {
     padding-bottom: 0.7rem;
 }
 
+.kf-timeline-item.is-collapsed {
+    padding-bottom: 0.35rem;
+}
+
 .kf-timeline-item:last-child { padding-bottom: 0.15rem; }
 
 .kf-timeline-dot {
@@ -1362,11 +1366,64 @@ h1:focus {
 /* ── Entry body ───────────────────────────────────────────────────────────────────────────── */
 .kf-timeline-head {
     display: flex;
-    align-items: baseline;
-    flex-wrap: wrap;
-    gap: 0.35rem;
+    align-items: center;
     font-size: 0.72rem;
     line-height: 1.5;
+}
+
+.kf-timeline-head-toggle {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    width: 100%;
+    min-width: 0;
+    padding: 0.1rem 0.25rem;
+    margin-left: -0.25rem;
+    border: 0;
+    border-radius: 0.25rem;
+    background: transparent;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color 0.1s ease;
+}
+
+.kf-timeline-head-toggle:hover {
+    background: var(--bs-secondary-bg);
+}
+
+.kf-timeline-head-toggle:focus-visible {
+    outline: 2px solid var(--bs-primary);
+    outline-offset: 1px;
+}
+
+.kf-timeline-item-chevron {
+    flex-shrink: 0;
+    color: var(--bs-secondary-color);
+    transition: transform 0.15s ease;
+}
+
+.kf-timeline-item.is-collapsed .kf-timeline-item-chevron {
+    transform: rotate(-90deg);
+}
+
+.kf-timeline-collapsed-preview {
+    color: var(--bs-secondary-color);
+    font-weight: 400;
+    flex: 1 1 0;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.kf-timeline-entry-content {
+    margin-top: 0.15rem;
+}
+
+.kf-timeline-collapse-all-btn {
+    font-size: 0.7rem;
+    color: var(--bs-secondary-color);
 }
 
 .kf-timeline-badge {
@@ -2262,8 +2319,32 @@ body.kanban-resizing-columns * {
     background-color: var(--bs-body-bg);
 }
 
-.task-detail-description-section.is-expanded .markdown-editable-read {
+.task-detail-description-section.has-custom-height .markdown-editable-read {
+    height: var(--kf-task-desc-height, 14rem);
     max-height: none;
+    overflow-y: auto;
+}
+
+.task-detail-description-section.has-custom-height textarea.form-control {
+    height: var(--kf-task-desc-height, 14rem);
+    max-height: none;
+}
+
+.task-detail-description-section.is-expanded .markdown-editable-read {
+    height: auto !important;
+    max-height: none;
+}
+
+body.kf-resizing-ew,
+body.kf-resizing-ew * {
+    cursor: ew-resize !important;
+    user-select: none !important;
+}
+
+body.kf-resizing-ns,
+body.kf-resizing-ns * {
+    cursor: ns-resize !important;
+    user-select: none !important;
 }
 
 .project-wiki-page textarea.form-control {
