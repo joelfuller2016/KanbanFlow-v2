@@ -51,6 +51,9 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+- 2026-12-14 16:53Z — **Updated PR #638 (`feat/board-readability-columns-and-filters`, commit `7b66eb8b78c607a9c52a2d0927458d78dba5702d`).**
+  - **Scope:** Added sticky collapsible outline header (`position: sticky`, one-click header body collapse toggle) and `Phases | Tasks | Steps` hierarchy collapse/expand toggle strip (`OutlineHierarchy`, `ProjectOutline`, `ProjectView`, `ProjectOutline.razor.css`, `app.css`, `OutlineHierarchyTests`).
+  - **Verification:** `scripts/verify.ps1` exited `0` (`0` warnings/`0` errors under `-warnaserror`; `2,299` passed, `0` failed, `0` skipped in `KanbanFlow.Tests`); `node --test scripts/mcp-parity.test.mjs` passed `28/28`.
 - 2026-12-14 16:44Z — **Updated PR #638 (`feat/board-readability-columns-and-filters`, commit `702417bf1d7a54dcfad506dfaa20052f5f544e36`).**
   - **Scope:** Restored `titleEl` creation inside `ensurePopover()` in `ProjectOutline.razor.js` (caught during live Playwright verification of hover popup Steps rendering).
   - **Verification:** `node --check src/KanbanFlow/Components/Shared/ProjectOutline.razor.js`, `scripts/verify.ps1` (`0` warnings/`0` errors; `2,297` passed, `0` failed, `0` skipped), and `node --test scripts/mcp-parity.test.mjs` (`28/28`) all passed.
