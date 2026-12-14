@@ -207,6 +207,10 @@ export function bindBoardLink(items) {
 
         badges.append(stepEl, statusEl, blockerEl, priorityEl);
 
+        const titleEl = document.createElement('div');
+        titleEl.className = 'outline-hover-preview-title';
+        titleEl.setAttribute('data-testid', 'outline-hover-preview-title');
+
         const excerptEl = document.createElement('div');
         excerptEl.className = 'outline-hover-preview-excerpt';
         excerptEl.setAttribute('data-testid', 'outline-hover-preview-excerpt');
