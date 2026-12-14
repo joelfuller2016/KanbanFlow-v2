@@ -394,12 +394,168 @@ public sealed record TaskFolderSnapshot(
     IReadOnlyList<InheritedTaskDocument> InheritedDocuments,
     TaskFolderNode CurrentFolder);
 
+/// <summary>Phase-rooted folder tree containing all top-level and nested tasks inside a Phase/Feature.</summary>
+public sealed record TaskPhaseFolderTree(
+    int FeatureId,
+    string FeatureName,
+    string PhaseColor,
+    IReadOnlyList<string> ParentFeaturePath,
+    IReadOnlyList<TaskFolderNode> RootTasks,
+    int TotalTasks,
+    int CompletedTasks,
+    int TotalAttachments,
+    int TotalDocuments,
+    IReadOnlySet<int> ActiveAncestorIds);
+
 /// <summary>
 /// Pure, DB-free cycle-safe builder that projects a task's ancestor chain, inherited parent
 /// attachments/documentation, and recursive child subtask folder tree.
 /// </summary>
 public static class TaskFolderHierarchy
 {
+    public static TaskPhaseFolderTree? BuildPhaseFlow(
+        int currentTaskId,
+        IReadOnlyCollection<TaskItem>? projectTasks,
+        IReadOnlyCollection<Feature>? projectFeatures,
+        IReadOnlyCollection<ProjectDocument>? projectDocuments)
+    {
+        if (projectTasks is null || projectTasks.Count == 0)
+            return null;
+
+        var byId = new Dictionary<int, TaskItem>(projectTasks.Count);
+        foreach (var t in projectTasks)
+        {
+            byId.TryAdd(t.Id, t);
+        }
+
+        if (!byId.TryGetValue(currentTaskId, out var current))
+            return null;
+
+        var featuresById = new Dictionary<int, Feature>();
+        if (projectFeatures is not null)
+        {
+            foreach (var f in projectFeatures)
+            {
+                featuresById.TryAdd(f.Id, f);
+            }
+        }
+
+        featuresById.TryGetValue(current.FeatureId, out var currentFeature);
+        var featureName = currentFeature?.Name ?? current.Feature?.Name ?? "Phase";
+        var phaseColors = TaskVisuals.BuildFeaturePhaseColors(projectFeatures);
+        var phaseColor = phaseColors.TryGetValue(current.FeatureId, out var resolvedColor)
+            ? resolvedColor
+            : TaskVisuals.DefaultPhaseColor;
+
+        var parentFeaturePath = new List<string>();
+        var visitedFeatures = new HashSet<int> { current.FeatureId };
+        var parentFeatureCursor = currentFeature?.ParentFeatureId;
+        while (parentFeatureCursor is int fid
+               && visitedFeatures.Add(fid)
+               && featuresById.TryGetValue(fid, out var parentFeature))
+        {
+            parentFeaturePath.Add(parentFeature.Name);
+            parentFeatureCursor = parentFeature.ParentFeatureId;
+        }
+        parentFeaturePath.Reverse();
+
+        var docsById = new Dictionary<int, ProjectDocument>();
+        if (projectDocuments is not null)
+        {
+            foreach (var d in projectDocuments)
+                docsById.TryAdd(d.Id, d);
+        }
+
+        var phaseById = new Dictionary<int, TaskItem>();
+        foreach (var t in byId.Values)
+        {
+            if (t.FeatureId == current.FeatureId)
+                phaseById[t.Id] = t;
+        }
+
+        var childrenByParent = new Dictionary<int, List<TaskItem>>();
+        var topLevelTasks = new List<TaskItem>();
+        foreach (var t in phaseById.Values)
+        {
+            if (t.ParentTaskId is int pid && pid != t.Id && phaseById.ContainsKey(pid))
+            {
+                if (!childrenByParent.TryGetValue(pid, out var list))
+                {
+                    list = [];
+                    childrenByParent[pid] = list;
+                }
+                list.Add(t);
+            }
+            else
+            {
+                topLevelTasks.Add(t);
+            }
+        }
+
+        topLevelTasks.Sort((a, b) => TaskOrdering.Compare(a.SortOrder, a.Id, b));
+        foreach (var list in childrenByParent.Values)
+        {
+            list.Sort((a, b) => TaskOrdering.Compare(a.SortOrder, a.Id, b));
+        }
+
+        var activeAncestorIds = new HashSet<int>();
+        var visitedAncestors = new HashSet<int> { current.Id };
+        var cursor = current.ParentTaskId;
+        while (cursor is int pid && visitedAncestors.Add(pid) && phaseById.TryGetValue(pid, out var parentTask))
+        {
+            activeAncestorIds.Add(pid);
+            cursor = parentTask.ParentTaskId;
+        }
+
+        var subtreeVisited = new HashSet<int>();
+        var rootNodes = new List<TaskFolderNode>(topLevelTasks.Count);
+        var totalTasks = 0;
+        var completedTasks = 0;
+        var totalAttachments = 0;
+        var totalDocuments = 0;
+
+        void AppendRoot(TaskItem rootTask)
+        {
+            var node = BuildNode(rootTask, docsById, childrenByParent, subtreeVisited);
+            rootNodes.Add(node);
+            totalTasks += 1 + node.TotalDescendants;
+            completedTasks += (rootTask.Status == WorkStatus.Done ? 1 : 0) + node.CompletedDescendants;
+            totalAttachments += node.TotalAttachmentsInSubtree;
+            totalDocuments += node.TotalDocumentsInSubtree;
+        }
+
+        foreach (var rootTask in topLevelTasks)
+        {
+            AppendRoot(rootTask);
+        }
+
+        // Guard against disconnected cycles inside corrupted data so every phase task still renders.
+        if (subtreeVisited.Count < phaseById.Count)
+        {
+            var remaining = phaseById.Values
+                .Where(t => !subtreeVisited.Contains(t.Id))
+                .ToList();
+            remaining.Sort((a, b) => TaskOrdering.Compare(a.SortOrder, a.Id, b));
+            foreach (var orphan in remaining)
+            {
+                if (!subtreeVisited.Contains(orphan.Id))
+                    AppendRoot(orphan);
+            }
+        }
+
+        return new TaskPhaseFolderTree(
+            current.FeatureId,
+            featureName,
+            phaseColor,
+            parentFeaturePath,
+            rootNodes,
+            totalTasks,
+            completedTasks,
+            totalAttachments,
+            totalDocuments,
+            activeAncestorIds);
+    }
+
     public static TaskFolderSnapshot? Build(
         int currentTaskId,
         IReadOnlyCollection<TaskItem>? projectTasks,

@@ -100,31 +100,36 @@ Dragging in **Outline `Order` mode** calls `MoveInOutlineByCompletionOrderAsync`
 
 Clicking any card or outline item opens the half-page / full-page slide-over panel (`TaskDetailPanel`):
 
-- **Breadcrumbs**: When viewing any nested subtask, a folder breadcrumb trail at the top (`📂 Root Task › Subtask › Current Subtask`) lets you jump up to any ancestor in one click.
+- **Breadcrumbs**: When viewing any nested subtask, a folder breadcrumb trail at the top (`📂 Phase Name › Root Task › Subtask › Current Subtask`) lets you jump up to any ancestor in one click.
 - **Stretchable Task Panel & Description Borders**: Drag the left edge of the drawer wider/narrower (`task-detail-resize-handle`) or drag the bottom border of the description box taller/shorter (`task-detail-description-resize-handle`) for long specifications (preferences persist in `localStorage`; double-click either handle to reset).
 - **Collapsible Summary & Properties Header**: Keeps Status, Severity, Phase, Assignee, Blockers, GitHub link, `Completion order`, and **`Details`** tucked into a compact summary bar so the **Description** and **Comments & History** fit immediately on screen.
 - **Description (`### Overview` + `### Technical Details & Workflow`)**: Inline click-to-edit Markdown with split preview and optional `Show full description` expansion for long specs.
 - **Collapsible `Comments & History` (Section & Per-Item)**: Collapse or expand the entire **`Comments & History`** disclosure (`task-comments-toggle`), collapse or expand any individual comment/history entry into a single-line summary preview (`activity-entry-toggle`), or click **`Collapse all`** / **`Expand all`** over the timeline.
 
-### The Windows File-Explorer `Subtasks & Folder` Tree
+### The Always-On Phase-to-Subtasks `Subtasks & Folder` Explorer
 
-Every task and subtask functions as a **folder** inside the **`Subtasks & Folder`** disclosure, mirroring a desktop File Explorer tree:
+Inside **`Subtasks & Folder`**, every task opens onto its **entire Phase hierarchy** &mdash; rooted at the parent **Phase / Feature** folder, flowing down through all sibling top-level tasks and every nested subtask, file attachment, web link, and linked Wiki document so you can orient yourself and click directly to any sibling task, parent task, or nested subtask without leaving the panel:
 
 ```text
-📂 M-01: Provision Staging Environment                 [+ File] [+ Link] [+ Doc] [Expand all]
+📚 Phase 2: Staging Cutover [3/8]                                    [+ Task] [Expand all]
  │
- ├── 📁 Validate network & DNS routes                        [In Progress] [High]  [+] [📎] [🔗] [×]
- │    ├── 📘 Confirm TLS certificate chain                     [Done] [Medium]       [+] [📎] [🔗] [×]
- │    └── [LINK] Portal Certificate Authority Guide   [LINK]                       [Open link] [×]
- ├── 📁 Deploy database schema migration package             [To Do] [High]        [+] [📎] [🔗] [×]
- │    └── [PDF] migration-checklist-v2.pdf            [PDF]  184.2 KB              [Open] [Download] [×]
- ├── [DOC] Staging Architecture Runbook               [DOC]  Runbook               [Open] [×]
- └── [XLSX] environment-settings-matrix.xlsx          [XLSX] 42.6 KB               [Download] [×]
+ ├── 📂 M-01: Provision Staging Environment [Current] [In Progress] [High]
+ │    │   [+ File] [+ Link] [+ Doc]
+ │    ├── 📁 Validate network & DNS routes                        [In Progress] [High]  [+] [📎] [🔗] [×]
+ │    │    ├── 📁 Confirm TLS certificate chain                     [Done] [Medium]       [+] [📎] [🔗] [×]
+ │    │    └── [LINK] Portal Certificate Authority Guide   [LINK]                       [Open link] [×]
+ │    ├── 📁 Deploy database schema migration package             [To Do] [High]        [+] [📎] [🔗] [×]
+ │    │    └── [PDF] migration-checklist-v2.pdf            [PDF]  184.2 KB              [Open] [Download] [×]
+ │    ├── [DOC] Staging Architecture Runbook               [DOC]  Runbook               [Open] [×]
+ │    └── [XLSX] environment-settings-matrix.xlsx          [XLSX] 42.6 KB               [Download] [×]
+ └── 📁 M-02: Run Post-Deploy Smoke Checks                          [To Do] [Medium]      [+] [📎] [🔗] [×]
 ```
 
 #### Crisp Color-Coded Icon Legend
 
-- **Root Task Folder (`#d97706` amber folder)**: Open golden folder representing the currently opened task; also acts as a drop target to promote nested items back up to root level.
+- **Phase Root Folder (`--kf-phase-accent` phase border + stacked folder icon, `PHASE`)**: Top-level header for the active task's Phase/Feature (`data-testid="task-folder-phase"`), displaying parent Feature path (if nested), Phase completion count, **`+ Task`** top-level creation, and **`Expand all` / `Collapse all`**.
+- **Active Open Task Row (`is-current-task` + `Current` badge)**: Highlighted with a crisp blue accent border so you always know where the open drawer sits inside the Phase flow, with inline **`+ File`**, **`+ Link`**, and **`+ Doc`** controls tucked right below it.
+- **Top-Level Task Folder (`#d97706` amber folder)**: Open/closed golden folder representing each top-level task inside the Phase—clicking its title navigates the drawer straight to that task while preserving your expanded explorer view.
 - **Subtask Folder (`#2563eb` blue, or `#16a34a` green when `Done`)**: Closed or open folder icon when a subtask contains child tasks, attachments, links, or docs.
 - **Leaf Subtask**: Clean subtask folder icon for actionable terminal steps that do not yet hold nested contents.
 - **Documentation Page (`#6366f1` indigo + `DOC` badge)**: Linked page in the Project Documentation Wiki—clicking **Open** jumps straight to `/project/{id}?view=docs&doc={docId}`.
@@ -150,7 +155,7 @@ Grab any subtask row (using the `⋮⋮` drag handle or anywhere on the row titl
 | **Top 25% of target row** | Blue top insertion line | Places the dragged subtask immediately **before** the target sibling at the same nesting level |
 | **Middle 50% of target row** | Blue highlight ring around folder | **Nests** the dragged subtask **inside** the target subtask folder (and auto-expands it) |
 | **Bottom 25% of target row** | Blue bottom insertion line | Places the dragged subtask immediately **after** the target sibling at the same nesting level |
-| **Root Task Folder Header** | Dashed blue highlight box | Promotes any nested subtask directly back to the **top level** of the current parent task |
+| **Phase Root Folder Header** | Dashed blue highlight box | Promotes any nested subtask directly back to a **top-level task inside the Phase** (`parentTaskId: null`) |
 
 > Cycle protection runs in both the browser and the server transaction (`ProjectGraphDeleter.ValidateParentTaskAsync`), preventing a folder from ever being dropped inside itself or one of its own descendants.
 

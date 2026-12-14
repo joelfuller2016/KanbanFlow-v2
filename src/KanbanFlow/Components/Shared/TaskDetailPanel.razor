@@ -64,6 +64,7 @@
 
     @if (Task is not null)
     {
+        var phaseFlow = BuildPhaseFlow();
         var folderSnapshot = BuildFolderSnapshot();
         var ancestorList = folderSnapshot?.Ancestors ?? [];
 
@@ -72,6 +73,19 @@
             {
                 <nav class="task-detail-breadcrumbs" aria-label="Task hierarchy breadcrumbs" data-testid="task-detail-breadcrumbs">
                     <span class="text-muted small me-1" aria-hidden="true">📂</span>
+                    @if (phaseFlow is not null)
+                    {
+                        foreach (var parentFeatName in phaseFlow.ParentFeaturePath)
+                        {
+                            <span class="text-muted small text-truncate" style="max-width: 10rem;">@parentFeatName</span>
+                            <span class="text-muted" aria-hidden="true">›</span>
+                        }
+                        <span class="d-inline-flex align-items-center gap-1 fw-semibold small text-truncate" style="max-width: 12rem;" title="@phaseFlow.FeatureName">
+                            <span style="width: 8px; height: 8px; border-radius: 50%; background: @phaseFlow.PhaseColor; display: inline-block; flex-shrink: 0;" aria-hidden="true"></span>
+                            @phaseFlow.FeatureName
+                        </span>
+                        <span class="text-muted" aria-hidden="true">›</span>
+                    }
                     @foreach (var anc in ancestorList)
                     {
                         <button type="button"
@@ -419,13 +433,12 @@
                     }
                 </section>
 
-                @* Subtasks & Folder Hierarchy View (Task = Folder with own Attachments, Linked Docs, Inherited Ancestor Resources & Nested Child Tasks) *@
+                @* Subtasks & Folder Hierarchy View (Always-On Phase -> Task -> Subtask Explorer + Resources) *@
                 @{
                     var ownAttachments = folderSnapshot?.CurrentFolder.Attachments ?? attachments;
                     var ownDocuments = folderSnapshot?.CurrentFolder.Documents ?? [];
                     var inheritedAttachments = folderSnapshot?.InheritedAttachments ?? [];
                     var inheritedDocuments = folderSnapshot?.InheritedDocuments ?? [];
-                    var childFolders = folderSnapshot?.CurrentFolder.Children ?? [];
                     var childTotal = folderSnapshot?.CurrentFolder.TotalDescendants ?? 0;
                     var childCompleted = folderSnapshot?.CurrentFolder.CompletedDescendants ?? 0;
                     var completedCount = childCompleted + Task.Subtasks.Count(s => s.Completed);
@@ -433,6 +446,12 @@
                     var subtaskProgressPct = totalCount > 0 ? (int)(100.0 * completedCount / totalCount) : 0;
                     var totalAttachmentBadge = ownAttachments.Count + inheritedAttachments.Count;
                     var totalDocBadge = ownDocuments.Count + inheritedDocuments.Count;
+                    var phaseRootTasks = phaseFlow?.RootTasks ?? [];
+                    var phaseAccent = phaseFlow?.PhaseColor ?? KanbanFlow.Services.TaskVisuals.DefaultPhaseColor;
+                    var phaseName = phaseFlow?.FeatureName ?? CurrentFeatureName ?? "Phase";
+                    var phaseFolderIcon = KanbanFlow.Services.TaskFolderIcons.ForPhaseFolder(phaseAccent);
+                    var phaseDone = phaseFlow?.CompletedTasks ?? (Task.Status == WorkStatus.Done ? 1 : 0);
+                    var phaseTotal = phaseFlow?.TotalTasks ?? 1;
                 }
                 <section class="task-detail-disclosure" data-testid="task-subtasks-section" aria-labelledby="task-detail-subtasks-heading">
                     <button type="button"
@@ -494,11 +513,6 @@
                                     <button type="button" class="btn-close" style="font-size:.6rem;"
                                             aria-label="Dismiss" @onclick="() => resourceError = null"></button>
                                 </div>
-                            }
-
-                            @{
-                                var rootFolderIcon = KanbanFlow.Services.TaskFolderIcons.ForTaskFolder(
-                                    isRoot: true, isExpanded: true, hasChildren: childFolders.Count > 0 || ownAttachments.Count > 0 || ownDocuments.Count > 0, isDone: Task.Status == WorkStatus.Done);
                             }
 
                             @* 1. Inherited files, links & docs from ancestor task folders *@
@@ -571,224 +585,80 @@
                                 </div>
                             }
 
-                            @* 2. File-Explorer Folder Tree rooted at current task (drop header promotes nested task to root) *@
+                            @* 2. Phase-to-Subtasks File-Explorer Tree (drop Phase header promotes nested task to top level) *@
                             <div class="task-explorer-tree" data-testid="task-explorer-tree" @ref="folderTreeElement">
-                                <div class="task-folder-header"
-                                     data-testid="task-folder-current"
-                                     data-folder-root-id="@Task.Id"
-                                     title="Drop a dragged subtask here to move it to the top level of this task">
+                                <div class="task-phase-folder-header"
+                                     style="--kf-phase-accent: @phaseAccent;"
+                                     data-testid="task-folder-phase"
+                                     data-folder-root-id="0"
+                                     title="Drop a dragged subtask here to promote it to a top-level task in @phaseName">
                                     <div class="d-flex align-items-center gap-1 small fw-semibold text-truncate" style="min-width: 0;">
-                                        @RenderExplorerIcon(rootFolderIcon)
-                                        <span class="text-truncate" title="@Task.Name">@Task.Name</span>
-                                    </div>
-                                    <div class="d-flex flex-wrap align-items-center gap-1">
-                                        <label class="btn btn-outline-secondary btn-sm py-0 px-2 mb-0 task-folder-upload-label @(uploadingAttachment ? "disabled" : "")"
-                                               title="Upload file attachment into @Task.Name">
-                                            @if (uploadingAttachment)
-                                            {
-                                                <span>Uploading…</span>
-                                            }
-                                            else
-                                            {
-                                                <span>+ File</span>
-                                            }
-                                            <InputFile multiple
-                                                       class="d-none"
-                                                       data-testid="task-attachment-upload-input"
-                                                       OnChange="HandleAttachmentUploadAsync" />
-                                        </label>
-                                        <button type="button"
-                                                class="btn btn-sm @(addingLinkToTaskId == Task.Id ? "btn-primary" : "btn-outline-secondary") py-0 px-2"
-                                                title="Attach a web link to @Task.Name"
-                                                data-testid="task-link-picker-toggle"
-                                                @onclick="() => ToggleAddLinkForm(Task.Id)">
-                                            + Link
-                                        </button>
-                                        <button type="button"
-                                                class="btn btn-sm @(docPickerOpen ? "btn-primary" : "btn-outline-secondary") py-0 px-2"
-                                                data-testid="task-doc-picker-toggle"
-                                                @onclick="ToggleDocPicker">
-                                            + Doc
-                                        </button>
-                                        @if (childFolders.Count > 0)
+                                        @RenderExplorerIcon(phaseFolderIcon)
+                                        @if (phaseFlow is { ParentFeaturePath.Count: > 0 })
                                         {
-                                            var anyExpandableChild = AnyExpandableDescendant(childFolders);
-                                            @if (anyExpandableChild)
-                                            {
-                                                var allExpanded = AreAllChildrenExpanded(childFolders);
-                                                <button type="button"
-                                                        class="btn btn-sm btn-outline-secondary py-0 px-2"
-                                                        title="@(allExpanded ? "Collapse all nested folders" : "Expand all nested folders")"
-                                                        data-testid="task-folder-expand-all"
-                                                        @onclick="() => ToggleExpandAllFolderNodes(childFolders)">
-                                                    @(allExpanded ? "Collapse all" : "Expand all")
-                                                </button>
-                                            }
+                                            <span class="text-muted fw-normal text-truncate" style="max-width: 9rem;">
+                                                @string.Join(" › ", phaseFlow.ParentFeaturePath) ›
+                                            </span>
                                         }
-                                        @if (Task.Subtasks.Count > 0)
+                                        <span class="text-truncate" title="@phaseName">@phaseName</span>
+                                        <span class="badge text-bg-light border text-secondary flex-shrink-0"
+                                              data-testid="task-folder-phase-count"
+                                              title="Completed / total tasks in this phase tree">@phaseDone/@phaseTotal</span>
+                                    </div>
+                                    <div class="d-flex flex-wrap align-items-center gap-1 flex-shrink-0">
+                                        <button type="button"
+                                                class="btn btn-sm @(addingPhaseTask ? "btn-primary" : "btn-outline-secondary") py-0 px-2"
+                                                title="Add a top-level task in @phaseName"
+                                                data-testid="task-folder-add-phase-task"
+                                                @onclick="ToggleAddPhaseTask">
+                                            + Task
+                                        </button>
+                                        @if (AnyExpandableDescendant(phaseRootTasks))
                                         {
+                                            var allExpanded = AreAllChildrenExpanded(phaseRootTasks);
                                             <button type="button"
-                                                    class="btn btn-sm btn-outline-primary py-0 px-2"
-                                                    title="Upgrade @Task.Subtasks.Count legacy checklist item(s) to full nested tasks"
-                                                    data-testid="task-promote-subtasks-button"
-                                                    disabled="@promotingSubtasks"
-                                                    @onclick="PromoteLegacySubtasksAsync">
-                                                @(promotingSubtasks ? "Upgrading…" : $"Upgrade {Task.Subtasks.Count} checklist items")
+                                                    class="btn btn-sm btn-outline-secondary py-0 px-2"
+                                                    title="@(allExpanded ? "Collapse all nested folders" : "Expand all nested folders")"
+                                                    data-testid="task-folder-expand-all"
+                                                    @onclick="() => ToggleExpandAllFolderNodes(phaseRootTasks)">
+                                                @(allExpanded ? "Collapse all" : "Expand all")
                                             </button>
                                         }
                                     </div>
                                 </div>
 
-                                @if (addingLinkToTaskId == Task.Id)
+                                @if (addingPhaseTask)
                                 {
-                                    @RenderAddLinkForm(Task.Id)
-                                }
-
-                                @if (docPickerOpen)
-                                {
-                                    var linkableDocs = GetLinkableProjectDocuments(ownDocuments);
-                                    <div class="border rounded p-2 bg-light d-flex flex-column gap-2" data-testid="task-doc-picker-panel">
-                                        <div class="d-flex gap-1">
-                                            <button type="button"
-                                                    class="btn btn-sm @(docPickerMode == "link" ? "btn-primary" : "btn-outline-secondary") py-0 px-2"
-                                                    data-testid="task-doc-mode-link"
-                                                    @onclick='() => docPickerMode = "link"'>
-                                                Link existing doc
-                                            </button>
-                                            <button type="button"
-                                                    class="btn btn-sm @(docPickerMode == "create" ? "btn-primary" : "btn-outline-secondary") py-0 px-2"
-                                                    data-testid="task-doc-mode-create"
-                                                    @onclick='() => docPickerMode = "create"'>
-                                                Create &amp; attach new doc
-                                            </button>
-                                        </div>
-                                        @if (docPickerMode == "link")
-                                        {
-                                            @if (linkableDocs.Count == 0)
-                                            {
-                                                <div class="small text-muted">No unlinked wiki docs yet. Switch to "Create &amp; attach new doc" to create one.</div>
-                                            }
-                                            else
-                                            {
-                                                <div class="input-group input-group-sm">
-                                                    <select class="form-select" aria-label="Select project documentation page"
-                                                            data-testid="task-doc-link-select"
-                                                            @bind="selectedLinkDocId">
-                                                        <option value="0">Choose a documentation page...</option>
-                                                        @foreach (var doc in linkableDocs)
-                                                        {
-                                                            <option value="@doc.Id">@doc.Title@(string.IsNullOrWhiteSpace(doc.Category) ? "" : $" ({doc.Category})")</option>
-                                                        }
-                                                    </select>
-                                                    <button type="button"
-                                                            class="btn btn-primary"
-                                                            data-testid="task-doc-link-button"
-                                                            disabled="@(selectedLinkDocId <= 0)"
-                                                            @onclick="LinkExistingDocumentAsync">
-                                                        Attach
-                                                    </button>
-                                                </div>
-                                            }
-                                        }
-                                        else
-                                        {
-                                            <div class="d-flex flex-column gap-1">
-                                                <input type="text" class="form-control form-control-sm"
-                                                       placeholder="Document title (required)..."
-                                                       aria-label="New attached document title"
-                                                       data-testid="task-doc-new-title"
-                                                       @bind="newDocTitle" @bind:event="oninput" />
-                                                <input type="text" class="form-control form-control-sm"
-                                                       placeholder="Category (optional, e.g. Runbook, Architecture)..."
-                                                       aria-label="New attached document category"
-                                                       data-testid="task-doc-new-category"
-                                                       @bind="newDocCategory" @bind:event="oninput" />
-                                                <textarea class="form-control form-control-sm" rows="2"
-                                                          placeholder="Markdown notes or content..."
-                                                          aria-label="New attached document content"
-                                                          data-testid="task-doc-new-content"
-                                                          @bind="newDocContent" @bind:event="oninput"></textarea>
-                                                <div class="d-flex justify-content-end gap-1">
-                                                    <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2" @onclick="() => docPickerOpen = false">Cancel</button>
-                                                    <button type="button"
-                                                            class="btn btn-sm btn-primary py-0 px-2"
-                                                            data-testid="task-doc-create-button"
-                                                            disabled="@string.IsNullOrWhiteSpace(newDocTitle)"
-                                                            @onclick="CreateAndLinkDocumentAsync">
-                                                        Create &amp; Attach
-                                                    </button>
-                                                </div>
-                                            </div>
-                                        }
+                                    <div class="input-group input-group-sm mt-1" data-testid="task-folder-phase-add-form">
+                                        <input type="text" class="form-control" placeholder="Add top-level task to @phaseName..."
+                                               aria-label="New top-level task in @phaseName"
+                                               data-testid="task-folder-phase-add-input"
+                                               @bind="newPhaseTaskText" @bind:event="oninput"
+                                               @onkeydown="HandlePhaseTaskKeyDown" />
+                                        <button type="button" class="btn btn-primary"
+                                                data-testid="task-folder-phase-add-save"
+                                                disabled="@string.IsNullOrWhiteSpace(newPhaseTaskText)"
+                                                @onclick="SavePhaseTaskAsync">
+                                            Add Task
+                                        </button>
+                                        <button type="button" class="btn btn-outline-secondary" @onclick="CancelAddPhaseTask">Cancel</button>
                                     </div>
                                 }
 
-                                @* 3. Contents inside Root Task Folder (Folders first, then Wiki docs, Links & File attachments) *@
-                                @if (childFolders.Count > 0 || ownDocuments.Count > 0 || ownAttachments.Count > 0)
+                                @* 3. All Top-Level Tasks & Nested Subtasks inside the Phase *@
+                                @if (phaseRootTasks.Count > 0)
                                 {
-                                    <div class="task-explorer-branch">
-                                        @if (childFolders.Count > 0)
+                                    <div class="task-explorer-branch" data-testid="task-folder-children" aria-labelledby="task-detail-subtasks-heading">
+                                        @foreach (var rootNode in phaseRootTasks)
                                         {
-                                            <div class="d-flex flex-column gap-1" data-testid="task-folder-children" aria-labelledby="task-detail-subtasks-heading">
-                                                @foreach (var childFolder in childFolders)
-                                                {
-                                                    @RenderChildTaskFolderNode(childFolder, Task.Id, 0)
-                                                }
-                                            </div>
-                                        }
-
-                                        @if (ownDocuments.Count > 0)
-                                        {
-                                            <div class="d-flex flex-column gap-1" data-testid="task-folder-docs">
-                                                @foreach (var doc in ownDocuments)
-                                                {
-                                                    var docIcon = KanbanFlow.Services.TaskFolderIcons.ForDocument();
-                                                    <div class="task-explorer-file-row small" data-testid="task-folder-doc-@doc.Id">
-                                                        @RenderExplorerIcon(docIcon)
-                                                        <button type="button"
-                                                                class="btn btn-link btn-sm p-0 text-decoration-none text-start fw-medium text-truncate flex-grow-1"
-                                                                data-testid="task-folder-doc-open-@doc.Id"
-                                                                @onclick="() => OpenDocumentAsync(doc.Id)">
-                                                            @doc.Title
-                                                        </button>
-                                                        <span class="task-explorer-ext-pill is-doc">@docIcon.BadgeText</span>
-                                                        @if (!string.IsNullOrWhiteSpace(doc.Category))
-                                                        {
-                                                            <span class="badge text-bg-light border text-secondary flex-shrink-0">@doc.Category</span>
-                                                        }
-                                                        <button type="button"
-                                                                class="btn btn-link btn-sm p-0 text-decoration-none flex-shrink-0"
-                                                                @onclick="() => OpenDocumentAsync(doc.Id)">
-                                                            Open
-                                                        </button>
-                                                        <button type="button"
-                                                                class="btn btn-sm text-danger p-0 ms-1 flex-shrink-0"
-                                                                title="Detach documentation from @Task.Name"
-                                                                aria-label="Detach @doc.Title"
-                                                                data-testid="task-folder-doc-unlink-@doc.Id"
-                                                                @onclick="() => UnlinkDocumentAsync(doc.Id)">
-                                                            ×
-                                                        </button>
-                                                    </div>
-                                                }
-                                            </div>
-                                        }
-
-                                        @if (ownAttachments.Count > 0)
-                                        {
-                                            <div class="d-flex flex-column gap-1" data-testid="task-folder-attachments">
-                                                @foreach (var att in ownAttachments)
-                                                {
-                                                    @RenderExplorerAttachmentItem(att, isOwnRootAttachment: true, canDelete: true)
-                                                }
-                                            </div>
+                                            @RenderPhaseTaskNode(rootNode, parentTaskId: 0, depth: 0)
                                         }
                                     </div>
                                 }
                                 else if (Task.Subtasks.Count == 0)
                                 {
                                     <div class="small text-muted px-2 py-1">
-                                        Folder is empty &mdash; add subtasks, upload files, or attach web links below.
+                                        Phase has no tasks yet &mdash; add tasks, subtasks, files, or links below.
                                     </div>
                                 }
                             </div>
@@ -817,7 +687,7 @@
 
                             @* 7. Add full child subtask under current task *@
                             <div class="input-group input-group-sm">
-                                <input type="text" class="form-control" placeholder="Add a subtask (full task)..." aria-label="New subtask text"
+                                <input type="text" class="form-control" placeholder="Add a subtask under @Task.Name..." aria-label="New subtask text"
                                        data-testid="task-detail-add-subtask-input"
                                        @bind="newSubtaskText" @bind:event="oninput"
                                        @onkeydown="HandleSubtaskKeyDown" />
@@ -1010,6 +880,9 @@
     private bool commentsExpanded = true;
     private bool descriptionExpanded;
     private readonly HashSet<int> expandedFolderNodeIds = [];
+    private int? lastFolderFeatureId;
+    private bool addingPhaseTask;
+    private string? newPhaseTaskText;
     private int? addingChildTaskParentId;
     private string? newChildTaskText;
     private int? addingLinkToTaskId;
@@ -1102,11 +975,16 @@
 
         if (freshOpen || taskChanged)
         {
+            var previousExpandedSubtasks = !freshOpen && subtasksExpanded;
+            var samePhaseSwitch = !freshOpen && Task is not null && lastFolderFeatureId == Task.FeatureId;
+
             detailsExpanded = false;
             criteriaExpanded = false;
-            subtasksExpanded = AddSubtaskParentId.HasValue || ExpandSubtasksOnOpen;
+            subtasksExpanded = previousExpandedSubtasks || AddSubtaskParentId.HasValue || ExpandSubtasksOnOpen;
             commentsExpanded = true;
             descriptionExpanded = false;
+            addingPhaseTask = false;
+            newPhaseTaskText = null;
             addingChildTaskParentId = null;
             newChildTaskText = null;
             addingLinkToTaskId = null;
@@ -1118,16 +996,39 @@
             newDocTitle = null;
             newDocCategory = null;
             newDocContent = null;
-            expandedFolderNodeIds.Clear();
+
+            if (!samePhaseSwitch)
+            {
+                expandedFolderNodeIds.Clear();
+            }
+            lastFolderFeatureId = Task?.FeatureId;
+
             if (Task is not null)
             {
-                var initSnapshot = BuildFolderSnapshot();
-                if (initSnapshot is not null && initSnapshot.CurrentFolder.TotalDescendants <= 25)
+                var initPhaseFlow = BuildPhaseFlow();
+                if (initPhaseFlow is not null)
                 {
-                    foreach (var child in initSnapshot.CurrentFolder.Children)
+                    foreach (var ancId in initPhaseFlow.ActiveAncestorIds)
+                        expandedFolderNodeIds.Add(ancId);
+                }
+
+                var initSnapshot = BuildFolderSnapshot();
+                if (initSnapshot is not null)
+                {
+                    if (initSnapshot.CurrentFolder.Children.Count > 0
+                        || initSnapshot.CurrentFolder.Attachments.Count > 0
+                        || initSnapshot.CurrentFolder.Documents.Count > 0)
                     {
-                        if (child.Children.Count > 0 || child.Attachments.Count > 0 || child.Documents.Count > 0)
-                            expandedFolderNodeIds.Add(child.Task.Id);
+                        expandedFolderNodeIds.Add(Task.Id);
+                    }
+
+                    if (initSnapshot.CurrentFolder.TotalDescendants <= 25)
+                    {
+                        foreach (var child in initSnapshot.CurrentFolder.Children)
+                        {
+                            if (child.Children.Count > 0 || child.Attachments.Count > 0 || child.Documents.Count > 0)
+                                expandedFolderNodeIds.Add(child.Task.Id);
+                        }
                     }
                 }
             }
@@ -1887,6 +1788,7 @@
                 Assignee: Task.Assignee,
                 ParentTaskId: Task.Id), actor: "User");
 
+            expandedFolderNodeIds.Add(Task.Id);
             newSubtaskText = null;
             activityRefreshToken++;
             await OnTaskUpdated.InvokeAsync();
@@ -1900,6 +1802,15 @@
 
     // ── Folder Hierarchy & Child Tasks ──
 
+    private TaskPhaseFolderTree? BuildPhaseFlow() =>
+        Task is null
+            ? null
+            : TaskFolderHierarchy.BuildPhaseFlow(
+                Task.Id,
+                AllProjectTasks is { Count: > 0 } ? AllProjectTasks : [Task],
+                Features,
+                ProjectDocuments);
+
     private TaskFolderSnapshot? BuildFolderSnapshot() =>
         Task is null ? null : TaskFolderHierarchy.Build(Task.Id, AllProjectTasks, ProjectDocuments);
 
@@ -1909,26 +1820,33 @@
             expandedFolderNodeIds.Add(taskId);
     }
 
-    private RenderFragment RenderChildTaskFolderNode(TaskFolderNode node, int parentTaskId, int depth) => __builder =>
+    private RenderFragment RenderPhaseTaskNode(TaskFolderNode node, int parentTaskId, int depth) => __builder =>
     {
         var child = node.Task;
+        var isCurrent = Task is not null && child.Id == Task.Id;
         var childDone = child.Status == WorkStatus.Done;
         var isExpanded = expandedFolderNodeIds.Contains(child.Id);
-        var hasExpandable = node.Children.Count > 0 || node.Attachments.Count > 0 || node.Documents.Count > 0;
+        var nodeDocs = node.Documents;
+        var nodeAttachments = isCurrent && (AllProjectTasks is null || AllProjectTasks.Count == 0 || attachments.Count > node.Attachments.Count)
+            ? attachments
+            : node.Attachments;
+        var hasExpandable = node.Children.Count > 0 || nodeAttachments.Count > 0 || nodeDocs.Count > 0;
         var folderIcon = KanbanFlow.Services.TaskFolderIcons.ForTaskFolder(
-            isRoot: false,
+            isRoot: depth == 0,
             isExpanded: isExpanded,
             hasChildren: hasExpandable,
             isDone: childDone);
 
         <div class="task-explorer-node" data-folder-node-id="@child.Id" data-testid="task-child-folder-@child.Id">
-            <div class="task-explorer-row"
+            <div class="task-explorer-row @(isCurrent ? "is-current-task" : "")"
                  draggable="true"
                  data-folder-task-id="@child.Id"
-                 data-folder-parent-id="@parentTaskId">
+                 data-folder-parent-id="@parentTaskId"
+                 data-testid="@(isCurrent ? "task-folder-current" : null)"
+                 aria-current="@(isCurrent ? "true" : null)">
                 <span class="task-explorer-drag-handle"
                       data-folder-drag-handle="@child.Id"
-                      title="Drag up/down to reorder, or drop onto another subtask folder to nest"
+                      title="Drag up/down to reorder, or drop onto another folder or Phase header"
                       aria-hidden="true">⋮⋮</span>
                 @if (hasExpandable)
                 {
@@ -1962,12 +1880,17 @@
                 @RenderExplorerIcon(folderIcon)
 
                 <button type="button"
-                        class="btn btn-link btn-sm p-0 text-start text-decoration-none text-reset fw-medium text-truncate flex-grow-1 @(childDone ? "text-decoration-line-through text-muted" : "")"
-                        title="Open full task details for @child.Name"
+                        class="btn btn-link btn-sm p-0 text-start text-decoration-none text-reset @(isCurrent ? "fw-semibold" : "fw-medium") text-truncate flex-grow-1 @(childDone ? "text-decoration-line-through text-muted" : "")"
+                        title="@(isCurrent ? $"Currently viewing {child.Name}" : $"Open task {child.Name}")"
                         data-testid="task-child-open-@child.Id"
                         @onclick="() => SelectTaskFromFolderAsync(child)">
                     @child.Name
                 </button>
+
+                @if (isCurrent)
+                {
+                    <span class="task-explorer-current-badge" data-testid="task-folder-current-badge">Current</span>
+                }
 
                 @if (node.TotalDescendants > 0)
                 {
@@ -2017,18 +1940,145 @@
                             <path d="M9 5.5a3 3 0 0 0-2.83 4h1.098A2 2 0 0 1 9 6.5h3a2 2 0 1 1 0 4h-1.535a4 4 0 0 1-.82 1H12a3 3 0 1 0 0-6z"/>
                         </svg>
                     </button>
-                    <button type="button"
-                            class="task-explorer-action-btn text-danger"
-                            title="Delete subtask @child.Name"
-                            aria-label="Delete subtask @child.Name"
-                            data-testid="task-child-delete-@child.Id"
-                            @onclick="() => DeleteChildTaskAsync(child)">
-                        <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
-                            <path d="M4.646 4.646a.5.5 0 0 1 .708 0L8 7.293l2.646-2.647a.5.5 0 0 1 .708.708L8.707 8l2.647 2.646a.5.5 0 0 1-.708.708L8 8.707l-2.646 2.647a.5.5 0 0 1-.708-.708L7.293 8 4.646 5.354a.5.5 0 0 1 0-.708"/>
-                        </svg>
-                    </button>
+                    @if (!isCurrent)
+                    {
+                        <button type="button"
+                                class="task-explorer-action-btn text-danger"
+                                title="Delete subtask @child.Name"
+                                aria-label="Delete subtask @child.Name"
+                                data-testid="task-child-delete-@child.Id"
+                                @onclick="() => DeleteChildTaskAsync(child)">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                                <path d="M4.646 4.646a.5.5 0 0 1 .708 0L8 7.293l2.646-2.647a.5.5 0 0 1 .708.708L8.707 8l2.647 2.646a.5.5 0 0 1-.708.708L8 8.707l-2.646 2.647a.5.5 0 0 1-.708-.708L7.293 8 4.646 5.354a.5.5 0 0 1 0-.708"/>
+                            </svg>
+                        </button>
+                    }
                 </div>
             </div>
+
+            @if (isCurrent)
+            {
+                <div class="task-explorer-current-actions" data-testid="task-folder-current-actions">
+                    <label class="btn btn-outline-secondary btn-sm py-0 px-2 mb-0 task-folder-upload-label @(uploadingAttachment ? "disabled" : "")"
+                           title="Upload file attachment into @child.Name">
+                        @if (uploadingAttachment)
+                        {
+                            <span>Uploading…</span>
+                        }
+                        else
+                        {
+                            <span>+ File</span>
+                        }
+                        <InputFile multiple
+                                   class="d-none"
+                                   data-testid="task-attachment-upload-input"
+                                   OnChange="HandleAttachmentUploadAsync" />
+                    </label>
+                    <button type="button"
+                            class="btn btn-sm @(addingLinkToTaskId == child.Id ? "btn-primary" : "btn-outline-secondary") py-0 px-2"
+                            title="Attach a web link to @child.Name"
+                            data-testid="task-link-picker-toggle"
+                            @onclick="() => ToggleAddLinkForm(child.Id)">
+                        + Link
+                    </button>
+                    <button type="button"
+                            class="btn btn-sm @(docPickerOpen ? "btn-primary" : "btn-outline-secondary") py-0 px-2"
+                            data-testid="task-doc-picker-toggle"
+                            @onclick="ToggleDocPicker">
+                        + Doc
+                    </button>
+                    @if (Task is not null && Task.Subtasks.Count > 0)
+                    {
+                        <button type="button"
+                                class="btn btn-sm btn-outline-primary py-0 px-2"
+                                title="Upgrade @Task.Subtasks.Count legacy checklist item(s) to full nested tasks"
+                                data-testid="task-promote-subtasks-button"
+                                disabled="@promotingSubtasks"
+                                @onclick="PromoteLegacySubtasksAsync">
+                            @(promotingSubtasks ? "Upgrading…" : $"Upgrade {Task.Subtasks.Count} checklist items")
+                        </button>
+                    }
+                </div>
+
+                @if (docPickerOpen)
+                {
+                    var linkableDocs = GetLinkableProjectDocuments(nodeDocs);
+                    <div class="border rounded p-2 bg-light d-flex flex-column gap-2 mt-1 ms-4" data-testid="task-doc-picker-panel">
+                        <div class="d-flex gap-1">
+                            <button type="button"
+                                    class="btn btn-sm @(docPickerMode == "link" ? "btn-primary" : "btn-outline-secondary") py-0 px-2"
+                                    data-testid="task-doc-mode-link"
+                                    @onclick='() => docPickerMode = "link"'>
+                                Link existing doc
+                            </button>
+                            <button type="button"
+                                    class="btn btn-sm @(docPickerMode == "create" ? "btn-primary" : "btn-outline-secondary") py-0 px-2"
+                                    data-testid="task-doc-mode-create"
+                                    @onclick='() => docPickerMode = "create"'>
+                                Create &amp; attach new doc
+                            </button>
+                        </div>
+                        @if (docPickerMode == "link")
+                        {
+                            @if (linkableDocs.Count == 0)
+                            {
+                                <div class="small text-muted">No unlinked wiki docs yet. Switch to "Create &amp; attach new doc" to create one.</div>
+                            }
+                            else
+                            {
+                                <div class="input-group input-group-sm">
+                                    <select class="form-select" aria-label="Select project documentation page"
+                                            data-testid="task-doc-link-select"
+                                            @bind="selectedLinkDocId">
+                                        <option value="0">Choose a documentation page...</option>
+                                        @foreach (var doc in linkableDocs)
+                                        {
+                                            <option value="@doc.Id">@doc.Title@(string.IsNullOrWhiteSpace(doc.Category) ? "" : $" ({doc.Category})")</option>
+                                        }
+                                    </select>
+                                    <button type="button"
+                                            class="btn btn-primary"
+                                            data-testid="task-doc-link-button"
+                                            disabled="@(selectedLinkDocId <= 0)"
+                                            @onclick="LinkExistingDocumentAsync">
+                                        Attach
+                                    </button>
+                                </div>
+                            }
+                        }
+                        else
+                        {
+                            <div class="d-flex flex-column gap-1">
+                                <input type="text" class="form-control form-control-sm"
+                                       placeholder="Document title (required)..."
+                                       aria-label="New attached document title"
+                                       data-testid="task-doc-new-title"
+                                       @bind="newDocTitle" @bind:event="oninput" />
+                                <input type="text" class="form-control form-control-sm"
+                                       placeholder="Category (optional, e.g. Runbook, Architecture)..."
+                                       aria-label="New attached document category"
+                                       data-testid="task-doc-new-category"
+                                       @bind="newDocCategory" @bind:event="oninput" />
+                                <textarea class="form-control form-control-sm" rows="2"
+                                          placeholder="Markdown notes or content..."
+                                          aria-label="New attached document content"
+                                          data-testid="task-doc-new-content"
+                                          @bind="newDocContent" @bind:event="oninput"></textarea>
+                                <div class="d-flex justify-content-end gap-1">
+                                    <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2" @onclick="() => docPickerOpen = false">Cancel</button>
+                                    <button type="button"
+                                            class="btn btn-sm btn-primary py-0 px-2"
+                                            data-testid="task-doc-create-button"
+                                            disabled="@string.IsNullOrWhiteSpace(newDocTitle)"
+                                            @onclick="CreateAndLinkDocumentAsync">
+                                        Create &amp; Attach
+                                    </button>
+                                </div>
+                            </div>
+                        }
+                    </div>
+                }
+            }
 
             @if (addingChildTaskParentId == child.Id)
             {
@@ -2060,37 +2110,52 @@
                 <div class="task-explorer-branch mt-1" data-testid="task-child-contents-@child.Id">
                     @foreach (var grandChild in node.Children)
                     {
-                        @RenderChildTaskFolderNode(grandChild, child.Id, depth + 1)
+                        @RenderPhaseTaskNode(grandChild, child.Id, depth + 1)
                     }
-                    @foreach (var doc in node.Documents)
+                    @if (nodeDocs.Count > 0)
                     {
-                        var docIcon = KanbanFlow.Services.TaskFolderIcons.ForDocument();
-                        <div class="task-explorer-file-row small" data-testid="task-child-doc-row-@doc.Id">
-                            @RenderExplorerIcon(docIcon)
-                            <button type="button"
-                                    class="btn btn-link btn-sm p-0 text-decoration-none text-start text-truncate flex-grow-1"
-                                    data-testid="task-child-doc-open-@doc.Id"
-                                    @onclick="() => OpenDocumentAsync(doc.Id)">
-                                @doc.Title
-                            </button>
-                            <span class="task-explorer-ext-pill is-doc">@docIcon.BadgeText</span>
-                            <button type="button"
-                                    class="btn btn-link btn-sm p-0 text-decoration-none flex-shrink-0"
-                                    @onclick="() => OpenDocumentAsync(doc.Id)">
-                                Open
-                            </button>
-                            <button type="button"
-                                    class="btn btn-sm text-danger p-0 ms-1 flex-shrink-0"
-                                    title="Detach @doc.Title from @child.Name"
-                                    aria-label="Detach @doc.Title"
-                                    @onclick="() => UnlinkDocumentFromTaskAsync(child.Id, doc.Id)">
-                                ×
-                            </button>
+                        <div class="d-flex flex-column gap-1" data-testid="@(isCurrent ? "task-folder-docs" : null)">
+                            @foreach (var doc in nodeDocs)
+                            {
+                                var docIcon = KanbanFlow.Services.TaskFolderIcons.ForDocument();
+                                <div class="task-explorer-file-row small" data-testid="@(isCurrent ? $"task-folder-doc-{doc.Id}" : $"task-child-doc-row-{doc.Id}")">
+                                    @RenderExplorerIcon(docIcon)
+                                    <button type="button"
+                                            class="btn btn-link btn-sm p-0 text-decoration-none text-start @(isCurrent ? "fw-medium " : "")text-truncate flex-grow-1"
+                                            data-testid="@(isCurrent ? $"task-folder-doc-open-{doc.Id}" : $"task-child-doc-open-{doc.Id}")"
+                                            @onclick="() => OpenDocumentAsync(doc.Id)">
+                                        @doc.Title
+                                    </button>
+                                    <span class="task-explorer-ext-pill is-doc">@docIcon.BadgeText</span>
+                                    @if (isCurrent && !string.IsNullOrWhiteSpace(doc.Category))
+                                    {
+                                        <span class="badge text-bg-light border text-secondary flex-shrink-0">@doc.Category</span>
+                                    }
+                                    <button type="button"
+                                            class="btn btn-link btn-sm p-0 text-decoration-none flex-shrink-0"
+                                            @onclick="() => OpenDocumentAsync(doc.Id)">
+                                        Open
+                                    </button>
+                                    <button type="button"
+                                            class="btn btn-sm text-danger p-0 ms-1 flex-shrink-0"
+                                            title="Detach @doc.Title from @child.Name"
+                                            aria-label="Detach @doc.Title"
+                                            data-testid="@(isCurrent ? $"task-folder-doc-unlink-{doc.Id}" : null)"
+                                            @onclick="() => UnlinkDocumentFromTaskAsync(child.Id, doc.Id)">
+                                        ×
+                                    </button>
+                                </div>
+                            }
                         </div>
                     }
-                    @foreach (var att in node.Attachments)
+                    @if (nodeAttachments.Count > 0)
                     {
-                        @RenderExplorerAttachmentItem(att, isOwnRootAttachment: false, canDelete: true)
+                        <div class="d-flex flex-column gap-1" data-testid="@(isCurrent ? "task-folder-attachments" : null)">
+                            @foreach (var att in nodeAttachments)
+                            {
+                                @RenderExplorerAttachmentItem(att, isOwnRootAttachment: isCurrent, canDelete: true)
+                            }
+                        </div>
                     }
                 </div>
             }
@@ -2208,6 +2273,11 @@
               aria-hidden="true">
             @switch (icon.Kind)
             {
+                case "phase-folder":
+                    <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor">
+                        <path d="M2.5 3.5a.5.5 0 0 1 0-1h11a.5.5 0 0 1 0 1zm2-2a.5.5 0 0 1 0-1h7a.5.5 0 0 1 0 1zM0 13a1.5 1.5 0 0 0 1.5 1.5h13A1.5 1.5 0 0 0 16 13V6a1.5 1.5 0 0 0-1.5-1.5h-13A1.5 1.5 0 0 0 0 6zm1.5.5A.5.5 0 0 1 1 13V6a.5.5 0 0 1 .5-.5h13a.5.5 0 0 1 .5.5v7a.5.5 0 0 1-.5.5z"/>
+                    </svg>
+                    break;
                 case "task-folder-open" or "subtask-folder-open":
                     <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor">
                         <path d="M1 3.5A1.5 1.5 0 0 1 2.5 2h2.764c.958 0 1.76.56 2.311 1.184C7.985 3.648 8.48 4 9 4h4.5A1.5 1.5 0 0 1 15 5.5v.64c.57.265.94.876.856 1.546l-.64 5.124A2.5 2.5 0 0 1 12.733 15H3.266a2.5 2.5 0 0 1-2.481-2.19l-.64-5.124A1.5 1.5 0 0 1 1 6.14zM2 6h12v-.5a.5.5 0 0 0-.5-.5H9c-.964 0-1.71-.629-2.174-1.154C6.374 3.334 5.82 3 5.264 3H2.5a.5.5 0 0 0-.5.5zm-.367 1a.5.5 0 0 0-.496.562l.64 5.124A1.5 1.5 0 0 0 3.266 14h9.468a1.5 1.5 0 0 0 1.489-1.314l.64-5.124A.5.5 0 0 0 14.367 7z"/>
@@ -2329,8 +2399,10 @@
         subtaskError = null;
         try
         {
-            await TaskSvc.MoveChildTaskAsync(taskId, targetParentTaskId, beforeTaskId, actor: "User");
-            expandedFolderNodeIds.Add(targetParentTaskId);
+            int? newParentId = targetParentTaskId > 0 ? targetParentTaskId : null;
+            await TaskSvc.MoveChildTaskAsync(taskId, newParentId, beforeTaskId, actor: "User");
+            if (newParentId is int pid)
+                expandedFolderNodeIds.Add(pid);
             activityRefreshToken++;
             await OnTaskUpdated.InvokeAsync();
         }
@@ -2381,8 +2453,7 @@
         try
         {
             await ResourceSvc.AddLinkAsync(targetTaskId, newLinkUrl, newLinkTitle, actor: "User");
-            if (Task is not null && targetTaskId != Task.Id)
-                expandedFolderNodeIds.Add(targetTaskId);
+            expandedFolderNodeIds.Add(targetTaskId);
             CancelAddLinkForm();
             activityRefreshToken++;
             await OnTaskUpdated.InvokeAsync();
@@ -2414,8 +2485,7 @@
                 await using var stream = file.OpenReadStream(TaskResourceService.MaxUploadBytes);
                 await ResourceSvc.UploadAttachmentAsync(targetTaskId, file.Name, file.ContentType, stream, actor: "User");
             }
-            if (Task is not null && targetTaskId != Task.Id)
-                expandedFolderNodeIds.Add(targetTaskId);
+            expandedFolderNodeIds.Add(targetTaskId);
             activityRefreshToken++;
             await OnTaskUpdated.InvokeAsync();
         }
@@ -2447,8 +2517,58 @@
         }
     }
 
+    private void ToggleAddPhaseTask()
+    {
+        subtaskError = null;
+        addingPhaseTask = !addingPhaseTask;
+        newPhaseTaskText = null;
+    }
+
+    private void CancelAddPhaseTask()
+    {
+        addingPhaseTask = false;
+        newPhaseTaskText = null;
+    }
+
+    private async Task HandlePhaseTaskKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" && !string.IsNullOrWhiteSpace(newPhaseTaskText))
+            await SavePhaseTaskAsync();
+        else if (e.Key == "Escape")
+            CancelAddPhaseTask();
+    }
+
+    private async Task SavePhaseTaskAsync()
+    {
+        if (Task is null || string.IsNullOrWhiteSpace(newPhaseTaskText))
+            return;
+
+        subtaskError = null;
+        try
+        {
+            await TaskSvc.CreateAsync(new TaskCreate(
+                FeatureId: Task.FeatureId,
+                Name: newPhaseTaskText.Trim(),
+                Status: WorkStatus.Todo,
+                Priority: TaskPriority.Medium,
+                Assignee: Task.Assignee,
+                ParentTaskId: null), actor: "User");
+
+            addingPhaseTask = false;
+            newPhaseTaskText = null;
+            activityRefreshToken++;
+            await OnTaskUpdated.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            subtaskError = ex.Message;
+        }
+    }
+
     private async Task SelectTaskFromFolderAsync(TaskItem targetTask)
     {
+        if (Task is not null && targetTask.Id == Task.Id)
+            return;
         if (OnSelectTask.HasDelegate)
             await OnSelectTask.InvokeAsync(targetTask);
     }
@@ -2595,6 +2715,7 @@
         try
         {
             await ResourceSvc.LinkDocumentAsync(Task.Id, selectedLinkDocId, actor: "User");
+            expandedFolderNodeIds.Add(Task.Id);
             selectedLinkDocId = 0;
             docPickerOpen = false;
             activityRefreshToken++;
@@ -2615,6 +2736,7 @@
         try
         {
             await ResourceSvc.CreateAndLinkDocumentAsync(Task.Id, newDocTitle, newDocCategory, newDocContent, actor: "User");
+            expandedFolderNodeIds.Add(Task.Id);
             newDocTitle = null;
             newDocCategory = null;
             newDocContent = null;
@@ -2662,6 +2784,7 @@
                 return;
 
             await TaskSvc.PromoteSubtasksToChildTasksAsync(projectId, Task.Id, actor: "User");
+            expandedFolderNodeIds.Add(Task.Id);
             activityRefreshToken++;
             await OnTaskUpdated.InvokeAsync();
         }

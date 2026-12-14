@@ -14,6 +14,13 @@ public static class TaskFolderIcons
 {
     public const string LinkContentType = "text/uri-list";
 
+    public static TaskFolderIconInfo ForPhaseFolder(string? phaseColor = null) =>
+        new(
+            "phase-folder",
+            "Phase folder",
+            "PHASE",
+            string.IsNullOrWhiteSpace(phaseColor) ? "#2563eb" : phaseColor);
+
     public static TaskFolderIconInfo ForTaskFolder(
         bool isRoot,
         bool isExpanded,

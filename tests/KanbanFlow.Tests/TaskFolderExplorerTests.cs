@@ -46,6 +46,8 @@ public sealed class TaskFolderExplorerTests
     [Fact]
     public void TaskFolderIcons_FolderStates_DifferentiateRootSubfolderAndLeaf()
     {
+        var phase = TaskFolderIcons.ForPhaseFolder("#7c3aed");
+        var phaseFallback = TaskFolderIcons.ForPhaseFolder();
         var rootOpen = TaskFolderIcons.ForTaskFolder(isRoot: true, isExpanded: true, hasChildren: true, isDone: false);
         var rootClosed = TaskFolderIcons.ForTaskFolder(isRoot: true, isExpanded: false, hasChildren: true, isDone: false);
         var subOpen = TaskFolderIcons.ForTaskFolder(isRoot: false, isExpanded: true, hasChildren: true, isDone: false);
@@ -53,6 +55,10 @@ public sealed class TaskFolderExplorerTests
         var leaf = TaskFolderIcons.ForTaskFolder(isRoot: false, isExpanded: false, hasChildren: false, isDone: false);
         var doc = TaskFolderIcons.ForDocument();
 
+        Assert.Equal("phase-folder", phase.Kind);
+        Assert.Equal("PHASE", phase.BadgeText);
+        Assert.Equal("#7c3aed", phase.ColorHex);
+        Assert.Equal("#2563eb", phaseFallback.ColorHex);
         Assert.Equal("task-folder-open", rootOpen.Kind);
         Assert.Equal("task-folder", rootClosed.Kind);
         Assert.Equal("subtask-folder-open", subOpen.Kind);
@@ -61,6 +67,105 @@ public sealed class TaskFolderExplorerTests
         Assert.Equal("subtask-leaf", leaf.Kind);
         Assert.Equal("wiki-doc", doc.Kind);
         Assert.Equal("DOC", doc.BadgeText);
+    }
+
+    [Fact]
+    public async Task TaskFolderHierarchy_BuildPhaseFlow_ResolvesPhaseAncestrySiblingsAndTopLevelPromotion()
+    {
+        using var factory = new SqliteTestFactory();
+        var storageRoot = Path.Combine(Path.GetTempPath(), $"kf-phase-flow-{Guid.NewGuid():N}");
+        try
+        {
+            var storage = new TaskAttachmentStorage(storageRoot);
+            var taskSvc = new TaskService(factory);
+            var resourceSvc = new TaskResourceService(factory, storage);
+
+            int projectId, parentFeatureId, phaseId, otherPhaseId;
+            await using (var db = factory.CreateDbContext())
+            {
+                var p = new Project { Name = "Phase Flow Project" };
+                var parentFeat = new Feature { Name = "Program Track", Project = p, SortOrder = 1 };
+                db.AddRange(p, parentFeat);
+                await db.SaveChangesAsync();
+
+                var phase = new Feature { Name = "Phase 2: Execution", Project = p, ParentFeatureId = parentFeat.Id, SortOrder = 2 };
+                var otherPhase = new Feature { Name = "Phase 3: Release", Project = p, SortOrder = 3 };
+                db.AddRange(phase, otherPhase);
+                await db.SaveChangesAsync();
+
+                projectId = p.Id;
+                parentFeatureId = parentFeat.Id;
+                phaseId = phase.Id;
+                otherPhaseId = otherPhase.Id;
+            }
+
+            var rootA = await taskSvc.CreateAsync(new TaskCreate(phaseId, "A: First Deliverable", Status: WorkStatus.Done), "tester");
+            var rootB = await taskSvc.CreateAsync(new TaskCreate(phaseId, "B: Second Deliverable"), "tester");
+            var childB1 = await taskSvc.CreateAsync(new TaskCreate(phaseId, "B1: Child Folder", ParentTaskId: rootB.Id), "tester");
+            var grandB1a = await taskSvc.CreateAsync(new TaskCreate(phaseId, "B1a: Deep Leaf", Status: WorkStatus.Done, ParentTaskId: childB1.Id), "tester");
+            var otherPhaseTask = await taskSvc.CreateAsync(new TaskCreate(otherPhaseId, "Other Phase Item"), "tester");
+
+            await resourceSvc.AddLinkAsync(rootA.Id, "https://example.com/spec", "Spec Link", actor: "tester");
+            await resourceSvc.CreateAndLinkDocumentAsync(childB1.Id, "Child Runbook", "Runbook", "# Steps", actor: "tester");
+
+            // Promote grandB1a to top-level inside Phase 2 and place before rootA
+            await taskSvc.MoveChildTaskAsync(grandB1a.Id, newParentTaskId: null, beforeTaskId: rootA.Id, actor: "tester");
+            // Nest grandB1a back under childB1 so ActiveAncestorIds has depth 2
+            await taskSvc.MoveChildTaskAsync(grandB1a.Id, newParentTaskId: childB1.Id, beforeTaskId: 0, actor: "tester");
+
+            await using var readDb = factory.CreateDbContext();
+            var allFeatures = await readDb.Features.Where(f => f.ProjectId == projectId).ToListAsync();
+            var allDocs = await readDb.ProjectDocuments.Where(d => d.ProjectId == projectId).ToListAsync();
+            var allTasks = await readDb.Tasks
+                .Where(t => t.Feature.ProjectId == projectId)
+                .Include(t => t.Attachments)
+                .Include(t => t.DocumentLinks).ThenInclude(l => l.ProjectDocument)
+                .AsSplitQuery()
+                .ToListAsync();
+
+            var tree = TaskFolderHierarchy.BuildPhaseFlow(grandB1a.Id, allTasks, allFeatures, allDocs);
+            Assert.NotNull(tree);
+            Assert.Equal(phaseId, tree!.FeatureId);
+            Assert.Equal("Phase 2: Execution", tree.FeatureName);
+            Assert.Equal(["Program Track"], tree.ParentFeaturePath);
+            Assert.Equal(4, tree.TotalTasks);
+            Assert.Equal(2, tree.CompletedTasks);
+            Assert.Equal(1, tree.TotalAttachments);
+            Assert.Equal(1, tree.TotalDocuments);
+            Assert.Equal([rootB.Id, childB1.Id], tree.ActiveAncestorIds.OrderBy(x => x).ToArray());
+
+            // Other phase's tasks stay excluded from Phase 2 tree
+            Assert.Equal([rootA.Id, rootB.Id], tree.RootTasks.Select(r => r.Task.Id).ToArray());
+            Assert.DoesNotContain(tree.RootTasks, r => r.Task.Id == otherPhaseTask.Id);
+            Assert.Equal([childB1.Id], tree.RootTasks[1].Children.Select(c => c.Task.Id).ToArray());
+            Assert.Equal([grandB1a.Id], tree.RootTasks[1].Children[0].Children.Select(g => g.Task.Id).ToArray());
+
+            // Top-level Phase promotion test: move childB1 directly to Phase root before rootA
+            await taskSvc.MoveChildTaskAsync(childB1.Id, newParentTaskId: null, beforeTaskId: rootA.Id, actor: "tester");
+            await using var verifyDb = factory.CreateDbContext();
+            var reloadedTasks = await verifyDb.Tasks.Where(t => t.Feature.ProjectId == projectId).ToListAsync();
+            var promotedTree = TaskFolderHierarchy.BuildPhaseFlow(childB1.Id, reloadedTasks, allFeatures, allDocs)!;
+            Assert.Equal([childB1.Id, rootA.Id, rootB.Id], promotedTree.RootTasks.Select(r => r.Task.Id).ToArray());
+            Assert.Empty(promotedTree.ActiveAncestorIds);
+        }
+        finally
+        {
+            if (Directory.Exists(storageRoot))
+                Directory.Delete(storageRoot, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void TaskFolderHierarchy_BuildPhaseFlow_HandlesTaskCyclesSafely()
+    {
+        var feat = new Feature { Id = 10, ProjectId = 1, Name = "Cyclic Phase", SortOrder = 1 };
+        var t1 = new TaskItem { Id = 1, FeatureId = 10, Feature = feat, Name = "Task 1", ParentTaskId = 2, SortOrder = 1 };
+        var t2 = new TaskItem { Id = 2, FeatureId = 10, Feature = feat, Name = "Task 2", ParentTaskId = 1, SortOrder = 2 };
+
+        var tree = TaskFolderHierarchy.BuildPhaseFlow(1, [t1, t2], [feat], []);
+        Assert.NotNull(tree);
+        Assert.Equal(2, tree!.TotalTasks);
+        Assert.Contains(tree.RootTasks, r => r.Task.Id == 1);
     }
 
     [Fact]

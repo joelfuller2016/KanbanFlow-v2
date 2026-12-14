@@ -1092,7 +1092,7 @@ window.KanbanFlow = {
 
         var dragState = {
             draggedId: 0,
-            targetParentId: 0,
+            targetParentId: -1,
             beforeTaskId: 0,
             mode: null
         };
@@ -1143,7 +1143,7 @@ window.KanbanFlow = {
             }
 
             dragState.draggedId = draggedId;
-            dragState.targetParentId = 0;
+            dragState.targetParentId = -1;
             dragState.beforeTaskId = 0;
             dragState.mode = null;
 
@@ -1166,7 +1166,7 @@ window.KanbanFlow = {
             var rootHeader = e.target && e.target.closest ? e.target.closest('[data-folder-root-id]') : null;
             if (rootHeader && containerEl.contains(rootHeader)) {
                 var rootId = Number(rootHeader.dataset.folderRootId);
-                if (Number.isInteger(rootId) && rootId > 0) {
+                if (Number.isInteger(rootId) && rootId >= 0) {
                     e.preventDefault();
                     if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
                     clearDropTargetsOnly();
@@ -1185,9 +1185,9 @@ window.KanbanFlow = {
 
             var targetId = Number(row.dataset.folderTaskId);
             var targetParentId = Number(row.dataset.folderParentId);
-            if (!Number.isInteger(targetId) || targetId <= 0 || targetId === dragState.draggedId) {
+            if (!Number.isInteger(targetId) || targetId <= 0 || !Number.isInteger(targetParentId) || targetParentId < 0 || targetId === dragState.draggedId) {
                 clearDropTargetsOnly();
-                dragState.targetParentId = 0;
+                dragState.targetParentId = -1;
                 dragState.mode = null;
                 if (e.dataTransfer) e.dataTransfer.dropEffect = 'none';
                 return;
@@ -1197,7 +1197,7 @@ window.KanbanFlow = {
             var draggedNode = containerEl.querySelector('[data-folder-node-id="' + dragState.draggedId + '"]');
             if (draggedNode && draggedNode.contains(row)) {
                 clearDropTargetsOnly();
-                dragState.targetParentId = 0;
+                dragState.targetParentId = -1;
                 dragState.mode = null;
                 if (e.dataTransfer) e.dataTransfer.dropEffect = 'none';
                 return;
@@ -1237,9 +1237,10 @@ window.KanbanFlow = {
         }, { signal: signal });
 
         containerEl.addEventListener('drop', function (e) {
-            if (!dragState.draggedId || !dragState.mode || !dragState.targetParentId) {
+            if (!dragState.draggedId || !dragState.mode || dragState.targetParentId < 0) {
                 clearIndicators();
                 dragState.draggedId = 0;
+                dragState.targetParentId = -1;
                 return;
             }
 
@@ -1250,11 +1251,11 @@ window.KanbanFlow = {
 
             clearIndicators();
             dragState.draggedId = 0;
-            dragState.targetParentId = 0;
+            dragState.targetParentId = -1;
             dragState.beforeTaskId = 0;
             dragState.mode = null;
 
-            if (taskId > 0 && targetParentId > 0 && taskId !== targetParentId) {
+            if (taskId > 0 && targetParentId >= 0 && (targetParentId === 0 || taskId !== targetParentId)) {
                 dotNetRef.invokeMethodAsync('OnFolderTaskMoved', taskId, targetParentId, beforeTaskId)
                     .catch(function () { /* circuit disconnected */ });
             }
@@ -1263,7 +1264,7 @@ window.KanbanFlow = {
         containerEl.addEventListener('dragend', function () {
             clearIndicators();
             dragState.draggedId = 0;
-            dragState.targetParentId = 0;
+            dragState.targetParentId = -1;
             dragState.beforeTaskId = 0;
             dragState.mode = null;
         }, { signal: signal });
