@@ -173,6 +173,55 @@ public static class SchemaPatcher
     }
 
     /// <summary>
+    /// Ensure optional Story Points on Tasks and velocity forecast settings on Projects exist on
+    /// pre-existing SQLite databases. Idempotent no-op on non-SQLite providers and patched DBs.
+    /// </summary>
+    public static void EnsureEstimationAndVelocitySchema(AppDbContext db)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+
+        if (!db.Database.IsSqlite())
+            return;
+
+        db.Database.OpenConnection();
+        Exception? patchException = null;
+        try
+        {
+            EnsureEstimationAndVelocitySchema(db.Database.GetDbConnection());
+        }
+        catch (Exception ex)
+        {
+            patchException = ex;
+            throw;
+        }
+        finally
+        {
+            try
+            {
+                db.Database.CloseConnection();
+            }
+            catch when (patchException is not null)
+            {
+                // Preserve the patch failure; cleanup is best-effort only on failure path.
+            }
+        }
+    }
+
+    /// <summary>Connection-level worker for <see cref="EnsureEstimationAndVelocitySchema(AppDbContext)"/>.</summary>
+    public static void EnsureEstimationAndVelocitySchema(DbConnection connection)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+
+        using var transaction = connection.BeginTransaction();
+
+        AddColumnIfMissing(connection, transaction, "Tasks", "StoryPoints", "INTEGER NULL");
+        AddColumnIfMissing(connection, transaction, "Projects", "TargetVelocityPointsPerDay", "REAL NULL");
+        AddColumnIfMissing(connection, transaction, "Projects", "IncludeWeekendsInForecast", "INTEGER NOT NULL DEFAULT 0");
+
+        transaction.Commit();
+    }
+
+    /// <summary>
     /// Ensure the memory data model tables (<c>MemoryNodes</c>, <c>Observations</c>,
     /// <c>MemoryRelations</c>) and their indexes exist, and canonicalize legacy project scope keys
     /// with attributed audits. No-op on non-SQLite providers. Opens and closes the context connection.

@@ -59,6 +59,7 @@ public class AppDbContext : DbContext
             e.Property(p => p.SyncDirection).HasDefaultValueSql("0").ValueGeneratedNever();
             e.Property(p => p.SyncEnabled).HasDefaultValueSql("0").ValueGeneratedNever();
             e.Property(p => p.SyncIntervalHours).HasDefaultValueSql("24").ValueGeneratedNever();
+            e.Property(p => p.IncludeWeekendsInForecast).HasDefaultValueSql("0").ValueGeneratedNever();
         });
 
         modelBuilder.Entity<Feature>(e =>

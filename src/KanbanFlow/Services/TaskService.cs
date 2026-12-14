@@ -56,6 +56,7 @@ public sealed class TaskService(
         task.ClaimedAt,
         task.SortOrder,
         task.CompletionOrder,
+        task.StoryPoints,
         task.CompletedAt
     };
 
@@ -1088,7 +1089,7 @@ public sealed class TaskService(
             throw new InvalidOperationException($"Task {taskId} has no feature; cannot resolve project for audit.");
 
         // No-op: caller passed nothing to change (SortOrder / CompletionOrder included — #190).
-        if (dto.Name is null && dto.Description is null && dto.Status is null && dto.Priority is null && dto.Assignee is null && dto.SortOrder is null && dto.CompletionOrder is null && !dto.ClearCompletionOrder && dto.ParentTaskId is null && !dto.ClearParentTask)
+        if (dto.Name is null && dto.Description is null && dto.Status is null && dto.Priority is null && dto.Assignee is null && dto.SortOrder is null && dto.CompletionOrder is null && !dto.ClearCompletionOrder && dto.ParentTaskId is null && !dto.ClearParentTask && dto.StoryPoints is null && !dto.ClearStoryPoints)
             return task;
 
         // Validate up-front so we never do half a mutation. Service is the trust boundary
@@ -1110,6 +1111,8 @@ public sealed class TaskService(
             throw new ValidationException("CompletionOrder must be a finite number.");
         if (dto.ParentTaskId is < 0)
             throw new ValidationException("ParentTaskId must be a non-negative task id.");
+        if (dto.StoryPoints is < ProjectVelocityCalculator.MinStoryPoints or > ProjectVelocityCalculator.MaxStoryPoints)
+            throw new ValidationException($"StoryPoints must be between {ProjectVelocityCalculator.MinStoryPoints} and {ProjectVelocityCalculator.MaxStoryPoints}.");
 
         int? resolvedParentFeatureId = null;
         if (!dto.ClearParentTask && dto.ParentTaskId is > 0 && dto.ParentTaskId != task.ParentTaskId)
@@ -1218,16 +1221,30 @@ public sealed class TaskService(
                 changedFields.Add("ParentTask");
             }
         }
-        else if (dto.ParentTaskId is > 0 && task.ParentTaskId != dto.ParentTaskId.Value)
-        {
-            task.ParentTaskId = dto.ParentTaskId.Value;
-            changedFields.Add("ParentTask");
-            if (resolvedParentFeatureId is int pfId && pfId != task.FeatureId)
+            else if (dto.ParentTaskId is > 0 && task.ParentTaskId != dto.ParentTaskId.Value)
             {
-                task.FeatureId = pfId;
-                changedFields.Add("Feature");
-                await CascadeFeatureToDescendantsAsync(db, task.Id, task.Feature.ProjectId, pfId, DateTime.UtcNow, ct);
+                task.ParentTaskId = dto.ParentTaskId.Value;
+                changedFields.Add("ParentTask");
+                if (resolvedParentFeatureId is int pfId && pfId != task.FeatureId)
+                {
+                    task.FeatureId = pfId;
+                    changedFields.Add("Feature");
+                    await CascadeFeatureToDescendantsAsync(db, task.Id, task.Feature.ProjectId, pfId, DateTime.UtcNow, ct);
+                }
             }
+
+        if (dto.ClearStoryPoints)
+        {
+            if (task.StoryPoints is not null)
+            {
+                task.StoryPoints = null;
+                changedFields.Add("StoryPoints");
+            }
+        }
+        else if (dto.StoryPoints.HasValue && task.StoryPoints != dto.StoryPoints.Value)
+        {
+            task.StoryPoints = dto.StoryPoints.Value;
+            changedFields.Add("StoryPoints");
         }
 
         // All proposed values matched current state → idempotent, skip save + audit.
@@ -1341,6 +1358,7 @@ public sealed class TaskService(
             Assignee = string.IsNullOrWhiteSpace(dto.Assignee) ? null : dto.Assignee.Trim(),
             SortOrder = dto.SortOrder ?? AllocateAppendSortOrder(maxSort),
             CompletionOrder = dto.CompletionOrder,
+            StoryPoints = dto.StoryPoints ?? ProjectVelocityCalculator.MinStoryPoints,
             CompletedAt = status == WorkStatus.Done ? DateTime.UtcNow : null
         };
 
@@ -1389,6 +1407,8 @@ public sealed class TaskService(
             throw new ValidationException("CompletionOrder must be a finite number.");
         if (dto.ParentTaskId is <= 0)
             throw new ValidationException("ParentTaskId must be a positive task id.");
+        if (dto.StoryPoints is < ProjectVelocityCalculator.MinStoryPoints or > ProjectVelocityCalculator.MaxStoryPoints)
+            throw new ValidationException($"StoryPoints must be between {ProjectVelocityCalculator.MinStoryPoints} and {ProjectVelocityCalculator.MaxStoryPoints}.");
     }
 
     public async Task DeleteAsync(int taskId, string? actor, CancellationToken ct = default)

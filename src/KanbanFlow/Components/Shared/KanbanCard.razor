@@ -21,6 +21,12 @@
                           title="Step #@CompletionRank.Value in completion order"
                           data-testid="board-card-@Task.Id-completion-rank">#@CompletionRank.Value</span>
                 }
+                @if (EffectiveStoryPoints is int sp && sp > 0)
+                {
+                    <span class="badge rounded-pill board-card-sp-pill flex-shrink-0"
+                          title="Story points (@sp pts)"
+                          data-testid="board-card-@Task.Id-story-points">@sp pts</span>
+                }
             </div>
             <div class="d-flex align-items-center gap-1 flex-shrink-0 ms-auto">
                 @if (HasIncompleteBlockers)
@@ -110,6 +116,7 @@
     [Parameter, EditorRequired] public TaskItem Task { get; set; } = default!;
     [Parameter] public int? CompletionRank { get; set; }
     [Parameter] public bool ShowCompletionRank { get; set; } = true;
+    [Parameter] public int? EffectiveStoryPoints { get; set; }
     [Parameter] public string? PhaseColor { get; set; }
     [Parameter] public string? ParentTaskName { get; set; }
     [Parameter] public EventCallback<TaskItem> OnToggleTaskDone { get; set; }

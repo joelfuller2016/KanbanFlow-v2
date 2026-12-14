@@ -18,6 +18,14 @@ public class Project
     public DateTime? LastSyncedAtUtc { get; set; }
     public string? LastSyncSummary { get; set; }
     public string? LastSyncError { get; set; }
+    /// <summary>
+    /// Optional planned team velocity in Story Points completed per workday. Null uses dynamically measured velocity (or baseline when 0 tasks are completed).
+    /// </summary>
+    public double? TargetVelocityPointsPerDay { get; set; }
+    /// <summary>
+    /// When true, timeline forecasts count weekends (7-day weeks); otherwise Mon-Fri workdays (5-day weeks).
+    /// </summary>
+    public bool IncludeWeekendsInForecast { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 

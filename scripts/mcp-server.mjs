@@ -101,7 +101,7 @@ const GUIDE_SECTIONS = {
   - Single-file SQLite database (\`KANBANFLOW_DB_PATH\`) served at \`http://127.0.0.1:5123\` by a .NET 10 Blazor Interactive Server application, Minimal REST API (\`/api/*\`, OpenAPI at \`/openapi/v1.json\`), native HTTP MCP (\`POST /mcp\`), and stdio Node MCP wrapper (\`scripts/mcp-server.mjs\`).
 - **Web UI Routes**
   - \`/\` -> Portfolio dashboard showing projects, completion %, active claims, next recommended task, and project creation.
-  - \`/project/{id}\` -> Workspace defaulting to \`?view=board\`, or \`?view=docs&doc={docId}\` for the nested Documentation Wiki, plus URL-persisted filters (\`?q=&priority=&assignee=&claimedBy=&hideDone=&showSubtasks=true\`).
+  - \`/project/{id}\` -> Main project workspace defaulting to \`?view=board\`, \`?view=timeline\` (Story Points & developer velocity forecast), or \`?view=docs&doc={docId}\`, with an always-visible top Velocity & Timeline ribbon.
   - \`/ideas\`, \`/ideas/board\`, \`/ideas/workspace/{Kind}/{SourceId}\` -> Pre-project idea inbox, gallery, persistent whiteboard canvas, checkpoints, and plan publication.
   - \`/memory\` -> Read-only Decision & Memory Map over hybrid FTS5 + semantic vector knowledge graph (\`900\` source cap; \`80\` rendered nodes / \`320\` edges).
   - \`/settings\` -> DB health diagnostics, LLM/embedding checks, and in-app test runner.
@@ -110,7 +110,8 @@ const GUIDE_SECTIONS = {
   - **Visual Rules**: Card borders match parent Phase accent color; top-left pill shows global \`#step\` rank; top-right pill strictly enforces severity palette (\`Critical\`=Red only, \`High\`=Yellow, \`Medium\`=Blue, \`Low\`=Gray). Nested subtasks (\`ParentTaskId != null\`) stay hidden off the board by default until \`Subtasks (N)\` (\`?showSubtasks=true\`) is toggled.
   - **Outline-to-Board Feedback**: Hovering an outline item highlights its Phase/Task/Step hierarchy chain without duplicate cards and boosts shadow + border weight on the matching board card.
   - **Task-as-Folder Explorer**: Each task detail drawer supports stretchable left-border panel width and bottom description-border height (persisted in \`localStorage\`, double-click to reset), collapsible whole-section and per-item \`Comments & History\` timeline summaries, and an always-on Phase-to-Subtasks File-Explorer hierarchy rooted at the parent Phase/Feature (\`task-folder-phase\`, with active \`Current\` highlight, 1-click intra-phase navigation across sibling tasks/subtasks, unlimited-depth child subtasks, 3-zone drag-and-drop reorder/nesting/Phase-promotion, distinct SVG icons by node/filetype/web-link, ancestor resource inheritance, inline attachments \`<= 25 MB\` via \`/api/tasks/{id}/attachments\`, \`http\`/\`https\` web links \`/api/tasks/{id}/links\`, and linked Wiki docs \`/api/tasks/{id}/documents\`).
-  - **Executive & Technical Plan Export**: \`GET /api/projects/{id}/export-plan\` (\`format=html|download-html|pdf\`, \`detail=executive|full\`, \`order=completion|board\`, plus optional \`systemMap\`, \`mainDiagram\`, \`dbMigration\`, and \`legends\`).`,
+  - **Executive & Technical Plan Export**: \`GET /api/projects/{id}/export-plan\` (\`format=html|download-html|pdf\`, \`detail=executive|full\`, \`order=completion|board\`, plus dynamic Story Points KPIs, inline SVG velocity forecast, Phase Target Windows, and optional \`systemMap\`, \`mainDiagram\`, \`dbMigration\`, and \`legends\`).
+  - **Dynamic Velocity & Forecast API**: \`GET /api/projects/{id}/velocity\` and \`PATCH /api/projects/{id}/velocity\` compute Story Points (\`min 3\` per leaf task, parent rollup without double counting), measured completion velocity (\`pts/day\`), forecast curve, and sequential Phase windows.`,
 
   planning: `## How a Project Plan Is Designed in KanbanFlow
 - **Core Principle (One Graph, Two Audiences)**
@@ -139,6 +140,8 @@ const GUIDE_SECTIONS = {
   - **Full Nested Subtask (\`create_task(..., parentTaskId)\` / \`POST /api/tasks/{id}/child-tasks\`)**: Any concrete work step or sub-deliverable needing status, priority, description, files, web links, wiki docs, comments, or nested children (still 1-click checkable and draggable in the File-Explorer tree).
   - **Acceptance Criterion (\`create_acceptance_criterion\`)**: Binary pass/fail Definition-of-Done condition that blocks moving the task to \`Done\` until checked off or explicitly overridden.
   - **Legacy Checklist (\`Subtask\` rows)**: Upgrade existing legacy checklist items into full nested tasks via \`POST /api/tasks/{id}/promote-subtasks\` or \`POST /api/projects/{id}/promote-subtasks\`.
+- **Story Points (\`storyPoints\`, min \`3\`) & Velocity Estimation**
+  - Assign Fibonacci estimates (\`3, 5, 8, 13, 21\`, or \`3..1000\`) to leaf tasks/subtasks (unset leaves default to \`3\` pts). Parent tasks roll up child subtasks automatically without double counting.
 - **File-Explorer Folder Resources, Ordering, Claims & Comments**
   - Upload files via \`POST /api/tasks/{id}/attachments\` (\`<= 25 MB\`), attach validated \`http\`/\`https\` links via \`POST /api/tasks/{id}/links\`, and link Wiki pages via \`POST /api/tasks/{id}/documents\`; attach shared items on the parent folder so descendants inherit automatically via \`GET /api/tasks/{id}/folder\`.
   - Keep \`Assignee\` as durable owner, use \`claim_task\`/\`release_task\` for active worker locks, set \`completionOrder\` for roadmap sequence vs. \`sortOrder\` for board/folder order, and log updates with \`Note\`, \`Decision\`, \`Question\`, \`Blocked\`, \`Handoff\`, or \`Verification\` comments.`,
@@ -158,7 +161,8 @@ const GUIDE_SECTIONS = {
 - **Orientation & Ranking**
   - \`list_projects\`, \`get_project\`, \`get_project_context(projectId)\`, \`get_project_board(projectId)\`, \`get_next_tasks(projectId, limit?)\` (clamped 1..50).
 - **Task & Folder Hierarchy Mutations**
-  - \`create_feature\`, \`create_task\` (supports \`completionOrder\` and \`parentTaskId\`), \`update_task\`, \`reassign_task\`, \`delete_task\`, \`create_subtask\`, \`create_dependency\`, \`project_github_issue\`.
+  - \`create_feature\`, \`create_task\` (supports \`completionOrder\`, \`parentTaskId\`, \`storyPoints\`), \`update_task\` (supports \`storyPoints\`, \`clearStoryPoints\`), \`reassign_task\`, \`delete_task\`, \`create_subtask\`, \`create_dependency\`, \`project_github_issue\`.
+  - Velocity & Timeline REST endpoints: \`GET /api/projects/{id}/velocity\` and \`PATCH /api/projects/{id}/velocity\`.
   - REST Folder & Tree operations: \`POST /api/tasks/{id}/child-tasks\`, \`PATCH /api/tasks/{id}/move-in-folder\`, \`POST /api/tasks/{id}/links\`, \`/api/tasks/{id}/attachments\`, \`/api/tasks/{id}/documents\`, \`/api/tasks/{id}/folder\`, and \`POST /api/projects/{id}/promote-subtasks\`.
 - **Definition of Done & Acceptance Criteria**
   - \`list_acceptance_criteria\`, \`create_acceptance_criterion\` (<= 1000 chars), \`update_acceptance_criterion\`, \`mark_acceptance_criterion_done\`. Tasks with open criteria require completion or an explicit \`overrideReason\` in \`update_task_status\`.
@@ -492,6 +496,7 @@ const tools = [
         sortOrder: { type: "number", description: "Optional finite task rank within the column; may be fractional." },
         completionOrder: { type: "number", description: "Optional finite execution/completion order rank (decoupled from board sortOrder)." },
         parentTaskId: { type: "integer", minimum: 1, description: "Optional parent task id in the same feature for nested child subtasks." },
+        storyPoints: { type: "integer", minimum: 3, description: "Optional developer story points estimate (minimum 3; defaults to 3)." },
         actor: { type: "string", description: "Optional actor label recorded in the audit trail (default 'mcp-agent')." }
       },
       required: ["featureId", "name"]
@@ -521,7 +526,9 @@ const tools = [
         completionOrder: { type: "number", description: "Optional finite execution/completion order rank (decoupled from board sortOrder)." },
         clearCompletionOrder: { type: "boolean", description: "Set true to clear explicit completionOrder back to automatic dependency ordering." },
         parentTaskId: { type: "integer", minimum: 0, description: "Optional parent task id to nest under (0 removes parent)." },
-        clearParentTask: { type: "boolean", description: "Set true to promote a nested subtask back to top level." }
+        clearParentTask: { type: "boolean", description: "Set true to promote a nested subtask back to top level." },
+        storyPoints: { type: "integer", minimum: 3, description: "Optional developer story points estimate (minimum 3)." },
+        clearStoryPoints: { type: "boolean", description: "Set true to clear explicit story points back to baseline/child rollup." }
       },
       required: ["taskId", "name"]
     }
@@ -1694,6 +1701,7 @@ async function callTool(toolName, args) {
           sortOrder: optionalFiniteNumber(args, "sortOrder"),
           completionOrder: optionalFiniteNumber(args, "completionOrder"),
           parentTaskId: optionalInt(args, "parentTaskId", { min: 1 }),
+          storyPoints: optionalInt(args, "storyPoints", { min: 3 }),
           // Actor is optional and defaults to "mcp-agent", mirroring the native tool (F2 parity fix).
           actor: optionalString(args, "actor")?.trim() || "mcp-agent"
         }
@@ -1715,7 +1723,9 @@ async function callTool(toolName, args) {
           completionOrder: optionalFiniteNumber(args, "completionOrder"),
           clearCompletionOrder: args.clearCompletionOrder === true ? true : undefined,
           parentTaskId: optionalInt(args, "parentTaskId", { min: 0 }),
-          clearParentTask: args.clearParentTask === true ? true : undefined
+          clearParentTask: args.clearParentTask === true ? true : undefined,
+          storyPoints: optionalInt(args, "storyPoints", { min: 3 }),
+          clearStoryPoints: args.clearStoryPoints === true ? true : undefined
         }
       });
     case "delete_task": {

@@ -43,6 +43,7 @@ public sealed class ProjectPlanReportBuilder(IMarkdownRenderer markdownRenderer)
             blockedTaskIds);
 
         var overall = progressReport.Project;
+        var velocity = ProjectVelocityCalculator.Calculate(project, features, allTasks, DateOnly.FromDateTime(timestamp));
         var remainingCount = Math.Max(0, overall.Total - overall.Completed);
         var audience = string.IsNullOrWhiteSpace(options.Audience) ? "Executive Leadership" : options.Audience.Trim();
         var isExec = options.IsExecutiveMode;
@@ -208,14 +209,14 @@ public sealed class ProjectPlanReportBuilder(IMarkdownRenderer markdownRenderer)
                 background: #ffffff;
             }
             .status-ledger td {
-                width: 20%;
-                padding: 9px 12px;
+                width: 14.285%;
+                padding: 8px 9px;
                 border-right: 1px solid #e5e7eb;
                 vertical-align: top;
             }
             .status-ledger td:last-child { border-right: 0; }
             .ledger-label {
-                font-size: 7.8pt;
+                font-size: 7.4pt;
                 font-weight: 600;
                 text-transform: uppercase;
                 letter-spacing: 0.04em;
@@ -224,7 +225,7 @@ public sealed class ProjectPlanReportBuilder(IMarkdownRenderer markdownRenderer)
             }
             .ledger-val {
                 font-family: Georgia, Cambria, "Times New Roman", serif;
-                font-size: 14.5pt;
+                font-size: 13pt;
                 font-weight: 700;
                 color: var(--ink-strong);
                 line-height: 1.15;
@@ -515,7 +516,19 @@ public sealed class ProjectPlanReportBuilder(IMarkdownRenderer markdownRenderer)
             </header>
             """);
 
-        // At-a-Glance Status Summary Ledger (percent complete, NO progress bars)
+        var projectedFinishDisplay = velocity.RemainingPoints == 0
+            ? "Complete"
+            : velocity.ProjectedCompletionDate?.ToString("MMM d, yyyy", CultureInfo.InvariantCulture) ?? "TBD";
+        var projectedFinishSub = velocity.RemainingPoints == 0
+            ? "All scope delivered"
+            : $"{velocity.EstimatedWorkdaysRemaining} {(velocity.IncludeWeekendsInForecast ? "calendar days" : "workdays")} left";
+        var scheduleModeLabel = velocity.IncludeWeekendsInForecast ? "7-day week" : "Mon–Fri workdays";
+        var measuredPaceNote = velocity.MeasuredPointsPerDay is > 0 and var mp
+            ? $" · Measured pace: {mp:0.##} pts/day"
+            : string.Empty;
+        var forecastSvg = VelocitySvgRenderer.RenderForecastChartSvg(velocity, 860, 230);
+
+        // At-a-Glance Status Summary Ledger (percent complete + story points + velocity, NO static bars)
         sb.Append($"""
             <table class="status-ledger" aria-label="Project Status Summary" data-testid="report-kpi-grid">
                 <tbody>
@@ -541,19 +554,38 @@ public sealed class ProjectPlanReportBuilder(IMarkdownRenderer markdownRenderer)
                             <div class="ledger-sub">Pending earlier steps</div>
                         </td>
                         <td>
-                            <div class="ledger-label">Remaining Work</div>
-                            <div class="ledger-val">{remainingCount}</div>
-                            <div class="ledger-sub">Open milestones</div>
+                            <div class="ledger-label">Story Points</div>
+                            <div class="ledger-val">{velocity.CompletedPoints} / {velocity.TotalPoints}</div>
+                            <div class="ledger-sub">{velocity.RemainingPoints} pts remaining · {velocity.PercentPointsComplete:0.#}%</div>
+                        </td>
+                        <td>
+                            <div class="ledger-label">Delivery Velocity</div>
+                            <div class="ledger-val" style="color: var(--active);">{velocity.EffectivePointsPerDay:0.##} pts/d</div>
+                            <div class="ledger-sub">{Esc(velocity.VelocitySource)} · {scheduleModeLabel}</div>
+                        </td>
+                        <td>
+                            <div class="ledger-label">Projected Finish</div>
+                            <div class="ledger-val" style="color: var(--done);">{Esc(projectedFinishDisplay)}</div>
+                            <div class="ledger-sub">{Esc(projectedFinishSub)}</div>
                         </td>
                     </tr>
                 </tbody>
             </table>
+            <section data-testid="report-velocity-forecast" style="margin-bottom: 18px; border: 1px solid var(--line); border-radius: 6px; padding: 12px 14px; background: #ffffff; page-break-inside: avoid;">
+                <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 8px;">
+                    <h2 style="margin: 0; font-size: 11.5pt; color: var(--ink-strong);">Delivery Pace &amp; Projected Timeline</h2>
+                    <span style="font-size: 8.5pt; color: var(--subtle);">
+                        {velocity.CompletedPoints} of {velocity.TotalPoints} story points done ({velocity.RemainingPoints} remaining) · Planning pace: {velocity.EffectivePointsPerDay:0.##} pts/day ({Esc(velocity.VelocitySource)}, {scheduleModeLabel}){measuredPaceNote} · {remainingCount} open milestone(s)
+                    </span>
+                </div>
+                {forecastSvg}
+            </section>
             """);
 
         // Section 1: Executive Summary
         if (options.IncludeExecutiveSummary)
         {
-            AppendExecutiveSummary(sb, project, features, allTasks, completionRanks, statusById, progressReport, options);
+            AppendExecutiveSummary(sb, project, features, allTasks, completionRanks, statusById, progressReport, velocity, options);
         }
 
         // Section 2: Project Plan by Phase
@@ -594,6 +626,7 @@ public sealed class ProjectPlanReportBuilder(IMarkdownRenderer markdownRenderer)
         Dictionary<int, int> completionRanks,
         Dictionary<int, WorkStatus> statusById,
         ProjectProgressReport progressReport,
+        ProjectVelocitySnapshot velocity,
         ProjectPlanExportOptions options)
     {
         sb.Append("""
@@ -620,10 +653,12 @@ public sealed class ProjectPlanReportBuilder(IMarkdownRenderer markdownRenderer)
                 <table class="plan-table" data-testid="report-phase-rollup">
                     <thead>
                         <tr>
-                            <th style="width: 26%;">Phase</th>
-                            <th style="width: 44%;">Summary of Work</th>
-                            <th style="width: 17%;">Percent Complete</th>
-                            <th style="width: 13%;">Status</th>
+                            <th style="width: 22%;">Phase</th>
+                            <th style="width: 32%;">Summary of Work</th>
+                            <th style="width: 14%;">Story Points</th>
+                            <th style="width: 12%;">Percent Complete</th>
+                            <th style="width: 11%;">Target Window</th>
+                            <th style="width: 9%;">Status</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -632,6 +667,18 @@ public sealed class ProjectPlanReportBuilder(IMarkdownRenderer markdownRenderer)
             foreach (var f in topFeatures)
             {
                 var p = progressReport.ByFeatureId.TryGetValue(f.Id, out var fp) ? fp : ProjectProgress.Empty;
+                var pv = velocity.PhaseTimelines.FirstOrDefault(pt => pt.FeatureId == f.Id);
+                var ptsDisplay = pv is not null
+                    ? $"<strong>{pv.CompletedPoints}/{pv.TotalPoints}</strong> <span style=\"color: var(--muted);\">pts</span>"
+                    : "—";
+                var windowDisplay = pv switch
+                {
+                    null => "—",
+                    { RemainingPoints: 0 } => "Complete",
+                    { ProjectedStartDate: DateOnly ps, ProjectedEndDate: DateOnly pe } =>
+                        $"{ps.ToString("MMM d", CultureInfo.InvariantCulture)}–{pe.ToString("MMM d", CultureInfo.InvariantCulture)}",
+                    _ => $"{Math.Ceiling(pv.EstimatedWorkdays):0}d"
+                };
                 var health = p.Total > 0 && p.Completed == p.Total ? ("Complete", "status-done")
                     : p.InProgress > 0 ? ("Active", "status-active")
                     : p.Blocked > 0 && p.Blocked == (p.Total - p.Completed) ? ("Waiting on Prerequisites", "status-blocked")
@@ -641,7 +688,9 @@ public sealed class ProjectPlanReportBuilder(IMarkdownRenderer markdownRenderer)
                         <tr>
                             <td><strong>{Esc(f.Name)}</strong></td>
                             <td>{Esc(string.IsNullOrWhiteSpace(f.Description) ? "—" : f.Description)}</td>
+                            <td>{ptsDisplay}</td>
                             <td><strong>{p.PercentComplete:0.#}%</strong> <span style="color: var(--muted);">({p.Completed} of {p.Total})</span>{(p.Blocked > 0 ? $"<br /><small style=\"color: var(--blocked);\">{p.Blocked} waiting on prerequisites</small>" : "")}</td>
+                            <td>{Esc(windowDisplay)}</td>
                             <td><span class="status-text {health.Item2}">{health.Item1}</span></td>
                         </tr>
                     """);

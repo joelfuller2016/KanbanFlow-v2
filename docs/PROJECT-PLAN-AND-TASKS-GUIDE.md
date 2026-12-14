@@ -91,7 +91,7 @@ Before handing a plan to stakeholders or execution teams:
 1. Attach clear binary **Acceptance Criteria** to every top-level milestone so no card closes (`Done`) accidentally before proof is verified.
 2. Run **Export → HTML Print Preview** (`detail=executive`, `order=completion`) and verify:
    - Every milestone displays a crisp, human-readable non-technical summary (no raw SQL or CLI flags leaking into executive overview lines).
-   - Completion percentages, phase rollups, and active blockers make immediate sense to non-technical VPs.
+   - Completion percentages, dynamic Story Points, measured/planned velocity (`pts/day`), projected completion date, phase target windows, and active blockers make immediate sense to non-technical VPs without static progress bars.
    - If the project includes architecture diagrams in the export (`systemMap=true`), verify every component legend explains *what each node does* in plain language.
 
 ---
@@ -160,6 +160,17 @@ KanbanFlow enforces a strict visual severity palette on cards and explorer badge
 #### `CompletionOrder` vs. `SortOrder`
 - Set **`CompletionOrder`** when defining project roadmap order across phases (`#1, #2, #3, …`).
 - Let **`SortOrder`** manage visual column placement (dragged on the Board) and sibling order inside a parent task folder (dragged in the File-Explorer tree).
+
+#### Story Points (`min 3`) & Dynamic Velocity Forecasting
+- **Enforced Minimum & Fibonacci Scale**: Every task or subtask carries at least **`3` Story Points** (`3, 5, 8, 13, 21` quick-picks or custom `3..1000`; unset leaf tasks default to baseline `3` pts).
+  - **`3 pts`**: Focused single-component update, targeted configuration check, or small standalone task.
+  - **`5 pts`**: Standard multi-step feature/integration task, script + tests, or environment provisioning milestone.
+  - **`8 pts`**: Complex cross-service integration, multi-dependency cutover step, or involved validation workflow.
+  - **`13+ pts`**: Large leaf deliverable spanning multiple tiers (prefer splitting into child subtasks sized `3–8 pts` each).
+- **Zero Double-Counting Rollup**: Always size **leaf subtasks** rather than manually inflating parent cards; when child subtasks exist, KanbanFlow automatically rolls their sum up to parent milestones (`IsRolledUpFromChildren`) on board cards, in the task detail drawer, in the **`Timeline`** tab, and in plan exports.
+- **Measured vs. Planned Velocity (`GET` / `PATCH /api/projects/{id}/velocity`)**:
+  - KanbanFlow dynamically computes **Measured Velocity** (`pts/day`) from task `CompletedAt` timestamps, alongside a **7-day trailing average**, **active-day average**, **daily velocity bar chart**, and **projected finish forecast curve**.
+  - Set `TargetVelocityPointsPerDay` (`>= 0.25`) or toggle `IncludeWeekendsInForecast` (`Mon–Fri` workdays vs. `7-day week`) in the **`Timeline`** tab (`?view=timeline`) or via `PATCH /api/projects/{id}/velocity`—no hardcoded velocity or static dates are ever stored.
 
 ---
 

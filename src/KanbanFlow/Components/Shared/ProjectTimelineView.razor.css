@@ -1,0 +1,110 @@
+.timeline-view {
+    flex: 1 1 auto;
+    overflow-y: auto;
+    padding: 1rem 1.25rem 1.5rem;
+    background: #f8fafc;
+    display: flex;
+    flex-direction: column;
+    gap: .85rem;
+}
+
+.timeline-header-row {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: .75rem;
+}
+
+.timeline-kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
+    gap: .65rem;
+}
+
+.timeline-kpi-card {
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: .5rem;
+    padding: .65rem .8rem;
+}
+
+.timeline-kpi-card-highlight {
+    border-color: #99f6e4;
+    background: #f0fdfa;
+}
+
+.timeline-kpi-label {
+    font-size: .7rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: .04em;
+    color: #64748b;
+    margin-bottom: .15rem;
+}
+
+.timeline-kpi-value {
+    font-size: 1.25rem;
+    font-weight: 700;
+    line-height: 1.2;
+    font-variant-numeric: tabular-nums;
+    color: #0f172a;
+}
+
+.timeline-kpi-sub {
+    font-size: .72rem;
+    color: #64748b;
+    margin-top: .2rem;
+}
+
+.timeline-slider-group {
+    flex: 1 1 310px;
+    min-width: 260px;
+}
+
+.timeline-charts-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+    gap: .85rem;
+}
+
+.timeline-phase-header {
+    width: 100%;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .45rem;
+    padding: .55rem .85rem;
+    background: #f8fafc;
+    border: 0;
+    border-left: 4px solid var(--kf-phase-color, #2563eb);
+    text-align: left;
+    cursor: pointer;
+}
+
+.timeline-phase-header:hover {
+    background: #f1f5f9;
+}
+
+.timeline-phase-chevron {
+    color: #64748b;
+    width: 14px;
+    text-align: center;
+}
+
+.timeline-task-table {
+    font-size: .82rem;
+}
+
+.timeline-task-table th {
+    font-size: .72rem;
+    text-transform: uppercase;
+    letter-spacing: .03em;
+    color: #475569;
+}
+
+@media (max-width: 1100px) {
+    .timeline-charts-grid {
+        grid-template-columns: 1fr;
+    }
+}

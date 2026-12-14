@@ -33,7 +33,8 @@ Every feature in KanbanFlow reads and writes one shared SQLite graph through thr
 | Route | Component | Purpose |
 |---|---|---|
 | `/` | `Home.razor` | Portfolio home showing all projects, completion percentages, active claims, next recommended task, and project creation |
-| `/project/{id}` | `ProjectView.razor` | Main project workspace defaulting to `?view=board` |
+| **`/project/{id}`** | `ProjectView.razor` | Main project workspace defaulting to `?view=board`, displaying the top **Velocity & Timeline Ribbon** across all tabs |
+| `/project/{id}?view=timeline` | `ProjectView.razor` + `ProjectTimelineView.razor` | Story Points sizing matrix (min 3), measured vs. target developer velocity controls, SVG burndown/forecast & daily velocity charts, and sequential phase windows |
 | `/project/{id}?view=docs&doc={docId}` | `ProjectView.razor` + `ProjectDocsWiki.razor` | Project Documentation Wiki with nested folders, outline docs, and safe local asset rendering |
 | `/ideas` | `IdeaGallery.razor` | Visual gallery of pre-project ideas and interactive whiteboard canvases |
 | `/ideas/board` | `Ideas.razor` | Status-column Kanban board for triaging ideas before promoting them into Projects |
@@ -56,7 +57,8 @@ Opening `/project/{id}` presents a collapsible desktop-first workspace so the ac
     - Toggle **Steps** to expand or collapse nested subtasks beneath tasks.
   - **Hierarchy Hover Feedback**: Hovering any Phase, Task, or Step in the outline highlights the entire parent chain in the outline without duplicate hover cards, increases the shadow and border thickness on the matching board card, and hovering a step inside a task popup highlights both the card and that step.
   - Clicking **`‹‹`** collapses the entire outline pane; state persists in `localStorage`.
-- **Collapsible Secondary Header Menu**: Top controls (view switch `Board | Docs`, board filter bar, `Subtasks (N)` toggle, Project Settings, External Sync, Export Plan, Requirements, Requests, and AI Tools) tuck cleanly into a toggleable secondary drawer (`project-header-menu`) so the Kanban columns remain front and center.
+- **Collapsible Secondary Header Menu**: Top controls (view switch `Board | Timeline | Docs`, board filter bar, `Subtasks (N)` toggle, Project Settings, External Sync, Export Plan, Requirements, Requests, and AI Tools) tuck cleanly into a toggleable secondary drawer (`project-header-menu`) so the Kanban columns remain front and center.
+- **Always-Visible Top Velocity & Timeline Ribbon**: Displays dynamic Story Points completed vs. total, remaining points, active developer velocity (`pts/day`, showing `Measured`, `Planned`, or `Baseline`), estimated workdays remaining, projected finish date, and a 1-click jump to **`Timeline & Velocity →`** (`?view=timeline`) directly above the main workspace.
 
 ---
 
@@ -73,6 +75,7 @@ Every card (`KanbanCard`) uses a strict visual code so managers and engineers ca
 | **Left / Outer Border Color** | Parent **Phase / Feature** | Deterministically assigned per Phase across both Outline and Board |
 | **Top-Left Pill (`#1`, `#2`, …)** | Global **Execution Step Rank** | Derived from `CompletionOrder` and dependency topological order across top-level tasks |
 | **Top-Right Pill** | **Severity / Priority** | Strict color discipline: **`Critical` = Red ONLY**, **`High` = Yellow**, **`Medium` = Blue**, **`Low` = Gray**; all other badges remain neutral |
+| **Bottom Card Story Points Pill (`X pts`)** | **Story Points Estimate** | Neutral badge showing effective Story Points (`min 3`; automatically rolled up from nested subtasks when present, zero double-counting) |
 | **Neutral Subtask Parent Pill (`↳ Parent Name`)** | Parent task context | Shown when **`Subtasks (N)`** toggle is enabled to inspect nested child tasks on the board |
 
 ### URL-Persisted Filtering & Default Board Declutter
@@ -199,7 +202,7 @@ Open **Export** from the Project Outline or secondary menu (or call `GET /api/pr
 | **`format`** | `html` · `download-html` · `pdf` | Interactive print-ready preview in browser, downloadable standalone HTML, or headless Chromium PDF |
 | **`detail`** | `executive` · `full` | **Executive** renders clean plain-English `### Overview` summaries written for leadership; **Full** appends `### Technical Details & Workflow`, nested subtasks, and acceptance criteria |
 | **`order`** | `completion` · `board` | Follows execution step sequence (`#1, #2, …`) or Kanban column order |
-| **Report Sections** | `summary`, `phaseRollup`, `blockers`, `tasks`, `plainSummaries` | Includes executive summary header, percent-complete figures (plain numeric metrics without noisy static progress bars), phase rollup tables, and active blockers / priority next steps |
+| **Report Sections** | `summary`, `phaseRollup`, `blockers`, `tasks`, `plainSummaries` | Includes executive summary header, percent-complete + dynamic Story Points, active velocity & projected finish KPIs (plain numeric metrics without static progress bars), inline SVG **Delivery Pace & Projected Timeline** chart (`report-velocity-forecast`), phase rollup table with **Story Points** & **Target Window**, and active blockers / priority next steps |
 | **System Diagrams** | `systemMap`, `mainDiagram`, `dbMigration`, `legends` | Optionally embeds architecture & database migration diagrams accompanied by numbered node legends explaining each component in plain English |
 
 ---

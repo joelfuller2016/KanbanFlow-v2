@@ -77,11 +77,12 @@ else
             <hr class="w-75 my-1 text-secondary" />
 
             <button type="button"
-                    class="project-rail-btn @(!isDocsView ? "is-active" : null)"
+                    class="project-rail-btn @(activeView == "board" ? "is-active" : null)"
                     data-testid="rail-board-tab"
                     title="Board view"
                     aria-label="Board view"
-                    @onclick="() => SwitchViewAsync(docs: false)">
+                    aria-pressed="@(activeView == "board" ? "true" : "false")"
+                    @onclick='() => SwitchViewAsync("board")'>
                 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
                     <path d="M0 1.5A1.5 1.5 0 0 1 1.5 0h13A1.5 1.5 0 0 1 16 1.5v13a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 0 14.5zM1.5 1a.5.5 0 0 0-.5.5v13a.5.5 0 0 0 .5.5H5V1zM6 1v14h4V1zm5 0v14h3.5a.5.5 0 0 0 .5-.5v-13a.5.5 0 0 0-.5-.5z"/>
                 </svg>
@@ -89,11 +90,25 @@ else
             </button>
 
             <button type="button"
-                    class="project-rail-btn @(isDocsView ? "is-active" : null)"
+                    class="project-rail-btn @(activeView == "timeline" ? "is-active" : null)"
+                    data-testid="rail-timeline-tab"
+                    title="Timeline, story points & velocity forecast"
+                    aria-label="Timeline and velocity"
+                    aria-pressed="@(activeView == "timeline" ? "true" : "false")"
+                    @onclick='() => SwitchViewAsync("timeline")'>
+                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                    <path d="M1 11a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1H2a1 1 0 0 1-1-1zm5-4a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1zm5-5a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1h-2a1 1 0 0 1-1-1z"/>
+                </svg>
+                <span class="project-rail-label">Timeline</span>
+            </button>
+
+            <button type="button"
+                    class="project-rail-btn @(activeView == "docs" ? "is-active" : null)"
                     data-testid="rail-docs-tab"
                     title="Documentation (@(project.Documents.Count + 1))"
                     aria-label="Documentation (@(project.Documents.Count + 1))"
-                    @onclick="() => SwitchViewAsync(docs: true)">
+                    aria-pressed="@(activeView == "docs" ? "true" : "false")"
+                    @onclick='() => SwitchViewAsync("docs")'>
                 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
                     <path d="M5 4a.5.5 0 0 0 0 1h6a.5.5 0 0 0 0-1zm-.5 2.5A.5.5 0 0 1 5 6h6a.5.5 0 0 1 0 1H5a.5.5 0 0 1-.5-.5M5 8a.5.5 0 0 0 0 1h6a.5.5 0 0 0 0-1zm0 2a.5.5 0 0 0 0 1h3a.5.5 0 0 0 0-1z"/>
                     <path d="M2 2a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2zm10-1H4a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V2a1 1 0 0 0-1-1"/>
@@ -160,17 +175,23 @@ else
                 <section class="p-3 border-bottom d-flex flex-column gap-2" aria-label="Workspace navigation and settings">
                     <div class="btn-group btn-group-sm w-100" role="group" aria-label="Project workspace view">
                         <button type="button"
-                                class="btn @(!isDocsView ? "btn-primary" : "btn-outline-secondary")"
+                                class="btn @(activeView == "board" ? "btn-primary" : "btn-outline-secondary")"
                                 data-testid="project-view-board-tab"
-                                @onclick="() => SwitchViewAsync(docs: false)">
+                                @onclick='() => SwitchViewAsync("board")'>
                             Board
                         </button>
                         <button type="button"
-                                class="btn @(isDocsView ? "btn-primary" : "btn-outline-secondary") d-inline-flex align-items-center justify-content-center gap-1"
+                                class="btn @(activeView == "timeline" ? "btn-primary" : "btn-outline-secondary")"
+                                data-testid="project-view-timeline-tab"
+                                @onclick='() => SwitchViewAsync("timeline")'>
+                            Timeline
+                        </button>
+                        <button type="button"
+                                class="btn @(activeView == "docs" ? "btn-primary" : "btn-outline-secondary") d-inline-flex align-items-center justify-content-center gap-1"
                                 data-testid="project-view-docs-tab"
-                                @onclick="() => SwitchViewAsync(docs: true)">
-                            <span>Documentation</span>
-                            <span class="badge @(isDocsView ? "text-bg-light text-primary" : "text-bg-secondary")">@(project.Documents.Count + 1)</span>
+                                @onclick='() => SwitchViewAsync("docs")'>
+                            <span>Docs</span>
+                            <span class="badge @(activeView == "docs" ? "text-bg-light text-primary" : "text-bg-secondary")">@(project.Documents.Count + 1)</span>
                         </button>
                     </div>
                     <a class="btn btn-sm btn-outline-secondary w-100 text-start" href="@($"/ideas/workspace/project/{project.Id}?view=plan")" data-testid="project-workspace-link">Open idea workspace and shared plan ↗</a>
@@ -206,7 +227,7 @@ else
                     }
                 </section>
 
-                @if (!isDocsView)
+                @if (activeView == "board")
                 {
                     <details class="border-bottom bg-white" open data-testid="header-menu-filters-section">
                         <summary class="px-3 py-2 fw-semibold small d-flex align-items-center gap-2">
@@ -241,7 +262,7 @@ else
 
                 <RequestWorkspace ProjectId="Id" RequestId="WorkflowRequestId" OnChanged="LoadProject" />
 
-                @if (!isDocsView)
+                @if (activeView == "board")
                 {
                     <section class="border-bottom bg-white px-3 py-2" aria-label="AI tools">
                         <div class="d-flex align-items-center gap-2">
@@ -457,7 +478,73 @@ else
                 </button>
             </div>
 
-            @if (!isDocsView)
+            @if (projectVelocity is not null)
+            {
+                <div class="project-velocity-banner" data-testid="project-velocity-banner" aria-label="Project story points and velocity summary">
+                    <div class="project-velocity-stat">
+                        <span class="project-velocity-stat-label">Story Points</span>
+                        <span class="project-velocity-stat-value" data-testid="top-velocity-points">
+                            @projectVelocity.CompletedPoints / @projectVelocity.TotalPoints pts
+                            <span class="text-muted fw-normal">(@projectVelocity.PercentPointsComplete.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture)%)</span>
+                        </span>
+                    </div>
+                    <span class="project-velocity-divider" aria-hidden="true"></span>
+                    <div class="project-velocity-stat">
+                        <span class="project-velocity-stat-label">Remaining</span>
+                        <span class="project-velocity-stat-value text-primary" data-testid="top-velocity-remaining">@projectVelocity.RemainingPoints pts</span>
+                    </div>
+                    <span class="project-velocity-divider" aria-hidden="true"></span>
+                    <div class="project-velocity-stat">
+                        <span class="project-velocity-stat-label">Velocity</span>
+                        <span class="project-velocity-stat-value text-success" data-testid="top-velocity-pace">
+                            @projectVelocity.EffectivePointsPerDay.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) pts/day
+                        </span>
+                        <span class="badge text-bg-light border text-secondary" style="font-size: .64rem;">@projectVelocity.VelocitySource</span>
+                        @if (projectVelocity.MeasuredPointsPerDay is > 0 and var mPace && !string.Equals(projectVelocity.VelocitySource, "Measured", StringComparison.Ordinal))
+                        {
+                            <span class="small text-muted">(measured @mPace.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)/d)</span>
+                        }
+                    </div>
+                    <span class="project-velocity-divider" aria-hidden="true"></span>
+                    <div class="project-velocity-stat">
+                        <span class="project-velocity-stat-label">Timeline</span>
+                        <span class="project-velocity-stat-value" data-testid="top-velocity-finish">
+                            @if (projectVelocity.RemainingPoints == 0)
+                            {
+                                <span>Complete</span>
+                            }
+                            else
+                            {
+                                <span>@projectVelocity.EstimatedWorkdaysRemaining workdays → @(projectVelocity.ProjectedCompletionDate?.ToString("MMM d, yyyy", System.Globalization.CultureInfo.InvariantCulture) ?? "TBD")</span>
+                            }
+                        </span>
+                    </div>
+                    <div class="ms-auto d-flex align-items-center gap-2">
+                        @if (activeView != "timeline")
+                        {
+                            <button type="button"
+                                    class="btn btn-sm btn-outline-primary py-0 px-2"
+                                    style="font-size: .74rem;"
+                                    data-testid="top-velocity-open-tab"
+                                    @onclick='() => SwitchViewAsync("timeline")'>
+                                Timeline &amp; Velocity →
+                            </button>
+                        }
+                        else
+                        {
+                            <button type="button"
+                                    class="btn btn-sm btn-outline-secondary py-0 px-2"
+                                    style="font-size: .74rem;"
+                                    data-testid="top-velocity-open-board"
+                                    @onclick='() => SwitchViewAsync("board")'>
+                                ← Back to Board
+                            </button>
+                        }
+                    </div>
+                </div>
+            }
+
+            @if (activeView == "board")
             {
             @if (moveError is not null)
             {
@@ -553,6 +640,7 @@ else
                                 Task="task"
                                 CompletionRank="@(projectCompletionRanks.TryGetValue(task.Id, out var completionRank) ? completionRank : null)"
                                 ShowCompletionRank="@(projectCompletionRanks.ContainsKey(task.Id))"
+                                EffectiveStoryPoints="@(projectVelocity?.ByTaskId.TryGetValue(task.Id, out var spSummary) == true ? spSummary.EffectivePoints : Math.Max(ProjectVelocityCalculator.MinStoryPoints, task.StoryPoints ?? ProjectVelocityCalculator.MinStoryPoints))"
                                 PhaseColor="@(featurePhaseColors.TryGetValue(task.FeatureId, out var phaseColor) ? phaseColor : TaskVisuals.DefaultPhaseColor)"
                                 ParentTaskName="@(task.ParentTaskId is int pid && parentTaskNameById.TryGetValue(pid, out var pName) ? pName : null)"
                                 OnToggleTaskDone="ToggleTaskDone"
@@ -601,6 +689,16 @@ else
                 </ColumnEmptyTemplate>
             </KanbanBoard>
             }
+            else if (activeView == "timeline")
+            {
+                <ProjectTimelineView Project="project"
+                                     Features="project.Features.ToList()"
+                                     AllTasks="allTasks"
+                                     VelocitySnapshot="projectVelocity"
+                                     OnSelectTask="OpenTaskDetail"
+                                     OnTaskStoryPointsChanged="HandleTimelineStoryPointsChangedAsync"
+                                     OnSaveVelocitySettings="HandleSaveVelocitySettingsAsync" />
+            }
             else
             {
                 <ProjectDocsWiki Project="project"
@@ -617,6 +715,7 @@ else
     Features="project?.Features?.ToList()"
     AllProjectTasks="allTasks"
     ProjectDocuments="project?.Documents?.ToList()"
+    VelocitySnapshot="projectVelocity"
     IsOpen="detailPanelOpen"
     AddSubtaskParentId="detailPanelAddSubtaskParentId"
     ExpandSubtasksOnOpen="detailPanelExpandSubtasks"
@@ -697,7 +796,8 @@ else
     /// </summary>
     private bool deepLinkApplied;
     private int? observedDeepLinkTaskId;
-    private bool isDocsView;
+    private string activeView = "board";
+    private ProjectVelocitySnapshot? projectVelocity;
     private int? selectedDocId;
     private string? observedViewParam;
     private int? observedDocParam;
@@ -868,7 +968,7 @@ else
         detailPanelAddSubtaskParentId = null;
         detailPanelExpandSubtasks = false;
         selectedDocId = docId;
-        isDocsView = true;
+        activeView = "docs";
         observedDocParam = docId;
         observedViewParam = "docs";
 
@@ -1024,7 +1124,7 @@ else
             syncFeedback = null;
             syncFeedbackError = false;
             deepLinkApplied = false;
-            isDocsView = string.Equals(InitialView, "docs", StringComparison.OrdinalIgnoreCase) || InitialDocId.HasValue;
+            activeView = ResolveView(InitialView, InitialDocId);
             selectedDocId = InitialDocId;
             observedViewParam = InitialView;
             observedDocParam = InitialDocId;
@@ -1038,8 +1138,8 @@ else
         {
             observedViewParam = InitialView;
             observedDocParam = InitialDocId;
-            isDocsView = string.Equals(InitialView, "docs", StringComparison.OrdinalIgnoreCase) || InitialDocId.HasValue;
-            if (isDocsView)
+            activeView = ResolveView(InitialView, InitialDocId);
+            if (activeView == "docs")
                 selectedDocId = InitialDocId;
         }
 
@@ -1071,7 +1171,7 @@ else
     {
         hasRenderedInteractively = true;
 
-        if (project is not null && !isDocsView && !sortablesInitialized)
+        if (project is not null && activeView == "board" && !sortablesInitialized)
         {
             sortablesInitialized = true;
             dotNetRef = DotNetObjectReference.Create(this);
@@ -1143,7 +1243,7 @@ else
             catch (InvalidOperationException) { }
         }
 
-        if (project is not null && !isDocsView)
+        if (project is not null && activeView == "board")
         {
             if (outlineSortablesRefreshPending)
             {
@@ -1322,6 +1422,7 @@ else
             childTaskCount = allTasks.Count - topLevelTaskCount;
             projectCompletionRanks = TaskCompletionOrdering.ComputeRanks(allTasks);
             featurePhaseColors = TaskVisuals.BuildFeaturePhaseColors(project.Features);
+            projectVelocity = ProjectVelocityCalculator.Calculate(project, project.Features.ToList(), allTasks);
             if (filter.FeatureId is int staleFeatureId && !project.Features.Any(f => f.Id == staleFeatureId))
                 filter = filter with { FeatureId = null };
             featureFilterOptions = TaskFilter.BuildFeatureOptions(project.Features);
@@ -1383,13 +1484,23 @@ else
         Nav.NavigateTo("/");
     }
 
-    private void SwitchViewAsync(bool docs)
+    private static string ResolveView(string? view, int? docId)
     {
-        if (isDocsView == docs)
+        if (docId.HasValue || string.Equals(view, "docs", StringComparison.OrdinalIgnoreCase))
+            return "docs";
+        if (string.Equals(view, "timeline", StringComparison.OrdinalIgnoreCase))
+            return "timeline";
+        return "board";
+    }
+
+    private void SwitchViewAsync(string targetView)
+    {
+        var next = ResolveView(targetView, null);
+        if (string.Equals(activeView, next, StringComparison.Ordinal))
             return;
 
-        isDocsView = docs;
-        if (!docs)
+        activeView = next;
+        if (next == "board")
         {
             sortablesInitialized = false;
             outlineSortablesRefreshPending = true;
@@ -1397,11 +1508,37 @@ else
 
         if (hasRenderedInteractively)
         {
-            var nextUri = docs
-                ? Nav.GetUriWithQueryParameters(new Dictionary<string, object?> { ["view"] = "docs" })
-                : Nav.GetUriWithQueryParameters(new Dictionary<string, object?> { ["view"] = null, ["doc"] = null });
+            var nextUri = next switch
+            {
+                "docs" => Nav.GetUriWithQueryParameters(new Dictionary<string, object?> { ["view"] = "docs" }),
+                "timeline" => Nav.GetUriWithQueryParameters(new Dictionary<string, object?> { ["view"] = "timeline", ["doc"] = null }),
+                _ => Nav.GetUriWithQueryParameters(new Dictionary<string, object?> { ["view"] = null, ["doc"] = null })
+            };
             Nav.NavigateTo(nextUri, replace: true);
         }
+    }
+
+    private async Task HandleTimelineStoryPointsChangedAsync((int TaskId, int StoryPoints) args)
+    {
+        var clamped = Math.Clamp(args.StoryPoints, ProjectVelocityCalculator.MinStoryPoints, ProjectVelocityCalculator.MaxStoryPoints);
+        await TaskSvc.UpdateAsync(args.TaskId, new TaskUpdate(StoryPoints: clamped), actor: "User");
+        await LoadProject();
+    }
+
+    private async Task HandleSaveVelocitySettingsAsync((double? TargetVelocity, bool IncludeWeekends) args)
+    {
+        if (project is null) return;
+
+        using var db = await DbFactory.CreateDbContextAsync(_cts.Token);
+        var entity = await db.Projects.FirstOrDefaultAsync(p => p.Id == project.Id, _cts.Token);
+        if (entity is null) return;
+
+        entity.TargetVelocityPointsPerDay = args.TargetVelocity is double tv && double.IsFinite(tv) && tv > 0
+            ? Math.Round(Math.Clamp(tv, 0.25, 500.0), 2)
+            : null;
+        entity.IncludeWeekendsInForecast = args.IncludeWeekends;
+        await db.SaveChangesWithAuditAsync("User", _cts.Token);
+        await LoadProject();
     }
 
     private void OnSelectedDocumentChanged(int? docId)

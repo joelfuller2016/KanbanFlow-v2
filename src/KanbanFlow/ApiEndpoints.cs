@@ -15,6 +15,7 @@ public static class ApiEndpoints
     public static WebApplication MapApiEndpoints(this WebApplication app)
     {
         app.MapProjectEndpoints();
+        app.MapProjectVelocityEndpoints();
         app.MapFeatureEndpoints();
         app.MapTaskEndpoints();
         app.MapExternalWorkItemEndpoints();
@@ -73,6 +74,8 @@ public static class ApiEndpoints
                     p.LastSyncedAtUtc,
                     p.LastSyncSummary,
                     p.LastSyncError,
+                    p.TargetVelocityPointsPerDay,
+                    p.IncludeWeekendsInForecast,
                     p.CreatedAt,
                     p.UpdatedAt,
                     Features = p.Features.OrderBy(f => f.SortOrder).Select(f => new
@@ -136,6 +139,8 @@ public static class ApiEndpoints
                 project.LastSyncedAtUtc,
                 project.LastSyncSummary,
                 project.LastSyncError,
+                project.TargetVelocityPointsPerDay,
+                project.IncludeWeekendsInForecast,
                 project.CreatedAt,
                 project.UpdatedAt,
                 Progress = progress.Project,
@@ -281,6 +286,7 @@ public static class ApiEndpoints
                     task.ClaimedAt,
                     task.SortOrder,
                     task.CompletionOrder,
+                    task.StoryPoints,
                     task.CreatedAt,
                     task.UpdatedAt,
                     task.CompletedAt,
@@ -358,6 +364,8 @@ public static class ApiEndpoints
                     project.Description,
                     project.Goals,
                     project.Readme,
+                    project.TargetVelocityPointsPerDay,
+                    project.IncludeWeekendsInForecast,
                     project.CreatedAt,
                     project.UpdatedAt
                 },
@@ -536,6 +544,9 @@ public static class ApiEndpoints
             if (dto.SyncIntervalHours is < 1 or > 168)
                 return Results.UnprocessableEntity(new { message = "SyncIntervalHours must be between 1 and 168." });
 
+            if (dto.TargetVelocityPointsPerDay is { } postTv && (!double.IsFinite(postTv) || postTv <= 0 || postTv > 500))
+                return Results.UnprocessableEntity(new { message = "TargetVelocityPointsPerDay must be a finite positive number <= 500." });
+
             if (!TryNormalizeLocalDocsRootPath(dto.LocalDocsRootPath, out var resolvedDocsRoot, out var docsRootErr))
                 return Results.UnprocessableEntity(new { message = docsRootErr });
 
@@ -561,7 +572,9 @@ public static class ApiEndpoints
                 SyncIntervalHours = dto.SyncIntervalHours ?? 24,
                 SyncOrganization = resolvedOrg,
                 SyncProject = resolvedSyncProject,
-                SyncAssigneeFilter = NormalizeOptionalString(dto.SyncAssigneeFilter)
+                SyncAssigneeFilter = NormalizeOptionalString(dto.SyncAssigneeFilter),
+                TargetVelocityPointsPerDay = dto.TargetVelocityPointsPerDay,
+                IncludeWeekendsInForecast = dto.IncludeWeekendsInForecast ?? false
             };
 
             db.Projects.Add(project);
@@ -585,6 +598,8 @@ public static class ApiEndpoints
                 project.LastSyncedAtUtc,
                 project.LastSyncSummary,
                 project.LastSyncError,
+                project.TargetVelocityPointsPerDay,
+                project.IncludeWeekendsInForecast,
                 project.CreatedAt,
                 project.UpdatedAt
             });
@@ -608,6 +623,9 @@ public static class ApiEndpoints
 
             if (dto.SyncIntervalHours is < 1 or > 168)
                 return Results.UnprocessableEntity(new { message = "SyncIntervalHours must be between 1 and 168." });
+
+            if (dto.TargetVelocityPointsPerDay is { } putTv && (!double.IsFinite(putTv) || putTv <= 0 || putTv > 500))
+                return Results.UnprocessableEntity(new { message = "TargetVelocityPointsPerDay must be a finite positive number <= 500." });
 
             if (!TryNormalizeLocalDocsRootPath(dto.LocalDocsRootPath, out var resolvedDocsRoot, out var docsRootErr))
                 return Results.UnprocessableEntity(new { message = docsRootErr });
@@ -659,6 +677,16 @@ public static class ApiEndpoints
                 var nextAssigneeFilter = NormalizeOptionalString(dto.SyncAssigneeFilter);
                 if (!string.Equals(project.SyncAssigneeFilter, nextAssigneeFilter, StringComparison.Ordinal)) { project.SyncAssigneeFilter = nextAssigneeFilter; changed = true; }
             }
+            if (dto.TargetVelocityPointsPerDay is { } nextTv && project.TargetVelocityPointsPerDay != nextTv)
+            {
+                project.TargetVelocityPointsPerDay = nextTv;
+                changed = true;
+            }
+            if (dto.IncludeWeekendsInForecast is bool nextWk && project.IncludeWeekendsInForecast != nextWk)
+            {
+                project.IncludeWeekendsInForecast = nextWk;
+                changed = true;
+            }
             if (changed) project.UpdatedAt = DateTime.UtcNow;
 
             await db.SaveChangesWithAuditAsync(ct: ct);
@@ -681,6 +709,8 @@ public static class ApiEndpoints
                 project.LastSyncedAtUtc,
                 project.LastSyncSummary,
                 project.LastSyncError,
+                project.TargetVelocityPointsPerDay,
+                project.IncludeWeekendsInForecast,
                 project.CreatedAt,
                 project.UpdatedAt
             });
@@ -1472,6 +1502,98 @@ public static class ApiEndpoints
         });
     }
 
+    internal static void MapProjectVelocityEndpoints(this WebApplication app)
+    {
+        // GET /api/projects/{id}/velocity — dynamic story-point velocity, burndown history, forecast curve & phase timeline
+        app.MapGet("/api/projects/{id:int}/velocity", async (
+            int id,
+            double? velocity,
+            bool? includeWeekends,
+            AppDbContext db,
+            CancellationToken ct) =>
+        {
+            if (velocity is <= 0 or > 500 || (velocity.HasValue && !double.IsFinite(velocity.Value)))
+                return Results.UnprocessableEntity(new { message = "velocity must be a finite positive number <= 500." });
+
+            var project = await db.Projects
+                .Include(p => p.Features)
+                    .ThenInclude(f => f.Tasks)
+                .AsSplitQuery()
+                .AsNoTracking()
+                .FirstOrDefaultAsync(p => p.Id == id, ct);
+
+            if (project is null)
+                return Results.NotFound(new { message = $"Project {id} not found." });
+
+            var allTasks = project.Features.SelectMany(f => f.Tasks).ToList();
+            var snapshot = Services.ProjectVelocityCalculator.Calculate(
+                project,
+                project.Features.ToList(),
+                allTasks,
+                overrideVelocityPointsPerDay: velocity,
+                overrideIncludeWeekends: includeWeekends);
+            return Results.Ok(snapshot);
+        });
+
+        // PATCH /api/projects/{id}/velocity — update planned velocity target / forecast schedule settings and return recalculated snapshot
+        app.MapPatch("/api/projects/{id:int}/velocity", async (
+            int id,
+            UpdateProjectVelocityDto dto,
+            AppDbContext db,
+            CancellationToken ct) =>
+        {
+            if (!dto.ClearTargetVelocity
+                && dto.TargetVelocityPointsPerDay is { } tv
+                && (!double.IsFinite(tv) || tv <= 0 || tv > 500))
+            {
+                return Results.UnprocessableEntity(new { message = "TargetVelocityPointsPerDay must be a finite number between 0 (exclusive) and 500." });
+            }
+
+            var project = await db.Projects
+                .Include(p => p.Features)
+                    .ThenInclude(f => f.Tasks)
+                .AsSplitQuery()
+                .FirstOrDefaultAsync(p => p.Id == id, ct);
+
+            if (project is null)
+                return Results.NotFound(new { message = $"Project {id} not found." });
+
+            var changed = false;
+            if (dto.ClearTargetVelocity)
+            {
+                if (project.TargetVelocityPointsPerDay is not null)
+                {
+                    project.TargetVelocityPointsPerDay = null;
+                    changed = true;
+                }
+            }
+            else if (dto.TargetVelocityPointsPerDay is { } targetVal)
+            {
+                var rounded = Math.Round(targetVal, 2);
+                if (project.TargetVelocityPointsPerDay != rounded)
+                {
+                    project.TargetVelocityPointsPerDay = rounded;
+                    changed = true;
+                }
+            }
+
+            if (dto.IncludeWeekendsInForecast is bool incWk && project.IncludeWeekendsInForecast != incWk)
+            {
+                project.IncludeWeekendsInForecast = incWk;
+                changed = true;
+            }
+
+            if (changed)
+            {
+                project.UpdatedAt = DateTime.UtcNow;
+                await db.SaveChangesWithAuditAsync(string.IsNullOrWhiteSpace(dto.Actor) ? "User" : dto.Actor.Trim(), ct);
+            }
+
+            var allTasks = project.Features.SelectMany(f => f.Tasks).ToList();
+            return Results.Ok(Services.ProjectVelocityCalculator.Calculate(project, project.Features.ToList(), allTasks));
+        });
+    }
+
     // ── Activity Endpoints ─────────────────────────────────────────────
 
     private static void MapActivityEndpoints(this WebApplication app)
@@ -2090,6 +2212,7 @@ public static class ApiEndpoints
                 t.ClaimedAt,
                 t.SortOrder,
                 t.CompletionOrder,
+                t.StoryPoints,
                 t.CreatedAt,
                 t.UpdatedAt,
                 t.CompletedAt,
@@ -2362,6 +2485,7 @@ public static class ApiEndpoints
                     task.ClaimedAt,
                     task.SortOrder,
                     task.CompletionOrder,
+                    task.StoryPoints,
                     task.CreatedAt,
                     task.UpdatedAt,
                     task.CompletedAt,
@@ -2440,7 +2564,8 @@ public static class ApiEndpoints
                     Assignee: dto.Assignee,
                     SortOrder: dto.SortOrder,
                     CompletionOrder: dto.CompletionOrder,
-                    ParentTaskId: dto.ParentTaskId);
+                    ParentTaskId: dto.ParentTaskId,
+                    StoryPoints: dto.StoryPoints);
                 var task = await taskSvc.CreateAsync(create, dto.Actor, ct);
 
                 return Results.Created($"/api/tasks/{task.Id}", new
@@ -2457,6 +2582,7 @@ public static class ApiEndpoints
                     task.ClaimedAt,
                     task.SortOrder,
                     task.CompletionOrder,
+                    task.StoryPoints,
                     task.CreatedAt,
                     task.UpdatedAt,
                     task.CompletedAt
@@ -2524,7 +2650,8 @@ public static class ApiEndpoints
                     Assignee: dto.Assignee,
                     SortOrder: dto.SortOrder,
                     CompletionOrder: dto.CompletionOrder,
-                    ParentTaskId: parentTaskId), dto.Actor, ct);
+                    ParentTaskId: parentTaskId,
+                    StoryPoints: dto.StoryPoints), dto.Actor, ct);
 
                 return Results.Created($"/api/tasks/{task.Id}", new
                 {
@@ -2540,6 +2667,7 @@ public static class ApiEndpoints
                     task.ClaimedAt,
                     task.SortOrder,
                     task.CompletionOrder,
+                    task.StoryPoints,
                     task.CreatedAt,
                     task.UpdatedAt,
                     task.CompletedAt
@@ -2650,7 +2778,9 @@ public static class ApiEndpoints
                     CompletionOrder: dto.CompletionOrder,
                     ClearCompletionOrder: dto.ClearCompletionOrder,
                     ParentTaskId: dto.ParentTaskId,
-                    ClearParentTask: dto.ClearParentTask);
+                    ClearParentTask: dto.ClearParentTask,
+                    StoryPoints: dto.StoryPoints,
+                    ClearStoryPoints: dto.ClearStoryPoints);
                 var task = await taskSvc.UpdateAsync(id, update, dto.Actor, ct);
 
                 return Results.Ok(new
@@ -2667,6 +2797,7 @@ public static class ApiEndpoints
                     task.ClaimedAt,
                     task.SortOrder,
                     task.CompletionOrder,
+                    task.StoryPoints,
                     task.CreatedAt,
                     task.UpdatedAt,
                     task.CompletedAt
@@ -4105,6 +4236,7 @@ public static class ApiEndpoints
         t.Assignee,
         t.SortOrder,
         t.CompletionOrder,
+        t.StoryPoints,
         t.CreatedAt,
         t.UpdatedAt,
         t.CompletedAt,
@@ -4723,7 +4855,15 @@ public record ProjectDto(
     string? SyncOrganization = null,
     string? SyncProject = null,
     string? SyncAssigneeFilter = null,
-    string? LocalDocsRootPath = null);
+    string? LocalDocsRootPath = null,
+    double? TargetVelocityPointsPerDay = null,
+    bool? IncludeWeekendsInForecast = null);
+
+public sealed record UpdateProjectVelocityDto(
+    double? TargetVelocityPointsPerDay = null,
+    bool ClearTargetVelocity = false,
+    bool? IncludeWeekendsInForecast = null,
+    string? Actor = null);
 
 public record FeatureDto(string? Name, string? Description, int? SortOrder, int? ParentFeatureId);
 
@@ -4738,7 +4878,9 @@ public record TaskDto(
     double? CompletionOrder = null,
     bool ClearCompletionOrder = false,
     int? ParentTaskId = null,
-    bool ClearParentTask = false);
+    bool ClearParentTask = false,
+    int? StoryPoints = null,
+    bool ClearStoryPoints = false);
 
 public sealed record LinkTaskDocumentDto(
     int? DocumentId = null,

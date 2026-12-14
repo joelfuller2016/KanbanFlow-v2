@@ -98,8 +98,10 @@ public sealed class NestingSchemaPatchTests
 
         SchemaPatcher.EnsureNestingSchema(legacy);
         SchemaPatcher.EnsureProjectSyncColumns(legacy);
+        SchemaPatcher.EnsureEstimationAndVelocitySchema(legacy);
         SchemaPatcher.EnsureNestingSchema(legacy);
         SchemaPatcher.EnsureProjectSyncColumns(legacy);
+        SchemaPatcher.EnsureEstimationAndVelocitySchema(legacy);
 
         await using var fresh = await OpenFreshAsync();
         foreach (var table in PatchedTables)
@@ -114,6 +116,7 @@ public sealed class NestingSchemaPatchTests
 
         SchemaPatcher.EnsureNestingSchema(legacy);
         SchemaPatcher.EnsureProjectSyncColumns(legacy);
+        SchemaPatcher.EnsureEstimationAndVelocitySchema(legacy);
 
         Assert.Equal(rowsBefore, await DumpAsync(legacy, LegacyRowQueries));
 
@@ -169,8 +172,10 @@ public sealed class NestingSchemaPatchTests
 
         SchemaPatcher.EnsureNestingSchema(fresh);
         SchemaPatcher.EnsureProjectSyncColumns(fresh);
+        SchemaPatcher.EnsureEstimationAndVelocitySchema(fresh);
         SchemaPatcher.EnsureNestingSchema(fresh);
         SchemaPatcher.EnsureProjectSyncColumns(fresh);
+        SchemaPatcher.EnsureEstimationAndVelocitySchema(fresh);
 
         Assert.Equal(schemaBefore, await DumpAsync(fresh, ["SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name"]));
         Assert.Equal(rowsBefore, await DumpAsync(fresh, PatchedTables.Select(table => $"SELECT * FROM {table} ORDER BY Id").ToArray()));

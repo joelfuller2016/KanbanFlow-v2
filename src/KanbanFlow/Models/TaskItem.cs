@@ -23,6 +23,10 @@ public class TaskItem
     /// alters Kanban board card order and vice versa.
     /// </summary>
     public double? CompletionOrder { get; set; }
+    /// <summary>
+    /// Optional developer effort estimate in Story Points (minimum 3 when set; leaf tasks default to 3).
+    /// </summary>
+    public int? StoryPoints { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? CompletedAt { get; set; }

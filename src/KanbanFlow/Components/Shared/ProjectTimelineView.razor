@@ -1,0 +1,537 @@
+@using System.Globalization
+@using KanbanFlow.Models
+@using KanbanFlow.Services
+
+<div class="timeline-view" data-testid="project-timeline-view">
+    <div class="timeline-header-row">
+        <div>
+            <h2 class="h5 fw-bold mb-1">Timeline, Story Points &amp; Developer Velocity</h2>
+            <p class="text-muted small mb-0">
+                Dynamic story-point estimates (minimum @ProjectVelocityCalculator.MinStoryPoints pts per task/subtask), measured completion velocity, and delivery forecast.
+            </p>
+        </div>
+        @if (saveStatusMessage is not null)
+        {
+            <div class="badge @(saveError ? "text-bg-danger" : "text-bg-success") py-2 px-3" data-testid="velocity-save-status">
+                @saveStatusMessage
+            </div>
+        }
+    </div>
+
+    @* KPI Summary Cards *@
+    <div class="timeline-kpi-grid" data-testid="velocity-kpi-grid">
+        <div class="timeline-kpi-card">
+            <div class="timeline-kpi-label">Story Points Completed</div>
+            <div class="timeline-kpi-value" data-testid="velocity-kpi-points">@activeSnapshot.CompletedPoints / @activeSnapshot.TotalPoints</div>
+            <div class="timeline-kpi-sub">@activeSnapshot.PercentPointsComplete.ToString("0.#", CultureInfo.InvariantCulture)% complete · @activeSnapshot.CompletedLeafItems/@activeSnapshot.TotalLeafItems items done</div>
+        </div>
+        <div class="timeline-kpi-card">
+            <div class="timeline-kpi-label">Remaining Effort</div>
+            <div class="timeline-kpi-value text-primary" data-testid="velocity-kpi-remaining">@activeSnapshot.RemainingPoints pts</div>
+            <div class="timeline-kpi-sub">@activeSnapshot.DefaultBaselineLeafCount item(s) at baseline @ProjectVelocityCalculator.MinStoryPoints-pt minimum</div>
+        </div>
+        <div class="timeline-kpi-card">
+            <div class="timeline-kpi-label">Measured Velocity</div>
+            <div class="timeline-kpi-value text-warning-emphasis" data-testid="velocity-kpi-measured">
+                @(activeSnapshot.MeasuredPointsPerDay is double mv ? $"{mv:0.##} pts/day" : "No Done pts yet")
+            </div>
+            <div class="timeline-kpi-sub">
+                @if (activeSnapshot.MeasuredPointsPerDay is > 0)
+                {
+                    <span>7-day: @(activeSnapshot.Trailing7DayPointsPerDay?.ToString("0.##", CultureInfo.InvariantCulture) ?? "0")/d · Active day avg: @(activeSnapshot.ActiveDayAvgPointsPerDay?.ToString("0.##", CultureInfo.InvariantCulture) ?? "0")/d</span>
+                }
+                else
+                {
+                    <span>Calculated from completed task timestamps</span>
+                }
+            </div>
+        </div>
+        <div class="timeline-kpi-card">
+            <div class="timeline-kpi-label">Active Planning Pace</div>
+            <div class="timeline-kpi-value text-success" data-testid="velocity-kpi-effective">@activeSnapshot.EffectivePointsPerDay.ToString("0.##", CultureInfo.InvariantCulture) pts/day</div>
+            <div class="timeline-kpi-sub">Source: @activeSnapshot.VelocitySource · @(activeSnapshot.IncludeWeekendsInForecast ? "7-day week" : "Mon–Fri workdays")</div>
+        </div>
+        <div class="timeline-kpi-card">
+            <div class="timeline-kpi-label">Est. Workdays Left</div>
+            <div class="timeline-kpi-value" data-testid="velocity-kpi-workdays">@activeSnapshot.EstimatedWorkdaysRemaining</div>
+            <div class="timeline-kpi-sub">@activeSnapshot.RemainingPoints pts ÷ @activeSnapshot.EffectivePointsPerDay.ToString("0.##", CultureInfo.InvariantCulture) pts/day</div>
+        </div>
+        <div class="timeline-kpi-card timeline-kpi-card-highlight">
+            <div class="timeline-kpi-label">Projected Finish</div>
+            <div class="timeline-kpi-value" data-testid="velocity-kpi-finish-date">
+                @(activeSnapshot.ProjectedCompletionDate is DateOnly pd ? pd.ToString("MMM d, yyyy", CultureInfo.InvariantCulture) : "All Complete")
+            </div>
+            <div class="timeline-kpi-sub">
+                @if (activeSnapshot.MeasuredProjectedCompletionDate is DateOnly mpd && activeSnapshot.VelocitySource != "Measured")
+                {
+                    <span>At measured pace: @mpd.ToString("MMM d, yyyy", CultureInfo.InvariantCulture)</span>
+                }
+                else
+                {
+                    <span>Based on @activeSnapshot.VelocitySource velocity</span>
+                }
+            </div>
+        </div>
+    </div>
+
+    @* Interactive Velocity Controls *@
+    <section class="card shadow-sm" data-testid="velocity-controls-card" aria-label="Velocity forecast controls">
+        <div class="card-body py-2 px-3">
+            <div class="d-flex flex-wrap align-items-end gap-3">
+                <div class="timeline-slider-group">
+                    <div class="d-flex justify-content-between align-items-center mb-1">
+                        <label class="form-label small fw-semibold mb-0" for="velocity-target-slider">
+                            Adjust Story Points / Day Velocity
+                        </label>
+                        <span class="badge text-bg-light border text-secondary small">
+                            Live Forecast @(HasUnsavedVelocityChanges ? "(unsaved)" : "(saved)")
+                        </span>
+                    </div>
+                    <div class="d-flex align-items-center gap-2">
+                        <input id="velocity-target-slider"
+                               type="range"
+                               class="form-range flex-grow-1"
+                               min="1"
+                               max="40"
+                               step="0.5"
+                               data-testid="velocity-target-slider"
+                               value="@EffectiveSliderValue.ToString("0.#", CultureInfo.InvariantCulture)"
+                               @oninput="OnSliderInput" />
+                        <div class="input-group input-group-sm" style="width: 120px;">
+                            <input type="number"
+                                   class="form-control"
+                                   min="0.5"
+                                   max="500"
+                                   step="0.5"
+                                   aria-label="Target story points per day"
+                                   data-testid="velocity-target-input"
+                                   value="@((previewTargetVelocity ?? activeSnapshot.EffectivePointsPerDay).ToString("0.##", CultureInfo.InvariantCulture))"
+                                   @onchange="OnVelocityInputChanged" />
+                            <span class="input-group-text">pts/d</span>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="d-flex flex-wrap align-items-center gap-1">
+                    <button type="button"
+                            class="btn btn-sm @(previewTargetVelocity is null ? "btn-primary" : "btn-outline-secondary")"
+                            data-testid="velocity-preset-auto"
+                            title="Use dynamically measured completion velocity (or baseline if zero completions)"
+                            @onclick="SetAutoVelocity">
+                        Auto (@(activeSnapshot.MeasuredPointsPerDay is double mAuto ? $"{mAuto:0.#}" : $"{ProjectVelocityCalculator.DefaultBaselineVelocityPerDay:0.#}")/d)
+                    </button>
+                    @foreach (var preset in GetPresetVelocities())
+                    {
+                        var val = preset;
+                        var isSelected = previewTargetVelocity.HasValue && Math.Abs(previewTargetVelocity.Value - val) < 0.05;
+                        <button type="button"
+                                class="btn btn-sm @(isSelected ? "btn-primary" : "btn-outline-secondary")"
+                                data-testid="velocity-preset-@val.ToString("0", CultureInfo.InvariantCulture)"
+                                @onclick="() => SetVelocityPreset(val)">
+                            @val.ToString("0.#", CultureInfo.InvariantCulture)/d
+                        </button>
+                    }
+                </div>
+
+                <div class="form-check form-switch mb-1">
+                    <input id="velocity-weekends-switch"
+                           type="checkbox"
+                           class="form-check-input"
+                           role="switch"
+                           checked="@previewIncludeWeekends"
+                           data-testid="velocity-weekends-toggle"
+                           @onchange="OnIncludeWeekendsChanged" />
+                    <label class="form-check-label small" for="velocity-weekends-switch">
+                        Include weekends (7-day)
+                    </label>
+                </div>
+
+                <button type="button"
+                        class="btn btn-sm btn-success ms-auto"
+                        data-testid="velocity-save-button"
+                        disabled="@(savingVelocity || !HasUnsavedVelocityChanges)"
+                        @onclick="SaveVelocitySettingsAsync">
+                    @(savingVelocity ? "Saving..." : "Save to Project Plan")
+                </button>
+            </div>
+        </div>
+    </section>
+
+    @* Side-by-Side SVG Graphs *@
+    <div class="timeline-charts-grid">
+        <section class="card shadow-sm" data-testid="velocity-forecast-chart-card">
+            <div class="card-header bg-white py-2 px-3 d-flex justify-content-between align-items-center">
+                <strong class="small">Burndown &amp; Delivery Forecast (Story Points Remaining)</strong>
+                <span class="small text-muted">
+                    @activeSnapshot.RemainingPoints pts left → @(activeSnapshot.ProjectedCompletionDate?.ToString("MMM d, yyyy", CultureInfo.InvariantCulture) ?? "Complete")
+                </span>
+            </div>
+            <div class="card-body p-2" data-testid="velocity-forecast-svg">
+                @((MarkupString)VelocitySvgRenderer.RenderForecastChartSvg(activeSnapshot))
+            </div>
+        </section>
+
+        <section class="card shadow-sm" data-testid="velocity-daily-chart-card">
+            <div class="card-header bg-white py-2 px-3 d-flex justify-content-between align-items-center">
+                <strong class="small">Daily Developer Velocity (Points Completed / Day)</strong>
+                <span class="small text-muted">
+                    @activeSnapshot.ActiveCompletionDays active day@(activeSnapshot.ActiveCompletionDays == 1 ? "" : "s")
+                </span>
+            </div>
+            <div class="card-body p-2" data-testid="velocity-daily-svg">
+                @((MarkupString)VelocitySvgRenderer.RenderDailyVelocityChartSvg(activeSnapshot))
+            </div>
+        </section>
+    </div>
+
+    @* Phase Timeline & Story Point Sizing Breakdown *@
+    <section class="card shadow-sm" data-testid="velocity-phase-breakdown">
+        <div class="card-header bg-white py-2 px-3 d-flex flex-wrap justify-content-between align-items-center gap-2">
+            <div>
+                <strong class="small">Phase Delivery Timeline &amp; Developer Story Point Sizing</strong>
+                <span class="small text-muted ms-2">Every task &amp; subtask enforces a minimum of @ProjectVelocityCalculator.MinStoryPoints pts; parent tasks roll up child subtasks automatically.</span>
+            </div>
+            <div class="d-flex gap-1">
+                <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2" @onclick="ExpandAllPhases">Expand all phases</button>
+                <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2" @onclick="CollapseAllPhases">Collapse all</button>
+            </div>
+        </div>
+        <div class="card-body p-0">
+            @foreach (var phase in activeSnapshot.PhaseTimelines)
+            {
+                var expanded = expandedPhaseIds.Contains(phase.FeatureId);
+                <div class="timeline-phase-block border-bottom" data-testid="timeline-phase-@phase.FeatureId">
+                    <button type="button"
+                            class="timeline-phase-header"
+                            style="--kf-phase-color: @phase.PhaseColor;"
+                            aria-expanded="@(expanded ? "true" : "false")"
+                            data-testid="timeline-phase-toggle-@phase.FeatureId"
+                            @onclick="() => TogglePhase(phase.FeatureId)">
+                        <span class="timeline-phase-chevron">@(expanded ? "▾" : "▸")</span>
+                        <span class="fw-semibold small text-start flex-grow-1 text-truncate">@phase.FeatureName</span>
+                        <span class="badge text-bg-light border text-dark small">@phase.CompletedPoints/@phase.TotalPoints pts (@phase.PercentPointsComplete.ToString("0.#", CultureInfo.InvariantCulture)%)</span>
+                        <span class="badge text-bg-light border text-secondary small">@phase.TaskCount tasks@(phase.SubtaskCount > 0 ? $" · {phase.SubtaskCount} subtasks" : "")</span>
+                        <span class="badge @(phase.RemainingPoints == 0 ? "text-bg-success" : "text-bg-primary") small">
+                            @if (phase.RemainingPoints == 0)
+                            {
+                                <span>Complete</span>
+                            }
+                            else
+                            {
+                                <span>~@phase.EstimatedWorkdays.ToString("0.#", CultureInfo.InvariantCulture) d · @phase.ProjectedStartDate?.ToString("MMM d", CultureInfo.InvariantCulture)–@phase.ProjectedEndDate?.ToString("MMM d", CultureInfo.InvariantCulture)</span>
+                            }
+                        </span>
+                    </button>
+
+                    @if (expanded)
+                    {
+                        <div class="table-responsive">
+                            <table class="table table-sm table-hover align-middle mb-0 timeline-task-table">
+                                <thead class="table-light">
+                                    <tr>
+                                        <th>Task / Subtask</th>
+                                        <th style="width: 105px;">Status</th>
+                                        <th style="width: 85px;">Priority</th>
+                                        <th style="width: 260px;">Developer Story Points (Min 3)</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @foreach (var row in phase.Tasks)
+                                    {
+                                        var taskModel = TaskById(row.TaskId);
+                                        var indentPx = row.Depth * 20;
+                                        <tr data-testid="timeline-task-row-@row.TaskId">
+                                            <td>
+                                                <div class="d-flex align-items-center gap-1" style="padding-left: @(indentPx)px;">
+                                                    @if (row.Depth > 0)
+                                                    {
+                                                        <span class="text-muted small" aria-hidden="true">↳</span>
+                                                    }
+                                                    else if (row.CompletionRank is int rk)
+                                                    {
+                                                        <span class="badge rounded-pill text-bg-light border text-secondary small">#@rk</span>
+                                                    }
+                                                    @if (taskModel is not null)
+                                                    {
+                                                        <button type="button"
+                                                                class="btn btn-link btn-sm p-0 text-start text-decoration-none @(row.Status == WorkStatus.Done ? "text-muted text-decoration-line-through" : "fw-medium")"
+                                                                data-testid="timeline-task-open-@row.TaskId"
+                                                                @onclick="() => OnSelectTask.InvokeAsync(taskModel)">
+                                                            @row.Name
+                                                        </button>
+                                                    }
+                                                    else
+                                                    {
+                                                        <span class="small">@row.Name</span>
+                                                    }
+                                                </div>
+                                            </td>
+                                            <td>
+                                                <span class="badge @(row.Status == WorkStatus.Done ? "text-bg-success" : row.Status == WorkStatus.InProgress ? "text-bg-primary" : row.Status == WorkStatus.Todo ? "text-bg-warning" : "text-bg-secondary")">@row.Status</span>
+                                            </td>
+                                            <td>
+                                                <span class="@TaskVisuals.PriorityBadgeClass(row.Priority)">@row.Priority</span>
+                                            </td>
+                                            <td>
+                                                @if (row.IsRolledUpFromChildren)
+                                                {
+                                                    <span class="badge text-bg-light border text-secondary"
+                                                          title="Rolled up automatically from nested child subtasks"
+                                                          data-testid="timeline-task-sp-@row.TaskId">
+                                                        @row.EffectivePoints pts (sum of subtasks)
+                                                    </span>
+                                                }
+                                                else
+                                                {
+                                                    <div class="d-flex align-items-center gap-1 flex-wrap">
+                                                        @foreach (var pts in ProjectVelocityCalculator.FibonacciScale)
+                                                        {
+                                                            var spVal = pts;
+                                                            var active = row.EffectivePoints == spVal;
+                                                            <button type="button"
+                                                                    class="btn btn-xs @(active ? "btn-primary" : "btn-outline-secondary") py-0 px-1"
+                                                                    style="font-size: .72rem;"
+                                                                    data-testid="timeline-task-sp-@row.TaskId-btn-@spVal"
+                                                                    @onclick="() => SetTaskStoryPointsAsync(row.TaskId, spVal)">
+                                                                @spVal
+                                                            </button>
+                                                        }
+                                                        <input type="number"
+                                                               class="form-control form-control-sm"
+                                                               style="width: 64px; height: 24px; font-size: .75rem;"
+                                                               min="@ProjectVelocityCalculator.MinStoryPoints"
+                                                               max="@ProjectVelocityCalculator.MaxStoryPoints"
+                                                               value="@row.EffectivePoints"
+                                                               aria-label="Story points for @row.Name"
+                                                               data-testid="timeline-task-sp-@row.TaskId"
+                                                               @onchange="e => OnTaskStoryPointsInputChangedAsync(row.TaskId, e)" />
+                                                    </div>
+                                                }
+                                            </td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                    }
+                </div>
+            }
+        </div>
+    </section>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public Project Project { get; set; } = default!;
+    [Parameter] public IReadOnlyCollection<Feature>? Features { get; set; }
+    [Parameter] public IReadOnlyCollection<TaskItem>? AllTasks { get; set; }
+    [Parameter] public ProjectVelocitySnapshot? VelocitySnapshot { get; set; }
+    [Parameter] public EventCallback<TaskItem> OnSelectTask { get; set; }
+    [Parameter] public EventCallback<(int TaskId, int StoryPoints)> OnTaskStoryPointsChanged { get; set; }
+    [Parameter] public EventCallback<(double? TargetVelocity, bool IncludeWeekends)> OnSaveVelocitySettings { get; set; }
+
+    private double? previewTargetVelocity;
+    private bool previewIncludeWeekends;
+    private int? trackedProjectId;
+    private double? syncedSavedTarget;
+    private bool syncedSavedWeekends;
+    private readonly HashSet<int> expandedPhaseIds = [];
+    private bool phaseExpansionInit;
+    private bool savingVelocity;
+    private string? saveStatusMessage;
+    private bool saveError;
+
+    private ProjectVelocitySnapshot activeSnapshot = default!;
+    private Dictionary<int, TaskItem> taskLookup = [];
+
+    private double EffectiveSliderValue =>
+        Math.Clamp(previewTargetVelocity ?? activeSnapshot.EffectivePointsPerDay, 1.0, 40.0);
+
+    private bool HasUnsavedVelocityChanges =>
+        previewIncludeWeekends != Project.IncludeWeekendsInForecast
+        || !NullableDoublesEqual(previewTargetVelocity, Project.TargetVelocityPointsPerDay);
+
+    protected override void OnParametersSet()
+    {
+        var projectChanged = trackedProjectId != Project.Id;
+        var savedChanged = !NullableDoublesEqual(syncedSavedTarget, Project.TargetVelocityPointsPerDay)
+            || syncedSavedWeekends != Project.IncludeWeekendsInForecast;
+
+        if (projectChanged || savedChanged)
+        {
+            trackedProjectId = Project.Id;
+            syncedSavedTarget = Project.TargetVelocityPointsPerDay;
+            syncedSavedWeekends = Project.IncludeWeekendsInForecast;
+            previewTargetVelocity = Project.TargetVelocityPointsPerDay;
+            previewIncludeWeekends = Project.IncludeWeekendsInForecast;
+            if (projectChanged)
+            {
+                expandedPhaseIds.Clear();
+                phaseExpansionInit = false;
+                saveStatusMessage = null;
+            }
+        }
+
+        var taskSource = AllTasks ?? [];
+        taskLookup = taskSource.ToDictionary(t => t.Id);
+
+        activeSnapshot = ProjectVelocityCalculator.Calculate(
+            Project,
+            Features ?? Project.Features.ToList(),
+            taskSource,
+            overrideVelocityPointsPerDay: previewTargetVelocity,
+            overrideIncludeWeekends: previewIncludeWeekends);
+
+        // If previewTargetVelocity is null, override should be null cleanly without reading Project.TargetVelocityPointsPerDay back when user clicked Auto!
+        if (previewTargetVelocity is null && Project.TargetVelocityPointsPerDay.HasValue)
+        {
+            // Temporarily evaluate with a cloned projection having TargetVelocityPointsPerDay = null so "Auto" previews Measured pace!
+            var autoProject = new Project
+            {
+                Id = Project.Id,
+                Name = Project.Name,
+                IncludeWeekendsInForecast = previewIncludeWeekends,
+                TargetVelocityPointsPerDay = null
+            };
+            activeSnapshot = ProjectVelocityCalculator.Calculate(
+                autoProject,
+                Features ?? Project.Features.ToList(),
+                taskSource,
+                overrideVelocityPointsPerDay: null,
+                overrideIncludeWeekends: previewIncludeWeekends);
+        }
+
+        if (!phaseExpansionInit && activeSnapshot.PhaseTimelines.Count > 0)
+        {
+            foreach (var p in activeSnapshot.PhaseTimelines)
+                expandedPhaseIds.Add(p.FeatureId);
+            phaseExpansionInit = true;
+        }
+    }
+
+    private TaskItem? TaskById(int id) => taskLookup.TryGetValue(id, out var t) ? t : null;
+
+    private IEnumerable<double> GetPresetVelocities()
+    {
+        if (activeSnapshot.MeasuredPointsPerDay is > 0 and var m)
+        {
+            return new[]
+            {
+                Math.Max(1.0, Math.Round(m * 0.75, 1)),
+                Math.Round(m, 1),
+                Math.Round(m * 1.25, 1),
+                Math.Round(m * 1.5, 1)
+            }.Distinct();
+        }
+        return [3, 6, 9, 12, 15];
+    }
+
+    private void OnSliderInput(ChangeEventArgs e)
+    {
+        if (double.TryParse(e.Value?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var v) && v > 0)
+        {
+            previewTargetVelocity = Math.Round(v, 2);
+            saveStatusMessage = null;
+            RecomputePreview();
+        }
+    }
+
+    private void OnVelocityInputChanged(ChangeEventArgs e)
+    {
+        if (double.TryParse(e.Value?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var v) && double.IsFinite(v) && v > 0 && v <= 500)
+        {
+            previewTargetVelocity = Math.Round(v, 2);
+            saveStatusMessage = null;
+            RecomputePreview();
+        }
+    }
+
+    private void SetAutoVelocity()
+    {
+        previewTargetVelocity = null;
+        saveStatusMessage = null;
+        RecomputePreview();
+    }
+
+    private void SetVelocityPreset(double val)
+    {
+        previewTargetVelocity = val;
+        saveStatusMessage = null;
+        RecomputePreview();
+    }
+
+    private void OnIncludeWeekendsChanged(ChangeEventArgs e)
+    {
+        previewIncludeWeekends = e.Value is bool b && b;
+        saveStatusMessage = null;
+        RecomputePreview();
+    }
+
+    private void RecomputePreview()
+    {
+        var proj = previewTargetVelocity is null && Project.TargetVelocityPointsPerDay.HasValue
+            ? new Project { Id = Project.Id, Name = Project.Name, TargetVelocityPointsPerDay = null, IncludeWeekendsInForecast = previewIncludeWeekends }
+            : Project;
+
+        activeSnapshot = ProjectVelocityCalculator.Calculate(
+            proj,
+            Features ?? Project.Features.ToList(),
+            AllTasks ?? [],
+            overrideVelocityPointsPerDay: previewTargetVelocity,
+            overrideIncludeWeekends: previewIncludeWeekends);
+    }
+
+    private async Task SaveVelocitySettingsAsync()
+    {
+        savingVelocity = true;
+        saveStatusMessage = null;
+        saveError = false;
+        try
+        {
+            await OnSaveVelocitySettings.InvokeAsync((previewTargetVelocity, previewIncludeWeekends));
+            syncedSavedTarget = previewTargetVelocity;
+            syncedSavedWeekends = previewIncludeWeekends;
+            saveStatusMessage = "Velocity & timeline saved to project plan";
+        }
+        catch (Exception ex)
+        {
+            saveError = true;
+            saveStatusMessage = ex.Message;
+        }
+        finally
+        {
+            savingVelocity = false;
+        }
+    }
+
+    private async Task SetTaskStoryPointsAsync(int taskId, int pts)
+    {
+        await OnTaskStoryPointsChanged.InvokeAsync((taskId, pts));
+    }
+
+    private async Task OnTaskStoryPointsInputChangedAsync(int taskId, ChangeEventArgs e)
+    {
+        if (int.TryParse(e.Value?.ToString(), out var pts)
+            && pts >= ProjectVelocityCalculator.MinStoryPoints
+            && pts <= ProjectVelocityCalculator.MaxStoryPoints)
+        {
+            await OnTaskStoryPointsChanged.InvokeAsync((taskId, pts));
+        }
+    }
+
+    private void TogglePhase(int featureId)
+    {
+        if (!expandedPhaseIds.Remove(featureId))
+            expandedPhaseIds.Add(featureId);
+    }
+
+    private void ExpandAllPhases()
+    {
+        foreach (var p in activeSnapshot.PhaseTimelines)
+            expandedPhaseIds.Add(p.FeatureId);
+    }
+
+    private void CollapseAllPhases() => expandedPhaseIds.Clear();
+
+    private static bool NullableDoublesEqual(double? a, double? b) =>
+        a is null && b is null || (a.HasValue && b.HasValue && Math.Abs(a.Value - b.Value) < 0.001);
+}
