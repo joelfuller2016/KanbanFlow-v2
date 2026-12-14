@@ -421,3 +421,28 @@ test("stdio create_task forwards parentTaskId for nested child subtasks", async 
     assert.equal(requests[0].body.parentTaskId, 12);
   });
 });
+
+test("stdio create_project and update_project forward repositoryName and repositoryUrl", async () => {
+  await withTransport(200, { id: 5, name: "Repo Demo", repositoryName: "owner/repo", repositoryUrl: "https://github.com/owner/repo" }, async (rpc, requests) => {
+    await callTool(rpc, "create_project", {
+      name: "Repo Demo",
+      repositoryName: "owner/repo",
+      repositoryUrl: "https://github.com/owner/repo"
+    });
+    assert.equal(requests[0].method, "POST");
+    assert.equal(requests[0].url, "/api/projects");
+    assert.equal(requests[0].body.repositoryName, "owner/repo");
+    assert.equal(requests[0].body.repositoryUrl, "https://github.com/owner/repo");
+
+    await callTool(rpc, "update_project", {
+      projectId: 5,
+      name: "Repo Demo",
+      repositoryName: "owner/updated",
+      repositoryUrl: "https://github.com/owner/updated"
+    });
+    assert.equal(requests[1].method, "PUT");
+    assert.equal(requests[1].url, "/api/projects/5");
+    assert.equal(requests[1].body.repositoryName, "owner/updated");
+    assert.equal(requests[1].body.repositoryUrl, "https://github.com/owner/updated");
+  });
+});

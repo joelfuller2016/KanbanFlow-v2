@@ -747,6 +747,49 @@ h1:focus {
     min-width: 0;
 }
 
+.project-repo-banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .3rem .55rem;
+    padding: .28rem .85rem;
+    background: #ffffff;
+    border-bottom: 1px solid #e2e8f0;
+    font-size: .78rem;
+    flex-shrink: 0;
+}
+
+.project-repo-label {
+    display: inline-flex;
+    align-items: center;
+    gap: .28rem;
+    color: #64748b;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.project-repo-name {
+    color: #0f172a;
+    font-weight: 600;
+    max-width: 280px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.project-repo-url {
+    color: #0d6efd;
+    text-decoration: none;
+    max-width: 520px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.project-repo-url:hover {
+    text-decoration: underline;
+}
+
 .project-velocity-banner {
     display: flex;
     flex-wrap: wrap;

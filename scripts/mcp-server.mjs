@@ -117,7 +117,7 @@ const GUIDE_SECTIONS = {
 - **Core Principle (One Graph, Two Audiences)**
   - Top-level Phases (\`Feature\`), Milestones (\`ParentTaskId == null\`), and \`### Overview\` sections are written in clear plain English for executives; \`### Technical Details & Workflow\`, nested File-Explorer subtasks (\`ParentTaskId != null\`), attachments, links, and Wiki pages hold deep engineering steps without cluttering management boards.
 - **7-Step Plan Design Blueprint**
-  - **1. Project Charter (\`Project\`)**: Populate plain-English \`Description\` (problem + business outcome), measurable \`Goals\`, \`Readme\` (architecture/repos orientation), and optional \`LocalDocsRootPath\` for Wiki visual assets.
+  - **1. Project Charter (\`Project\`)**: Populate plain-English \`Description\` (problem + business outcome), measurable \`Goals\`, \`Readme\` (architecture/repos orientation), optional \`RepositoryName\` / \`RepositoryUrl\` (shown at the top of the project page), and optional \`LocalDocsRootPath\` for Wiki visual assets.
   - **2. Delivery Phases (\`Feature\` tree)**: Group work into ordered delivery stages (or parallel functional tracks) via \`Feature.SortOrder\`; KanbanFlow assigns deterministic Phase accent colors across Outline headings and card borders.
   - **3. Top-Level Milestones (\`ParentTaskId == null\`)**: Keep 3–8 trackable deliverables per Phase instead of 50 micro-cards; optionally prefix names (\`M-01:\`, \`T-02:\`) and sequence \`CompletionOrder\` (\`#1..#N\`) independently of board \`SortOrder\`.
   - **4. Dependency DAG (\`create_dependency\`)**: Wire only true hard prerequisites (\`B depends on A\`) so \`Blocked\` badges, \`get_next_tasks\` prioritization, and Export blocker callouts stay accurate without stifling parallel work.
@@ -381,21 +381,23 @@ const tools = [
 
   {
     name: "create_project",
-    description: "Create a new project. Optional fields populate first-class documentation surfaces (description, goals, readme markdown).",
+    description: "Create a new project. Optional fields populate first-class documentation surfaces (description, goals, readme markdown) and repository metadata (repositoryName, repositoryUrl).",
     inputSchema: {
       type: "object",
       properties: {
         name: { type: "string", description: "Project name (required, ≤200 chars)." },
         description: { type: "string", description: "Optional short description (markdown)." },
         goals: { type: "string", description: "Optional high-level goals (markdown)." },
-        readme: { type: "string", description: "Optional living README for the project (markdown). Primary documentation surface for agents." }
+        readme: { type: "string", description: "Optional living README for the project (markdown). Primary documentation surface for agents." },
+        repositoryName: { type: "string", description: "Optional short source repository name (e.g., owner/repo, ≤200 chars)." },
+        repositoryUrl: { type: "string", description: "Optional clickable http/https URL of the source repository (≤2048 chars)." }
       },
       required: ["name"]
     }
   },
   {
     name: "update_project",
-    description: "Update project name and living documentation. For description/goals/readme: omit or null to preserve, empty/whitespace to clear, non-empty text to replace.",
+    description: "Update project name, repository metadata, and living documentation. For description/goals/readme/repositoryName/repositoryUrl: omit or null to preserve, empty/whitespace to clear, non-empty text to replace.",
     inputSchema: {
       type: "object",
       properties: {
@@ -403,7 +405,9 @@ const tools = [
         name: { type: "string", description: "New name (required by API; must be non-empty)." },
         description: { type: ["string", "null"], description: "Markdown description: omit or null to preserve, empty/whitespace to clear, non-empty text to replace." },
         goals: { type: ["string", "null"], description: "Markdown goals: omit or null to preserve, empty/whitespace to clear, non-empty text to replace." },
-        readme: { type: ["string", "null"], description: "Markdown README: omit or null to preserve, empty/whitespace to clear, non-empty text to replace." }
+        readme: { type: ["string", "null"], description: "Markdown README: omit or null to preserve, empty/whitespace to clear, non-empty text to replace." },
+        repositoryName: { type: ["string", "null"], description: "Short source repository name: omit or null to preserve, empty/whitespace to clear, non-empty text to replace." },
+        repositoryUrl: { type: ["string", "null"], description: "Source repository URL (http/https): omit or null to preserve, empty/whitespace to clear, non-empty text to replace." }
       },
       required: ["projectId", "name"]
     }
@@ -1631,7 +1635,9 @@ async function callTool(toolName, args) {
           name: requiredString(args, "name"),
           description: optionalNonEmptyString(args, "description"),
           goals: optionalNonEmptyString(args, "goals"),
-          readme: optionalNonEmptyString(args, "readme")
+          readme: optionalNonEmptyString(args, "readme"),
+          repositoryName: optionalNonEmptyString(args, "repositoryName"),
+          repositoryUrl: optionalNonEmptyString(args, "repositoryUrl")
         }
       });
     case "update_project":
@@ -1641,7 +1647,9 @@ async function callTool(toolName, args) {
           name: requiredString(args, "name"),
           description: optionalString(args, "description"),
           goals: optionalString(args, "goals"),
-          readme: optionalString(args, "readme")
+          readme: optionalString(args, "readme"),
+          repositoryName: optionalString(args, "repositoryName"),
+          repositoryUrl: optionalString(args, "repositoryUrl")
         }
       });
     case "create_feature":

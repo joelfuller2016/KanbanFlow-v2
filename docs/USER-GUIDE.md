@@ -59,6 +59,7 @@ Opening `/project/{id}` presents a collapsible desktop-first workspace so the ac
   - **Hierarchy Hover Feedback**: Hovering any Phase, Task, or Step in the outline highlights the entire parent chain in the outline without duplicate hover cards, increases the shadow and border thickness on the matching board card, and hovering a step inside a task popup highlights both the card and that step.
   - Clicking **`‹‹`** collapses the entire outline pane; state persists in `localStorage`.
 - **Collapsible Secondary Header Menu**: Top controls (view switch `Board | Timeline | Calendar | Docs`, board filter bar, `Subtasks (N)` toggle, Project Settings, External Sync, Export Plan, Requirements, Requests, and AI Tools) tuck cleanly into a toggleable secondary drawer (`project-header-menu`) so the Kanban columns remain front and center.
+- **Top Project Repository Banner**: When `RepositoryName` / `RepositoryUrl` (or external sync repository settings) are set, a clean clickable repository strip renders across the top of the project page alongside **Project Settings** and Home project cards (`ProjectRepositoryHelper`).
 - **Always-Visible Top Velocity & Timeline Ribbon**: Displays dynamic Story Points completed vs. total, remaining points, active developer velocity (`pts/day` and active working hours/day, showing `Measured`, `Planned`, or `Baseline`), estimated workdays remaining, projected finish date, and 1-click jumps to **`Calendar →`** (`?view=calendar`) and **`Timeline & Velocity →`** (`?view=timeline`) directly above the main workspace.
 
 ---

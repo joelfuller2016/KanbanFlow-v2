@@ -64,6 +64,8 @@ public static class ApiEndpoints
                     p.Goals,
                     p.Readme,
                     p.LocalDocsRootPath,
+                    p.RepositoryName,
+                    p.RepositoryUrl,
                     p.SyncProvider,
                     p.SyncDirection,
                     p.SyncEnabled,
@@ -129,6 +131,8 @@ public static class ApiEndpoints
                 project.Goals,
                 project.Readme,
                 project.LocalDocsRootPath,
+                project.RepositoryName,
+                project.RepositoryUrl,
                 SyncProvider = project.SyncProvider.ToString(),
                 SyncDirection = project.SyncDirection.ToString(),
                 project.SyncEnabled,
@@ -364,6 +368,8 @@ public static class ApiEndpoints
                     project.Description,
                     project.Goals,
                     project.Readme,
+                    project.RepositoryName,
+                    project.RepositoryUrl,
                     project.TargetVelocityPointsPerDay,
                     project.IncludeWeekendsInForecast,
                     project.CreatedAt,
@@ -550,6 +556,12 @@ public static class ApiEndpoints
             if (!TryNormalizeLocalDocsRootPath(dto.LocalDocsRootPath, out var resolvedDocsRoot, out var docsRootErr))
                 return Results.UnprocessableEntity(new { message = docsRootErr });
 
+            if (!ProjectRepositoryHelper.TryNormalizeName(dto.RepositoryName, out var resolvedRepoName, out var repoNameErr))
+                return Results.UnprocessableEntity(new { message = repoNameErr });
+
+            if (!ProjectRepositoryHelper.TryNormalizeUrl(dto.RepositoryUrl, out var resolvedRepoUrl, out var repoUrlErr))
+                return Results.UnprocessableEntity(new { message = repoUrlErr });
+
             var resolvedProvider = syncProvider ?? ProjectSyncProvider.None;
             var resolvedOrg = NormalizeOptionalString(dto.SyncOrganization);
             var resolvedSyncProject = NormalizeOptionalString(dto.SyncProject);
@@ -566,6 +578,8 @@ public static class ApiEndpoints
                 Goals = dto.Goals?.Trim(),
                 Readme = dto.Readme?.Trim(),
                 LocalDocsRootPath = resolvedDocsRoot,
+                RepositoryName = resolvedRepoName,
+                RepositoryUrl = resolvedRepoUrl,
                 SyncProvider = resolvedProvider,
                 SyncDirection = syncDirection ?? ProjectSyncDirection.LocalOnly,
                 SyncEnabled = dto.SyncEnabled ?? false,
@@ -588,6 +602,8 @@ public static class ApiEndpoints
                 project.Goals,
                 project.Readme,
                 project.LocalDocsRootPath,
+                project.RepositoryName,
+                project.RepositoryUrl,
                 SyncProvider = project.SyncProvider.ToString(),
                 SyncDirection = project.SyncDirection.ToString(),
                 project.SyncEnabled,
@@ -630,6 +646,12 @@ public static class ApiEndpoints
             if (!TryNormalizeLocalDocsRootPath(dto.LocalDocsRootPath, out var resolvedDocsRoot, out var docsRootErr))
                 return Results.UnprocessableEntity(new { message = docsRootErr });
 
+            if (!ProjectRepositoryHelper.TryNormalizeName(dto.RepositoryName, out var resolvedRepoName, out var repoNameErr))
+                return Results.UnprocessableEntity(new { message = repoNameErr });
+
+            if (!ProjectRepositoryHelper.TryNormalizeUrl(dto.RepositoryUrl, out var resolvedRepoUrl, out var repoUrlErr))
+                return Results.UnprocessableEntity(new { message = repoUrlErr });
+
             var nextProvider = parsedProvider ?? project.SyncProvider;
             var nextEnabled = dto.SyncEnabled ?? project.SyncEnabled;
             var nextOrg = dto.SyncOrganization is not null ? NormalizeOptionalString(dto.SyncOrganization) : project.SyncOrganization;
@@ -666,6 +688,18 @@ public static class ApiEndpoints
                 project.LocalDocsRootPath = resolvedDocsRoot;
                 changed = true;
             }
+            if (dto.RepositoryName is not null
+                && !string.Equals(project.RepositoryName, resolvedRepoName, StringComparison.Ordinal))
+            {
+                project.RepositoryName = resolvedRepoName;
+                changed = true;
+            }
+            if (dto.RepositoryUrl is not null
+                && !string.Equals(project.RepositoryUrl, resolvedRepoUrl, StringComparison.Ordinal))
+            {
+                project.RepositoryUrl = resolvedRepoUrl;
+                changed = true;
+            }
             if (parsedProvider.HasValue && project.SyncProvider != parsedProvider.Value) { project.SyncProvider = parsedProvider.Value; changed = true; }
             if (parsedDirection.HasValue && project.SyncDirection != parsedDirection.Value) { project.SyncDirection = parsedDirection.Value; changed = true; }
             if (dto.SyncEnabled.HasValue && project.SyncEnabled != dto.SyncEnabled.Value) { project.SyncEnabled = dto.SyncEnabled.Value; changed = true; }
@@ -699,6 +733,8 @@ public static class ApiEndpoints
                 project.Goals,
                 project.Readme,
                 project.LocalDocsRootPath,
+                project.RepositoryName,
+                project.RepositoryUrl,
                 SyncProvider = project.SyncProvider.ToString(),
                 SyncDirection = project.SyncDirection.ToString(),
                 project.SyncEnabled,
@@ -5050,7 +5086,9 @@ public record ProjectDto(
     string? SyncAssigneeFilter = null,
     string? LocalDocsRootPath = null,
     double? TargetVelocityPointsPerDay = null,
-    bool? IncludeWeekendsInForecast = null);
+    bool? IncludeWeekendsInForecast = null,
+    string? RepositoryName = null,
+    string? RepositoryUrl = null);
 
 public sealed record UpdateProjectVelocityDto(
     double? TargetVelocityPointsPerDay = null,

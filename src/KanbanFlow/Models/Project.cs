@@ -8,6 +8,10 @@ public class Project
     public string? Goals { get; set; }
     public string? Readme { get; set; }
     public string? LocalDocsRootPath { get; set; }
+    /// <summary>Optional short display name of the project's source repository (e.g., <c>owner/repo</c>).</summary>
+    public string? RepositoryName { get; set; }
+    /// <summary>Optional clickable HTTP/HTTPS URL of the project's source repository.</summary>
+    public string? RepositoryUrl { get; set; }
     public ProjectSyncProvider SyncProvider { get; set; } = ProjectSyncProvider.None;
     public ProjectSyncDirection SyncDirection { get; set; } = ProjectSyncDirection.LocalOnly;
     public bool SyncEnabled { get; set; }

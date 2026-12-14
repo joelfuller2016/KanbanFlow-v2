@@ -85,6 +85,27 @@
                 @* Project-only fields *@
                 @if (EditMode == EditItemType.Project)
                 {
+                    <div class="row g-2 mb-3">
+                        <div class="col-12 col-md-5">
+                            <label class="form-label small text-muted mb-1" for="edit-project-repo-name">Repository</label>
+                            <input id="edit-project-repo-name"
+                                   type="text"
+                                   class="form-control form-control-sm"
+                                   data-testid="edit-project-repo-name"
+                                   placeholder="owner/repo"
+                                   @bind="editRepositoryName" />
+                        </div>
+                        <div class="col-12 col-md-7">
+                            <label class="form-label small text-muted mb-1" for="edit-project-repo-url">Repository URL</label>
+                            <input id="edit-project-repo-url"
+                                   type="url"
+                                   class="form-control form-control-sm"
+                                   data-testid="edit-project-repo-url"
+                                   placeholder="https://github.com/owner/repo"
+                                   @bind="editRepositoryUrl" />
+                        </div>
+                    </div>
+
                     <div class="mb-3">
                         <label class="form-label small text-muted mb-1" for="edit-item-goals">Goals</label>
                         <textarea id="edit-item-goals" class="form-control form-control-sm" rows="3"
@@ -416,6 +437,8 @@
     [Parameter] public string? InitialDescription { get; set; }
     [Parameter] public string? InitialGoals { get; set; }
     [Parameter] public string? InitialReadme { get; set; }
+    [Parameter] public string? InitialRepositoryName { get; set; }
+    [Parameter] public string? InitialRepositoryUrl { get; set; }
     [Parameter] public ProjectSyncProvider InitialSyncProvider { get; set; } = ProjectSyncProvider.None;
     [Parameter] public ProjectSyncDirection InitialSyncDirection { get; set; } = ProjectSyncDirection.LocalOnly;
     [Parameter] public bool InitialSyncEnabled { get; set; }
@@ -441,6 +464,8 @@
     private string? editDescription;
     private string? editGoals;
     private string? editReadme;
+    private string? editRepositoryName;
+    private string? editRepositoryUrl;
     private ProjectSyncProvider editSyncProvider;
     private ProjectSyncDirection editSyncDirection;
     private bool editSyncEnabled;
@@ -500,6 +525,8 @@
             editDescription = InitialDescription;
             editGoals = InitialGoals;
             editReadme = InitialReadme;
+            editRepositoryName = InitialRepositoryName;
+            editRepositoryUrl = InitialRepositoryUrl;
             editSyncProvider = InitialSyncProvider;
             editSyncDirection = InitialSyncDirection;
             editSyncEnabled = InitialSyncEnabled;
@@ -693,10 +720,23 @@
                         }
                     }
 
+                    if (!ProjectRepositoryHelper.TryNormalizeName(editRepositoryName, out var normalizedRepoName, out var repoNameErr))
+                    {
+                        errorMessage = repoNameErr;
+                        return;
+                    }
+                    if (!ProjectRepositoryHelper.TryNormalizeUrl(editRepositoryUrl, out var normalizedRepoUrl, out var repoUrlErr))
+                    {
+                        errorMessage = repoUrlErr;
+                        return;
+                    }
+
                     project.Name = editName.Trim();
                     project.Description = string.IsNullOrWhiteSpace(editDescription) ? null : editDescription.Trim();
                     project.Goals = string.IsNullOrWhiteSpace(editGoals) ? null : editGoals.Trim();
                     project.Readme = string.IsNullOrWhiteSpace(editReadme) ? null : editReadme.Trim();
+                    project.RepositoryName = normalizedRepoName;
+                    project.RepositoryUrl = normalizedRepoUrl;
                     project.SyncProvider = editSyncProvider;
                     project.SyncDirection = editSyncDirection;
                     project.SyncEnabled = editSyncProvider != ProjectSyncProvider.None && editSyncEnabled;

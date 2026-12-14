@@ -94,7 +94,9 @@ public static class KanbanMcpTools
             .Select(p => new ProjectSummary(
                 p.Id, p.Name, p.Description, p.Goals,
                 featureCounts.GetValueOrDefault(p.Id),
-                taskCounts.GetValueOrDefault(p.Id)))
+                taskCounts.GetValueOrDefault(p.Id),
+                p.RepositoryName,
+                p.RepositoryUrl))
             .ToList();
     }
 
@@ -194,6 +196,8 @@ public static class KanbanMcpTools
             project.Id, project.Name, project.Description, project.Goals, project.Readme,
             features, tasks)
         {
+            RepositoryName = project.RepositoryName,
+            RepositoryUrl = project.RepositoryUrl,
             Documents = documents,
             Memory = memory.Take(200).Select(m => new ProjectMemoryContext(
                 m.Id, $"MemoryNode:{m.Id}", m.Type.ToString(), m.Content, m.Source, m.ValidFrom)).ToList(),
@@ -1598,7 +1602,7 @@ public static class KanbanMcpTools
 }
 
 // ── Response DTOs (records → serialised to JSON by the MCP SDK) ────────────────────
-public sealed record ProjectSummary(int Id, string Name, string? Description, string? Goals, int FeatureCount, int TaskCount);
+public sealed record ProjectSummary(int Id, string Name, string? Description, string? Goals, int FeatureCount, int TaskCount, string? RepositoryName = null, string? RepositoryUrl = null);
 public sealed record FeatureNode(int Id, int? ParentFeatureId, string Name, string? Description);
 public sealed record TaskNode(int Id, int FeatureId, string Name, string Status, string Priority, string? Assignee, string? ClaimedBy);
 /// <summary>Project records and one memory page; use MemoryNextCursor to retrieve remaining current memory.</summary>
@@ -1606,6 +1610,8 @@ public sealed record ProjectContext(int Id, string Name, string? Description, st
 {
     public string Authority => "KanbanFlow";
     public string Reference => $"Project:{Id}";
+    public string? RepositoryName { get; init; }
+    public string? RepositoryUrl { get; init; }
     public IReadOnlyList<ProjectDocSummary> Documents { get; init; } = [];
     public IReadOnlyList<ProjectMemoryContext> Memory { get; init; } = [];
     public bool MemoryTruncated { get; init; }
