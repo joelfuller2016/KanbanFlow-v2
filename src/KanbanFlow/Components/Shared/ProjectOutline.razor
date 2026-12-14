@@ -101,10 +101,13 @@
     </div>
 
     <div class="project-outline-items" data-testid="outline-items" data-reveal-request="@RevealRequest" @ref="itemsElement">
-    @{ var rootFeatures = Project.Features.Where(f => f.ParentFeatureId == null).OrderBy(f => f.SortOrder).ToList(); }
+    @{
+        var rootFeatures = Project.Features.Where(f => f.ParentFeatureId == null).OrderBy(f => f.SortOrder).ToList();
+        var taskStatusById = BuildTaskStatusLookup();
+    }
     @foreach (var rootFeature in rootFeatures)
     {
-        @RenderFeatureNode(rootFeature, 0)
+        @RenderFeatureNode(rootFeature, 0, taskStatusById)
     }
 
     @if (Project.Features.Count == 0)
@@ -158,6 +161,15 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        if (firstRender)
+        {
+            interop ??= new ProjectOutlineInterop(JS);
+            try { await interop.BindBoardLinkAsync(itemsElement, revealCancellation.Token); }
+            catch (OperationCanceledException) when (revealCancellation.IsCancellationRequested) { }
+            catch (JSDisconnectedException) { }
+            catch (ObjectDisposedException) { }
+        }
+
         if (appliedRevealRequest == RevealRequest) return;
         appliedRevealRequest = RevealRequest;
         interop ??= new ProjectOutlineInterop(JS);
@@ -195,7 +207,7 @@
         return (done, total);
     }
 
-    private RenderFragment RenderFeatureNode(Feature feature, int depth) => __builder =>
+    private RenderFragment RenderFeatureNode(Feature feature, int depth, IReadOnlyDictionary<int, WorkStatus> taskStatusById) => __builder =>
     {
         var (doneCount, totalCount) = GetFeatureTaskCounts(feature);
         var isExpanded = ExpandedFeatures.Contains(feature.Id);
@@ -204,7 +216,8 @@
         var progressPct = totalCount > 0 ? (int)(100.0 * doneCount / totalCount) : 0;
 
         <div @key="feature.Id" class="@RowClass(OutlineItemKind.Feature, feature.Id)" style="border-left: 4px solid @GetDepthColor(depth); cursor: pointer;"
-             data-testid="outline-feature-@feature.Id" @onclick="() => OnOpenEditFeature.InvokeAsync(feature)">
+             data-testid="outline-feature-@feature.Id" data-outline-feature-id="@feature.Id" data-outline-feature-ids="@GetFeatureSubtreeIdsCsv(feature)"
+             @onclick="() => OnOpenEditFeature.InvokeAsync(feature)">
             <div class="card-body outline-row-body">
                 <div class="d-flex align-items-center">
                     @if (hasChildren)
@@ -273,6 +286,7 @@
                 var taskIsExpanded = ExpandedTasks.Contains(task.Id);
                 var taskIsDone = task.Status == WorkStatus.Done;
                 var completionStep = CompletionRanks is not null && CompletionRanks.TryGetValue(task.Id, out var r) ? r : (int?)null;
+                var incompleteBlockerCount = CountIncompleteBlockers(task, taskStatusById);
 
                 @* CheckboxResetToken rides in the key for the same reason it does on the board
                    card: this row's done checkbox is `checked="@taskIsDone"` with @onchange, so a
@@ -281,6 +295,16 @@
                 <div class="@RowClass(OutlineItemKind.Task, task.Id)" @key="(task.Id, CheckboxResetToken)"
                      style="border-left: 3px solid @GetDepthColor(depth + 1); @(taskIsDone && !IsSelected(OutlineItemKind.Task, task.Id) ? "opacity: 0.6;" : "") cursor: pointer;"
                      data-testid="outline-task-@task.Id" data-task-id="@task.Id"
+                     data-preview-title="@task.Name"
+                     data-preview-status="@FormatStatusLabel(task.Status)"
+                     data-preview-status-key="@task.Status.ToString().ToLowerInvariant()"
+                     data-preview-priority="@task.Priority.ToString()"
+                     data-preview-priority-key="@task.Priority.ToString().ToLowerInvariant()"
+                     data-preview-owner="@(string.IsNullOrWhiteSpace(task.Assignee) ? "Unassigned" : task.Assignee)"
+                     data-preview-feature="@feature.Name"
+                     data-preview-step="@(completionStep.HasValue ? $"#{completionStep.Value}" : "")"
+                     data-preview-blockers="@incompleteBlockerCount"
+                     data-preview-excerpt="@OutlinePreviewFormatter.BuildExcerpt(task.Description)"
                      @onclick="() => OnOpenEditTask.InvokeAsync(task)">
                     <div class="card-body outline-row-body">
                         <div class="d-flex align-items-center">
@@ -357,7 +381,7 @@
 
             @foreach (var child in childFeatures)
             {
-                @RenderFeatureNode(child, depth + 1)
+                @RenderFeatureNode(child, depth + 1, taskStatusById)
             }
         }
     };
@@ -417,6 +441,53 @@
         {
             @RenderOutlineSubtask(child, parentTask, depth + 1)
         }
+    };
+
+    private Dictionary<int, WorkStatus> BuildTaskStatusLookup()
+    {
+        var map = new Dictionary<int, WorkStatus>();
+        foreach (var f in Project.Features)
+        {
+            foreach (var t in f.Tasks)
+            {
+                map[t.Id] = t.Status;
+            }
+        }
+        return map;
+    }
+
+    private static int CountIncompleteBlockers(TaskItem task, IReadOnlyDictionary<int, WorkStatus> taskStatusById)
+    {
+        var count = 0;
+        foreach (var dep in task.Dependencies)
+        {
+            if (!taskStatusById.TryGetValue(dep.DependsOnTaskItemId, out var status) || status != WorkStatus.Done)
+                count++;
+        }
+        return count;
+    }
+
+    private string GetFeatureSubtreeIdsCsv(Feature feature)
+    {
+        var ids = new List<int>();
+        CollectSubtreeFeatureIds(feature, ids);
+        return string.Join(',', ids);
+    }
+
+    private void CollectSubtreeFeatureIds(Feature feature, List<int> ids)
+    {
+        ids.Add(feature.Id);
+        foreach (var child in Project.Features.Where(f => f.ParentFeatureId == feature.Id))
+        {
+            CollectSubtreeFeatureIds(child, ids);
+        }
+    }
+
+    private static string FormatStatusLabel(WorkStatus status) => status switch
+    {
+        WorkStatus.Todo => "To Do",
+        WorkStatus.InProgress => "In Progress",
+        _ => status.ToString()
     };
 
     private IEnumerable<TaskItem> OrderOutlineTasks(IEnumerable<TaskItem> tasks) =>

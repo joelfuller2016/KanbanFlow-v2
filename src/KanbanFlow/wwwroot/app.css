@@ -218,6 +218,133 @@ h1:focus {
     transform: translateY(-1px);
 }
 
+/* ── Outline <-> Board cross-highlight & floating preview card ── */
+.board-card.is-outline-linked {
+    background-color: #f0f6ff;
+    border-color: #0d6efd;
+    box-shadow: 0 0 0 2.5px rgba(13, 110, 253, 0.35), 0 0.45rem 1rem rgba(13, 110, 253, 0.16);
+    transform: translateY(-1px);
+    z-index: 2;
+}
+
+.board-card.is-outline-feature-linked {
+    background-color: #f6faff;
+    border-color: rgba(13, 110, 253, 0.5);
+    box-shadow: 0 0 0 1.5px rgba(13, 110, 253, 0.22);
+}
+
+.outline-hover-preview {
+    position: fixed;
+    z-index: 1060;
+    width: 312px;
+    max-width: calc(100vw - 24px);
+    background: #ffffff;
+    color: #1f2937;
+    border: 1px solid #cbd5e1;
+    border-left: 4px solid #0d6efd;
+    border-radius: 8px;
+    padding: 10px 12px;
+    box-shadow: 0 10px 28px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(15, 23, 42, 0.08);
+    pointer-events: none;
+    font-size: 0.82rem;
+    line-height: 1.4;
+}
+
+.outline-hover-preview[data-status-key="done"] { border-left-color: #198754; }
+.outline-hover-preview[data-status-key="inprogress"],
+.outline-hover-preview[data-status-key="review"] { border-left-color: #0d6efd; }
+.outline-hover-preview[data-status-key="todo"] { border-left-color: #d97706; }
+.outline-hover-preview[data-status-key="backlog"] { border-left-color: #6c757d; }
+
+.outline-hover-preview-badges {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    margin-bottom: 6px;
+}
+
+.outline-hover-badge {
+    display: inline-block;
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-size: 0.68rem;
+    font-weight: 600;
+    line-height: 1.35;
+}
+
+.outline-hover-badge-step { background: #eef2ff; color: #3730a3; border: 1px solid #c7d2fe; }
+.outline-hover-badge-status.status-done { background: #d1fae5; color: #065f46; }
+.outline-hover-badge-status.status-inprogress,
+.outline-hover-badge-status.status-review { background: #dbeafe; color: #1e40af; }
+.outline-hover-badge-status.status-todo { background: #fef3c7; color: #92400e; }
+.outline-hover-badge-status.status-backlog { background: #e2e8f0; color: #334155; }
+
+.outline-hover-badge-priority.priority-critical { background: #fee2e2; color: #991b1b; }
+.outline-hover-badge-priority.priority-high { background: #ffedd5; color: #9a3412; }
+.outline-hover-badge-priority.priority-medium { background: #fef9c3; color: #854d0e; }
+.outline-hover-badge-priority.priority-low { background: #f1f5f9; color: #475569; }
+.outline-hover-badge-blocked { background: #dc2626; color: #ffffff; }
+
+.outline-hover-preview-title {
+    font-weight: 700;
+    font-size: 0.86rem;
+    color: #0f172a;
+    margin-bottom: 4px;
+    overflow-wrap: anywhere;
+}
+
+.outline-hover-preview-excerpt {
+    font-size: 0.77rem;
+    color: #475569;
+    margin-bottom: 6px;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+    overflow: hidden;
+}
+
+.outline-hover-preview-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    font-size: 0.72rem;
+    color: #475569;
+    padding-top: 5px;
+    border-top: 1px solid #f1f5f9;
+}
+
+.outline-hover-preview-owner { font-weight: 600; color: #1e293b; }
+.outline-hover-preview-feature { color: #64748b; }
+
+.outline-hover-preview-board-state {
+    margin-top: 4px;
+    font-size: 0.71rem;
+    font-weight: 600;
+}
+.outline-hover-preview-board-state.state-visible { color: #1d4ed8; }
+.outline-hover-preview-board-state.state-offscreen,
+.outline-hover-preview-board-state.state-collapsed { color: #b45309; }
+.outline-hover-preview-board-state.state-filtered,
+.outline-hover-preview-board-state.state-no-board { color: #64748b; }
+
+@media (hover: hover) {
+    body:has(.kanban-ghost) .outline-hover-preview,
+    body:has(.kanban-chosen) .outline-hover-preview {
+        display: none !important;
+        transition: none;
+    }
+
+    body:has(.kanban-ghost) .board-card.is-outline-linked,
+    body:has(.kanban-ghost) .board-card.is-outline-feature-linked {
+        transform: none;
+        box-shadow: 0 .125rem .25rem rgba(0, 0, 0, .075);
+        background-color: #ffffff;
+        transition: none;
+    }
+}
+
 .board-card-blocked {
     background: #fff7f7;
     box-shadow: 0 .125rem .25rem rgba(220, 53, 69, .18);
@@ -1862,7 +1989,8 @@ body.kanban-resizing-columns * {
         transition: none;
     }
 
-    .board-card:hover {
+    .board-card:hover,
+    .board-card.is-outline-linked {
         transform: none;
     }
 
@@ -1906,6 +2034,10 @@ body.kanban-resizing-columns * {
     .board-card-gh {
         min-height: 24px;
         padding: .2rem .4rem;
+    }
+
+    .outline-hover-preview {
+        display: none !important;
     }
 }
 

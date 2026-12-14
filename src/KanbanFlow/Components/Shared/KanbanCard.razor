@@ -1,4 +1,4 @@
-<div class="card mb-2 board-card @(HasIncompleteBlockers ? "board-card-blocked" : null)" data-testid="board-card-@Task.Id" data-task-id="@Task.Id"
+<div class="card mb-2 board-card @(HasIncompleteBlockers ? "board-card-blocked" : null)" data-testid="board-card-@Task.Id" data-task-id="@Task.Id" data-feature-id="@Task.FeatureId"
      @onclick="() => OnOpenTaskDetail.InvokeAsync(Task)"
      style="border-left: 3px solid @GetPriorityBorderColor(Task.Priority); @(IsDone ? "opacity: 0.6;" : "")">
     <div class="card-body p-2">
