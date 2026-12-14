@@ -43,6 +43,14 @@ public interface ITaskResourceService
         string? content = null,
         string? actor = null,
         CancellationToken ct = default);
+
+    Task<TaskAttachment> AddLinkAsync(
+        int taskId,
+        string url,
+        string? title = null,
+        string? comment = null,
+        string? actor = null,
+        CancellationToken ct = default);
 }
 
 public sealed class TaskResourceService(
@@ -50,7 +58,14 @@ public sealed class TaskResourceService(
     TaskAttachmentStorage attachmentStorage) : ITaskResourceService
 {
     public const long MaxUploadBytes = 25L * 1024 * 1024;
+    public const string LinkContentType = TaskFolderIcons.LinkContentType;
     private const int MaxFileNameLength = 240;
+    private const int MaxUrlLength = 2048;
+
+    public static bool IsLinkAttachment(TaskAttachment? attachment) =>
+        attachment is not null
+        && string.Equals(attachment.ContentType, LinkContentType, StringComparison.OrdinalIgnoreCase)
+        && !string.IsNullOrWhiteSpace(attachment.SourceUrl);
 
     public async Task<TaskAttachment> UploadAttachmentAsync(
         int taskId,
@@ -272,6 +287,71 @@ public sealed class TaskResourceService(
 
         await tx.CommitAsync(ct).ConfigureAwait(false);
         return (doc, link);
+    }
+
+    public async Task<TaskAttachment> AddLinkAsync(
+        int taskId,
+        string url,
+        string? title = null,
+        string? comment = null,
+        string? actor = null,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(url))
+            throw new ValidationException("A link URL is required.");
+
+        var trimmedUrl = url.Trim();
+        if (trimmedUrl.Length > MaxUrlLength)
+            throw new ValidationException($"Link URL must be at most {MaxUrlLength} characters.");
+
+        if (!Uri.TryCreate(trimmedUrl, UriKind.Absolute, out var uri)
+            || (!string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new ValidationException("Link URL must be a valid http:// or https:// address.");
+        }
+
+        await using var db = await dbFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+        var exists = await db.Tasks
+            .AsNoTracking()
+            .AnyAsync(t => t.Id == taskId, ct)
+            .ConfigureAwait(false);
+        if (!exists)
+            throw new TaskNotFoundException(taskId);
+
+        string displayTitle;
+        if (!string.IsNullOrWhiteSpace(title))
+        {
+            displayTitle = title.Trim();
+            if (displayTitle.Length > MaxFileNameLength)
+                displayTitle = displayTitle[..MaxFileNameLength];
+        }
+        else
+        {
+            var path = uri.AbsolutePath;
+            var raw = string.IsNullOrEmpty(path) || path == "/"
+                ? uri.Host
+                : $"{uri.Host}{path.TrimEnd('/')}";
+            displayTitle = raw.Length > 120 ? raw[..120] : raw;
+        }
+
+        var entity = new TaskAttachment
+        {
+            TaskItemId = taskId,
+            ExternalAttachmentId = $"link:{Guid.NewGuid():N}",
+            SourceUrl = uri.AbsoluteUri,
+            FileName = displayTitle,
+            ContentType = LinkContentType,
+            SizeBytes = 0,
+            RelativePath = string.Empty,
+            IsInline = false,
+            Comment = string.IsNullOrWhiteSpace(comment) ? null : comment.Trim(),
+            CreatedAt = DateTime.UtcNow
+        };
+
+        db.TaskAttachments.Add(entity);
+        await db.SaveChangesWithAuditAsync(NormalizeActor(actor), ct).ConfigureAwait(false);
+        return entity;
     }
 
     private static string NormalizeActor(string? actor) =>

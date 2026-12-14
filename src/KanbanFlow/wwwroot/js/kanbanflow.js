@@ -1069,5 +1069,213 @@ window.KanbanFlow = {
 
         el.scrollIntoView({ behavior: 'smooth', block: 'start' });
         return true;
+    },
+
+    // ── Task-as-Folder File-Explorer 3-Zone Drag-and-Drop ──
+    // Delegates drag events inside the Subtasks & Folder explorer container.
+    // Never mutates the Blazor-owned DOM on drop; invokes OnFolderTaskMoved(taskId, targetParentId, beforeTaskId).
+    initTaskFolderDragDrop: function (containerEl, dotNetRef) {
+        if (!containerEl || !dotNetRef) {
+            return;
+        }
+
+        if (containerEl._kfFolderDndAbort) {
+            containerEl._kfFolderDndAbort.abort();
+            containerEl._kfFolderDndAbort = null;
+        }
+
+        var controller = new AbortController();
+        var signal = controller.signal;
+        containerEl._kfFolderDndAbort = controller;
+
+        var dragState = {
+            draggedId: 0,
+            targetParentId: 0,
+            beforeTaskId: 0,
+            mode: null
+        };
+
+        var clearIndicators = function () {
+            containerEl.querySelectorAll('.drop-before, .drop-after, .drop-inside, .drop-root-target, .is-drag-source')
+                .forEach(function (el) {
+                    el.classList.remove('drop-before', 'drop-after', 'drop-inside', 'drop-root-target', 'is-drag-source');
+                });
+        };
+
+        var clearDropTargetsOnly = function () {
+            containerEl.querySelectorAll('.drop-before, .drop-after, .drop-inside, .drop-root-target')
+                .forEach(function (el) {
+                    el.classList.remove('drop-before', 'drop-after', 'drop-inside', 'drop-root-target');
+                });
+        };
+
+        var nextSiblingNodeId = function (nodeEl) {
+            var sib = nodeEl ? nodeEl.nextElementSibling : null;
+            while (sib) {
+                var id = Number(sib.dataset && sib.dataset.folderNodeId);
+                if (Number.isInteger(id) && id > 0) {
+                    return id;
+                }
+                sib = sib.nextElementSibling;
+            }
+            return 0;
+        };
+
+        containerEl.addEventListener('dragstart', function (e) {
+            var interactive = e.target && e.target.closest
+                ? e.target.closest('input, textarea, select, a, label, .task-explorer-row-actions button')
+                : null;
+            if (interactive) {
+                e.preventDefault();
+                return;
+            }
+
+            var row = e.target && e.target.closest ? e.target.closest('[data-folder-task-id]') : null;
+            if (!row || !containerEl.contains(row)) {
+                return;
+            }
+
+            var draggedId = Number(row.dataset.folderTaskId);
+            if (!Number.isInteger(draggedId) || draggedId <= 0) {
+                return;
+            }
+
+            dragState.draggedId = draggedId;
+            dragState.targetParentId = 0;
+            dragState.beforeTaskId = 0;
+            dragState.mode = null;
+
+            if (e.dataTransfer) {
+                e.dataTransfer.effectAllowed = 'move';
+                e.dataTransfer.setData('text/plain', String(draggedId));
+            }
+
+            var node = row.closest('[data-folder-node-id]');
+            if (node) {
+                node.classList.add('is-drag-source');
+            }
+        }, { signal: signal });
+
+        containerEl.addEventListener('dragover', function (e) {
+            if (!dragState.draggedId) {
+                return;
+            }
+
+            var rootHeader = e.target && e.target.closest ? e.target.closest('[data-folder-root-id]') : null;
+            if (rootHeader && containerEl.contains(rootHeader)) {
+                var rootId = Number(rootHeader.dataset.folderRootId);
+                if (Number.isInteger(rootId) && rootId > 0) {
+                    e.preventDefault();
+                    if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+                    clearDropTargetsOnly();
+                    rootHeader.classList.add('drop-root-target');
+                    dragState.targetParentId = rootId;
+                    dragState.beforeTaskId = 0;
+                    dragState.mode = 'root';
+                    return;
+                }
+            }
+
+            var row = e.target && e.target.closest ? e.target.closest('[data-folder-task-id]') : null;
+            if (!row || !containerEl.contains(row)) {
+                return;
+            }
+
+            var targetId = Number(row.dataset.folderTaskId);
+            var targetParentId = Number(row.dataset.folderParentId);
+            if (!Number.isInteger(targetId) || targetId <= 0 || targetId === dragState.draggedId) {
+                clearDropTargetsOnly();
+                dragState.targetParentId = 0;
+                dragState.mode = null;
+                if (e.dataTransfer) e.dataTransfer.dropEffect = 'none';
+                return;
+            }
+
+            // Reject dropping an ancestor onto one of its own descendants
+            var draggedNode = containerEl.querySelector('[data-folder-node-id="' + dragState.draggedId + '"]');
+            if (draggedNode && draggedNode.contains(row)) {
+                clearDropTargetsOnly();
+                dragState.targetParentId = 0;
+                dragState.mode = null;
+                if (e.dataTransfer) e.dataTransfer.dropEffect = 'none';
+                return;
+            }
+
+            e.preventDefault();
+            if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+
+            var rect = row.getBoundingClientRect();
+            var yRatio = rect.height > 0 ? (e.clientY - rect.top) / rect.height : 0.5;
+            clearDropTargetsOnly();
+
+            if (yRatio < 0.25) {
+                row.classList.add('drop-before');
+                dragState.targetParentId = targetParentId;
+                dragState.beforeTaskId = targetId;
+                dragState.mode = 'before';
+            } else if (yRatio > 0.75) {
+                row.classList.add('drop-after');
+                var rowNode = row.closest('[data-folder-node-id]');
+                dragState.targetParentId = targetParentId;
+                dragState.beforeTaskId = nextSiblingNodeId(rowNode);
+                dragState.mode = 'after';
+            } else {
+                row.classList.add('drop-inside');
+                dragState.targetParentId = targetId;
+                dragState.beforeTaskId = 0;
+                dragState.mode = 'inside';
+            }
+        }, { signal: signal });
+
+        containerEl.addEventListener('dragleave', function (e) {
+            if (e.relatedTarget && containerEl.contains(e.relatedTarget)) {
+                return;
+            }
+            clearDropTargetsOnly();
+        }, { signal: signal });
+
+        containerEl.addEventListener('drop', function (e) {
+            if (!dragState.draggedId || !dragState.mode || !dragState.targetParentId) {
+                clearIndicators();
+                dragState.draggedId = 0;
+                return;
+            }
+
+            e.preventDefault();
+            var taskId = dragState.draggedId;
+            var targetParentId = dragState.targetParentId;
+            var beforeTaskId = dragState.beforeTaskId;
+
+            clearIndicators();
+            dragState.draggedId = 0;
+            dragState.targetParentId = 0;
+            dragState.beforeTaskId = 0;
+            dragState.mode = null;
+
+            if (taskId > 0 && targetParentId > 0 && taskId !== targetParentId) {
+                dotNetRef.invokeMethodAsync('OnFolderTaskMoved', taskId, targetParentId, beforeTaskId)
+                    .catch(function () { /* circuit disconnected */ });
+            }
+        }, { signal: signal });
+
+        containerEl.addEventListener('dragend', function () {
+            clearIndicators();
+            dragState.draggedId = 0;
+            dragState.targetParentId = 0;
+            dragState.beforeTaskId = 0;
+            dragState.mode = null;
+        }, { signal: signal });
+    },
+
+    destroyTaskFolderDragDrop: function (containerEl) {
+        if (!containerEl) return;
+        if (containerEl._kfFolderDndAbort) {
+            containerEl._kfFolderDndAbort.abort();
+            containerEl._kfFolderDndAbort = null;
+        }
+        containerEl.querySelectorAll('.drop-before, .drop-after, .drop-inside, .drop-root-target, .is-drag-source')
+            .forEach(function (el) {
+                el.classList.remove('drop-before', 'drop-after', 'drop-inside', 'drop-root-target', 'is-drag-source');
+            });
     }
 };

@@ -722,6 +722,9 @@ public static class ApiEndpoints
             if (att is null)
                 return Results.NotFound(new { message = $"Attachment {id} not found." });
 
+            if (Services.TaskResourceService.IsLinkAttachment(att))
+                return Results.Redirect(att.SourceUrl);
+
             if (!attachmentStorage.TryResolveExistingFile(att.RelativePath, out var fullPath))
                 return Results.NotFound(new { message = $"Attachment file for {id} is missing from local storage." });
 
@@ -753,15 +756,58 @@ public static class ApiEndpoints
                     a.FileName,
                     a.ContentType,
                     a.SizeBytes,
+                    a.SourceUrl,
+                    IsLink = a.ContentType == Services.TaskResourceService.LinkContentType && a.SourceUrl != "",
                     a.IsInline,
                     a.Comment,
                     a.CreatedAt,
-                    Url = $"/api/attachments/{a.Id}",
-                    DownloadUrl = $"/api/attachments/{a.Id}?download=true"
+                    Url = a.ContentType == Services.TaskResourceService.LinkContentType && a.SourceUrl != ""
+                        ? a.SourceUrl
+                        : $"/api/attachments/{a.Id}",
+                    DownloadUrl = a.ContentType == Services.TaskResourceService.LinkContentType && a.SourceUrl != ""
+                        ? (string?)null
+                        : $"/api/attachments/{a.Id}?download=true"
                 })
                 .ToListAsync(ct);
 
             return Results.Ok(items);
+        });
+
+        // POST /api/tasks/{taskId}/links — attach a validated http(s) web link to any task or subtask folder
+        app.MapPost("/api/tasks/{taskId:int}/links", async (
+            int taskId,
+            TaskLinkDto dto,
+            [Microsoft.AspNetCore.Mvc.FromServices] Services.ITaskResourceService resourceSvc,
+            CancellationToken ct) =>
+        {
+            try
+            {
+                var saved = await resourceSvc.AddLinkAsync(taskId, dto.Url, dto.Title, dto.Comment, dto.Actor, ct);
+                return Results.Created($"/api/attachments/{saved.Id}", new
+                {
+                    saved.Id,
+                    saved.TaskItemId,
+                    saved.ExternalAttachmentId,
+                    saved.FileName,
+                    saved.ContentType,
+                    saved.SizeBytes,
+                    saved.SourceUrl,
+                    IsLink = true,
+                    saved.IsInline,
+                    saved.Comment,
+                    saved.CreatedAt,
+                    Url = saved.SourceUrl,
+                    DownloadUrl = (string?)null
+                });
+            }
+            catch (Services.TaskNotFoundException)
+            {
+                return Results.NotFound(new { message = $"Task {taskId} not found." });
+            }
+            catch (Services.ValidationException ex)
+            {
+                return Results.UnprocessableEntity(new { message = ex.Message });
+            }
         });
 
         // POST /api/tasks/{taskId}/attachments — upload a local file attachment onto any task or nested subtask
@@ -933,19 +979,25 @@ public static class ApiEndpoints
             if (snapshot is null)
                 return Results.NotFound(new { message = $"Task {taskId} not found." });
 
-            object MapAttachment(TaskAttachment a) => new
+            object MapAttachment(TaskAttachment a)
             {
-                a.Id,
-                a.TaskItemId,
-                a.FileName,
-                a.ContentType,
-                a.SizeBytes,
-                a.IsInline,
-                a.Comment,
-                a.CreatedAt,
-                Url = $"/api/attachments/{a.Id}",
-                DownloadUrl = $"/api/attachments/{a.Id}?download=true"
-            };
+                var isLink = Services.TaskResourceService.IsLinkAttachment(a);
+                return new
+                {
+                    a.Id,
+                    a.TaskItemId,
+                    a.FileName,
+                    a.ContentType,
+                    a.SizeBytes,
+                    a.SourceUrl,
+                    IsLink = isLink,
+                    a.IsInline,
+                    a.Comment,
+                    a.CreatedAt,
+                    Url = isLink ? a.SourceUrl : $"/api/attachments/{a.Id}",
+                    DownloadUrl = isLink ? null : $"/api/attachments/{a.Id}?download=true"
+                };
+            }
 
             object MapDoc(ProjectDocument d) => new
             {
@@ -2828,6 +2880,37 @@ public static class ApiEndpoints
                 });
             }
         });
+
+        // PATCH /api/tasks/{id}/move-in-folder — reorder siblings, nest into another task folder, or promote to root
+        app.MapPatch("/api/tasks/{id:int}/move-in-folder", async (
+            int id,
+            FolderTaskMoveDto dto,
+            Services.ITaskService taskSvc,
+            CancellationToken ct) =>
+        {
+            try
+            {
+                var task = await taskSvc.MoveChildTaskAsync(id, dto.ParentTaskId, dto.BeforeTaskId, dto.Actor, ct);
+                return Results.Ok(new
+                {
+                    task.Id,
+                    task.FeatureId,
+                    task.ParentTaskId,
+                    task.Name,
+                    Status = task.Status.ToString(),
+                    task.SortOrder,
+                    task.UpdatedAt
+                });
+            }
+            catch (Services.TaskNotFoundException)
+            {
+                return Results.NotFound(new { message = $"Task {id} not found." });
+            }
+            catch (Services.ValidationException ex)
+            {
+                return Results.UnprocessableEntity(new { message = ex.Message });
+            }
+        });
     }
 
     // ── External Work Item Endpoints (#336) ──────────────────────────
@@ -4662,6 +4745,17 @@ public sealed record LinkTaskDocumentDto(
     string? Title = null,
     string? Category = null,
     string? Content = null,
+    string? Actor = null);
+
+public sealed record TaskLinkDto(
+    string Url,
+    string? Title = null,
+    string? Comment = null,
+    string? Actor = null);
+
+public sealed record FolderTaskMoveDto(
+    int? ParentTaskId,
+    int BeforeTaskId = 0,
     string? Actor = null);
 
 /// <summary>Complete task content and verified immutable identity for atomic inbound projection.</summary>

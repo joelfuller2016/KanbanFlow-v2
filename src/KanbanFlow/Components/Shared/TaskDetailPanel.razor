@@ -479,16 +479,23 @@
                                 </div>
                             }
 
-                            @* 1. Inherited files & docs from ancestor task folders *@
+                            @{
+                                var rootFolderIcon = KanbanFlow.Services.TaskFolderIcons.ForTaskFolder(
+                                    isRoot: true, isExpanded: true, hasChildren: childFolders.Count > 0 || ownAttachments.Count > 0 || ownDocuments.Count > 0, isDone: Task.Status == WorkStatus.Done);
+                            }
+
+                            @* 1. Inherited files, links & docs from ancestor task folders *@
                             @if (ancestorList.Any(a => a.Attachments.Count > 0 || a.Documents.Count > 0))
                             {
                                 <div class="task-folder-inherited" data-testid="task-folder-inherited">
                                     <div class="small fw-semibold text-muted mb-1">Inherited from parent task folders</div>
                                     @foreach (var anc in ancestorList.Where(a => a.Attachments.Count > 0 || a.Documents.Count > 0))
                                     {
+                                        var ancFolderIcon = KanbanFlow.Services.TaskFolderIcons.ForTaskFolder(
+                                            isRoot: anc.Task.ParentTaskId is null, isExpanded: true, hasChildren: true, isDone: anc.Task.Status == WorkStatus.Done);
                                         <div class="mb-2">
                                             <div class="d-flex align-items-center gap-1 small mb-1">
-                                                <span aria-hidden="true">📁</span>
+                                                @RenderExplorerIcon(ancFolderIcon)
                                                 <button type="button"
                                                         class="btn btn-link btn-sm p-0 text-decoration-none fw-medium"
                                                         data-testid="task-inherited-folder-@anc.Task.Id"
@@ -496,12 +503,14 @@
                                                     @anc.Task.Name
                                                 </button>
                                             </div>
-                                            <div class="task-folder-tree-branch d-flex flex-column gap-1">
+                                            <div class="task-explorer-branch d-flex flex-column gap-1">
                                                 @foreach (var doc in anc.Documents)
                                                 {
-                                                    <div class="task-folder-item-row small" data-testid="task-inherited-doc-@doc.Id">
-                                                        <span aria-hidden="true">📄</span>
+                                                    var docIcon = KanbanFlow.Services.TaskFolderIcons.ForDocument();
+                                                    <div class="task-explorer-file-row small" data-testid="task-inherited-doc-@doc.Id">
+                                                        @RenderExplorerIcon(docIcon)
                                                         <span class="text-truncate flex-grow-1">@doc.Title</span>
+                                                        <span class="task-explorer-ext-pill is-doc">@docIcon.BadgeText</span>
                                                         @if (!string.IsNullOrWhiteSpace(doc.Category))
                                                         {
                                                             <span class="badge text-bg-light border text-secondary">@doc.Category</span>
@@ -516,17 +525,27 @@
                                                 }
                                                 @foreach (var att in anc.Attachments)
                                                 {
-                                                    var url = $"/api/attachments/{att.Id}";
+                                                    var attIcon = KanbanFlow.Services.TaskFolderIcons.ForAttachment(att);
+                                                    var isLink = KanbanFlow.Services.TaskResourceService.IsLinkAttachment(att);
+                                                    var url = isLink ? att.SourceUrl : $"/api/attachments/{att.Id}";
                                                     var downloadUrl = $"/api/attachments/{att.Id}?download=true";
-                                                    <div class="task-folder-item-row small" data-testid="task-inherited-attachment-@att.Id">
-                                                        <span aria-hidden="true">📎</span>
-                                                        <span class="text-truncate flex-grow-1" title="@att.FileName">@att.FileName</span>
-                                                        <span class="text-muted flex-shrink-0">@FormatFileSize(att.SizeBytes)</span>
-                                                        @if (KanbanFlow.Services.ExternalSync.TaskAttachmentStorage.IsSafeInlineContentType(att.ContentType))
+                                                    <div class="task-explorer-file-row small" data-testid="task-inherited-attachment-@att.Id">
+                                                        @RenderExplorerIcon(attIcon)
+                                                        <span class="text-truncate flex-grow-1" title="@(isLink ? att.SourceUrl : att.FileName)">@att.FileName</span>
+                                                        <span class="task-explorer-ext-pill @(isLink ? "is-link" : "")">@attIcon.BadgeText</span>
+                                                        @if (isLink)
                                                         {
-                                                            <a href="@url" target="_blank" rel="noopener noreferrer" class="link-primary text-decoration-none flex-shrink-0">Open</a>
+                                                            <a href="@url" target="_blank" rel="noopener noreferrer" class="link-primary text-decoration-none flex-shrink-0">Open link</a>
                                                         }
-                                                        <a href="@downloadUrl" class="link-secondary text-decoration-none flex-shrink-0">Download</a>
+                                                        else
+                                                        {
+                                                            <span class="text-muted flex-shrink-0">@FormatFileSize(att.SizeBytes)</span>
+                                                            @if (KanbanFlow.Services.ExternalSync.TaskAttachmentStorage.IsSafeInlineContentType(att.ContentType))
+                                                            {
+                                                                <a href="@url" target="_blank" rel="noopener noreferrer" class="link-primary text-decoration-none flex-shrink-0">Open</a>
+                                                            }
+                                                            <a href="@downloadUrl" class="link-secondary text-decoration-none flex-shrink-0">Download</a>
+                                                        }
                                                     </div>
                                                 }
                                             </div>
@@ -535,222 +554,229 @@
                                 </div>
                             }
 
-                            @* 2. Current task folder header + Upload / Attach Doc actions *@
-                            <div class="task-folder-header" data-testid="task-folder-current">
-                                <div class="d-flex align-items-center gap-1 small fw-semibold text-truncate" style="min-width: 0;">
-                                    <span aria-hidden="true">📂</span>
-                                    <span class="text-truncate" title="@Task.Name">@Task.Name</span>
-                                </div>
-                                <div class="d-flex flex-wrap align-items-center gap-1">
-                                    <label class="btn btn-outline-secondary btn-sm py-0 px-2 mb-0 task-folder-upload-label @(uploadingAttachment ? "disabled" : "")"
-                                           title="Upload file attachment to @Task.Name">
-                                        @if (uploadingAttachment)
-                                        {
-                                            <span>Uploading…</span>
-                                        }
-                                        else
-                                        {
-                                            <span>+ File</span>
-                                        }
-                                        <InputFile multiple
-                                                   class="d-none"
-                                                   data-testid="task-attachment-upload-input"
-                                                   OnChange="HandleAttachmentUploadAsync" />
-                                    </label>
-                                    <button type="button"
-                                            class="btn btn-sm @(docPickerOpen ? "btn-primary" : "btn-outline-secondary") py-0 px-2"
-                                            data-testid="task-doc-picker-toggle"
-                                            @onclick="ToggleDocPicker">
-                                        + Doc
-                                    </button>
-                                    @if (Task.Subtasks.Count > 0)
-                                    {
-                                        <button type="button"
-                                                class="btn btn-sm btn-outline-primary py-0 px-2"
-                                                title="Upgrade @Task.Subtasks.Count legacy checklist item(s) to full nested tasks"
-                                                data-testid="task-promote-subtasks-button"
-                                                disabled="@promotingSubtasks"
-                                                @onclick="PromoteLegacySubtasksAsync">
-                                            @(promotingSubtasks ? "Upgrading…" : $"Upgrade {Task.Subtasks.Count} checklist items")
-                                        </button>
-                                    }
-                                </div>
-                            </div>
-
-                            @if (docPickerOpen)
-                            {
-                                var linkableDocs = GetLinkableProjectDocuments(ownDocuments);
-                                <div class="border rounded p-2 bg-light d-flex flex-column gap-2" data-testid="task-doc-picker-panel">
-                                    <div class="d-flex gap-1">
-                                        <button type="button"
-                                                class="btn btn-sm @(docPickerMode == "link" ? "btn-primary" : "btn-outline-secondary") py-0 px-2"
-                                                data-testid="task-doc-mode-link"
-                                                @onclick='() => docPickerMode = "link"'>
-                                            Link existing doc
-                                        </button>
-                                        <button type="button"
-                                                class="btn btn-sm @(docPickerMode == "create" ? "btn-primary" : "btn-outline-secondary") py-0 px-2"
-                                                data-testid="task-doc-mode-create"
-                                                @onclick='() => docPickerMode = "create"'>
-                                            Create &amp; attach new doc
-                                        </button>
+                            @* 2. File-Explorer Folder Tree rooted at current task (drop header promotes nested task to root) *@
+                            <div class="task-explorer-tree" data-testid="task-explorer-tree" @ref="folderTreeElement">
+                                <div class="task-folder-header"
+                                     data-testid="task-folder-current"
+                                     data-folder-root-id="@Task.Id"
+                                     title="Drop a dragged subtask here to move it to the top level of this task">
+                                    <div class="d-flex align-items-center gap-1 small fw-semibold text-truncate" style="min-width: 0;">
+                                        @RenderExplorerIcon(rootFolderIcon)
+                                        <span class="text-truncate" title="@Task.Name">@Task.Name</span>
                                     </div>
-                                    @if (docPickerMode == "link")
-                                    {
-                                        @if (linkableDocs.Count == 0)
+                                    <div class="d-flex flex-wrap align-items-center gap-1">
+                                        <label class="btn btn-outline-secondary btn-sm py-0 px-2 mb-0 task-folder-upload-label @(uploadingAttachment ? "disabled" : "")"
+                                               title="Upload file attachment into @Task.Name">
+                                            @if (uploadingAttachment)
+                                            {
+                                                <span>Uploading…</span>
+                                            }
+                                            else
+                                            {
+                                                <span>+ File</span>
+                                            }
+                                            <InputFile multiple
+                                                       class="d-none"
+                                                       data-testid="task-attachment-upload-input"
+                                                       OnChange="HandleAttachmentUploadAsync" />
+                                        </label>
+                                        <button type="button"
+                                                class="btn btn-sm @(addingLinkToTaskId == Task.Id ? "btn-primary" : "btn-outline-secondary") py-0 px-2"
+                                                title="Attach a web link to @Task.Name"
+                                                data-testid="task-link-picker-toggle"
+                                                @onclick="() => ToggleAddLinkForm(Task.Id)">
+                                            + Link
+                                        </button>
+                                        <button type="button"
+                                                class="btn btn-sm @(docPickerOpen ? "btn-primary" : "btn-outline-secondary") py-0 px-2"
+                                                data-testid="task-doc-picker-toggle"
+                                                @onclick="ToggleDocPicker">
+                                            + Doc
+                                        </button>
+                                        @if (childFolders.Count > 0)
                                         {
-                                            <div class="small text-muted">No unlinked wiki docs yet. Switch to "Create &amp; attach new doc" to create one.</div>
+                                            var anyExpandableChild = AnyExpandableDescendant(childFolders);
+                                            @if (anyExpandableChild)
+                                            {
+                                                var allExpanded = AreAllChildrenExpanded(childFolders);
+                                                <button type="button"
+                                                        class="btn btn-sm btn-outline-secondary py-0 px-2"
+                                                        title="@(allExpanded ? "Collapse all nested folders" : "Expand all nested folders")"
+                                                        data-testid="task-folder-expand-all"
+                                                        @onclick="() => ToggleExpandAllFolderNodes(childFolders)">
+                                                    @(allExpanded ? "Collapse all" : "Expand all")
+                                                </button>
+                                            }
+                                        }
+                                        @if (Task.Subtasks.Count > 0)
+                                        {
+                                            <button type="button"
+                                                    class="btn btn-sm btn-outline-primary py-0 px-2"
+                                                    title="Upgrade @Task.Subtasks.Count legacy checklist item(s) to full nested tasks"
+                                                    data-testid="task-promote-subtasks-button"
+                                                    disabled="@promotingSubtasks"
+                                                    @onclick="PromoteLegacySubtasksAsync">
+                                                @(promotingSubtasks ? "Upgrading…" : $"Upgrade {Task.Subtasks.Count} checklist items")
+                                            </button>
+                                        }
+                                    </div>
+                                </div>
+
+                                @if (addingLinkToTaskId == Task.Id)
+                                {
+                                    @RenderAddLinkForm(Task.Id)
+                                }
+
+                                @if (docPickerOpen)
+                                {
+                                    var linkableDocs = GetLinkableProjectDocuments(ownDocuments);
+                                    <div class="border rounded p-2 bg-light d-flex flex-column gap-2" data-testid="task-doc-picker-panel">
+                                        <div class="d-flex gap-1">
+                                            <button type="button"
+                                                    class="btn btn-sm @(docPickerMode == "link" ? "btn-primary" : "btn-outline-secondary") py-0 px-2"
+                                                    data-testid="task-doc-mode-link"
+                                                    @onclick='() => docPickerMode = "link"'>
+                                                Link existing doc
+                                            </button>
+                                            <button type="button"
+                                                    class="btn btn-sm @(docPickerMode == "create" ? "btn-primary" : "btn-outline-secondary") py-0 px-2"
+                                                    data-testid="task-doc-mode-create"
+                                                    @onclick='() => docPickerMode = "create"'>
+                                                Create &amp; attach new doc
+                                            </button>
+                                        </div>
+                                        @if (docPickerMode == "link")
+                                        {
+                                            @if (linkableDocs.Count == 0)
+                                            {
+                                                <div class="small text-muted">No unlinked wiki docs yet. Switch to "Create &amp; attach new doc" to create one.</div>
+                                            }
+                                            else
+                                            {
+                                                <div class="input-group input-group-sm">
+                                                    <select class="form-select" aria-label="Select project documentation page"
+                                                            data-testid="task-doc-link-select"
+                                                            @bind="selectedLinkDocId">
+                                                        <option value="0">Choose a documentation page...</option>
+                                                        @foreach (var doc in linkableDocs)
+                                                        {
+                                                            <option value="@doc.Id">@doc.Title@(string.IsNullOrWhiteSpace(doc.Category) ? "" : $" ({doc.Category})")</option>
+                                                        }
+                                                    </select>
+                                                    <button type="button"
+                                                            class="btn btn-primary"
+                                                            data-testid="task-doc-link-button"
+                                                            disabled="@(selectedLinkDocId <= 0)"
+                                                            @onclick="LinkExistingDocumentAsync">
+                                                        Attach
+                                                    </button>
+                                                </div>
+                                            }
                                         }
                                         else
                                         {
-                                            <div class="input-group input-group-sm">
-                                                <select class="form-select" aria-label="Select project documentation page"
-                                                        data-testid="task-doc-link-select"
-                                                        @bind="selectedLinkDocId">
-                                                    <option value="0">Choose a documentation page...</option>
-                                                    @foreach (var doc in linkableDocs)
-                                                    {
-                                                        <option value="@doc.Id">@doc.Title@(string.IsNullOrWhiteSpace(doc.Category) ? "" : $" ({doc.Category})")</option>
-                                                    }
-                                                </select>
-                                                <button type="button"
-                                                        class="btn btn-primary"
-                                                        data-testid="task-doc-link-button"
-                                                        disabled="@(selectedLinkDocId <= 0)"
-                                                        @onclick="LinkExistingDocumentAsync">
-                                                    Attach
-                                                </button>
-                                            </div>
-                                        }
-                                    }
-                                    else
-                                    {
-                                        <div class="d-flex flex-column gap-1">
-                                            <input type="text" class="form-control form-control-sm"
-                                                   placeholder="Document title (required)..."
-                                                   aria-label="New attached document title"
-                                                   data-testid="task-doc-new-title"
-                                                   @bind="newDocTitle" @bind:event="oninput" />
-                                            <input type="text" class="form-control form-control-sm"
-                                                   placeholder="Category (optional, e.g. Runbook, Architecture)..."
-                                                   aria-label="New attached document category"
-                                                   data-testid="task-doc-new-category"
-                                                   @bind="newDocCategory" @bind:event="oninput" />
-                                            <textarea class="form-control form-control-sm" rows="2"
-                                                      placeholder="Markdown notes or content..."
-                                                      aria-label="New attached document content"
-                                                      data-testid="task-doc-new-content"
-                                                      @bind="newDocContent" @bind:event="oninput"></textarea>
-                                            <div class="d-flex justify-content-end gap-1">
-                                                <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2" @onclick="() => docPickerOpen = false">Cancel</button>
-                                                <button type="button"
-                                                        class="btn btn-sm btn-primary py-0 px-2"
-                                                        data-testid="task-doc-create-button"
-                                                        disabled="@string.IsNullOrWhiteSpace(newDocTitle)"
-                                                        @onclick="CreateAndLinkDocumentAsync">
-                                                    Create &amp; Attach
-                                                </button>
-                                            </div>
-                                        </div>
-                                    }
-                                </div>
-                            }
-
-                            @* 3. Own linked documentation inside current task folder *@
-                            @if (ownDocuments.Count > 0)
-                            {
-                                <div class="d-flex flex-column gap-1" data-testid="task-folder-docs">
-                                    @foreach (var doc in ownDocuments)
-                                    {
-                                        <div class="task-folder-item-row small border rounded px-2 py-1" data-testid="task-folder-doc-@doc.Id">
-                                            <span aria-hidden="true">📄</span>
-                                            <button type="button"
-                                                    class="btn btn-link btn-sm p-0 text-decoration-none text-start fw-medium text-truncate flex-grow-1"
-                                                    data-testid="task-folder-doc-open-@doc.Id"
-                                                    @onclick="() => OpenDocumentAsync(doc.Id)">
-                                                @doc.Title
-                                            </button>
-                                            @if (!string.IsNullOrWhiteSpace(doc.Category))
-                                            {
-                                                <span class="badge text-bg-light border text-secondary flex-shrink-0">@doc.Category</span>
-                                            }
-                                            <button type="button"
-                                                    class="btn btn-link btn-sm p-0 text-decoration-none flex-shrink-0"
-                                                    @onclick="() => OpenDocumentAsync(doc.Id)">
-                                                Open
-                                            </button>
-                                            <button type="button"
-                                                    class="btn btn-sm text-danger p-0 ms-1 flex-shrink-0"
-                                                    title="Detach documentation from @Task.Name"
-                                                    aria-label="Detach @doc.Title"
-                                                    data-testid="task-folder-doc-unlink-@doc.Id"
-                                                    @onclick="() => UnlinkDocumentAsync(doc.Id)">
-                                                ×
-                                            </button>
-                                        </div>
-                                    }
-                                </div>
-                            }
-
-                            @* 4. Own attachments inside current task folder *@
-                            @if (ownAttachments.Count > 0)
-                            {
-                                <div class="d-flex flex-column gap-1" data-testid="task-folder-attachments">
-                                    @foreach (var att in ownAttachments)
-                                    {
-                                        var url = $"/api/attachments/{att.Id}";
-                                        var downloadUrl = $"/api/attachments/{att.Id}?download=true";
-                                        <div class="border rounded p-2" data-testid="@($"task-attachment-{att.Id}")">
-                                            @if (att.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
-                                            {
-                                                <a href="@url" target="_blank" rel="noopener noreferrer" class="task-attachment-media-link">
-                                                    <img class="task-attachment-image rounded mb-1" src="@url" alt="@att.FileName" loading="lazy" />
-                                                </a>
-                                            }
-                                            else if (att.ContentType.StartsWith("video/", StringComparison.OrdinalIgnoreCase))
-                                            {
-                                                <video class="task-attachment-video rounded mb-1" controls preload="metadata" src="@url">
-                                                    <a href="@downloadUrl">@att.FileName</a>
-                                                </video>
-                                            }
-                                            <div class="d-flex align-items-center justify-content-between gap-2 small">
-                                                <div class="text-truncate fw-medium" title="@att.FileName">
-                                                    <span aria-hidden="true">📎</span> @att.FileName
-                                                </div>
-                                                <div class="d-flex align-items-center gap-2 flex-shrink-0">
-                                                    <span class="text-muted">@FormatFileSize(att.SizeBytes)</span>
-                                                    @if (KanbanFlow.Services.ExternalSync.TaskAttachmentStorage.IsSafeInlineContentType(att.ContentType))
-                                                    {
-                                                        <a href="@url" target="_blank" rel="noopener noreferrer" class="link-primary text-decoration-none">Open</a>
-                                                    }
-                                                    <a href="@downloadUrl" class="link-secondary text-decoration-none">Download</a>
+                                            <div class="d-flex flex-column gap-1">
+                                                <input type="text" class="form-control form-control-sm"
+                                                       placeholder="Document title (required)..."
+                                                       aria-label="New attached document title"
+                                                       data-testid="task-doc-new-title"
+                                                       @bind="newDocTitle" @bind:event="oninput" />
+                                                <input type="text" class="form-control form-control-sm"
+                                                       placeholder="Category (optional, e.g. Runbook, Architecture)..."
+                                                       aria-label="New attached document category"
+                                                       data-testid="task-doc-new-category"
+                                                       @bind="newDocCategory" @bind:event="oninput" />
+                                                <textarea class="form-control form-control-sm" rows="2"
+                                                          placeholder="Markdown notes or content..."
+                                                          aria-label="New attached document content"
+                                                          data-testid="task-doc-new-content"
+                                                          @bind="newDocContent" @bind:event="oninput"></textarea>
+                                                <div class="d-flex justify-content-end gap-1">
+                                                    <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2" @onclick="() => docPickerOpen = false">Cancel</button>
                                                     <button type="button"
-                                                            class="btn btn-sm text-danger p-0"
-                                                            title="Delete attachment @att.FileName"
-                                                            aria-label="Delete attachment @att.FileName"
-                                                            data-testid="task-folder-attachment-delete-@att.Id"
-                                                            @onclick="() => DeleteAttachmentAsync(att.Id)">
-                                                        ×
+                                                            class="btn btn-sm btn-primary py-0 px-2"
+                                                            data-testid="task-doc-create-button"
+                                                            disabled="@string.IsNullOrWhiteSpace(newDocTitle)"
+                                                            @onclick="CreateAndLinkDocumentAsync">
+                                                        Create &amp; Attach
                                                     </button>
                                                 </div>
                                             </div>
-                                        </div>
-                                    }
-                                </div>
-                            }
+                                        }
+                                    </div>
+                                }
 
-                            @* 5. Recursive full child subtask folders *@
-                            @if (childFolders.Count > 0)
-                            {
-                                <div class="d-flex flex-column gap-1" data-testid="task-folder-children" aria-labelledby="task-detail-subtasks-heading">
-                                    @foreach (var childFolder in childFolders)
-                                    {
-                                        @RenderChildTaskFolderNode(childFolder, 0)
-                                    }
-                                </div>
-                            }
+                                @* 3. Contents inside Root Task Folder (Folders first, then Wiki docs, Links & File attachments) *@
+                                @if (childFolders.Count > 0 || ownDocuments.Count > 0 || ownAttachments.Count > 0)
+                                {
+                                    <div class="task-explorer-branch">
+                                        @if (childFolders.Count > 0)
+                                        {
+                                            <div class="d-flex flex-column gap-1" data-testid="task-folder-children" aria-labelledby="task-detail-subtasks-heading">
+                                                @foreach (var childFolder in childFolders)
+                                                {
+                                                    @RenderChildTaskFolderNode(childFolder, Task.Id, 0)
+                                                }
+                                            </div>
+                                        }
 
-                            @* 6. Legacy checklist Subtasks (until promoted) *@
+                                        @if (ownDocuments.Count > 0)
+                                        {
+                                            <div class="d-flex flex-column gap-1" data-testid="task-folder-docs">
+                                                @foreach (var doc in ownDocuments)
+                                                {
+                                                    var docIcon = KanbanFlow.Services.TaskFolderIcons.ForDocument();
+                                                    <div class="task-explorer-file-row small" data-testid="task-folder-doc-@doc.Id">
+                                                        @RenderExplorerIcon(docIcon)
+                                                        <button type="button"
+                                                                class="btn btn-link btn-sm p-0 text-decoration-none text-start fw-medium text-truncate flex-grow-1"
+                                                                data-testid="task-folder-doc-open-@doc.Id"
+                                                                @onclick="() => OpenDocumentAsync(doc.Id)">
+                                                            @doc.Title
+                                                        </button>
+                                                        <span class="task-explorer-ext-pill is-doc">@docIcon.BadgeText</span>
+                                                        @if (!string.IsNullOrWhiteSpace(doc.Category))
+                                                        {
+                                                            <span class="badge text-bg-light border text-secondary flex-shrink-0">@doc.Category</span>
+                                                        }
+                                                        <button type="button"
+                                                                class="btn btn-link btn-sm p-0 text-decoration-none flex-shrink-0"
+                                                                @onclick="() => OpenDocumentAsync(doc.Id)">
+                                                            Open
+                                                        </button>
+                                                        <button type="button"
+                                                                class="btn btn-sm text-danger p-0 ms-1 flex-shrink-0"
+                                                                title="Detach documentation from @Task.Name"
+                                                                aria-label="Detach @doc.Title"
+                                                                data-testid="task-folder-doc-unlink-@doc.Id"
+                                                                @onclick="() => UnlinkDocumentAsync(doc.Id)">
+                                                            ×
+                                                        </button>
+                                                    </div>
+                                                }
+                                            </div>
+                                        }
+
+                                        @if (ownAttachments.Count > 0)
+                                        {
+                                            <div class="d-flex flex-column gap-1" data-testid="task-folder-attachments">
+                                                @foreach (var att in ownAttachments)
+                                                {
+                                                    @RenderExplorerAttachmentItem(att, isOwnRootAttachment: true, canDelete: true)
+                                                }
+                                            </div>
+                                        }
+                                    </div>
+                                }
+                                else if (Task.Subtasks.Count == 0)
+                                {
+                                    <div class="small text-muted px-2 py-1">
+                                        Folder is empty &mdash; add subtasks, upload files, or attach web links below.
+                                    </div>
+                                }
+                            </div>
+
+                            @* Legacy checklist Subtasks (until promoted) *@
                             @if (Task.Subtasks.Count > 0)
                             {
                                 <div class="list-group list-group-flush mb-1" data-testid="task-legacy-subtasks-list">
@@ -940,10 +966,12 @@
     [Parameter] public EventCallback<int> OnTaskDeleted { get; set; }
 
     private ElementReference panelRoot;
+    private ElementReference folderTreeElement;
     private bool wasOpen;
     private bool fullPage;
     private DotNetObjectReference<TaskDetailPanel>? _selfRef;
     private bool _dialogInited;
+    private bool _folderDndAttached;
 
     private bool detailsExpanded;
     private bool criteriaExpanded;
@@ -952,6 +980,10 @@
     private readonly HashSet<int> expandedFolderNodeIds = [];
     private int? addingChildTaskParentId;
     private string? newChildTaskText;
+    private int? addingLinkToTaskId;
+    private string? newLinkUrl;
+    private string? newLinkTitle;
+    private bool addingLink;
     private bool docPickerOpen;
     private string docPickerMode = "link";
     private int selectedLinkDocId;
@@ -1044,12 +1076,28 @@
             descriptionExpanded = false;
             addingChildTaskParentId = null;
             newChildTaskText = null;
+            addingLinkToTaskId = null;
+            newLinkUrl = null;
+            newLinkTitle = null;
             docPickerOpen = false;
             resourceError = null;
             selectedLinkDocId = 0;
             newDocTitle = null;
             newDocCategory = null;
             newDocContent = null;
+            expandedFolderNodeIds.Clear();
+            if (Task is not null)
+            {
+                var initSnapshot = BuildFolderSnapshot();
+                if (initSnapshot is not null && initSnapshot.CurrentFolder.TotalDescendants <= 25)
+                {
+                    foreach (var child in initSnapshot.CurrentFolder.Children)
+                    {
+                        if (child.Children.Count > 0 || child.Attachments.Count > 0 || child.Documents.Count > 0)
+                            expandedFolderNodeIds.Add(child.Task.Id);
+                    }
+                }
+            }
             editingDescription = Task?.Description;
             descriptionResetToken++;   // a new editing session always starts in read mode (#357)
         }
@@ -1129,6 +1177,31 @@
             await SafeDestroyDialogAsync();
         }
 
+        var shouldHaveFolderDnd = IsOpen && subtasksExpanded && Task is not null;
+        if (shouldHaveFolderDnd)
+        {
+            _selfRef ??= DotNetObjectReference.Create(this);
+            try
+            {
+                await JS.InvokeVoidAsync("KanbanFlow.initTaskFolderDragDrop", folderTreeElement, _selfRef);
+                _folderDndAttached = true;
+            }
+            catch (JSDisconnectedException) { }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
+        }
+        else if (_folderDndAttached)
+        {
+            _folderDndAttached = false;
+            try
+            {
+                await JS.InvokeVoidAsync("KanbanFlow.destroyTaskFolderDragDrop", folderTreeElement);
+            }
+            catch (JSDisconnectedException) { }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
+        }
+
         // Re-keying the <select> after a refusal replaces the focused node, so browser focus
         // falls back to the document. Move it to the reason input instead — that is both the
         // fix for the dropped focus and the correct destination, since the reason is now the
@@ -1170,6 +1243,14 @@
 
     public async ValueTask DisposeAsync()
     {
+        if (_folderDndAttached)
+        {
+            _folderDndAttached = false;
+            try { await JS.InvokeVoidAsync("KanbanFlow.destroyTaskFolderDragDrop", folderTreeElement); }
+            catch (JSDisconnectedException) { }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
+        }
         if (_dialogInited)
             await SafeDestroyDialogAsync();
         _selfRef?.Dispose();
@@ -1764,22 +1845,34 @@
             expandedFolderNodeIds.Add(taskId);
     }
 
-    private RenderFragment RenderChildTaskFolderNode(TaskFolderNode node, int depth) => __builder =>
+    private RenderFragment RenderChildTaskFolderNode(TaskFolderNode node, int parentTaskId, int depth) => __builder =>
     {
         var child = node.Task;
         var childDone = child.Status == WorkStatus.Done;
         var isExpanded = expandedFolderNodeIds.Contains(child.Id);
         var hasExpandable = node.Children.Count > 0 || node.Attachments.Count > 0 || node.Documents.Count > 0;
-        var indentPx = Math.Min(depth, 6) * 16;
+        var folderIcon = KanbanFlow.Services.TaskFolderIcons.ForTaskFolder(
+            isRoot: false,
+            isExpanded: isExpanded,
+            hasChildren: hasExpandable,
+            isDone: childDone);
 
-        <div class="border rounded px-2 py-1 bg-white" style="margin-left: @(indentPx)px;" data-testid="task-child-folder-@child.Id">
-            <div class="d-flex align-items-center gap-1">
+        <div class="task-explorer-node" data-folder-node-id="@child.Id" data-testid="task-child-folder-@child.Id">
+            <div class="task-explorer-row"
+                 draggable="true"
+                 data-folder-task-id="@child.Id"
+                 data-folder-parent-id="@parentTaskId">
+                <span class="task-explorer-drag-handle"
+                      data-folder-drag-handle="@child.Id"
+                      title="Drag up/down to reorder, or drop onto another subtask folder to nest"
+                      aria-hidden="true">⋮⋮</span>
                 @if (hasExpandable)
                 {
                     <button type="button"
                             class="btn btn-link text-reset p-0 flex-shrink-0 d-flex align-items-center justify-content-center"
                             style="width: 14px; height: 14px;"
                             aria-label="Expand folder @child.Name"
+                            aria-expanded="@(isExpanded ? "true" : "false")"
                             data-testid="task-child-expand-@child.Id"
                             @onclick="() => ToggleChildFolderExpanded(child.Id)">
                         <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" fill="currentColor" class="text-muted"
@@ -1802,7 +1895,8 @@
                        data-testid="task-child-toggle-@child.Id"
                        @onchange="() => ToggleChildTaskDoneAsync(child)" />
 
-                <span aria-hidden="true" class="small">📁</span>
+                @RenderExplorerIcon(folderIcon)
+
                 <button type="button"
                         class="btn btn-link btn-sm p-0 text-start text-decoration-none text-reset fw-medium text-truncate flex-grow-1 @(childDone ? "text-decoration-line-through text-muted" : "")"
                         title="Open full task details for @child.Name"
@@ -1815,38 +1909,66 @@
                 {
                     <span class="badge text-bg-light border text-secondary flex-shrink-0" title="Nested subtasks">@node.CompletedDescendants/@node.TotalDescendants</span>
                 }
-                @if (node.Attachments.Count > 0)
+                @if (node.TotalAttachmentsInSubtree > 0)
                 {
-                    <span class="badge text-bg-light border text-secondary flex-shrink-0" title="Attachments">@node.Attachments.Count📎</span>
+                    <span class="badge text-bg-light border text-secondary flex-shrink-0" title="Files &amp; links in folder">@node.TotalAttachmentsInSubtree file@(node.TotalAttachmentsInSubtree == 1 ? "" : "s")</span>
                 }
-                @if (node.Documents.Count > 0)
+                @if (node.TotalDocumentsInSubtree > 0)
                 {
-                    <span class="badge text-bg-light border text-secondary flex-shrink-0" title="Attached docs">@node.Documents.Count📄</span>
+                    <span class="badge text-bg-light border text-secondary flex-shrink-0" title="Attached docs">@node.TotalDocumentsInSubtree doc@(node.TotalDocumentsInSubtree == 1 ? "" : "s")</span>
                 }
                 <span class="@GetStatusBadgeClass(child.Status) flex-shrink-0" style="font-size: .64rem;">@GetStatusDisplayName(child.Status)</span>
                 <span class="@GetPriorityBadgeClass(child.Priority) flex-shrink-0" style="font-size: .64rem;">@child.Priority</span>
 
-                <button type="button"
-                        class="btn btn-sm text-primary p-0 ms-1 flex-shrink-0"
-                        title="Add sub-subtask under @child.Name"
-                        aria-label="Add sub-subtask under @child.Name"
-                        data-testid="task-child-add-@child.Id"
-                        @onclick="() => ShowAddChildTaskInput(child.Id)">
-                    +
-                </button>
-                <button type="button"
-                        class="btn btn-sm text-danger p-0 ms-1 flex-shrink-0"
-                        title="Delete subtask @child.Name"
-                        aria-label="Delete subtask @child.Name"
-                        data-testid="task-child-delete-@child.Id"
-                        @onclick="() => DeleteChildTaskAsync(child)">
-                    ×
-                </button>
+                <div class="task-explorer-row-actions">
+                    <button type="button"
+                            class="task-explorer-action-btn text-primary"
+                            title="Add nested subtask under @child.Name"
+                            aria-label="Add nested subtask under @child.Name"
+                            data-testid="task-child-add-@child.Id"
+                            @onclick="() => ShowAddChildTaskInput(child.Id)">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                            <path fill-rule="evenodd" d="M8 2a.5.5 0 0 1 .5.5v5h5a.5.5 0 0 1 0 1h-5v5a.5.5 0 0 1-1 0v-5h-5a.5.5 0 0 1 0-1h5v-5A.5.5 0 0 1 8 2"/>
+                        </svg>
+                    </button>
+                    <label class="task-explorer-action-btn mb-0"
+                           title="Upload file into @child.Name folder">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                            <path d="M4.5 3a2.5 2.5 0 0 1 5 0v9a1.5 1.5 0 0 1-3 0V5a.5.5 0 0 1 1 0v7a.5.5 0 0 0 1 0V3a1.5 1.5 0 1 0-3 0v9a2.5 2.5 0 0 0 5 0V5a.5.5 0 0 1 1 0v7a3.5 3.5 0 1 1-7 0z"/>
+                        </svg>
+                        <InputFile multiple
+                                   class="d-none"
+                                   aria-label="@($"Upload file into {child.Name}")"
+                                   data-testid="@($"task-child-upload-{child.Id}")"
+                                   OnChange="@(e => HandleAttachmentUploadForTaskAsync(e, child.Id))" />
+                    </label>
+                    <button type="button"
+                            class="task-explorer-action-btn"
+                            title="Attach web link into @child.Name folder"
+                            aria-label="Attach web link into @child.Name"
+                            data-testid="task-child-add-link-@child.Id"
+                            @onclick="() => ToggleAddLinkForm(child.Id)">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                            <path d="M6.354 5.5H4a3 3 0 0 0 0 6h3a3 3 0 0 0 2.83-4H9q-.13 0-.25.031A2 2 0 0 1 7 10.5H4a2 2 0 1 1 0-4h1.535c.218-.376.495-.714.82-1z"/>
+                            <path d="M9 5.5a3 3 0 0 0-2.83 4h1.098A2 2 0 0 1 9 6.5h3a2 2 0 1 1 0 4h-1.535a4 4 0 0 1-.82 1H12a3 3 0 1 0 0-6z"/>
+                        </svg>
+                    </button>
+                    <button type="button"
+                            class="task-explorer-action-btn text-danger"
+                            title="Delete subtask @child.Name"
+                            aria-label="Delete subtask @child.Name"
+                            data-testid="task-child-delete-@child.Id"
+                            @onclick="() => DeleteChildTaskAsync(child)">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                            <path d="M4.646 4.646a.5.5 0 0 1 .708 0L8 7.293l2.646-2.647a.5.5 0 0 1 .708.708L8.707 8l2.647 2.646a.5.5 0 0 1-.708.708L8 8.707l-2.646 2.647a.5.5 0 0 1-.708-.708L7.293 8 4.646 5.354a.5.5 0 0 1 0-.708"/>
+                        </svg>
+                    </button>
+                </div>
             </div>
 
             @if (addingChildTaskParentId == child.Id)
             {
-                <div class="input-group input-group-sm mt-1">
+                <div class="input-group input-group-sm mt-1 ps-3">
                     <input type="text" class="form-control" placeholder="Add sub-subtask..."
                            aria-label="New child subtask name"
                            data-testid="task-child-add-input-@child.Id"
@@ -1862,49 +1984,404 @@
                 </div>
             }
 
+            @if (addingLinkToTaskId == child.Id)
+            {
+                <div class="mt-1 ps-3">
+                    @RenderAddLinkForm(child.Id)
+                </div>
+            }
+
             @if (isExpanded && hasExpandable)
             {
-                <div class="task-folder-tree-branch mt-1 d-flex flex-column gap-1" data-testid="task-child-contents-@child.Id">
+                <div class="task-explorer-branch mt-1" data-testid="task-child-contents-@child.Id">
+                    @foreach (var grandChild in node.Children)
+                    {
+                        @RenderChildTaskFolderNode(grandChild, child.Id, depth + 1)
+                    }
                     @foreach (var doc in node.Documents)
                     {
-                        <div class="task-folder-item-row small">
-                            <span aria-hidden="true">📄</span>
+                        var docIcon = KanbanFlow.Services.TaskFolderIcons.ForDocument();
+                        <div class="task-explorer-file-row small" data-testid="task-child-doc-row-@doc.Id">
+                            @RenderExplorerIcon(docIcon)
                             <button type="button"
                                     class="btn btn-link btn-sm p-0 text-decoration-none text-start text-truncate flex-grow-1"
                                     data-testid="task-child-doc-open-@doc.Id"
                                     @onclick="() => OpenDocumentAsync(doc.Id)">
                                 @doc.Title
                             </button>
+                            <span class="task-explorer-ext-pill is-doc">@docIcon.BadgeText</span>
                             <button type="button"
                                     class="btn btn-link btn-sm p-0 text-decoration-none flex-shrink-0"
                                     @onclick="() => OpenDocumentAsync(doc.Id)">
                                 Open
                             </button>
+                            <button type="button"
+                                    class="btn btn-sm text-danger p-0 ms-1 flex-shrink-0"
+                                    title="Detach @doc.Title from @child.Name"
+                                    aria-label="Detach @doc.Title"
+                                    @onclick="() => UnlinkDocumentFromTaskAsync(child.Id, doc.Id)">
+                                ×
+                            </button>
                         </div>
                     }
                     @foreach (var att in node.Attachments)
                     {
-                        var url = $"/api/attachments/{att.Id}";
-                        var downloadUrl = $"/api/attachments/{att.Id}?download=true";
-                        <div class="task-folder-item-row small">
-                            <span aria-hidden="true">📎</span>
-                            <span class="text-truncate flex-grow-1">@att.FileName</span>
-                            <span class="text-muted flex-shrink-0">@FormatFileSize(att.SizeBytes)</span>
-                            @if (KanbanFlow.Services.ExternalSync.TaskAttachmentStorage.IsSafeInlineContentType(att.ContentType))
-                            {
-                                <a href="@url" target="_blank" rel="noopener noreferrer" class="link-primary text-decoration-none flex-shrink-0">Open</a>
-                            }
-                            <a href="@downloadUrl" class="link-secondary text-decoration-none flex-shrink-0">Download</a>
-                        </div>
-                    }
-                    @foreach (var grandChild in node.Children)
-                    {
-                        @RenderChildTaskFolderNode(grandChild, 0)
+                        @RenderExplorerAttachmentItem(att, isOwnRootAttachment: false, canDelete: true)
                     }
                 </div>
             }
         </div>
     };
+
+    private RenderFragment RenderExplorerAttachmentItem(TaskAttachment att, bool isOwnRootAttachment, bool canDelete) => __builder =>
+    {
+        var attIcon = KanbanFlow.Services.TaskFolderIcons.ForAttachment(att);
+        var isLink = KanbanFlow.Services.TaskResourceService.IsLinkAttachment(att);
+        var url = isLink ? att.SourceUrl : $"/api/attachments/{att.Id}";
+        var downloadUrl = $"/api/attachments/{att.Id}?download=true";
+
+        <div data-testid="@(isOwnRootAttachment ? $"task-attachment-{att.Id}" : $"task-child-attachment-{att.Id}")">
+            <div class="task-explorer-file-row small">
+                @RenderExplorerIcon(attIcon)
+                @if (isLink)
+                {
+                    <a href="@url"
+                       target="_blank"
+                       rel="noopener noreferrer"
+                       class="link-primary text-decoration-none text-truncate flex-grow-1 fw-medium"
+                       title="@att.SourceUrl"
+                       data-testid="task-link-open-@att.Id">
+                        @att.FileName
+                    </a>
+                }
+                else
+                {
+                    <span class="text-truncate flex-grow-1 fw-medium" title="@att.FileName">@att.FileName</span>
+                }
+                <span class="task-explorer-ext-pill @(isLink ? "is-link" : "")">@attIcon.BadgeText</span>
+                @if (!isLink)
+                {
+                    <span class="text-muted flex-shrink-0">@FormatFileSize(att.SizeBytes)</span>
+                    @if (KanbanFlow.Services.ExternalSync.TaskAttachmentStorage.IsSafeInlineContentType(att.ContentType))
+                    {
+                        <a href="@url" target="_blank" rel="noopener noreferrer" class="link-primary text-decoration-none flex-shrink-0">Open</a>
+                    }
+                    <a href="@downloadUrl" class="link-secondary text-decoration-none flex-shrink-0">Download</a>
+                }
+                else
+                {
+                    <a href="@url" target="_blank" rel="noopener noreferrer" class="link-primary text-decoration-none flex-shrink-0">Open link</a>
+                }
+                @if (canDelete)
+                {
+                    <button type="button"
+                            class="btn btn-sm text-danger p-0 ms-1 flex-shrink-0"
+                            title="@(isLink ? $"Remove link {att.FileName}" : $"Delete attachment {att.FileName}")"
+                            aria-label="@(isLink ? $"Remove link {att.FileName}" : $"Delete attachment {att.FileName}")"
+                            data-testid="task-folder-attachment-delete-@att.Id"
+                            @onclick="() => DeleteAttachmentAsync(att.Id)">
+                        ×
+                    </button>
+                }
+            </div>
+            @if (!isLink && att.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
+            {
+                <a href="@url" target="_blank" rel="noopener noreferrer" class="d-inline-block">
+                    <img class="task-explorer-preview-img" src="@url" alt="@att.FileName" loading="lazy" />
+                </a>
+            }
+            else if (!isLink && att.ContentType.StartsWith("video/", StringComparison.OrdinalIgnoreCase))
+            {
+                <video class="task-attachment-video rounded mt-1 ms-4" controls preload="metadata" src="@url">
+                    <a href="@downloadUrl">@att.FileName</a>
+                </video>
+            }
+        </div>
+    };
+
+    private RenderFragment RenderAddLinkForm(int targetTaskId) => __builder =>
+    {
+        <div class="border rounded p-2 bg-light d-flex flex-column gap-1" data-testid="task-link-picker-panel">
+            <div class="input-group input-group-sm">
+                <input type="url"
+                       class="form-control"
+                       placeholder="https://example.com/resource (required)..."
+                       aria-label="Web link URL"
+                       data-testid="task-link-url-input"
+                       @bind="newLinkUrl" @bind:event="oninput"
+                       @onkeydown="e => HandleAddLinkKeyDown(e, targetTaskId)" />
+            </div>
+            <div class="input-group input-group-sm">
+                <input type="text"
+                       class="form-control"
+                       placeholder="Optional link label..."
+                       aria-label="Web link label"
+                       data-testid="task-link-title-input"
+                       @bind="newLinkTitle" @bind:event="oninput"
+                       @onkeydown="e => HandleAddLinkKeyDown(e, targetTaskId)" />
+                <button type="button"
+                        class="btn btn-primary"
+                        data-testid="task-link-save-button"
+                        disabled="@(addingLink || string.IsNullOrWhiteSpace(newLinkUrl))"
+                        @onclick="() => SaveLinkAsync(targetTaskId)">
+                    @(addingLink ? "Saving…" : "Add Link")
+                </button>
+                <button type="button"
+                        class="btn btn-outline-secondary"
+                        @onclick="CancelAddLinkForm">
+                    Cancel
+                </button>
+            </div>
+        </div>
+    };
+
+    private RenderFragment RenderExplorerIcon(KanbanFlow.Services.TaskFolderIconInfo icon) => __builder =>
+    {
+        <span class="d-inline-flex align-items-center justify-content-center flex-shrink-0"
+              style="width: 16px; height: 16px; color: @icon.ColorHex;"
+              title="@icon.Label"
+              data-explorer-icon="@icon.Kind"
+              aria-hidden="true">
+            @switch (icon.Kind)
+            {
+                case "task-folder-open" or "subtask-folder-open":
+                    <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor">
+                        <path d="M1 3.5A1.5 1.5 0 0 1 2.5 2h2.764c.958 0 1.76.56 2.311 1.184C7.985 3.648 8.48 4 9 4h4.5A1.5 1.5 0 0 1 15 5.5v.64c.57.265.94.876.856 1.546l-.64 5.124A2.5 2.5 0 0 1 12.733 15H3.266a2.5 2.5 0 0 1-2.481-2.19l-.64-5.124A1.5 1.5 0 0 1 1 6.14zM2 6h12v-.5a.5.5 0 0 0-.5-.5H9c-.964 0-1.71-.629-2.174-1.154C6.374 3.334 5.82 3 5.264 3H2.5a.5.5 0 0 0-.5.5zm-.367 1a.5.5 0 0 0-.496.562l.64 5.124A1.5 1.5 0 0 0 3.266 14h9.468a1.5 1.5 0 0 0 1.489-1.314l.64-5.124A.5.5 0 0 0 14.367 7z"/>
+                    </svg>
+                    break;
+                case "task-folder" or "subtask-folder":
+                    <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor">
+                        <path d="M9.828 3h3.982a2 2 0 0 1 1.992 2.181l-.637 7A2 2 0 0 1 13.174 14H2.825a2 2 0 0 1-1.991-1.819l-.637-7a2 2 0 0 1 .342-1.31L.5 3a2 2 0 0 1 2-2h3.672a2 2 0 0 1 1.414.586l.828.828A2 2 0 0 0 9.828 3m-8.322.12q.322-.119.684-.12h5.396l-.707-.707A1 1 0 0 0 6.172 2H2.5a1 1 0 0 0-1 .981z"/>
+                    </svg>
+                    break;
+                case "subtask-leaf":
+                    <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor">
+                        <path d="M.54 3.87.5 3a2 2 0 0 1 2-2h3.672a2 2 0 0 1 1.414.586l.828.828A2 2 0 0 0 9.828 3h3.982a2 2 0 0 1 1.992 2.181l-.637 7A2 2 0 0 1 13.174 14H2.826a2 2 0 0 1-1.991-1.819l-.637-7a1.99 1.99 0 0 1 .342-1.31M2.19 4a1 1 0 0 0-.996 1.09l.637 7a1 1 0 0 0 .995.91h10.348a1 1 0 0 0 .995-.91l.637-7A1 1 0 0 0 13.81 4z"/>
+                    </svg>
+                    break;
+                case "wiki-doc":
+                    <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor">
+                        <path d="M5 4a.5.5 0 0 0 0 1h6a.5.5 0 0 0 0-1zm-.5 2.5A.5.5 0 0 1 5 6h6a.5.5 0 0 1 0 1H5a.5.5 0 0 1-.5-.5M5 8a.5.5 0 0 0 0 1h6a.5.5 0 0 0 0-1zm0 2a.5.5 0 0 0 0 1h3a.5.5 0 0 0 0-1z"/>
+                        <path d="M2 2a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2zm10-1H4a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V2a1 1 0 0 0-1-1"/>
+                    </svg>
+                    break;
+                case "link":
+                    <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor">
+                        <path d="M6.354 5.5H4a3 3 0 0 0 0 6h3a3 3 0 0 0 2.83-4H9q-.13 0-.25.031A2 2 0 0 1 7 10.5H4a2 2 0 1 1 0-4h1.535c.218-.376.495-.714.82-1z"/>
+                        <path d="M9 5.5a3 3 0 0 0-2.83 4h1.098A2 2 0 0 1 9 6.5h3a2 2 0 1 1 0 4h-1.535a4 4 0 0 1-.82 1H12a3 3 0 1 0 0-6z"/>
+                    </svg>
+                    break;
+                case "image":
+                    <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor">
+                        <path d="M6.002 5.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0"/>
+                        <path d="M1.5 2A1.5 1.5 0 0 0 0 3.5v9A1.5 1.5 0 0 0 1.5 14h13a1.5 1.5 0 0 0 1.5-1.5v-9A1.5 1.5 0 0 0 14.5 2zm13 1a.5.5 0 0 1 .5.5v6l-3.775-1.947a.5.5 0 0 0-.577.093l-3.71 3.71-2.66-1.772a.5.5 0 0 0-.63.062L1.002 12v.54L1 12.5v-9a.5.5 0 0 1 .5-.5z"/>
+                    </svg>
+                    break;
+                case "video":
+                    <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor">
+                        <path d="M8 15A7 7 0 1 1 8 1a7 7 0 0 1 0 14m0 1A8 8 0 1 0 8 0a8 8 0 0 0 0 16"/>
+                        <path d="M6.271 5.055a.5.5 0 0 1 .52.038l3.5 2.5a.5.5 0 0 1 0 .814l-3.5 2.5A.5.5 0 0 1 6 10.5v-5a.5.5 0 0 1 .271-.445"/>
+                    </svg>
+                    break;
+                case "spreadsheet":
+                    <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor">
+                        <path d="M0 2a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H2a2 2 0 0 1-2-2zm15 2h-4v3h4zm0 4h-4v3h4zm0 4h-4v3h3a1 1 0 0 0 1-1zm-5 3v-3H6v3zm-5 0v-3H1v2a1 1 0 0 0 1 1zm-4-4h4V8H1zm0-4h4V4H1zm5-3v3h4V4zm4 4H6v3h4z"/>
+                    </svg>
+                    break;
+                case "code":
+                    <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor">
+                        <path d="M14 4.5V14a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V2a2 2 0 0 1 2-2h5.5zm-3 0A1.5 1.5 0 0 1 9.5 3V1H4a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V4.5z"/>
+                        <path d="M8.646 6.646a.5.5 0 0 1 .708 0l2 2a.5.5 0 0 1 0 .708l-2 2a.5.5 0 0 1-.708-.708L10.293 9 8.646 7.354a.5.5 0 0 1 0-.708m-1.292 0a.5.5 0 0 0-.708 0l-2 2a.5.5 0 0 0 0 .708l2 2a.5.5 0 0 0 .708-.708L5.707 9l1.647-1.646a.5.5 0 0 0 0-.708"/>
+                    </svg>
+                    break;
+                case "archive":
+                    <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor">
+                        <path d="M6.5 7.5a1 1 0 0 1 1-1h1a1 1 0 0 1 1 1v.938l.4 1.599a1 1 0 0 1-.416 1.074l-.93.62a1 1 0 0 1-1.109 0l-.93-.62a1 1 0 0 1-.415-1.074l.4-1.599zm2 0h-1v.938a1 1 0 0 1-.03.243l-.4 1.598.93.62.93-.62-.4-1.598a1 1 0 0 1-.03-.243z"/>
+                        <path d="M2 2a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2zm10-1H4a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V2a1 1 0 0 0-1-1"/>
+                    </svg>
+                    break;
+                default:
+                    <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor">
+                        <path d="M14 4.5V14a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V2a2 2 0 0 1 2-2h5.5zm-3 0A1.5 1.5 0 0 1 9.5 3V1H4a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V4.5z"/>
+                    </svg>
+                    break;
+            }
+        </span>
+    };
+
+    private static bool AnyExpandableDescendant(IReadOnlyList<TaskFolderNode> nodes)
+    {
+        foreach (var node in nodes)
+        {
+            if (node.Children.Count > 0 || node.Attachments.Count > 0 || node.Documents.Count > 0)
+                return true;
+            if (AnyExpandableDescendant(node.Children))
+                return true;
+        }
+        return false;
+    }
+
+    private bool AreAllChildrenExpanded(IReadOnlyList<TaskFolderNode> nodes)
+    {
+        foreach (var node in nodes)
+        {
+            if (node.Children.Count > 0 || node.Attachments.Count > 0 || node.Documents.Count > 0)
+            {
+                if (!expandedFolderNodeIds.Contains(node.Task.Id))
+                    return false;
+            }
+            if (!AreAllChildrenExpanded(node.Children))
+                return false;
+        }
+        return true;
+    }
+
+    private void ToggleExpandAllFolderNodes(IReadOnlyList<TaskFolderNode> nodes)
+    {
+        var collapse = AreAllChildrenExpanded(nodes);
+        void Walk(IReadOnlyList<TaskFolderNode> list)
+        {
+            foreach (var n in list)
+            {
+                if (n.Children.Count > 0 || n.Attachments.Count > 0 || n.Documents.Count > 0)
+                {
+                    if (collapse)
+                        expandedFolderNodeIds.Remove(n.Task.Id);
+                    else
+                        expandedFolderNodeIds.Add(n.Task.Id);
+                }
+                Walk(n.Children);
+            }
+        }
+        Walk(nodes);
+    }
+
+    [JSInvokable]
+    public async Task OnFolderTaskMoved(int taskId, int targetParentTaskId, int beforeTaskId)
+    {
+        if (Task is null)
+            return;
+
+        subtaskError = null;
+        try
+        {
+            await TaskSvc.MoveChildTaskAsync(taskId, targetParentTaskId, beforeTaskId, actor: "User");
+            expandedFolderNodeIds.Add(targetParentTaskId);
+            activityRefreshToken++;
+            await OnTaskUpdated.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            childCheckboxResetToken++;
+            subtaskError = ex.Message;
+        }
+    }
+
+    private void ToggleAddLinkForm(int targetTaskId)
+    {
+        resourceError = null;
+        if (addingLinkToTaskId == targetTaskId)
+        {
+            CancelAddLinkForm();
+            return;
+        }
+        addingLinkToTaskId = targetTaskId;
+        newLinkUrl = null;
+        newLinkTitle = null;
+        if (Task is not null && targetTaskId != Task.Id)
+            expandedFolderNodeIds.Add(targetTaskId);
+    }
+
+    private void CancelAddLinkForm()
+    {
+        addingLinkToTaskId = null;
+        newLinkUrl = null;
+        newLinkTitle = null;
+    }
+
+    private async Task HandleAddLinkKeyDown(KeyboardEventArgs e, int targetTaskId)
+    {
+        if (e.Key == "Enter" && !string.IsNullOrWhiteSpace(newLinkUrl))
+            await SaveLinkAsync(targetTaskId);
+        else if (e.Key == "Escape")
+            CancelAddLinkForm();
+    }
+
+    private async Task SaveLinkAsync(int targetTaskId)
+    {
+        if (ResourceSvc is null || string.IsNullOrWhiteSpace(newLinkUrl))
+            return;
+
+        resourceError = null;
+        addingLink = true;
+        try
+        {
+            await ResourceSvc.AddLinkAsync(targetTaskId, newLinkUrl, newLinkTitle, actor: "User");
+            if (Task is not null && targetTaskId != Task.Id)
+                expandedFolderNodeIds.Add(targetTaskId);
+            CancelAddLinkForm();
+            activityRefreshToken++;
+            await OnTaskUpdated.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            resourceError = ex.Message;
+        }
+        finally
+        {
+            addingLink = false;
+        }
+    }
+
+    private Task HandleAttachmentUploadAsync(InputFileChangeEventArgs e) =>
+        Task is null ? System.Threading.Tasks.Task.CompletedTask : HandleAttachmentUploadForTaskAsync(e, Task.Id);
+
+    private async Task HandleAttachmentUploadForTaskAsync(InputFileChangeEventArgs e, int targetTaskId)
+    {
+        if (ResourceSvc is null)
+            return;
+
+        resourceError = null;
+        uploadingAttachment = true;
+        try
+        {
+            foreach (var file in e.GetMultipleFiles(10))
+            {
+                await using var stream = file.OpenReadStream(TaskResourceService.MaxUploadBytes);
+                await ResourceSvc.UploadAttachmentAsync(targetTaskId, file.Name, file.ContentType, stream, actor: "User");
+            }
+            if (Task is not null && targetTaskId != Task.Id)
+                expandedFolderNodeIds.Add(targetTaskId);
+            activityRefreshToken++;
+            await OnTaskUpdated.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            resourceError = ex.Message;
+        }
+        finally
+        {
+            uploadingAttachment = false;
+        }
+    }
+
+    private async Task UnlinkDocumentFromTaskAsync(int targetTaskId, int docId)
+    {
+        if (ResourceSvc is null)
+            return;
+
+        resourceError = null;
+        try
+        {
+            await ResourceSvc.UnlinkDocumentAsync(targetTaskId, docId, actor: "User");
+            activityRefreshToken++;
+            await OnTaskUpdated.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            resourceError = ex.Message;
+        }
+    }
 
     private async Task SelectTaskFromFolderAsync(TaskItem targetTask)
     {
@@ -2005,33 +2482,6 @@
         {
             childCheckboxResetToken++;
             subtaskError = ex.Message;
-        }
-    }
-
-    private async Task HandleAttachmentUploadAsync(InputFileChangeEventArgs e)
-    {
-        if (Task is null || ResourceSvc is null)
-            return;
-
-        resourceError = null;
-        uploadingAttachment = true;
-        try
-        {
-            foreach (var file in e.GetMultipleFiles(10))
-            {
-                await using var stream = file.OpenReadStream(TaskResourceService.MaxUploadBytes);
-                await ResourceSvc.UploadAttachmentAsync(Task.Id, file.Name, file.ContentType, stream, actor: "User");
-            }
-            activityRefreshToken++;
-            await OnTaskUpdated.InvokeAsync();
-        }
-        catch (Exception ex)
-        {
-            resourceError = ex.Message;
-        }
-        finally
-        {
-            uploadingAttachment = false;
         }
     }
 

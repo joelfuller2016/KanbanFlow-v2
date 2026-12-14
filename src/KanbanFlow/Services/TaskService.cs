@@ -560,6 +560,104 @@ public sealed class TaskService(
         return task;
     }
 
+    public async Task<TaskItem> MoveChildTaskAsync(
+        int taskId,
+        int? newParentTaskId,
+        int beforeTaskId,
+        string? actor,
+        CancellationToken ct = default)
+    {
+        if (beforeTaskId < 0)
+            throw new ValidationException("The before-task id must be zero or a positive task id.");
+        if (beforeTaskId == taskId)
+            throw new ValidationException("A task cannot be positioned before itself.");
+        if (newParentTaskId is <= 0)
+            throw new ValidationException("ParentTaskId must be a positive task id.");
+
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+
+        var task = await db.Tasks
+            .Include(t => t.Feature)
+            .FirstOrDefaultAsync(t => t.Id == taskId, ct);
+        if (task is null)
+            throw new TaskNotFoundException(taskId);
+        if (task.Feature is null)
+            throw new InvalidOperationException($"Task {taskId} has no feature; cannot resolve project for audit.");
+
+        var projectId = task.Feature.ProjectId;
+        var oldFeatureId = task.FeatureId;
+        var oldParentTaskId = task.ParentTaskId;
+        var targetFeatureId = task.FeatureId;
+
+        if (newParentTaskId is int pid)
+        {
+            var parentError = await ProjectGraphDeleter.ValidateParentTaskAsync(
+                db, projectId, task.Id, pid, ct);
+            if (parentError is not null)
+                throw new ValidationException(parentError);
+
+            targetFeatureId = await db.Tasks
+                .AsNoTracking()
+                .Where(t => t.Id == pid)
+                .Select(t => t.FeatureId)
+                .FirstAsync(ct);
+        }
+
+        var destinationTasks = await db.Tasks
+            .AsNoTracking()
+            .Where(t => t.FeatureId == targetFeatureId && t.ParentTaskId == newParentTaskId)
+            .ToListAsync(ct);
+        destinationTasks = TaskOrdering.Order(destinationTasks).ToList();
+        var originalOrder = destinationTasks.Select(t => t.Id).ToArray();
+
+        destinationTasks.RemoveAll(t => t.Id == taskId);
+        var insertIndex = ResolveAnchorIndex(destinationTasks, beforeTaskId, "folder");
+        var desiredOrder = destinationTasks.Select(t => t.Id).ToList();
+        desiredOrder.Insert(insertIndex, taskId);
+
+        var parentChanged = oldParentTaskId != newParentTaskId;
+        var featureChanged = oldFeatureId != targetFeatureId;
+        var orderChanged = !originalOrder.SequenceEqual(desiredOrder);
+        if (!parentChanged && !featureChanged && !orderChanged)
+            return task;
+
+        var newSortOrder = orderChanged
+            ? AllocateSortOrder(destinationTasks, insertIndex, taskId)
+            : task.SortOrder;
+
+        var before = TaskActivitySnapshot(task);
+        var now = DateTime.UtcNow;
+
+        task.ParentTaskId = newParentTaskId;
+        if (featureChanged)
+        {
+            task.FeatureId = targetFeatureId;
+            await CascadeFeatureToDescendantsAsync(db, task.Id, projectId, targetFeatureId, now, ct);
+        }
+        if (orderChanged)
+        {
+            task.SortOrder = newSortOrder;
+        }
+        task.UpdatedAt = now;
+
+        if (parentChanged || featureChanged)
+        {
+            var changedFields = new List<string>();
+            if (parentChanged) changedFields.Add("ParentTask");
+            if (featureChanged) changedFields.Add("Feature");
+
+            AddActivityEvent(
+                db, projectId, "Task", task.Id, actor,
+                "TaskUpdated", before, TaskActivitySnapshot(task),
+                $"Task '{task.Name}' updated: {string.Join(", ", changedFields)}");
+        }
+
+        await db.SaveChangesWithAuditAsync(actor, ct);
+        await tx.CommitAsync(ct);
+        return task;
+    }
+
     public async Task<TaskItem> MoveInOutlineByCompletionOrderAsync(
         int taskId,
         int newFeatureId,

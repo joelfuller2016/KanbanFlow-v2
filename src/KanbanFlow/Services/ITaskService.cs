@@ -130,6 +130,21 @@ public interface ITaskService
         CancellationToken ct = default);
 
     /// <summary>
+    /// Atomically move a task or nested subtask inside the Task-as-Folder tree: reorder among
+    /// siblings under <paramref name="newParentTaskId"/> (placed immediately before
+    /// <paramref name="beforeTaskId"/>, or appended when <c>0</c>), nest under another task, or
+    /// promote to top-level when <paramref name="newParentTaskId"/> is <c>null</c>. Cycle-protected.
+    /// </summary>
+    /// <exception cref="TaskNotFoundException">The task does not exist.</exception>
+    /// <exception cref="ValidationException">Target parent is invalid, cross-project, or creates a cycle.</exception>
+    Task<TaskItem> MoveChildTaskAsync(
+        int taskId,
+        int? newParentTaskId,
+        int beforeTaskId,
+        string? actor,
+        CancellationToken ct = default);
+
+    /// <summary>
     /// Full task update with field-by-field audit diff. Idempotent when no field
     /// actually changes. Emits a <c>TaskStatusChanged</c> (+ StatusChange comment)
     /// and/or <c>TaskUpdated</c> (+ Note comment) activity event as appropriate.
