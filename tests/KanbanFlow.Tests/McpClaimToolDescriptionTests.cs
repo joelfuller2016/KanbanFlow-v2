@@ -21,6 +21,8 @@ public sealed class McpClaimToolDescriptionTests
         Assert.Contains("renew", description, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("takeover", description, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("TaskClaimStolen", description, StringComparison.Ordinal);
+        Assert.Contains("TaskClaimHeartbeat", description, StringComparison.Ordinal);
+        Assert.DoesNotContain("writes no event", description, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

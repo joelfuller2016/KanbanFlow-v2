@@ -445,7 +445,7 @@ public static class KanbanMcpTools
     }
 
     [McpServerTool(Name = "claim_task")]
-    [Description("Claim a task for an actor through the audit-aware service layer (no HTTP hop). Audit behavior: a new claim writes TaskClaimed; a fresh same-actor renewal writes no event; an expired same-actor renewal writes TaskClaimRenewed; takeover of a stale claim writes TaskClaimStolen. Claim before starting work so other agents skip it. Re-claiming by the same actor RENEWS the claim: call it periodically during long work to keep the lease alive, or the claim expires at the TTL and another agent may take the task over.")]
+    [Description("Claim a task for an actor through the audit-aware service layer (no HTTP hop). Audit behavior: a new claim writes TaskClaimed; a fresh same-actor renewal writes a TaskClaimHeartbeat event; an expired same-actor renewal writes TaskClaimRenewed; takeover of a stale claim writes TaskClaimStolen. Claim before starting work so other agents skip it. Re-claiming by the same actor RENEWS the claim: call it periodically during long work to keep the lease alive, or the claim expires at the TTL and another agent may take the task over.")]
     public static async Task<TaskClaimResult> ClaimTask(
         ITaskService taskService,
         [Description("The task id to claim.")] int taskId,
