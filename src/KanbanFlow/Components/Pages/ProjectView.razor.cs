@@ -13,6 +13,7 @@ public partial class ProjectView
     private bool outlineSortablesRefreshPending;
     private bool outlineRevealUnavailable;
     private bool outlineRevealFocusPending;
+    private int outlineActionGeneration;
 
     private OutlineItem? CurrentOutlineItem => outlineHistoryIndex >= 0 &&
         OutlineItemExists(outlineHistory[outlineHistoryIndex]) ? outlineHistory[outlineHistoryIndex] : null;
@@ -28,7 +29,9 @@ public partial class ProjectView
     private void SelectOutlineItem(OutlineItem item)
     {
         if (!OutlineItemExists(item)) return;
+        outlineActionGeneration++;
         outlineRevealUnavailable = false;
+        outlineRevealFocusPending = false;
         if (CurrentOutlineItem != item)
         {
             outlineHistory.RemoveRange(outlineHistoryIndex + 1, outlineHistory.Count - outlineHistoryIndex - 1);
@@ -51,6 +54,7 @@ public partial class ProjectView
     {
         var index = FindOutlineHistoryIndex(direction);
         if (index < 0) return;
+        outlineActionGeneration++;
         outlineHistoryIndex = index;
         // Keep keyboard focus on the header button so repeated navigation stays easy.
         RevealOutlineItem(outlineHistory[index]);
@@ -86,8 +90,9 @@ public partial class ProjectView
         // The panel releases its focus trap before invoking this callback.
         var selection = CurrentOutlineItem;
         var projectId = Id;
-        await OnDetailClose();
-        if (_cts.IsCancellationRequested || Id != projectId) return;
+        var actionGen = outlineActionGeneration;
+        await OnDetailClose(returnFocus: false);
+        if (_cts.IsCancellationRequested || Id != projectId || outlineActionGeneration != actionGen || detailPanelOpen) return;
         if (selection is not { } item || !OutlineItemExists(item))
         {
             outlineOpen = false;

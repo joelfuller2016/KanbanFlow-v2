@@ -505,6 +505,9 @@ else
 
     private void OpenTaskDetail(TaskItem task, int? addSubtaskParentId, bool forceTaskExpansion)
     {
+        outlineActionGeneration++;
+        outlineRevealUnavailable = false;
+        outlineRevealFocusPending = false;
         SelectOutlineItem(addSubtaskParentId is int subtaskId
             ? new(OutlineItemKind.Subtask, subtaskId) : new(OutlineItemKind.Task, task.Id));
         selectedTask = task;
@@ -519,9 +522,11 @@ else
         StateHasChanged();
     }
 
-    private async Task OnDetailClose()
+    private Task OnDetailClose() => OnDetailClose(returnFocus: true);
+
+    private async Task OnDetailClose(bool returnFocus)
     {
-        pendingDetailFocusReturnTaskId = selectedTask?.Id;
+        pendingDetailFocusReturnTaskId = returnFocus ? selectedTask?.Id : null;
         detailPanelOpen = false;
         selectedTask = null;
         detailPanelAddSubtaskParentId = null;
@@ -620,7 +625,9 @@ else
             filter = TaskFilterState.FromUri(Nav.Uri);
             outlineHistory.Clear();
             outlineHistoryIndex = -1;
+            outlineActionGeneration++;
             outlineRevealUnavailable = false;
+            outlineRevealFocusPending = false;
             expandedFeatures.Clear();
             expandedTasks.Clear();
             outlineExpansionInitialized = false;
