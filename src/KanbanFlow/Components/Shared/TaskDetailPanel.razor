@@ -881,6 +881,7 @@
     private bool descriptionExpanded;
     private readonly HashSet<int> expandedFolderNodeIds = [];
     private int? lastFolderFeatureId;
+    private int? _scrolledFolderTaskId;
     private bool addingPhaseTask;
     private string? newPhaseTaskText;
     private int? addingChildTaskParentId;
@@ -1119,6 +1120,11 @@
             {
                 await JS.InvokeVoidAsync("KanbanFlow.initTaskFolderDragDrop", folderTreeElement, _selfRef);
                 _folderDndAttached = true;
+                if (Task is not null && _scrolledFolderTaskId != Task.Id)
+                {
+                    _scrolledFolderTaskId = Task.Id;
+                    await JS.InvokeVoidAsync("KanbanFlow.scrollTaskFolderCurrentIntoView", folderTreeElement);
+                }
             }
             catch (JSDisconnectedException) { }
             catch (ObjectDisposedException) { }
@@ -1127,6 +1133,7 @@
         else if (_folderDndAttached)
         {
             _folderDndAttached = false;
+            _scrolledFolderTaskId = null;
             try
             {
                 await JS.InvokeVoidAsync("KanbanFlow.destroyTaskFolderDragDrop", folderTreeElement);
@@ -1134,6 +1141,10 @@
             catch (JSDisconnectedException) { }
             catch (ObjectDisposedException) { }
             catch (InvalidOperationException) { }
+        }
+        else
+        {
+            _scrolledFolderTaskId = null;
         }
 
         if (IsOpen && Task is not null)

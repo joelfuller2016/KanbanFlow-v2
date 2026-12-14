@@ -1282,6 +1282,20 @@ window.KanbanFlow = {
             });
     },
 
+    scrollTaskFolderCurrentIntoView: function (containerEl) {
+        if (!containerEl) return;
+        var current = containerEl.querySelector('[data-testid="task-folder-current"]');
+        if (!current) return;
+        var header = containerEl.querySelector('[data-testid="task-folder-phase"]');
+        var headerH = header ? Math.ceil(header.getBoundingClientRect().height) : 0;
+        var cRect = containerEl.getBoundingClientRect();
+        var rRect = current.getBoundingClientRect();
+        if (rRect.top >= cRect.top + headerH + 6 && rRect.bottom <= cRect.bottom - 12) {
+            return;
+        }
+        containerEl.scrollTop = Math.max(0, containerEl.scrollTop + (rRect.top - cRect.top) - headerH - 10);
+    },
+
     // ── TaskDetailPanel Stretchable Width & Description Box Height ──
     initTaskDetailResize: function (panelEl) {
         if (!panelEl) return;
