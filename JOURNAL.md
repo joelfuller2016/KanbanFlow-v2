@@ -51,6 +51,9 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+- 2026-12-14 15:49Z — **Updated PR #638 (`feat/board-readability-columns-and-filters`, commit `e142c473d977a29fa95df6d7e041e7795db5b731`).**
+  - **Scope:** Added client-side Outline-to-Board task & phase cross-highlighting, bidirectional board-to-outline row highlight, and collision-aware hover preview card (`OutlinePreviewFormatter`, `KanbanCard`, `ProjectOutline`, `ProjectOutlineInterop`, `ProjectOutline.razor.js`, `ProjectOutline.razor.css`, `app.css`, `OutlinePreviewFormatterTests`).
+  - **Verification:** `scripts/verify.ps1` exited `0` (`0` warnings/`0` errors under `-warnaserror`; `2,279` passed, `0` failed, `0` skipped in `KanbanFlow.Tests`); `node --test scripts/mcp-parity.test.mjs` passed `28/28`.
 - 2026-12-14 15:35Z — **Opened PR #638 (`feat/board-readability-columns-and-filters`, commit `3833753d8154f0228f4dd25c379a0df00a867962`).**
   - **Scope:** Board/card readability updates, project documentation wiki (`ProjectDocument`), GitHub/Azure DevOps sync (`ProjectSyncService`), decoupled `CompletionOrder` Outline ordering, and executive VP report export (`ExportPlanModal`, `ProjectPlanReportBuilder`, `ReportDescriptionParser`, headless Edge/Chrome PDF generation, `SystemMapLoader`, `SystemMapSvgRenderer`).
   - **Verification:** `scripts/verify.ps1` exited `0` (`0` warnings/`0` errors under `-warnaserror`; `2,276` passed, `0` failed, `0` skipped in `KanbanFlow.Tests`; existing pre-existing advisory formatting drift logged); `node --test scripts/mcp-parity.test.mjs` passed `28/28`. PR #638 left open against `master` for owner review and merge.
