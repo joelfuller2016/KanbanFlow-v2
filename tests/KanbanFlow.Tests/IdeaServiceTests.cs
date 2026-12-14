@@ -1,9 +1,11 @@
 using System.Text.Json;
 using KanbanFlow.Data;
+using KanbanFlow.Mcp;
 using KanbanFlow.Models;
 using KanbanFlow.Services;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using ModelContextProtocol;
 
 namespace KanbanFlow.Tests;
 
@@ -296,6 +298,29 @@ public sealed class IdeaServiceTests
         await svc.UpdateAsync(idea.Id,
             new IdeaUpdate(Priority: TaskPriority.Low, ExpectedWorkflowVersion: renamed.WorkflowVersion), "editor");
         Assert.Equal(TaskPriority.Low, (await svc.GetByIdAsync(idea.Id))!.Priority);
+    }
+
+    [Fact]
+    public async Task McpUpdateIdea_ClearPriority_AcceptsNullFalseAndTrue()
+    {
+        using var f = new SqliteTestFactory();
+        var svc = new IdeaService(f);
+        var created = await svc.CreateAsync(new IdeaCreate("Original", Priority: TaskPriority.High), "creator");
+
+        var afterNull = await KanbanMcpTools.UpdateIdea(
+            svc, created.Id, created.WorkflowVersion, clearPriority: null, actor: "tester");
+        Assert.Equal(TaskPriority.High.ToString(), afterNull.Priority);
+
+        var afterFalse = await KanbanMcpTools.UpdateIdea(
+            svc, created.Id, afterNull.WorkflowVersion, clearPriority: false, actor: "tester");
+        Assert.Equal(TaskPriority.High.ToString(), afterFalse.Priority);
+
+        await Assert.ThrowsAsync<McpException>(() => KanbanMcpTools.UpdateIdea(
+            svc, created.Id, afterFalse.WorkflowVersion, priority: "Low", clearPriority: true, actor: "tester"));
+
+        var afterTrue = await KanbanMcpTools.UpdateIdea(
+            svc, created.Id, afterFalse.WorkflowVersion, clearPriority: true, actor: "tester");
+        Assert.Null(afterTrue.Priority);
     }
 
     [Fact]

@@ -765,9 +765,9 @@ public static class KanbanMcpTools
         [Description("New markdown plan, or omit.")] string? plan = null,
         [Description("New status: New | Triaging | Archived | Rejected (case-insensitive), or omit. 'Promoted' is derived and terminal: it is rejected here (promote_idea is its only writer — it also creates the linked project), and an idea that is ALREADY promoted cannot be moved to any other status either. Its other fields stay editable — just omit status.")] string? status = null,
         [Description("New comma-separated tags, or omit.")] string? tags = null,
-        [Description("New priority: Low | Medium | High | Critical (case-insensitive), or omit.")] string? priority = null,
+        [Description("New priority: Low | Medium | High | Critical (case-insensitive), or omit/null to keep unchanged unless clearPriority is true.")] string? priority = null,
         [Description("Optional actor label recorded in the audit trail (default 'mcp-agent').")] string? actor = null,
-        [Description("Set to true to unset the current priority. Omit priority when clearing it.")] bool clearPriority = false,
+        [Description("Set to true to unset the current priority. Omit priority when clearing it; omit, null, or false preserves the current priority.")] bool? clearPriority = null,
         CancellationToken cancellationToken = default)
     {
         var parsedStatus = ParseIdeaStatus(status);
@@ -775,7 +775,7 @@ public static class KanbanMcpTools
         try
         {
             var idea = await ideaService.UpdateAsync(
-                ideaId, new IdeaUpdate(title, body, plan, parsedStatus, tags, parsedPriority, expectedWorkflowVersion, clearPriority),
+                ideaId, new IdeaUpdate(title, body, plan, parsedStatus, tags, parsedPriority, expectedWorkflowVersion, clearPriority == true),
                 NormalizeActor(actor), cancellationToken);
             return MapIdea(idea);
         }
