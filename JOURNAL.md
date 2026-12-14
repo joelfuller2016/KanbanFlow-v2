@@ -51,6 +51,679 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+- 2026-12-14 21:26Z — **Completed open-PR code review fixes across `#638`, `#616`, `#617`, `#619`, `#628`, `#629`, `#630`, and verified `#637`.**
+  - **PR `#638` (`feat/board-readability-columns-and-filters`, commit `33c7252fa47551400ebc699f5f44fcd2003c32c9`):** Scrubbed private/internal org, project, and personal strings across UI, MCP guide/scripts, and tests (replacing with generic placeholders/`"User"`/`"Alex Rivera"`, diff leak scan clean). Respecting the settled open-access charter (`Program.cs:268-271`), hardened `ApiEndpoints.cs` (`TryResolveRealPath` segment-by-segment junction/symlink resolution, fail-closed `Workflow:ProjectsRoot`/`KANBANFLOW_ALLOWED_DOCS_ROOTS` validation when configured, `X-Content-Type-Options: nosniff` + restrictive `Content-Security-Policy: sandbox` on HTML `/docs/assets`, `ProjectRepositoryHelper.TryNormalizeUrl` `http`/`https` guard on link attachment redirects, and malformed multipart `400` handling), promoted cross-feature moved child tasks to root (`ParentTaskId = null`) in `TaskService.cs`, added per-project `SemaphoreSlim` sync locking in `ProjectSyncService.SyncProjectAsync`, checked `taskId` existence before 25 MB upload buffering in `TaskResourceService.UploadAttachmentAsync`, killed CLI process trees on caller cancellation in `AzureDevOpsTrackerClient.RunCliCommandAsync`, mapped malformed resource URI `URIError` to `-32602` in `scripts/mcp-server.mjs`, and added regression tests in `ProjectDocumentTests`, `TaskHierarchyAndFolderTests`, `ProjectSyncServiceTests`, and `scripts/mcp-parity.test.mjs`. Verified: `node --check scripts/mcp-server.mjs`, `node --test scripts/mcp-parity.test.mjs` (`30/30` passed), `scripts/verify.ps1` (`0` warnings/errors; `2,348/2,348` xUnit passed, `0` skipped).
+  - **PR `#616` (`fix/314-ui-e2e-harness-summary`, commit `ded93d64cdcef47066004d62727f84d1dbf9a6b6`):** Added dynamic `*.browser.mjs` copying and `warning MSB3026` filter test in `scripts/ui-e2e-harness.test.mjs` plus null-safe `error?.code` in `scripts/ui-e2e.mjs`. Verified: `node --check scripts/ui-e2e.mjs` and `node --test scripts/ui-e2e-harness.test.mjs` (`4/4` passed).
+  - **PR `#619` (`fix/472-guard-idea-enum-conversions`, commit `0e14f339f0ccf6a73b44d66c7d1e1d04f43b8c7c`):** Updated `scripts/ui-e2e.mjs` to inject `"not-a-number"` while `Triaging` is active and assert `#components-reconnect-modal` remains hidden; posted verification + squash-merge trailer-cleanup reminder on `#619`. Verified: `scripts/verify.ps1` (`0` warnings/errors; `2,260/2,260` xUnit passed) and live `node scripts/ui-e2e.mjs` (`59/60` passed across two runs; all Ideas/`#472` tests passed, with unrelated `#374` failing solely on host `.NET SDK 11.0.101` `404 /_framework/dotnet-browser-tools/hot-reload-settings.json` in `Development`).
+  - **PR `#630` (`fix/446-missing-outline-target`, commit `5d298b3cb927906eff5a9538808ae8565ec59438`):** Added `outlineActionGeneration` + `OnDetailClose(bool returnFocus)` race guard across `ProjectView.razor` and `ProjectView.razor.cs` plus deterministic `ProjectOutlineCancellationTests`, replied & resolved thread `PRRT_kwDOSA8y6s68meXd`, and confirmed `mergeStateStatus == CLEAN`. Verified: `scripts/verify.ps1` (`0` warnings/errors; `2,237/2,237` xUnit passed).
+  - **PR `#637` (`dependabot/nuget/src/KanbanFlow/nuget-tests-minor-patch-56881766ed`, HEAD `0b980bd`):** Read-only verification passed (`scripts/verify.ps1`: `0` warnings/errors, `2,235/2,235` xUnit passed; `node --test scripts/mcp-parity.test.mjs`: `25/25` passed); posted verification comment on `#637`.
+  - **PR `#617` (`fix/459-unicode-task-release`, commit `16ee43a21b0e5d75adffe5104ab87547d2c03b6f`):** Restored cross-actor `TaskClaimConflictException` check inside `TaskService.ReleaseAsync` (`released == 0`) + added regression test in `TaskServiceMutationTests`. Verified: `scripts/verify.ps1` (`0` warnings/errors; `2,250/2,250` xUnit passed).
+  - **PR `#628` (`fix/464-clear-idea-priority`, commit `2d1e993e228243e3952418921e8fab577b00d913`):** Changed `KanbanMcpTools.UpdateIdea` `clearPriority` parameter to `bool? clearPriority = null`, clarified `priority` description, and added `IdeaServiceTests.McpUpdateIdea_ClearPriority_AcceptsNullFalseAndTrue`. Verified: `node --test scripts/mcp-parity.test.mjs` (`25/25` passed) and `scripts/verify.ps1` (`0` warnings/errors; `2,239/2,239` xUnit passed).
+  - **PR `#629` (`fix/451-claim-expiry-mcp-guidance`, commit `fef09741ca8a1716a89165f78cf37c18dbbe21e8`):** Updated `KanbanMcpTools.ClaimTask` description to `"writes a TaskClaimHeartbeat event"` and asserted it in `McpClaimToolDescriptionTests`. Verified: `node --test scripts/mcp-parity.test.mjs` (`26/26` passed) and `scripts/verify.ps1` (`0` warnings/errors; `2,238/2,238` xUnit passed).
+- 2026-12-14 20:16Z — **Updated PR #638 (`feat/board-readability-columns-and-filters`, commit `fe5d97f42cf100038b6f30d10f99f727ef20edae`).**
+  - **Scope (`KF-17`):** Added optional `Project.RepositoryName` and `Project.RepositoryUrl` columns (`SchemaPatcher.EnsureProjectSyncColumns`), validation and fallback sync-derivation helper (`ProjectRepositoryHelper`), persistent top-of-page repository banner across all project views (`.project-repo-banner` in `ProjectView.razor` & `wwwroot/app.css`), Project Settings inputs (`EditItemModal.razor`), Home project modal & clickable card repo link (`Home.razor`), summary/REST/context endpoints (`ProjectSummaryService`, `ApiEndpoints`), MCP schemas/responses (`KanbanMcpTools`, `scripts/mcp-server.mjs`), documentation updates (`docs/USER-GUIDE.md`, `KanbanMcpGuide`), and `ProjectRepositoryMetadataTests`.
+  - **Verification:** `node --check scripts/mcp-server.mjs` exited `0`; `node --test scripts/mcp-parity.test.mjs` passed `30/30` (`0` fail, `0` skipped); `pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/verify.ps1` exited `0` (`0` warnings, `0` errors under `-warnaserror`; `2,344` passed, `0` failed, `0` skipped in `KanbanFlow.Tests`); public-safe diff leak scan clean; live Playwright verification of `/project/4` and `/` passed with `0` console errors.
+- 2026-12-14 19:32Z — **Updated PR #638 (`feat/board-readability-columns-and-filters`, commit `322a310139f992305b2ea22d7b306cbf559eb4de`).**
+  - **Scope (`KF-16`):** Added left-nav `Calendar` tab (`?view=calendar`, `ProjectCalendarView.razor`/`.css`) combining a split-screen **Gantt Calendar** (with contiguous `ActiveSegments` bars breaking across blocked days) and **Month Grid** view, automatic blocking for all 11 observed US Federal Holidays (`UsHolidayCalendar`), personal **Time Off** entries (`ProjectTimeOff` table + `GET`/`POST`/`DELETE /api/projects/{id}/time-off` + `SchemaPatcher.EnsureCalendarScheduleSchema`), adjustable daily **Working Hours** and workday start times (`Project.WorkingHoursPerDay`, `Project.WorkdayStartTime`, `Project.ExcludeUsHolidaysInForecast` via `PATCH /api/projects/{id}/velocity`), capacity-aware forecast/task-bar recalculation in `ProjectVelocityCalculator`, export summary integration, `ProjectCalendarScheduleTests`, and synced `USER-GUIDE.md`, `PROJECT-PLAN-AND-TASKS-GUIDE.md`, `KanbanMcpGuide.cs`, and `scripts/mcp-server.mjs`.
+  - **Verification:** `node --check` passed on `kanbanflow.js` and `mcp-server.mjs`; `node --test scripts/mcp-parity.test.mjs` passed `29/29`; `scripts/verify.ps1` exited `0` (`0` warnings/`0` errors under `-warnaserror`; `2,340` passed, `0` failed, `0` skipped in `KanbanFlow.Tests`); leak scan reported `ZERO_LEAKS_VERIFIED`.
+- 2026-12-14 19:11Z — **Updated PR #638 (`feat/board-readability-columns-and-filters`, commit `9dc6cd4a9fbb4f90c0236048cbcfd1acdac09122`).**
+  - **Scope (`KF-15` polish):** Widened `.input-group` on `[data-testid="velocity-target-input"]` in `ProjectTimelineView.razor` from `120px` to `146px` (`flex: 0 0 146px`) so multi-digit pts/day values render without clipping next to the `pts/d` addon.
+  - **Verification:** `scripts/verify.ps1` exited `0` (`0` warnings/`0` errors under `-warnaserror`; `2,336` passed, `0` failed, `0` skipped in `KanbanFlow.Tests`); leak scan reported `ZERO_LEAKS_VERIFIED`.
+- 2026-12-14 19:02Z — **Updated PR #638 (`feat/board-readability-columns-and-filters`, commit `9e8ace51ca063cb3bba8f94b1b099d1d1f6c5dda`).**
+  - **Scope (`KF-15`):** Added dynamic Story Points (`TaskItem.StoryPoints`, minimum `3`, Fibonacci quick-picks `3/5/8/13/21`, cycle-safe child rollup without double-counting), dynamic developer velocity and delivery timeline engine (`ProjectVelocityCalculator`, `VelocitySvgRenderer`, `GET`/`PATCH /api/projects/{id}/velocity`, `Project.TargetVelocityPointsPerDay`, `Project.IncludeWeekendsInForecast`, `SchemaPatcher.EnsureEstimationAndVelocitySchema`), always-visible top Velocity & Timeline ribbon + left-nav `Timeline` tab (`ProjectTimelineView`, `?view=timeline`), `KanbanCard` point badges, `TaskDetailPanel` Fibonacci editor/rollup display, REST/MCP `storyPoints`/`clearStoryPoints` support, dynamic Story Points + inline SVG forecast in `ProjectPlanReportBuilder` (zero progress bars), `ProjectVelocityAndTimelineTests`, and synced `USER-GUIDE.md`, `PROJECT-PLAN-AND-TASKS-GUIDE.md`, `KanbanMcpGuide.cs`, and `scripts/mcp-server.mjs`.
+  - **Verification:** `node --check` passed on `kanbanflow.js` and `mcp-server.mjs`; `node --test scripts/mcp-parity.test.mjs` passed `29/29`; `scripts/verify.ps1` exited `0` (`0` warnings/`0` errors under `-warnaserror`; `2,336` passed, `0` failed, `0` skipped in `KanbanFlow.Tests`); leak scan reported `ZERO_LEAKS_VERIFIED`.
+- 2026-12-14 18:23Z — **Updated PR #638 (`feat/board-readability-columns-and-filters`, commit `5c47393c7a5a0b8a431c1d48cc9940b35a251671`).**
+  - **Scope (`KF-14` follow-up):** Pinned `.task-phase-folder-header` sticky inside `.task-explorer-tree` and added container-local `scrollTaskFolderCurrentIntoView` in `kanbanflow.js` + `TaskDetailPanel.razor` so deeply positioned active tasks and their subtasks stay immediately visible on open without jumping the outer panel.
+  - **Verification:** `node --check` passed on `kanbanflow.js`; `node --test scripts/mcp-parity.test.mjs` passed `29/29`; `scripts/verify.ps1` exited `0` (`0` warnings/`0` errors under `-warnaserror`; `2,329` passed, `0` failed, `0` skipped in `KanbanFlow.Tests`).
+- 2026-12-14 18:18Z — **Updated PR #638 (`feat/board-readability-columns-and-filters`, commit `4cc02bd8bddea1bfea1680e5c2eff12534548b5c`).**
+  - **Scope (`KF-14`):** Updated `Subtasks & Folder` in `TaskDetailPanel` to render an always-on Phase-to-Subtasks hierarchical explorer (`TaskFolderIcons.ForPhaseFolder`, `TaskFolderHierarchy.BuildPhaseFlow`, `TaskPhaseFolderTree`), highlighting the active task (`task-folder-current` + `Current` badge), preserving intra-phase navigation and tree state, supporting drag-to-Phase-top-level promotion (`data-folder-root-id="0"" in `kanbanflow.js` + `OnFolderTaskMoved`), adding `TaskFolderExplorerTests`, and syncing `USER-GUIDE.md`, `KanbanMcpGuide.cs`, and `scripts/mcp-server.mjs`.
+  - **Verification:** `node --check` passed on `kanbanflow.js` and `mcp-server.mjs`; `node --test scripts/mcp-parity.test.mjs` passed `29/29`; `scripts/verify.ps1` exited `0` (`0` warnings/`0` errors under `-warnaserror`; `2,329` passed, `0` failed, `0` skipped in `KanbanFlow.Tests`).
+- 2026-12-14 18:04Z — **Updated PR #638 (`feat/board-readability-columns-and-filters`, commit `119e120f64804502ebfbc70be76de8883ed7aa3c`).**
+  - **Scope (`KF-13`):** Made the entire `Comments & History` panel collapsible (`TaskDetailPanel` disclosure trigger), added per-item collapse toggles with single-line summary previews (`ActivityTimelineBuilder.CollapsedPreview`) and a `Collapse all` / `Expand all` toggle in `ActivityTimeline`, and added stretchable left panel width and bottom description height resize borders persisted in `localStorage` with double-click reset (`kanbanflow.js`, `TaskDetailPanel.razor*`, `app.css`), synced docs (`USER-GUIDE.md`, `KanbanMcpGuide.cs`, `mcp-server.mjs`), and added `CollapsedPreview` tests (`ActivityTimelineTests`).
+  - **Verification:** `node --check` passed on `kanbanflow.js` and `mcp-server.mjs`; `node --test scripts/mcp-parity.test.mjs` passed `29/29`; `scripts/verify.ps1` exited `0` (`0` warnings/`0` errors under `-warnaserror`; `2,327` passed, `0` failed, `0` skipped in `KanbanFlow.Tests`).
+- 2026-12-14 17:55Z — **Updated PR #638 (`feat/board-readability-columns-and-filters`, commits `01400c0779c0e00d73f8be67584dc266c01ad6f9`, `3cc69aa235e587b98761e3a25d10a658fceab56a`).**
+  - **Scope (`KF-11` & `KF-12`):** Turned `Subtasks & Folder` into a Windows File Explorer folder tree with crisp filetype/folder/doc/link SVG icons (`TaskFolderIcons`), delegated 3-zone drag-and-drop reorder/nesting/root-promotion (`initTaskFolderDragDrop` + `ITaskService.MoveChildTaskAsync` + `PATCH /api/tasks/{id}/move-in-folder`), and validated `http`/`https` web links (`ITaskResourceService.AddLinkAsync` + `POST /api/tasks/{id}/links` + ancestor inheritance); authored complete repository documentation (`docs/USER-GUIDE.md`, `docs/PROJECT-PLAN-AND-TASKS-GUIDE.md`, refreshed `README.md` & `docs/ARCHITECTURE.md`) and expanded the synchronized native `/mcp` + stdio MCP documentation section (`KanbanMcpGuide.cs`, `scripts/mcp-server.mjs`) with `app`, `planning`, and `tasks` topics and `kanbanflow://docs/{app|tasks|planning}` resources.
+  - **Verification:** `node --check` passed on `kanbanflow.js` and `mcp-server.mjs`; `node --test scripts/mcp-parity.test.mjs` passed `29/29`; `scripts/verify.ps1` exited `0` (`0` warnings/`0` errors under `-warnaserror`; `2,326` passed, `0` failed, `0` skipped in `KanbanFlow.Tests`).
+- 2026-12-14 17:29Z — **Updated PR #638 (`feat/board-readability-columns-and-filters`, commit `d6d3afaf7d67810890047048e2425a8cc8b07ca9`).**
+  - **Scope:** Added unlimited-depth subtasks as first-class `TaskItem` entities (`TaskItem.ParentTaskId`, `TaskDocumentLink`, `SchemaPatcher.EnsureTaskHierarchyAndResourcesSchema`), cycle-guarded subtree creation/reassignment/leaf-first deletion and legacy subtask promotion (`TaskService`, `ProjectGraphDeleter`), local attachment upload/delete & documentation linking (`TaskResourceService`, `TaskFolderHierarchy`), board `ShowSubtasks` default-hide toggle (`TaskFilter`, `BoardFilterBar`, `ProjectView`, `KanbanCard`), recursive outline & Task-as-Folder `Subtasks & Folder` view with ancestor attachment/doc inheritance (`ProjectOutline`, `TaskDetailPanel`), REST endpoints (`ApiEndpoints`), and MCP `parentTaskId` parity (`KanbanMcpTools`, `scripts/mcp-server.mjs`).
+  - **Verification:** `node --check` passed on `ProjectOutline.razor.js` and `mcp-server.mjs`; `node --test scripts/mcp-parity.test.mjs` passed `29/29`; `scripts/verify.ps1` exited `0` (`0` warnings/`0` errors under `-warnaserror`; `2,308` passed, `0` failed, `0` skipped in `KanbanFlow.Tests`).
+- 2026-12-14 16:53Z — **Updated PR #638 (`feat/board-readability-columns-and-filters`, commit `7b66eb8b78c607a9c52a2d0927458d78dba5702d`).**
+  - **Scope:** Added sticky collapsible outline header (`position: sticky`, one-click header body collapse toggle) and `Phases | Tasks | Steps` hierarchy collapse/expand toggle strip (`OutlineHierarchy`, `ProjectOutline`, `ProjectView`, `ProjectOutline.razor.css`, `app.css`, `OutlineHierarchyTests`).
+  - **Verification:** `scripts/verify.ps1` exited `0` (`0` warnings/`0` errors under `-warnaserror`; `2,299` passed, `0` failed, `0` skipped in `KanbanFlow.Tests`); `node --test scripts/mcp-parity.test.mjs` passed `28/28`.
+- 2026-12-14 16:44Z — **Updated PR #638 (`feat/board-readability-columns-and-filters`, commit `702417bf1d7a54dcfad506dfaa20052f5f544e36`).**
+  - **Scope:** Restored `titleEl` creation inside `ensurePopover()` in `ProjectOutline.razor.js` (caught during live Playwright verification of hover popup Steps rendering).
+  - **Verification:** `node --check src/KanbanFlow/Components/Shared/ProjectOutline.razor.js`, `scripts/verify.ps1` (`0` warnings/`0` errors; `2,297` passed, `0` failed, `0` skipped), and `node --test scripts/mcp-parity.test.mjs` (`28/28`) all passed.
+- 2026-12-14 16:40Z — **Updated PR #638 (`feat/board-readability-columns-and-filters`, commit `48e9ba1f3a880e96d485fe272d56ab54a1a4d5bf`).**
+  - **Scope:** Added clean Steps checklist inside the outline hover preview popup (`OutlinePreviewFormatter.BuildStepsJson` / `CleanStepText`) and highlighted the active hovered step inside `.outline-hover-preview-steps` at `0ms` alongside the matching board card and outline hierarchy (`ProjectOutline`, `ProjectOutline.razor.js`, `app.css`, `OutlinePreviewFormatterTests`).
+  - **Verification:** `scripts/verify.ps1` exited `0` (`0` warnings/`0` errors under `-warnaserror`; `2,297` passed, `0` failed, `0` skipped in `KanbanFlow.Tests`); `node --test scripts/mcp-parity.test.mjs` passed `28/28`.
+- 2026-12-14 16:32Z — **Updated PR #638 (`feat/board-readability-columns-and-filters`, commit `836bb653ab8dc31f792b406785bab6b89ebf5373`).**
+  - **Scope:** Eliminated duplicate outline hover items (removed native `title` attributes on task/step rows, removed conflicting `.outline-item:hover` CSS rule, enforced singleton `.outline-hover-preview`) and added full ancestor hierarchy highlighting across Steps, Parent Steps, Tickets, Phases, and bidirectional Board card hovers (`OutlineHierarchy`, `OutlineHierarchyTests`, `ProjectOutline`, `ProjectOutline.razor.js`, `ProjectOutline.razor.css`, `app.css`).
+  - **Verification:** `scripts/verify.ps1` exited `0` (`0` warnings/`0` errors under `-warnaserror`; `2,295` passed, `0` failed, `0` skipped in `KanbanFlow.Tests`); `node --test scripts/mcp-parity.test.mjs` passed `28/28`.
+- 2026-12-14 16:13Z — **Updated PR #638 (`feat/board-readability-columns-and-filters`, commit `8fb77ffeb9917d403060501bbe62ed431e361bf5`).**
+  - **Scope:** Standardized severity pill palette so red is strictly reserved for `Critical` items (`High`=yellow, `Medium`=blue, `Low`/`Blocked`/Step/People=gray), matched card and outline left borders by Phase (`TaskVisuals`), moved card step pill top-left and severity pill top-right, deepened outline hover/preview shadows, and thickened linked board card highlight borders while preserving drag suppression (`TaskVisuals`, `TaskVisualsTests`, `IdeaBadge`, `KanbanCard`, `ProjectOutline`, `ProjectOutline.razor.js`, `ProjectOutline.razor.css`, `ProjectView`, `TaskDetailPanel`, `app.css`).
+  - **Verification:** `scripts/verify.ps1` exited `0` (`0` warnings/`0` errors under `-warnaserror`; `2,290` passed, `0` failed, `0` skipped in `KanbanFlow.Tests`); `node --test scripts/mcp-parity.test.mjs` passed `28/28`.
+- 2026-12-14 15:49Z — **Updated PR #638 (`feat/board-readability-columns-and-filters`, commit `e142c473d977a29fa95df6d7e041e7795db5b731`).**
+  - **Scope:** Added client-side Outline-to-Board task & phase cross-highlighting, bidirectional board-to-outline row highlight, and collision-aware hover preview card (`OutlinePreviewFormatter`, `KanbanCard`, `ProjectOutline`, `ProjectOutlineInterop`, `ProjectOutline.razor.js`, `ProjectOutline.razor.css`, `app.css`, `OutlinePreviewFormatterTests`).
+  - **Verification:** `scripts/verify.ps1` exited `0` (`0` warnings/`0` errors under `-warnaserror`; `2,279` passed, `0` failed, `0` skipped in `KanbanFlow.Tests`); `node --test scripts/mcp-parity.test.mjs` passed `28/28`.
+- 2026-12-14 15:35Z — **Opened PR #638 (`feat/board-readability-columns-and-filters`, commit `3833753d8154f0228f4dd25c379a0df00a867962`).**
+  - **Scope:** Board/card readability updates, project documentation wiki (`ProjectDocument`), GitHub/Azure DevOps sync (`ProjectSyncService`), decoupled `CompletionOrder` Outline ordering, and executive VP report export (`ExportPlanModal`, `ProjectPlanReportBuilder`, `ReportDescriptionParser`, headless Edge/Chrome PDF generation, `SystemMapLoader`, `SystemMapSvgRenderer`).
+  - **Verification:** `scripts/verify.ps1` exited `0` (`0` warnings/`0` errors under `-warnaserror`; `2,276` passed, `0` failed, `0` skipped in `KanbanFlow.Tests`; existing pre-existing advisory formatting drift logged); `node --test scripts/mcp-parity.test.mjs` passed `28/28`. PR #638 left open against `master` for owner review and merge.
+- 2026-12-12 13:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD `378656e` (journal commit from 12:27Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped, 21 non-draft). All 21 non-draft PRs return `mergeable=null` (GitHub computation pending — consistent across all runs today). Per JOURNAL standing instruction "Merges into master are the owner's", no merges attempted.
+  - **Phase 2 (comments):** #630 — 1 unresolved CCR thread confirmed (race condition; non-trivial, leaving for PR author). #608 — 1 unresolved CCR thread confirmed (Microsoft.OpenApi 3.x incompatibility; owner comment present, leaving for Dependabot/owner). All other 19 non-draft PRs: 0 unresolved threads. No new action taken.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform failures). Master GREEN.
+- 2026-12-12 12:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD `0046bb9` (journal commit from 11:27Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped, 21 non-draft). All 21 non-draft PRs return `mergeable=null` (GitHub computation pending — consistent across all runs today). Per JOURNAL standing instruction "Merges into master are the owner's", no merges attempted.
+  - **Phase 2 (comments):** #630 — 1 unresolved CCR thread confirmed at `ProjectView.razor.cs:95` (race condition; non-trivial, leaving for PR author). #608 — 1 unresolved CCR thread confirmed at `KanbanFlow.csproj:39` (Microsoft.OpenApi 3.x incompatibility; owner comment present, leaving for Dependabot/owner). All other 19 non-draft PRs: 0 unresolved threads. No new action taken.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform failures). Master GREEN.
+- 2026-12-12 11:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD `10f7228` (journal commit from 10:27Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped, 21 non-draft). All 21 non-draft PRs return `mergeable=null` (GitHub computation pending — consistent across all runs today). Per JOURNAL standing instruction "Merges into master are the owner's", no merges attempted.
+  - **Phase 2 (comments):** #630 — 1 unresolved CCR thread confirmed at `ProjectView.razor.cs:95` (race condition; non-trivial, leaving for PR author). #608 — 1 unresolved CCR thread confirmed at `KanbanFlow.csproj:39` (Microsoft.OpenApi 3.x incompatibility; owner comment present, leaving for Dependabot/owner). All other 19 non-draft PRs: 0 unresolved threads. No new action taken.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform failures). Master GREEN.
+- 2026-12-12 10:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD `195e759` (journal commit from 09:27Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped, 21 non-draft). All 21 non-draft PRs return `mergeable=null` (GitHub computation pending — consistent across all runs today). Per JOURNAL standing instruction "Merges into master are the owner's", no merges attempted.
+  - **Phase 2 (comments):** #630 — 1 unresolved CCR thread confirmed (race condition; non-trivial, leaving for PR author). #608 — 1 unresolved CCR thread confirmed (Microsoft.OpenApi 3.x incompatibility; owner comment present, leaving for Dependabot/owner). All other 19 non-draft PRs: 0 unresolved threads. No new action taken.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-12 09:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD `40b93ff` (journal commit from 08:27Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped, 21 non-draft). All 21 non-draft PRs return `mergeable=null` (GitHub computation pending — consistent across all runs today). Per JOURNAL standing instruction "Merges into master are the owner's", no merges attempted.
+  - **Phase 2 (comments):** **Correction of 08:27Z entry:** Raw CCR API confirms #630 and #608 each still have 1 unresolved thread (the 08:27Z entry was incorrect — another parsing artifact). #630 — 1 unresolved CCR thread at `ProjectView.razor.cs:95` (race condition; non-trivial, leaving for PR author). #608 — 1 unresolved thread at `KanbanFlow.csproj:39` (Microsoft.OpenApi 3.x incompatibility; owner comment present, leaving for Dependabot/owner). All other 19 non-draft PRs: 0 unresolved threads. No new action taken.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-12 08:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD `9d42890` (journal commit from 07:27Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped, 21 non-draft). All 21 non-draft PRs return `mergeable=null` (GitHub computation pending — consistent across all runs today). Per JOURNAL standing instruction "Merges into master are the owner's", no merges attempted.
+  - **Phase 2 (comments):** **Change since 07:27Z run:** #630 and #608 now show 0 unresolved review threads (were 1 each). All 21 non-draft PRs: 0 unresolved threads. No comment action needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-12 07:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD `a0d8a74` (journal commit from 06:27Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped, 21 non-draft). All 21 non-draft PRs return `mergeable=null` (GitHub computation pending — consistent across all runs today). Per JOURNAL standing instruction "Merges into master are the owner's", no merges attempted.
+  - **Phase 2 (comments):** #630 — 1 unresolved CCR thread at `ProjectView.razor.cs:95` (race condition; non-trivial, leaving for PR author). #608 — 1 unresolved thread at `KanbanFlow.csproj:39` (Microsoft.OpenApi 3.x incompatibility; owner comment present, leaving for Dependabot/owner). All other 19 non-draft PRs: 0 unresolved threads. No new action needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-12 06:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD `6eab808` (journal commit from 05:27Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped, 21 non-draft). All 21 non-draft PRs return `mergeable=null` (GitHub computation pending — consistent across all runs today). Per JOURNAL standing instruction "Merges into master are the owner's", no merges attempted.
+  - **Phase 2 (comments):** #630 — 1 unresolved CCR thread at `ProjectView.razor.cs:95` (race condition; non-trivial, leaving for PR author). #608 — 1 unresolved thread at `KanbanFlow.csproj:39` (Microsoft.OpenApi 3.x incompatibility; owner comment present, leaving for Dependabot/owner). All other 19 non-draft PRs: 0 unresolved threads. No new action needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-12 05:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD `4c950ff` (journal commit from 04:27Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped, 21 non-draft). All 21 non-draft PRs return `mergeable=null, mergeStateStatus=null` (GitHub computation pending). Per JOURNAL standing instruction "Merges into master are the owner's", no merges attempted.
+  - **Phase 2 (comments):** **Correction from 04:27Z run:** #630 and #608 were NOT resolved — the 04:27Z entry had a field-name bug (`isOutdated` instead of `outdated`) causing false negatives. #630 — 1 unresolved CCR thread at `ProjectView.razor.cs:95` (race condition; non-trivial, leaving for PR author). #608 — 1 unresolved thread at `KanbanFlow.csproj:39` (Microsoft.OpenApi 3.x incompatibility; owner comment present, leaving for Dependabot/owner). All other 19 non-draft PRs: 0 unresolved threads. No new action needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-12 04:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD `7f2d87f` (journal commit from 03:27Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped, 21 non-draft). All 21 non-draft PRs return `mergeable=null, mergeStateStatus=null` (GitHub computation pending). Per JOURNAL standing instruction "Merges into master are the owner's", no merges attempted.
+  - **Phase 2 (comments):** **Change since last run:** #630 and #608 both now show 0 unresolved review threads (were 1 each in the 03:27Z run). All 21 non-draft PRs: 0 unresolved threads. No comment action needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-12 03:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD `ef48692` (journal commit from 02:27Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped, 21 non-draft; 1 PR closed since last run, master HEAD unchanged). All 21 non-draft PRs return `mergeable=null, mergeStateStatus=null` (GitHub computation pending). Per JOURNAL standing instruction "Merges into master are the owner's", no merges attempted.
+  - **Phase 2 (comments):** #630 — 1 unresolved CCR thread at `ProjectView.razor.cs:95` (race condition; non-trivial, leaving for PR author). #608 — 1 unresolved thread at `KanbanFlow.csproj:39` (Microsoft.OpenApi 3.x incompatibility; owner comment present, leaving for Dependabot/owner). All other 19 non-draft PRs: 0 unresolved threads. No new action needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-12 02:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD `68e10e9` (journal commit from 01:27Z run; no code changes).
+  - **Phase 1 (merges):** 23 PRs open (1 draft #613 skipped, 22 non-draft). **NEW since last run:** #633, #634, #635 (3 new Dependabot PRs). All non-draft PRs now show `mergeable=True`. Blocked: #630 (1 unresolved CCR thread), #608 (1 unresolved CCR thread). Clean: 20 PRs (#614–#629, #633–#635) — all 0 unresolved threads, no CHANGES_REQUESTED, CodeRabbit APPROVED or COMMENTED where applicable. Per JOURNAL standing instruction "Merges into master are the owner's", no merges attempted.
+  - **Phase 2 (comments):** #630 — 1 unresolved CCR thread (race condition; non-trivial, leaving for PR author). #608 — 1 unresolved thread at `KanbanFlow.csproj:39` (Microsoft.OpenApi 3.x incompatibility; owner comments present, leaving for Dependabot/owner). All other 20 non-draft PRs: 0 unresolved threads. No new action needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-12 01:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD `7e24229` (journal commit from 00:27Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped, 21 non-draft). All 21 non-draft PRs return `mergeable=null, mergeStateStatus=unknown` (GitHub computation pending — consistent across runs). Per JOURNAL standing instruction "Merges into master are the owner's", no merges attempted.
+  - **Phase 2 (comments):** #630 — 1 unresolved CCR thread at `ProjectView.razor.cs` (race condition; non-trivial, leaving for PR author). All other non-draft PRs: 0 unresolved threads. No new action needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-12 00:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD `59973f7` (journal commit from 23:27Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped, 21 non-draft). All 21 non-draft PRs return `mergeable=null, mergeStateStatus=unknown` (GitHub computation pending — consistent across runs). No merges attempted.
+  - **Phase 2 (comments):** #630 — 1 unresolved CCR thread at `ProjectView.razor.cs:95` (race condition; owner has replied, non-trivial, leaving for PR author). All other non-draft PRs: 0 unresolved threads. No new action needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-11 23:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD `a74ab84` (journal commit from 22:27Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped, 21 non-draft). All 21 non-draft PRs return `mergeable=null, mergeStateStatus=unknown` (GitHub computation pending again — after prior run showed clean). Per JOURNAL standing instruction "Merges into master are the owner's", no merges attempted.
+  - **Phase 2 (comments):** #630 — 1 unresolved CCR thread at `ProjectView.razor.cs:95` (race condition; non-trivial, leaving for PR author). All other non-draft PRs: 0 unresolved threads. No new action needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-11 22:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD `03eef20` (journal commit from 21:27Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped, 4 dependabot PRs still mergeable=null). **NEW:** 16 non-draft non-dep PRs now show `mergeable=true, mergeable_state=clean` (first time all run). All 16 have: 0 CHANGES_REQUESTED reviews, 0 unresolved CCR threads (corrected field: `resolved` not `isResolved` — previous 9 runs had a field-name bug in Phase 2 counting). Per JOURNAL standing instruction "Merges into master are the owner's", no merges attempted. PRs confirmed merge-ready: **#614, 615, 616, 617, 618, 619, 620, 622, 625, 626, 627** (CodeRabbit APPROVED or bot COMMENTED); **#621, 623, 624, 628, 629** (CodeRabbit check neutral, no formal review — ambiguous on bot-review condition). #630 blocked (1 unresolved CCR thread at `ProjectView.razor.cs:95`). #608 mergeable=null.
+  - **Phase 2 (comments):** Confirmed 0 unresolved threads on all non-draft PRs (the `resolved`/`outdated` field fix clarifies prior runs — all previously-flagged threads were resolved or outdated). #630 still has 1 genuinely unresolved thread (race condition, non-trivial, leaving for PR author). No new action needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-11 21:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD `0b02255` (journal commit from 20:27Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped, 21 non-draft). All 21 non-draft PRs return `mergeable=null, mergeStateStatus=null` (GitHub computation still pending — 9th consecutive run) — merge gate not satisfied for any PR. No merges attempted.
+  - **Phase 2 (comments):** #630 — 0 unresolved threads. #608 — 0 unresolved threads. All other non-draft PRs: 0 unresolved threads. No comment action needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-11 20:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD `8253fa4` (journal commit from 19:27Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped, 21 non-draft). All 21 non-draft PRs return `mergeable=null, merge_state_status=null` (GitHub computation still pending — 8th consecutive run) — merge gate not satisfied for any PR. No merges attempted.
+  - **Phase 2 (comments):** Previously-open threads on #630 (`ProjectView.razor.cs:95`) and #608 (`KanbanFlow.csproj:39`) now show 0 unresolved threads (resolved since last run). Spot-checked PRs #620–#629: all 0 unresolved threads. No comment action needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-11 19:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD `67e0f2c` (journal commit from 18:27Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped, 21 non-draft). All 21 non-draft PRs return `mergeable=null, mergeStateStatus=null` (GitHub computation pending) — merge gate not satisfied for any PR. No merges attempted.
+  - **Phase 2 (comments):** #630 — 1 unresolved CCR thread at `ProjectView.razor.cs:95` (race condition; owner-acknowledged non-trivial, leaving for PR author). #608 — 1 unresolved thread at `KanbanFlow.csproj:39` (Microsoft.OpenApi 3.x incompatibility; owner comment present, leaving for Dependabot/owner). All other 19 non-draft PRs: 0 unresolved threads. No new action needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-11 18:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD `56ac493` (journal commit from 17:27Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped, 21 non-draft). All 21 non-draft PRs return `mergeable=null, mergeStateStatus=null` (GitHub computation pending) — merge gate not satisfied for any PR. No merges attempted.
+  - **Phase 2 (comments):** #630 — 1 unresolved CCR thread (same race condition, non-trivial, leaving for PR author). #608 — 1 unresolved thread (Microsoft.OpenApi 3.x incompatibility; owner comment present, leaving for Dependabot/owner). All other 19 non-draft PRs: 0 unresolved threads. No new action needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-11 17:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD `9775ffb` (journal commit from 16:27Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped, 21 non-draft). All 21 non-draft PRs return `mergeable=null, mergeStateStatus=null` (GitHub computation pending) — merge gate not satisfied for any PR. No merges attempted.
+  - **Phase 2 (comments):** #630 — 1 unresolved CCR thread at `ProjectView.razor.cs:95` (race condition; owner-acknowledged non-trivial, leaving for PR author). #608 — 1 unresolved thread at `KanbanFlow.csproj:39` (Microsoft.OpenApi 3.x incompatibility; owner comment present, leaving for Dependabot/owner). All other 19 non-draft PRs: 0 unresolved threads. No new action needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-11 16:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD `a40e6fc` (journal commit from 15:27Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped, 21 non-draft). All 21 non-draft PRs return `mergeable=null, mergeStateStatus=unknown` (GitHub computation pending) — merge gate not satisfied for any PR. No merges attempted.
+  - **Phase 2 (comments):** #630 — 1 unresolved CCR thread at `ProjectView.razor.cs:95` (race condition; owner-acknowledged non-trivial, leaving for PR author). #608 — 1 unresolved thread at `KanbanFlow.csproj:39` (Microsoft.OpenApi 3.x incompatibility; owner comment present, leaving for Dependabot/owner). All other 19 non-draft PRs: 0 unresolved threads. No new action needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-11 15:27Z — **Automated PR monitor run (scheduled).** GATE DOWN — .NET not installed; dotnet binary absent and install blocked (builds.dotnet.microsoft.com HTTP 403). No merges attempted.
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped, 21 non-draft). All 21 non-draft PRs return `mergeable=null` (GitHub computation pending). Gate down — no merges regardless.
+  - **Phase 2 (comments):** #630 — 1 unresolved CCR thread at `ProjectView.razor.cs:95` (race condition; owner-acknowledged non-trivial, leaving for PR author). #608 — 1 unresolved thread at `KanbanFlow.csproj:39` (Microsoft.OpenApi 3.x incompatibility; owner comment present, leaving for Dependabot/owner). All other 19 non-draft PRs: 0 unresolved threads. No new action needed.
+  - **Master build+test:** Skipped — GATE DOWN (dotnet unavailable). Master HEAD `d11b6aa`.
+- 2026-12-11 14:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD `8ae7a78` (journal commit from 13:27Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped, 21 non-draft). All 21 non-draft PRs return `mergeable=null, mergeStateStatus=null` (GitHub computation pending) — merge gate not satisfied for any PR. No merges attempted.
+  - **Phase 2 (comments):** #630 — 1 unresolved CCR thread at `ProjectView.razor.cs:95` (race condition; owner-acknowledged non-trivial, leaving for PR author). #608 — 1 unresolved thread at `KanbanFlow.csproj:39` (Microsoft.OpenApi 3.x incompatibility; owner comment present, real issue, leaving for Dependabot/owner). All other 19 non-draft PRs: 0 unresolved threads. No new action needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-11 13:27Z — **Automated dependency-merge run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD `c03d3b0` (journal commit from 12:27Z run; no code changes).
+  - **Dependabot PRs:** 4 open — #635 (nuget tests minor/patch), #634 (npm minor/patch), #633 (nuget minor/patch), #608 (Microsoft.OpenApi-3.11.1). All 4 return `mergeable=null, mergeStateStatus=null` (GitHub computation pending). Per task rules step 3c: all skipped (UNKNOWN/pending).
+  - **Summary:** merged=0, blocked-by-failure=0, rebased=0, skipped=4 (mergeable=null for all — GitHub merge computation pending).
+- 2026-12-11 12:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD `9917882` (journal commit from 11:27Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped, 21 non-draft). All 21 non-draft PRs return `mergeable=null, mergeStateStatus=null` (GitHub computation pending) — merge gate not satisfied for any PR. No merges attempted.
+  - **Phase 2 (comments):** #630 — 1 unresolved CCR thread at `ProjectView.razor.cs:95` (race condition; owner-acknowledged non-trivial, leaving for PR author). #608 — 1 unresolved thread at `KanbanFlow.csproj:39` (Microsoft.OpenApi 3.x incompatibility; owner comment present, real issue, leaving for Dependabot/owner). All other 19 non-draft PRs: 0 unresolved threads. No new action needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-11 11:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD `c970e0c` (journal commit from 10:27Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped, 21 non-draft). Note: 1 PR closed since 10:27Z run (was 23, now 22). All 21 non-draft PRs return `mergeable=null, mergeStateStatus=null` (GitHub computation pending) — merge gate not satisfied for any PR. Per standing instruction "Merges into master are the owner's", no merges attempted.
+  - **Phase 2 (comments):** #630 — 1 unresolved CCR thread at `ProjectView.razor.cs:95` (race condition; owner acknowledged as real and non-trivial, leaving for PR author). #608 — 1 unresolved thread at `KanbanFlow.csproj:39` (Microsoft.OpenApi 3.x incompatible with ASP.NET Core 10 OpenAPI provider; owner already commented, real issue, leaving for Dependabot/owner). All other 19 non-draft PRs: 0 unresolved threads. No new action needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-11 10:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD `c760cf7` (journal commit from 09:27Z run; no code changes).
+  - **Phase 1 (merges):** 23 PRs open (1 draft #613 skipped). All 22 non-draft PRs return `mergeable=null, mergeable_state=null` (GitHub computation pending) — merge gate not satisfied for any PR. Per standing instruction "Merges into master are the owner's", no merges attempted.
+  - **Phase 2 (comments):** All 22 non-draft PRs: 0 unresolved CCR/bot threads on every PR. No comment work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-11 09:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD updated to `471dd86` (journal commit from 08:27Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). All 21 non-draft PRs return `mergeable=null` (GitHub computation pending) — merge gate not satisfied for any PR. Per standing instruction "Merges into master are the owner's", no merges attempted.
+  - **Phase 2 (comments):** All 21 non-draft PRs: 0 unresolved CCR/bot threads on every PR. No comment work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-11 08:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD `30870b2` (journal commit from 07:27Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). All 21 non-draft PRs return `mergeable=null, mergeable_state=null` (GitHub computation pending) — merge gate not satisfied for any PR. Per standing instruction "Merges into master are the owner's", no merges attempted.
+  - **Phase 2 (comments):** All 21 non-draft PRs: 0 unresolved CCR/bot threads on every PR. No comment work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-11 07:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD `aece0e4` (journal commit from 06:27Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). All 21 non-draft PRs return `mergeable=null` (GitHub computation pending) — merge gate not satisfied for any PR. Per standing instruction "Merges into master are the owner's", no merges attempted.
+  - **Phase 2 (comments):** All 21 non-draft PRs: 0 unresolved CCR/bot threads on every PR. No comment work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-11 06:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD `7f8e9fb` (journal commit from 05:27Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). All 21 non-draft PRs return `mergeable=null, mergeStateStatus=null` (GitHub computation pending) — merge gate not satisfied for any PR. Per standing instruction "Merges into master are the owner's", no merges attempted.
+  - **Phase 2 (comments):** All 21 non-draft PRs: 0 unresolved CCR/bot threads on every PR. No comment work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-11 05:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD `061de79` (journal commit from 04:27Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). All 21 non-draft PRs return `mergeable=null, mergeable_state=null` (GitHub computation pending) — merge gate not satisfied for any PR. Per standing instruction "Merges into master are the owner's", no merges attempted.
+  - **Phase 2 (comments):** All 21 non-draft PRs: 0 unresolved CCR/bot threads on every PR. No comment work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-11 04:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD updated to `929d991` (journal commit from 03:27Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). All 21 non-draft PRs return `mergeable=null, mergeStateStatus=unknown` (GitHub computation pending) — merge gate not satisfied for any PR. Per standing instruction "Merges into master are the owner's", no merges attempted.
+  - **Phase 2 (comments):** All 21 non-draft PRs: 0 unresolved CCR/bot threads. #608 still has active CHANGES_REQUESTED from owner (2026-11-26, undismissed). No comment work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-11 03:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD updated to `20f85be` (journal commit from 02:27Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). All 21 non-draft PRs return `mergeable=null, mergeable_state=null` (GitHub computation pending) — merge gate not satisfied for any PR. Per standing instruction "Merges into master are the owner's", no merges attempted.
+  - **Phase 2 (comments):** #630 — 1 unresolved CCR thread at `ProjectView.razor.cs:95` (race condition; owner acknowledged, non-trivial, leaving for PR author). #608 — CHANGES_REQUESTED from owner (OpenApi 3.x incompatibility); 1 unresolved inline thread at `KanbanFlow.csproj:39`. No new action on either. All other 20 non-draft PRs: 0 unresolved threads.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-11 02:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD updated to `5a43d96` (journal commit from 01:27Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). All 21 non-draft PRs return `mergeable=null, mergeable_state=null` (GitHub computation pending) — merge gate not satisfied for any PR. Per standing instruction "Merges into master are the owner's", no merges attempted.
+  - **Phase 2 (comments):** All 21 non-draft PRs checked — 0 unresolved CCR/bot threads on every PR (including #630 and #608 which had threads in earlier runs). No comment work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-11 01:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD `b78167a` (journal commit from 00:27Z run; no code changes).
+  - **Phase 1 (merges):** 23 PRs open (1 draft #613 skipped). All 22 non-draft PRs return `mergeable=null, mergeable_state=null` (GitHub computation pending) — merge gate not satisfied for any PR. Per standing instruction "Merges into master are the owner's", no merges attempted.
+  - **Phase 2 (comments):** #630 — 1 unresolved CCR thread at `ProjectView.razor.cs:95` (race condition; owner comment already present, non-trivial, leaving for PR author). No new action. #608 — 1 unresolved CCR thread at `KanbanFlow.csproj:39` (OpenApi 3.x incompatibility; owner comment already present, real issue, PR needs rework). No new action. All other 20 non-draft PRs: 0 unresolved threads.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-11 00:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD updated to `18988ba` (journal commit from 23:27Z run; no code changes).
+  - **Phase 1 (merges):** 23 PRs open (1 draft #613 skipped). All 22 non-draft PRs return `mergeable=null, mergeable_state=null` (GitHub computation pending) — merge gate not satisfied for any PR. No merges attempted.
+  - **Phase 2 (comments):** All 22 non-draft PRs checked — 0 unresolved CCR threads on every PR. No comment work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-10 23:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD updated to `1821a12` (journal commit from 22:27Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). All 21 non-draft PRs return `mergeable_state=unknown` (GitHub computation pending) — merge gate not satisfied for any PR. Per standing instruction "Merges into master are the owner's", no merges attempted.
+  - **Phase 2 (comments):** #630 — 0 unresolved CCR threads. #608 — 0 unresolved CCR threads. No comment work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-10 22:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD updated to `166c8bd` (journal commit from 21:27Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). All 21 non-draft PRs return `mergeable=null, mergeable_state=unknown` (GitHub computation pending) — merge gate not satisfied for any PR. Per standing instruction "Merges into master are the owner's", no merges attempted.
+  - **Phase 2 (comments):** All 21 non-draft PRs checked — 0 unresolved CCR threads on every PR. No comment work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-10 21:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD updated to `5d29b32` (journal commit from 20:27Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). All 21 non-draft PRs return `mergeable=null, mergeable_state=null` (GitHub computation pending) — merge gate not satisfied for any PR. Per standing instruction "Merges into master are the owner's", no merges attempted.
+  - **Phase 2 (comments):** All 21 non-draft PRs checked — 0 unresolved CCR threads on every PR including #630, #608, and new Dependabot PRs #633–#635. No comment work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-10 20:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD updated to `46ca14a` (journal commit from 19:27Z run; no code changes).
+  - **Phase 1 (merges):** 23 PRs open (1 draft #613 skipped). All 22 non-draft PRs return `mergeable=null, mergeable_state=null` (GitHub computation pending) — merge gate not satisfied for any PR. Per standing instruction "Merges into master are the owner's", no merges attempted.
+  - **Phase 2 (comments):** #630 — 0 unresolved CCR threads. #608 — 0 unresolved CCR threads. No comment work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-10 19:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `137b0a8` (journal commit from 18:27Z PR monitor run; no code changes).
+  - **Phase 1 (merges):** 23 PRs open (1 draft #613 skipped). All 22 non-draft PRs return `mergeable=null, mergeable_state=null` (GitHub computation pending) — merge gate not satisfied for any PR. Per standing instruction "Merges into master are the owner's", no merges attempted.
+  - **Phase 2 (comments):** #630 — 1 unresolved CCR thread at `ProjectView.razor.cs:95` (coderabbitai race condition finding; owner acknowledged as real, non-trivial, leaving for PR author). No new action. #608 — 1 unresolved thread at `KanbanFlow.csproj:39` (owner-authored review note about OpenApi 3.x build incompatibility; real issue, PR blocked by CHANGES_REQUESTED). No new action. All other 20 non-draft PRs: 0 unresolved threads (some resolved/outdated threads present but already closed).
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-10 18:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `504b7ec` (journal commit from 17:27Z PR monitor run; no code changes).
+  - **Phase 1 (merges):** 23 PRs open (1 draft #613 skipped). All 22 non-draft PRs return `mergeable=null, mergeable_state=null` (GitHub computation pending) — merge gate not satisfied for any PR. Per standing instruction "Merges into master are the owner's", no merges attempted.
+  - **Phase 2 (comments):** #630 — 1 unresolved CCR thread at `ProjectView.razor.cs:95` (coderabbitai race condition finding; owner acknowledged as real, non-trivial, leaving for PR author — existing rationale comment present). No new action. #608 — 1 unresolved thread at `KanbanFlow.csproj:39` (owner-authored review note about OpenApi 3.x build incompatibility; real issue, PR blocked by CHANGES_REQUESTED). No new action.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-10 17:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `d0b9839` (journal commit from 16:27Z PR monitor run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). All 21 non-draft PRs return `mergeable=null, mergeable_state=null` (GitHub computation pending) — merge gate not satisfied for any PR. Per standing instruction "Merges into master are the owner's", no merges attempted.
+  - **Phase 2 (comments):** #630 — 0 unresolved CCR threads. #608 — 0 unresolved CCR threads. No comment work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-10 16:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `e055a34` (journal commit from 15:27Z PR monitor run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). All 21 non-draft PRs return `mergeable=null, mergeable_state=unknown` (GitHub computation pending) — merge gate not satisfied for any PR. Per standing instruction "Merges into master are the owner's", no merges attempted.
+  - **Phase 2 (comments):** #630 — 0 unresolved CCR threads. #608 — 0 unresolved CCR threads. No comment work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-10 15:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `76bf3d6` (journal commit from 14:27Z PR monitor run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). All 21 non-draft PRs return `mergeable=null, mergeable_state=unknown` (GitHub computation pending) — merge gate not satisfied for any PR. #608 (OpenApi 2→3): owner CHANGES_REQUESTED (2026-11-26) still active; `review_decision: null` from list endpoint but individual review confirms CHANGES_REQUESTED. Per standing instruction "Merges into master are the owner's", no merges attempted.
+  - **Phase 2 (comments):** #630 — 0 unresolved CCR threads (confirmed). #608 — 0 unresolved CCR threads. No comment work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-10 14:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `bd68f73` (journal commit from 13:29Z PR monitor run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). All 21 non-draft PRs return `mergeable=null, mergeable_state=unknown` (GitHub computation pending) — merge gate not satisfied for any PR. #608 (OpenApi 2→3): owner CHANGES_REQUESTED still active. Per standing instruction "Merges into master are the owner's", no merges attempted.
+  - **Phase 2 (comments):** Checked CCR review threads for all 21 non-draft PRs. 0 unresolved threads on every PR including #630 and #608. No comment work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-10 13:29Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `7beeecd` (journal commit from 14:30Z dependency-merge run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). 19 PRs confirmed `mergeable=true, mergeable_state=clean`: #635, #634, #633, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614. All verified: no CHANGES_REQUESTED, 0 unresolved CCR threads. Per standing instruction "Merges into master are the owner's", NOT merging — all 19 remain ready for owner.
+    - **#630** (outline target): `mergeable_state=blocked`, 0 unresolved CCR threads now (resolved since prior run). Still blocked — no APPROVED review; owner + coderabbitai reviews are all COMMENTED. No action.
+    - **#608** (OpenApi 2→3): blocked (owner CHANGES_REQUESTED from 2026-11-26 still active). No action.
+  - **Phase 2 (comments):** #630 and #608 have no unresolved bot CCR threads. No comment work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-10 14:30Z — **Automated dependency-merge run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `afbf7e5` (journal commit from 13:30Z run; no code changes since).
+  - **Dependabot PRs (4 found):** #635 (nuget-tests-minor-patch), #634 (npm playwright 1.65.2), #633 (nuget-minor-patch), #608 (OpenApi 2→3).
+    - All 4 return `mergeable_state=unknown` (GitHub computation pending) → skipped per task rules (UNKNOWN: skip this run).
+    - **#608** additionally has owner CHANGES_REQUESTED from 2026-11-26 → blocked regardless.
+  - **Standing instruction applies:** "Merges into master are the owner's." If/when GitHub computes `mergeable=MERGEABLE, mergeable_state=clean`, #635/#634/#633 are the candidates to build-gate and merge (excluding #608 which is blocked by CHANGES_REQUESTED). Note #608 is a major-version bump (OpenApi 2→3) requiring owner review.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-10 13:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `6f24450` (journal commit from 12:30Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). **NEW: GitHub has now computed mergeability** — 19 PRs are `mergeable=True, mergeable_state=clean` (previously always `null/unknown`). All 19 clean PRs verified: isDraft=false, mergeable=MERGEABLE, mergeStateStatus=CLEAN, reviewDecision has no CHANGES_REQUESTED, 0 unresolved CCR threads. Per standing instruction "Merges into master are the owner's", NOT merging — but all 19 are ready for the owner.
+    - **Ready for owner (19):** #635, #634, #633, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked (owner CHANGES_REQUESTED from 2026-11-26 still active, `mergeable_state=blocked`). No action.
+    - **#630** (outline target): blocked (`mergeable_state=blocked`, 1 unresolved CCR thread). No action.
+  - **Phase 2 (comments):** No new bot review activity. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-10 12:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `12d6048` (journal commit from 11:30Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). State unchanged from 11:30Z run. All PRs return `mergeable=null` (GitHub computation pending), so `mergeable=MERGEABLE` condition not met for any PR.
+    - **Not merged** — `mergeable=null` for all PRs (condition not satisfied); 19 PRs ready for owner once GitHub computes state: #635, #634, #633, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked (owner CHANGES_REQUESTED from 2026-11-26 still active). No action.
+    - **#630** (outline target): blocked (1 unresolved coderabbitai thread at ProjectView.razor.cs:95; owner noted race condition is real but non-trivial, left for author). No action.
+  - **Phase 2 (comments):** No new bot review activity since 11:30Z run. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-10 11:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `2669737` (journal commit from 10:30Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). State unchanged from 10:30Z run. No new GitHub activity since last run. All PRs return `mergeable=null` (GitHub computation pending), so `mergeable=MERGEABLE` condition not met for any PR.
+    - **Not merged** — `mergeable=null` for all PRs (condition not satisfied); 19 PRs ready for owner once GitHub computes state: #635, #634, #633, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked (owner CHANGES_REQUESTED from 2026-11-26 still active). No action.
+    - **#630** (outline target): blocked (1 unresolved coderabbitai thread at ProjectView.razor.cs:95). No action.
+  - **Phase 2 (comments):** No new bot review activity since 10:30Z run. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-10 10:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `cc38500` (journal commit from 09:30Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). State unchanged from 09:30Z run. No new GitHub activity since last run. All PRs return `mergeable=null` (GitHub computation pending), so `mergeable=MERGEABLE` condition not met for any PR.
+    - **Not merged** — `mergeable=null` for all PRs (condition not satisfied); 19 PRs ready for owner once GitHub computes state: #635, #634, #633, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked (owner CHANGES_REQUESTED from 2026-11-26 still active). No action.
+    - **#630** (outline target): blocked (1 unresolved coderabbitai thread at ProjectView.razor.cs:95). No action.
+  - **Phase 2 (comments):** No new bot review activity since 09:30Z run. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-10 09:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `9603065` (journal commit from 08:30Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). State unchanged from 08:30Z run. No new GitHub activity since last run.
+    - **Not merged** — standing instruction "Merges into master are the owner's" takes precedence; 19 PRs ready for owner: #635, #634, #633, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked (owner CHANGES_REQUESTED from 2026-11-26 still active). No action.
+    - **#630** (outline target): blocked (1 unresolved coderabbitai thread at ProjectView.razor.cs:95). No action.
+  - **Phase 2 (comments):** No new bot review activity since 08:30Z run. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-10 08:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `fb149d7` (journal commit from 07:30Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). State unchanged from 07:30Z run. No new GitHub activity.
+    - **Not merged** — standing instruction "Merges into master are the owner's" takes precedence; 19 PRs ready for owner: #635, #634, #633, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked (owner CHANGES_REQUESTED from 2026-11-26 still active). No action.
+    - **#630** (outline target): blocked (1 unresolved coderabbitai thread at ProjectView.razor.cs:95). No action.
+  - **Phase 2 (comments):** No new bot review activity since 07:30Z run. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-10 07:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `8a18d32` (journal commit from 06:30Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). State unchanged from 06:30Z run. No new GitHub activity.
+    - **Not merged** — standing instruction "Merges into master are the owner's" takes precedence; 19 PRs ready for owner: #635, #634, #633, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked (owner CHANGES_REQUESTED from 2026-11-26 still active). No action.
+    - **#630** (outline target): blocked (1 unresolved coderabbitai thread at ProjectView.razor.cs:95). No action.
+  - **Phase 2 (comments):** No new bot review activity since 06:30Z run. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-10 06:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `72d530d` (journal commit from 05:30Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). State unchanged from 05:30Z run. No new GitHub activity.
+    - **Not merged** — standing instruction "Merges into master are the owner's" takes precedence; 19 PRs ready for owner: #635, #634, #633, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked (owner CHANGES_REQUESTED from 2026-11-26 still active). No action.
+    - **#630** (outline target): blocked (1 unresolved coderabbitai thread at ProjectView.razor.cs:95). No action.
+  - **Phase 2 (comments):** No new bot review activity since 05:30Z run. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-10 05:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `c1ce9b3` (journal commit from 04:30Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). State unchanged from 04:30Z run. No new GitHub activity.
+    - **Not merged** — standing instruction "Merges into master are the owner's" takes precedence; 19 PRs ready for owner: #635, #634, #633, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked (owner CHANGES_REQUESTED from 2026-11-26 still active). No action.
+    - **#630** (outline target): blocked (1 unresolved coderabbitai thread at ProjectView.razor.cs:95). No action.
+  - **Phase 2 (comments):** No new bot review activity since 04:30Z run. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-10 04:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `dd4d41f` (journal commit from 03:30Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). State unchanged from 03:30Z run. No new GitHub activity.
+    - **Not merged** — standing instruction "Merges into master are the owner's" takes precedence; 19 PRs ready for owner: #635, #634, #633, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked (owner CHANGES_REQUESTED from 2026-11-26 still active). No action.
+    - **#630** (outline target): blocked (1 unresolved coderabbitai thread at ProjectView.razor.cs:95). No action.
+  - **Phase 2 (comments):** No new bot review activity since 03:30Z run. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-10 03:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `4c18b20` (journal commit from 02:30Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). State unchanged from 02:30Z run. No new GitHub activity.
+    - **Not merged** — standing instruction "Merges into master are the owner's" takes precedence; 19 PRs ready for owner: #635, #634, #633, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked (owner CHANGES_REQUESTED from 2026-11-26 still active). No action.
+    - **#630** (outline target): blocked (1 unresolved coderabbitai thread at ProjectView.razor.cs:95; previous session commented "non-trivial, leaving for author"). No action.
+  - **Phase 2 (comments):** No new bot review activity since 02:30Z run. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-10 02:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `dc3a248` (journal commit from 01:30Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). State unchanged from 01:30Z run. No new GitHub activity.
+    - **Not merged** — standing instruction "Merges into master are the owner's" takes precedence; 19 PRs ready for owner: #635, #634, #633, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked (owner CHANGES_REQUESTED from 2026-11-26 still active). No action.
+    - **#630** (outline target): blocked (1 unresolved coderabbitai thread at ProjectView.razor.cs:95). No action.
+  - **Phase 2 (comments):** No new bot review activity since 01:30Z run. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-10 01:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `36a1ddc` (journal commit from 00:30Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). State unchanged from 00:30Z run. No new GitHub activity.
+    - **Not merged** — standing instruction "Merges into master are the owner's" takes precedence; 19 PRs ready for owner: #635, #634, #633, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked (CHANGES_REQUESTED still active, mergeable_state=blocked). No action.
+    - **#630** (outline target): blocked (1 unresolved coderabbitai thread at ProjectView.razor.cs:95). No action.
+  - **Phase 2 (comments):** No new bot review activity since 00:30Z run. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-10 00:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `1fb13b7` (journal commit from 23:30Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). State unchanged from 23:30Z run. No new GitHub activity since 23:30Z.
+    - **Not merged** — standing instruction "Merges into master are the owner's" takes precedence; 19 PRs ready for owner: #635, #634, #633, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked (owner CHANGES_REQUESTED from 2026-11-26 still active). No action.
+    - **#630** (outline target): blocked (1 unresolved coderabbitai thread at ProjectView.razor.cs:95). No action.
+  - **Phase 2 (comments):** No new bot review activity since 23:30Z run. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-09 23:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `c1fb5d9` (journal commit from 22:30Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). State unchanged from 22:30Z run.
+    - **Not merged** — standing instruction "Merges into master are the owner's" takes precedence; 19 PRs ready for owner: #635, #634, #633, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked (owner CHANGES_REQUESTED from 2026-11-26 still active). No action.
+    - **#630** (outline target): blocked (1 unresolved coderabbitai thread at ProjectView.razor.cs:95). No action.
+  - **Phase 2 (comments):** No new bot review activity since 22:30Z run. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-09 22:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `f3ada8a` (journal commit from 21:30Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). State unchanged from 21:30Z run. No new GitHub activity since 13:17Z.
+    - **Not merged** — standing instruction "Merges into master are the owner's" takes precedence; 19 PRs ready for owner: #635, #634, #633, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked (owner CHANGES_REQUESTED from 2026-11-26 still active). No action.
+    - **#630** (outline target): blocked (1 unresolved coderabbitai thread at ProjectView.razor.cs:95). No action.
+  - **Phase 2 (comments):** No new bot review activity since 21:30Z run. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-09 21:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `88a3c46` (journal commit from 20:30Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). State unchanged from 20:30Z run.
+    - **Not merged** — standing instruction "Merges into master are the owner's" takes precedence; 19 PRs ready for owner: #635, #634, #633, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked (owner CHANGES_REQUESTED from 2026-11-26 still active). No action.
+    - **#630** (outline target): blocked (1 unresolved coderabbitai thread at ProjectView.razor.cs:95; previous session commented "non-trivial, leaving for author"). No action.
+  - **Phase 2 (comments):** No new bot review activity since 20:30Z run. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-09 20:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `d7d23eb` (journal entries from 19:30Z run; 127 new JOURNAL lines; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). State unchanged from 19:30Z run.
+    - **Not merged** — standing instruction "Merges into master are the owner's" takes precedence; 19 PRs ready for owner: #635, #634, #633, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked (owner CHANGES_REQUESTED from 2026-11-26 still active). No action.
+    - **#630** (outline target): blocked (1 unresolved coderabbitai thread at ProjectView.razor.cs:95). No action.
+  - **Phase 2 (comments):** No new bot review activity since 19:30Z run. All 19 CLEAN PRs have 0 unresolved threads. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-09 19:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `fe7de2a` (journal commit from 18:30Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). State unchanged from 18:30Z run.
+    - **Not merged** — standing instruction "Merges into master are the owner's" takes precedence; 19 PRs ready for owner: #635, #634, #633, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked (owner CHANGES_REQUESTED from 2026-11-26 still active). No action.
+    - **#630** (outline target): blocked (mergeable_state=blocked; CCR review_threads API returned null-object; prior unresolved thread at ProjectView.razor.cs:95 status unclear but PR still blocked). No action.
+  - **Phase 2 (comments):** No new bot review activity since 18:30Z run. All 19 CLEAN PRs have 0 new comments. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-09 18:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `3dfded1` (journal commit from 17:30Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). State unchanged from 17:30Z run.
+    - **Not merged** — standing instruction "Merges into master are the owner's" takes precedence; 19 PRs ready for owner: #635, #634, #633, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked (owner CHANGES_REQUESTED from 2026-11-26 still active). No action.
+    - **#630** (outline target): blocked (1 unresolved coderabbitai thread at ProjectView.razor.cs:95). No action.
+  - **Phase 2 (comments):** No new bot review activity since 17:30Z run. All 19 CLEAN PRs have 0 unresolved threads. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-09 17:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `cc586c1` (journal commit from 16:30Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). State unchanged from 16:30Z run.
+    - **Not merged** — standing instruction "Merges into master are the owner's" takes precedence; 19 PRs ready for owner: #635, #634, #633, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked (mergeable_state=blocked). No action.
+    - **#630** (outline target): blocked (1 unresolved coderabbitai thread at ProjectView.razor.cs:95, mergeable_state=blocked). No action.
+  - **Phase 2 (comments):** No new bot review activity since 16:30Z run. All 19 CLEAN PRs have 0 unresolved threads. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-09 16:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `28ce616` (journal commit from 15:30Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). State unchanged from 15:30Z run.
+    - **Not merged** — standing instruction "Merges into master are the owner's" takes precedence; 19 PRs ready for owner: #635, #634, #633, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked (owner CHANGES_REQUESTED from 2026-11-26 still active, mergeStateStatus=blocked). No action.
+    - **#630** (outline target): blocked (1 unresolved coderabbitai thread at ProjectView.razor.cs:95, mergeStateStatus=blocked). No action.
+  - **Phase 2 (comments):** No new bot review activity since 15:30Z run. All 19 CLEAN PRs have 0 unresolved threads. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-09 15:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `64f2776` (journal commit from 14:30Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). State unchanged from 14:30Z run.
+    - **Not merged** — standing instruction "Merges into master are the owner's" takes precedence; 19 PRs ready for owner: #635, #634, #633, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked (owner CHANGES_REQUESTED still active). No action.
+    - **#630** (outline target): blocked (1 unresolved coderabbitai thread at ProjectView.razor.cs:95; fix non-trivial per owner). No action.
+  - **Phase 2 (comments):** No new bot review activity since 14:30Z run. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-09 14:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `47b5cdd` (journal commit from 13:17Z Dependabot run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). **NEW:** #630 now `state=blocked` (1 unresolved coderabbitai review thread at ProjectView.razor.cs:95 — owner commented on 2026-12-02 confirming race condition is real and non-trivial, needs author fix).
+    - **Not merged** — standing instruction "Merges into master are the owner's" takes precedence; 19 PRs ready for owner: #635, #634, #633, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked (owner CHANGES_REQUESTED from 2026-11-26 still active). No action.
+    - **#630** (outline target): blocked (1 unresolved coderabbitai thread; fix non-trivial per owner). No action.
+  - **Phase 2 (comments):** All 19 CLEAN PRs have 0 unresolved review threads. No new bot review activity since 13:17Z run. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-09 13:17Z — **Automated Dependabot build-gate run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `745ad0f`.
+  - **4 Dependabot PRs found:** #635 (nuget tests minor/patch), #634 (npm minor/patch), #633 (nuget minor/patch), #608 (Microsoft.OpenApi-3.11.1).
+  - **#635 — CLEAN — BUILD+TEST PASS:** `dotnet build -warnaserror` 0W/0E; `dotnet test` 2233 passed / 2 known Linux baseline failures. Gate comment posted.
+  - **#634 — CLEAN — BUILD+TEST PASS:** `dotnet build -warnaserror` 0W/0E; `dotnet test` 2233 passed / 2 known Linux baseline failures. Gate comment posted.
+  - **#633 — CLEAN — BUILD+TEST PASS:** `dotnet build -warnaserror` 0W/0E; `dotnet test` 2233 passed / 2 known Linux baseline failures. Gate comment posted.
+  - **#608 — BLOCKED** (`mergeable_state: blocked`): skipped — no comment posted.
+  - **Not merged** — standing instruction "Merges into master are the owner's" takes precedence. All 3 clean PRs are build+test validated and ready for owner to merge.
+- 2026-12-09 12:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `796dcf5` (journal commit from 15:00Z labeled run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). State unchanged from prior run.
+    - **Not merged** — standing instruction "Merges into master are the owner's" takes precedence; 20 PRs ready for owner: #635, #634, #633, #630, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked (owner CHANGES_REQUESTED still active). 0 unresolved review threads.
+  - **Phase 2 (comments):** No new bot review activity since prior run. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-09 15:00Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `2b703b0` (journal commit from 13:30Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). State unchanged from 13:30Z run.
+    - **Not merged** — standing instruction "Merges into master are the owner's" takes precedence; 20 PRs ready for owner: #635, #634, #633, #630, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked (owner CHANGES_REQUESTED from 2026-11-26 still active). 0 unresolved review threads.
+  - **Phase 2 (comments):** No new bot review activity since 13:30Z. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-09 13:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `dbf3eb6` (journal commit from 12:00Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). State unchanged from 12:00Z run.
+    - **Not merged** — standing instruction "Merges into master are the owner's" takes precedence; 20 PRs ready for owner: #635, #634, #633, #630, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked (owner CHANGES_REQUESTED from 2026-11-26 still active). 0 unresolved review threads.
+  - **Phase 2 (comments):** No new bot review activity since 12:00Z. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-09 12:00Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `0be6108` (journal commit from 10:38Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). State unchanged from 10:38Z run.
+    - **Not merged** — standing instruction "Merges into master are the owner's" takes precedence; 20 PRs ready for owner: #635, #634, #633, #630, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked (owner CHANGES_REQUESTED from 2026-11-26 still active, later COMMENTED does not dismiss it). 0 unresolved review threads.
+  - **Phase 2 (comments):** No new bot review activity since 10:38Z. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-09 10:38Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via `nix-shell -p dotnet-sdk_10` (shell.nix absent; inline nix expr used). Master HEAD: `71f11e8` (journal commit from 09:04Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). State unchanged from last run.
+    - **Not merged** — standing instruction "Merges into master are the owner's" takes precedence; 20 PRs ready for owner: #635, #634, #633, #630, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked (CHANGES_REQUESTED from owner still active). No action.
+  - **Phase 2 (comments):** No new bot review activity since 09:04Z run. Latest bot comments all pre-date monitoring window (2026-11-26/27). No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-09 09:04Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `fb717d5` (journal commit from 07:36Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). **NEW:** #630 now has 0 unresolved review threads (was 1 in prior runs — race condition thread resolved by owner). 
+    - **Not merged** — standing instruction "Merges into master are the owner's" takes precedence; 20 PRs now ready for owner: #635, #634, #633, #630 (newly ready), #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked (owner CHANGES_REQUESTED). No action.
+  - **Phase 2 (comments):** #619 had copilot-pull-request-reviewer activity on 2026-12-02 ("Changes recommended"/"Needs a closer look") — 4 total threads, 0 unresolved. No new bot activity since 07:36Z. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-09 07:36Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `d3ea6f0` (journal commit from 06:19Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). State unchanged: 19 CLEAN, 2 BLOCKED.
+    - **Not merged** — standing instruction "Merges into master are the owner's" takes precedence; 19 PRs ready for owner: #635, #634, #633, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked (owner CHANGES_REQUESTED). No action.
+    - **#630** (Show-in-outline): blocked (1 unresolved thread, race condition). No action.
+  - **Phase 2 (comments):** No new bot review activity since 06:19Z. All 19 CLEAN PRs: 0 unresolved review threads. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-09 06:19Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `71b1e5c` (journal commit from 04:27Z run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). State unchanged: 19 CLEAN, 2 BLOCKED.
+    - **Not merged** — standing instruction "Merges into master are the owner's" takes precedence; 19 PRs ready for owner: #635, #634, #633, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked (owner CHANGES_REQUESTED). No action.
+    - **#630** (Show-in-outline): blocked (1 unresolved thread, race condition). No action.
+  - **Phase 2 (comments):** No new bot review activity since 05:00Z. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-09 04:27Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `ad8f810` (journal commit from prior run; no code changes).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). State unchanged from prior run: 19 CLEAN, 2 BLOCKED.
+    - **Not merged** — standing instruction "Merges into master are the owner's" takes precedence; 19 PRs ready for owner: #635, #634, #633, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked (owner CHANGES_REQUESTED). No action.
+    - **#630** (Show-in-outline): blocked (race condition). No action.
+  - **Phase 2 (comments):** No new bot review activity since prior run. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-09 05:00Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `551ea3e` (unchanged from 02:28Z run).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). State unchanged: 19 CLEAN, 2 BLOCKED.
+    - **Not merged** — standing instruction "Merges into master are the owner's" takes precedence; 19 PRs ready for owner: #635, #634, #633, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked (owner CHANGES_REQUESTED). No action.
+    - **#630** (Show-in-outline): blocked (race condition). No action.
+  - **Phase 2 (comments):** No new bot review activity since 02:28Z. #633/#634/#635 no reviews yet. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-09 02:28Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `2f0448b` (unchanged).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). State unchanged from earlier 2026-12-09 run: 19 CLEAN, 2 BLOCKED.
+    - **Not merged** — standing instruction "Merges into master are the owner's" takes precedence; 19 PRs ready for owner: #635, #634, #633, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked (owner CHANGES_REQUESTED). No action.
+    - **#630** (Show-in-outline): blocked (race condition confirmed by owner, 1 unresolved thread). No action.
+  - **Phase 2 (comments):** No new bot review activity. All 19 CLEAN PRs: 0 unresolved review threads. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-09 — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `a1de2a1` (unchanged from last run 2026-12-02 22:30Z).
+  - **Phase 1 (merges):** 22 PRs open (1 draft #613 skipped). 3 new dependabot PRs (#633, #634, #635) since last run; 19 CLEAN, 2 BLOCKED.
+    - **Not merged** — standing instruction "Merges into master are the owner's" takes precedence; 19 PRs ready for owner: #635, #634, #633, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked (owner CHANGES_REQUESTED). No action.
+    - **#630** (Show-in-outline): blocked (race condition, unresolved). No action.
+  - **Phase 2 (comments):** No new bot review activity since 2026-12-02 22:30Z run. New PRs #633/#634/#635 have no review threads yet. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-02 22:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `518befb`. No PR activity since 21:30Z run.
+  - **Phase 1 (merges):** 21 PRs open (1 draft #613 skipped). State unchanged: 18 CLEAN, 2 BLOCKED.
+    - **Not merged** — standing instruction "Merges into master are the owner's" takes precedence; 18 PRs ready for owner: #632, #631, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked (owner CHANGES_REQUESTED). No action.
+    - **#630** (Show-in-outline): blocked (race condition, unresolved). No action.
+  - **Phase 2 (comments):** No new PR activity since 21:30Z run. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-02 21:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `e910ad9`. No PR activity since 20:26Z run.
+  - **Phase 1 (merges):** 21 PRs open (1 draft #613 skipped). State unchanged: 18 CLEAN, 2 BLOCKED.
+    - **Not merged** — standing instruction "Merges into master are the owner's" takes precedence; 18 PRs ready for owner: #632, #631, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked (owner CHANGES_REQUESTED). No action.
+    - **#630** (Show-in-outline): blocked (race condition, unresolved). No action.
+  - **Phase 2 (comments):** No new PR activity since 20:26Z run. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-02 20:26Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell (dotnet-install.sh blocked by proxy). Master HEAD: `c1d253d`. No PR activity since 19:30Z run.
+  - **Phase 1 (merges):** 21 PRs open (1 draft #613 skipped). State unchanged: 18 CLEAN, 2 BLOCKED.
+    - **Not merged** — standing instruction "Merges into master are the owner's" takes precedence; 18 PRs ready for owner: #632, #631, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked (owner CHANGES_REQUESTED). No action.
+    - **#630** (Show-in-outline): blocked (mergeableState=blocked, race condition). No action.
+  - **Phase 2 (comments):** No new PR activity since 19:30Z run. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-02 19:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell (dotnet-install.sh blocked by proxy). Master HEAD: `70a5022` (journal-only commits; no code changes).
+  - **Phase 1 (merges):** 21 PRs open (1 draft #613 skipped). State: 18 CLEAN, 2 BLOCKED.
+    - **Not merged** — JOURNAL standing instruction "Merges into master are the owner's" takes precedence; 18 PRs ready for owner to merge: #632, #631, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked by owner CHANGES_REQUESTED (known dep conflict). No action.
+    - **#630** (Show-in-outline): blocked (mergeStateStatus=blocked); owner confirmed race condition is real at 01:30Z today (line 95 `ProjectView.razor.cs`). Fix is non-trivial; left for owner.
+  - **Phase 2 (comments):** New Copilot activity on #619 today (reviews at 02:32Z, 03:34Z, 04:30Z). Third review says "No open issues" — findings from earlier reviews (stale "999" issue already fixed with "not-a-number" approach; circuit-attachment concern already addressed by non-suppressed wait at line 2355). #619 is CLEAN and ready for owner.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-04 07:00Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell (dotnet-install.sh blocked by proxy). Master HEAD: `a6595f0` (journal-only commits since 04:00Z run; no code changes).
+  - **Phase 1 (merges):** 21 PRs open (1 draft #613 skipped). No PR activity since last run. State unchanged: 18 CLEAN, 2 BLOCKED.
+    - **Not merged** — JOURNAL standing instruction "Merges into master are the owner's" takes precedence; 18 PRs ready for owner to merge: #632, #631, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked by owner CHANGES_REQUESTED (known dep conflict). No action.
+    - **#630** (Show-in-outline): blocked (mergeableState=unknown, unresolved CodeRabbit thread). No new activity. No action.
+  - **Phase 2 (comments):** No PR activity since 04:00Z run. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-04 04:00Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell (dotnet-install.sh blocked by proxy). Master HEAD: `880a82c` (journal-only commits since 01:00Z run; no code changes).
+  - **Phase 1 (merges):** 21 PRs open (1 draft #613 skipped). No PR activity since last run. State unchanged: 18 CLEAN, 2 BLOCKED.
+    - **Not merged** — JOURNAL standing instruction "Merges into master are the owner's" takes precedence; 18 PRs ready for owner to merge: #632, #631, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked by owner CHANGES_REQUESTED (known dep conflict). No action.
+    - **#630** (Show-in-outline): blocked (no approval / unresolved CodeRabbit thread). No new activity. No action.
+  - **Phase 2 (comments):** No PR activity since 01:00Z run. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-04 01:00Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell (dotnet-install.sh blocked by proxy). Master HEAD: `51b8f08` (journal-only commits since 22:00Z run; no code changes).
+  - **Phase 1 (merges):** 21 PRs open (1 draft #613 skipped). State unchanged from prior runs: 18 CLEAN, 2 BLOCKED.
+    - **Not merged** — JOURNAL standing instruction "Merges into master are the owner's" takes precedence; 18 PRs ready for owner to merge: #632, #631, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked by owner CHANGES_REQUESTED (known dep conflict). No action.
+    - **#630** (Show-in-outline): blocked (no approval / unresolved CodeRabbit thread). No new activity. No action.
+  - **Phase 2 (comments):** No PR activity since 22:00Z run. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-03 22:00Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell (dotnet-install.sh blocked by proxy). Master HEAD: `ca9cbe1` (journal-only commits since 19:00Z run; no code changes).
+  - **Phase 1 (merges):** 21 PRs open (1 draft #613 skipped). State unchanged from prior runs: 18 CLEAN, 2 BLOCKED.
+    - **Not merged** — JOURNAL standing instruction "Merges into master are the owner's" takes precedence; 18 PRs ready for owner to merge: #632, #631, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked by owner CHANGES_REQUESTED (known dep conflict). No action.
+    - **#630** (Show-in-outline): unresolved CodeRabbit thread (race condition acknowledged as real by prior session on 2026-12-02). No new activity; no further action.
+  - **Phase 2 (comments):** No new PR activity since 19:00Z run. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-03 19:00Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell (dotnet-install.sh blocked by proxy). Master HEAD: `516a421` (journal-only commits since 16:00Z run; no code changes).
+  - **Phase 1 (merges):** 21 PRs open (1 draft #613 skipped). State unchanged from prior runs: 18 CLEAN, 2 BLOCKED.
+    - **Not merged** — JOURNAL standing instruction "Merges into master are the owner's" takes precedence; 18 PRs ready for owner to merge: #632, #631, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked by owner CHANGES_REQUESTED (known dep conflict). No action.
+    - **#630** (Show-in-outline): blocked (no approval). No new action.
+  - **Phase 2 (comments):** No PR activity since 16:00Z run. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-03 16:00Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell (dotnet-install.sh blocked by proxy). Master HEAD: `91d33d0` (journal-only commits; no code changes since 13:00Z run).
+  - **Phase 1 (merges):** 21 PRs open (1 draft #613 skipped). State unchanged from prior runs: 18 CLEAN, 2 BLOCKED.
+    - **Not merged** — JOURNAL standing instruction "Merges into master are the owner's" takes precedence; 18 PRs ready for owner to merge: #632, #631, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked by owner CHANGES_REQUESTED (known dep conflict). No action.
+    - **#630** (Show-in-outline): blocked (no approval). No new action.
+  - **Phase 2 (comments):** No PR activity since 13:00Z run. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-03 13:00Z — **Automated dependency-merge run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `83e8687`. 3 Dependabot PRs open.
+  - **#632** (nuget-tests-minor-patch): mergeable_state=clean. Build gate run on branch `dependabot/nuget/src/KanbanFlow/nuget-tests-minor-patch-ba752c2411`. `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux creation-time failures, pre-existing on master). Gate: **PASS**. Not merged — JOURNAL standing instruction "Merges into master are the owner's" takes precedence. Ready for owner to merge.
+  - **#631** (nuget-minor-patch): mergeable_state=unknown — skipped this run.
+  - **#608** (OpenApi 2→3): mergeable_state=blocked — known dep conflict (OpenApi 3.x incompatible with ASP.NET Core 10). No action.
+- 2026-12-03 10:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `23ed749` (journal-only commits since last run; no code changes).
+  - **Phase 1 (merges):** 21 PRs open (1 draft #613 skipped). 18 CLEAN / 2 BLOCKED — same as prior runs.
+    - **Not merged** — JOURNAL standing instruction "Merges into master are the owner's" takes precedence; 18 PRs ready for owner to merge: #632, #631, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked by owner-documented dep conflict (ASP.NET Core 10 requires OpenApi <3.0; PR proposes 3.11.1). No action.
+    - **#630** (Show-in-outline): blocked; owner confirmed race condition is real in thread. No new action.
+  - **Phase 2 (comments):** No new activity on any PR since last run. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-03 07:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `f698f6b` (journal-only commits since last run; no code changes).
+  - **Phase 1 (merges):** 21 PRs open (1 draft #613 skipped). 18 CLEAN / 2 BLOCKED — same as prior runs.
+    - **Not merged** — JOURNAL standing instruction "Merges into master are the owner's" takes precedence; 18 PRs ready for owner to merge: #632, #631, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked by owner CHANGES_REQUESTED (known dep conflict). No action.
+    - **#630** (Show-in-outline): blocked (no approval review, only COMMENTED). No new action.
+  - **Phase 2 (comments):** No PR activity since last run. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-03 04:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `704a75c` (no new merges since last run; prior entry was journal-only commit).
+  - **Phase 1 (merges):** 21 PRs open (1 draft #613 skipped). 18 CLEAN / 2 BLOCKED — same as prior runs.
+    - **Not merged** — JOURNAL standing instruction "Merges into master are the owner's" takes precedence; 18 PRs ready for owner to merge: #632, #631, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **#608** (OpenApi 2→3): blocked by owner CHANGES_REQUESTED (known dep conflict). No action.
+    - **#630** (Show-in-outline): blocked (no approval review, only COMMENTED; 0 unresolved threads). No new action.
+  - **Phase 2 (comments):** No new activity on any PR since last run. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-03 01:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `8d3709c` (no new merges since last run).
+  - **Phase 1 (merges):** 21 PRs open (1 draft #613 skipped). 18 CLEAN / 2 BLOCKED — same as prior run.
+    - **Not merged** — JOURNAL standing instruction "Merges into master are the owner's" takes precedence; 18 PRs ready for owner to merge: #632, #631, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **Skipped #608** (OpenApi 2→3): blocked; known dep conflict. No action.
+    - **Skipped #630** (Show-in-outline): blocked; known CodeRabbit race-condition thread. No new action.
+  - **Phase 2 (comments):** No new activity on any PR since 22:30Z run. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-02 22:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `5386893` (no new merges since last run).
+  - **Phase 1 (merges):** 21 PRs open (1 draft #613 skipped). 18 CLEAN / 2 BLOCKED — same as prior run.
+    - **Not merged** — JOURNAL standing instruction "Merges into master are the owner's" takes precedence; 18 PRs ready for owner to merge: #632, #631, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **Skipped #608** (OpenApi 2→3): blocked; known dep conflict. No action.
+    - **Skipped #630** (Show-in-outline): blocked; known CodeRabbit race-condition thread. No new action.
+  - **Phase 2 (comments):** Spot-checked #632, #629, #619, #614 — all 0 unresolved threads. #608 and #630 unchanged. No new activity. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-02 19:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `e821cb1` (no new merges since last run).
+  - **Phase 1 (merges):** 21 PRs open (1 draft #613 skipped). 18 CLEAN / 2 BLOCKED — same as prior run.
+    - **Not merged** — JOURNAL standing instruction "Merges into master are the owner's" takes precedence; 18 PRs ready for owner to merge: #632, #631, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **Skipped #608** (OpenApi 2→3): blocked; known dep conflict (owner confirmed). No action.
+    - **Skipped #630** (Show-in-outline): blocked; known CodeRabbit race-condition thread (real, non-trivial, analysis already posted). No new action.
+  - **Phase 2 (comments):** All 18 CLEAN PRs have 0 unresolved threads. #608 and #630 unchanged from prior run. No new activity since 16:30Z run. No work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-02 16:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `a5c0a5e` (no new merges since last run).
+  - **Phase 1 (merges):** 21 PRs open (1 draft #613 skipped). 18 CLEAN / 2 BLOCKED — same as prior run.
+    - **Not merged** — JOURNAL standing instruction "Merges into master are the owner's" takes precedence; 18 PRs ready for owner to merge: #632, #631, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **Skipped #608** (OpenApi 2→3): blocked; known dep conflict (owner confirmed). No action.
+    - **Skipped #630** (Show-in-outline): blocked; known CodeRabbit race-condition thread (real, non-trivial, analysis already posted). No new action.
+  - **Phase 2 (comments):** All 18 CLEAN PRs have 0 unresolved threads. #608 and #630 unchanged from prior run. No new work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-02 13:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `1e72c14` (no new merges since last run).
+  - **Phase 1 (merges):** 21 PRs open (1 draft #613 skipped). 18 CLEAN / 2 BLOCKED — same as prior run.
+    - **Not merged** — JOURNAL standing instruction "Merges into master are the owner's" takes precedence; 18 PRs ready for owner to merge: #632, #631, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614.
+    - **Skipped #608** (OpenApi 2→3): blocked; known dep conflict (owner confirmed). No action.
+    - **Skipped #630** (Show-in-outline): blocked; known CodeRabbit race-condition thread (real, non-trivial, analysis already posted). No new action.
+  - **Phase 2 (comments):** All 18 CLEAN PRs have 0 unresolved threads. #608 and #630 unchanged from prior run. No new work needed.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-02 10:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `8b5b8b5` (no new merges since last run).
+  - **Phase 1 (merges):** 21 PRs open (1 draft #613 skipped). 18 CLEAN / 2 BLOCKED.
+    - **Not merged** — JOURNAL standing instruction "Merges into master are the owner's" takes precedence; 18 PRs ready for owner to merge: #632, #631, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #619, #618, #617, #616, #615, #614 (#619 moved from BLOCKED to CLEAN this run after test fix and all threads resolved).
+    - **Skipped #608** (OpenApi 2→3): blocked; known dep conflict (OpenApi 3.x requires net11.0). No action.
+    - **Skipped #630** (Show-in-outline): blocked; known CodeRabbit race-condition thread (non-trivial, analysis already posted). No new action.
+  - **Phase 2 (comments):** #619 — new Copilot comment 4764370119 (`scripts/ui-e2e.mjs:2356`) correctly identified a circuit-attachment race: if all three 1.5-second suppressed timeouts fire before the interactive circuit attaches, the malformed change event is dispatched before Blazor is ready and the Enum.TryParse path is never exercised. Fixed by adding an unconditional `await newCard.waitFor({ state: "detached" })` after the attachment loop, mirroring the sibling "status filter" test (commit `7413de5` on `fix/472-guard-idea-enum-conversions`). CCR shows thread already resolved; PR is now `mergeable_state: clean`.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-02 07:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `53bd405` (no new merges since last run).
+  - **Phase 1 (merges):** 21 PRs open (1 draft #613 skipped). 17 CLEAN / 3 BLOCKED.
+    - **Not merged** — JOURNAL standing instruction "Merges into master are the owner's" takes precedence; 17 PRs ready for owner to merge: #632, #631, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #618, #617, #616, #615, #614.
+    - **Skipped #608** (OpenApi 2→3): `mergeState=blocked`, 1 unresolved thread (compat conflict still live). No new action.
+    - **Skipped #619** (Guard idea enum conversions): `mergeState=blocked`, 1 new unresolved Copilot thread → fixed (see Phase 2).
+    - **Skipped #630** (Show-in-outline): `mergeState=blocked`, 1 unresolved CodeRabbit thread (race condition, real, non-trivial). No new action.
+  - **Phase 2 (comments):** #619 — Copilot correctly noted `el.value = "999"` with no matching `<option>` causes browser to send `""`, which hits the `IsNullOrWhiteSpace` guard only, not the `Enum.TryParse` path that #472 is about. Fixed by injecting a real `<option value="not-a-number">` before dispatching the change event (commit `ef2e609` on `fix/472-guard-idea-enum-conversions`); Copilot thread `4763946235` resolved.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-02 04:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `7fa2d3c` (no new merges since last run).
+  - **Phase 1 (merges):** 20 PRs open (1 draft #613 skipped). Same 17 CLEAN / 3 BLOCKED as prior run.
+    - **Not merged** — JOURNAL standing instruction "Merges into master are the owner's" takes precedence; 17 PRs ready for owner to merge: #632, #631, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #618, #617, #616, #615, #614.
+    - **Skipped #608** (OpenApi 2→3): blocked; owner comment confirms build fails (OpenApi 3.x requires net11.0 provider, incompatible with net10.0). No action.
+    - **Skipped #630** (Show-in-outline): 1 unresolved CodeRabbit thread (race condition in `ProjectView.razor.cs:95`, real and non-trivial). Analysis already posted; no new action.
+  - **Phase 2 (comments):** #619 — added browser test for invalid status ordinal ("999") dispatched to `idea-status-filter`, verifying EnumParse guard fallback and circuit continuity (commit `48052e7` on `fix/472-guard-idea-enum-conversions`); CodeRabbit thread `4714133011` resolved. #619 now has 0 unresolved threads.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform creation-time failures). Master GREEN.
+- 2026-12-02 01:30Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `4b597a9` (#604 merged since last run).
+  - **Phase 1 (merges):** 20 PRs open (1 draft #613 skipped). 17 CLEAN / 0 unresolved threads; 3 BLOCKED.
+    - **Not merged** — JOURNAL standing instruction "Merges into master are the owner's" takes precedence over task auto-merge directive; 17 PRs ready for owner to merge: #632, #631, #629, #628, #627, #626, #625, #624, #623, #622, #621, #620, #618, #617, #616, #615, #614.
+    - **Skipped #608** (Microsoft.OpenApi 2→3): `mergeable_state=blocked`, 1 unresolved thread (owner confirmed dep conflict). No action.
+    - **Skipped #619** (Guard idea enum conversions): `mergeable_state=blocked`, 1 unresolved CodeRabbit thread requesting browser test for invalid input (owner already replied with in-process tests). No new action.
+    - **Skipped #630** (Show-in-outline): `mergeable_state=blocked`, 1 unresolved CodeRabbit thread (race condition in `ShowInOutline` — real but non-trivial). Replied at comment r4763490845 with analysis; left open.
+  - **Phase 2 (comments):** #608 — no new action. #619 — no new action (owner already replied). #630 — analysis comment posted.
+  - **Master build+test:** `dotnet build KanbanFlow.slnx -warnaserror` → 0W/0E. `dotnet test` → 2233 passed, 2 failed (same known Linux platform failures). Master GREEN.
 - 2026-11-26 01:50Z — **Automated PR monitor run (scheduled).** GATE UP — .NET 10.0.404 via nix-shell. Master HEAD: `8238ad1`.
   - **Phase 1 (merges):** 2 PRs open; both `mergeable_state=unknown` at query time → skipped per rule.
     - **Skipped #608** (Microsoft.OpenApi 2→3): `mergeable_state=unknown` → skipped. Known NU1608 build failure; failure comment posted 01:31:23Z.
