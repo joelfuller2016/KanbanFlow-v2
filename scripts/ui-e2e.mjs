@@ -2353,12 +2353,10 @@ async function main() {
           await newCard.waitFor({ state: "detached", timeout: 1500 }).catch(() => {});
         }
         await newCard.waitFor({ state: "detached" });
-        await filter.selectOption({ label: "All statuses" });
-        await newCard.waitFor({ state: "visible" });
-        // Inject a real option with a non-numeric value so the browser actually sends it in the
-        // change event. "999" with no matching <option> causes the browser to clear the selection
-        // to "" before the event fires, which exercises the IsNullOrWhiteSpace guard only — not
-        // the Enum.TryParse path that #472 is about.
+        // Inject a real option with a non-numeric value while Triaging is active so that ONLY
+        // falling back to All statuses makes newCard visible again without restarting the circuit.
+        // "999" with no matching <option> causes the browser to clear the selection to "" before the
+        // event fires, which exercises the IsNullOrWhiteSpace guard only — not Enum.TryParse (#472).
         await filter.evaluate((el) => {
           const opt = document.createElement("option");
           opt.value = "not-a-number";
@@ -2367,9 +2365,10 @@ async function main() {
           el.dispatchEvent(new Event("change", { bubbles: true }));
           el.removeChild(opt);
         });
-        // Guard falls back to null (All statuses): both cards stay visible, no error.
+        // Guard falls back to null (All statuses): both cards appear, no error or circuit fault.
         await triaging.waitFor({ state: "visible" });
         await newCard.waitFor({ state: "visible" });
+        assert(!await page.locator("#components-reconnect-modal").isVisible(), "invalid status value faulted the SignalR circuit");
         assert(!await page.getByTestId("idea-load-error").isVisible(), "invalid status value rendered an error");
         // The circuit must remain operational: selecting Triaging should still filter.
         for (let attempt = 0; attempt < 3 && await newCard.isVisible(); attempt++) {
