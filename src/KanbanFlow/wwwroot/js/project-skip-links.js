@@ -25,5 +25,28 @@ document.addEventListener('click', (event) => {
     // Never move behind an open modal (including a task loaded from a deep link).
     const modal = visibleModal();
     if (modal && !modal.contains(target)) return;
+
+    // If the target lives inside the collapsible secondary left menu while inert, expand it first.
+    if (target.closest('[inert]')) {
+        const isMobile = window.matchMedia('(max-width: 991.98px)').matches;
+        const toggleSelector = isMobile
+            ? '[data-testid="mobile-toggle-project-header-menu-button"]'
+            : '[data-testid="toggle-project-header-menu-button"]';
+        const toggle = document.querySelector(toggleSelector);
+        if (toggle) toggle.click();
+
+        const deadline = Date.now() + 600;
+        const focusWhenReady = () => {
+            const current = document.getElementById(targetId);
+            if (current && !current.closest('[inert]')) {
+                current.focus();
+            } else if (Date.now() < deadline) {
+                window.setTimeout(focusWhenReady, 16);
+            }
+        };
+        window.setTimeout(focusWhenReady, 16);
+        return;
+    }
+
     target.focus();
 }, true);

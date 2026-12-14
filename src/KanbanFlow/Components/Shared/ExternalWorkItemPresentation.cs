@@ -22,6 +22,48 @@ internal static class ExternalWorkItemPresentation
     /// shape separates metadata from quoted prose; a user can edit that header, so its shape
     /// does not authenticate the source.
     /// </remarks>
+    internal static ExternalWorkItemReference? FindActiveExternalWorkItem(
+        IEnumerable<ExternalWorkItemLink>? links,
+        string? description)
+    {
+        if (links is not null)
+        {
+            foreach (var link in links
+                         .Where(link => link.Provider == ExternalProvider.AzureDevOps
+                             && link.State == ExternalLinkState.Active)
+                         .OrderBy(link => link.Id))
+            {
+                if (link.ExternalNumber is not > 0
+                    || string.IsNullOrWhiteSpace(link.Url)
+                    || !Uri.TryCreate(link.Url, UriKind.Absolute, out var uri)
+                    || !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+                    || (!string.Equals(uri.Host, "dev.azure.com", StringComparison.OrdinalIgnoreCase)
+                        && !uri.Host.EndsWith(".visualstudio.com", StringComparison.OrdinalIgnoreCase)))
+                {
+                    continue;
+                }
+
+                var number = link.ExternalNumber.Value;
+                return new ExternalWorkItemReference(
+                    ExternalProvider.AzureDevOps,
+                    $"ADO #{number}",
+                    $"Azure DevOps #{number} ({link.RepositoryOwner}/{link.RepositoryName})",
+                    $"Open Azure DevOps work item #{number} in a new tab",
+                    uri.AbsoluteUri);
+            }
+        }
+
+        var githubIssue = FindActiveGitHubIssue(links, description);
+        return githubIssue is null
+            ? null
+            : new ExternalWorkItemReference(
+                ExternalProvider.GitHub,
+                $"#{githubIssue.Number}",
+                $"GitHub issue {githubIssue.RepositoryOwner}/{githubIssue.RepositoryName}#{githubIssue.Number}",
+                $"Open GitHub issue #{githubIssue.Number} for {githubIssue.RepositoryOwner}/{githubIssue.RepositoryName} in a new tab",
+                githubIssue.Url);
+    }
+
     internal static GitHubIssueReference? FindActiveGitHubIssue(
         IEnumerable<ExternalWorkItemLink>? links,
         string? description)
@@ -121,6 +163,13 @@ internal static class ExternalWorkItemPresentation
         && value.Length <= maxLength
         && value.All(isAllowed);
 }
+
+internal sealed record ExternalWorkItemReference(
+    ExternalProvider Provider,
+    string Label,
+    string Tooltip,
+    string AriaLabel,
+    string Url);
 
 internal sealed record GitHubIssueReference(
     string RepositoryOwner,

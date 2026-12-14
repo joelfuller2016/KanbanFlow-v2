@@ -2,6 +2,7 @@ using System.ComponentModel;
 using KanbanFlow.Data;
 using KanbanFlow.Models;
 using KanbanFlow.Services;
+using KanbanFlow.Services.ExternalSync;
 using Microsoft.EntityFrameworkCore;
 using ModelContextProtocol;
 using ModelContextProtocol.Server;
@@ -53,7 +54,7 @@ public static class KanbanMcpTools
         try
         {
             var task = await service.UpdateAsync(taskId, update, NormalizeActor(actor), cancellationToken);
-            return new(task.Id, task.FeatureId, task.Name, task.Description, task.Status.ToString(), task.Priority.ToString(), task.Assignee, task.SortOrder, "Task updated");
+            return new(task.Id, task.FeatureId, task.Name, task.Description, task.Status.ToString(), task.Priority.ToString(), task.Assignee, task.SortOrder, "Task updated", task.CompletionOrder);
         }
         catch (TaskNotFoundException ex) { throw new McpException(ex.Message); }
         catch (DefinitionOfDoneNotMetException ex) { throw new McpException(ex.Message); }
@@ -97,6 +98,22 @@ public static class KanbanMcpTools
             .ToList();
     }
 
+    [McpServerTool(Name = "sync_project")]
+    [Description("Synchronize external work items (Azure DevOps or GitHub) into the project's local Kanban board according to its Project Settings. Locally created tasks without an external link are never touched or pushed.")]
+    public static async Task<ProjectSyncResult> SyncProject(
+        IProjectSyncService syncService,
+        [Description("The project id (from list_projects).")] int projectId,
+        string? actor = null,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            return await syncService.SyncProjectAsync(projectId, NormalizeActor(actor), cancellationToken);
+        }
+        catch (ProjectNotFoundException ex) { throw new McpException(ex.Message); }
+        catch (ValidationException ex) { throw new McpException(ex.Message); }
+    }
+
     /// <summary>Loads authoritative project context and a chronological page of current project memory.</summary>
     [McpServerTool(Name = "get_project_context")]
     [Description("Load authoritative KanbanFlow project docs, features, tasks and current project memory before planning. Memory is ordered newest first by creation time, then id, with up to 200 nodes per page. While memoryTruncated is true, pass memoryNextCursor as memoryCursor on the next call for the same project. The final page has memoryTruncated=false and no memoryNextCursor. Keep the configured server identity with returned references; do not copy project decisions into another memory store.")]
@@ -119,6 +136,16 @@ public static class KanbanMcpTools
                 .OrderBy(f => f.SortOrder).ThenBy(f => f.Id)
                 .ToListAsync(cancellationToken))
             .Select(f => new FeatureNode(f.Id, f.ParentFeatureId, f.Name, f.Description))
+            .ToList();
+
+        var documents = (await db.ProjectDocuments.AsNoTracking()
+                .Where(d => d.ProjectId == projectId)
+                .OrderByDescending(d => d.IsPinned)
+                .ThenBy(d => d.SortOrder)
+                .ThenBy(d => d.Title)
+                .ThenBy(d => d.Id)
+                .ToListAsync(cancellationToken))
+            .Select(d => new ProjectDocSummary(d.Id, d.Title, d.Category, d.IsPinned, d.SortOrder, d.UpdatedBy, d.UpdatedAt, d.ParentDocumentId, d.IsFolder))
             .ToList();
 
         var tasks = (await db.Tasks.AsNoTracking()
@@ -167,6 +194,7 @@ public static class KanbanMcpTools
             project.Id, project.Name, project.Description, project.Goals, project.Readme,
             features, tasks)
         {
+            Documents = documents,
             Memory = memory.Take(200).Select(m => new ProjectMemoryContext(
                 m.Id, $"MemoryNode:{m.Id}", m.Type.ToString(), m.Content, m.Source, m.ValidFrom)).ToList(),
             MemoryTruncated = memory.Count > 200,
@@ -174,6 +202,198 @@ public static class KanbanMcpTools
                 ? FormattableString.Invariant($"{projectId}:{memory[199].CreatedAt.Ticks}:{memory[199].Id}")
                 : null
         };
+    }
+
+    [McpServerTool(Name = "list_project_docs")]
+    [Description("List all wiki documentation pages in a project ordered by pinned status and sort order.")]
+    public static async Task<IReadOnlyList<ProjectDocSummary>> ListProjectDocs(
+        IDbContextFactory<AppDbContext> dbFactory,
+        [Description("The project id (from list_projects).")] int projectId,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
+        var exists = await db.Projects.AsNoTracking().AnyAsync(p => p.Id == projectId, cancellationToken);
+        if (!exists)
+            throw new McpException($"Project {projectId} not found. Call list_projects to see valid ids.");
+
+        return (await db.ProjectDocuments.AsNoTracking()
+                .Where(d => d.ProjectId == projectId)
+                .OrderByDescending(d => d.IsPinned)
+                .ThenBy(d => d.SortOrder)
+                .ThenBy(d => d.Title)
+                .ThenBy(d => d.Id)
+                .ToListAsync(cancellationToken))
+            .Select(d => new ProjectDocSummary(d.Id, d.Title, d.Category, d.IsPinned, d.SortOrder, d.UpdatedBy, d.UpdatedAt, d.ParentDocumentId, d.IsFolder))
+            .ToList();
+    }
+
+    [McpServerTool(Name = "get_project_doc")]
+    [Description("Read the full Markdown content and metadata of one project wiki documentation page or folder.")]
+    public static async Task<ProjectDocDetail> GetProjectDoc(
+        IDbContextFactory<AppDbContext> dbFactory,
+        [Description("The project id.")] int projectId,
+        [Description("The documentation page id (from list_project_docs or get_project_context).")] int docId,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
+        var doc = await db.ProjectDocuments.AsNoTracking()
+            .FirstOrDefaultAsync(d => d.Id == docId && d.ProjectId == projectId, cancellationToken)
+            ?? throw new McpException($"Document {docId} not found in project {projectId}.");
+
+        return new ProjectDocDetail(
+            doc.Id, doc.ProjectId, doc.Title, doc.Category, doc.Content,
+            doc.IsPinned, doc.SortOrder, doc.UpdatedBy, doc.CreatedAt, doc.UpdatedAt, doc.ParentDocumentId, doc.IsFolder);
+    }
+
+    [McpServerTool(Name = "create_project_doc")]
+    [Description("Create a new Markdown wiki documentation page or folder (optionally nested under parentDocumentId).")]
+    public static async Task<ProjectDocDetail> CreateProjectDoc(
+        IDbContextFactory<AppDbContext> dbFactory,
+        [Description("The project id.")] int projectId,
+        [Description("Title of the documentation page or folder.")] string title,
+        [Description("Optional category (e.g., Links, Architecture, Environments, Runbooks).")] string? category = null,
+        [Description("Markdown body content.")] string? content = null,
+        [Description("Whether to pin this page near the top of the project wiki.")] bool isPinned = false,
+        string? actor = null,
+        [Description("Optional parent folder/page id for nesting sub-folders and sub-pages.")] int? parentDocumentId = null,
+        [Description("True to create a wiki folder; false to create a page.")] bool isFolder = false,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(title))
+            throw new McpException("Document title is required.");
+
+        var trimmedTitle = title.Trim();
+        if (trimmedTitle.Length > 200)
+            throw new McpException("Document title must be at most 200 characters.");
+
+        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
+        var exists = await db.Projects.AsNoTracking().AnyAsync(p => p.Id == projectId, cancellationToken);
+        if (!exists)
+            throw new McpException($"Project {projectId} not found. Call list_projects to see valid ids.");
+
+        var normalizedParentId = parentDocumentId is > 0 ? parentDocumentId : null;
+        var parentError = await ProjectGraphDeleter.ValidateParentDocumentAsync(
+            db, projectId, docId: null, normalizedParentId, cancellationToken);
+        if (parentError is not null)
+            throw new McpException(parentError);
+
+        var maxSort = (await db.ProjectDocuments
+            .Where(d => d.ProjectId == projectId)
+            .Select(d => (int?)d.SortOrder)
+            .MaxAsync(cancellationToken)) ?? 0;
+
+        var normalizedActor = NormalizeActor(actor);
+        var now = DateTime.UtcNow;
+        var doc = new ProjectDocument
+        {
+            ProjectId = projectId,
+            ParentDocumentId = normalizedParentId,
+            IsFolder = isFolder,
+            Title = trimmedTitle,
+            Category = string.IsNullOrWhiteSpace(category) ? null : category.Trim(),
+            Content = content ?? string.Empty,
+            IsPinned = isPinned,
+            SortOrder = maxSort + 1,
+            UpdatedBy = normalizedActor,
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+
+        db.ProjectDocuments.Add(doc);
+        await db.SaveChangesWithAuditAsync(normalizedActor, cancellationToken);
+
+        return new ProjectDocDetail(
+            doc.Id, doc.ProjectId, doc.Title, doc.Category, doc.Content,
+            doc.IsPinned, doc.SortOrder, doc.UpdatedBy, doc.CreatedAt, doc.UpdatedAt, doc.ParentDocumentId, doc.IsFolder);
+    }
+
+    [McpServerTool(Name = "update_project_doc")]
+    [Description("Update an existing project wiki page/folder (title, category, markdown content, pinned state, parent folder/page, or folder flag). Omitted fields stay unchanged.")]
+    public static async Task<ProjectDocDetail> UpdateProjectDoc(
+        IDbContextFactory<AppDbContext> dbFactory,
+        [Description("The project id.")] int projectId,
+        [Description("The documentation page/folder id.")] int docId,
+        string? title = null,
+        string? category = null,
+        string? content = null,
+        bool? isPinned = null,
+        string? actor = null,
+        int? parentDocumentId = null,
+        bool clearParent = false,
+        bool? isFolder = null,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
+        var doc = await db.ProjectDocuments
+            .FirstOrDefaultAsync(d => d.Id == docId && d.ProjectId == projectId, cancellationToken)
+            ?? throw new McpException($"Document {docId} not found in project {projectId}.");
+
+        if (title is not null)
+        {
+            if (string.IsNullOrWhiteSpace(title))
+                throw new McpException("Document title cannot be empty.");
+            var trimmedTitle = title.Trim();
+            if (trimmedTitle.Length > 200)
+                throw new McpException("Document title must be at most 200 characters.");
+            doc.Title = trimmedTitle;
+        }
+
+        if (clearParent || parentDocumentId == 0)
+        {
+            doc.ParentDocumentId = null;
+        }
+        else if (parentDocumentId.HasValue)
+        {
+            var parentError = await ProjectGraphDeleter.ValidateParentDocumentAsync(
+                db, projectId, doc.Id, parentDocumentId, cancellationToken);
+            if (parentError is not null)
+                throw new McpException(parentError);
+            doc.ParentDocumentId = parentDocumentId.Value;
+        }
+
+        if (isFolder.HasValue)
+            doc.IsFolder = isFolder.Value;
+
+        if (category is not null)
+            doc.Category = string.IsNullOrWhiteSpace(category) ? null : category.Trim();
+
+        if (content is not null)
+            doc.Content = content;
+
+        if (isPinned.HasValue)
+            doc.IsPinned = isPinned.Value;
+
+        var normalizedActor = NormalizeActor(actor);
+        doc.UpdatedBy = normalizedActor;
+        doc.UpdatedAt = DateTime.UtcNow;
+
+        await db.SaveChangesWithAuditAsync(normalizedActor, cancellationToken);
+
+        return new ProjectDocDetail(
+            doc.Id, doc.ProjectId, doc.Title, doc.Category, doc.Content,
+            doc.IsPinned, doc.SortOrder, doc.UpdatedBy, doc.CreatedAt, doc.UpdatedAt, doc.ParentDocumentId, doc.IsFolder);
+    }
+
+    [McpServerTool(Name = "delete_project_doc")]
+    [Description("Delete a project wiki documentation page or folder (and any nested sub-folders/sub-pages inside it).")]
+    public static async Task<ProjectDocDeleteResult> DeleteProjectDoc(
+        IDbContextFactory<AppDbContext> dbFactory,
+        [Description("The project id.")] int projectId,
+        [Description("The documentation page/folder id.")] int docId,
+        string? actor = null,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
+        var doc = await db.ProjectDocuments.AsNoTracking()
+            .FirstOrDefaultAsync(d => d.Id == docId && d.ProjectId == projectId, cancellationToken)
+            ?? throw new McpException($"Document {docId} not found in project {projectId}.");
+
+        var title = doc.Title;
+        var count = await ProjectGraphDeleter.DeleteProjectDocumentSubtreeAsync(db, projectId, docId, cancellationToken);
+        await db.SaveChangesWithAuditAsync(NormalizeActor(actor), cancellationToken);
+
+        var suffix = count > 1 ? $" ({count} items including nested pages/folders)" : "";
+        return new ProjectDocDeleteResult(docId, true, $"Deleted '{title}'{suffix}.");
     }
 
     [McpServerTool(Name = "get_task")]
@@ -206,7 +426,8 @@ public static class KanbanMcpTools
                 .Select(s => new ChecklistItem(s.Id, s.Text, s.Completed)).ToList(),
             task.Dependencies.Select(d => d.DependsOnTaskItemId).OrderBy(id => id).ToList(),
             task.Comments.OrderBy(c => c.CreatedAt).ThenBy(c => c.Id)
-                .Select(c => new TaskCommentDetail(c.Id, c.Text, c.Author, c.Type.ToString(), c.CreatedAt)).ToList());
+                .Select(c => new TaskCommentDetail(c.Id, c.Text, c.Author, c.Type.ToString(), c.CreatedAt)).ToList(),
+            task.CompletionOrder);
     }
 
     /// <summary>
@@ -338,6 +559,7 @@ public static class KanbanMcpTools
         [Description("Optional free-text assignee label.")] string? assignee = null,
         [Description("Optional finite task rank within the column; may be fractional. Defaults to appending after the feature's last task.")] double? sortOrder = null,
         [Description("Optional actor label recorded in the audit trail (default 'mcp-agent').")] string? actor = null,
+        [Description("Optional finite execution/completion order rank (decoupled from board sortOrder).")] double? completionOrder = null,
         CancellationToken cancellationToken = default)
     {
         WorkStatus? parsedStatus = null;
@@ -361,14 +583,15 @@ public static class KanbanMcpTools
         try
         {
             var created = await taskService.CreateAsync(
-                new TaskCreate(featureId, name, description, parsedStatus, parsedPriority, assignee, sortOrder),
+                new TaskCreate(featureId, name, description, parsedStatus, parsedPriority, assignee, sortOrder, completionOrder),
                 string.IsNullOrWhiteSpace(actor) ? DefaultActor : actor.Trim(),
                 cancellationToken);
             return new TaskDetailResult(
                 created.Id, created.FeatureId, created.Name, created.Description,
                 created.Status.ToString(), created.Priority.ToString(), created.Assignee,
                 created.SortOrder,
-                "Task created; audit event recorded.");
+                "Task created; audit event recorded.",
+                created.CompletionOrder);
         }
         catch (FeatureNotFoundException)
         {
@@ -1377,18 +1600,22 @@ public sealed record ProjectContext(int Id, string Name, string? Description, st
 {
     public string Authority => "KanbanFlow";
     public string Reference => $"Project:{Id}";
+    public IReadOnlyList<ProjectDocSummary> Documents { get; init; } = [];
     public IReadOnlyList<ProjectMemoryContext> Memory { get; init; } = [];
     public bool MemoryTruncated { get; init; }
     public string? MemoryNextCursor { get; init; }
 }
+public sealed record ProjectDocSummary(int Id, string Title, string? Category, bool IsPinned, int SortOrder, string? UpdatedBy, DateTime UpdatedAt, int? ParentDocumentId = null, bool IsFolder = false);
+public sealed record ProjectDocDetail(int Id, int ProjectId, string Title, string? Category, string Content, bool IsPinned, int SortOrder, string? UpdatedBy, DateTime CreatedAt, DateTime UpdatedAt, int? ParentDocumentId = null, bool IsFolder = false);
+public sealed record ProjectDocDeleteResult(int Id, bool Deleted, string Message);
 /// <summary>A complete current memory version with its stable reference and source metadata.</summary>
 public sealed record ProjectMemoryContext(int Id, string Reference, string Type, string Content, string? Source, DateTime ValidFrom);
 public sealed record ChecklistItem(int Id, string Text, bool Completed);
-public sealed record TaskDetail(int Id, int FeatureId, string Name, string? Description, string Status, string Priority, string? Assignee, string? ClaimedBy, IReadOnlyList<ChecklistItem> AcceptanceCriteria, IReadOnlyList<ChecklistItem> Subtasks, IReadOnlyList<int> DependsOnTaskIds, IReadOnlyList<TaskCommentDetail>? Comments = null);
+public sealed record TaskDetail(int Id, int FeatureId, string Name, string? Description, string Status, string Priority, string? Assignee, string? ClaimedBy, IReadOnlyList<ChecklistItem> AcceptanceCriteria, IReadOnlyList<ChecklistItem> Subtasks, IReadOnlyList<int> DependsOnTaskIds, IReadOnlyList<TaskCommentDetail>? Comments = null, double? CompletionOrder = null);
 public sealed record TaskCommentDetail(int Id, string Text, string? Author, string Type, DateTime CreatedAt);
 public sealed record NextTask(int Id, string Name, string Status, string Priority, string? ClaimedBy, string Reason);
 public sealed record TaskStatusResult(int Id, string Name, string Status, string Message);
-public sealed record TaskDetailResult(int Id, int FeatureId, string Name, string? Description, string Status, string Priority, string? Assignee, double SortOrder, string Message);
+public sealed record TaskDetailResult(int Id, int FeatureId, string Name, string? Description, string Status, string Priority, string? Assignee, double SortOrder, string Message, double? CompletionOrder = null);
 public sealed record TaskDeleteResult(int Id, bool Deleted, string Message);
 public sealed record AcceptanceCriterionResult(int Id, int TaskItemId, string Text, bool Completed, int SortOrder, string Message);
 public sealed record TaskCommentResult(int Id, int TaskItemId, string Text, string? Author, string Type, DateTime CreatedAt);

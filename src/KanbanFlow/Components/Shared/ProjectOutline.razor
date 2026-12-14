@@ -4,7 +4,7 @@
 @inject IJSRuntime JS
 @implements IAsyncDisposable
 
-<div id="project-outline" class="project-outline border-end bg-light p-3" data-testid="project-outline">
+<div id="project-outline" class="project-outline border-end bg-light p-2" data-testid="project-outline">
     <div class="project-outline-header">
         <div class="outline-title-row">
             <button type="button"
@@ -30,13 +30,14 @@
                 </svg>
             </button>
             <button type="button"
-                    class="btn btn-sm btn-outline-secondary icon-btn d-lg-none"
+                    class="btn btn-sm btn-outline-secondary icon-btn"
                     @onclick="() => OnCloseOutline.InvokeAsync()"
-                    title="Hide outline"
+                    title="Collapse project outline"
                     aria-label="Hide project outline"
                     data-testid="close-project-outline-button">
                 <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
-                    <path d="M2.146 2.854a.5.5 0 1 1 .708-.708L8 7.293l5.146-5.147a.5.5 0 0 1 .708.708L8.707 8l5.147 5.146a.5.5 0 0 1-.708.708L8 8.707l-5.146 5.147a.5.5 0 0 1-.708-.708L7.293 8z"/>
+                    <path fill-rule="evenodd" d="M8.354 1.646a.5.5 0 0 1 0 .708L2.707 8l5.647 5.646a.5.5 0 0 1-.708.708l-6-6a.5.5 0 0 1 0-.708l6-6a.5.5 0 0 1 .708 0"/>
+                    <path fill-rule="evenodd" d="M12.354 1.646a.5.5 0 0 1 0 .708L6.707 8l5.647 5.646a.5.5 0 0 1-.708.708l-6-6a.5.5 0 0 1 0-.708l6-6a.5.5 0 0 1 .708 0"/>
                 </svg>
             </button>
         </div>
@@ -55,18 +56,48 @@
                     <path fill-rule="evenodd" d="M4.646 1.646a.5.5 0 0 1 .708 0l6 6a.5.5 0 0 1 0 .708l-6 6a.5.5 0 0 1-.708-.708L10.293 8 4.646 2.354a.5.5 0 0 1 0-.708" />
                 </svg>
             </button>
+            <div class="btn-group btn-group-sm ms-auto outline-order-toggle" role="group" aria-label="Outline task ordering">
+                <button type="button"
+                        class="btn @(OrderMode == "completion" ? "btn-primary" : "btn-outline-secondary")"
+                        @onclick='() => OnOrderModeChanged.InvokeAsync("completion")'
+                        title="Order outline by dependency-aware completion order"
+                        data-testid="outline-order-completion">
+                    Order
+                </button>
+                <button type="button"
+                        class="btn @(OrderMode == "board" ? "btn-primary" : "btn-outline-secondary")"
+                        @onclick='() => OnOrderModeChanged.InvokeAsync("board")'
+                        title="Order outline by board SortOrder"
+                        data-testid="outline-order-board">
+                    Board
+                </button>
+            </div>
         </div>
-        <button type="button"
-                class="btn btn-sm btn-primary d-flex align-items-center justify-content-center gap-2 w-100"
-                @onclick="() => OnOpenAddProject.InvokeAsync()"
-                title="Add a top-level feature or task to @Project.Name"
-                aria-label="Add a top-level feature or task to @Project.Name"
-                data-testid="add-project-item-button">
-            <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
-                <path fill-rule="evenodd" d="M8 2a.5.5 0 0 1 .5.5v5h5a.5.5 0 0 1 0 1h-5v5a.5.5 0 0 1-1 0v-5h-5a.5.5 0 0 1 0-1h5v-5A.5.5 0 0 1 8 2"/>
-            </svg>
-            <span>Add Feature / Task</span>
-        </button>
+        <div class="d-flex gap-1">
+            <button type="button"
+                    class="btn btn-sm btn-primary d-flex align-items-center justify-content-center gap-1 flex-grow-1"
+                    @onclick="() => OnOpenAddProject.InvokeAsync()"
+                    title="Add a top-level feature or task to @Project.Name"
+                    aria-label="Add a top-level feature or task to @Project.Name"
+                    data-testid="add-project-item-button">
+                <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                    <path fill-rule="evenodd" d="M8 2a.5.5 0 0 1 .5.5v5h5a.5.5 0 0 1 0 1h-5v5a.5.5 0 0 1-1 0v-5h-5a.5.5 0 0 1 0-1h5v-5A.5.5 0 0 1 8 2"/>
+                </svg>
+                <span>Add Feature / Task</span>
+            </button>
+            <button type="button"
+                    class="btn btn-sm btn-outline-secondary d-flex align-items-center justify-content-center gap-1 flex-shrink-0"
+                    @onclick="() => OnOpenExportPlan.InvokeAsync()"
+                    title="Export @Project.Name into an Executive Project Plan (PDF / Print Preview)"
+                    aria-label="Export project plan"
+                    data-testid="export-plan-button">
+                <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                    <path d="M.5 9.9a.5.5 0 0 1 .5.5v2.5a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-2.5a.5.5 0 0 1 1 0v2.5a2 2 0 0 1-2 2H2a2 2 0 0 1-2-2v-2.5a.5.5 0 0 1 .5-.5"/>
+                    <path d="M7.646 11.854a.5.5 0 0 0 .708 0l3-3a.5.5 0 0 0-.708-.708L8.5 10.293V1.5a.5.5 0 0 0-1 0v8.793L5.354 8.146a.5.5 0 1 0-.708.708z"/>
+                </svg>
+                <span>Export</span>
+            </button>
+        </div>
     </div>
 
     <div class="project-outline-items" data-testid="outline-items" data-reveal-request="@RevealRequest" @ref="itemsElement">
@@ -90,6 +121,7 @@
     [Parameter] public EventCallback OnGoHome { get; set; }
     [Parameter] public EventCallback OnOpenEditProject { get; set; }
     [Parameter] public EventCallback OnOpenAddProject { get; set; }
+    [Parameter] public EventCallback OnOpenExportPlan { get; set; }
     [Parameter] public EventCallback<Feature> OnOpenEditFeature { get; set; }
     [Parameter] public EventCallback<int> OnOpenAddFeature { get; set; }
     [Parameter] public EventCallback<TaskItem> OnOpenAddTaskSubtask { get; set; }
@@ -115,6 +147,9 @@
     [Parameter] public int CheckboxResetToken { get; set; }
     [Parameter] public EventCallback<Subtask> OnToggleOutlineSubtask { get; set; }
     [Parameter] public EventCallback OnCloseOutline { get; set; }
+    [Parameter] public IReadOnlyDictionary<int, int>? CompletionRanks { get; set; }
+    [Parameter] public string OrderMode { get; set; } = "completion";
+    [Parameter] public EventCallback<string> OnOrderModeChanged { get; set; }
 
     private ElementReference itemsElement;
     private ProjectOutlineInterop? interop;
@@ -170,17 +205,17 @@
 
         <div @key="feature.Id" class="@RowClass(OutlineItemKind.Feature, feature.Id)" style="border-left: 4px solid @GetDepthColor(depth); cursor: pointer;"
              data-testid="outline-feature-@feature.Id" @onclick="() => OnOpenEditFeature.InvokeAsync(feature)">
-            <div class="card-body p-2">
+            <div class="card-body outline-row-body">
                 <div class="d-flex align-items-center">
                     @if (hasChildren)
                     {
                         <button type="button"
                                 class="btn btn-link text-reset me-1 p-0 flex-shrink-0 d-flex align-items-center justify-content-center"
-                                style="width: 20px; height: 20px;"
+                                style="width: 14px; height: 14px;"
                                 aria-label="Toggle @feature.Name" data-testid="outline-feature-@feature.Id-toggle"
                                 @onclick="() => OnToggleFeature.InvokeAsync(feature.Id)" @onclick:stopPropagation="true"
                                 @onkeydown:stopPropagation="true">
-                            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" class="text-muted"
+                            <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" class="text-muted"
                                  viewBox="0 0 16 16" style="transition: transform 0.15s; transform: rotate(@(isExpanded ? "90" : "0")deg);">
                                 <path fill-rule="evenodd" d="M4.646 1.646a.5.5 0 0 1 .708 0l6 6a.5.5 0 0 1 0 .708l-6 6a.5.5 0 0 1-.708-.708L10.293 8 4.646 2.354a.5.5 0 0 1 0-.708"/>
                             </svg>
@@ -188,19 +223,19 @@
                     }
                     else
                     {
-                        <span class="me-1" style="width: 20px; display: inline-block;"></span>
+                        <span class="me-1 flex-shrink-0" style="width: 14px; display: inline-block;"></span>
                     }
                     <button type="button"
                             class="btn btn-link text-reset text-decoration-none text-start p-0 d-flex align-items-center flex-grow-1 overflow-hidden"
                             @onclick="() => OnOpenEditFeature.InvokeAsync(feature)"
                             @onclick:stopPropagation="true"
                             aria-label="Edit feature @feature.Name" aria-current="@Current(OutlineItemKind.Feature, feature.Id)">
-                        <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="@GetDepthColor(depth)" class="me-2 flex-shrink-0" viewBox="0 0 16 16">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="@GetDepthColor(depth)" class="me-1 flex-shrink-0" viewBox="0 0 16 16">
                             <path d="M1 3.5A1.5 1.5 0 0 1 2.5 2h2.764c.958 0 1.76.56 2.311 1.184C7.985 3.648 8.48 4 9 4h4.5A1.5 1.5 0 0 1 15 5.5v7a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 1 12.5z"/>
                         </svg>
-                        <span class="small fw-medium text-truncate" title="@feature.Name">@feature.Name</span>
+                        <span class="outline-feature-title fw-medium text-truncate" title="@feature.Name">@feature.Name</span>
                     </button>
-                    <span class="ms-auto badge bg-secondary rounded-pill" style="font-size: 0.65rem;">@doneCount/@totalCount</span>
+                    <span class="ms-1 badge bg-secondary rounded-pill outline-count-pill flex-shrink-0">@doneCount/@totalCount</span>
                     <button type="button" class="outline-action-btn ms-1"
                             @onclick="() => OnOpenAddFeature.InvokeAsync(feature.Id)"
                             @onclick:stopPropagation="true"
@@ -208,10 +243,10 @@
                             title="Add a feature or task under @feature.Name"
                             aria-label="Add a feature or task under @feature.Name"
                             data-testid="outline-feature-@feature.Id-add-button">
-                        <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
                             <path fill-rule="evenodd" d="M8 2a.5.5 0 0 1 .5.5v5h5a.5.5 0 0 1 0 1h-5v5a.5.5 0 0 1-1 0v-5h-5a.5.5 0 0 1 0-1h5v-5A.5.5 0 0 1 8 2"/>
                         </svg>
-                        <span>Add</span>
+                        <span class="visually-hidden">Add</span>
                     </button>
                 </div>
                 @if (totalCount > 0)
@@ -232,31 +267,32 @@
         @if (isExpanded)
         {
             <div class="feature-tasks" data-testid="outline-feature-@feature.Id-tasks" data-feature-id="@feature.Id">
-            @foreach (var task in TaskOrdering.Order(feature.Tasks))
+            @foreach (var task in OrderOutlineTasks(feature.Tasks))
             {
                 var taskHasSubtasks = task.Subtasks.Count > 0;
                 var taskIsExpanded = ExpandedTasks.Contains(task.Id);
                 var taskIsDone = task.Status == WorkStatus.Done;
+                var completionStep = CompletionRanks is not null && CompletionRanks.TryGetValue(task.Id, out var r) ? r : (int?)null;
 
                 @* CheckboxResetToken rides in the key for the same reason it does on the board
                    card: this row's done checkbox is `checked="@taskIsDone"` with @onchange, so a
                    refused toggle leaves Status unchanged, Blazor emits no DOM update, and the
                    user's click stands on a task that is not Done. *@
                 <div class="@RowClass(OutlineItemKind.Task, task.Id)" @key="(task.Id, CheckboxResetToken)"
-                     style="border-left: 4px solid @GetDepthColor(depth + 1); @(taskIsDone && !IsSelected(OutlineItemKind.Task, task.Id) ? "opacity: 0.6;" : "") cursor: pointer;"
+                     style="border-left: 3px solid @GetDepthColor(depth + 1); @(taskIsDone && !IsSelected(OutlineItemKind.Task, task.Id) ? "opacity: 0.6;" : "") cursor: pointer;"
                      data-testid="outline-task-@task.Id" data-task-id="@task.Id"
                      @onclick="() => OnOpenEditTask.InvokeAsync(task)">
-                    <div class="card-body p-2">
+                    <div class="card-body outline-row-body">
                         <div class="d-flex align-items-center">
                             @if (taskHasSubtasks)
                             {
                                 <button type="button"
                                         class="btn btn-link text-reset me-1 p-0 flex-shrink-0 d-flex align-items-center justify-content-center"
-                                        style="width: 20px; height: 20px;"
+                                        style="width: 14px; height: 14px;"
                                         aria-label="Toggle subtasks for @task.Name" data-testid="outline-task-@task.Id-toggle"
                                         @onclick="() => OnToggleTask.InvokeAsync(task.Id)" @onclick:stopPropagation="true"
                                         @onkeydown:stopPropagation="true">
-                                    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" class="text-muted"
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" class="text-muted"
                                          viewBox="0 0 16 16" style="transition: transform 0.15s; transform: rotate(@(taskIsExpanded ? "90" : "0")deg);">
                                         <path fill-rule="evenodd" d="M4.646 1.646a.5.5 0 0 1 .708 0l6 6a.5.5 0 0 1 0 .708l-6 6a.5.5 0 0 1-.708-.708L10.293 8 4.646 2.354a.5.5 0 0 1 0-.708"/>
                                     </svg>
@@ -264,26 +300,34 @@
                             }
                             else
                             {
-                                <span class="me-1" style="width: 20px; display: inline-block;"></span>
+                                <span class="me-1 flex-shrink-0" style="width: 14px; display: inline-block;"></span>
                             }
-                            <input type="checkbox" class="form-check-input me-2 flex-shrink-0" style="margin-top: 0; cursor: pointer;"
+                            <input type="checkbox" class="form-check-input me-1 flex-shrink-0 outline-done-checkbox" style="margin-top: 0; cursor: pointer;"
                                    checked="@taskIsDone"
                                    @onchange="() => OnToggleTaskDone.InvokeAsync(task)"
                                    @onclick:stopPropagation="true"
                                    @onkeydown:stopPropagation="true"
                                    aria-label="Mark @task.Name as @(taskIsDone ? "not done" : "done")"
                                    data-testid="outline-task-@task.Id-done-checkbox" />
+                            @if (OrderMode == "completion" && completionStep.HasValue)
+                            {
+                                <span class="outline-order-badge flex-shrink-0 me-1"
+                                      title="Completion order #@completionStep.Value"
+                                      data-testid="outline-task-@task.Id-order">#@completionStep.Value</span>
+                            }
                             @* Inner <span> for the same reason KanbanCard's title has one: WebKit
                                ignores `display: -webkit-box` on a `<button>`, so the two-line clamp
                                has to apply to a box inside it or it does nothing at all on Safari
                                and iOS. `.outline-task-title-text` is the clamp; see app.css. *@
                             <button type="button"
-                                    class="btn btn-link text-reset text-decoration-none text-start p-0 flex-grow-1 small outline-task-title @(taskIsDone ? "text-decoration-line-through text-muted" : "")"
+                                    class="btn btn-link text-reset text-decoration-none text-start p-0 flex-grow-1 outline-task-title @(taskIsDone ? "text-decoration-line-through text-muted" : "")"
                                     @onclick="() => OnOpenEditTask.InvokeAsync(task)"
                                     @onclick:stopPropagation="true"
                                     aria-label="Open task details for @task.Name" aria-current="@Current(OutlineItemKind.Task, task.Id)"
                                     title="@task.Name"><span class="outline-task-title-text">@task.Name</span></button>
-                            <span class="ms-auto @GetPriorityBadgeClass(task.Priority)" style="font-size: 0.6rem;">@task.Priority</span>
+                            <span class="ms-1 @GetPriorityBadgeClass(task.Priority) outline-priority-pill flex-shrink-0"
+                                  title="Priority: @task.Priority"
+                                  aria-label="Priority @task.Priority">@FormatPriorityShort(task.Priority)</span>
                             <button type="button" class="outline-action-btn ms-1"
                                     @onclick="() => OnOpenAddTaskSubtask.InvokeAsync(task)"
                                     @onclick:stopPropagation="true"
@@ -291,10 +335,10 @@
                                     title="Add subtask under @task.Name"
                                     aria-label="Add subtask under @task.Name"
                                     data-testid="outline-task-@task.Id-add-button">
-                                <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                                <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
                                     <path fill-rule="evenodd" d="M8 2a.5.5 0 0 1 .5.5v5h5a.5.5 0 0 1 0 1h-5v5a.5.5 0 0 1-1 0v-5h-5a.5.5 0 0 1 0-1h5v-5A.5.5 0 0 1 8 2"/>
                                 </svg>
-                                <span>Add</span>
+                                <span class="visually-hidden">Add</span>
                             </button>
                         </div>
                     </div>
@@ -323,14 +367,14 @@
         var children = parentTask.Subtasks.Where(s => s.ParentSubtaskId == subtask.Id).OrderBy(s => s.SortOrder).ToList();
         var hasChildren = children.Count > 0;
 
-        <div @key="subtask.Id" class="@RowClass(OutlineItemKind.Subtask, subtask.Id)" style="border-left: 4px solid @GetDepthColor(depth); @(subtask.Completed && !IsSelected(OutlineItemKind.Subtask, subtask.Id) ? "opacity: 0.6;" : "") cursor: pointer;"
+        <div @key="subtask.Id" class="@RowClass(OutlineItemKind.Subtask, subtask.Id)" style="border-left: 3px solid @GetDepthColor(depth); @(subtask.Completed && !IsSelected(OutlineItemKind.Subtask, subtask.Id) ? "opacity: 0.6;" : "") cursor: pointer;"
              data-testid="outline-subtask-@subtask.Id" @onclick="() => OnOpenSubtask.InvokeAsync(subtask)">
-            <div class="card-body p-2">
+            <div class="card-body outline-subtask-body">
                 <div class="d-flex align-items-center">
                     @if (hasChildren)
                     {
-                        <span class="me-1 flex-shrink-0 d-flex align-items-center justify-content-center" style="width: 20px; height: 20px;">
-                            <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" class="text-muted"
+                        <span class="me-1 flex-shrink-0 d-flex align-items-center justify-content-center" style="width: 14px; height: 14px;">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" fill="currentColor" class="text-muted"
                                  viewBox="0 0 16 16">
                                 <path fill-rule="evenodd" d="M4.646 1.646a.5.5 0 0 1 .708 0l6 6a.5.5 0 0 1 0 .708l-6 6a.5.5 0 0 1-.708-.708L10.293 8 4.646 2.354a.5.5 0 0 1 0-.708"/>
                             </svg>
@@ -338,9 +382,9 @@
                     }
                     else
                     {
-                        <span class="me-1" style="width: 20px; display: inline-block;"></span>
+                        <span class="me-1 flex-shrink-0" style="width: 14px; display: inline-block;"></span>
                     }
-                    <input type="checkbox" class="form-check-input me-2 flex-shrink-0" style="margin-top: 0; cursor: pointer;"
+                    <input type="checkbox" class="form-check-input me-1 flex-shrink-0 outline-done-checkbox" style="margin-top: 0; cursor: pointer;"
                            checked="@subtask.Completed"
                            @onchange="() => OnToggleOutlineSubtask.InvokeAsync(subtask)"
                            @onclick:stopPropagation="true"
@@ -348,7 +392,7 @@
                            aria-label="Mark @subtask.Text as @(subtask.Completed ? "not done" : "done")"
                            data-testid="outline-subtask-@subtask.Id-done-checkbox" />
                     <button type="button"
-                            class="btn btn-link text-reset text-decoration-none text-start p-0 flex-grow-1 text-truncate small @(subtask.Completed ? "text-decoration-line-through text-muted" : "")"
+                            class="btn btn-link text-reset text-decoration-none text-start p-0 flex-grow-1 text-truncate outline-subtask-title @(subtask.Completed ? "text-decoration-line-through text-muted" : "")"
                             @onclick="() => OnOpenSubtask.InvokeAsync(subtask)"
                             @onclick:stopPropagation="true"
                                 aria-label="Open subtask details for @subtask.Text" aria-current="@Current(OutlineItemKind.Subtask, subtask.Id)"
@@ -360,10 +404,10 @@
                             title="Add sub-item under @subtask.Text"
                             aria-label="Add sub-item under @subtask.Text"
                             data-testid="outline-subtask-@subtask.Id-add-button">
-                        <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
                             <path fill-rule="evenodd" d="M8 2a.5.5 0 0 1 .5.5v5h5a.5.5 0 0 1 0 1h-5v5a.5.5 0 0 1-1 0v-5h-5a.5.5 0 0 1 0-1h5v-5A.5.5 0 0 1 8 2"/>
                         </svg>
-                        <span>Add</span>
+                        <span class="visually-hidden">Add</span>
                     </button>
                 </div>
             </div>
@@ -373,6 +417,20 @@
         {
             @RenderOutlineSubtask(child, parentTask, depth + 1)
         }
+    };
+
+    private IEnumerable<TaskItem> OrderOutlineTasks(IEnumerable<TaskItem> tasks) =>
+        OrderMode == "completion" && CompletionRanks is not null
+            ? TaskCompletionOrdering.OrderTasks(tasks, CompletionRanks)
+            : TaskOrdering.Order(tasks);
+
+    private static string FormatPriorityShort(TaskPriority priority) => priority switch
+    {
+        TaskPriority.Critical => "Crit",
+        TaskPriority.High => "High",
+        TaskPriority.Medium => "Med",
+        TaskPriority.Low => "Low",
+        _ => priority.ToString()
     };
 
     private static string GetPriorityBadgeClass(TaskPriority priority) => priority switch

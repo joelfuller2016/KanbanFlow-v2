@@ -435,6 +435,18 @@ else
             catch (InvalidOperationException) { }
         }
 
+        if (ideas is not null)
+        {
+            try
+            {
+                await JS.InvokeVoidAsync("KanbanFlow.initBoardColumnLayout", _cts.Token);
+            }
+            catch (OperationCanceledException) { }
+            catch (JSDisconnectedException) { }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
+        }
+
         // Arm each confirm as a real dialog the moment it opens — the "it just opened" latch, exactly
         // as IdeaModal does it. initDialog owns the autofocus (so the bare FocusAsync this replaces
         // is gone), the Tab trap, Esc, and the opener it will hand focus back to on close. There is
@@ -678,6 +690,18 @@ else
             catch (ObjectDisposedException) { }
             catch (InvalidOperationException) { }
         }
+
+        if (ideas is not null)
+        {
+            try
+            {
+                await JS.InvokeVoidAsync("KanbanFlow.initBoardColumnLayout", _cts.Token);
+            }
+            catch (OperationCanceledException) { }
+            catch (JSDisconnectedException) { }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
+        }
     }
 
     // ── Create / Edit ──
@@ -894,6 +918,7 @@ else
             if (hasRenderedInteractively)
             {
                 await JS.InvokeVoidAsync("KanbanFlow.destroySortables");
+                await JS.InvokeVoidAsync("KanbanFlow.destroyBoardColumnLayout");
             }
         }
         catch (JSDisconnectedException) { }

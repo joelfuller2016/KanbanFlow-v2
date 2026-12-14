@@ -83,7 +83,9 @@ public partial class ProjectView
         // The panel releases its focus trap before invoking this callback.
         await OnDetailClose();
         pendingDetailFocusReturnTaskId = null;
+        outlineCollapsed = false;
         outlineOpen = true;
+        await PersistSidebarStateAsync();
         if (CurrentOutlineItem is { } item) RevealOutlineItem(item, focus: true);
     }
 

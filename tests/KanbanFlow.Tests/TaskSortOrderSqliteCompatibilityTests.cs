@@ -138,6 +138,7 @@ public sealed class TaskSortOrderSqliteCompatibilityTests
             ClaimedBy TEXT NULL,
             ClaimedAt TEXT NULL,
             SortOrder INTEGER NOT NULL,
+            CompletionOrder REAL NULL,
             CreatedAt TEXT NOT NULL,
             UpdatedAt TEXT NOT NULL,
             CompletedAt TEXT NULL

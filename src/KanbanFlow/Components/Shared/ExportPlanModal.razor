@@ -1,0 +1,365 @@
+@using KanbanFlow.Services.Exports
+@inject ProjectPlanExportService ExportSvc
+
+<div class="modal fade @(IsOpen ? "show" : "")"
+     tabindex="-1"
+     role="dialog"
+     aria-modal="true"
+     aria-labelledby="export-plan-modal-title"
+     data-testid="export-plan-modal"
+     style="display: @(IsOpen ? "block" : "none");"
+     @onclick="CloseAsync">
+    <div class="modal-dialog modal-lg modal-dialog-scrollable" @onclick:stopPropagation="true">
+        <div class="modal-content">
+            <div class="modal-header bg-light">
+                <div>
+                    <h5 class="modal-title mb-0" id="export-plan-modal-title">Export Project Status &amp; Delivery Report</h5>
+                    <small class="text-muted">Create a leadership-ready report or PDF for @(Project?.Name ?? "this project")</small>
+                </div>
+                <button type="button"
+                        class="btn-close"
+                        @onclick="CloseAsync"
+                        aria-label="Close export plan options"
+                        data-testid="export-plan-close-button"></button>
+            </div>
+
+            <div class="modal-body">
+                @if (!string.IsNullOrWhiteSpace(loadError))
+                {
+                    <div class="alert alert-warning py-2 small">@loadError</div>
+                }
+
+                <div class="row g-3 mb-3">
+                    <div class="col-md-7">
+                        <label class="form-label small fw-semibold mb-1" for="export-audience-input">Prepared For (Report Header)</label>
+                        <input id="export-audience-input"
+                               type="text"
+                               class="form-control form-control-sm"
+                               @bind="audience"
+                               placeholder="Executive Leadership"
+                               data-testid="export-audience-input" />
+                    </div>
+                    <div class="col-md-5">
+                        <label class="form-label small fw-semibold mb-1">Outline Task Order</label>
+                        <div class="btn-group btn-group-sm w-100" role="group" aria-label="Export task sequence">
+                            <button type="button"
+                                    class="btn @(orderMode == "completion" ? "btn-primary" : "btn-outline-secondary")"
+                                    @onclick='() => orderMode = "completion"'
+                                    data-testid="export-order-completion">
+                                Completion Order
+                            </button>
+                            <button type="button"
+                                    class="btn @(orderMode == "board" ? "btn-primary" : "btn-outline-secondary")"
+                                    @onclick='() => orderMode = "board"'
+                                    data-testid="export-order-board">
+                                Board Order
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="border rounded p-3 mb-3 bg-body-tertiary">
+                    <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2">
+                        <span class="fw-semibold small">Executive Report Sections</span>
+                        <div class="btn-group btn-group-sm" role="group" aria-label="Detail level preset">
+                            <button type="button"
+                                    class="btn @(!IsFullPreset ? "btn-primary" : "btn-outline-secondary")"
+                                    @onclick="ApplyExecutivePreset"
+                                    data-testid="export-preset-executive">
+                                Executive Report (Non-Technical)
+                            </button>
+                            <button type="button"
+                                    class="btn @(IsFullPreset ? "btn-primary" : "btn-outline-secondary")"
+                                    @onclick="ApplyFullDetailPreset"
+                                    data-testid="export-preset-full">
+                                Full Technical Detail
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="row g-2">
+                        <div class="col-md-6">
+                            <div class="form-check">
+                                <input class="form-check-input" type="checkbox" id="exp-summary" @bind="includeExecutiveSummary" data-testid="export-opt-summary" />
+                                <label class="form-check-label small" for="exp-summary">
+                                    <strong>Executive Summary &amp; Status Overview</strong><br />
+                                    <span class="text-muted">Plain-English overview, goals &amp; percent complete</span>
+                                </label>
+                            </div>
+                        </div>
+                        <div class="col-md-6">
+                            <div class="form-check">
+                                <input class="form-check-input" type="checkbox" id="exp-rollup" @bind="includePhaseRollup" disabled="@(!includeExecutiveSummary)" data-testid="export-opt-rollup" />
+                                <label class="form-check-label small" for="exp-rollup">
+                                    <strong>Phase Summary Table</strong><br />
+                                    <span class="text-muted">Percent complete &amp; status by phase</span>
+                                </label>
+                            </div>
+                        </div>
+                        <div class="col-md-6">
+                            <div class="form-check">
+                                <input class="form-check-input" type="checkbox" id="exp-blockers" @bind="includeBlockersAndNext" disabled="@(!includeExecutiveSummary)" data-testid="export-opt-blockers" />
+                                <label class="form-check-label small" for="exp-blockers">
+                                    <strong>Items Needing Attention &amp; Priority Actions</strong><br />
+                                    <span class="text-muted">Key prerequisites and next steps for leadership</span>
+                                </label>
+                            </div>
+                        </div>
+                        <div class="col-md-6">
+                            <div class="form-check">
+                                <input class="form-check-input" type="checkbox" id="exp-tasks" @bind="includeTaskTable" data-testid="export-opt-tasks" />
+                                <label class="form-check-label small" for="exp-tasks">
+                                    <strong>Project Plan by Phase</strong><br />
+                                    <span class="text-muted">Sequenced milestones, owners, status &amp; dependencies</span>
+                                </label>
+                            </div>
+                        </div>
+                    </div>
+
+                    <hr class="my-2" />
+                    <div class="d-flex flex-wrap gap-3">
+                        <div class="form-check">
+                            <input class="form-check-input" type="checkbox" id="exp-plain" @bind="includePlainSummaries" disabled="@(!includeTaskTable)" data-testid="export-opt-plain-summaries" />
+                            <label class="form-check-label small" for="exp-plain">Plain-English milestone descriptions</label>
+                        </div>
+                        <div class="form-check">
+                            <input class="form-check-input" type="checkbox" id="exp-desc" @bind="includeDescriptions" disabled="@(!includeTaskTable)" data-testid="export-opt-descriptions" />
+                            <label class="form-check-label small" for="exp-desc">Technical details &amp; workflows</label>
+                        </div>
+                        <div class="form-check">
+                            <input class="form-check-input" type="checkbox" id="exp-subs" @bind="includeSubtasks" disabled="@(!includeTaskTable)" data-testid="export-opt-subtasks" />
+                            <label class="form-check-label small" for="exp-subs">Subtask checklists</label>
+                        </div>
+                        <div class="form-check">
+                            <input class="form-check-input" type="checkbox" id="exp-ac" @bind="includeAcceptanceCriteria" disabled="@(!includeTaskTable)" data-testid="export-opt-criteria" />
+                            <label class="form-check-label small" for="exp-ac">Acceptance criteria</label>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="border rounded p-3">
+                    <div class="d-flex align-items-center justify-content-between mb-2">
+                        <div class="form-check mb-0">
+                            <input class="form-check-input"
+                                   type="checkbox"
+                                   id="exp-sysmap"
+                                   @bind="includeSystemMapping"
+                                   disabled="@(!HasSystemMap)"
+                                   data-testid="export-opt-system-map" />
+                            <label class="form-check-label fw-semibold small" for="exp-sysmap">
+                                Include System Mapping Diagrams &amp; Legends
+                            </label>
+                        </div>
+                        @if (capabilities is not null)
+                        {
+                            <span class="badge @(HasSystemMap ? "text-bg-success" : "text-bg-secondary")">
+                                @(HasSystemMap ? "Map Data Connected" : "Not Configured")
+                            </span>
+                        }
+                    </div>
+
+                    @if (HasSystemMap)
+                    {
+                        <div class="ps-4 d-flex flex-column gap-1">
+                            <div class="form-check">
+                                <input class="form-check-input"
+                                       type="checkbox"
+                                       id="exp-main-diag"
+                                       @bind="includeMainDiagram"
+                                       disabled="@(!includeSystemMapping)"
+                                       data-testid="export-opt-main-diagram" />
+                                <label class="form-check-label small" for="exp-main-diag">
+                                    <strong>Main Diagram</strong> — Website Environments, Release Flow &amp; Databases
+                                    <span class="text-muted">(@capabilities!.MainDiagramNodes items, numbered 1–@capabilities.MainDiagramNodes)</span>
+                                </label>
+                            </div>
+                            <div class="form-check">
+                                <input class="form-check-input"
+                                       type="checkbox"
+                                       id="exp-db-diag"
+                                       @bind="includeDbMigrationDiagram"
+                                       disabled="@(!includeSystemMapping)"
+                                       data-testid="export-opt-db-migration" />
+                                <label class="form-check-label small" for="exp-db-diag">
+                                    <strong>DB &amp; Migration Diagram</strong> — How Website Content, Code &amp; Data Move Safely
+                                    <span class="text-muted">(@capabilities!.DbMigrationNodes items, numbered 1–@capabilities.DbMigrationNodes)</span>
+                                </label>
+                            </div>
+                            <div class="form-check">
+                                <input class="form-check-input"
+                                       type="checkbox"
+                                       id="exp-legends"
+                                       @bind="includeDiagramLegends"
+                                       disabled="@(!includeSystemMapping || (!includeMainDiagram && !includeDbMigrationDiagram))"
+                                       data-testid="export-opt-legends" />
+                                <label class="form-check-label small" for="exp-legends">
+                                    <strong>Component Legends</strong> — Plain-English explanation matching every numbered item below each diagram
+                                </label>
+                            </div>
+                        </div>
+                    }
+                    else
+                    {
+                        <p class="text-muted small mb-0 ps-4">
+                            No system map data file (<code>data/*-map-data.js</code> or <code>data/system-map-data.js</code>) was found under this project&rsquo;s linked docs folder.
+                        </p>
+                    }
+                </div>
+            </div>
+
+            <div class="modal-footer d-flex flex-wrap align-items-center justify-content-between gap-2 bg-light">
+                <div class="small text-muted">
+                    @if (capabilities?.PdfAvailable == true)
+                    {
+                        <span>PDF Engine: <strong>@capabilities.PdfEngine</strong></span>
+                    }
+                    else
+                    {
+                        <span>Server PDF engine unavailable &mdash; use <strong>Open Print Preview</strong> &rarr; Save as PDF.</span>
+                    }
+                </div>
+                <div class="d-flex flex-wrap gap-2">
+                    <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="CloseAsync">Cancel</button>
+                    <a class="btn btn-sm btn-outline-secondary"
+                       href="@BuildExportUrl("download-html")"
+                       download
+                       data-testid="export-download-html-link">
+                        Download HTML
+                    </a>
+                    <a class="btn btn-sm btn-outline-primary"
+                       href="@BuildExportUrl("html")"
+                       target="_blank"
+                       rel="noopener noreferrer"
+                       data-testid="export-preview-link">
+                        Open Print Preview
+                    </a>
+                    @if (capabilities?.PdfAvailable == true)
+                    {
+                        <a class="btn btn-sm btn-primary"
+                           href="@BuildExportUrl("pdf")"
+                           download
+                           data-testid="export-download-pdf-link">
+                            Download PDF
+                        </a>
+                    }
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+@if (IsOpen)
+{
+    <div class="modal-backdrop fade show"></div>
+}
+
+@code {
+    [Parameter] public bool IsOpen { get; set; }
+    [Parameter] public Project? Project { get; set; }
+    [Parameter] public string DefaultOrderMode { get; set; } = "completion";
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private ProjectPlanExportCapabilities? capabilities;
+    private string? loadError;
+    private bool wasOpen;
+    private int? loadedProjectId;
+
+    private string orderMode = "completion";
+    private string audience = "Executive Leadership";
+    private bool includeExecutiveSummary = true;
+    private bool includePhaseRollup = true;
+    private bool includeBlockersAndNext = true;
+    private bool includeTaskTable = true;
+    private bool includePlainSummaries = true;
+    private bool includeDescriptions;
+    private bool includeSubtasks;
+    private bool includeAcceptanceCriteria;
+    private bool includeSystemMapping;
+    private bool includeMainDiagram = true;
+    private bool includeDbMigrationDiagram = true;
+    private bool includeDiagramLegends = true;
+
+    private bool HasSystemMap => capabilities?.HasSystemMap == true;
+    private bool IsFullPreset => includeDescriptions || includeSubtasks || includeAcceptanceCriteria;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var opening = IsOpen && (!wasOpen || (Project is not null && Project.Id != loadedProjectId));
+        wasOpen = IsOpen;
+
+        if (!opening || Project is null)
+            return;
+
+        orderMode = string.Equals(DefaultOrderMode, "board", StringComparison.OrdinalIgnoreCase) ? "board" : "completion";
+        loadError = null;
+        loadedProjectId = Project.Id;
+
+        try
+        {
+            capabilities = await ExportSvc.GetCapabilitiesAsync(Project.Id);
+            includeSystemMapping = capabilities?.HasSystemMap == true;
+        }
+        catch (Exception ex)
+        {
+            loadError = $"Unable to inspect export capabilities: {ex.Message}";
+            capabilities = null;
+            includeSystemMapping = false;
+        }
+    }
+
+    private void ApplyExecutivePreset()
+    {
+        includeExecutiveSummary = true;
+        includePhaseRollup = true;
+        includeBlockersAndNext = true;
+        includeTaskTable = true;
+        includePlainSummaries = true;
+        includeDescriptions = false;
+        includeSubtasks = false;
+        includeAcceptanceCriteria = false;
+    }
+
+    private void ApplyFullDetailPreset()
+    {
+        includeExecutiveSummary = true;
+        includePhaseRollup = true;
+        includeBlockersAndNext = true;
+        includeTaskTable = true;
+        includePlainSummaries = true;
+        includeDescriptions = true;
+        includeSubtasks = true;
+        includeAcceptanceCriteria = true;
+    }
+
+    private string BuildExportUrl(string format)
+    {
+        if (Project is null)
+            return "#";
+
+        var detail = IsFullPreset ? "full" : "executive";
+        var q = new List<string>
+        {
+            $"format={Uri.EscapeDataString(format)}",
+            $"order={Uri.EscapeDataString(orderMode)}",
+            $"detail={Uri.EscapeDataString(detail)}",
+            $"summary={BoolParam(includeExecutiveSummary)}",
+            $"phaseRollup={BoolParam(includePhaseRollup)}",
+            $"blockers={BoolParam(includeBlockersAndNext)}",
+            $"tasks={BoolParam(includeTaskTable)}",
+            $"plainSummaries={BoolParam(includePlainSummaries)}",
+            $"descriptions={BoolParam(includeDescriptions)}",
+            $"subtasks={BoolParam(includeSubtasks)}",
+            $"criteria={BoolParam(includeAcceptanceCriteria)}",
+            $"systemMap={BoolParam(includeSystemMapping && HasSystemMap)}",
+            $"mainDiagram={BoolParam(includeMainDiagram)}",
+            $"dbMigration={BoolParam(includeDbMigrationDiagram)}",
+            $"legends={BoolParam(includeDiagramLegends)}",
+            $"audience={Uri.EscapeDataString(string.IsNullOrWhiteSpace(audience) ? "Executive Leadership" : audience.Trim())}"
+        };
+
+        return $"/api/projects/{Project.Id}/export-plan?{string.Join('&', q)}";
+    }
+
+    private static string BoolParam(bool value) => value ? "true" : "false";
+
+    private Task CloseAsync() => OnClose.InvokeAsync();
+}

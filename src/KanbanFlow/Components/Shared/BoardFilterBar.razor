@@ -33,11 +33,11 @@
    The host must resolve its filtered list on CHANGE, never in a render-path computed property —
    such a property re-runs on every render, i.e. once per keystroke. *@
 
-<section class="board-filter-bar border-bottom bg-white px-3 py-2"
+<section class="@(CompactVertical ? "board-filter-bar board-filter-bar-vertical px-3 py-2" : "board-filter-bar border-bottom bg-white px-3 py-2")"
          data-testid="board-filter-bar"
          aria-label="Filter board tasks">
     <div class="row g-2 align-items-center">
-        <div class="col-12 col-md-4">
+        <div class="@(CompactVertical ? "col-12" : "col-12 col-lg-3")">
             <label class="visually-hidden" for="board-filter-search">Search tasks by name or description</label>
             <input id="board-filter-search"
                    @key="@($"search-{TextResetToken}")"
@@ -49,19 +49,42 @@
                    @oninput="OnSearchInput" />
         </div>
 
-        <div class="col-6 col-md-2">
+        <div class="@(CompactVertical ? "col-12" : "col-6 col-md-3 col-lg-2")">
+            <label class="visually-hidden" for="board-filter-feature">Filter by area or feature</label>
+            <select id="board-filter-feature"
+                    @key="@($"feature-{TextResetToken}")"
+                    class="form-select form-select-sm"
+                    data-testid="board-filter-feature"
+                    value="@(Filter.FeatureId?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty)"
+                    @onchange="OnFeatureSelect">
+                <option value="" selected="@(Filter.FeatureId is null)">All areas / features</option>
+                @foreach (var feature in Features)
+                {
+                    <option value="@feature.Id" selected="@(Filter.FeatureId == feature.Id)">@feature.DisplayName</option>
+                }
+            </select>
+        </div>
+
+        <div class="col-6 @(CompactVertical ? "" : "col-md-3 col-lg-2")">
             <label class="visually-hidden" for="board-filter-assignee">Filter by assignee</label>
             <input id="board-filter-assignee"
                    @key="@($"assignee-{TextResetToken}")"
                    type="text"
                    class="form-control form-control-sm"
                    placeholder="Assignee..."
+                   list="board-filter-assignee-options"
                    data-testid="board-filter-assignee"
                    value="@assigneeValue"
                    @oninput="OnAssigneeInput" />
+            <datalist id="board-filter-assignee-options">
+                @foreach (var assignee in Assignees)
+                {
+                    <option value="@assignee" />
+                }
+            </datalist>
         </div>
 
-        <div class="col-6 col-md-2">
+        <div class="col-6 @(CompactVertical ? "" : "col-md-3 col-lg-2")">
             @* "Filter by claimed by" is what the field is called, and it is gibberish read aloud —
                this label IS the control's accessible name, so it has to be a sentence, not a column
                name. The visible placeholder keeps the domain term ("Claimed by..."). *@
@@ -76,54 +99,66 @@
                    @oninput="OnClaimedByInput" />
         </div>
 
+        <div class="@(CompactVertical ? "col-12" : "col-6 col-md-3 col-lg-3")">
+            <label class="visually-hidden" for="board-filter-blocked">Filter by blocked or ready status</label>
+            <select id="board-filter-blocked"
+                    @key="@($"blocked-{TextResetToken}")"
+                    class="form-select form-select-sm"
+                    data-testid="board-filter-blocked"
+                    value="@Filter.Blocked.ToString()"
+                    @onchange="OnBlockedSelect">
+                <option value="@nameof(BlockedFilterMode.All)" selected="@(Filter.Blocked == BlockedFilterMode.All)">All readiness (Ready + Blocked)</option>
+                <option value="@nameof(BlockedFilterMode.Ready)" selected="@(Filter.Blocked == BlockedFilterMode.Ready)">Ready (unblocked)</option>
+                <option value="@nameof(BlockedFilterMode.Blocked)" selected="@(Filter.Blocked == BlockedFilterMode.Blocked)">Blocked only</option>
+            </select>
+        </div>
+    </div>
+
+    <div class="d-flex flex-wrap align-items-center gap-2 mt-2">
         @* Priority multiselect. Real <input type="checkbox"> elements, not a <select multiple>: a
            multiple-select is unusable with a touch keyboard and gives no at-a-glance read of what is
            on. Bootstrap's btn-check renders them as a segmented control while keeping the checkbox
            semantics (and therefore the keyboard and screen-reader behaviour) intact — the LABEL is
            the hit target, which is what a user (and an e2e test) clicks. *@
-        <div class="col-12 col-md-4 d-flex flex-wrap align-items-center gap-2">
-            @* A flex row of `btn-check` pairs, NOT a `.btn-group`. Four chips do not fit beside the
-               hide-done switch at 390px, and a btn-group that wraps draws its rounded end-caps in
-               the middle of the row. Bootstrap's `.btn-check:checked + .btn` rule is an ADJACENT
-               SIBLING selector, so it works here exactly as it does inside a group — the input must
-               simply stay immediately before its label. *@
-            <div class="board-filter-priorities d-flex flex-wrap gap-1" role="group" aria-label="Filter by priority">
-                @* @key on BOTH elements, not on a wrapper: the pair must stay ADJACENT SIBLINGS or
-                   Bootstrap's `.btn-check:checked + .btn` stops matching and a selected chip loses
-                   its fill. Keying each element separately preserves the flat structure while still
-                   making the diff identity-based, so a future change that filters or reorders the
-                   chips cannot pair an input with another priority's label. (CodeRabbit, PR #362.) *@
-                @foreach (var priority in Enum.GetValues<TaskPriority>())
-                {
-                    var isOn = Filter.Priorities.Contains(priority);
-                    <input type="checkbox"
-                           @key="@($"priority-input-{priority}")"
-                           class="btn-check"
-                           autocomplete="off"
-                           id="@($"board-filter-priority-{priority}")"
-                           checked="@isOn"
-                           @onchange="e => OnPriorityToggled.InvokeAsync((priority, e.Value is true))" />
-                    <label class="btn btn-sm btn-outline-secondary"
-                           @key="@($"priority-label-{priority}")"
-                           for="@($"board-filter-priority-{priority}")"
-                           data-testid="@($"board-filter-priority-{priority}")">@priority</label>
-                }
-            </div>
-
-            <div class="form-check form-switch mb-0">
-                <input class="form-check-input"
-                       type="checkbox"
-                       role="switch"
-                       id="board-filter-hide-done"
-                       data-testid="board-filter-hide-done"
-                       checked="@Filter.HideDone"
-                       @onchange="e => OnHideDoneChanged.InvokeAsync(e.Value is true)" />
-                <label class="form-check-label small" for="board-filter-hide-done">Hide done</label>
-            </div>
+        @* A flex row of `btn-check` pairs, NOT a `.btn-group`. Four chips do not fit beside the
+           hide-done switch at 390px, and a btn-group that wraps draws its rounded end-caps in
+           the middle of the row. Bootstrap's `.btn-check:checked + .btn` rule is an ADJACENT
+           SIBLING selector, so it works here exactly as it does inside a group — the input must
+           simply stay immediately before its label. *@
+        <div class="board-filter-priorities d-flex flex-wrap gap-1" role="group" aria-label="Filter by priority">
+            @* @key on BOTH elements, not on a wrapper: the pair must stay ADJACENT SIBLINGS or
+               Bootstrap's `.btn-check:checked + .btn` stops matching and a selected chip loses
+               its fill. Keying each element separately preserves the flat structure while still
+               making the diff identity-based, so a future change that filters or reorders the
+               chips cannot pair an input with another priority's label. (CodeRabbit, PR #362.) *@
+            @foreach (var priority in Enum.GetValues<TaskPriority>())
+            {
+                var isOn = Filter.Priorities.Contains(priority);
+                <input type="checkbox"
+                       @key="@($"priority-input-{priority}")"
+                       class="btn-check"
+                       autocomplete="off"
+                       id="@($"board-filter-priority-{priority}")"
+                       checked="@isOn"
+                       @onchange="e => OnPriorityToggled.InvokeAsync((priority, e.Value is true))" />
+                <label class="btn btn-sm btn-outline-secondary"
+                       @key="@($"priority-label-{priority}")"
+                       for="@($"board-filter-priority-{priority}")"
+                       data-testid="@($"board-filter-priority-{priority}")">@priority</label>
+            }
         </div>
-    </div>
 
-    <div class="d-flex flex-wrap align-items-center gap-2 mt-2">
+        <div class="form-check form-switch mb-0">
+            <input class="form-check-input"
+                   type="checkbox"
+                   role="switch"
+                   id="board-filter-hide-done"
+                   data-testid="board-filter-hide-done"
+                   checked="@Filter.HideDone"
+                   @onchange="e => OnHideDoneChanged.InvokeAsync(e.Value is true)" />
+            <label class="form-check-label small" for="board-filter-hide-done">Hide done</label>
+        </div>
+
         @* Announced politely, not assertively: narrowing a board is not an emergency, and with
            `oninput` binding this text changes on every keystroke. *@
         <span class="text-muted small" aria-live="polite" aria-atomic="true" data-testid="board-filter-summary">
@@ -157,6 +192,15 @@
     /// <summary>The current filter. The host owns it; this component only renders it.</summary>
     [Parameter, EditorRequired] public TaskFilterState Filter { get; set; } = TaskFilterState.Empty;
 
+    /// <summary>Stack inputs cleanly for a narrow vertical left sidebar when true.</summary>
+    [Parameter] public bool CompactVertical { get; set; }
+
+    /// <summary>Ordered feature/area choices offered in the Area dropdown.</summary>
+    [Parameter] public IReadOnlyList<FeatureFilterOption> Features { get; set; } = [];
+
+    /// <summary>Distinct assignees offered in the Assignee datalist autocomplete.</summary>
+    [Parameter] public IReadOnlyList<string> Assignees { get; set; } = [];
+
     /// <summary>
     /// Bumped by the host whenever it changes the TEXT fields from outside this bar — a URL/deep-link
     /// load, or Clear. That is the ONLY signal that makes this component rewrite the three inputs'
@@ -174,11 +218,17 @@
     /// <summary>Raised on every keystroke in the search box.</summary>
     [Parameter] public EventCallback<string?> OnSearchChanged { get; set; }
 
+    /// <summary>Raised when the area/feature dropdown selection changes.</summary>
+    [Parameter] public EventCallback<int?> OnFeatureChanged { get; set; }
+
     /// <summary>Raised on every keystroke in the assignee box.</summary>
     [Parameter] public EventCallback<string?> OnAssigneeChanged { get; set; }
 
     /// <summary>Raised on every keystroke in the claimed-by box.</summary>
     [Parameter] public EventCallback<string?> OnClaimedByChanged { get; set; }
+
+    /// <summary>Raised when the blocked/ready filter selection changes.</summary>
+    [Parameter] public EventCallback<BlockedFilterMode> OnBlockedChanged { get; set; }
 
     /// <summary>Raised when a priority chip is switched on (<c>true</c>) or off (<c>false</c>).</summary>
     [Parameter] public EventCallback<(TaskPriority Priority, bool Selected)> OnPriorityToggled { get; set; }
@@ -214,7 +264,25 @@
     // what the user typed, and writing it back is the whole bug. They only report upward.
     private Task OnSearchInput(ChangeEventArgs e) => OnSearchChanged.InvokeAsync(e.Value?.ToString());
 
+    private Task OnFeatureSelect(ChangeEventArgs e)
+    {
+        var raw = e.Value?.ToString();
+        int? selectedId = int.TryParse(raw, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var id) && id > 0
+            ? id
+            : null;
+        return OnFeatureChanged.InvokeAsync(selectedId);
+    }
+
     private Task OnAssigneeInput(ChangeEventArgs e) => OnAssigneeChanged.InvokeAsync(e.Value?.ToString());
 
     private Task OnClaimedByInput(ChangeEventArgs e) => OnClaimedByChanged.InvokeAsync(e.Value?.ToString());
+
+    private Task OnBlockedSelect(ChangeEventArgs e)
+    {
+        var raw = e.Value?.ToString();
+        var mode = Enum.TryParse<BlockedFilterMode>(raw, ignoreCase: true, out var parsed) && Enum.IsDefined(parsed)
+            ? parsed
+            : BlockedFilterMode.All;
+        return OnBlockedChanged.InvokeAsync(mode);
+    }
 }

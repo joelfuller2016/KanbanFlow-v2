@@ -6,11 +6,18 @@
 }
 else
 {
-    <div class="@CssClass markdown-body">@((MarkupString)Renderer.RenderToSafeHtml(Markdown))</div>
+    var rendered = EnableHeadingAnchors
+        ? Renderer.RenderToSafeHtmlForWiki(Markdown, IncludeSourceLines)
+        : IncludeSourceLines
+            ? Renderer.RenderToSafeHtmlWithSourceLines(Markdown)
+            : Renderer.RenderToSafeHtml(Markdown);
+    <div class="@CssClass markdown-body">@((MarkupString)rendered)</div>
 }
 
 @code {
     [Parameter] public string? Markdown { get; set; }
     [Parameter] public string? CssClass { get; set; }
     [Parameter] public string? EmptyText { get; set; }
+    [Parameter] public bool IncludeSourceLines { get; set; }
+    [Parameter] public bool EnableHeadingAnchors { get; set; }
 }

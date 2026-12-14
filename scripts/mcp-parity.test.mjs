@@ -329,3 +329,63 @@ test("stdio read_graph description states the real 900 cap, not 1000 (F7)", asyn
     assert.ok(!tool.description.includes("1000"), `read_graph description still claims the wrong cap: ${tool.description}`);
   });
 });
+
+// ── Onboarding instructions, guide resources, get_kanbanflow_guide, and wiki/sync parity ────────
+
+test("stdio initialize returns server instructions and resources capability", async () => {
+  await withTransport(200, {}, async (rpc) => {
+    const init = await rpc("initialize", {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: "onboarding-probe", version: "1.0" }
+    });
+    assert.equal(init.error, undefined);
+    assert.ok(init.result.capabilities.resources, "expected capabilities.resources");
+    assert.equal(typeof init.result.instructions, "string");
+    for (const expected of ["list_projects", "get_project_context", "create_project_doc", "sync_project", "get_workspace_capabilities", "workflow_command", "Joel Fuller"]) {
+      assert.ok(init.result.instructions.includes(expected), `initialize instructions missing '${expected}'`);
+    }
+  });
+});
+
+test("stdio resources/list, resources/read, and get_kanbanflow_guide return complete guide", async () => {
+  await withTransport(200, {}, async (rpc, requests) => {
+    const listed = await rpc("resources/list", {});
+    assert.ok(listed.result.resources.some(r => r.uri === "kanbanflow://guide"));
+
+    const templates = await rpc("resources/templates/list", {});
+    assert.ok(templates.result.resourceTemplates.some(t => t.uriTemplate === "kanbanflow://guide/{topic}"));
+
+    const readAll = await rpc("resources/read", { uri: "kanbanflow://guide" });
+    assert.ok(readAll.result.contents[0].text.includes("# KanbanFlow MCP Server Guide"));
+
+    const readWiki = await rpc("resources/read", { uri: "kanbanflow://guide/wiki" });
+    assert.ok(readWiki.result.contents[0].text.includes("outline format"));
+
+    const toolRes = await callTool(rpc, "get_kanbanflow_guide", { topic: "wiki" });
+    const parsed = JSON.parse(toolRes.result.content[0].text);
+    assert.equal(parsed.topic, "wiki");
+    assert.ok(parsed.guide.includes("/api/projects/{projectId}/docs/assets/"));
+
+    const invalid = await rpc("tools/call", { name: "get_kanbanflow_guide", arguments: { topic: "invalid-topic" } });
+    assert.equal(invalid.error?.code, -32602);
+    assert.equal(requests.length, 0, "local guide calls must not hit REST");
+  });
+});
+
+test("stdio wiki docs and sync_project tools route cleanly through REST", async () => {
+  await withTransport(200, { id: 12, title: "Folder A", isFolder: true }, async (rpc, requests) => {
+    await callTool(rpc, "list_project_docs", { projectId: 2 });
+    assert.equal(requests[0].method, "GET");
+    assert.equal(requests[0].url, "/api/projects/2/docs");
+
+    await callTool(rpc, "create_project_doc", { projectId: 2, title: "Folder A", isFolder: true, actor: "Joel Fuller" });
+    assert.equal(requests[1].method, "POST");
+    assert.equal(requests[1].url, "/api/projects/2/docs");
+    assert.equal(requests[1].body.isFolder, true);
+
+    await callTool(rpc, "sync_project", { projectId: 2, actor: "Joel Fuller" });
+    assert.equal(requests[2].method, "POST");
+    assert.equal(requests[2].url, "/api/projects/2/sync");
+  });
+});

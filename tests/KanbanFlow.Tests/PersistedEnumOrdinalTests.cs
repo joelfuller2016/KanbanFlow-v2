@@ -90,6 +90,20 @@ public class PersistedEnumOrdinalTests
     private static readonly Dictionary<string, int> ExternalProviderLock = new()
     {
         ["GitHub"] = 0,
+        ["AzureDevOps"] = 1,
+    };
+
+    private static readonly Dictionary<string, int> ProjectSyncProviderLock = new()
+    {
+        ["None"] = 0,
+        ["GitHub"] = 1,
+        ["AzureDevOps"] = 2,
+    };
+
+    private static readonly Dictionary<string, int> ProjectSyncDirectionLock = new()
+    {
+        ["LocalOnly"] = 0,
+        ["TwoWay"] = 1,
     };
 
     private static readonly Dictionary<string, int> ExternalLinkStateLock = new()
@@ -120,6 +134,8 @@ public class PersistedEnumOrdinalTests
         { nameof(RequirementPriority), typeof(RequirementPriority), RequirementPriorityLock },
         { nameof(RequirementStatus), typeof(RequirementStatus), RequirementStatusLock },
         { nameof(ExternalProvider), typeof(ExternalProvider), ExternalProviderLock },
+        { nameof(ProjectSyncProvider), typeof(ProjectSyncProvider), ProjectSyncProviderLock },
+        { nameof(ProjectSyncDirection), typeof(ProjectSyncDirection), ProjectSyncDirectionLock },
         { nameof(ExternalLinkState), typeof(ExternalLinkState), ExternalLinkStateLock },
         { nameof(ExternalWriteState), typeof(ExternalWriteState), ExternalWriteStateLock },
     };

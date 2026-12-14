@@ -16,6 +16,12 @@ public class TaskItem
     /// persisted siblings without rewriting either sibling's rank (#307).
     /// </summary>
     public double SortOrder { get; set; }
+    /// <summary>
+    /// Optional explicit execution/completion rank used in the Outline and execution views,
+    /// stored independently from <see cref="SortOrder"/> so reordering completion sequence never
+    /// alters Kanban board card order and vice versa.
+    /// </summary>
+    public double? CompletionOrder { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? CompletedAt { get; set; }
@@ -27,6 +33,7 @@ public class TaskItem
     public List<TaskDependency> Dependencies { get; set; } = [];
     public List<TaskDependency> BlockingDependencies { get; set; } = [];
     public List<ExternalWorkItemLink> ExternalLinks { get; set; } = [];
+    public List<TaskAttachment> Attachments { get; set; } = [];
 }
 
 // ON-DISK CONTRACT: persisted as a raw ordinal int (no HasConversion). Append only — never

@@ -1,3 +1,4 @@
+@using System.Globalization
 @inject IDbContextFactory<AppDbContext> DbFactory
 @inject IJSRuntime JS
 @inject ITaskService TaskSvc
@@ -54,176 +55,229 @@
 
     @if (Task is not null)
     {
-        <div class="offcanvas-body">
-            <TaskRequestContext TaskId="Task.Id" />
-
-            @* Show in outline *@
-            <div class="mb-3">
-                <button class="btn btn-link btn-sm p-0 text-decoration-none"
-                        @onclick="ScrollToOutline" data-testid="task-detail-show-in-outline-button">
-                    <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" class="me-1" viewBox="0 0 16 16">
-                        <path fill-rule="evenodd" d="M15 2a1 1 0 0 0-1-1H2a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1zM0 2a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H2a2 2 0 0 1-2-2zm4.5 5.5a.5.5 0 0 0 0 1h7a.5.5 0 0 0 0-1zm0-2a.5.5 0 0 0 0 1h7a.5.5 0 0 0 0-1zm0 4a.5.5 0 0 0 0 1h4a.5.5 0 0 0 0-1z"/>
-                    </svg>
-                    Show in outline
-                </button>
-            </div>
-
-            <GitHubIssueBadge Links="Task.ExternalLinks"
-                              Description="@Task.Description"
-                              CssClass="badge rounded-pill text-bg-light border text-decoration-none d-inline-flex mb-3"
-                              TestId="task-detail-github-link" />
-
-            @* Feature reassignment *@
-            <div class="mb-3">
-                <label class="form-label small text-muted mb-1" for="task-detail-feature">Feature</label>
-                <select id="task-detail-feature" class="form-select form-select-sm" value="@Task.FeatureId"
-                        @onchange="OnFeatureChanged">
-                    @if (Features is not null)
-                    {
-                        @foreach (var f in Features.OrderBy(f => f.SortOrder))
+        <div class="offcanvas-body task-detail-body">
+            @* A. Compact metadata summary bar + collapsible properties/blockers panel *@
+            <section class="task-detail-details-section" data-testid="task-detail-details-section" aria-label="Task properties">
+                <div class="task-detail-summary-bar">
+                    <div class="task-detail-summary-chips">
+                        <span class="@GetStatusBadgeClass(Task.Status)" data-testid="task-detail-status-pill">@GetStatusDisplayName(Task.Status)</span>
+                        <span class="@GetPriorityBadgeClass(Task.Priority)" data-testid="task-detail-priority-pill">@Task.Priority</span>
+                        @if (!string.IsNullOrWhiteSpace(CurrentFeatureName))
                         {
-                            <option value="@f.Id">@f.Name</option>
+                            <span class="badge text-bg-light border text-dark task-detail-feature-pill"
+                                  title="@CurrentFeatureName"
+                                  data-testid="task-detail-feature-pill">@CurrentFeatureName</span>
                         }
-                    }
-                </select>
-            </div>
-
-            @* Status *@
-            <div class="mb-3">
-                <label class="form-label small text-muted mb-1" for="task-detail-status">Status</label>
-                <select id="task-detail-status" class="form-select form-select-sm" value="@((int)Task.Status)"
-                        @key="statusSelectToken"
-                        @onchange="OnStatusChanged">
-                    @foreach (var status in Enum.GetValues<WorkStatus>())
-                    {
-                        <option value="@((int)status)">@GetStatusDisplayName(status)</option>
-                    }
-                </select>
-
-                @* Definition-of-Done refusal (#428). The gate lives in ITaskService, so this is the
-                   human-readable face of the exact constraint an agent hits over MCP or REST. *@
-                @if (_dodBlocked is not null)
-                {
-                    @* The announcement and the controls are deliberately SEPARATE elements: an
-                       assertive live region announces its contents, but interactive controls inside
-                       one are announced unpredictably and are not exposed as a grouped, operable
-                       unit. So role="alert" wraps only the text, and the form sits outside it. *@
-                    <div class="alert alert-warning mt-2 mb-0 py-2 px-3"
-                         data-testid="task-detail-dod-block">
-                        <div role="alert">
-                            <div class="fw-semibold small mb-1">
-                                Can&rsquo;t mark Done &mdash; @_dodBlocked.UnmetCount unfinished acceptance
-                                @(_dodBlocked.UnmetCount == 1 ? "criterion" : "criteria")
-                            </div>
-                            <ul class="small mb-2 ps-3">
-                                @foreach (var text in _dodBlocked.Unmet)
-                                {
-                                    <li>@text</li>
-                                }
-                            </ul>
-                        </div>
-                        <div class="input-group input-group-sm" role="group"
-                             aria-label="Complete this task despite unmet acceptance criteria">
-                            @* maxlength mirrors the service-side bound, so the UI cannot submit a
-                               reason the gate will reject. The catch in ApplyStatusAsync still
-                               handles it, because REST and MCP share the same gate. *@
-                            <input type="text" class="form-control" placeholder="Reason to complete anyway"
-                                   aria-label="Reason to complete anyway"
-                                   data-testid="task-detail-dod-reason"
-                                   maxlength="@MaxOverrideReasonLength"
-                                   @ref="_dodReasonInput"
-                                   @bind="_dodOverrideReason" @bind:event="oninput" />
-                            <button type="button" class="btn btn-outline-secondary"
-                                    data-testid="task-detail-dod-override"
-                                    disabled="@string.IsNullOrWhiteSpace(_dodOverrideReason)"
-                                    @onclick="OverrideDefinitionOfDone">
-                                Complete anyway
-                            </button>
-                            <button type="button" class="btn btn-outline-secondary"
-                                    data-testid="task-detail-dod-cancel"
-                                    @onclick="CancelDefinitionOfDoneOverride">
-                                Cancel
-                            </button>
-                        </div>
-                        @if (_dodValidationError is not null)
+                        @if (!string.IsNullOrWhiteSpace(Task.Assignee))
                         {
-                            <div class="text-danger small mt-1" role="alert"
-                                 data-testid="task-detail-dod-validation">@_dodValidationError</div>
+                            <span class="badge text-bg-light border text-secondary" data-testid="task-detail-assignee-pill">@Task.Assignee</span>
                         }
-                        <div class="form-text small mt-1">
-                            The reason is recorded as a Verification comment and an audit event.
-                        </div>
+                        @if (Task.Dependencies.Count > 0)
+                        {
+                            <button type="button"
+                                    class="badge border-0 @(HasIncompleteBlockers ? "text-bg-danger" : "text-bg-secondary")"
+                                    data-testid="task-detail-blockers-pill"
+                                    title="Show dependency blockers"
+                                    @onclick="() => detailsExpanded = true">
+                                @(HasIncompleteBlockers ? $"Blocked ({IncompleteBlockerCount})" : $"Deps ({Task.Dependencies.Count})")
+                            </button>
+                        }
+                        <GitHubIssueBadge Links="Task.ExternalLinks"
+                                          Description="@Task.Description"
+                                          CssClass="badge rounded-pill text-bg-light border text-decoration-none d-inline-flex"
+                                          TestId="task-detail-github-link" />
                     </div>
-                }
-            </div>
-
-            @* Dependency blockers *@
-            <section class="mb-3" data-testid="task-detail-blockers-section" aria-labelledby="task-detail-blockers-heading">
-                <div class="d-flex align-items-center mb-1">
-                    <h6 id="task-detail-blockers-heading" class="form-label small text-muted mb-0">Dependency blockers</h6>
-                    @if (Task.Dependencies.Count > 0)
-                    {
-                        <span class="ms-2 badge @(HasIncompleteBlockers ? "text-bg-danger" : "text-bg-secondary") small" data-testid="task-detail-blockers-count">@Task.Dependencies.Count</span>
-                    }
+                    <div class="task-detail-summary-actions">
+                        <button type="button"
+                                class="btn btn-link btn-sm p-0 text-decoration-none task-detail-outline-link"
+                                @onclick="ScrollToOutline"
+                                title="Show in outline"
+                                aria-label="Show in outline"
+                                data-testid="task-detail-show-in-outline-button">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                                <path fill-rule="evenodd" d="M15 2a1 1 0 0 0-1-1H2a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1zM0 2a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H2a2 2 0 0 1-2-2zm4.5 5.5a.5.5 0 0 0 0 1h7a.5.5 0 0 0 0-1zm0-2a.5.5 0 0 0 0 1h7a.5.5 0 0 0 0-1zm0 4a.5.5 0 0 0 0 1h4a.5.5 0 0 0 0-1z"/>
+                            </svg>
+                            <span>Outline</span>
+                        </button>
+                        <button type="button"
+                                class="btn btn-sm btn-outline-secondary task-detail-toggle-btn @(detailsExpanded || _dodBlocked is not null ? "is-open" : "")"
+                                data-testid="task-detail-details-toggle"
+                                aria-expanded="@(detailsExpanded || _dodBlocked is not null ? "true" : "false")"
+                                aria-controls="task-detail-details-body"
+                                title="Show or hide Feature, Status, Priority, Assignee, and Blockers"
+                                @onclick="() => detailsExpanded = !detailsExpanded">
+                            <span>Details</span>
+                            <svg class="task-detail-chevron" width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                                <path fill-rule="evenodd" d="M1.646 4.646a.5.5 0 0 1 .708 0L8 10.293l5.646-5.647a.5.5 0 0 1 .708.708l-6 6a.5.5 0 0 1-.708 0l-6-6a.5.5 0 0 1 0-.708"/>
+                            </svg>
+                        </button>
+                    </div>
                 </div>
 
-                @if (Task.Dependencies.Count == 0)
+                @if (detailsExpanded || _dodBlocked is not null)
                 {
-                    <div class="text-muted small border rounded p-2" data-testid="task-detail-blockers-empty-state">
-                        No dependency blockers for this task.
-                    </div>
-                }
-                else
-                {
-                    <div class="list-group list-group-flush border rounded" data-testid="task-detail-blockers-list">
-                        @foreach (var dependency in OrderedDependencies)
-                        {
-                            var blocker = dependency.DependsOnTaskItem;
-                            var blockerName = blocker?.Name ?? $"Task #{dependency.DependsOnTaskItemId}";
-                            var blockerStatus = blocker?.Status;
-                            var blockerDone = blockerStatus == WorkStatus.Done;
+                    <div id="task-detail-details-body" class="task-detail-collapsible-panel" data-testid="task-detail-details-body">
+                        <TaskRequestContext TaskId="Task.Id" />
 
-                            <div class="list-group-item py-2 @(blockerDone ? null : "task-blocker-incomplete")" data-testid="task-detail-blocker-@dependency.DependsOnTaskItemId">
-                                <div class="d-flex flex-wrap align-items-center gap-2">
-                                    <span class="fw-medium small me-auto text-break">@blockerName</span>
-                                    <span class="@GetStatusBadgeClass(blockerStatus)" data-testid="task-detail-blocker-@dependency.DependsOnTaskItemId-status">@GetStatusDisplayName(blockerStatus)</span>
+                        <div class="task-detail-meta-grid">
+                            @* Feature reassignment *@
+                            <div class="task-detail-meta-field">
+                                <label class="form-label small text-muted mb-1" for="task-detail-feature">Feature</label>
+                                <select id="task-detail-feature" class="form-select form-select-sm" value="@Task.FeatureId"
+                                        @onchange="OnFeatureChanged">
+                                    @if (Features is not null)
+                                    {
+                                        @foreach (var f in Features.OrderBy(f => f.SortOrder))
+                                        {
+                                            <option value="@f.Id">@f.Name</option>
+                                        }
+                                    }
+                                </select>
+                            </div>
+
+                            @* Status *@
+                            <div class="task-detail-meta-field">
+                                <label class="form-label small text-muted mb-1" for="task-detail-status">Status</label>
+                                <select id="task-detail-status" class="form-select form-select-sm" value="@((int)Task.Status)"
+                                        @key="statusSelectToken"
+                                        @onchange="OnStatusChanged">
+                                    @foreach (var status in Enum.GetValues<WorkStatus>())
+                                    {
+                                        <option value="@((int)status)">@GetStatusDisplayName(status)</option>
+                                    }
+                                </select>
+                            </div>
+
+                            @* Priority *@
+                            <div class="task-detail-meta-field">
+                                <label class="form-label small text-muted mb-1" for="task-detail-priority">Priority</label>
+                                <select id="task-detail-priority" class="form-select form-select-sm" value="@((int)Task.Priority)"
+                                        @onchange="OnPriorityChanged">
+                                    @foreach (var priority in Enum.GetValues<TaskPriority>())
+                                    {
+                                        <option value="@((int)priority)">@priority</option>
+                                    }
+                                </select>
+                            </div>
+
+                            @* Assignee *@
+                            <div class="task-detail-meta-field">
+                                <label class="form-label small text-muted mb-1" for="task-detail-assignee">Assignee</label>
+                                <input id="task-detail-assignee" type="text" class="form-control form-control-sm"
+                                       placeholder="Unassigned"
+                                       value="@Task.Assignee"
+                                       @onchange="OnAssigneeChanged" />
+                            </div>
+
+                            @* Completion order (independent of board SortOrder) *@
+                            <div class="task-detail-meta-field">
+                                <label class="form-label small text-muted mb-1" for="task-detail-completion-order">Completion order</label>
+                                <input id="task-detail-completion-order" type="number" step="any" class="form-control form-control-sm"
+                                       placeholder="Auto (dep order)"
+                                       data-testid="task-detail-completion-order"
+                                       value="@(Task.CompletionOrder?.ToString("G", CultureInfo.InvariantCulture))"
+                                       @onchange="OnCompletionOrderChanged" />
+                            </div>
+                        </div>
+
+                        @* Definition-of-Done refusal (#428). The gate lives in ITaskService, so this is the
+                           human-readable face of the exact constraint an agent hits over MCP or REST. *@
+                        @if (_dodBlocked is not null)
+                        {
+                            @* The announcement and the controls are deliberately SEPARATE elements: an
+                               assertive live region announces its contents, but interactive controls inside
+                               one are announced unpredictably and are not exposed as a grouped, operable
+                               unit. So role="alert" wraps only the text, and the form sits outside it. *@
+                            <div class="alert alert-warning mt-2 mb-2 py-2 px-3"
+                                 data-testid="task-detail-dod-block">
+                                <div role="alert">
+                                    <div class="fw-semibold small mb-1">
+                                        Can&rsquo;t mark Done &mdash; @_dodBlocked.UnmetCount unfinished acceptance
+                                        @(_dodBlocked.UnmetCount == 1 ? "criterion" : "criteria")
+                                    </div>
+                                    <ul class="small mb-2 ps-3">
+                                        @foreach (var text in _dodBlocked.Unmet)
+                                        {
+                                            <li>@text</li>
+                                        }
+                                    </ul>
+                                </div>
+                                <div class="input-group input-group-sm" role="group"
+                                     aria-label="Complete this task despite unmet acceptance criteria">
+                                    @* maxlength mirrors the service-side bound, so the UI cannot submit a
+                                       reason the gate will reject. The catch in ApplyStatusAsync still
+                                       handles it, because REST and MCP share the same gate. *@
+                                    <input type="text" class="form-control" placeholder="Reason to complete anyway"
+                                           aria-label="Reason to complete anyway"
+                                           data-testid="task-detail-dod-reason"
+                                           maxlength="@MaxOverrideReasonLength"
+                                           @ref="_dodReasonInput"
+                                           @bind="_dodOverrideReason" @bind:event="oninput" />
+                                    <button type="button" class="btn btn-outline-secondary"
+                                            data-testid="task-detail-dod-override"
+                                            disabled="@string.IsNullOrWhiteSpace(_dodOverrideReason)"
+                                            @onclick="OverrideDefinitionOfDone">
+                                        Complete anyway
+                                    </button>
+                                    <button type="button" class="btn btn-outline-secondary"
+                                            data-testid="task-detail-dod-cancel"
+                                            @onclick="CancelDefinitionOfDoneOverride">
+                                        Cancel
+                                    </button>
+                                </div>
+                                @if (_dodValidationError is not null)
+                                {
+                                    <div class="text-danger small mt-1" role="alert"
+                                         data-testid="task-detail-dod-validation">@_dodValidationError</div>
+                                }
+                                <div class="form-text small mt-1">
+                                    The reason is recorded as a Verification comment and an audit event.
                                 </div>
                             </div>
                         }
+
+                        @* Dependency blockers *@
+                        <section class="mt-2 pt-2 border-top" data-testid="task-detail-blockers-section" aria-labelledby="task-detail-blockers-heading">
+                            <div class="d-flex align-items-center mb-1">
+                                <h6 id="task-detail-blockers-heading" class="form-label small text-muted mb-0">Dependency blockers</h6>
+                                @if (Task.Dependencies.Count > 0)
+                                {
+                                    <span class="ms-2 badge @(HasIncompleteBlockers ? "text-bg-danger" : "text-bg-secondary") small" data-testid="task-detail-blockers-count">@Task.Dependencies.Count</span>
+                                }
+                            </div>
+
+                            @if (Task.Dependencies.Count == 0)
+                            {
+                                <div class="text-muted small border rounded p-2" data-testid="task-detail-blockers-empty-state">
+                                    No dependency blockers for this task.
+                                </div>
+                            }
+                            else
+                            {
+                                <div class="list-group list-group-flush border rounded" data-testid="task-detail-blockers-list">
+                                    @foreach (var dependency in OrderedDependencies)
+                                    {
+                                        var blocker = dependency.DependsOnTaskItem;
+                                        var blockerName = blocker?.Name ?? $"Task #{dependency.DependsOnTaskItemId}";
+                                        var blockerStatus = blocker?.Status;
+                                        var blockerDone = blockerStatus == WorkStatus.Done;
+
+                                        <div class="list-group-item py-2 @(blockerDone ? null : "task-blocker-incomplete")" data-testid="task-detail-blocker-@dependency.DependsOnTaskItemId">
+                                            <div class="d-flex flex-wrap align-items-center gap-2">
+                                                <span class="fw-medium small me-auto text-break">@blockerName</span>
+                                                <span class="@GetStatusBadgeClass(blockerStatus)" data-testid="task-detail-blocker-@dependency.DependsOnTaskItemId-status">@GetStatusDisplayName(blockerStatus)</span>
+                                            </div>
+                                        </div>
+                                    }
+                                </div>
+                            }
+                        </section>
                     </div>
                 }
             </section>
 
-            @* Priority *@
-            <div class="mb-3">
-                <label class="form-label small text-muted mb-1" for="task-detail-priority">Priority</label>
-                <select id="task-detail-priority" class="form-select form-select-sm" value="@((int)Task.Priority)"
-                        @onchange="OnPriorityChanged">
-                    @foreach (var priority in Enum.GetValues<TaskPriority>())
-                    {
-                        <option value="@((int)priority)">@priority</option>
-                    }
-                </select>
-            </div>
-
-            @* Assignee *@
-            <div class="mb-3">
-                <label class="form-label small text-muted mb-1" for="task-detail-assignee">Assignee</label>
-                <input id="task-detail-assignee" type="text" class="form-control form-control-sm"
-                       placeholder="Unassigned"
-                       value="@Task.Assignee"
-                       @onchange="OnAssigneeChanged" />
-            </div>
-
-            @* Description (#357). This was a bare <textarea>: the field had no READ state at all,
-               so a mirrored task showed `<!-- kanbanflow-sync -->` and `**Issue:**` as literal
-               text and its issue URL was dead. EditableMarkdown adds the missing state and is the
-               SAME component EditItemModal uses — do not fork it (#306).
-
-               The write path below is untouched: OnCommit fires on blur and calls
-               SaveDescriptionAsync exactly as @onblur did, so the ITaskService routing, the
-               unchanged-guard and the audit trail all behave as before. *@
-            <div class="mb-3">
+            @* B. Description (#357) — always immediately visible at top below the summary bar. *@
+            <div class="task-detail-description-section @(descriptionExpanded ? "is-expanded" : "")" data-testid="task-detail-description-section">
                 <EditableMarkdown ElementId="task-detail-description"
                                   TestId="task-detail-description"
                                   Label="Description"
@@ -231,149 +285,254 @@
                                   ResetToken="descriptionResetToken"
                                   @bind-Value="editingDescription"
                                   OnCommit="SaveDescriptionAsync" />
+                @if (!string.IsNullOrWhiteSpace(editingDescription) && editingDescription.Length > 260)
+                {
+                    <button type="button"
+                            class="btn btn-link btn-sm p-0 text-decoration-none task-detail-desc-expand-btn"
+                            data-testid="task-detail-description-expand-toggle"
+                            aria-expanded="@(descriptionExpanded ? "true" : "false")"
+                            @onclick="() => descriptionExpanded = !descriptionExpanded">
+                        @(descriptionExpanded ? "Show less" : "Show full description")
+                    </button>
+                }
             </div>
 
-            @* Acceptance criteria *@
-            <section class="mb-3 pt-3 border-top" data-testid="task-acceptance-criteria-section" aria-labelledby="task-acceptance-criteria-heading">
-                <div class="d-flex align-items-center mb-2">
-                    <h6 id="task-acceptance-criteria-heading" class="form-label small text-muted mb-0">Acceptance criteria</h6>
-                    @{
-                        var completedCriteriaCount = Task.AcceptanceCriteria.Count(c => c.Completed);
-                        var totalCriteriaCount = Task.AcceptanceCriteria.Count;
-                    }
-                    @if (totalCriteriaCount > 0)
-                    {
-                        <span class="ms-2 badge bg-secondary small" data-testid="task-acceptance-criteria-count">@completedCriteriaCount/@totalCriteriaCount</span>
-                    }
-                </div>
-
-                @if (totalCriteriaCount == 0)
+            @* C. Collapsible secondary sections (collapsed by default so Description + Comments fit on screen) *@
+            <div class="task-detail-disclosures">
+                @if (attachments.Count > 0)
                 {
-                    <div class="text-muted small border rounded p-2 mb-2" data-testid="task-acceptance-criteria-empty-state">
-                        No acceptance criteria yet. Add a checklist item to define done for this task.
-                    </div>
-                }
-                else
-                {
-                    <div class="list-group list-group-flush mb-2" data-testid="task-acceptance-criteria-list">
-                        @foreach (var criterion in Task.AcceptanceCriteria.OrderBy(c => c.SortOrder).ThenBy(c => c.Id))
+                    <section class="task-detail-disclosure" data-testid="task-attachments-section" aria-labelledby="task-attachments-heading">
+                        <button type="button"
+                                class="task-detail-disclosure-trigger"
+                                data-testid="task-attachments-toggle"
+                                aria-expanded="@(attachmentsExpanded ? "true" : "false")"
+                                aria-controls="task-attachments-body"
+                                @onclick="() => attachmentsExpanded = !attachmentsExpanded">
+                            <svg class="task-detail-chevron" width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                                <path fill-rule="evenodd" d="M1.646 4.646a.5.5 0 0 1 .708 0L8 10.293l5.646-5.647a.5.5 0 0 1 .708.708l-6 6a.5.5 0 0 1-.708 0l-6-6a.5.5 0 0 1 0-.708"/>
+                            </svg>
+                            <span id="task-attachments-heading" class="task-detail-disclosure-title">Attachments &amp; Media</span>
+                            <span class="badge bg-secondary small" data-testid="task-attachments-count">@attachments.Count</span>
+                        </button>
+                        @if (attachmentsExpanded)
                         {
-                            <div class="list-group-item px-0 py-1 border-0 d-flex align-items-start gap-2" data-testid="@($"task-acceptance-criterion-{criterion.Id}")">
-                                <input id="@($"task-acceptance-criterion-toggle-{criterion.Id}")" class="form-check-input mt-1" type="checkbox"
-                                       checked="@criterion.Completed"
-                                       data-testid="@($"task-acceptance-criterion-toggle-{criterion.Id}")"
-                                       @onchange="() => ToggleAcceptanceCriterionAsync(criterion)" />
-                                <label class="small flex-grow-1 text-break @(criterion.Completed ? "text-decoration-line-through text-muted" : null)" for="@($"task-acceptance-criterion-toggle-{criterion.Id}")">@criterion.Text</label>
-                                <button class="btn btn-sm text-danger p-0 ms-1" title="Delete acceptance criterion"
-                                        aria-label="Delete acceptance criterion @criterion.Text"
-                                        data-testid="@($"task-acceptance-criterion-delete-{criterion.Id}")"
-                                        @onclick="() => DeleteAcceptanceCriterionAsync(criterion)">
-                                    <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
-                                        <path d="M4.646 4.646a.5.5 0 0 1 .708 0L8 7.293l2.646-2.647a.5.5 0 0 1 .708.708L8.707 8l2.647 2.646a.5.5 0 0 1-.708.708L8 8.707l-2.646 2.647a.5.5 0 0 1-.708-.708L7.293 8 4.646 5.354a.5.5 0 0 1 0-.708"/>
-                                    </svg>
-                                </button>
+                            <div id="task-attachments-body" class="task-detail-disclosure-body">
+                                <div class="task-attachments-grid" data-testid="task-attachments-list">
+                                    @foreach (var att in attachments)
+                                    {
+                                        var url = $"/api/attachments/{att.Id}";
+                                        var downloadUrl = $"/api/attachments/{att.Id}?download=true";
+                                        <div class="task-attachment-card border rounded p-2" data-testid="@($"task-attachment-{att.Id}")">
+                                            @if (att.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
+                                            {
+                                                <a href="@url" target="_blank" rel="noopener noreferrer" class="task-attachment-media-link">
+                                                    <img class="task-attachment-image rounded" src="@url" alt="@att.FileName" loading="lazy" />
+                                                </a>
+                                            }
+                                            else if (att.ContentType.StartsWith("video/", StringComparison.OrdinalIgnoreCase))
+                                            {
+                                                <video class="task-attachment-video rounded" controls preload="metadata" src="@url">
+                                                    <a href="@downloadUrl">@att.FileName</a>
+                                                </video>
+                                            }
+
+                                            <div class="d-flex align-items-center justify-content-between gap-2 mt-1">
+                                                <div class="text-truncate small fw-medium" title="@att.FileName">
+                                                    @att.FileName
+                                                    @if (att.IsInline)
+                                                    {
+                                                        <span class="badge text-bg-light border ms-1">Inline</span>
+                                                    }
+                                                </div>
+                                                <div class="d-flex align-items-center gap-2 flex-shrink-0 small">
+                                                    <span class="text-muted">@FormatFileSize(att.SizeBytes)</span>
+                                                    @if (KanbanFlow.Services.ExternalSync.TaskAttachmentStorage.IsSafeInlineContentType(att.ContentType))
+                                                    {
+                                                        <a href="@url" target="_blank" rel="noopener noreferrer" class="link-primary text-decoration-none">Open</a>
+                                                    }
+                                                    <a href="@downloadUrl" class="link-secondary text-decoration-none">Download</a>
+                                                </div>
+                                            </div>
+                                            @if (!string.IsNullOrWhiteSpace(att.Comment))
+                                            {
+                                                <div class="small text-muted mt-1 text-break">@att.Comment</div>
+                                            }
+                                        </div>
+                                    }
+                                </div>
                             </div>
                         }
-                    </div>
+                    </section>
                 }
 
-                <label class="visually-hidden" for="task-acceptance-criterion-input">Acceptance criterion text</label>
-                <div class="input-group input-group-sm">
-                    <input id="task-acceptance-criterion-input" type="text" class="form-control" placeholder="Add acceptance criterion..."
-                           data-testid="task-acceptance-criterion-input"
-                           @bind="newAcceptanceCriterionText" @bind:event="oninput"
-                           @onkeydown="HandleAcceptanceCriterionKeyDown" />
-                    <button class="btn btn-outline-secondary d-flex align-items-center gap-1" @onclick="AddAcceptanceCriterionAsync"
-                            title="Add acceptance criterion to @Task.Name"
-                            aria-label="Add acceptance criterion to @Task.Name" data-testid="task-acceptance-criterion-add-button"
-                            disabled="@string.IsNullOrWhiteSpace(newAcceptanceCriterionText)">
-                        <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
-                            <path fill-rule="evenodd" d="M8 2a.5.5 0 0 1 .5.5v5h5a.5.5 0 0 1 0 1h-5v5a.5.5 0 0 1-1 0v-5h-5a.5.5 0 0 1 0-1h5v-5A.5.5 0 0 1 8 2"/>
+                @* Acceptance criteria *@
+                @{
+                    var completedCriteriaCount = Task.AcceptanceCriteria.Count(c => c.Completed);
+                    var totalCriteriaCount = Task.AcceptanceCriteria.Count;
+                }
+                <section class="task-detail-disclosure" data-testid="task-acceptance-criteria-section" aria-labelledby="task-acceptance-criteria-heading">
+                    <button type="button"
+                            class="task-detail-disclosure-trigger"
+                            data-testid="task-acceptance-criteria-toggle"
+                            aria-expanded="@(criteriaExpanded ? "true" : "false")"
+                            aria-controls="task-acceptance-criteria-body"
+                            @onclick="() => criteriaExpanded = !criteriaExpanded">
+                        <svg class="task-detail-chevron" width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                            <path fill-rule="evenodd" d="M1.646 4.646a.5.5 0 0 1 .708 0L8 10.293l5.646-5.647a.5.5 0 0 1 .708.708l-6 6a.5.5 0 0 1-.708 0l-6-6a.5.5 0 0 1 0-.708"/>
                         </svg>
-                        <span>Add criterion</span>
+                        <span id="task-acceptance-criteria-heading" class="task-detail-disclosure-title">Acceptance criteria</span>
+                        @if (totalCriteriaCount > 0)
+                        {
+                            <span class="badge @(completedCriteriaCount == totalCriteriaCount ? "bg-success" : "bg-secondary") small" data-testid="task-acceptance-criteria-count">@completedCriteriaCount/@totalCriteriaCount</span>
+                        }
+                        else
+                        {
+                            <span class="small text-muted">0</span>
+                        }
                     </button>
-                </div>
-            </section>
 
-            @* Subtasks (recursive) *@
-            <div class="mb-3">
-                <div class="d-flex align-items-center mb-2">
-                    <h6 id="task-detail-subtasks-heading" class="form-label small text-muted mb-0">Subtasks</h6>
-                    @{
-                        var completedCount = Task.Subtasks.Count(s => s.Completed);
-                        var totalCount = Task.Subtasks.Count;
-                        var subtaskProgressPct = totalCount > 0 ? (int)(100.0 * completedCount / totalCount) : 0;
-                    }
-                    @if (totalCount > 0)
+                    @if (criteriaExpanded)
                     {
-                        <span class="ms-2 badge bg-secondary small">@completedCount/@totalCount</span>
-                    }
-                </div>
+                        <div id="task-acceptance-criteria-body" class="task-detail-disclosure-body" data-testid="task-acceptance-criteria-body">
+                            @if (totalCriteriaCount == 0)
+                            {
+                                <div class="text-muted small border rounded p-2 mb-2" data-testid="task-acceptance-criteria-empty-state">
+                                    No acceptance criteria yet. Add a checklist item to define done for this task.
+                                </div>
+                            }
+                            else
+                            {
+                                <div class="list-group list-group-flush mb-2" data-testid="task-acceptance-criteria-list">
+                                    @foreach (var criterion in Task.AcceptanceCriteria.OrderBy(c => c.SortOrder).ThenBy(c => c.Id))
+                                    {
+                                        <div class="list-group-item px-0 py-1 border-0 d-flex align-items-start gap-2" data-testid="@($"task-acceptance-criterion-{criterion.Id}")">
+                                            <input id="@($"task-acceptance-criterion-toggle-{criterion.Id}")" class="form-check-input mt-1" type="checkbox"
+                                                   checked="@criterion.Completed"
+                                                   data-testid="@($"task-acceptance-criterion-toggle-{criterion.Id}")"
+                                                   @onchange="() => ToggleAcceptanceCriterionAsync(criterion)" />
+                                            <label class="small flex-grow-1 text-break @(criterion.Completed ? "text-decoration-line-through text-muted" : null)" for="@($"task-acceptance-criterion-toggle-{criterion.Id}")">@criterion.Text</label>
+                                            <button class="btn btn-sm text-danger p-0 ms-1" title="Delete acceptance criterion"
+                                                    aria-label="Delete acceptance criterion @criterion.Text"
+                                                    data-testid="@($"task-acceptance-criterion-delete-{criterion.Id}")"
+                                                    @onclick="() => DeleteAcceptanceCriterionAsync(criterion)">
+                                                <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                                                    <path d="M4.646 4.646a.5.5 0 0 1 .708 0L8 7.293l2.646-2.647a.5.5 0 0 1 .708.708L8.707 8l2.647 2.646a.5.5 0 0 1-.708.708L8 8.707l-2.646 2.647a.5.5 0 0 1-.708-.708L7.293 8 4.646 5.354a.5.5 0 0 1 0-.708"/>
+                                                </svg>
+                                            </button>
+                                        </div>
+                                    }
+                                </div>
+                            }
 
-                @if (totalCount > 0)
-                {
-                    <div class="progress mb-2" style="height: 4px;">
-                        <div class="progress-bar bg-success" role="progressbar"
-                             style="width: @(subtaskProgressPct)%"
-                             aria-label="@($"{Task.Name} subtask completion")"
-                             aria-valuemin="0"
-                             aria-valuemax="100"
-                             aria-valuenow="@subtaskProgressPct"
-                             aria-valuetext="@($"{completedCount} of {totalCount} subtasks complete")">
+                            <label class="visually-hidden" for="task-acceptance-criterion-input">Acceptance criterion text</label>
+                            <div class="input-group input-group-sm">
+                                <input id="task-acceptance-criterion-input" type="text" class="form-control" placeholder="Add acceptance criterion..."
+                                       data-testid="task-acceptance-criterion-input"
+                                       @bind="newAcceptanceCriterionText" @bind:event="oninput"
+                                       @onkeydown="HandleAcceptanceCriterionKeyDown" />
+                                <button class="btn btn-outline-secondary d-flex align-items-center gap-1" @onclick="AddAcceptanceCriterionAsync"
+                                        title="Add acceptance criterion to @Task.Name"
+                                        aria-label="Add acceptance criterion to @Task.Name" data-testid="task-acceptance-criterion-add-button"
+                                        disabled="@string.IsNullOrWhiteSpace(newAcceptanceCriterionText)">
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                                        <path fill-rule="evenodd" d="M8 2a.5.5 0 0 1 .5.5v5h5a.5.5 0 0 1 0 1h-5v5a.5.5 0 0 1-1 0v-5h-5a.5.5 0 0 1 0-1h5v-5A.5.5 0 0 1 8 2"/>
+                                    </svg>
+                                    <span>Add criterion</span>
+                                </button>
+                            </div>
                         </div>
-                    </div>
-                }
-
-                <div class="list-group list-group-flush mb-2" aria-labelledby="task-detail-subtasks-heading">
-                    @{ var rootSubtasks = Task.Subtasks.Where(s => s.ParentSubtaskId == null).OrderBy(s => s.SortOrder).ToList(); }
-                    @foreach (var subtask in rootSubtasks)
-                    {
-                        @RenderSubtaskNode(subtask, 0)
                     }
-                </div>
+                </section>
 
-                @if (subtaskError is not null)
-                {
-                    <div class="alert alert-danger py-2 small d-flex justify-content-between align-items-center"
-                         data-testid="subtask-error" role="alert">
-                        <span>@subtaskError</span>
-                        <button type="button" class="btn-close" style="font-size:.6rem;"
-                                aria-label="Dismiss" @onclick="() => subtaskError = null"></button>
-                    </div>
+                @* Subtasks (recursive) *@
+                @{
+                    var completedCount = Task.Subtasks.Count(s => s.Completed);
+                    var totalCount = Task.Subtasks.Count;
+                    var subtaskProgressPct = totalCount > 0 ? (int)(100.0 * completedCount / totalCount) : 0;
                 }
-
-                @* Add top-level subtask *@
-                <div class="input-group input-group-sm">
-                    <input type="text" class="form-control" placeholder="Add a subtask..." aria-label="New subtask text"
-                           @bind="newSubtaskText" @bind:event="oninput"
-                           @onkeydown="HandleSubtaskKeyDown" />
-                    <button class="btn btn-outline-secondary d-flex align-items-center gap-1" @onclick="AddSubtaskAsync"
-                            title="Add subtask to @Task.Name"
-                            aria-label="Add subtask to @Task.Name" data-testid="task-detail-add-subtask-button"
-                            disabled="@string.IsNullOrWhiteSpace(newSubtaskText)">
-                        <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
-                            <path fill-rule="evenodd" d="M8 2a.5.5 0 0 1 .5.5v5h5a.5.5 0 0 1 0 1h-5v5a.5.5 0 0 1-1 0v-5h-5a.5.5 0 0 1 0-1h5v-5A.5.5 0 0 1 8 2"/>
+                <section class="task-detail-disclosure" data-testid="task-subtasks-section" aria-labelledby="task-detail-subtasks-heading">
+                    <button type="button"
+                            class="task-detail-disclosure-trigger"
+                            data-testid="task-subtasks-toggle"
+                            aria-expanded="@(subtasksExpanded ? "true" : "false")"
+                            aria-controls="task-subtasks-body"
+                            @onclick="() => subtasksExpanded = !subtasksExpanded">
+                        <svg class="task-detail-chevron" width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                            <path fill-rule="evenodd" d="M1.646 4.646a.5.5 0 0 1 .708 0L8 10.293l5.646-5.647a.5.5 0 0 1 .708.708l-6 6a.5.5 0 0 1-.708 0l-6-6a.5.5 0 0 1 0-.708"/>
                         </svg>
-                        <span>Add subtask</span>
+                        <span id="task-detail-subtasks-heading" class="task-detail-disclosure-title">Subtasks</span>
+                        @if (totalCount > 0)
+                        {
+                            <span class="badge @(completedCount == totalCount ? "bg-success" : "bg-secondary") small" data-testid="task-subtasks-count">@completedCount/@totalCount</span>
+                            <span class="progress task-detail-mini-progress" aria-hidden="true">
+                                <span class="progress-bar bg-success" style="width: @(subtaskProgressPct)%"></span>
+                            </span>
+                        }
+                        else
+                        {
+                            <span class="small text-muted">0</span>
+                        }
                     </button>
-                </div>
+
+                    @if (subtasksExpanded)
+                    {
+                        <div id="task-subtasks-body" class="task-detail-disclosure-body" data-testid="task-subtasks-body">
+                            @if (totalCount > 0)
+                            {
+                                <div class="progress mb-2" style="height: 4px;">
+                                    <div class="progress-bar bg-success" role="progressbar"
+                                         style="width: @(subtaskProgressPct)%"
+                                         aria-label="@($"{Task.Name} subtask completion")"
+                                         aria-valuemin="0"
+                                         aria-valuemax="100"
+                                         aria-valuenow="@subtaskProgressPct"
+                                         aria-valuetext="@($"{completedCount} of {totalCount} subtasks complete")">
+                                    </div>
+                                </div>
+                            }
+
+                            <div class="list-group list-group-flush mb-2" aria-labelledby="task-detail-subtasks-heading">
+                                @{ var rootSubtasks = Task.Subtasks.Where(s => s.ParentSubtaskId == null).OrderBy(s => s.SortOrder).ToList(); }
+                                @foreach (var subtask in rootSubtasks)
+                                {
+                                    @RenderSubtaskNode(subtask, 0)
+                                }
+                            </div>
+
+                            @if (subtaskError is not null)
+                            {
+                                <div class="alert alert-danger py-2 small d-flex justify-content-between align-items-center"
+                                     data-testid="subtask-error" role="alert">
+                                    <span>@subtaskError</span>
+                                    <button type="button" class="btn-close" style="font-size:.6rem;"
+                                            aria-label="Dismiss" @onclick="() => subtaskError = null"></button>
+                                </div>
+                            }
+
+                            @* Add top-level subtask *@
+                            <div class="input-group input-group-sm">
+                                <input type="text" class="form-control" placeholder="Add a subtask..." aria-label="New subtask text"
+                                       @bind="newSubtaskText" @bind:event="oninput"
+                                       @onkeydown="HandleSubtaskKeyDown" />
+                                <button class="btn btn-outline-secondary d-flex align-items-center gap-1" @onclick="AddSubtaskAsync"
+                                        title="Add subtask to @Task.Name"
+                                        aria-label="Add subtask to @Task.Name" data-testid="task-detail-add-subtask-button"
+                                        disabled="@string.IsNullOrWhiteSpace(newSubtaskText)">
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                                        <path fill-rule="evenodd" d="M8 2a.5.5 0 0 1 .5.5v5h5a.5.5 0 0 1 0 1h-5v5a.5.5 0 0 1-1 0v-5h-5a.5.5 0 0 1 0-1h5v-5A.5.5 0 0 1 8 2"/>
+                                    </svg>
+                                    <span>Add subtask</span>
+                                </button>
+                            </div>
+                        </div>
+                    }
+                </section>
             </div>
 
-            @* ── History: the task's COMPLETE trail (#328) ────────────────────────────────────
-               This section rendered `comments` ONLY. Every field-level change — status, priority,
-               assignment, rename, feature move, claim/release — was written to ActivityEvent by
-               TaskService and then never shown to the human. ActivityTimeline merges both records
-               into one rail and de-duplicates the comment/event PAIRS the service writes for a
-               single action (see ActivityTimelineBuilder's remarks).
-
-               It is the SAME component EditItemModal uses. Do not fork it — two copies is exactly
-               how this panel ended up rendering two different clocks (#306).
-
-               The Latest Handoff banner stays: it is a "read this first" callout, not a duplicate
-               history, and it is the one entry that must not be behind a filter chip or a fold. *@
-            <section class="mb-4 pt-3 border-top" data-testid="task-comments-section" aria-labelledby="task-comments-heading">
+            @* ── D. Comments & History: the task's COMPLETE trail (#328) — always open & visible ── *@
+            <section class="task-detail-comments-section pt-2 mt-2 border-top" data-testid="task-comments-section" aria-labelledby="task-comments-heading">
                 <div class="d-flex align-items-center mb-2">
-                    <h6 id="task-comments-heading" class="form-label small text-muted mb-0">History</h6>
+                    <h6 id="task-comments-heading" class="form-label small fw-semibold text-muted mb-0">Comments &amp; History</h6>
                     @if (!commentsLoading)
                     {
                         @* Counts COMMENTS, not history entries — the timeline's own chips carry the
@@ -426,13 +585,13 @@
                         <ActivityTimeline TaskId="Task.Id"
                                           Comments="comments"
                                           RefreshToken="activityRefreshToken"
-                                          CollapseAfter="10" />
+                                          CollapseAfter="6" />
                     </div>
                 }
 
                 <div class="mt-2">
                     <label class="form-label small text-muted mb-1" for="task-comment-input">Add comment</label>
-                    <textarea id="task-comment-input" class="form-control form-control-sm" rows="3"
+                    <textarea id="task-comment-input" class="form-control form-control-sm" rows="2"
                               placeholder="Write a handoff note or update..."
                               data-testid="task-comment-input"
                               @bind="newCommentText"
@@ -453,51 +612,41 @@
                 </div>
             </section>
 
-            @* Timestamps — LOCAL on the face, absolute UTC in the tooltip (#306).
-               These three lines used to render raw UTC with no `.ToLocalTime()` and no tooltip,
-               while the comment rows ~35 lines above rendered local: two clocks, one panel, four
-               to five hours apart in US Eastern. The new timeline is uniformly local, so leaving
-               these would have made it three. One convention, applied to every timestamp here.
-
-               Formatting goes through the SAME tested helpers the timeline uses, not a hand-rolled
-               `:O` + `.ToLocalTime()`. EF hands these back as Kind=Unspecified (SQLite has no zone
-               type), and `"O"` on Unspecified emits NO trailing `Z` — so a tooltip labelled "UTC:"
-               was showing an instant not actually marked as UTC. That is the #306 ambiguity one
-               layer down, and it is exactly what ActivityTimelineBuilder.AsUtc normalises. *@
-            <div class="mb-4 pt-2 border-top">
-                <small class="text-muted d-block" title="@ActivityTimelineBuilder.FormatTooltip(Task.CreatedAt)">Created: @ActivityTimelineBuilder.FormatLocal(Task.CreatedAt)</small>
-                <small class="text-muted d-block" title="@ActivityTimelineBuilder.FormatTooltip(Task.UpdatedAt)">Updated: @ActivityTimelineBuilder.FormatLocal(Task.UpdatedAt)</small>
-                @if (Task.CompletedAt.HasValue)
-                {
-                    <small class="text-muted d-block" title="@ActivityTimelineBuilder.FormatTooltip(Task.CompletedAt.Value)">Completed: @ActivityTimelineBuilder.FormatLocal(Task.CompletedAt.Value)</small>
-                }
-            </div>
-
-            @* Delete task *@
-            <div class="mb-3">
-                @if (confirmingDelete)
-                {
-                    <div class="d-flex align-items-center gap-2">
-                        <span class="small text-danger">Delete this task?</span>
-                        <button class="btn btn-danger btn-sm" @onclick="ConfirmDeleteAsync" data-testid="task-detail-confirm-delete-button">Yes, delete</button>
-                        <button class="btn btn-outline-secondary btn-sm" @onclick="() => confirmingDelete = false" data-testid="task-detail-cancel-delete-button">Cancel</button>
-                    </div>
-                }
-                else
-                {
-                    <button class="btn btn-outline-danger btn-sm" @onclick="BeginDelete" data-testid="task-detail-delete-button">
-                        <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" class="me-1" viewBox="0 0 16 16">
-                            <path d="M5.5 5.5A.5.5 0 0 1 6 6v6a.5.5 0 0 1-1 0V6a.5.5 0 0 1 .5-.5m2.5 0a.5.5 0 0 1 .5.5v6a.5.5 0 0 1-1 0V6a.5.5 0 0 1 .5-.5m3 .5a.5.5 0 0 0-1 0v6a.5.5 0 0 0 1 0z"/>
-                            <path d="M14.5 3a1 1 0 0 1-1 1H13v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V4h-.5a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1H6a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1h3.5a1 1 0 0 1 1 1zM4.118 4 4 4.059V13a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V4.059L11.882 4zM2.5 3h11V2h-11z"/>
-                        </svg>
-                        Delete Task
-                    </button>
-                }
-                @if (deleteError is not null)
-                {
-                    <div class="alert alert-warning py-2 px-3 mt-2 mb-0 small" role="alert"
-                         data-testid="task-detail-delete-conflict">@deleteError</div>
-                }
+            @* E. Timestamps (local face + UTC tooltip, #306) & Delete action *@
+            <div class="task-detail-footer pt-2 mt-3 border-top">
+                <div class="task-detail-timestamps">
+                    <small class="text-muted" title="@ActivityTimelineBuilder.FormatTooltip(Task.CreatedAt)">Created: @ActivityTimelineBuilder.FormatLocal(Task.CreatedAt)</small>
+                    <small class="text-muted" title="@ActivityTimelineBuilder.FormatTooltip(Task.UpdatedAt)">Updated: @ActivityTimelineBuilder.FormatLocal(Task.UpdatedAt)</small>
+                    @if (Task.CompletedAt.HasValue)
+                    {
+                        <small class="text-muted" title="@ActivityTimelineBuilder.FormatTooltip(Task.CompletedAt.Value)">Completed: @ActivityTimelineBuilder.FormatLocal(Task.CompletedAt.Value)</small>
+                    }
+                </div>
+                <div class="task-detail-delete">
+                    @if (confirmingDelete)
+                    {
+                        <div class="d-flex align-items-center gap-2">
+                            <span class="small text-danger">Delete this task?</span>
+                            <button class="btn btn-danger btn-sm" @onclick="ConfirmDeleteAsync" data-testid="task-detail-confirm-delete-button">Yes, delete</button>
+                            <button class="btn btn-outline-secondary btn-sm" @onclick="() => confirmingDelete = false" data-testid="task-detail-cancel-delete-button">Cancel</button>
+                        </div>
+                    }
+                    else
+                    {
+                        <button class="btn btn-outline-danger btn-sm" @onclick="BeginDelete" data-testid="task-detail-delete-button">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" class="me-1" viewBox="0 0 16 16">
+                                <path d="M5.5 5.5A.5.5 0 0 1 6 6v6a.5.5 0 0 1-1 0V6a.5.5 0 0 1 .5-.5m2.5 0a.5.5 0 0 1 .5.5v6a.5.5 0 0 1-1 0V6a.5.5 0 0 1 .5-.5m3 .5a.5.5 0 0 0-1 0v6a.5.5 0 0 0 1 0z"/>
+                                <path d="M14.5 3a1 1 0 0 1-1 1H13v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V4h-.5a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1H6a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1h3.5a1 1 0 0 1 1 1zM4.118 4 4 4.059V13a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V4.059L11.882 4zM2.5 3h11V2h-11z"/>
+                            </svg>
+                            Delete Task
+                        </button>
+                    }
+                    @if (deleteError is not null)
+                    {
+                        <div class="alert alert-warning py-2 px-3 mt-2 mb-0 small" role="alert"
+                             data-testid="task-detail-delete-conflict">@deleteError</div>
+                    }
+                </div>
             </div>
         </div>
     }
@@ -524,6 +673,12 @@
     private bool fullPage;
     private DotNetObjectReference<TaskDetailPanel>? _selfRef;
     private bool _dialogInited;
+
+    private bool detailsExpanded;
+    private bool criteriaExpanded;
+    private bool subtasksExpanded;
+    private bool attachmentsExpanded;
+    private bool descriptionExpanded;
 
     // Inline name editing
     private bool isEditingName;
@@ -557,6 +712,7 @@
     private long commentLoadVersion;
     private long commentSaveVersion;
     private List<TaskComment> comments = [];
+    private List<TaskAttachment> attachments = [];
     private bool commentsLoading;
     private bool addingComment;
     private string? commentsError;
@@ -589,12 +745,21 @@
         newAcceptanceCriterionText = null;
         addingChildSubtaskToId = AddSubtaskParentId;
         newChildSubtaskText = null;
+        if (AddSubtaskParentId.HasValue)
+        {
+            subtasksExpanded = true;
+        }
 
         var taskId = IsOpen ? Task?.Id : null;
         var taskChanged = taskId != loadedCommentsTaskId;
 
         if (freshOpen || taskChanged)
         {
+            detailsExpanded = false;
+            criteriaExpanded = false;
+            subtasksExpanded = AddSubtaskParentId.HasValue;
+            attachmentsExpanded = false;
+            descriptionExpanded = false;
             editingDescription = Task?.Description;
             descriptionResetToken++;   // a new editing session always starts in read mode (#357)
 
@@ -610,6 +775,17 @@
         {
             ClearDefinitionOfDoneState();
             deleteError = null;
+            if (Task?.Attachments is { Count: > 0 })
+            {
+                attachments = Task.Attachments
+                    .OrderBy(a => a.IsInline)
+                    .ThenBy(a => a.Id)
+                    .ToList();
+            }
+            else if (taskChanged)
+            {
+                attachments = [];
+            }
         }
 
         // Every panel mutation ends in OnTaskUpdated, and ProjectView re-fetches the task — so a
@@ -921,6 +1097,7 @@
             _dodPendingStatus = newStatus;
             _dodPendingTaskId = requestedTaskId;
             _dodValidationError = null;
+            detailsExpanded = true;
             statusSelectToken++;   // the select is still showing Done; resync it to the real status
             _dodFocusPending = true;
         }
@@ -999,6 +1176,42 @@
             var assigneeArg = string.IsNullOrWhiteSpace(newAssignee) ? string.Empty : newAssignee;
             var updated = await TaskSvc.UpdateAsync(Task.Id, new TaskUpdate(Assignee: assigneeArg), actor: "User");
             Task.Assignee = updated.Assignee;
+            Task.UpdatedAt = updated.UpdatedAt;
+
+            await OnTaskUpdated.InvokeAsync();
+        }
+        catch (TaskNotFoundException)
+        {
+            await OnTaskUpdated.InvokeAsync();
+        }
+    }
+
+    private async Task OnCompletionOrderChanged(ChangeEventArgs e)
+    {
+        if (Task is null) return;
+        var raw = e.Value?.ToString()?.Trim();
+
+        TaskUpdate update;
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            if (Task.CompletionOrder is null) return;
+            update = new TaskUpdate(ClearCompletionOrder: true);
+        }
+        else if (double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed)
+                 && double.IsFinite(parsed))
+        {
+            if (Task.CompletionOrder == parsed) return;
+            update = new TaskUpdate(CompletionOrder: parsed);
+        }
+        else
+        {
+            return;
+        }
+
+        try
+        {
+            var updated = await TaskSvc.UpdateAsync(Task.Id, update, actor: "User");
+            Task.CompletionOrder = updated.CompletionOrder;
             Task.UpdatedAt = updated.UpdatedAt;
 
             await OnTaskUpdated.InvokeAsync();
@@ -1112,6 +1325,7 @@
 
     private void ShowAddChildSubtask(int parentId)
     {
+        subtasksExpanded = true;
         addingChildSubtaskToId = parentId;
         newChildSubtaskText = null;
     }
@@ -1324,9 +1538,17 @@
                 .ThenBy(c => c.Id)
                 .ToListAsync();
 
+            var loadedAttachments = await db.TaskAttachments
+                .Where(a => a.TaskItemId == taskId)
+                .AsNoTracking()
+                .OrderBy(a => a.IsInline)
+                .ThenBy(a => a.Id)
+                .ToListAsync();
+
             if (IsCurrentCommentLoad(taskId, loadVersion))
             {
                 comments = loadedComments;
+                attachments = loadedAttachments;
             }
         }
         catch
@@ -1462,6 +1684,21 @@
     private bool HasIncompleteBlockers => Task?.Dependencies
         .Any(d => d.DependsOnTaskItem is not null && d.DependsOnTaskItem.Status != WorkStatus.Done) == true;
 
+    private int IncompleteBlockerCount => Task?.Dependencies
+        .Count(d => d.DependsOnTaskItem is not null && d.DependsOnTaskItem.Status != WorkStatus.Done) ?? 0;
+
+    private string? CurrentFeatureName => Task?.Feature?.Name
+        ?? Features?.FirstOrDefault(f => f.Id == Task?.FeatureId)?.Name;
+
+    private static string GetPriorityBadgeClass(TaskPriority priority) => priority switch
+    {
+        TaskPriority.Critical => "badge text-bg-danger",
+        TaskPriority.High => "badge text-bg-warning",
+        TaskPriority.Medium => "badge text-bg-light border text-dark",
+        TaskPriority.Low => "badge text-bg-light border text-secondary",
+        _ => "badge text-bg-light border text-dark"
+    };
+
     private static string GetStatusDisplayName(WorkStatus status) => status switch
     {
         WorkStatus.Backlog => "Backlog",
@@ -1523,4 +1760,13 @@
         .OrderByDescending(comment => comment.CreatedAt)
         .ThenByDescending(comment => comment.Id)
         .FirstOrDefault();
+
+    private static string FormatFileSize(long bytes)
+    {
+        if (bytes >= 1024L * 1024L)
+            return $"{bytes / (1024.0 * 1024.0):0.1} MB";
+        if (bytes >= 1024L)
+            return $"{bytes / 1024.0:0.0} KB";
+        return $"{bytes} B";
+    }
 }

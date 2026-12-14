@@ -18,6 +18,19 @@ namespace KanbanFlow.Models;
 /// accepts <c>?priority=high</c>, repeated keys, unknown keys and untrimmed values) precisely so a
 /// hand-edited link still works, and <c>ToQuery</c> re-emits the one canonical spelling.
 /// </remarks>
+/// <summary>Dependency readiness filter for board tasks.</summary>
+public enum BlockedFilterMode
+{
+    All = 0,
+    Ready = 1,
+    Blocked = 2,
+}
+
+/// <summary>Hierarchical feature/area option shown in the board filter dropdown.</summary>
+/// <param name="Id">The feature database identifier.</param>
+/// <param name="DisplayName">Indented hierarchy label suitable for an HTML option element.</param>
+public sealed record FeatureFilterOption(int Id, string DisplayName);
+
 public sealed record TaskFilterState
 {
     /// <summary>The empty filter: matches every task. <see cref="IsActive"/> is <c>false</c>.</summary>
@@ -35,6 +48,12 @@ public sealed record TaskFilterState
     /// <summary>Case-insensitive substring over <see cref="TaskItem.Name"/> OR <see cref="TaskItem.Description"/>.</summary>
     public string? Search { get; init; }
 
+    /// <summary>Optional Feature/Area filter; when set, matches that feature and its descendant sub-features.</summary>
+    public int? FeatureId { get; init; }
+
+    /// <summary>Filter by dependency readiness (All, Ready only, or Blocked only).</summary>
+    public BlockedFilterMode Blocked { get; init; } = BlockedFilterMode.All;
+
     /// <summary>Hide <see cref="WorkStatus.Done"/> tasks. Off by default — the Done column is real work.</summary>
     public bool HideDone { get; init; }
 
@@ -44,6 +63,8 @@ public sealed record TaskFilterState
     /// </summary>
     public bool IsActive =>
         Priorities.Count > 0
+        || FeatureId.HasValue
+        || Blocked != BlockedFilterMode.All
         || !string.IsNullOrWhiteSpace(Assignee)
         || !string.IsNullOrWhiteSpace(ClaimedBy)
         || !string.IsNullOrWhiteSpace(Search)
@@ -62,6 +83,8 @@ public sealed record TaskFilterState
     public bool Equals(TaskFilterState? other) =>
         other is not null
         && HideDone == other.HideDone
+        && FeatureId == other.FeatureId
+        && Blocked == other.Blocked
         && string.Equals(Assignee, other.Assignee, StringComparison.Ordinal)
         && string.Equals(ClaimedBy, other.ClaimedBy, StringComparison.Ordinal)
         && string.Equals(Search, other.Search, StringComparison.Ordinal)
@@ -78,7 +101,7 @@ public sealed record TaskFilterState
             priorityBits ^= 1 << (int)priority;
         }
 
-        return HashCode.Combine(Assignee, ClaimedBy, Search, HideDone, priorityBits);
+        return HashCode.Combine(Assignee, ClaimedBy, Search, HideDone, priorityBits, FeatureId, Blocked);
     }
 
     // ── URL round-trip ───────────────────────────────────────────────────────────────────────────
@@ -97,6 +120,12 @@ public sealed record TaskFilterState
 
     /// <summary>Query-string key for <see cref="HideDone"/>.</summary>
     public const string HideDoneKey = "hideDone";
+
+    /// <summary>Query-string key for <see cref="FeatureId"/>.</summary>
+    public const string FeatureKey = "feature";
+
+    /// <summary>Query-string key for <see cref="Blocked"/>.</summary>
+    public const string BlockedKey = "blocked";
 
     /// <summary>
     /// Render this state as a query string (leading <c>?</c>, or <see cref="string.Empty"/> when the
@@ -120,11 +149,17 @@ public sealed record TaskFilterState
             parts.Add(new(PriorityKey, string.Join(',', ordered)));
         }
 
+        if (FeatureId is > 0)
+            parts.Add(new(FeatureKey, FeatureId.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+
         if (!string.IsNullOrWhiteSpace(Assignee))
             parts.Add(new(AssigneeKey, Assignee.Trim()));
 
         if (!string.IsNullOrWhiteSpace(ClaimedBy))
             parts.Add(new(ClaimedByKey, ClaimedBy.Trim()));
+
+        if (Blocked != BlockedFilterMode.All)
+            parts.Add(new(BlockedKey, Blocked.ToString().ToLowerInvariant()));
 
         if (HideDone)
             parts.Add(new(HideDoneKey, "true"));
@@ -170,12 +205,24 @@ public sealed record TaskFilterState
             }
         }
 
+        var featureRaw = Single(parsed, FeatureKey);
+        int? featureId = int.TryParse(featureRaw, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var parsedFeatureId) && parsedFeatureId > 0
+            ? parsedFeatureId
+            : null;
+
+        var blockedRaw = Single(parsed, BlockedKey);
+        var blocked = Enum.TryParse<BlockedFilterMode>(blockedRaw, ignoreCase: true, out var parsedBlocked) && Enum.IsDefined(parsedBlocked)
+            ? parsedBlocked
+            : BlockedFilterMode.All;
+
         return new TaskFilterState
         {
             Search = Single(parsed, SearchKey),
             Priorities = priorities,
+            FeatureId = featureId,
             Assignee = Single(parsed, AssigneeKey),
             ClaimedBy = Single(parsed, ClaimedByKey),
+            Blocked = blocked,
             HideDone = string.Equals(Single(parsed, HideDoneKey), "true", StringComparison.OrdinalIgnoreCase),
         };
 
@@ -205,8 +252,22 @@ public sealed record TaskFilterState
 /// </remarks>
 public static class TaskFilter
 {
+    /// <summary>Whether <paramref name="task"/> currently has any incomplete blocker dependency.</summary>
+    public static bool HasIncompleteBlockers(TaskItem task)
+    {
+        ArgumentNullException.ThrowIfNull(task);
+        return task.Dependencies.Any(d => d.DependsOnTaskItem is not null && d.DependsOnTaskItem.Status != WorkStatus.Done);
+    }
+
     /// <summary>Whether a task survives every active clause of <paramref name="state"/> (AND).</summary>
-    public static bool Matches(TaskItem task, TaskFilterState state)
+    public static bool Matches(TaskItem task, TaskFilterState state) =>
+        Matches(task, state, allowedFeatureIds: null);
+
+    /// <summary>
+    /// Whether a task survives every active clause of <paramref name="state"/> (AND), using
+    /// <paramref name="allowedFeatureIds"/> when evaluating a selected feature subtree.
+    /// </summary>
+    public static bool Matches(TaskItem task, TaskFilterState state, IReadOnlySet<int>? allowedFeatureIds)
     {
         ArgumentNullException.ThrowIfNull(task);
         ArgumentNullException.ThrowIfNull(state);
@@ -216,6 +277,28 @@ public static class TaskFilter
 
         if (state.Priorities.Count > 0 && !state.Priorities.Contains(task.Priority))
             return false;
+
+        if (state.FeatureId is int selectedFeatureId)
+        {
+            if (allowedFeatureIds is not null)
+            {
+                if (!allowedFeatureIds.Contains(task.FeatureId))
+                    return false;
+            }
+            else if (task.FeatureId != selectedFeatureId)
+            {
+                return false;
+            }
+        }
+
+        if (state.Blocked != BlockedFilterMode.All)
+        {
+            var isBlocked = HasIncompleteBlockers(task);
+            if (state.Blocked == BlockedFilterMode.Blocked && !isBlocked)
+                return false;
+            if (state.Blocked == BlockedFilterMode.Ready && isBlocked)
+                return false;
+        }
 
         if (!Contains(task.Assignee, state.Assignee))
             return false;
@@ -234,10 +317,91 @@ public static class TaskFilter
     }
 
     /// <summary>Narrow a task list with <see cref="Matches"/>, preserving the caller's order.</summary>
-    public static List<TaskItem> Apply(IEnumerable<TaskItem> tasks, TaskFilterState state)
+    public static List<TaskItem> Apply(IEnumerable<TaskItem> tasks, TaskFilterState state) =>
+        Apply(tasks, state, allowedFeatureIds: null);
+
+    /// <summary>Narrow a task list using a resolved feature subtree, preserving the caller's order.</summary>
+    public static List<TaskItem> Apply(IEnumerable<TaskItem> tasks, TaskFilterState state, IReadOnlySet<int>? allowedFeatureIds)
     {
         ArgumentNullException.ThrowIfNull(tasks);
-        return [.. tasks.Where(task => Matches(task, state))];
+        return [.. tasks.Where(task => Matches(task, state, allowedFeatureIds))];
+    }
+
+    /// <summary>Resolve <paramref name="rootFeatureId"/> and all descendant feature IDs in <paramref name="features"/>.</summary>
+    public static HashSet<int> ResolveFeatureSubtree(IEnumerable<Feature> features, int rootFeatureId)
+    {
+        ArgumentNullException.ThrowIfNull(features);
+
+        var children = features
+            .Where(f => f.ParentFeatureId.HasValue)
+            .GroupBy(f => f.ParentFeatureId!.Value)
+            .ToDictionary(g => g.Key, g => g.Select(c => c.Id).ToList());
+
+        var result = new HashSet<int>();
+        var queue = new Queue<int>();
+        if (result.Add(rootFeatureId))
+            queue.Enqueue(rootFeatureId);
+
+        while (queue.Count > 0)
+        {
+            var current = queue.Dequeue();
+            if (!children.TryGetValue(current, out var kids))
+                continue;
+
+            foreach (var kid in kids)
+            {
+                if (result.Add(kid))
+                    queue.Enqueue(kid);
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>Build indented hierarchical Area/Feature options ordered top-down by sort order and ID.</summary>
+    public static List<FeatureFilterOption> BuildFeatureOptions(IEnumerable<Feature> features)
+    {
+        ArgumentNullException.ThrowIfNull(features);
+
+        var list = features.OrderBy(f => f.SortOrder).ThenBy(f => f.Id).ToList();
+        var byId = list.ToDictionary(f => f.Id);
+        var children = list
+            .Where(f => f.ParentFeatureId is int pid && pid != f.Id && byId.ContainsKey(pid))
+            .GroupBy(f => f.ParentFeatureId!.Value)
+            .ToDictionary(g => g.Key, g => g.OrderBy(c => c.SortOrder).ThenBy(c => c.Id).ToList());
+
+        var roots = list
+            .Where(f => f.ParentFeatureId is null || f.ParentFeatureId == f.Id || !byId.ContainsKey(f.ParentFeatureId.Value))
+            .OrderBy(f => f.SortOrder)
+            .ThenBy(f => f.Id);
+
+        var options = new List<FeatureFilterOption>(list.Count);
+        var visited = new HashSet<int>();
+
+        void Visit(Feature feature, int depth)
+        {
+            if (!visited.Add(feature.Id))
+                return;
+
+            var label = depth == 0
+                ? feature.Name
+                : $"{new string('\u00A0', (depth - 1) * 2)}\u2514 {feature.Name}";
+            options.Add(new FeatureFilterOption(feature.Id, label));
+
+            if (children.TryGetValue(feature.Id, out var kids))
+            {
+                foreach (var child in kids)
+                    Visit(child, depth + 1);
+            }
+        }
+
+        foreach (var root in roots)
+            Visit(root, 0);
+
+        foreach (var remaining in list.Where(f => !visited.Contains(f.Id)))
+            Visit(remaining, 0);
+
+        return options;
     }
 
     /// <summary>

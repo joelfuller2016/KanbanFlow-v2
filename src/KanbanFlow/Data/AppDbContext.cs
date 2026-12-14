@@ -43,6 +43,8 @@ public class AppDbContext : DbContext
     public DbSet<MemoryRelation> MemoryRelations => Set<MemoryRelation>();
     public DbSet<ExternalWorkItemLink> ExternalWorkItemLinks => Set<ExternalWorkItemLink>();
     public DbSet<ExternalWriteOperation> ExternalWriteOperations => Set<ExternalWriteOperation>();
+    public DbSet<TaskAttachment> TaskAttachments => Set<TaskAttachment>();
+    public DbSet<ProjectDocument> ProjectDocuments => Set<ProjectDocument>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -51,6 +53,11 @@ public class AppDbContext : DbContext
         modelBuilder.Entity<Project>(e =>
         {
             e.HasMany(p => p.Features).WithOne(f => f.Project).HasForeignKey(f => f.ProjectId).OnDelete(DeleteBehavior.Cascade);
+            e.HasMany(p => p.Documents).WithOne(d => d.Project).HasForeignKey(d => d.ProjectId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(p => p.SyncProvider).HasDefaultValueSql("0").ValueGeneratedNever();
+            e.Property(p => p.SyncDirection).HasDefaultValueSql("0").ValueGeneratedNever();
+            e.Property(p => p.SyncEnabled).HasDefaultValueSql("0").ValueGeneratedNever();
+            e.Property(p => p.SyncIntervalHours).HasDefaultValueSql("24").ValueGeneratedNever();
         });
 
         modelBuilder.Entity<Feature>(e =>
@@ -66,6 +73,18 @@ public class AppDbContext : DbContext
             e.HasMany(t => t.Dependencies).WithOne(d => d.TaskItem).HasForeignKey(d => d.TaskItemId).OnDelete(DeleteBehavior.Cascade);
             e.HasMany(t => t.BlockingDependencies).WithOne(d => d.DependsOnTaskItem).HasForeignKey(d => d.DependsOnTaskItemId).OnDelete(DeleteBehavior.Cascade);
             e.HasMany(t => t.ExternalLinks).WithOne(l => l.Task).HasForeignKey(l => l.TaskId).OnDelete(DeleteBehavior.Cascade);
+            e.HasMany(t => t.Attachments).WithOne(a => a.TaskItem).HasForeignKey(a => a.TaskItemId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<TaskAttachment>(e =>
+        {
+            e.HasIndex(a => new { a.TaskItemId, a.ExternalAttachmentId }).IsUnique();
+        });
+
+        modelBuilder.Entity<ProjectDocument>(e =>
+        {
+            e.HasIndex(d => new { d.ProjectId, d.ParentDocumentId, d.SortOrder, d.Id });
+            e.HasMany(d => d.ChildDocuments).WithOne(d => d.ParentDocument).HasForeignKey(d => d.ParentDocumentId).OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<ExternalWorkItemLink>(e =>

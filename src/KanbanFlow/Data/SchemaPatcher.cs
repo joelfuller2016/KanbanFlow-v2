@@ -450,6 +450,241 @@ public static class SchemaPatcher
     }
 
     /// <summary>
+    /// Idempotently adds project sync configuration and schedule columns to <c>Projects</c>
+    /// on databases created before project sync landed. No-op on non-SQLite providers.
+    /// </summary>
+    public static void EnsureProjectSyncColumns(AppDbContext db)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+
+        if (!db.Database.IsSqlite())
+            return;
+
+        db.Database.OpenConnection();
+        Exception? patchException = null;
+        try
+        {
+            EnsureProjectSyncColumns(db.Database.GetDbConnection());
+        }
+        catch (Exception ex)
+        {
+            patchException = ex;
+            throw;
+        }
+        finally
+        {
+            try
+            {
+                db.Database.CloseConnection();
+            }
+            catch when (patchException is not null)
+            {
+                // Preserve the patch failure; cleanup is best-effort only on failure path.
+            }
+        }
+    }
+
+    /// <summary>Connection-level worker for <see cref="EnsureProjectSyncColumns(AppDbContext)"/>.</summary>
+    public static void EnsureProjectSyncColumns(DbConnection connection)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+
+        using var transaction = connection.BeginTransaction();
+
+        AddColumnIfMissing(connection, transaction, "Projects", "SyncProvider", "INTEGER NOT NULL DEFAULT 0");
+        AddColumnIfMissing(connection, transaction, "Projects", "SyncDirection", "INTEGER NOT NULL DEFAULT 0");
+        AddColumnIfMissing(connection, transaction, "Projects", "SyncEnabled", "INTEGER NOT NULL DEFAULT 0");
+        AddColumnIfMissing(connection, transaction, "Projects", "SyncIntervalHours", "INTEGER NOT NULL DEFAULT 24");
+        AddColumnIfMissing(connection, transaction, "Projects", "SyncOrganization", "TEXT NULL");
+        AddColumnIfMissing(connection, transaction, "Projects", "SyncProject", "TEXT NULL");
+        AddColumnIfMissing(connection, transaction, "Projects", "SyncAssigneeFilter", "TEXT NULL");
+        AddColumnIfMissing(connection, transaction, "Projects", "LastSyncedAtUtc", "TEXT NULL");
+        AddColumnIfMissing(connection, transaction, "Projects", "LastSyncSummary", "TEXT NULL");
+        AddColumnIfMissing(connection, transaction, "Projects", "LastSyncError", "TEXT NULL");
+        AddColumnIfMissing(connection, transaction, "Projects", "LocalDocsRootPath", "TEXT NULL");
+
+        transaction.Commit();
+    }
+
+    /// <summary>
+    /// Creates the <c>TaskAttachments</c> table and its unique index idempotently on pre-existing
+    /// SQLite databases. No-op on non-SQLite providers.
+    /// </summary>
+    public static void EnsureTaskAttachmentsTable(AppDbContext db)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+
+        if (!db.Database.IsSqlite())
+            return;
+
+        db.Database.OpenConnection();
+        try
+        {
+            EnsureTaskAttachmentsTable(db.Database.GetDbConnection());
+        }
+        finally
+        {
+            db.Database.CloseConnection();
+        }
+    }
+
+    /// <summary>Connection-level worker for <see cref="EnsureTaskAttachmentsTable(AppDbContext)"/>.</summary>
+    public static void EnsureTaskAttachmentsTable(DbConnection connection)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+
+        using var transaction = connection.BeginTransaction();
+
+        string? existingSql = null;
+        using (var probe = connection.CreateCommand())
+        {
+            probe.Transaction = transaction;
+            probe.CommandText = "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'TaskAttachments'";
+            existingSql = probe.ExecuteScalar() as string;
+        }
+
+        if (!string.IsNullOrWhiteSpace(existingSql)
+            && existingSql.Contains("TaskItems", StringComparison.OrdinalIgnoreCase))
+        {
+            Execute(connection, transaction, "DROP TABLE TaskAttachments");
+        }
+
+        Execute(connection, transaction, """
+            CREATE TABLE IF NOT EXISTS TaskAttachments (
+                Id INTEGER NOT NULL CONSTRAINT PK_TaskAttachments PRIMARY KEY AUTOINCREMENT,
+                TaskItemId INTEGER NOT NULL,
+                ExternalAttachmentId TEXT NOT NULL,
+                SourceUrl TEXT NOT NULL,
+                FileName TEXT NOT NULL,
+                ContentType TEXT NOT NULL,
+                SizeBytes INTEGER NOT NULL,
+                RelativePath TEXT NOT NULL,
+                IsInline INTEGER NOT NULL,
+                Comment TEXT NULL,
+                CreatedAt TEXT NOT NULL,
+                CONSTRAINT FK_TaskAttachments_Tasks_TaskItemId FOREIGN KEY (TaskItemId)
+                    REFERENCES Tasks (Id) ON DELETE CASCADE
+            )
+            """);
+
+        Execute(connection, transaction, """
+            CREATE UNIQUE INDEX IF NOT EXISTS IX_TaskAttachments_TaskItemId_ExternalAttachmentId
+            ON TaskAttachments (TaskItemId, ExternalAttachmentId)
+            """);
+
+        transaction.Commit();
+    }
+
+    /// <summary>
+    /// Creates the <c>ProjectDocuments</c> table and its project sort index idempotently on pre-existing
+    /// SQLite databases. No-op on non-SQLite providers.
+    /// </summary>
+    public static void EnsureProjectDocumentsTable(AppDbContext db)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+
+        if (!db.Database.IsSqlite())
+            return;
+
+        db.Database.OpenConnection();
+        try
+        {
+            EnsureProjectDocumentsTable(db.Database.GetDbConnection());
+        }
+        finally
+        {
+            db.Database.CloseConnection();
+        }
+    }
+
+    /// <summary>Connection-level worker for <see cref="EnsureProjectDocumentsTable(AppDbContext)"/>.</summary>
+    public static void EnsureProjectDocumentsTable(DbConnection connection)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+
+        using var transaction = connection.BeginTransaction();
+
+        Execute(connection, transaction, """
+            CREATE TABLE IF NOT EXISTS ProjectDocuments (
+                Id INTEGER NOT NULL CONSTRAINT PK_ProjectDocuments PRIMARY KEY AUTOINCREMENT,
+                ProjectId INTEGER NOT NULL,
+                ParentDocumentId INTEGER NULL,
+                IsFolder INTEGER NOT NULL DEFAULT 0,
+                Title TEXT NOT NULL,
+                Category TEXT NULL,
+                Content TEXT NOT NULL,
+                IsPinned INTEGER NOT NULL,
+                SortOrder INTEGER NOT NULL,
+                UpdatedBy TEXT NULL,
+                CreatedAt TEXT NOT NULL,
+                UpdatedAt TEXT NOT NULL,
+                CONSTRAINT FK_ProjectDocuments_Projects_ProjectId FOREIGN KEY (ProjectId)
+                    REFERENCES Projects (Id) ON DELETE CASCADE,
+                CONSTRAINT FK_ProjectDocuments_ProjectDocuments_ParentDocumentId FOREIGN KEY (ParentDocumentId)
+                    REFERENCES ProjectDocuments (Id) ON DELETE RESTRICT
+            )
+            """);
+
+        AddColumnIfMissing(connection, transaction, "ProjectDocuments", "ParentDocumentId", "INTEGER NULL");
+        AddColumnIfMissing(connection, transaction, "ProjectDocuments", "IsFolder", "INTEGER NOT NULL DEFAULT 0");
+
+        Execute(connection, transaction, """
+            CREATE INDEX IF NOT EXISTS IX_ProjectDocuments_ProjectId_ParentDocumentId_SortOrder_Id
+            ON ProjectDocuments (ProjectId, ParentDocumentId, SortOrder, Id)
+            """);
+
+        transaction.Commit();
+    }
+
+    /// <summary>
+    /// Ensure <c>Tasks.CompletionOrder</c> exists on databases created before completion ordering
+    /// was separated from board <c>SortOrder</c>. No-op on non-SQLite providers.
+    /// </summary>
+    public static void EnsureTaskCompletionOrderColumn(AppDbContext db)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+
+        if (!db.Database.IsSqlite())
+            return;
+
+        db.Database.OpenConnection();
+        Exception? patchException = null;
+        try
+        {
+            EnsureTaskCompletionOrderColumn(db.Database.GetDbConnection());
+        }
+        catch (Exception ex)
+        {
+            patchException = ex;
+            throw;
+        }
+        finally
+        {
+            try
+            {
+                db.Database.CloseConnection();
+            }
+            catch when (patchException is not null)
+            {
+                // Preserve the patch failure; cleanup is best-effort only on failure path.
+            }
+        }
+    }
+
+    /// <summary>
+    /// Connection-level worker for <see cref="EnsureTaskCompletionOrderColumn(AppDbContext)"/>.
+    /// Adds nullable <c>REAL</c> column <c>CompletionOrder</c> to <c>Tasks</c> idempotently.
+    /// </summary>
+    public static void EnsureTaskCompletionOrderColumn(DbConnection connection)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+
+        using var transaction = connection.BeginTransaction();
+        AddColumnIfMissing(connection, transaction, "Tasks", "CompletionOrder", "REAL NULL");
+        transaction.Commit();
+    }
+
+    /// <summary>
     /// Adds <paramref name="column"/> to <paramref name="table"/> unless <c>PRAGMA table_info</c>
     /// already lists it, so the patch is a no-op on fresh and already-patched databases.
     /// </summary>

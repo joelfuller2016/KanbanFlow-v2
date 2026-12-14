@@ -47,6 +47,7 @@ public sealed record ProjectListSummary
     public string? Description { get; init; }
     public string? Goals { get; init; }
     public string? Readme { get; init; }
+    public string? LocalDocsRootPath { get; init; }
     public required DateTime CreatedAt { get; init; }
     public required DateTime UpdatedAt { get; init; }
 
@@ -138,6 +139,7 @@ public static class ProjectSummaryService
                 p.Description,
                 p.Goals,
                 p.Readme,
+                p.LocalDocsRootPath,
                 p.CreatedAt,
                 p.UpdatedAt,
                 FeatureCount = p.Features.Count,
@@ -290,6 +292,7 @@ public static class ProjectSummaryService
                 Description = p.Description,
                 Goals = p.Goals,
                 Readme = p.Readme,
+                LocalDocsRootPath = p.LocalDocsRootPath,
                 CreatedAt = p.CreatedAt,
                 UpdatedAt = p.UpdatedAt,
                 FeatureCount = p.FeatureCount,

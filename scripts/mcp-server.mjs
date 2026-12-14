@@ -52,6 +52,130 @@ const inFlightRequestIds = new Set();
 // call. Construction and record() are both non-throwing by contract in usage-log.mjs.
 const usageLogger = createUsageLogger();
 
+const AVAILABLE_GUIDE_TOPICS = ["all", "board", "wiki", "sync", "workspaces", "workflows", "ideas", "memory", "rules"];
+
+const SERVER_INSTRUCTIONS = `KanbanFlow is a shared human + AI visual project board, documentation wiki, idea workspace, workflow manager, and knowledge-graph memory server backed by SQLite + EF Core.
+
+1. STARTUP ORIENTATION (READ FIRST)
+- Call \`list_projects\` first to discover projects, counts, and IDs.
+- Call \`get_project_context(projectId)\` before planning or making board edits: it loads project docs summary, ordered features, tasks, and current project memory nodes (paginate \`memoryNextCursor\` if \`memoryTruncated\` is true).
+- Use \`get_next_tasks\`, \`list_project_docs\`, \`list_workspaces\`, \`list_requests\`, and \`list_ideas\` for deeper domain views.
+- Call \`get_kanbanflow_guide(topic?)\` or read MCP resource \`kanbanflow://guide\` (or \`kanbanflow://guide/{topic}\`) for detailed rules on \`board\`, \`wiki\`, \`sync\`, \`workspaces\`, \`workflows\`, \`ideas\`, \`memory\`, or \`rules\`.
+
+2. ATTRIBUTION, ENUMS & OPERATING RULES
+- Always pass \`actor\` on every mutation and comment (use the human owner's name, e.g. "Joel Fuller", when acting on their behalf — never label actions as AI).
+- Treat KanbanFlow as authoritative project state; do not mirror project decisions into external files or separate memory stores.
+- All update tools apply partial updates cleanly: omitted fields stay untouched; empty/whitespace optional text clears nullable fields.
+- Valid enum strings:
+  * Status (WorkStatus): Backlog, Todo, InProgress, Review, Done
+  * Priority (TaskPriority): Low, Medium, High, Critical
+  * Comment type (CommentType): Note, Decision, Question, Blocked, Handoff, Verification, Comment
+  * Idea status (IdeaStatus): New, Triaging, Promoted, Archived, Rejected
+
+3. BOARD, TASKS, ACCEPTANCE CRITERIA, CLAIMS & ACTIVITY
+- Hierarchy: Project -> Feature (nestable) -> Task -> Subtasks / AcceptanceCriteria / Comments / Dependencies.
+- Definition-of-Done gate: tasks with incomplete acceptance criteria cannot transition to \`Done\` without checking them off (\`list_acceptance_criteria\` -> \`mark_acceptance_criterion_done\`) or passing an explicit \`overrideReason\` (\`update_task_status\`).
+- Coordinate work with \`claim_task\` / \`release_task\`, log updates with \`add_task_comment\`, attach GitHub issues atomically with \`project_github_issue\`, and inspect history via \`list_project_activity\` / \`list_task_activity\`.
+
+4. PROJECT WIKI DOCUMENTATION (HIERARCHY, OUTLINE FORMAT & ASSETS)
+- Manage wiki nodes via \`list_project_docs\`, \`get_project_doc\`, \`create_project_doc\`, \`update_project_doc\`, and \`delete_project_doc\`.
+- Folders (\`isFolder: true\`), nested sub-folders, pages (\`isFolder: false\`), and child sub-pages use \`parentDocumentId\` (\`clearParent: true\` returns to root; self/descendant cycles are rejected; deleting a parent deletes its whole subtree leaf-first).
+- Format wiki docs in outline style: top-level bold bullet points (\`- **Topic**\`) with indented explanations underneath (\`  - Explanation...\`).
+- Links must resolve inside KanbanFlow: internal pages use \`/project/{projectId}?view=docs&doc={docId}\`, same-page anchors use GitHub-style \`#heading-slug\`, and local assets under \`LocalDocsRootPath\` use \`/api/projects/{projectId}/docs/assets/{encodedRelPath}\`.
+
+5. EXTERNAL SYNC (AZURE DEVOPS / GITHUB)
+- \`sync_project(projectId, actor?)\` pulls work items, attachments, images, and history according to Project Settings. Sync is read-only inbound unless outbound sync is explicitly implemented and requested; local tasks without an external link are never pushed outbound.
+
+6. IDEA INBOX, VISUAL WORKSPACES, REQUEST WORKFLOWS & MEMORY
+- Ideas: capture and triage via \`create_idea\`, \`list_ideas\` (1..500), \`get_idea\`, \`update_idea\`, and \`promote_idea\`.
+- Visual Workspaces: ALWAYS call \`get_workspace_capabilities\` before creating/editing components, placements, or connectors (unknown arguments are rejected). Supply \`operationId\`, \`expectedRevision\`, and \`actor\` on mutations; follow \`nextCursor\` on reads; publish via \`propose_workspace_plan\` -> \`accept_workspace_plan\` -> \`preview_workspace_publication\` -> \`publish_workspace_plan\`.
+- Request Workflows: discover with \`list_requests\`, \`get_request_context\`, and \`get_task_workflow\`; mutate via \`workflow_command\` with \`actor\`, a unique idempotency \`key\`, and \`requestId\` + \`expectedVersion\` after the initial four creation operations.
+- Knowledge-Graph Memory: \`read_graph\` caps at 900 current entities; prefer \`search_nodes\` (k 1..100) or \`open_nodes\` for targeted lookups, and mutate with \`create_entities\`, \`create_relations\`, \`add_observations\`, and \`delete_*\`.`;
+
+const GUIDE_SECTIONS = {
+  rules: `## Core Operating Rules & Conventions
+- **Human Attribution (\`actor\`)**
+  - Pass the human owner's name (for example \`"Joel Fuller"\`) in \`actor\` whenever editing tasks, status, comments, wiki docs, workflows, workspaces, or sync; never attribute client/board notes as AI when working as the user's assistant.
+- **Authoritative State**
+  - KanbanFlow is the source of truth for board tasks, acceptance criteria, project memory, workflows, and wiki docs.
+- **Valid Enum Names**
+  - WorkStatus: \`Backlog\`, \`Todo\`, \`InProgress\`, \`Review\`, \`Done\`
+  - TaskPriority: \`Low\`, \`Medium\`, \`High\`, \`Critical\`
+  - CommentType: \`Note\`, \`Decision\`, \`Question\`, \`Blocked\`, \`Handoff\`, \`Verification\`, \`Comment\`
+  - IdeaStatus: \`New\`, \`Triaging\`, \`Promoted\`, \`Archived\`, \`Rejected\``,
+
+  board: `## Board, Tasks, Acceptance Criteria, Claims & Activity
+- **Orientation & Ranking**
+  - \`list_projects\`, \`get_project\`, \`get_project_context(projectId)\`, \`get_project_board(projectId)\`, \`get_next_tasks(projectId, limit?)\` (clamped 1..50).
+- **Task & Hierarchy Mutations**
+  - \`create_feature\`, \`create_task\`, \`update_task\`, \`reassign_task\`, \`delete_task\`, \`create_subtask\`, \`create_dependency\`, \`project_github_issue\`.
+- **Definition of Done & Acceptance Criteria**
+  - \`list_acceptance_criteria\`, \`create_acceptance_criterion\` (<= 1000 chars), \`update_acceptance_criterion\`, \`mark_acceptance_criterion_done\`. Tasks with open criteria require completion or an explicit \`overrideReason\` in \`update_task_status\`.
+- **Claims, Comments & Activity**
+  - \`claim_task\`, \`release_task\`, \`add_task_comment\`, \`list_project_activity\`, \`list_task_activity\`.`,
+
+  wiki: `## Project Wiki Documentation & Visual Assets
+- **Wiki Tools**
+  - \`list_project_docs(projectId)\`, \`get_project_doc(projectId, docId)\`, \`create_project_doc\`, \`update_project_doc\`, \`delete_project_doc\`.
+- **Folders, Sub-folders & Sub-pages**
+  - Set \`isFolder: true\` for folders, nest any folder or page using \`parentDocumentId\`, pass \`clearParent: true\` to move back to root, and note \`delete_project_doc\` removes the entire nested subtree leaf-first.
+- **Outline Format & Links**
+  - Author wiki docs in scannable outline format: bold outline bullets (\`- **Topic**\`) with indented explanations (\`  - Explanation...\`).
+  - Use \`/project/{projectId}?view=docs&doc={docId}\`, \`#heading-slug\`, or \`/api/projects/{projectId}/docs/assets/{encodedRelPath}\`. Never leave raw relative paths or \`file:///\` links.`,
+
+  sync: `## External Work Tracker Synchronization (\`sync_project\`)
+- Call \`sync_project(projectId, actor?)\` to pull Azure DevOps / GitHub items, attachments, images, and history according to Project Settings.
+- Sync is strictly inbound unless outbound sync is explicitly requested and built; locally created tasks without an external link are never touched or pushed outbound.`,
+
+  workspaces: `## Idea & Project Workspaces
+- Call \`get_workspace_capabilities\` before creating/editing components, placements, or connectors (unknown arguments are rejected).
+- Supply \`operationId\`, \`expectedRevision\`, and \`actor\` on mutations; follow \`nextCursor\` on \`list_workspaces\`, \`list_workspace_components\`, and \`get_workspace_changes\`.
+- Publish accepted plans via \`propose_workspace_plan\` -> \`accept_workspace_plan\` -> \`link_workspace_project\` / \`create_workspace_project\` -> \`preview_workspace_publication\` -> \`publish_workspace_plan\`.`,
+
+  workflows: `## Request Workflows
+- Read with \`list_requests\`, \`get_request_context\`, and \`get_task_workflow\`.
+- Mutate with \`workflow_command\`: always pass \`actor\` and unique \`key\`, plus \`requestId\` and \`expectedVersion\` after the initial four operations (\`capture\`, \`adopt_idea\`, \`create_project\`, \`register_repository\`).`,
+
+  ideas: `## Idea Inbox
+- Manage ideas via \`create_idea\`, \`list_ideas\` (limit 1..500), \`get_idea\`, \`update_idea\` (\`New\`, \`Triaging\`, \`Archived\`, \`Rejected\`), and \`promote_idea\`.`,
+
+  memory: `## Knowledge-Graph Memory
+- Read with \`read_graph\` (capped at 900 current entities), \`search_nodes\` (hybrid BM25 + semantic, k 1..100), and \`open_nodes\`.
+- Mutate with \`create_entities\`, \`create_relations\` (active voice), \`add_observations\`, \`delete_entities\`, \`delete_observations\`, and \`delete_relations\`.`
+};
+
+function getGuideContent(rawTopic) {
+  const normalized = typeof rawTopic === "string" && rawTopic.trim().length > 0
+    ? rawTopic.trim().toLowerCase()
+    : "all";
+
+  if (normalized === "all") {
+    const sections = ["rules", "board", "wiki", "sync", "workspaces", "workflows", "ideas", "memory"]
+      .map(key => GUIDE_SECTIONS[key]);
+    return {
+      topic: "all",
+      guide: [
+        "# KanbanFlow MCP Server Guide",
+        "",
+        "Use KanbanFlow as the single authoritative source of truth for boards, wiki docs, workspaces, request workflows, ideas, and knowledge-graph memory.",
+        "",
+        ...sections.flatMap(sec => [sec, ""])
+      ].join("\n").trim(),
+      availableTopics: AVAILABLE_GUIDE_TOPICS
+    };
+  }
+
+  if (Object.hasOwn(GUIDE_SECTIONS, normalized)) {
+    return {
+      topic: normalized,
+      guide: GUIDE_SECTIONS[normalized],
+      availableTopics: AVAILABLE_GUIDE_TOPICS
+    };
+  }
+
+  throw new McpError(-32602, `Unknown guide topic '${rawTopic}'. Valid topics: ${AVAILABLE_GUIDE_TOPICS.join(", ")}.`);
+}
+
 const tools = [
   ...workspaceReadTools,
   ...workspaceWriteTools,
@@ -315,6 +439,7 @@ const tools = [
         },
         assignee: { type: "string", description: "Optional free-text assignee label." },
         sortOrder: { type: "number", description: "Optional finite task rank within the column; may be fractional." },
+        completionOrder: { type: "number", description: "Optional finite execution/completion order rank (decoupled from board sortOrder)." },
         actor: { type: "string", description: "Optional actor label recorded in the audit trail (default 'mcp-agent')." }
       },
       required: ["featureId", "name"]
@@ -340,7 +465,9 @@ const tools = [
           description: "New priority."
         },
         assignee: { type: ["string", "null"], description: "Assignee label: omit or null to preserve, empty/whitespace to clear, non-empty text to replace." },
-        sortOrder: { type: "number", description: "New finite task rank within the column; may be fractional." }
+        sortOrder: { type: "number", description: "New finite task rank within the column; may be fractional." },
+        completionOrder: { type: "number", description: "Optional finite execution/completion order rank (decoupled from board sortOrder)." },
+        clearCompletionOrder: { type: "boolean", description: "Set true to clear explicit completionOrder back to automatic dependency ordering." }
       },
       required: ["taskId", "name"]
     }
@@ -858,6 +985,102 @@ const tools = [
       },
       required: ["names"]
     }
+  },
+  {
+    name: "get_kanbanflow_guide",
+    description: "Read the complete KanbanFlow MCP onboarding guide and operating rules, or pass a focused topic (all, board, wiki, sync, workspaces, workflows, ideas, memory, rules).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        topic: { type: "string", description: "Optional topic filter: all | board | wiki | sync | workspaces | workflows | ideas | memory | rules (defaults to 'all')." }
+      }
+    }
+  },
+  {
+    name: "sync_project",
+    description: "Synchronize external work items (Azure DevOps or GitHub) into the project's local Kanban board according to its Project Settings. Locally created tasks without an external link are never pushed outbound.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "integer", minimum: 1, description: "Project id (from list_projects)." },
+        actor: { type: "string", description: "Optional actor label recorded in the audit trail (default 'mcp-agent')." }
+      },
+      required: ["projectId"]
+    }
+  },
+  {
+    name: "list_project_docs",
+    description: "List all wiki documentation pages and folders in a project ordered by pinned status and sort order.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "integer", minimum: 1, description: "Project id." }
+      },
+      required: ["projectId"]
+    }
+  },
+  {
+    name: "get_project_doc",
+    description: "Read the full Markdown content and metadata of one project wiki documentation page or folder.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "integer", minimum: 1, description: "Project id." },
+        docId: { type: "integer", minimum: 1, description: "Document or folder id." }
+      },
+      required: ["projectId", "docId"]
+    }
+  },
+  {
+    name: "create_project_doc",
+    description: "Create a new Markdown wiki documentation page or folder (optionally nested under parentDocumentId).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "integer", minimum: 1, description: "Project id." },
+        title: { type: "string", description: "Page or folder title (required, <= 200 chars)." },
+        category: { type: "string", description: "Optional category label." },
+        content: { type: "string", description: "Markdown body or folder overview notes." },
+        isPinned: { type: "boolean", description: "Pin to Quick Links in the wiki sidebar." },
+        parentDocumentId: { type: "integer", minimum: 1, description: "Optional parent folder or page id for nesting." },
+        isFolder: { type: "boolean", description: "True to create a folder; false to create a page." },
+        actor: { type: "string", description: "Optional actor label recorded in UpdatedBy and the audit trail." }
+      },
+      required: ["projectId", "title"]
+    }
+  },
+  {
+    name: "update_project_doc",
+    description: "Update an existing project wiki page/folder (title, category, markdown content, pinned state, parent folder/page, or folder flag). Omitted fields stay unchanged.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "integer", minimum: 1, description: "Project id." },
+        docId: { type: "integer", minimum: 1, description: "Document or folder id to update." },
+        title: { type: "string", description: "Optional updated title." },
+        category: { type: "string", description: "Optional updated category." },
+        content: { type: "string", description: "Optional updated Markdown body." },
+        isPinned: { type: "boolean", description: "Optional updated pin state." },
+        parentDocumentId: { type: "integer", minimum: 0, description: "Optional parent folder/page id (0 clears parent)." },
+        clearParent: { type: "boolean", description: "True to move the page or folder back to project wiki root." },
+        isFolder: { type: "boolean", description: "Optional folder flag update." },
+        actor: { type: "string", description: "Optional actor label recorded in UpdatedBy and the audit trail." }
+      },
+      required: ["projectId", "docId"]
+    }
+  },
+  {
+    name: "delete_project_doc",
+    description: "Delete a project wiki documentation page or folder (and any nested sub-folders/sub-pages inside it leaf-first).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "integer", minimum: 1, description: "Project id." },
+        docId: { type: "integer", minimum: 1, description: "Document or folder id to delete." },
+        actor: { type: "string", description: "Optional actor label recorded in the audit trail." }
+      },
+      required: ["projectId", "docId"]
+    }
   }
 ];
 
@@ -1081,13 +1304,73 @@ async function handleMessage(message) {
     if (!shouldRespond) return;
     writeResult(id, {
       protocolVersion: negotiateProtocolVersion(message?.params?.protocolVersion),
-      capabilities: { tools: {} },
-      serverInfo: { name: "kanbanflow-mcp", version: "0.1.0" }
+      capabilities: { tools: {}, resources: {} },
+      serverInfo: { name: "kanbanflow-mcp", version: "0.1.0" },
+      instructions: SERVER_INSTRUCTIONS
     });
     return;
   }
 
   if (method === "notifications/initialized") {
+    return;
+  }
+
+  if (method === "resources/list") {
+    if (!shouldRespond) return;
+    writeResult(id, {
+      resources: [
+        {
+          uri: "kanbanflow://guide",
+          name: "kanbanflow_guide",
+          title: "KanbanFlow MCP Complete Guide",
+          description: "Complete onboarding handbook covering all KanbanFlow MCP features, workflows, schemas, wiki formatting, and operating rules.",
+          mimeType: "text/markdown"
+        }
+      ]
+    });
+    return;
+  }
+
+  if (method === "resources/templates/list") {
+    if (!shouldRespond) return;
+    writeResult(id, {
+      resourceTemplates: [
+        {
+          uriTemplate: "kanbanflow://guide/{topic}",
+          name: "kanbanflow_guide_topic",
+          title: "KanbanFlow MCP Topic Guide",
+          description: "Focused KanbanFlow MCP guide section: board, wiki, sync, workspaces, workflows, ideas, memory, or rules.",
+          mimeType: "text/markdown"
+        }
+      ]
+    });
+    return;
+  }
+
+  if (method === "resources/read") {
+    if (!shouldRespond) return;
+    const uri = params?.uri;
+    if (typeof uri !== "string" || !uri.startsWith("kanbanflow://guide")) {
+      throw new McpError(-32602, `Unknown resource URI '${uri}'. Expected 'kanbanflow://guide' or 'kanbanflow://guide/{topic}'.`);
+    }
+    const suffix = uri === "kanbanflow://guide"
+      ? "all"
+      : uri.startsWith("kanbanflow://guide/")
+        ? decodeURIComponent(uri.slice("kanbanflow://guide/".length))
+        : null;
+    if (suffix === null) {
+      throw new McpError(-32602, `Unknown resource URI '${uri}'. Expected 'kanbanflow://guide' or 'kanbanflow://guide/{topic}'.`);
+    }
+    const content = getGuideContent(suffix);
+    writeResult(id, {
+      contents: [
+        {
+          uri,
+          mimeType: "text/markdown",
+          text: content.guide
+        }
+      ]
+    });
     return;
   }
 
@@ -1326,6 +1609,7 @@ async function callTool(toolName, args) {
           priority: optionalString(args, "priority"),
           assignee: optionalNonEmptyString(args, "assignee"),
           sortOrder: optionalFiniteNumber(args, "sortOrder"),
+          completionOrder: optionalFiniteNumber(args, "completionOrder"),
           // Actor is optional and defaults to "mcp-agent", mirroring the native tool (F2 parity fix).
           actor: optionalString(args, "actor")?.trim() || "mcp-agent"
         }
@@ -1343,7 +1627,9 @@ async function callTool(toolName, args) {
           status: optionalString(args, "status"),
           priority: optionalString(args, "priority"),
           assignee: optionalString(args, "assignee"),
-          sortOrder: optionalFiniteNumber(args, "sortOrder")
+          sortOrder: optionalFiniteNumber(args, "sortOrder"),
+          completionOrder: optionalFiniteNumber(args, "completionOrder"),
+          clearCompletionOrder: args.clearCompletionOrder === true ? true : undefined
         }
       });
     case "delete_task": {
@@ -1646,6 +1932,76 @@ async function callTool(toolName, args) {
     case "open_nodes":
       return nativeMcpToolCall(toolName, args);
 
+    case "get_kanbanflow_guide":
+      return getGuideContent(optionalString(args, "topic"));
+
+    case "sync_project":
+      return restJson(`/api/projects/${requiredInt(args, "projectId", { min: 1 })}/sync`, {
+        method: "POST",
+        actor: optionalString(args, "actor")?.trim() || "mcp-agent"
+      });
+
+    case "list_project_docs":
+      return restJson(`/api/projects/${requiredInt(args, "projectId", { min: 1 })}/docs`);
+
+    case "get_project_doc":
+      return restJson(`/api/projects/${requiredInt(args, "projectId", { min: 1 })}/docs/${requiredInt(args, "docId", { min: 1 })}`);
+
+    case "create_project_doc": {
+      const projectId = requiredInt(args, "projectId", { min: 1 });
+      const body = { title: requiredString(args, "title") };
+      const category = optionalString(args, "category");
+      const content = optionalString(args, "content");
+      const isPinned = optionalBool(args, "isPinned");
+      const parentDocumentId = optionalInt(args, "parentDocumentId", { min: 1 });
+      const isFolder = optionalBool(args, "isFolder");
+      if (category !== undefined) body.category = category;
+      if (content !== undefined) body.content = content;
+      if (isPinned !== undefined) body.isPinned = isPinned;
+      if (parentDocumentId !== undefined) body.parentDocumentId = parentDocumentId;
+      if (isFolder !== undefined) body.isFolder = isFolder;
+      return restJson(`/api/projects/${projectId}/docs`, {
+        method: "POST",
+        body,
+        actor: optionalString(args, "actor")?.trim() || "mcp-agent"
+      });
+    }
+
+    case "update_project_doc": {
+      const projectId = requiredInt(args, "projectId", { min: 1 });
+      const docId = requiredInt(args, "docId", { min: 1 });
+      const body = {};
+      const title = optionalString(args, "title");
+      const category = optionalString(args, "category");
+      const content = optionalString(args, "content");
+      const isPinned = optionalBool(args, "isPinned");
+      const parentDocumentId = optionalInt(args, "parentDocumentId", { min: 0 });
+      const clearParent = optionalBool(args, "clearParent");
+      const isFolder = optionalBool(args, "isFolder");
+      if (title !== undefined) body.title = title;
+      if (category !== undefined) body.category = category;
+      if (content !== undefined) body.content = content;
+      if (isPinned !== undefined) body.isPinned = isPinned;
+      if (parentDocumentId !== undefined) body.parentDocumentId = parentDocumentId;
+      if (clearParent !== undefined) body.clearParent = clearParent;
+      if (isFolder !== undefined) body.isFolder = isFolder;
+      return restJson(`/api/projects/${projectId}/docs/${docId}`, {
+        method: "PUT",
+        body,
+        actor: optionalString(args, "actor")?.trim() || "mcp-agent"
+      });
+    }
+
+    case "delete_project_doc": {
+      const projectId = requiredInt(args, "projectId", { min: 1 });
+      const docId = requiredInt(args, "docId", { min: 1 });
+      await restJson(`/api/projects/${projectId}/docs/${docId}`, {
+        method: "DELETE",
+        actor: optionalString(args, "actor")?.trim() || "mcp-agent"
+      });
+      return { id: docId, deleted: true, message: `Deleted document ${docId}.` };
+    }
+
     default:
       throw new McpError(-32601, `Unknown tool: ${toolName}`);
   }
@@ -1796,7 +2152,7 @@ async function restJson(path, options = {}) {
   const timeout = setTimeout(() => controller.abort(), restTimeoutMs);
   const requestOptions = {
     method: options.method || "GET",
-    headers: { Accept: "application/json", "X-KanbanFlow-Actor": auditHeaderActor(options.body?.actor) },
+    headers: { Accept: "application/json", "X-KanbanFlow-Actor": auditHeaderActor(options.actor ?? options.body?.actor) },
     signal: controller.signal
   };
 
