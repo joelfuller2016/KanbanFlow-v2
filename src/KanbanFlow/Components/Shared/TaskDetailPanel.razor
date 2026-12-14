@@ -1690,14 +1690,8 @@
     private string? CurrentFeatureName => Task?.Feature?.Name
         ?? Features?.FirstOrDefault(f => f.Id == Task?.FeatureId)?.Name;
 
-    private static string GetPriorityBadgeClass(TaskPriority priority) => priority switch
-    {
-        TaskPriority.Critical => "badge text-bg-danger",
-        TaskPriority.High => "badge text-bg-warning",
-        TaskPriority.Medium => "badge text-bg-light border text-dark",
-        TaskPriority.Low => "badge text-bg-light border text-secondary",
-        _ => "badge text-bg-light border text-dark"
-    };
+    private static string GetPriorityBadgeClass(TaskPriority priority) =>
+        TaskVisuals.PriorityBadgeClass(priority);
 
     private static string GetStatusDisplayName(WorkStatus status) => status switch
     {

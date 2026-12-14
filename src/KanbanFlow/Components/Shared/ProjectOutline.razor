@@ -104,10 +104,11 @@
     @{
         var rootFeatures = Project.Features.Where(f => f.ParentFeatureId == null).OrderBy(f => f.SortOrder).ToList();
         var taskStatusById = BuildTaskStatusLookup();
+        var phaseColors = FeaturePhaseColors ?? TaskVisuals.BuildFeaturePhaseColors(Project.Features);
     }
     @foreach (var rootFeature in rootFeatures)
     {
-        @RenderFeatureNode(rootFeature, 0, taskStatusById)
+        @RenderFeatureNode(rootFeature, 0, taskStatusById, phaseColors)
     }
 
     @if (Project.Features.Count == 0)
@@ -151,6 +152,7 @@
     [Parameter] public EventCallback<Subtask> OnToggleOutlineSubtask { get; set; }
     [Parameter] public EventCallback OnCloseOutline { get; set; }
     [Parameter] public IReadOnlyDictionary<int, int>? CompletionRanks { get; set; }
+    [Parameter] public IReadOnlyDictionary<int, string>? FeaturePhaseColors { get; set; }
     [Parameter] public string OrderMode { get; set; } = "completion";
     [Parameter] public EventCallback<string> OnOrderModeChanged { get; set; }
 
@@ -207,15 +209,20 @@
         return (done, total);
     }
 
-    private RenderFragment RenderFeatureNode(Feature feature, int depth, IReadOnlyDictionary<int, WorkStatus> taskStatusById) => __builder =>
+    private RenderFragment RenderFeatureNode(
+        Feature feature,
+        int depth,
+        IReadOnlyDictionary<int, WorkStatus> taskStatusById,
+        IReadOnlyDictionary<int, string> phaseColors) => __builder =>
     {
         var (doneCount, totalCount) = GetFeatureTaskCounts(feature);
         var isExpanded = ExpandedFeatures.Contains(feature.Id);
         var childFeatures = Project.Features.Where(f => f.ParentFeatureId == feature.Id).OrderBy(f => f.SortOrder).ToList();
         var hasChildren = childFeatures.Count > 0 || feature.Tasks.Count > 0;
         var progressPct = totalCount > 0 ? (int)(100.0 * doneCount / totalCount) : 0;
+        var phaseColor = ResolvePhaseColor(feature.Id, phaseColors);
 
-        <div @key="feature.Id" class="@RowClass(OutlineItemKind.Feature, feature.Id)" style="border-left: 4px solid @GetDepthColor(depth); cursor: pointer;"
+        <div @key="feature.Id" class="@RowClass(OutlineItemKind.Feature, feature.Id)" style="border-left: 4px solid @phaseColor; cursor: pointer;"
              data-testid="outline-feature-@feature.Id" data-outline-feature-id="@feature.Id" data-outline-feature-ids="@GetFeatureSubtreeIdsCsv(feature)"
              @onclick="() => OnOpenEditFeature.InvokeAsync(feature)">
             <div class="card-body outline-row-body">
@@ -243,7 +250,7 @@
                             @onclick="() => OnOpenEditFeature.InvokeAsync(feature)"
                             @onclick:stopPropagation="true"
                             aria-label="Edit feature @feature.Name" aria-current="@Current(OutlineItemKind.Feature, feature.Id)">
-                        <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="@GetDepthColor(depth)" class="me-1 flex-shrink-0" viewBox="0 0 16 16">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="@phaseColor" class="me-1 flex-shrink-0" viewBox="0 0 16 16">
                             <path d="M1 3.5A1.5 1.5 0 0 1 2.5 2h2.764c.958 0 1.76.56 2.311 1.184C7.985 3.648 8.48 4 9 4h4.5A1.5 1.5 0 0 1 15 5.5v7a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 1 12.5z"/>
                         </svg>
                         <span class="outline-feature-title fw-medium text-truncate" title="@feature.Name">@feature.Name</span>
@@ -293,7 +300,7 @@
                    refused toggle leaves Status unchanged, Blazor emits no DOM update, and the
                    user's click stands on a task that is not Done. *@
                 <div class="@RowClass(OutlineItemKind.Task, task.Id)" @key="(task.Id, CheckboxResetToken)"
-                     style="border-left: 3px solid @GetDepthColor(depth + 1); @(taskIsDone && !IsSelected(OutlineItemKind.Task, task.Id) ? "opacity: 0.6;" : "") cursor: pointer;"
+                     style="border-left: 3px solid @phaseColor; @(taskIsDone && !IsSelected(OutlineItemKind.Task, task.Id) ? "opacity: 0.6;" : "") cursor: pointer;"
                      data-testid="outline-task-@task.Id" data-task-id="@task.Id"
                      data-preview-title="@task.Name"
                      data-preview-status="@FormatStatusLabel(task.Status)"
@@ -302,6 +309,7 @@
                      data-preview-priority-key="@task.Priority.ToString().ToLowerInvariant()"
                      data-preview-owner="@(string.IsNullOrWhiteSpace(task.Assignee) ? "Unassigned" : task.Assignee)"
                      data-preview-feature="@feature.Name"
+                     data-preview-phase-color="@phaseColor"
                      data-preview-step="@(completionStep.HasValue ? $"#{completionStep.Value}" : "")"
                      data-preview-blockers="@incompleteBlockerCount"
                      data-preview-excerpt="@OutlinePreviewFormatter.BuildExcerpt(task.Description)"
@@ -349,7 +357,7 @@
                                     @onclick:stopPropagation="true"
                                     aria-label="Open task details for @task.Name" aria-current="@Current(OutlineItemKind.Task, task.Id)"
                                     title="@task.Name"><span class="outline-task-title-text">@task.Name</span></button>
-                            <span class="ms-1 @GetPriorityBadgeClass(task.Priority) outline-priority-pill flex-shrink-0"
+                            <span class="ms-1 @TaskVisuals.PriorityBadgeClass(task.Priority) outline-priority-pill flex-shrink-0"
                                   title="Priority: @task.Priority"
                                   aria-label="Priority @task.Priority">@FormatPriorityShort(task.Priority)</span>
                             <button type="button" class="outline-action-btn ms-1"
@@ -373,7 +381,7 @@
                     var rootSubtasks = task.Subtasks.Where(s => s.ParentSubtaskId == null).OrderBy(s => s.SortOrder).ToList();
                     @foreach (var subtask in rootSubtasks)
                     {
-                        @RenderOutlineSubtask(subtask, task, depth + 2)
+                        @RenderOutlineSubtask(subtask, task, phaseColor)
                     }
                 }
             }
@@ -381,17 +389,17 @@
 
             @foreach (var child in childFeatures)
             {
-                @RenderFeatureNode(child, depth + 1, taskStatusById)
+                @RenderFeatureNode(child, depth + 1, taskStatusById, phaseColors)
             }
         }
     };
 
-    private RenderFragment RenderOutlineSubtask(Subtask subtask, TaskItem parentTask, int depth) => __builder =>
+    private RenderFragment RenderOutlineSubtask(Subtask subtask, TaskItem parentTask, string phaseColor) => __builder =>
     {
         var children = parentTask.Subtasks.Where(s => s.ParentSubtaskId == subtask.Id).OrderBy(s => s.SortOrder).ToList();
         var hasChildren = children.Count > 0;
 
-        <div @key="subtask.Id" class="@RowClass(OutlineItemKind.Subtask, subtask.Id)" style="border-left: 3px solid @GetDepthColor(depth); @(subtask.Completed && !IsSelected(OutlineItemKind.Subtask, subtask.Id) ? "opacity: 0.6;" : "") cursor: pointer;"
+        <div @key="subtask.Id" class="@RowClass(OutlineItemKind.Subtask, subtask.Id)" style="border-left: 3px solid @phaseColor; @(subtask.Completed && !IsSelected(OutlineItemKind.Subtask, subtask.Id) ? "opacity: 0.6;" : "") cursor: pointer;"
              data-testid="outline-subtask-@subtask.Id" @onclick="() => OnOpenSubtask.InvokeAsync(subtask)">
             <div class="card-body outline-subtask-body">
                 <div class="d-flex align-items-center">
@@ -439,7 +447,7 @@
 
         @foreach (var child in children)
         {
-            @RenderOutlineSubtask(child, parentTask, depth + 1)
+            @RenderOutlineSubtask(child, parentTask, phaseColor)
         }
     };
 
@@ -504,15 +512,6 @@
         _ => priority.ToString()
     };
 
-    private static string GetPriorityBadgeClass(TaskPriority priority) => priority switch
-    {
-        TaskPriority.Low => "badge bg-secondary",
-        TaskPriority.Medium => "badge bg-warning text-dark",
-        TaskPriority.High => "badge bg-orange text-white",
-        TaskPriority.Critical => "badge bg-danger",
-        _ => "badge bg-secondary"
-    };
-
-    private static readonly string[] DepthColors = ["#0d6efd", "#0dcaf0", "#6f42c1", "#fd7e14", "#d63384"];
-    private static string GetDepthColor(int depth) => DepthColors[depth % DepthColors.Length];
+    private static string ResolvePhaseColor(int featureId, IReadOnlyDictionary<int, string> phaseColors) =>
+        phaseColors.TryGetValue(featureId, out var color) ? color : TaskVisuals.DefaultPhaseColor;
 }

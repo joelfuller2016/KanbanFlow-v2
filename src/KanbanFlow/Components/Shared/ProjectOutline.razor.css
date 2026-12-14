@@ -39,9 +39,9 @@
     font-variant-numeric: tabular-nums;
     padding: .08rem .28rem;
     border-radius: .2rem;
-    background-color: #eef2ff;
-    color: #3730a3;
-    border: 1px solid #c7d2fe;
+    background-color: #f1f5f9;
+    color: #334155;
+    border: 1px solid #cbd5e1;
     line-height: 1.25;
 }
 
@@ -73,11 +73,19 @@
     padding: 2px;
 }
 
+.outline-item {
+    transition: box-shadow 0.14s ease, transform 0.14s ease, background-color 0.14s ease;
+}
+
+.outline-item:hover,
 .outline-item.is-board-linked {
-    background-color: #eef5ff;
-    outline: 1.5px solid #0d6efd;
-    outline-offset: -1.5px;
-    box-shadow: 0 2px 6px rgba(13, 110, 253, 0.14);
+    background-color: #f1f5f9;
+    outline: 2px solid #334155;
+    outline-offset: -2px;
+    box-shadow: 0 8px 20px rgba(15, 23, 42, 0.22), 0 3px 8px rgba(15, 23, 42, 0.12);
+    transform: translateY(-1px);
+    position: relative;
+    z-index: 2;
 }
 
 .outline-item.is-selected {

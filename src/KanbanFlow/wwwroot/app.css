@@ -28,8 +28,8 @@ a, .btn-link {
    everywhere else. The two are never adjacent, so this is exactly the status quo, not a new bug. */
 :root {
     --kf-prio-low: #6c757d;                   /* = Bootstrap $gray-600, matches .bg-secondary */
-    --kf-prio-medium: #ffc107;                /* = Bootstrap $warning,  matches .bg-warning   */
-    --kf-prio-high: #c2410c;                  /* deep orange; white text 5.2:1 — WCAG AA ✅    */
+    --kf-prio-medium: #0d6efd;                /* = Bootstrap $primary,  matches .bg-primary   */
+    --kf-prio-high: #ffc107;                  /* = Bootstrap $warning,  matches .bg-warning   */
     --kf-prio-critical: #dc3545;              /* = Bootstrap $danger,   matches .bg-danger    */
     --kf-prio-none: var(--bs-border-color);   /* no priority set: the slot stays, the meaning goes */
 
@@ -220,17 +220,20 @@ h1:focus {
 
 /* ── Outline <-> Board cross-highlight & floating preview card ── */
 .board-card.is-outline-linked {
-    background-color: #f0f6ff;
-    border-color: #0d6efd;
-    box-shadow: 0 0 0 2.5px rgba(13, 110, 253, 0.35), 0 0.45rem 1rem rgba(13, 110, 253, 0.16);
-    transform: translateY(-1px);
-    z-index: 2;
+    background-color: #f4f8ff;
+    border: 2.5px solid var(--kf-card-phase-color, #0d6efd);
+    border-left-width: 7px !important;
+    box-shadow: 0 0 0 2px var(--kf-card-phase-color, #0d6efd), 0 14px 30px rgba(15, 23, 42, 0.28), 0 4px 12px rgba(15, 23, 42, 0.16);
+    transform: translateY(-2px);
+    position: relative;
+    z-index: 3;
 }
 
 .board-card.is-outline-feature-linked {
-    background-color: #f6faff;
-    border-color: rgba(13, 110, 253, 0.5);
-    box-shadow: 0 0 0 1.5px rgba(13, 110, 253, 0.22);
+    background-color: #f8fafc;
+    border: 2px solid var(--kf-card-phase-color, #0d6efd);
+    border-left-width: 6px !important;
+    box-shadow: 0 8px 20px rgba(15, 23, 42, 0.18);
 }
 
 .outline-hover-preview {
@@ -240,21 +243,15 @@ h1:focus {
     max-width: calc(100vw - 24px);
     background: #ffffff;
     color: #1f2937;
-    border: 1px solid #cbd5e1;
-    border-left: 4px solid #0d6efd;
+    border: 1px solid #94a3b8;
+    border-left: 5px solid var(--kf-preview-phase-color, #0d6efd);
     border-radius: 8px;
     padding: 10px 12px;
-    box-shadow: 0 10px 28px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(15, 23, 42, 0.08);
+    box-shadow: 0 24px 48px -6px rgba(15, 23, 42, 0.36), 0 12px 24px -4px rgba(15, 23, 42, 0.22), 0 0 0 1px rgba(15, 23, 42, 0.08);
     pointer-events: none;
     font-size: 0.82rem;
     line-height: 1.4;
 }
-
-.outline-hover-preview[data-status-key="done"] { border-left-color: #198754; }
-.outline-hover-preview[data-status-key="inprogress"],
-.outline-hover-preview[data-status-key="review"] { border-left-color: #0d6efd; }
-.outline-hover-preview[data-status-key="todo"] { border-left-color: #d97706; }
-.outline-hover-preview[data-status-key="backlog"] { border-left-color: #6c757d; }
 
 .outline-hover-preview-badges {
     display: flex;
@@ -266,25 +263,22 @@ h1:focus {
 
 .outline-hover-badge {
     display: inline-block;
-    padding: 1px 6px;
+    padding: 1px 7px;
     border-radius: 999px;
     font-size: 0.68rem;
     font-weight: 600;
     line-height: 1.35;
 }
 
-.outline-hover-badge-step { background: #eef2ff; color: #3730a3; border: 1px solid #c7d2fe; }
-.outline-hover-badge-status.status-done { background: #d1fae5; color: #065f46; }
-.outline-hover-badge-status.status-inprogress,
-.outline-hover-badge-status.status-review { background: #dbeafe; color: #1e40af; }
-.outline-hover-badge-status.status-todo { background: #fef3c7; color: #92400e; }
-.outline-hover-badge-status.status-backlog { background: #e2e8f0; color: #334155; }
+.outline-hover-badge-step { background: #f1f5f9; color: #1e293b; border: 1px solid #cbd5e1; }
+.outline-hover-badge-status { background: #f8fafc; color: #334155; border: 1px solid #cbd5e1; }
 
-.outline-hover-badge-priority.priority-critical { background: #fee2e2; color: #991b1b; }
-.outline-hover-badge-priority.priority-high { background: #ffedd5; color: #9a3412; }
-.outline-hover-badge-priority.priority-medium { background: #fef9c3; color: #854d0e; }
-.outline-hover-badge-priority.priority-low { background: #f1f5f9; color: #475569; }
-.outline-hover-badge-blocked { background: #dc2626; color: #ffffff; }
+.outline-hover-badge-priority { margin-left: auto; }
+.outline-hover-badge-priority.priority-critical { background: #dc2626; color: #ffffff; }
+.outline-hover-badge-priority.priority-high { background: #ffc107; color: #1e293b; }
+.outline-hover-badge-priority.priority-medium { background: #0d6efd; color: #ffffff; }
+.outline-hover-badge-priority.priority-low { background: #6c757d; color: #ffffff; }
+.outline-hover-badge-blocked { background: #e2e8f0; color: #334155; border: 1px solid #94a3b8; }
 
 .outline-hover-preview-title {
     font-weight: 700;
@@ -339,6 +333,9 @@ h1:focus {
     body:has(.kanban-ghost) .board-card.is-outline-linked,
     body:has(.kanban-ghost) .board-card.is-outline-feature-linked {
         transform: none;
+        border-width: var(--bs-card-border-width, 1px);
+        border-color: var(--bs-card-border-color, rgba(0, 0, 0, .175));
+        border-left-width: 4px !important;
         box-shadow: 0 .125rem .25rem rgba(0, 0, 0, .075);
         background-color: #ffffff;
         transition: none;
@@ -346,12 +343,43 @@ h1:focus {
 }
 
 .board-card-blocked {
-    background: #fff7f7;
-    box-shadow: 0 .125rem .25rem rgba(220, 53, 69, .18);
+    background: #f8fafc;
+    box-shadow: 0 .125rem .25rem rgba(15, 23, 42, .10);
+}
+
+.board-card-step-pill {
+    background-color: #f1f5f9;
+    color: #1e293b;
+    border: 1px solid #cbd5e1;
+    font-size: .66rem;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    padding: .16em .52em;
+    line-height: 1.2;
+}
+
+.board-card-priority-pill {
+    font-size: .66rem;
+    font-weight: 700;
+    padding: .2em .55em;
+    line-height: 1.2;
 }
 
 .board-card-blocked-badge {
-    font-size: .65rem;
+    background-color: #e2e8f0;
+    color: #334155;
+    border: 1px solid #94a3b8;
+    font-size: .64rem;
+    font-weight: 600;
+    padding: .16em .5em;
+    line-height: 1.2;
+}
+
+.board-card-phase-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    display: inline-block;
 }
 
 /* #322 phase 3 -- the feature label in a card's meta row. Fixes a SILENT truncation: the label was
@@ -378,19 +406,9 @@ h1:focus {
 .board-card-meta-label {
     flex: 1 1 0;
     min-width: 0;
-    text-align: end;
+    text-align: start;
 
-    /* Italic side bearing -- the half of this bug that a wider box does NOT fix, and the reason the
-       first attempt at it still rendered "Dashboarc". `text-align: end` seats the final glyph's
-       ADVANCE box flush against the clip edge (measured headroom: exactly 0.000px on every short
-       label). The label is `fst-italic`, and a slanted glyph's INK leans past its own advance width,
-       so the overhang is the part that gets clipped -- which is why the artefact looks like a
-       different letter ("d" -> "c") rather than a missing one, and why Range/scrollWidth both report
-       "nothing is overflowing". Those APIs measure advances; the rasteriser paints ink.
-
-       .15em ~= tan(12deg) x cap-height, i.e. the overhang a standard oblique actually produces. In
-       em so it tracks the font-size instead of decaying into a px hack if the type scale changes.
-       Costs 1.7px of trailing space at the current .7rem and buys back the whole final glyph. */
+    /* Italic side bearing -- preserve trailing .15em headroom so oblique glyph ink is never clipped. */
     padding-inline-end: .15em;
 }
 
@@ -568,9 +586,9 @@ h1:focus {
    flip (`--bs-body-color`, `--bs-emphasis-color`) would put dark grey on #dc3545 in dark mode
    and silently drop the pair below AA. Computed contrast on the four fixed pairs: Low 4.69:1,
    Medium 12.88:1 (on black), High 5.18:1, Critical 4.53:1 — every one AA for normal text. */
-.kf-next-task-prio[data-priority="Medium"] { background-color: var(--kf-prio-medium); color: var(--bs-black); }
-.kf-next-task-prio[data-priority="High"] { background-color: var(--kf-prio-high); }
-.kf-next-task-prio[data-priority="Critical"] { background-color: var(--kf-prio-critical); }
+.kf-next-task-prio[data-priority="Medium"] { background-color: var(--kf-prio-medium); color: var(--bs-white); }
+.kf-next-task-prio[data-priority="High"] { background-color: var(--kf-prio-high); color: var(--bs-black); }
+.kf-next-task-prio[data-priority="Critical"] { background-color: var(--kf-prio-critical); color: var(--bs-white); }
 
 /* -- recency + claims -- */
 .kf-card-meta {
@@ -1816,21 +1834,21 @@ body.kanban-resizing-columns * {
 }
 
 .board-card-assignee {
-    background-color: var(--bs-primary-bg-subtle);
-    color: var(--bs-primary-text-emphasis);
-    border: 1px solid var(--bs-primary-border-subtle);
+    background-color: #f1f5f9;
+    color: #334155;
+    border: 1px solid #cbd5e1;
 }
 
 .board-card-unassigned {
-    background-color: var(--bs-secondary-bg);
-    color: var(--bs-secondary-color);
-    border: 1px solid var(--bs-border-color);
+    background-color: #f8fafc;
+    color: #64748b;
+    border: 1px solid #e2e8f0;
 }
 
 .board-card-claimed {
-    background-color: var(--bs-info-bg-subtle);
-    color: var(--bs-info-text-emphasis);
-    border: 1px solid var(--bs-info-border-subtle);
+    background-color: #e2e8f0;
+    color: #1e293b;
+    border: 1px solid #cbd5e1;
 }
 
 /* `overflow` deliberately stays `hidden`. Setting it `visible` to "show everything" un-does the
@@ -1959,8 +1977,9 @@ body.kanban-resizing-columns * {
     font-size: .7rem;
     font-weight: 600;
     text-decoration: none;
-    color: var(--bs-secondary-color, #6c757d);
-    border: 1px solid var(--bs-border-color, #dee2e6);
+    background-color: #f1f5f9;
+    color: #475569;
+    border: 1px solid #cbd5e1;
     border-radius: .25rem;
     padding: .05rem .3rem;
     line-height: 1.4;

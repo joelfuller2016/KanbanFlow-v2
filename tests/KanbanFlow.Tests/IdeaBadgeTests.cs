@@ -5,9 +5,8 @@ namespace KanbanFlow.Tests;
 
 /// <summary>
 /// Real-code tests for the pure <see cref="IdeaBadge"/> mappings used by the Ideas inbox
-/// cards (#180 Phase 4). These assert the exact Bootstrap badge classes — including the
-/// project's custom <c>bg-orange</c> for High priority — so a palette regression is caught
-/// without bUnit (which this repo intentionally does not use).
+/// cards (#180 Phase 4). These assert the exact Bootstrap badge classes — aligned with
+/// <see cref="TaskVisuals"/> where Critical=red, High=yellow, Medium=blue, and Low=gray.
 /// </summary>
 public sealed class IdeaBadgeTests
 {
@@ -35,8 +34,8 @@ public sealed class IdeaBadgeTests
 
     [Theory]
     [InlineData(TaskPriority.Low, "bg-secondary")]
-    [InlineData(TaskPriority.Medium, "bg-warning text-dark")]
-    [InlineData(TaskPriority.High, "bg-orange text-white")]
+    [InlineData(TaskPriority.Medium, "bg-primary")]
+    [InlineData(TaskPriority.High, "bg-warning text-dark")]
     [InlineData(TaskPriority.Critical, "bg-danger")]
     public void PriorityClass_MapsEveryPriority(TaskPriority priority, string expected)
     {
@@ -44,10 +43,13 @@ public sealed class IdeaBadgeTests
     }
 
     [Fact]
-    public void PriorityClass_HighUsesCustomOrangeClass()
+    public void PriorityClass_OnlyCriticalUsesDangerClass()
     {
-        // bg-orange is a project-specific class (Bootstrap has none) defined in app.css.
-        Assert.Contains("bg-orange", IdeaBadge.PriorityClass(TaskPriority.High));
+        Assert.Contains("bg-danger", IdeaBadge.PriorityClass(TaskPriority.Critical));
+        foreach (var nonCritical in new[] { TaskPriority.High, TaskPriority.Medium, TaskPriority.Low })
+        {
+            Assert.DoesNotContain("bg-danger", IdeaBadge.PriorityClass(nonCritical));
+        }
     }
 
     // ── PlanPreview: the Plan chip's tooltip (#282) ───────────────────────────────────────────

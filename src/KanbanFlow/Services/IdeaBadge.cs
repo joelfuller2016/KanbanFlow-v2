@@ -8,8 +8,8 @@ namespace KanbanFlow.Services;
 /// Extracted to a static, side-effect-free class so they can be unit-tested without bUnit (the
 /// project has no bUnit; real-SQLite + Playwright is the sanctioned no-fake test pattern) — which
 /// is the whole reason anything lives here rather than in a <c>.razor</c> <c>@code</c> block, where
-/// it would be unreachable from a test. The High-priority badge uses the project's custom
-/// <c>bg-orange</c> class (Bootstrap has none) defined in <c>wwwroot/app.css</c>.
+/// it would be unreachable from a test. Priority color classes are delegated to
+/// <see cref="TaskVisuals"/> so board cards, the outline, and idea cards share one severity palette.
 /// </summary>
 public static class IdeaBadge
 {
@@ -31,18 +31,12 @@ public static class IdeaBadge
     };
 
     /// <summary>
-    /// Bootstrap badge classes for a <see cref="TaskPriority"/>. Matches the app-wide priority
-    /// palette used by <c>KanbanCard.razor</c> and <c>ProjectOutline.razor</c> so colours are
-    /// consistent everywhere. High uses the project's custom <c>bg-orange</c> (Bootstrap has none).
+    /// Bootstrap badge classes for a <see cref="TaskPriority"/>. Matches the unified app-wide
+    /// severity palette provided by <see cref="TaskVisuals"/> (Critical=red, High=yellow,
+    /// Medium=blue, Low=gray).
     /// </summary>
-    public static string PriorityClass(TaskPriority priority) => priority switch
-    {
-        TaskPriority.Critical => "bg-danger",
-        TaskPriority.High => "bg-orange text-white",
-        TaskPriority.Medium => "bg-warning text-dark",
-        TaskPriority.Low => "bg-secondary",
-        _ => "bg-secondary"
-    };
+    public static string PriorityClass(TaskPriority priority) =>
+        TaskVisuals.PriorityColorClasses(priority);
 
     /// <summary>
     /// The plan's opening line, stripped of markdown chrome and capped, for the Plan chip's tooltip

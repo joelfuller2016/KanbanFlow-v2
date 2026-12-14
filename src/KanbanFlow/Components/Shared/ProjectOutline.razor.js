@@ -163,7 +163,7 @@ export function bindBoardLink(items) {
         const blockerEl = document.createElement('span');
         blockerEl.className = 'outline-hover-badge outline-hover-badge-blocked';
 
-        badges.append(stepEl, statusEl, priorityEl, blockerEl);
+        badges.append(stepEl, statusEl, blockerEl, priorityEl);
 
         const titleEl = document.createElement('div');
         titleEl.className = 'outline-hover-preview-title';
@@ -275,8 +275,14 @@ export function bindBoardLink(items) {
         const excerpt = row.dataset.previewExcerpt || '';
         const owner = row.dataset.previewOwner || 'Unassigned';
         const featureName = row.dataset.previewFeature || '';
+        const phaseColor = row.dataset.previewPhaseColor || '';
 
         pop.setAttribute('data-status-key', statusKey);
+        if (phaseColor) {
+            pop.style.setProperty('--kf-preview-phase-color', phaseColor);
+        } else {
+            pop.style.removeProperty('--kf-preview-phase-color');
+        }
 
         parts.stepEl.hidden = !step;
         parts.stepEl.textContent = step;
