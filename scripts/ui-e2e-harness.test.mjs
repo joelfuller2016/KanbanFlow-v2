@@ -1,15 +1,21 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 
 function runHarness(t, { buildDiagnostic, failBrowser = false } = {}) {
   const worktree = mkdtempSync(join(tmpdir(), "kanbanflow-harness-test-"));
   t.after(() => rmSync(worktree, { recursive: true, force: true }));
-  for (const file of ["ui-e2e.mjs", "project-skip-navigation.browser.mjs"]) {
-    copyFileSync(new URL(file, import.meta.url), join(worktree, file));
+  const scriptsDir = dirname(fileURLToPath(import.meta.url));
+  const files = [
+    "ui-e2e.mjs",
+    ...readdirSync(scriptsDir).filter(file => file.endsWith(".browser.mjs")),
+  ];
+  for (const file of files) {
+    copyFileSync(join(scriptsDir, file), join(worktree, file));
   }
   const env = { ...process.env };
   delete env.SKIP_BUILD;
@@ -77,10 +83,13 @@ test("missing Playwright prints one failure summary and preserves the original e
 
 test("locked build output prints the MSBuild error and a worktree hint", t => {
   const diagnostic = "error MSB3027: access failed. The file is locked by: KanbanFlow (42)";
-  const result = runHarness(t, { buildDiagnostic: diagnostic });
+  const result = runHarness(t, {
+    buildDiagnostic: `warning MSB3026: Could not copy "obj\\KanbanFlow.dll" to "bin\\KanbanFlow.dll".\n${diagnostic}`,
+  });
   const summary = failureSummary(result);
   assert.match(summary, /locked/i);
   assert.match(summary, /worktree/i);
+  assert.ok(!result.stderr.includes("MSB3026"));
   assert.ok(result.stderr.includes(diagnostic));
 });
 

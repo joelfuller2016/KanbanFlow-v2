@@ -696,7 +696,7 @@ function stopApp() {
 
 async function main() {
   const { chromium } = await import("playwright").catch(error => {
-    if (error.code === "ERR_MODULE_NOT_FOUND") {
+    if (error?.code === "ERR_MODULE_NOT_FOUND") {
       throw new Error("Playwright dependencies are unavailable. Run npm ci first.", { cause: error });
     }
     throw error;
