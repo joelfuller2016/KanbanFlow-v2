@@ -326,6 +326,7 @@
                      data-preview-step="@(completionStep.HasValue ? $"#{completionStep.Value}" : "")"
                      data-preview-blockers="@incompleteBlockerCount"
                      data-preview-excerpt="@OutlinePreviewFormatter.BuildExcerpt(task.Description)"
+                     data-preview-steps="@OutlinePreviewFormatter.BuildStepsJson(task.Subtasks)"
                      @onclick="() => OnOpenEditTask.InvokeAsync(task)">
                     <div class="card-body outline-row-body">
                         <div class="d-flex align-items-center">
@@ -428,7 +429,7 @@
              data-parent-task-id="@parentTask.Id"
              data-ancestor-subtask-ids="@ancestorSubtaskCsv"
              data-ancestor-feature-ids="@taskFeatureAncestorsCsv"
-             data-preview-subtask-text="@subtask.Text"
+             data-preview-subtask-text="@OutlinePreviewFormatter.CleanStepText(subtask.Text)"
              data-preview-subtask-done="@(subtask.Completed ? "true" : "false")"
              @onclick="() => OnOpenSubtask.InvokeAsync(subtask)">
             <div class="card-body outline-subtask-body">

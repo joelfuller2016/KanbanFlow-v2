@@ -1,3 +1,5 @@
+using System.Text.Json;
+using KanbanFlow.Models;
 using KanbanFlow.Services;
 
 namespace KanbanFlow.Tests;
@@ -55,5 +57,53 @@ public sealed class OutlinePreviewFormatterTests
 
         Assert.True(truncated.Length <= 60);
         Assert.EndsWith("…", truncated, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void BuildStepsJson_ReturnsOrderedTreeStrippedOfMarkdown()
+    {
+        var subtasks = new List<Subtask>
+        {
+            new() { Id = 2, TaskItemId = 1, Text = "**Step 2:** Verify `staging` health", Completed = true, SortOrder = 2 },
+            new() { Id = 1, TaskItemId = 1, Text = "Step 1: Deploy `alpha` build", Completed = false, SortOrder = 1 },
+            new() { Id = 3, TaskItemId = 1, ParentSubtaskId = 1, Text = "Sub-step 1a: Warm cache", Completed = false, SortOrder = 1 }
+        };
+
+        var json = OutlinePreviewFormatter.BuildStepsJson(subtasks);
+        using var doc = JsonDocument.Parse(json);
+        var arr = doc.RootElement;
+
+        Assert.Equal(3, arr.GetArrayLength());
+        Assert.Equal(1, arr[0].GetProperty("id").GetInt32());
+        Assert.Equal("Step 1: Deploy alpha build", arr[0].GetProperty("text").GetString());
+        Assert.False(arr[0].GetProperty("done").GetBoolean());
+        Assert.Equal(0, arr[0].GetProperty("depth").GetInt32());
+
+        Assert.Equal(3, arr[1].GetProperty("id").GetInt32());
+        Assert.Equal("Sub-step 1a: Warm cache", arr[1].GetProperty("text").GetString());
+        Assert.Equal(1, arr[1].GetProperty("depth").GetInt32());
+
+        Assert.Equal(2, arr[2].GetProperty("id").GetInt32());
+        Assert.Equal("Step 2: Verify staging health", arr[2].GetProperty("text").GetString());
+        Assert.True(arr[2].GetProperty("done").GetBoolean());
+    }
+
+    [Fact]
+    public void BuildStepsJson_HandlesEmptyMaxItemsAndCyclicSubtasksSafely()
+    {
+        Assert.Equal(string.Empty, OutlinePreviewFormatter.BuildStepsJson(null));
+        Assert.Equal(string.Empty, OutlinePreviewFormatter.BuildStepsJson([]));
+        Assert.Equal(string.Empty, OutlinePreviewFormatter.CleanStepText("   "));
+
+        var cyclic = new List<Subtask>
+        {
+            new() { Id = 10, TaskItemId = 1, ParentSubtaskId = 11, Text = "Cycle A", SortOrder = 1 },
+            new() { Id = 11, TaskItemId = 1, ParentSubtaskId = 10, Text = "Cycle B", SortOrder = 2 },
+            new() { Id = 12, TaskItemId = 1, Text = "Root C", SortOrder = 3 }
+        };
+
+        var cappedJson = OutlinePreviewFormatter.BuildStepsJson(cyclic, maxItems: 2);
+        using var doc = JsonDocument.Parse(cappedJson);
+        Assert.Equal(2, doc.RootElement.GetArrayLength());
     }
 }

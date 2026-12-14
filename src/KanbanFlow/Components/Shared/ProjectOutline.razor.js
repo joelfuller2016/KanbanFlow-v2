@@ -207,18 +207,28 @@ export function bindBoardLink(items) {
 
         badges.append(stepEl, statusEl, blockerEl, priorityEl);
 
-        const subtaskEl = document.createElement('div');
-        subtaskEl.className = 'outline-hover-preview-subtask';
-        subtaskEl.setAttribute('data-testid', 'outline-hover-preview-subtask');
-        subtaskEl.hidden = true;
-
-        const titleEl = document.createElement('div');
-        titleEl.className = 'outline-hover-preview-title';
-        titleEl.setAttribute('data-testid', 'outline-hover-preview-title');
-
         const excerptEl = document.createElement('div');
         excerptEl.className = 'outline-hover-preview-excerpt';
         excerptEl.setAttribute('data-testid', 'outline-hover-preview-excerpt');
+
+        const stepsSectionEl = document.createElement('div');
+        stepsSectionEl.className = 'outline-hover-preview-steps';
+        stepsSectionEl.setAttribute('data-testid', 'outline-hover-preview-steps');
+        stepsSectionEl.hidden = true;
+
+        const stepsHeaderEl = document.createElement('div');
+        stepsHeaderEl.className = 'outline-hover-preview-steps-header';
+        stepsHeaderEl.setAttribute('data-testid', 'outline-hover-preview-steps-header');
+
+        const stepsListEl = document.createElement('div');
+        stepsListEl.className = 'outline-hover-preview-steps-list';
+        stepsListEl.setAttribute('data-testid', 'outline-hover-preview-steps-list');
+
+        const stepsMoreEl = document.createElement('div');
+        stepsMoreEl.className = 'outline-hover-preview-steps-more';
+        stepsMoreEl.hidden = true;
+
+        stepsSectionEl.append(stepsHeaderEl, stepsListEl, stepsMoreEl);
 
         const metaEl = document.createElement('div');
         metaEl.className = 'outline-hover-preview-meta';
@@ -232,8 +242,8 @@ export function bindBoardLink(items) {
         boardStateEl.className = 'outline-hover-preview-board-state';
         boardStateEl.setAttribute('data-testid', 'outline-hover-preview-board-state');
 
-        root.append(badges, subtaskEl, titleEl, excerptEl, metaEl, boardStateEl);
-        root._parts = { stepEl, statusEl, priorityEl, blockerEl, subtaskEl, titleEl, excerptEl, metaEl, ownerEl, featureEl, boardStateEl };
+        root.append(badges, titleEl, excerptEl, stepsSectionEl, metaEl, boardStateEl);
+        root._parts = { stepEl, statusEl, priorityEl, blockerEl, titleEl, excerptEl, stepsSectionEl, stepsHeaderEl, stepsListEl, stepsMoreEl, metaEl, ownerEl, featureEl, boardStateEl };
         document.body.appendChild(root);
         popoverEl = root;
         return root;
@@ -303,6 +313,86 @@ export function bindBoardLink(items) {
         pop.style.visibility = 'visible';
     }
 
+    function parseSteps(taskRow, subtaskRow) {
+        const raw = taskRow?.dataset?.previewSteps || '';
+        if (raw) {
+            try {
+                const parsed = JSON.parse(raw);
+                if (Array.isArray(parsed) && parsed.length > 0) {
+                    return parsed;
+                }
+            } catch {
+                // Fall through to single active step if JSON cannot be parsed.
+            }
+        }
+
+        const fallbackText = subtaskRow?.dataset?.previewSubtaskText || '';
+        if (fallbackText) {
+            return [{
+                id: subtaskRow.dataset.subtaskId || 'active',
+                text: fallbackText,
+                done: subtaskRow.dataset.previewSubtaskDone === 'true',
+                depth: 0
+            }];
+        }
+
+        return [];
+    }
+
+    function renderPreviewSteps(parts, steps, activeSubtaskId) {
+        parts.stepsListEl.textContent = '';
+        if (!steps || steps.length === 0) {
+            parts.stepsSectionEl.hidden = true;
+            parts.stepsMoreEl.hidden = true;
+            return;
+        }
+
+        parts.stepsSectionEl.hidden = false;
+        const doneCount = steps.filter(s => s && s.done).length;
+        parts.stepsHeaderEl.textContent = `Steps (${doneCount}/${steps.length})`;
+
+        const MAX_VISIBLE = 5;
+        let start = 0;
+        const activeIndex = activeSubtaskId !== null
+            ? steps.findIndex(s => s && String(s.id) === String(activeSubtaskId))
+            : -1;
+
+        if (activeIndex >= 0 && steps.length > MAX_VISIBLE) {
+            start = Math.max(0, Math.min(activeIndex - Math.floor(MAX_VISIBLE / 2), steps.length - MAX_VISIBLE));
+        }
+
+        const visible = steps.slice(start, start + MAX_VISIBLE);
+        for (const item of visible) {
+            if (!item) continue;
+            const stepItem = document.createElement('div');
+            const isActive = activeSubtaskId !== null && String(item.id) === String(activeSubtaskId);
+            let cls = 'outline-hover-preview-step';
+            if (item.done) cls += ' is-done';
+            if (isActive) cls += ' is-active-step';
+            stepItem.className = cls;
+            stepItem.setAttribute('data-preview-step-id', String(item.id ?? ''));
+            if (isActive) {
+                stepItem.setAttribute('data-active-step', 'true');
+            }
+            const depth = Number.isFinite(item.depth) ? Math.min(item.depth, 3) : 0;
+            if (depth > 0) {
+                stepItem.style.paddingLeft = `${6 + depth * 10}px`;
+            }
+            const mark = item.done ? '\u2713 ' : '\u25cb ';
+            stepItem.textContent = `${mark}${item.text || ''}`;
+            parts.stepsListEl.appendChild(stepItem);
+        }
+
+        const hiddenCount = steps.length - visible.length;
+        if (hiddenCount > 0) {
+            parts.stepsMoreEl.hidden = false;
+            parts.stepsMoreEl.textContent = `+${hiddenCount} more step${hiddenCount === 1 ? '' : 's'}`;
+        } else {
+            parts.stepsMoreEl.hidden = true;
+            parts.stepsMoreEl.textContent = '';
+        }
+    }
+
     function showPopoverForRow(anchorRow, taskRow, taskId, subtaskRow = null) {
         if (!anchorRow.isConnected || !taskRow || !taskRow.isConnected || isDragActive()) return;
         const pop = ensurePopover();
@@ -339,22 +429,14 @@ export function bindBoardLink(items) {
         parts.blockerEl.hidden = blockers <= 0;
         parts.blockerEl.textContent = blockers > 0 ? `${blockers} blocked` : '';
 
-        const subtaskText = subtaskRow?.dataset?.previewSubtaskText || '';
-        if (subtaskText) {
-            const doneMark = subtaskRow.dataset.previewSubtaskDone === 'true' ? '\u2713 ' : '\u25cb ';
-            parts.subtaskEl.textContent = `${doneMark}${subtaskText}`;
-            parts.subtaskEl.hidden = false;
-            activePopoverSubtaskId = subtaskRow.dataset.subtaskId || null;
-        } else {
-            parts.subtaskEl.textContent = '';
-            parts.subtaskEl.hidden = true;
-            activePopoverSubtaskId = null;
-        }
-
         parts.titleEl.textContent = title;
 
         parts.excerptEl.hidden = !excerpt;
         parts.excerptEl.textContent = excerpt;
+
+        const activeSubtaskId = subtaskRow?.dataset?.subtaskId || null;
+        activePopoverSubtaskId = activeSubtaskId;
+        renderPreviewSteps(parts, parseSteps(taskRow, subtaskRow), activeSubtaskId);
 
         parts.ownerEl.textContent = owner;
         parts.featureEl.hidden = !featureName;
@@ -429,13 +511,14 @@ export function bindBoardLink(items) {
             }
 
             if (taskRow && (!sameBoardTask || !popoverOpen || activePopoverSubtaskId !== subtaskId)) {
-                const delay = sameBoardTask && popoverOpen
-                    ? 120
-                    : (showIntentDelay ? POPOVER_DELAY_MS : 180);
-                popoverTimer = setTimeout(() => {
-                    popoverTimer = null;
+                if (sameBoardTask && popoverOpen) {
                     showPopoverForRow(row, taskRow, taskId, isSubtask ? row : null);
-                }, delay);
+                } else {
+                    popoverTimer = setTimeout(() => {
+                        popoverTimer = null;
+                        showPopoverForRow(row, taskRow, taskId, isSubtask ? row : null);
+                    }, showIntentDelay ? POPOVER_DELAY_MS : 180);
+                }
             }
             return;
         }
