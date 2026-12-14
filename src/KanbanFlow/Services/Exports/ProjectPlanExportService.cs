@@ -59,6 +59,7 @@ public sealed class ProjectPlanExportService(
                 .ThenInclude(f => f.Tasks)
                     .ThenInclude(t => t.Dependencies)
                         .ThenInclude(d => d.DependsOnTaskItem)
+            .Include(p => p.TimeOffEntries)
             .AsSplitQuery()
             .AsNoTracking()
             .FirstOrDefaultAsync(p => p.Id == projectId, ct);

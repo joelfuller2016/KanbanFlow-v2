@@ -35,6 +35,7 @@ Every feature in KanbanFlow reads and writes one shared SQLite graph through thr
 | `/` | `Home.razor` | Portfolio home showing all projects, completion percentages, active claims, next recommended task, and project creation |
 | **`/project/{id}`** | `ProjectView.razor` | Main project workspace defaulting to `?view=board`, displaying the top **Velocity & Timeline Ribbon** across all tabs |
 | `/project/{id}?view=timeline` | `ProjectView.razor` + `ProjectTimelineView.razor` | Story Points sizing matrix (min 3), measured vs. target developer velocity controls, SVG burndown/forecast & daily velocity charts, and sequential phase windows |
+| `/project/{id}?view=calendar` | `ProjectView.razor` + `ProjectCalendarView.razor` | Hybrid **Gantt Calendar** split screen and **Month Grid** showing tasks, automatic US Federal Holiday blocking, full/partial Time Off entries, and adjustable Working Hours per day |
 | `/project/{id}?view=docs&doc={docId}` | `ProjectView.razor` + `ProjectDocsWiki.razor` | Project Documentation Wiki with nested folders, outline docs, and safe local asset rendering |
 | `/ideas` | `IdeaGallery.razor` | Visual gallery of pre-project ideas and interactive whiteboard canvases |
 | `/ideas/board` | `Ideas.razor` | Status-column Kanban board for triaging ideas before promoting them into Projects |
@@ -57,8 +58,8 @@ Opening `/project/{id}` presents a collapsible desktop-first workspace so the ac
     - Toggle **Steps** to expand or collapse nested subtasks beneath tasks.
   - **Hierarchy Hover Feedback**: Hovering any Phase, Task, or Step in the outline highlights the entire parent chain in the outline without duplicate hover cards, increases the shadow and border thickness on the matching board card, and hovering a step inside a task popup highlights both the card and that step.
   - Clicking **`‹‹`** collapses the entire outline pane; state persists in `localStorage`.
-- **Collapsible Secondary Header Menu**: Top controls (view switch `Board | Timeline | Docs`, board filter bar, `Subtasks (N)` toggle, Project Settings, External Sync, Export Plan, Requirements, Requests, and AI Tools) tuck cleanly into a toggleable secondary drawer (`project-header-menu`) so the Kanban columns remain front and center.
-- **Always-Visible Top Velocity & Timeline Ribbon**: Displays dynamic Story Points completed vs. total, remaining points, active developer velocity (`pts/day`, showing `Measured`, `Planned`, or `Baseline`), estimated workdays remaining, projected finish date, and a 1-click jump to **`Timeline & Velocity →`** (`?view=timeline`) directly above the main workspace.
+- **Collapsible Secondary Header Menu**: Top controls (view switch `Board | Timeline | Calendar | Docs`, board filter bar, `Subtasks (N)` toggle, Project Settings, External Sync, Export Plan, Requirements, Requests, and AI Tools) tuck cleanly into a toggleable secondary drawer (`project-header-menu`) so the Kanban columns remain front and center.
+- **Always-Visible Top Velocity & Timeline Ribbon**: Displays dynamic Story Points completed vs. total, remaining points, active developer velocity (`pts/day` and active working hours/day, showing `Measured`, `Planned`, or `Baseline`), estimated workdays remaining, projected finish date, and 1-click jumps to **`Calendar →`** (`?view=calendar`) and **`Timeline & Velocity →`** (`?view=timeline`) directly above the main workspace.
 
 ---
 

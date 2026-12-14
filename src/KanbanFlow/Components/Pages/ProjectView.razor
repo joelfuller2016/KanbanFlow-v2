@@ -103,6 +103,19 @@ else
             </button>
 
             <button type="button"
+                    class="project-rail-btn @(activeView == "calendar" ? "is-active" : null)"
+                    data-testid="rail-calendar-tab"
+                    title="Project calendar, Gantt timeline, US holidays & time off"
+                    aria-label="Project schedule calendar"
+                    aria-pressed="@(activeView == "calendar" ? "true" : "false")"
+                    @onclick='() => SwitchViewAsync("calendar")'>
+                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                    <path d="M3.5 0a.5.5 0 0 1 .5.5V1h8V.5a.5.5 0 0 1 1 0V1h1a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H2a2 2 0 0 1-2-2V3a2 2 0 0 1 2-2h1V.5a.5.5 0 0 1 .5-.5M1 4v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V4z"/>
+                </svg>
+                <span class="project-rail-label">Calendar</span>
+            </button>
+
+            <button type="button"
                     class="project-rail-btn @(activeView == "docs" ? "is-active" : null)"
                     data-testid="rail-docs-tab"
                     title="Documentation (@(project.Documents.Count + 1))"
@@ -185,6 +198,12 @@ else
                                 data-testid="project-view-timeline-tab"
                                 @onclick='() => SwitchViewAsync("timeline")'>
                             Timeline
+                        </button>
+                        <button type="button"
+                                class="btn @(activeView == "calendar" ? "btn-primary" : "btn-outline-secondary")"
+                                data-testid="project-view-calendar-tab"
+                                @onclick='() => SwitchViewAsync("calendar")'>
+                            Calendar
                         </button>
                         <button type="button"
                                 class="btn @(activeView == "docs" ? "btn-primary" : "btn-outline-secondary") d-inline-flex align-items-center justify-content-center gap-1"
@@ -499,7 +518,7 @@ else
                         <span class="project-velocity-stat-value text-success" data-testid="top-velocity-pace">
                             @projectVelocity.EffectivePointsPerDay.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) pts/day
                         </span>
-                        <span class="badge text-bg-light border text-secondary" style="font-size: .64rem;">@projectVelocity.VelocitySource</span>
+                        <span class="badge text-bg-light border text-secondary" style="font-size: .64rem;">@projectVelocity.VelocitySource · @(projectVelocity.WorkingHoursPerDay.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture))h/d</span>
                         @if (projectVelocity.MeasuredPointsPerDay is > 0 and var mPace && !string.Equals(projectVelocity.VelocitySource, "Measured", StringComparison.Ordinal))
                         {
                             <span class="small text-muted">(measured @mPace.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)/d)</span>
@@ -520,6 +539,16 @@ else
                         </span>
                     </div>
                     <div class="ms-auto d-flex align-items-center gap-2">
+                        @if (activeView != "calendar")
+                        {
+                            <button type="button"
+                                    class="btn btn-sm btn-outline-secondary py-0 px-2"
+                                    style="font-size: .74rem;"
+                                    data-testid="top-velocity-open-calendar"
+                                    @onclick='() => SwitchViewAsync("calendar")'>
+                                Calendar →
+                            </button>
+                        }
                         @if (activeView != "timeline")
                         {
                             <button type="button"
@@ -698,6 +727,17 @@ else
                                      OnSelectTask="OpenTaskDetail"
                                      OnTaskStoryPointsChanged="HandleTimelineStoryPointsChangedAsync"
                                      OnSaveVelocitySettings="HandleSaveVelocitySettingsAsync" />
+            }
+            else if (activeView == "calendar")
+            {
+                <ProjectCalendarView Project="project"
+                                     Features="project.Features.ToList()"
+                                     AllTasks="allTasks"
+                                     VelocitySnapshot="projectVelocity"
+                                     OnSelectTask="OpenTaskDetail"
+                                     OnSaveScheduleSettings="HandleSaveScheduleSettingsAsync"
+                                     OnAddTimeOff="HandleAddTimeOffAsync"
+                                     OnDeleteTimeOff="HandleDeleteTimeOffAsync" />
             }
             else
             {
@@ -1397,6 +1437,7 @@ else
                 .Include(p => p.Requirements)
                     .ThenInclude(r => r.TaskItem)
                 .Include(p => p.Documents)
+                .Include(p => p.TimeOffEntries)
                 .AsSplitQuery()
                 .FirstOrDefaultAsync(p => p.Id == projectId, _cts.Token);
 
@@ -1422,7 +1463,7 @@ else
             childTaskCount = allTasks.Count - topLevelTaskCount;
             projectCompletionRanks = TaskCompletionOrdering.ComputeRanks(allTasks);
             featurePhaseColors = TaskVisuals.BuildFeaturePhaseColors(project.Features);
-            projectVelocity = ProjectVelocityCalculator.Calculate(project, project.Features.ToList(), allTasks);
+            projectVelocity = ProjectVelocityCalculator.Calculate(project, project.Features.ToList(), allTasks, timeOffEntries: project.TimeOffEntries);
             if (filter.FeatureId is int staleFeatureId && !project.Features.Any(f => f.Id == staleFeatureId))
                 filter = filter with { FeatureId = null };
             featureFilterOptions = TaskFilter.BuildFeatureOptions(project.Features);
@@ -1490,6 +1531,8 @@ else
             return "docs";
         if (string.Equals(view, "timeline", StringComparison.OrdinalIgnoreCase))
             return "timeline";
+        if (string.Equals(view, "calendar", StringComparison.OrdinalIgnoreCase))
+            return "calendar";
         return "board";
     }
 
@@ -1512,6 +1555,7 @@ else
             {
                 "docs" => Nav.GetUriWithQueryParameters(new Dictionary<string, object?> { ["view"] = "docs" }),
                 "timeline" => Nav.GetUriWithQueryParameters(new Dictionary<string, object?> { ["view"] = "timeline", ["doc"] = null }),
+                "calendar" => Nav.GetUriWithQueryParameters(new Dictionary<string, object?> { ["view"] = "calendar", ["doc"] = null }),
                 _ => Nav.GetUriWithQueryParameters(new Dictionary<string, object?> { ["view"] = null, ["doc"] = null })
             };
             Nav.NavigateTo(nextUri, replace: true);
@@ -1537,6 +1581,56 @@ else
             ? Math.Round(Math.Clamp(tv, 0.25, 500.0), 2)
             : null;
         entity.IncludeWeekendsInForecast = args.IncludeWeekends;
+        await db.SaveChangesWithAuditAsync("User", _cts.Token);
+        await LoadProject();
+    }
+
+    private async Task HandleSaveScheduleSettingsAsync((double WorkingHoursPerDay, string WorkdayStartTime, bool ExcludeUsHolidays, bool IncludeWeekends) args)
+    {
+        if (project is null) return;
+
+        using var db = await DbFactory.CreateDbContextAsync(_cts.Token);
+        var entity = await db.Projects.FirstOrDefaultAsync(p => p.Id == project.Id, _cts.Token);
+        if (entity is null) return;
+
+        entity.WorkingHoursPerDay = Math.Round(Math.Clamp(args.WorkingHoursPerDay, ProjectVelocityCalculator.MinWorkingHoursPerDay, ProjectVelocityCalculator.MaxWorkingHoursPerDay), 2);
+        entity.WorkdayStartTime = ProjectVelocityCalculator.NormalizeWorkdayStartTime(args.WorkdayStartTime);
+        entity.ExcludeUsHolidaysInForecast = args.ExcludeUsHolidays;
+        entity.IncludeWeekendsInForecast = args.IncludeWeekends;
+        entity.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesWithAuditAsync("User", _cts.Token);
+        await LoadProject();
+    }
+
+    private async Task HandleAddTimeOffAsync((string Title, DateOnly StartDate, DateOnly EndDate, double? HoursOff) args)
+    {
+        if (project is null) return;
+
+        using var db = await DbFactory.CreateDbContextAsync(_cts.Token);
+        var entry = new ProjectTimeOff
+        {
+            ProjectId = project.Id,
+            Title = string.IsNullOrWhiteSpace(args.Title) ? "Personal Time Off" : args.Title.Trim(),
+            StartDate = args.StartDate,
+            EndDate = args.EndDate < args.StartDate ? args.StartDate : args.EndDate,
+            HoursOff = args.HoursOff is double ho ? Math.Round(Math.Clamp(ho, 0.5, 16.0), 2) : null,
+            CreatedAt = DateTime.UtcNow,
+            UpdatedAt = DateTime.UtcNow
+        };
+        db.ProjectTimeOffEntries.Add(entry);
+        await db.SaveChangesWithAuditAsync("User", _cts.Token);
+        await LoadProject();
+    }
+
+    private async Task HandleDeleteTimeOffAsync(int entryId)
+    {
+        if (project is null) return;
+
+        using var db = await DbFactory.CreateDbContextAsync(_cts.Token);
+        var entry = await db.ProjectTimeOffEntries.FirstOrDefaultAsync(e => e.Id == entryId && e.ProjectId == project.Id, _cts.Token);
+        if (entry is null) return;
+
+        db.ProjectTimeOffEntries.Remove(entry);
         await db.SaveChangesWithAuditAsync("User", _cts.Token);
         await LoadProject();
     }

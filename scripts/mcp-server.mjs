@@ -101,7 +101,7 @@ const GUIDE_SECTIONS = {
   - Single-file SQLite database (\`KANBANFLOW_DB_PATH\`) served at \`http://127.0.0.1:5123\` by a .NET 10 Blazor Interactive Server application, Minimal REST API (\`/api/*\`, OpenAPI at \`/openapi/v1.json\`), native HTTP MCP (\`POST /mcp\`), and stdio Node MCP wrapper (\`scripts/mcp-server.mjs\`).
 - **Web UI Routes**
   - \`/\` -> Portfolio dashboard showing projects, completion %, active claims, next recommended task, and project creation.
-  - \`/project/{id}\` -> Main project workspace defaulting to \`?view=board\`, \`?view=timeline\` (Story Points & developer velocity forecast), or \`?view=docs&doc={docId}\`, with an always-visible top Velocity & Timeline ribbon.
+  - \`/project/{id}\` -> Main project workspace defaulting to \`?view=board\`, \`?view=timeline\` (Story Points & developer velocity forecast), \`?view=calendar\` (hybrid Gantt Calendar + Month Grid with US Federal Holidays, Time Off auto-adjustment & Working Hours), or \`?view=docs&doc={docId}\`, with an always-visible top Velocity & Timeline ribbon.
   - \`/ideas\`, \`/ideas/board\`, \`/ideas/workspace/{Kind}/{SourceId}\` -> Pre-project idea inbox, gallery, persistent whiteboard canvas, checkpoints, and plan publication.
   - \`/memory\` -> Read-only Decision & Memory Map over hybrid FTS5 + semantic vector knowledge graph (\`900\` source cap; \`80\` rendered nodes / \`320\` edges).
   - \`/settings\` -> DB health diagnostics, LLM/embedding checks, and in-app test runner.
@@ -111,7 +111,7 @@ const GUIDE_SECTIONS = {
   - **Outline-to-Board Feedback**: Hovering an outline item highlights its Phase/Task/Step hierarchy chain without duplicate cards and boosts shadow + border weight on the matching board card.
   - **Task-as-Folder Explorer**: Each task detail drawer supports stretchable left-border panel width and bottom description-border height (persisted in \`localStorage\`, double-click to reset), collapsible whole-section and per-item \`Comments & History\` timeline summaries, and an always-on Phase-to-Subtasks File-Explorer hierarchy rooted at the parent Phase/Feature (\`task-folder-phase\`, with active \`Current\` highlight, 1-click intra-phase navigation across sibling tasks/subtasks, unlimited-depth child subtasks, 3-zone drag-and-drop reorder/nesting/Phase-promotion, distinct SVG icons by node/filetype/web-link, ancestor resource inheritance, inline attachments \`<= 25 MB\` via \`/api/tasks/{id}/attachments\`, \`http\`/\`https\` web links \`/api/tasks/{id}/links\`, and linked Wiki docs \`/api/tasks/{id}/documents\`).
   - **Executive & Technical Plan Export**: \`GET /api/projects/{id}/export-plan\` (\`format=html|download-html|pdf\`, \`detail=executive|full\`, \`order=completion|board\`, plus dynamic Story Points KPIs, inline SVG velocity forecast, Phase Target Windows, and optional \`systemMap\`, \`mainDiagram\`, \`dbMigration\`, and \`legends\`).
-  - **Dynamic Velocity & Forecast API**: \`GET /api/projects/{id}/velocity\` and \`PATCH /api/projects/{id}/velocity\` compute Story Points (\`min 3\` per leaf task, parent rollup without double counting), measured completion velocity (\`pts/day\`), forecast curve, and sequential Phase windows.`,
+  - **Dynamic Velocity, Schedule & Forecast API**: \`GET /api/projects/{id}/velocity\`, \`PATCH /api/projects/{id}/velocity\`, and \`GET\`/\`POST\`/\`DELETE /api/projects/{id}/time-off\` compute Story Points (\`min 3\` per leaf task, parent rollup without double counting), working-hours capacity scaling, 11 observed US Federal Holidays, Time Off blocks, forecast curves, and Gantt task segments.`,
 
   planning: `## How a Project Plan Is Designed in KanbanFlow
 - **Core Principle (One Graph, Two Audiences)**
@@ -162,7 +162,7 @@ const GUIDE_SECTIONS = {
   - \`list_projects\`, \`get_project\`, \`get_project_context(projectId)\`, \`get_project_board(projectId)\`, \`get_next_tasks(projectId, limit?)\` (clamped 1..50).
 - **Task & Folder Hierarchy Mutations**
   - \`create_feature\`, \`create_task\` (supports \`completionOrder\`, \`parentTaskId\`, \`storyPoints\`), \`update_task\` (supports \`storyPoints\`, \`clearStoryPoints\`), \`reassign_task\`, \`delete_task\`, \`create_subtask\`, \`create_dependency\`, \`project_github_issue\`.
-  - Velocity & Timeline REST endpoints: \`GET /api/projects/{id}/velocity\` and \`PATCH /api/projects/{id}/velocity\`.
+  - Velocity & Schedule REST endpoints: \`GET /api/projects/{id}/velocity\`, \`PATCH /api/projects/{id}/velocity\`, and \`GET\`/\`POST\`/\`DELETE /api/projects/{id}/time-off\`.
   - REST Folder & Tree operations: \`POST /api/tasks/{id}/child-tasks\`, \`PATCH /api/tasks/{id}/move-in-folder\`, \`POST /api/tasks/{id}/links\`, \`/api/tasks/{id}/attachments\`, \`/api/tasks/{id}/documents\`, \`/api/tasks/{id}/folder\`, and \`POST /api/projects/{id}/promote-subtasks\`.
 - **Definition of Done & Acceptance Criteria**
   - \`list_acceptance_criteria\`, \`create_acceptance_criterion\` (<= 1000 chars), \`update_acceptance_criterion\`, \`mark_acceptance_criterion_done\`. Tasks with open criteria require completion or an explicit \`overrideReason\` in \`update_task_status\`.

@@ -49,7 +49,7 @@
         <div class="timeline-kpi-card">
             <div class="timeline-kpi-label">Active Planning Pace</div>
             <div class="timeline-kpi-value text-success" data-testid="velocity-kpi-effective">@activeSnapshot.EffectivePointsPerDay.ToString("0.##", CultureInfo.InvariantCulture) pts/day</div>
-            <div class="timeline-kpi-sub">Source: @activeSnapshot.VelocitySource · @(activeSnapshot.IncludeWeekendsInForecast ? "7-day week" : "Mon–Fri workdays")</div>
+            <div class="timeline-kpi-sub">Source: @activeSnapshot.VelocitySource · @(activeSnapshot.WorkingHoursPerDay.ToString("0.#", CultureInfo.InvariantCulture))h/day · @(activeSnapshot.IncludeWeekendsInForecast ? "7-day week" : "Mon–Fri")@(activeSnapshot.ExcludeUsHolidaysInForecast ? " · US Holidays blocked" : "")@(activeSnapshot.TimeOffDaysInForecast > 0 ? $" · {activeSnapshot.TimeOffDaysInForecast} PTO day(s)" : "")</div>
         </div>
         <div class="timeline-kpi-card">
             <div class="timeline-kpi-label">Est. Workdays Left</div>
@@ -390,7 +390,11 @@
                 Id = Project.Id,
                 Name = Project.Name,
                 IncludeWeekendsInForecast = previewIncludeWeekends,
-                TargetVelocityPointsPerDay = null
+                TargetVelocityPointsPerDay = null,
+                WorkingHoursPerDay = Project.WorkingHoursPerDay,
+                WorkdayStartTime = Project.WorkdayStartTime,
+                ExcludeUsHolidaysInForecast = Project.ExcludeUsHolidaysInForecast,
+                TimeOffEntries = Project.TimeOffEntries
             };
             activeSnapshot = ProjectVelocityCalculator.Calculate(
                 autoProject,
@@ -469,7 +473,17 @@
     private void RecomputePreview()
     {
         var proj = previewTargetVelocity is null && Project.TargetVelocityPointsPerDay.HasValue
-            ? new Project { Id = Project.Id, Name = Project.Name, TargetVelocityPointsPerDay = null, IncludeWeekendsInForecast = previewIncludeWeekends }
+            ? new Project
+            {
+                Id = Project.Id,
+                Name = Project.Name,
+                TargetVelocityPointsPerDay = null,
+                IncludeWeekendsInForecast = previewIncludeWeekends,
+                WorkingHoursPerDay = Project.WorkingHoursPerDay,
+                WorkdayStartTime = Project.WorkdayStartTime,
+                ExcludeUsHolidaysInForecast = Project.ExcludeUsHolidaysInForecast,
+                TimeOffEntries = Project.TimeOffEntries
+            }
             : Project;
 
         activeSnapshot = ProjectVelocityCalculator.Calculate(

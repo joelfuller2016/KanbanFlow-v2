@@ -522,7 +522,15 @@ public sealed class ProjectPlanReportBuilder(IMarkdownRenderer markdownRenderer)
         var projectedFinishSub = velocity.RemainingPoints == 0
             ? "All scope delivered"
             : $"{velocity.EstimatedWorkdaysRemaining} {(velocity.IncludeWeekendsInForecast ? "calendar days" : "workdays")} left";
-        var scheduleModeLabel = velocity.IncludeWeekendsInForecast ? "7-day week" : "Mon–Fri workdays";
+        var scheduleModeLabel = $"{velocity.WorkingHoursPerDay:0.#}h/d · {(velocity.IncludeWeekendsInForecast ? "7-day" : "Mon–Fri")}";
+        var calendarBlocksNote = (velocity.ExcludeUsHolidaysInForecast, velocity.BlockedHolidaysInForecast.Count, velocity.TimeOffDaysInForecast) switch
+        {
+            (true, > 0 and var hc, > 0 and var tc) => $" · {hc} US holiday(s) & {tc} time-off day(s) blocked",
+            (true, > 0 and var hc, 0) => $" · {hc} US holiday(s) blocked",
+            (true, 0, > 0 and var tc) => $" · {tc} time-off day(s) blocked",
+            (false, _, > 0 and var tc) => $" · {tc} time-off day(s) blocked",
+            _ => string.Empty
+        };
         var measuredPaceNote = velocity.MeasuredPointsPerDay is > 0 and var mp
             ? $" · Measured pace: {mp:0.##} pts/day"
             : string.Empty;
@@ -575,7 +583,7 @@ public sealed class ProjectPlanReportBuilder(IMarkdownRenderer markdownRenderer)
                 <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 8px;">
                     <h2 style="margin: 0; font-size: 11.5pt; color: var(--ink-strong);">Delivery Pace &amp; Projected Timeline</h2>
                     <span style="font-size: 8.5pt; color: var(--subtle);">
-                        {velocity.CompletedPoints} of {velocity.TotalPoints} story points done ({velocity.RemainingPoints} remaining) · Planning pace: {velocity.EffectivePointsPerDay:0.##} pts/day ({Esc(velocity.VelocitySource)}, {scheduleModeLabel}){measuredPaceNote} · {remainingCount} open milestone(s)
+                        {velocity.CompletedPoints} of {velocity.TotalPoints} story points done ({velocity.RemainingPoints} remaining) · Planning pace: {velocity.EffectivePointsPerDay:0.##} pts/day ({Esc(velocity.VelocitySource)}, {scheduleModeLabel}{calendarBlocksNote}){measuredPaceNote} · {remainingCount} open milestone(s)
                     </span>
                 </div>
                 {forecastSvg}

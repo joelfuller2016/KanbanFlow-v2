@@ -1509,15 +1509,21 @@ public static class ApiEndpoints
             int id,
             double? velocity,
             bool? includeWeekends,
+            double? workingHoursPerDay,
+            bool? excludeUsHolidays,
             AppDbContext db,
             CancellationToken ct) =>
         {
             if (velocity is <= 0 or > 500 || (velocity.HasValue && !double.IsFinite(velocity.Value)))
                 return Results.UnprocessableEntity(new { message = "velocity must be a finite positive number <= 500." });
 
+            if (workingHoursPerDay is < 1.0 or > 16.0 || (workingHoursPerDay.HasValue && !double.IsFinite(workingHoursPerDay.Value)))
+                return Results.UnprocessableEntity(new { message = "workingHoursPerDay must be a finite number between 1 and 16." });
+
             var project = await db.Projects
                 .Include(p => p.Features)
                     .ThenInclude(f => f.Tasks)
+                .Include(p => p.TimeOffEntries)
                 .AsSplitQuery()
                 .AsNoTracking()
                 .FirstOrDefaultAsync(p => p.Id == id, ct);
@@ -1531,11 +1537,14 @@ public static class ApiEndpoints
                 project.Features.ToList(),
                 allTasks,
                 overrideVelocityPointsPerDay: velocity,
-                overrideIncludeWeekends: includeWeekends);
+                overrideIncludeWeekends: includeWeekends,
+                overrideWorkingHoursPerDay: workingHoursPerDay,
+                overrideExcludeUsHolidays: excludeUsHolidays,
+                timeOffEntries: project.TimeOffEntries);
             return Results.Ok(snapshot);
         });
 
-        // PATCH /api/projects/{id}/velocity — update planned velocity target / forecast schedule settings and return recalculated snapshot
+        // PATCH /api/projects/{id}/velocity — update planned velocity target / schedule settings and return recalculated snapshot
         app.MapPatch("/api/projects/{id:int}/velocity", async (
             int id,
             UpdateProjectVelocityDto dto,
@@ -1549,9 +1558,31 @@ public static class ApiEndpoints
                 return Results.UnprocessableEntity(new { message = "TargetVelocityPointsPerDay must be a finite number between 0 (exclusive) and 500." });
             }
 
+            if (dto.WorkingHoursPerDay is { } wh
+                && (!double.IsFinite(wh) || wh < 1.0 || wh > 16.0))
+            {
+                return Results.UnprocessableEntity(new { message = "WorkingHoursPerDay must be a finite number between 1 and 16." });
+            }
+
+            string? normalizedStartTime = null;
+            if (!string.IsNullOrWhiteSpace(dto.WorkdayStartTime))
+            {
+                if (!TimeOnly.TryParseExact(
+                    dto.WorkdayStartTime.Trim(),
+                    ["HH:mm", "H:mm"],
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.None,
+                    out var parsedStart))
+                {
+                    return Results.UnprocessableEntity(new { message = "WorkdayStartTime must be in HH:mm format (for example 08:00)." });
+                }
+                normalizedStartTime = parsedStart.ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture);
+            }
+
             var project = await db.Projects
                 .Include(p => p.Features)
                     .ThenInclude(f => f.Tasks)
+                .Include(p => p.TimeOffEntries)
                 .AsSplitQuery()
                 .FirstOrDefaultAsync(p => p.Id == id, ct);
 
@@ -1583,6 +1614,28 @@ public static class ApiEndpoints
                 changed = true;
             }
 
+            if (dto.WorkingHoursPerDay is { } whVal)
+            {
+                var roundedHours = Math.Round(whVal, 2);
+                if (Math.Abs(project.WorkingHoursPerDay - roundedHours) > 0.001)
+                {
+                    project.WorkingHoursPerDay = roundedHours;
+                    changed = true;
+                }
+            }
+
+            if (normalizedStartTime is not null && !string.Equals(project.WorkdayStartTime, normalizedStartTime, StringComparison.Ordinal))
+            {
+                project.WorkdayStartTime = normalizedStartTime;
+                changed = true;
+            }
+
+            if (dto.ExcludeUsHolidaysInForecast is bool exHol && project.ExcludeUsHolidaysInForecast != exHol)
+            {
+                project.ExcludeUsHolidaysInForecast = exHol;
+                changed = true;
+            }
+
             if (changed)
             {
                 project.UpdatedAt = DateTime.UtcNow;
@@ -1590,7 +1643,147 @@ public static class ApiEndpoints
             }
 
             var allTasks = project.Features.SelectMany(f => f.Tasks).ToList();
-            return Results.Ok(Services.ProjectVelocityCalculator.Calculate(project, project.Features.ToList(), allTasks));
+            return Results.Ok(Services.ProjectVelocityCalculator.Calculate(
+                project,
+                project.Features.ToList(),
+                allTasks,
+                timeOffEntries: project.TimeOffEntries));
+        });
+
+        // GET /api/projects/{id}/time-off — list scheduled time-off blocks, schedule settings & US Federal Holidays
+        app.MapGet("/api/projects/{id:int}/time-off", async (
+            int id,
+            int? year,
+            AppDbContext db,
+            CancellationToken ct) =>
+        {
+            var project = await db.Projects
+                .Include(p => p.TimeOffEntries)
+                .AsNoTracking()
+                .FirstOrDefaultAsync(p => p.Id == id, ct);
+
+            if (project is null)
+                return Results.NotFound(new { message = $"Project {id} not found." });
+
+            var targetYear = year is >= 1900 and <= 2200 ? year.Value : DateOnly.FromDateTime(DateTime.Now).Year;
+            var holidays = Services.UsHolidayCalendar.GetHolidaysInRange(
+                new DateOnly(targetYear, 1, 1),
+                new DateOnly(targetYear + 1, 12, 31));
+
+            return Results.Ok(new
+            {
+                projectId = project.Id,
+                project.WorkingHoursPerDay,
+                project.WorkdayStartTime,
+                project.ExcludeUsHolidaysInForecast,
+                project.IncludeWeekendsInForecast,
+                timeOffEntries = project.TimeOffEntries
+                    .OrderBy(e => e.StartDate)
+                    .ThenBy(e => e.EndDate)
+                    .ThenBy(e => e.Id)
+                    .Select(e => new { e.Id, e.ProjectId, e.Title, e.StartDate, e.EndDate, e.HoursOff, e.CreatedAt, e.UpdatedAt }),
+                usHolidays = holidays
+            });
+        });
+
+        // POST /api/projects/{id:int}/time-off — add a full-day or partial-day time-off block and return updated velocity snapshot
+        app.MapPost("/api/projects/{id:int}/time-off", async (
+            int id,
+            CreateProjectTimeOffDto dto,
+            AppDbContext db,
+            CancellationToken ct) =>
+        {
+            var title = dto.Title?.Trim();
+            if (string.IsNullOrWhiteSpace(title) || title.Length > 120)
+                return Results.UnprocessableEntity(new { message = "Title is required and must be <= 120 characters." });
+
+            if (!DateOnly.TryParseExact(dto.StartDate?.Trim(), "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var startDate))
+                return Results.UnprocessableEntity(new { message = "StartDate must be in yyyy-MM-dd format." });
+
+            var endRaw = string.IsNullOrWhiteSpace(dto.EndDate) ? dto.StartDate.Trim() : dto.EndDate.Trim();
+            if (!DateOnly.TryParseExact(endRaw, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var endDate))
+                return Results.UnprocessableEntity(new { message = "EndDate must be in yyyy-MM-dd format." });
+
+            if (endDate < startDate)
+                return Results.UnprocessableEntity(new { message = "EndDate cannot be earlier than StartDate." });
+
+            if (endDate.DayNumber - startDate.DayNumber > 365)
+                return Results.UnprocessableEntity(new { message = "Time off span cannot exceed 365 days." });
+
+            if (dto.HoursOff is { } ho && (!double.IsFinite(ho) || ho <= 0 || ho > 16.0))
+                return Results.UnprocessableEntity(new { message = "HoursOff must be null (full day) or between 0 (exclusive) and 16." });
+
+            var project = await db.Projects
+                .Include(p => p.Features)
+                    .ThenInclude(f => f.Tasks)
+                .Include(p => p.TimeOffEntries)
+                .AsSplitQuery()
+                .FirstOrDefaultAsync(p => p.Id == id, ct);
+
+            if (project is null)
+                return Results.NotFound(new { message = $"Project {id} not found." });
+
+            var entry = new ProjectTimeOff
+            {
+                ProjectId = project.Id,
+                Title = title,
+                StartDate = startDate,
+                EndDate = endDate,
+                HoursOff = dto.HoursOff is double h ? Math.Round(h, 2) : null,
+                CreatedAt = DateTime.UtcNow,
+                UpdatedAt = DateTime.UtcNow
+            };
+            db.ProjectTimeOffEntries.Add(entry);
+            await db.SaveChangesWithAuditAsync(string.IsNullOrWhiteSpace(dto.Actor) ? "User" : dto.Actor.Trim(), ct);
+
+            var allTasks = project.Features.SelectMany(f => f.Tasks).ToList();
+            var velocitySnapshot = Services.ProjectVelocityCalculator.Calculate(
+                project,
+                project.Features.ToList(),
+                allTasks,
+                timeOffEntries: project.TimeOffEntries);
+
+            return Results.Created($"/api/projects/{project.Id}/time-off/{entry.Id}", new
+            {
+                entry = new { entry.Id, entry.ProjectId, entry.Title, entry.StartDate, entry.EndDate, entry.HoursOff, entry.CreatedAt, entry.UpdatedAt },
+                velocity = velocitySnapshot
+            });
+        });
+
+        // DELETE /api/projects/{id:int}/time-off/{entryId:int} — remove time-off block and return recalculated velocity snapshot
+        app.MapDelete("/api/projects/{id:int}/time-off/{entryId:int}", async (
+            int id,
+            int entryId,
+            string? actor,
+            AppDbContext db,
+            CancellationToken ct) =>
+        {
+            var project = await db.Projects
+                .Include(p => p.Features)
+                    .ThenInclude(f => f.Tasks)
+                .Include(p => p.TimeOffEntries)
+                .AsSplitQuery()
+                .FirstOrDefaultAsync(p => p.Id == id, ct);
+
+            if (project is null)
+                return Results.NotFound(new { message = $"Project {id} not found." });
+
+            var target = project.TimeOffEntries.FirstOrDefault(e => e.Id == entryId);
+            if (target is null)
+                return Results.NotFound(new { message = $"Time-off entry {entryId} not found on project {id}." });
+
+            db.ProjectTimeOffEntries.Remove(target);
+            project.TimeOffEntries.Remove(target);
+            await db.SaveChangesWithAuditAsync(string.IsNullOrWhiteSpace(actor) ? "User" : actor.Trim(), ct);
+
+            var allTasks = project.Features.SelectMany(f => f.Tasks).ToList();
+            var velocitySnapshot = Services.ProjectVelocityCalculator.Calculate(
+                project,
+                project.Features.ToList(),
+                allTasks,
+                timeOffEntries: project.TimeOffEntries);
+
+            return Results.Ok(new { deletedId = entryId, velocity = velocitySnapshot });
         });
     }
 
@@ -4863,6 +5056,16 @@ public sealed record UpdateProjectVelocityDto(
     double? TargetVelocityPointsPerDay = null,
     bool ClearTargetVelocity = false,
     bool? IncludeWeekendsInForecast = null,
+    double? WorkingHoursPerDay = null,
+    string? WorkdayStartTime = null,
+    bool? ExcludeUsHolidaysInForecast = null,
+    string? Actor = null);
+
+public sealed record CreateProjectTimeOffDto(
+    string Title,
+    string StartDate,
+    string? EndDate = null,
+    double? HoursOff = null,
     string? Actor = null);
 
 public record FeatureDto(string? Name, string? Description, int? SortOrder, int? ParentFeatureId);

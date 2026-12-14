@@ -226,6 +226,7 @@ using (var scope = app.Services.CreateScope())
     SchemaPatcher.EnsureProjectDocumentsTable(db);
     SchemaPatcher.EnsureTaskHierarchyAndResourcesSchema(db);
     SchemaPatcher.EnsureEstimationAndVelocitySchema(db);
+    SchemaPatcher.EnsureCalendarScheduleSchema(db);
     IdeaWorkspaceSchema.EnsureTables(db);
     SeedData.Initialize(db);
 }

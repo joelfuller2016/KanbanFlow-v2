@@ -168,9 +168,10 @@ KanbanFlow enforces a strict visual severity palette on cards and explorer badge
   - **`8 pts`**: Complex cross-service integration, multi-dependency cutover step, or involved validation workflow.
   - **`13+ pts`**: Large leaf deliverable spanning multiple tiers (prefer splitting into child subtasks sized `3–8 pts` each).
 - **Zero Double-Counting Rollup**: Always size **leaf subtasks** rather than manually inflating parent cards; when child subtasks exist, KanbanFlow automatically rolls their sum up to parent milestones (`IsRolledUpFromChildren`) on board cards, in the task detail drawer, in the **`Timeline`** tab, and in plan exports.
-- **Measured vs. Planned Velocity (`GET` / `PATCH /api/projects/{id}/velocity`)**:
+- **Measured vs. Planned Velocity & Schedule Calendar (`GET` / `PATCH /api/projects/{id}/velocity`, `/api/projects/{id}/time-off`)**:
   - KanbanFlow dynamically computes **Measured Velocity** (`pts/day`) from task `CompletedAt` timestamps, alongside a **7-day trailing average**, **active-day average**, **daily velocity bar chart**, and **projected finish forecast curve**.
-  - Set `TargetVelocityPointsPerDay` (`>= 0.25`) or toggle `IncludeWeekendsInForecast` (`Mon–Fri` workdays vs. `7-day week`) in the **`Timeline`** tab (`?view=timeline`) or via `PATCH /api/projects/{id}/velocity`—no hardcoded velocity or static dates are ever stored.
+  - Set `TargetVelocityPointsPerDay` (`>= 0.25`), `WorkingHoursPerDay` (`1..16`, scaling daily throughput from the 8h standard baseline), `WorkdayStartTime` (`HH:mm`), `IncludeWeekendsInForecast`, and `ExcludeUsHolidaysInForecast` (automatically blocking all 11 observed US Federal Holidays via `UsHolidayCalendar`) in **`Timeline`** (`?view=timeline`) or **`Calendar`** (`?view=calendar`).
+  - Add personal **Time Off** entries (full days or partial hours off via `?view=calendar` or `POST /api/projects/{id}/time-off`)—Gantt bars split cleanly around blocked holidays/weekends/PTO and projected delivery dates auto-adjust across the entire app and VP plan exports.
 
 ---
 

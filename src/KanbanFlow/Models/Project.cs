@@ -26,6 +26,18 @@ public class Project
     /// When true, timeline forecasts count weekends (7-day weeks); otherwise Mon-Fri workdays (5-day weeks).
     /// </summary>
     public bool IncludeWeekendsInForecast { get; set; }
+    /// <summary>
+    /// Daily working hours capacity used to scale velocity and task duration across the calendar (default 8.0).
+    /// </summary>
+    public double WorkingHoursPerDay { get; set; } = 8.0;
+    /// <summary>
+    /// Local workday start time in HH:mm (default 08:00).
+    /// </summary>
+    public string WorkdayStartTime { get; set; } = "08:00";
+    /// <summary>
+    /// When true, observed US Federal Holidays are blocked out with zero capacity on forecasts and calendar views.
+    /// </summary>
+    public bool ExcludeUsHolidaysInForecast { get; set; } = true;
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 
@@ -33,6 +45,7 @@ public class Project
     public List<Requirement> Requirements { get; set; } = [];
     public List<TaskDependency> TaskDependencies { get; set; } = [];
     public List<ProjectDocument> Documents { get; set; } = [];
+    public List<ProjectTimeOff> TimeOffEntries { get; set; } = [];
 }
 
 // ON-DISK CONTRACT: persisted as a raw ordinal int. Append only; never reorder/remove.

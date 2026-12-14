@@ -46,6 +46,7 @@ public class AppDbContext : DbContext
     public DbSet<TaskAttachment> TaskAttachments => Set<TaskAttachment>();
     public DbSet<ProjectDocument> ProjectDocuments => Set<ProjectDocument>();
     public DbSet<TaskDocumentLink> TaskDocumentLinks => Set<TaskDocumentLink>();
+    public DbSet<ProjectTimeOff> ProjectTimeOffEntries => Set<ProjectTimeOff>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -55,11 +56,21 @@ public class AppDbContext : DbContext
         {
             e.HasMany(p => p.Features).WithOne(f => f.Project).HasForeignKey(f => f.ProjectId).OnDelete(DeleteBehavior.Cascade);
             e.HasMany(p => p.Documents).WithOne(d => d.Project).HasForeignKey(d => d.ProjectId).OnDelete(DeleteBehavior.Cascade);
+            e.HasMany(p => p.TimeOffEntries).WithOne(t => t.Project).HasForeignKey(t => t.ProjectId).OnDelete(DeleteBehavior.Cascade);
             e.Property(p => p.SyncProvider).HasDefaultValueSql("0").ValueGeneratedNever();
             e.Property(p => p.SyncDirection).HasDefaultValueSql("0").ValueGeneratedNever();
             e.Property(p => p.SyncEnabled).HasDefaultValueSql("0").ValueGeneratedNever();
             e.Property(p => p.SyncIntervalHours).HasDefaultValueSql("24").ValueGeneratedNever();
             e.Property(p => p.IncludeWeekendsInForecast).HasDefaultValueSql("0").ValueGeneratedNever();
+            e.Property(p => p.WorkingHoursPerDay).HasDefaultValueSql("8.0").ValueGeneratedNever();
+            e.Property(p => p.WorkdayStartTime).HasDefaultValueSql("'08:00'").ValueGeneratedNever();
+            e.Property(p => p.ExcludeUsHolidaysInForecast).HasDefaultValueSql("1").ValueGeneratedNever();
+        });
+
+        modelBuilder.Entity<ProjectTimeOff>(e =>
+        {
+            e.ToTable("ProjectTimeOffEntries");
+            e.HasIndex(t => new { t.ProjectId, t.StartDate, t.EndDate });
         });
 
         modelBuilder.Entity<Feature>(e =>

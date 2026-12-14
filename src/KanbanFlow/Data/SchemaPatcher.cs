@@ -222,6 +222,71 @@ public static class SchemaPatcher
     }
 
     /// <summary>
+    /// Ensure working-hours / US-holiday schedule columns on Projects and the
+    /// <c>ProjectTimeOffEntries</c> table exist on pre-existing SQLite databases.
+    /// </summary>
+    public static void EnsureCalendarScheduleSchema(AppDbContext db)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+
+        if (!db.Database.IsSqlite())
+            return;
+
+        db.Database.OpenConnection();
+        Exception? patchException = null;
+        try
+        {
+            EnsureCalendarScheduleSchema(db.Database.GetDbConnection());
+        }
+        catch (Exception ex)
+        {
+            patchException = ex;
+            throw;
+        }
+        finally
+        {
+            try
+            {
+                db.Database.CloseConnection();
+            }
+            catch when (patchException is not null)
+            {
+                // Preserve patch exception.
+            }
+        }
+    }
+
+    /// <summary>Connection-level worker for <see cref="EnsureCalendarScheduleSchema(AppDbContext)"/>.</summary>
+    public static void EnsureCalendarScheduleSchema(DbConnection connection)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+
+        using var transaction = connection.BeginTransaction();
+
+        AddColumnIfMissing(connection, transaction, "Projects", "WorkingHoursPerDay", "REAL NOT NULL DEFAULT 8.0");
+        AddColumnIfMissing(connection, transaction, "Projects", "WorkdayStartTime", "TEXT NOT NULL DEFAULT '08:00'");
+        AddColumnIfMissing(connection, transaction, "Projects", "ExcludeUsHolidaysInForecast", "INTEGER NOT NULL DEFAULT 1");
+
+        Execute(connection, transaction, """
+            CREATE TABLE IF NOT EXISTS "ProjectTimeOffEntries" (
+                "Id" INTEGER NOT NULL CONSTRAINT "PK_ProjectTimeOffEntries" PRIMARY KEY AUTOINCREMENT,
+                "ProjectId" INTEGER NOT NULL,
+                "Title" TEXT NOT NULL,
+                "StartDate" TEXT NOT NULL,
+                "EndDate" TEXT NOT NULL,
+                "HoursOff" REAL NULL,
+                "CreatedAt" TEXT NOT NULL,
+                "UpdatedAt" TEXT NOT NULL,
+                CONSTRAINT "FK_ProjectTimeOffEntries_Projects_ProjectId" FOREIGN KEY ("ProjectId") REFERENCES "Projects" ("Id") ON DELETE CASCADE
+            )
+            """);
+        Execute(connection, transaction,
+            "CREATE INDEX IF NOT EXISTS \"IX_ProjectTimeOffEntries_ProjectId_StartDate_EndDate\" ON \"ProjectTimeOffEntries\" (\"ProjectId\", \"StartDate\", \"EndDate\")");
+
+        transaction.Commit();
+    }
+
+    /// <summary>
     /// Ensure the memory data model tables (<c>MemoryNodes</c>, <c>Observations</c>,
     /// <c>MemoryRelations</c>) and their indexes exist, and canonicalize legacy project scope keys
     /// with attributed audits. No-op on non-SQLite providers. Opens and closes the context connection.
