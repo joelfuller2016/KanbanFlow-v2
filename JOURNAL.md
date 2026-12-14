@@ -51,6 +51,9 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+- 2026-12-14 16:40Z — **Updated PR #638 (`feat/board-readability-columns-and-filters`, commit `48e9ba1f3a880e96d485fe272d56ab54a1a4d5bf`).**
+  - **Scope:** Added clean Steps checklist inside the outline hover preview popup (`OutlinePreviewFormatter.BuildStepsJson` / `CleanStepText`) and highlighted the active hovered step inside `.outline-hover-preview-steps` at `0ms` alongside the matching board card and outline hierarchy (`ProjectOutline`, `ProjectOutline.razor.js`, `app.css`, `OutlinePreviewFormatterTests`).
+  - **Verification:** `scripts/verify.ps1` exited `0` (`0` warnings/`0` errors under `-warnaserror`; `2,297` passed, `0` failed, `0` skipped in `KanbanFlow.Tests`); `node --test scripts/mcp-parity.test.mjs` passed `28/28`.
 - 2026-12-14 16:32Z — **Updated PR #638 (`feat/board-readability-columns-and-filters`, commit `836bb653ab8dc31f792b406785bab6b89ebf5373`).**
   - **Scope:** Eliminated duplicate outline hover items (removed native `title` attributes on task/step rows, removed conflicting `.outline-item:hover` CSS rule, enforced singleton `.outline-hover-preview`) and added full ancestor hierarchy highlighting across Steps, Parent Steps, Tickets, Phases, and bidirectional Board card hovers (`OutlineHierarchy`, `OutlineHierarchyTests`, `ProjectOutline`, `ProjectOutline.razor.js`, `ProjectOutline.razor.css`, `app.css`).
   - **Verification:** `scripts/verify.ps1` exited `0` (`0` warnings/`0` errors under `-warnaserror`; `2,295` passed, `0` failed, `0` skipped in `KanbanFlow.Tests`); `node --test scripts/mcp-parity.test.mjs` passed `28/28`.
