@@ -51,6 +51,9 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+- 2026-12-14 18:23Z — **Updated PR #638 (`feat/board-readability-columns-and-filters`, commit `5c47393c7a5a0b8a431c1d48cc9940b35a251671`).**
+  - **Scope (`KF-14` follow-up):** Pinned `.task-phase-folder-header` sticky inside `.task-explorer-tree` and added container-local `scrollTaskFolderCurrentIntoView` in `kanbanflow.js` + `TaskDetailPanel.razor` so deeply positioned active tasks and their subtasks stay immediately visible on open without jumping the outer panel.
+  - **Verification:** `node --check` passed on `kanbanflow.js`; `node --test scripts/mcp-parity.test.mjs` passed `29/29`; `scripts/verify.ps1` exited `0` (`0` warnings/`0` errors under `-warnaserror`; `2,329` passed, `0` failed, `0` skipped in `KanbanFlow.Tests`).
 - 2026-12-14 18:18Z — **Updated PR #638 (`feat/board-readability-columns-and-filters`, commit `4cc02bd8bddea1bfea1680e5c2eff12534548b5c`).**
   - **Scope (`KF-14`):** Updated `Subtasks & Folder` in `TaskDetailPanel` to render an always-on Phase-to-Subtasks hierarchical explorer (`TaskFolderIcons.ForPhaseFolder`, `TaskFolderHierarchy.BuildPhaseFlow`, `TaskPhaseFolderTree`), highlighting the active task (`task-folder-current` + `Current` badge), preserving intra-phase navigation and tree state, supporting drag-to-Phase-top-level promotion (`data-folder-root-id="0"" in `kanbanflow.js` + `OnFolderTaskMoved`), adding `TaskFolderExplorerTests`, and syncing `USER-GUIDE.md`, `KanbanMcpGuide.cs`, and `scripts/mcp-server.mjs`.
   - **Verification:** `node --check` passed on `kanbanflow.js` and `mcp-server.mjs`; `node --test scripts/mcp-parity.test.mjs` passed `29/29`; `scripts/verify.ps1` exited `0` (`0` warnings/`0` errors under `-warnaserror`; `2,329` passed, `0` failed, `0` skipped in `KanbanFlow.Tests`).
