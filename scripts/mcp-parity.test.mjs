@@ -348,10 +348,12 @@ test("stdio initialize returns server instructions and resources capability", as
   });
 });
 
-test("stdio resources/list, resources/read, and get_kanbanflow_guide return complete guide", async () => {
+test("stdio resources/list, resources/read, and get_kanbanflow_guide return complete guide and docs section", async () => {
   await withTransport(200, {}, async (rpc, requests) => {
     const listed = await rpc("resources/list", {});
-    assert.ok(listed.result.resources.some(r => r.uri === "kanbanflow://guide"));
+    for (const uri of ["kanbanflow://guide", "kanbanflow://docs/app", "kanbanflow://docs/tasks", "kanbanflow://docs/planning"]) {
+      assert.ok(listed.result.resources.some(r => r.uri === uri), `resources/list missing '${uri}'`);
+    }
 
     const templates = await rpc("resources/templates/list", {});
     assert.ok(templates.result.resourceTemplates.some(t => t.uriTemplate === "kanbanflow://guide/{topic}"));
@@ -362,13 +364,34 @@ test("stdio resources/list, resources/read, and get_kanbanflow_guide return comp
     const readWiki = await rpc("resources/read", { uri: "kanbanflow://guide/wiki" });
     assert.ok(readWiki.result.contents[0].text.includes("outline format"));
 
+    const readDocsApp = await rpc("resources/read", { uri: "kanbanflow://docs/app" });
+    assert.ok(readDocsApp.result.contents[0].text.includes("Task-as-Folder"));
+
+    const readDocsTasks = await rpc("resources/read", { uri: "kanbanflow://docs/tasks" });
+    assert.ok(readDocsTasks.result.contents[0].text.includes("### Overview"));
+    assert.ok(readDocsTasks.result.contents[0].text.includes("### Technical Details & Workflow"));
+
+    const readDocsPlanning = await rpc("resources/read", { uri: "kanbanflow://docs/planning" });
+    assert.ok(readDocsPlanning.result.contents[0].text.includes("Project Charter"));
+    assert.ok(readDocsPlanning.result.contents[0].text.includes("Executive Export"));
+
     const toolRes = await callTool(rpc, "get_kanbanflow_guide", { topic: "wiki" });
     const parsed = JSON.parse(toolRes.result.content[0].text);
     assert.equal(parsed.topic, "wiki");
     assert.ok(parsed.guide.includes("/api/projects/{projectId}/docs/assets/"));
 
+    for (const docTopic of ["app", "tasks", "planning"]) {
+      const topicRes = await callTool(rpc, "get_kanbanflow_guide", { topic: docTopic });
+      const topicParsed = JSON.parse(topicRes.result.content[0].text);
+      assert.equal(topicParsed.topic, docTopic);
+      assert.ok(topicParsed.availableTopics.includes("planning"));
+      assert.ok(topicParsed.guide.length > 100);
+    }
+
     const invalid = await rpc("tools/call", { name: "get_kanbanflow_guide", arguments: { topic: "invalid-topic" } });
     assert.equal(invalid.error?.code, -32602);
+    const invalidDocsUri = await rpc("resources/read", { uri: "kanbanflow://docs/unknown" });
+    assert.equal(invalidDocsUri.error?.code, -32602);
     assert.equal(requests.length, 0, "local guide calls must not hit REST");
   });
 });

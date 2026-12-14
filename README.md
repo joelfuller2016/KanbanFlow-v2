@@ -19,6 +19,8 @@
 | **Tests** | Post-merge follow-up: 2,182 xUnit · 444 script unit · current targeted browser and HTTP/native/stdio checks; earlier 16-suite/restart receipts remain source-pinned — [all local, no CI](#deliberate-non-features) |
 | **Runs at** | `http://127.0.0.1:5123` — localhost only, no auth, no Docker, no cloud |
 | **Log book** | [`docs/BACKLOG.md`](docs/BACKLOG.md) — the authoritative record of what happened |
+| **User guide** | [`docs/USER-GUIDE.md`](docs/USER-GUIDE.md) — complete guide to how the app works in detail |
+| **Plan & task authoring** | [`docs/PROJECT-PLAN-AND-TASKS-GUIDE.md`](docs/PROJECT-PLAN-AND-TASKS-GUIDE.md) — project plan design, task/subtask authoring rules & templates |
 | **Deep detail** | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) |
 
 The November 1, 2026 post-merge follow-up passed 2,182 .NET tests and 444 script tests, with zero build warnings/errors and a successful canonical verification gate; formatting drift remains advisory. Its held-render publication and delivery browser checks, workflow smoke and request/audit bridge passed on a disposable app. The earlier combined checkpoint passed 2,164 .NET tests, 444 scripts, sixteen named browser suites, actual HTTP/native/stdio checks and a same-database restart; those receipts retain their original source labels. Human usability/adoption remains pending. Historical source-specific receipts and current command evidence are recorded in [JOURNAL.md](JOURNAL.md). The counts can be reproduced with the commands in [Surfaces, verified](#surfaces-verified).
@@ -56,15 +58,15 @@ ask it "what should I work on, and why".
 KanbanFlow does not ask you to move your work. It **projects** GitHub into a project knowledge
 graph and gives that graph three surfaces:
 
-1. **A board** — drag-and-drop kanban, project outline, and an ideas inbox. A filter bar over
+1. **A board** — drag-and-drop kanban, collapsible project outline (`Phases | Tasks | Steps`, decoupled execution `CompletionOrder` vs. column `SortOrder`), unlimited-depth File-Explorer subtasks/folders (with file uploads, web links, filetype icons, ancestor inheritance, and 3-zone drag-and-drop), a nested project documentation wiki (`?view=docs`), executive/technical HTML & PDF plan exports, and an ideas inbox. A filter bar over
    the board narrows it as you type — free-text over name and description, plus priority,
-   assignee, claimed-by and hide-done, AND-combined and carried in the query string
-   (`?q=&priority=&assignee=&claimedBy=&hideDone=`), so a filtered view survives a reload and
+   assignee, claimed-by, hide-done, and show-subtasks (`?showSubtasks=true`), AND-combined and carried in the query string
+   (`?q=&priority=&assignee=&claimedBy=&hideDone=&showSubtasks=`), so a filtered view survives a reload and
    pastes into chat as a link. Filtering never reorders anything: a drag under an active filter
    anchors on the next *visible* card's identity and the server resolves that against the full
    persisted column. For you.
-2. **A REST API** — 103 operations over the same graph, including workspace composition and plan publication. For scripts.
-3. **An MCP server** — the same capabilities as first-class agent tools, plus a direction
+2. **A REST API** — HTTP operations over the same graph, including workspace composition, Task-as-Folder files/links/docs, nested wiki pages, and plan publication. For scripts.
+3. **An MCP server** — the same capabilities as first-class agent tools, built-in documentation topics and `kanbanflow://docs/*` resources (`get_kanbanflow_guide`), plus a direction
    engine that answers *"what next, and why"* with a human-readable reason. For agents.
 
 The projection is deliberately **lossy in one direction and additive in the other**. GitHub
@@ -903,8 +905,12 @@ them.
 
 ## Docs
 
+> **Also available inside MCP:** Connected AI clients can query the live built-in documentation section via `get_kanbanflow_guide(topic?)` (`app`, `planning`, `tasks`, `rules`, `board`, `wiki`, `sync`, `workspaces`, `workflows`, `ideas`, `memory`) or read `kanbanflow://docs/app`, `kanbanflow://docs/tasks`, `kanbanflow://docs/planning`, and `kanbanflow://guide/{topic}`.
+
 | Doc | What it holds |
 |---|---|
+| [`docs/USER-GUIDE.md`](docs/USER-GUIDE.md) | **How the app works in detail:** all routes, collapsible 3-pane workspace, card severity & phase rules, `CompletionOrder` vs. `SortOrder`, File-Explorer subtasks/links/filetype icons, 3-zone DnD, Documentation Wiki, Executive Plan Export, and MCP documentation section |
+| [`docs/PROJECT-PLAN-AND-TASKS-GUIDE.md`](docs/PROJECT-PLAN-AND-TASKS-GUIDE.md) | **How to design a project plan & fill out tasks/subtasks:** 7-step plan design blueprint, mandatory `### Overview` + `### Technical Details & Workflow` authoring rules, severity color policy, subtask-vs-criterion decision matrix, and worked templates |
 | [PR-584 workflow and transport regression contract](docs/test-cases/584-workflow-transport-regressions/README.md) | Reusable report/field/snapshot and wrapper JSON/SSE checks, Settings readiness and single-click requirements, and rerun steps; [commit-pinned results and review counterexample](docs/test-cases/584-workflow-transport-regressions/runs/2026-11-01-485d1c40f760.md) retain failures, controls and pending verification |
 | [Requests, plans and results](docs/request-workflow.md) | Use the existing app and boards for original requests, briefs, real task cards, MCP updates, reviewed reports and conclusions |
 | [Central project board implementation specification](docs/plans/central-project-board-implementation.md) | Detailed issue checklist, four diagrams, existing-versus-new behavior, acceptance checks and explicit later Codex work |

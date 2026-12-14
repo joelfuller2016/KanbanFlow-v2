@@ -29,6 +29,12 @@ public sealed class McpServerInstructionsTests
         Assert.Contains("create_idea", KanbanMcpGuide.ServerInstructions, StringComparison.Ordinal);
         Assert.Contains("search_nodes", KanbanMcpGuide.ServerInstructions, StringComparison.Ordinal);
         Assert.Contains("get_kanbanflow_guide", KanbanMcpGuide.ServerInstructions, StringComparison.Ordinal);
+        Assert.Contains("### Overview", KanbanMcpGuide.ServerInstructions, StringComparison.Ordinal);
+        Assert.Contains("kanbanflow://docs/", KanbanMcpGuide.ServerInstructions, StringComparison.Ordinal);
+
+        Assert.Contains("app", KanbanMcpGuide.AvailableTopics);
+        Assert.Contains("planning", KanbanMcpGuide.AvailableTopics);
+        Assert.Contains("tasks", KanbanMcpGuide.AvailableTopics);
 
         var full = KanbanMcpGuide.GetGuide();
         foreach (var topic in KanbanMcpGuide.AvailableTopics)
@@ -80,10 +86,13 @@ public sealed class McpServerInstructionsTests
         Assert.Contains("search_nodes", instructions, StringComparison.Ordinal);
         Assert.Contains("Joel Fuller", instructions, StringComparison.Ordinal);
 
-        // 2. resources/list and resources/templates/list advertise kanbanflow://guide resources
+        // 2. resources/list and resources/templates/list advertise kanbanflow://guide and kanbanflow://docs/* resources
         var resourcesList = await PostMcpAsync(client, new { jsonrpc = "2.0", id = 2, method = "resources/list", @params = new { } });
         var resources = resourcesList.GetProperty("result").GetProperty("resources").EnumerateArray().ToList();
         Assert.Contains(resources, r => r.GetProperty("uri").GetString() == "kanbanflow://guide");
+        Assert.Contains(resources, r => r.GetProperty("uri").GetString() == "kanbanflow://docs/app");
+        Assert.Contains(resources, r => r.GetProperty("uri").GetString() == "kanbanflow://docs/tasks");
+        Assert.Contains(resources, r => r.GetProperty("uri").GetString() == "kanbanflow://docs/planning");
 
         var templatesList = await PostMcpAsync(client, new { jsonrpc = "2.0", id = 3, method = "resources/templates/list", @params = new { } });
         var templates = templatesList.GetProperty("result").GetProperty("resourceTemplates").EnumerateArray().ToList();
@@ -127,6 +136,39 @@ public sealed class McpServerInstructionsTests
         using var parsedPayload = JsonDocument.Parse(payloadText);
         Assert.Equal("wiki", parsedPayload.RootElement.GetProperty("topic").GetString());
         Assert.Contains("isFolder", parsedPayload.RootElement.GetProperty("guide").GetString(), StringComparison.Ordinal);
+
+        // 5. Dedicated documentation resources and tool topics (app, tasks, planning)
+        var readDocsApp = await PostMcpAsync(client, new { jsonrpc = "2.0", id = 7, method = "resources/read", @params = new { uri = "kanbanflow://docs/app" } });
+        var docsAppText = readDocsApp.GetProperty("result").GetProperty("contents")[0].GetProperty("text").GetString();
+        Assert.NotNull(docsAppText);
+        Assert.Contains("Task-as-Folder", docsAppText, StringComparison.Ordinal);
+
+        var readDocsTasks = await PostMcpAsync(client, new { jsonrpc = "2.0", id = 8, method = "resources/read", @params = new { uri = "kanbanflow://docs/tasks" } });
+        var docsTasksText = readDocsTasks.GetProperty("result").GetProperty("contents")[0].GetProperty("text").GetString();
+        Assert.NotNull(docsTasksText);
+        Assert.Contains("### Overview", docsTasksText, StringComparison.Ordinal);
+        Assert.Contains("### Technical Details & Workflow", docsTasksText, StringComparison.Ordinal);
+
+        var readDocsPlanning = await PostMcpAsync(client, new { jsonrpc = "2.0", id = 9, method = "resources/read", @params = new { uri = "kanbanflow://docs/planning" } });
+        var docsPlanningText = readDocsPlanning.GetProperty("result").GetProperty("contents")[0].GetProperty("text").GetString();
+        Assert.NotNull(docsPlanningText);
+        Assert.Contains("Project Charter", docsPlanningText, StringComparison.Ordinal);
+        Assert.Contains("Executive Export", docsPlanningText, StringComparison.Ordinal);
+
+        foreach (var docTopic in new[] { "app", "tasks", "planning" })
+        {
+            var topicCall = await PostMcpAsync(client, new
+            {
+                jsonrpc = "2.0",
+                id = 10,
+                method = "tools/call",
+                @params = new { name = "get_kanbanflow_guide", arguments = new { topic = docTopic } }
+            });
+            var topicPayloadText = topicCall.GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString();
+            Assert.NotNull(topicPayloadText);
+            using var topicJson = JsonDocument.Parse(topicPayloadText);
+            Assert.Equal(docTopic, topicJson.RootElement.GetProperty("topic").GetString());
+        }
     }
 
     private static async Task<JsonElement> PostMcpAsync(HttpClient client, object rpcRequest)

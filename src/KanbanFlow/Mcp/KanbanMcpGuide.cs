@@ -7,12 +7,13 @@ namespace KanbanFlow.Mcp;
 
 /// <summary>
 /// Built-in MCP server instructions and structured topic guide delivered on <c>initialize</c>,
-/// exposed via <c>kanbanflow://guide</c> resources, and queryable via <c>get_kanbanflow_guide</c>.
+/// exposed via <c>kanbanflow://guide</c> and <c>kanbanflow://docs/*</c> resources, and queryable
+/// via <c>get_kanbanflow_guide</c>.
 /// </summary>
 public static class KanbanMcpGuide
 {
     public static readonly IReadOnlyList<string> AvailableTopics =
-        ["all", "board", "wiki", "sync", "workspaces", "workflows", "ideas", "memory", "rules"];
+        ["all", "app", "planning", "tasks", "rules", "board", "wiki", "sync", "workspaces", "workflows", "ideas", "memory"];
 
     /// <summary>
     /// Sent automatically in the MCP <c>initialize</c> response so any newly connected AI client
@@ -25,20 +26,23 @@ public static class KanbanMcpGuide
         - Call `list_projects` first to discover projects, counts, and IDs.
         - Call `get_project_context(projectId)` before planning or making board edits: it loads project docs summary, ordered features, tasks, and the first 200 current memory nodes (loop `memoryCursor: memoryNextCursor` while `memoryTruncated` is true).
         - Use `get_next_tasks(projectId, actor?, limit?)`, `list_project_docs(projectId)`, `list_workspaces`, `list_requests`, and `list_ideas` for deeper domain views.
-        - Call `get_kanbanflow_guide(topic?)` or read MCP resource `kanbanflow://guide` (or `kanbanflow://guide/{topic}`) for detailed rules on `board`, `wiki`, `sync`, `workspaces`, `workflows`, `ideas`, `memory`, or `rules`.
+        - Built-in Documentation Section: call `get_kanbanflow_guide(topic?)` for `app`, `planning`, `tasks`, `rules`, `board`, `wiki`, `sync`, `workspaces`, `workflows`, `ideas`, or `memory`, OR read MCP resources `kanbanflow://docs/app`, `kanbanflow://docs/tasks`, `kanbanflow://docs/planning`, `kanbanflow://guide`, and `kanbanflow://guide/{topic}`.
 
         2. ATTRIBUTION, ENUMS & OPERATING RULES
         - Always pass `actor` on every mutation and comment (use the human owner's name, e.g. `"Joel Fuller"`, when acting on their behalf — never label actions as AI).
         - Treat KanbanFlow as authoritative project state; do not mirror project decisions into external files or separate memory stores.
-        - All update tools apply partial updates cleanly: omitted fields remain untouched; whitespace/empty optional text clears nullable fields.
+        - All update tools apply partial updates cleanly: omitted fields stay untouched; whitespace/empty optional text clears nullable fields.
         - Valid enum strings (case-insensitive):
           * Status (`WorkStatus`): `Backlog`, `Todo`, `InProgress`, `Review`, `Done`
-          * Priority (`TaskPriority`): `Low`, `Medium`, `High`, `Critical`
+          * Priority (`TaskPriority`): `Low`, `Medium`, `High`, `Critical` (card severity palette: `Critical`=Red only, `High`=Yellow, `Medium`=Blue, `Low`=Gray)
           * Comment type (`CommentType`): `Note`, `Decision`, `Question`, `Blocked`, `Handoff`, `Verification`, `Comment`
           * Idea status (`IdeaStatus`): `New`, `Triaging`, `Promoted`, `Archived`, `Rejected`
 
-        3. BOARD, TASKS, ACCEPTANCE CRITERIA, CLAIMS & ACTIVITY
-        - Hierarchy: `Project -> Feature (nestable) -> Task -> Subtasks / AcceptanceCriteria / Comments / Dependencies`.
+        3. BOARD, TASKS, FILE-EXPLORER SUBTASKS, ACCEPTANCE CRITERIA & ACTIVITY
+        - Hierarchy: `Project -> Feature (Phase, nestable) -> Task -> Unlimited-depth Child Tasks (parentTaskId) / File-Explorer Attachments, Web Links & Linked Docs / AcceptanceCriteria / Comments / Dependencies`.
+        - Task description standard: start every major task description with `### Overview` (plain-English executive summary for leadership) followed by `### Technical Details & Workflow` (exact commands, systems, configs, and verification steps).
+        - Ordering separation: `completionOrder` sequences the Outline `Order` mode, card `#step` badges, and Executive Plan Exports independently of Kanban column `sortOrder`.
+        - File-Explorer subtasks (`parentTaskId`): nested child tasks stay hidden off main board columns unless `Subtasks` (`?showSubtasks=true`) is toggled, support 3-zone drag-and-drop reorder/nesting (`PATCH /api/tasks/{id}/move-in-folder`), and inherit parent attachments (`<= 25 MB`), validated `http`/`https` links (`/api/tasks/{id}/links`), and linked Wiki docs downward.
         - Definition-of-Done gate: tasks with incomplete acceptance criteria cannot transition to `Done` without checking them off (`list_acceptance_criteria` -> `mark_acceptance_criterion_done`) or supplying an explicit `overrideReason` (`update_task_status`).
         - Claiming & audit: coordinate concurrent work with `claim_task` / `release_task`, log progress or blockers with `add_task_comment`, attach GitHub issues atomically with `project_github_issue`, and inspect retained history (including deleted items) via `list_project_activity` / `list_task_activity`.
 
@@ -53,7 +57,7 @@ public static class KanbanMcpGuide
 
         6. IDEA INBOX, VISUAL WORKSPACES, REQUEST WORKFLOWS & MEMORY
         - Ideas: capture and triage via `create_idea`, `list_ideas` (`1..500`), `get_idea`, `update_idea`, and `promote_idea`.
-        - Visual Workspaces: ALWAYS call `get_workspace_capabilities` before creating/editing components, placements, or connectors (unknown arguments are rejected). Supply `operationId`, `expectedRevision`, and `actor` on every mutation; paginate with `nextCursor`; turn accepted plans into real board tasks via `propose_workspace_plan` -> `accept_workspace_plan` -> `preview_workspace_publication` -> `publish_workspace_plan`.
+        - Visual Workspaces: ALWAYS call `get_workspace_capabilities` before creating/editing components, placements, or connectors (unknown arguments are rejected). Supply `operationId`, `expectedRevision`, and `actor` on mutations; paginate with `nextCursor`; turn accepted plans into real board tasks via `propose_workspace_plan` -> `accept_workspace_plan` -> `preview_workspace_publication` -> `publish_workspace_plan`.
         - Request Workflows: discover with `list_requests`, `get_request_context`, and `get_task_workflow`; mutate via `workflow_command` passing `actor`, a unique idempotency `key`, and `requestId` + `expectedVersion` after the initial four creation operations.
         - Knowledge-Graph Memory: `read_graph` returns up to 900 current entities; prefer `search_nodes` (hybrid BM25 + semantic, `k` `1..100`) or `open_nodes` for targeted retrieval, and mutate with `create_entities`, `create_relations` (active voice), `add_observations`, and `delete_*`.
         """;
@@ -61,6 +65,59 @@ public static class KanbanMcpGuide
     private static readonly IReadOnlyDictionary<string, string> TopicSections =
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
+            ["app"] = """
+                ## How KanbanFlow Works in Detail (App Architecture & UI Surfaces)
+                - **Runtime & Storage**
+                  - Single-file SQLite database (`KANBANFLOW_DB_PATH`) served at `http://127.0.0.1:5123` by a .NET 10 Blazor Interactive Server application, co-hosted Minimal REST API (`/api/*`, OpenAPI at `/openapi/v1.json`), native HTTP MCP endpoint (`POST /mcp`), and stdio Node MCP wrapper (`scripts/mcp-server.mjs`).
+                - **Web UI Routes**
+                  - `/` (`Home.razor`) -> Portfolio dashboard showing projects, completion %, active claims, next recommended task, and project creation.
+                  - `/project/{id}` (`ProjectView.razor`) -> Workspace defaulting to `?view=board`, or `?view=docs&doc={docId}` for the nested Documentation Wiki, plus URL-persisted filters (`?q=&priority=&assignee=&claimedBy=&hideDone=&showSubtasks=true`).
+                  - `/ideas`, `/ideas/board`, `/ideas/workspace/{Kind}/{SourceId}` -> Pre-project idea inbox, gallery, persistent whiteboard canvas, checkpoints, and plan publication.
+                  - `/memory` -> Read-only Decision & Memory Map over hybrid FTS5 + semantic vector knowledge graph (`900` source cap; `80` rendered nodes / `320` edges).
+                  - `/settings` -> DB health diagnostics, LLM/embedding checks, and in-app test runner.
+                - **Project Workspace Layout & Board Controls**
+                  - **Collapsible 3-Pane Shell**: Left nav rail + Sticky collapsible **Project Outline** (`Phases | Tasks | Steps` collapse-level buttons, `Order | Board` sequence toggle) + Collapsible Secondary Header Menu + Main Board / Docs surface.
+                  - **Visual Rules**: Card borders match parent Phase accent color; top-left pill shows global `#step` rank; top-right pill strictly enforces severity palette (`Critical`=Red only, `High`=Yellow, `Medium`=Blue, `Low`=Gray). Nested subtasks (`ParentTaskId != null`) stay hidden off the board by default until `Subtasks (N)` (`?showSubtasks=true`) is toggled.
+                  - **Outline-to-Board Feedback**: Hovering an outline item highlights its Phase/Task/Step hierarchy chain without duplicate cards and boosts shadow + border weight on the matching board card.
+                  - **Task-as-Folder Explorer**: Each task detail drawer (`TaskDetailPanel`) renders a Windows File Explorer folder tree for unlimited-depth child subtasks, 3-zone drag-and-drop reorder/nesting, distinct SVG icons by node/filetype/web-link, ancestor resource inheritance, inline attachments (`<= 25 MB` via `/api/tasks/{id}/attachments`), `http`/`https` web links (`/api/tasks/{id}/links`), and linked Wiki docs (`/api/tasks/{id}/documents`).
+                  - **Executive & Technical Plan Export**: `GET /api/projects/{id}/export-plan` (`format=html|download-html|pdf`, `detail=executive|full`, `order=completion|board`, plus optional `systemMap`, `mainDiagram`, `dbMigration`, and `legends`).
+                """,
+
+            ["planning"] = """
+                ## How a Project Plan Is Designed in KanbanFlow
+                - **Core Principle (One Graph, Two Audiences)**
+                  - Top-level Phases (`Feature`), Milestones (`ParentTaskId == null`), and `### Overview` sections are written in clear plain English for executives; `### Technical Details & Workflow`, nested File-Explorer subtasks (`ParentTaskId != null`), attachments, links, and Wiki pages hold deep engineering steps without cluttering management boards.
+                - **7-Step Plan Design Blueprint**
+                  - **1. Project Charter (`Project`)**: Populate plain-English `Description` (problem + business outcome), measurable `Goals`, `Readme` (architecture/repos orientation), and optional `LocalDocsRootPath` for Wiki visual assets.
+                  - **2. Delivery Phases (`Feature` tree)**: Group work into ordered delivery stages (or parallel functional tracks) via `Feature.SortOrder`; KanbanFlow assigns deterministic Phase accent colors across Outline headings and card borders.
+                  - **3. Top-Level Milestones (`ParentTaskId == null`)**: Keep 3–8 trackable deliverables per Phase instead of 50 micro-cards; optionally prefix names (`M-01:`, `T-02:`) and sequence `CompletionOrder` (`#1..#N`) independently of board `SortOrder`.
+                  - **4. Dependency DAG (`create_dependency`)**: Wire only true hard prerequisites (`B depends on A`) so `Blocked` badges, `get_next_tasks` prioritization, and Export blocker callouts stay accurate without stifling parallel work.
+                  - **5. Unlimited-Depth Subtask Breakdown (`parentTaskId`)**: Decompose complex milestones into child tasks and sub-subtasks inside the File-Explorer tree (level 1 = work step/component, level 2+ = sub-deliverable or verification check); reorder or re-nest anytime via drag-and-drop or `PATCH /api/tasks/{id}/move-in-folder`.
+                  - **6. Shared Context & Folder Inheritance**: Place specs/runbooks in nested Wiki folders (`isFolder: true`); attach shared files, web links, and docs at the highest milestone parent where they apply so child/grandchild subtasks inherit them automatically.
+                  - **7. Verification Gates & Executive Export**: Guard milestones with crisp binary Acceptance Criteria and verify stakeholders can read `GET /api/projects/{id}/export-plan?format=html&order=completion&detail=executive` cleanly (plain-English summaries, % complete without static bars, phase rollups, blockers, and optional numbered diagram legends).
+                """,
+
+            ["tasks"] = """
+                ## How to Fill Out Projects, Tasks & Subtasks Correctly
+                - **Title & Mandatory Two-Part Description**
+                  - Start titles with an action verb (plus optional tracking code like `T-01:` / `M-04:`).
+                  - Format task and major subtask descriptions with two explicit headings parsed by `ReportDescriptionParser`:
+                    * `### Overview` -> 2–4 plain-English non-technical sentences explaining **what** problem is solved, **what** is delivered, and **why** it matters (surfaced in Executive Exports and card summaries; avoid raw CLI flags or internal table dumps here).
+                    * `### Technical Details & Workflow` -> Concrete targets (files, services, endpoints), settings/configs, ordered execution steps, edge cases, and verification proof commands.
+                - **Severity / Priority Rules**
+                  - `Critical` (**Red pill ONLY**): active outage, security exposure, or hard cutover/release blocker.
+                  - `High` (**Yellow pill**): critical-path milestone or blocker for current delivery phase.
+                  - `Medium` (**Blue pill**): standard planned deliverable.
+                  - `Low` (**Gray pill**): optional improvement or future cleanup.
+                - **Subtasks (`ParentTaskId`) vs. Acceptance Criteria vs. Legacy Checklists**
+                  - **Full Nested Subtask (`create_task(..., parentTaskId)` / `POST /api/tasks/{id}/child-tasks`)**: Any concrete work step or sub-deliverable needing status, priority, description, files, web links, wiki docs, comments, or nested children (still 1-click checkable and draggable in the File-Explorer tree).
+                  - **Acceptance Criterion (`create_acceptance_criterion`)**: Binary pass/fail Definition-of-Done condition that blocks moving the task to `Done` until checked off or explicitly overridden.
+                  - **Legacy Checklist (`Subtask` rows)**: Upgrade existing legacy checklist items into full nested tasks via `POST /api/tasks/{id}/promote-subtasks` or `POST /api/projects/{id}/promote-subtasks`.
+                - **File-Explorer Folder Resources, Ordering, Claims & Comments**
+                  - Upload files via `POST /api/tasks/{id}/attachments` (`<= 25 MB`), attach validated `http`/`https` links via `POST /api/tasks/{id}/links`, and link Wiki pages via `POST /api/tasks/{id}/documents`; attach shared items on the parent folder so descendants inherit automatically via `GET /api/tasks/{id}/folder`.
+                  - Keep `Assignee` as durable owner, use `claim_task`/`release_task` for active worker locks, set `completionOrder` for roadmap sequence vs. `sortOrder` for board/folder order, and log updates with `Note`, `Decision`, `Question`, `Blocked`, `Handoff`, or `Verification` comments.
+                """,
+
             ["rules"] = """
                 ## Core Operating Rules & Conventions
                 - **Human Attribution (`actor`)**
@@ -78,14 +135,15 @@ public static class KanbanMcpGuide
                 """,
 
             ["board"] = """
-                ## Board, Tasks, Acceptance Criteria, Claims & Activity
+                ## Board, Tasks, File-Explorer Subtasks, Acceptance Criteria & Activity
                 - **Orientation & Ranking**
                   - `list_projects` -> lists projects with feature/task counts.
                   - `get_project_context(projectId, memoryCursor?)` -> loads project README/goals, ordered docs summary, features, tasks, and up to 200 current memory nodes per page (`memoryTruncated` / `memoryNextCursor`).
                   - `get_next_tasks(projectId, actor?, limit?)` -> recommends `1..50` open unblocked tasks ranked for pickup (excludes Done and dependency-blocked tasks).
-                - **Task Read & Lifecycle**
-                  - `get_task(taskId)` -> returns full description, status, priority, assignee, claim state, acceptance criteria, subtasks, dependencies, and comments.
-                  - `create_task(featureId, name, ...)` / `update_task(taskId, update, actor?)` / `delete_task(taskId, actor?)` -> audited task mutations (`create_feature`, `create_subtask`, `create_dependency`, and `reassign_task` are also available on REST and the stdio wrapper).
+                - **Task & Folder Hierarchy Lifecycle**
+                  - `get_task(taskId)` -> returns full description, status, priority, assignee, claim state, acceptance criteria, subtasks, dependencies, comments, `completionOrder`, and `parentTaskId`.
+                  - `create_task(featureId, name, ..., completionOrder?, parentTaskId?)` / `update_task(taskId, update, actor?)` / `delete_task(taskId, actor?)` -> audited task mutations; pass `parentTaskId` for arbitrary-depth nested subtasks (`POST /api/tasks/{id}/child-tasks`, `PATCH /api/tasks/{id}/move-in-folder`, `POST /api/projects/{id}/promote-subtasks`).
+                  - Task-as-Folder resources on REST: `/api/tasks/{id}/attachments`, `/api/tasks/{id}/links`, `/api/tasks/{id}/documents`, and `/api/tasks/{id}/folder`.
                   - `project_github_issue(...)` -> idempotently creates a linked board task with canonical GitHub marker and audit record.
                 - **Definition of Done & Acceptance Criteria**
                   - `list_acceptance_criteria(taskId)` -> lists completion criteria in display order.
@@ -117,7 +175,7 @@ public static class KanbanMcpGuide
             ["sync"] = """
                 ## External Work Tracker Synchronization (`sync_project`)
                 - **Command:** `sync_project(projectId, actor?)` triggers inbound sync using the project's saved settings (`SyncProvider`, `SyncOrganization`, `SyncProject`, `SyncAssigneeFilter`, `SyncDirection`).
-                - **Local Safety Guarantee:** Pulls work items assigned/filtered for the project together with descriptions, attachments, embedded images, and revision history into KanbanFlow. Locally created tasks without an external work item link are untouched and nothing is pushed outbound to Azure DevOps unless outbound sync is explicitly enabled and requested.
+                - **Local Safety Guarantee:** Pulls work items assigned/filtered for the project together with descriptions, attachments, images, and revision history into KanbanFlow. Locally created tasks without an external work item link are untouched and nothing is pushed outbound to Azure DevOps unless outbound sync is explicitly enabled and requested.
                 """,
 
             ["workspaces"] = """
@@ -179,7 +237,7 @@ public static class KanbanMcpGuide
             sb.AppendLine("# KanbanFlow MCP Server Guide");
             sb.AppendLine();
             sb.AppendLine("Use KanbanFlow as the single authoritative source of truth for boards, wiki docs, workspaces, request workflows, ideas, and knowledge-graph memory.");
-            foreach (var key in new[] { "rules", "board", "wiki", "sync", "workspaces", "workflows", "ideas", "memory" })
+            foreach (var key in new[] { "app", "planning", "tasks", "rules", "board", "wiki", "sync", "workspaces", "workflows", "ideas", "memory" })
             {
                 sb.AppendLine();
                 sb.AppendLine(TopicSections[key].Trim());
@@ -199,9 +257,9 @@ public static class KanbanMcpGuide
 public static class KanbanMcpGuideTools
 {
     [McpServerTool(Name = "get_kanbanflow_guide")]
-    [Description("Read the complete KanbanFlow MCP onboarding guide and operating rules, or pass a focused topic (all, board, wiki, sync, workspaces, workflows, ideas, memory, rules).")]
+    [Description("Read the complete KanbanFlow MCP documentation and operating handbook, or pass a focused topic (all, app, planning, tasks, rules, board, wiki, sync, workspaces, workflows, ideas, memory).")]
     public static KanbanMcpGuideResult GetKanbanFlowGuide(
-        [Description("Optional topic filter: all | board | wiki | sync | workspaces | workflows | ideas | memory | rules (defaults to 'all').")]
+        [Description("Optional topic filter: all | app | planning | tasks | rules | board | wiki | sync | workspaces | workflows | ideas | memory (defaults to 'all').")]
         string? topic = null)
     {
         var normalized = KanbanMcpGuide.NormalizeTopic(topic);
@@ -218,15 +276,39 @@ public static class KanbanMcpGuideResources
         Name = "kanbanflow_guide",
         Title = "KanbanFlow MCP Complete Guide",
         MimeType = "text/markdown")]
-    [Description("Complete onboarding handbook covering every KanbanFlow MCP feature, startup flow, schemas, wiki outline rules, and human attribution policy.")]
+    [Description("Complete onboarding handbook covering every KanbanFlow MCP feature, app architecture, project plan design, task/subtask authoring rules, schemas, wiki outline rules, and human attribution policy.")]
     public static string ReadFullGuide() => KanbanMcpGuide.GetGuide("all");
+
+    [McpServerResource(
+        UriTemplate = "kanbanflow://docs/app",
+        Name = "kanbanflow_docs_app",
+        Title = "KanbanFlow App Architecture & Feature Guide",
+        MimeType = "text/markdown")]
+    [Description("Detailed guide to how KanbanFlow works end-to-end across UI routes, outline vs. board ordering, File-Explorer subtasks, links, icons, wiki docs, and plan exports.")]
+    public static string ReadAppDocumentation() => KanbanMcpGuide.GetGuide("app");
+
+    [McpServerResource(
+        UriTemplate = "kanbanflow://docs/tasks",
+        Name = "kanbanflow_docs_tasks",
+        Title = "KanbanFlow Task & Subtask Authoring Guide",
+        MimeType = "text/markdown")]
+    [Description("Rules for filling out projects, tasks, and unlimited-depth subtasks correctly (### Overview + ### Technical Details & Workflow, severity colors, File-Explorer attachments & links, and Definition-of-Done gates).")]
+    public static string ReadTasksDocumentation() => KanbanMcpGuide.GetGuide("tasks");
+
+    [McpServerResource(
+        UriTemplate = "kanbanflow://docs/planning",
+        Name = "kanbanflow_docs_planning",
+        Title = "KanbanFlow Project Plan Design Guide",
+        MimeType = "text/markdown")]
+    [Description("Blueprint for designing a project plan in KanbanFlow (Charter, Phases, Dependency DAG, CompletionOrder sequencing, subtask breakdown, and Executive Plan Export).")]
+    public static string ReadPlanningDocumentation() => KanbanMcpGuide.GetGuide("planning");
 
     [McpServerResource(
         UriTemplate = "kanbanflow://guide/{topic}",
         Name = "kanbanflow_guide_topic",
         Title = "KanbanFlow MCP Topic Guide",
         MimeType = "text/markdown")]
-    [Description("Focused KanbanFlow MCP guide section: board, wiki, sync, workspaces, workflows, ideas, memory, or rules.")]
+    [Description("Focused KanbanFlow MCP guide section: app, planning, tasks, rules, board, wiki, sync, workspaces, workflows, ideas, or memory.")]
     public static string ReadTopicGuide(string topic) => KanbanMcpGuide.GetGuide(topic);
 }
 
