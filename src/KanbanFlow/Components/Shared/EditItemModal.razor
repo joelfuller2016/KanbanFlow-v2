@@ -177,7 +177,7 @@
                                                type="text"
                                                class="form-control form-control-sm"
                                                data-testid="edit-project-sync-organization"
-                                               placeholder="@(editSyncProvider == ProjectSyncProvider.AzureDevOps ? "https://dev.azure.com/ILSBEADO" : "owner")"
+                                               placeholder="@(editSyncProvider == ProjectSyncProvider.AzureDevOps ? "https://dev.azure.com/example-org" : "owner")"
                                                @bind="editSyncOrganization" />
                                     </div>
                                     <div class="col-12 col-md-6">
@@ -188,7 +188,7 @@
                                                type="text"
                                                class="form-control form-control-sm"
                                                data-testid="edit-project-sync-project"
-                                               placeholder="@(editSyncProvider == ProjectSyncProvider.AzureDevOps ? "public website rewrite" : "repo-name")"
+                                               placeholder="@(editSyncProvider == ProjectSyncProvider.AzureDevOps ? "sample-project" : "repo-name")"
                                                @bind="editSyncProject" />
                                     </div>
                                 </div>

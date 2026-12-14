@@ -63,7 +63,7 @@ const SERVER_INSTRUCTIONS = `KanbanFlow is a shared human + AI visual project bo
 - Built-in Documentation Section: call \`get_kanbanflow_guide(topic?)\` for \`app\`, \`planning\`, \`tasks\`, \`rules\`, \`board\`, \`wiki\`, \`sync\`, \`workspaces\`, \`workflows\`, \`ideas\`, or \`memory\`, OR read MCP resources \`kanbanflow://docs/app\`, \`kanbanflow://docs/tasks\`, \`kanbanflow://docs/planning\`, \`kanbanflow://guide\`, and \`kanbanflow://guide/{topic}\`.
 
 2. ATTRIBUTION, ENUMS & OPERATING RULES
-- Always pass \`actor\` on every mutation and comment (use the human owner's name, e.g. "Joel Fuller", when acting on their behalf — never label actions as AI).
+- Always pass \`actor\` on every mutation and comment (use the human owner's name, e.g. "Alex Rivera", when acting on their behalf — never label actions as AI).
 - Treat KanbanFlow as authoritative project state; do not mirror project decisions into external files or separate memory stores.
 - All update tools apply partial updates cleanly: omitted fields stay untouched; empty/whitespace optional text clears nullable fields.
 - Valid enum strings:
@@ -148,7 +148,7 @@ const GUIDE_SECTIONS = {
 
   rules: `## Core Operating Rules & Conventions
 - **Human Attribution (\`actor\`)**
-  - Pass the human owner's name (for example \`"Joel Fuller"\`) in \`actor\` whenever editing tasks, status, comments, wiki docs, workflows, workspaces, or sync; never attribute client/board notes as AI when working as the user's assistant.
+  - Pass the human owner's name (for example \`"Alex Rivera"\`) in \`actor\` whenever editing tasks, status, comments, wiki docs, workflows, workspaces, or sync; never attribute client/board notes as AI when working as the user's assistant.
 - **Authoritative State**
   - KanbanFlow is the source of truth for board tasks, acceptance criteria, project memory, workflows, and wiki docs.
 - **Valid Enum Names**
@@ -1441,12 +1441,22 @@ async function handleMessage(message) {
       throw new McpError(-32602, `Unknown resource URI '${uri}'. Expected 'kanbanflow://guide', 'kanbanflow://guide/{topic}', or 'kanbanflow://docs/{app|tasks|planning}'.`);
     }
     let suffix = null;
+    const decodeUriSuffix = (raw) => {
+      try {
+        return decodeURIComponent(raw);
+      } catch (err) {
+        if (err instanceof URIError) {
+          throw new McpError(-32602, `Invalid resource URI encoding '${uri}'.`);
+        }
+        throw err;
+      }
+    };
     if (uri === "kanbanflow://guide") {
       suffix = "all";
     } else if (uri.startsWith("kanbanflow://guide/")) {
-      suffix = decodeURIComponent(uri.slice("kanbanflow://guide/".length));
+      suffix = decodeUriSuffix(uri.slice("kanbanflow://guide/".length));
     } else if (uri.startsWith("kanbanflow://docs/")) {
-      const docsTopic = decodeURIComponent(uri.slice("kanbanflow://docs/".length)).trim().toLowerCase();
+      const docsTopic = decodeUriSuffix(uri.slice("kanbanflow://docs/".length)).trim().toLowerCase();
       if (!validDocsTopics.has(docsTopic)) {
         throw new McpError(-32602, `Unknown documentation resource URI '${uri}'. Expected 'kanbanflow://docs/app', 'kanbanflow://docs/tasks', or 'kanbanflow://docs/planning'.`);
       }

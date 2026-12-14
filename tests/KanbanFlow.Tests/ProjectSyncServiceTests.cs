@@ -91,15 +91,15 @@ public sealed class ProjectSyncServiceTests
             "<p>Check &amp; verify <b>email</b><script>alert(1)</script></p><ul><li>Step 1</li><li>Step 2</li></ul>");
         Assert.Equal("Check & verify email\n\n- Step 1\n- Step 2", cleaned);
 
-        Assert.Equal(("https://dev.azure.com/ILSBEADO", "ILSBEADO"),
-            AzureDevOpsTrackerClient.NormalizeOrganization("ILSBEADO"));
-        Assert.Equal(("https://dev.azure.com/ILSBEADO", "ILSBEADO"),
-            AzureDevOpsTrackerClient.NormalizeOrganization("https://dev.azure.com/ILSBEADO/"));
-        Assert.Equal(("https://ilsbe.visualstudio.com", "ilsbe"),
-            AzureDevOpsTrackerClient.NormalizeOrganization("https://ilsbe.visualstudio.com"));
+        Assert.Equal(("https://dev.azure.com/example-org", "example-org"),
+            AzureDevOpsTrackerClient.NormalizeOrganization("example-org"));
+        Assert.Equal(("https://dev.azure.com/example-org", "example-org"),
+            AzureDevOpsTrackerClient.NormalizeOrganization("https://dev.azure.com/example-org/"));
+        Assert.Equal(("https://example-org.visualstudio.com", "example-org"),
+            AzureDevOpsTrackerClient.NormalizeOrganization("https://example-org.visualstudio.com"));
 
-        Assert.Throws<ValidationException>(() => AzureDevOpsTrackerClient.NormalizeOrganization("http://dev.azure.com/ILSBEADO"));
-        Assert.Throws<ValidationException>(() => AzureDevOpsTrackerClient.NormalizeOrganization("https://example.com/ILSBEADO"));
+        Assert.Throws<ValidationException>(() => AzureDevOpsTrackerClient.NormalizeOrganization("http://dev.azure.com/example-org"));
+        Assert.Throws<ValidationException>(() => AzureDevOpsTrackerClient.NormalizeOrganization("https://example.com/example-org"));
     }
 
     [Fact]
@@ -111,12 +111,12 @@ public sealed class ProjectSyncServiceTests
             TaskId = 10,
             Provider = ExternalProvider.AzureDevOps,
             State = ExternalLinkState.Active,
-            RepositoryExternalId = "ado:ilsbeado/public%20website%20rewrite",
-            RepositoryOwner = "ILSBEADO",
-            RepositoryName = "public website rewrite",
-            ExternalNodeId = "ado:ilsbeado/public%20website%20rewrite:8347",
+            RepositoryExternalId = "ado:example-org/sample%20portal",
+            RepositoryOwner = "example-org",
+            RepositoryName = "sample portal",
+            ExternalNodeId = "ado:example-org/sample%20portal:8347",
             ExternalNumber = 8347,
-            Url = "https://dev.azure.com/ILSBEADO/public%20website%20rewrite/_workitems/edit/8347"
+            Url = "https://dev.azure.com/example-org/sample%20portal/_workitems/edit/8347"
         };
 
         var resolved = ExternalWorkItemPresentation.FindActiveExternalWorkItem([adoLink], null);
@@ -168,8 +168,8 @@ public sealed class ProjectSyncServiceTests
                 SyncDirection = ProjectSyncDirection.LocalOnly,
                 SyncEnabled = true,
                 SyncIntervalHours = 24,
-                SyncOrganization = "https://dev.azure.com/ILSBEADO",
-                SyncProject = "public website rewrite",
+                SyncOrganization = "https://dev.azure.com/example-org",
+                SyncProject = "sample portal",
                 SyncAssigneeFilter = "@Me"
             };
             var localFeature = new Feature
@@ -185,7 +185,7 @@ public sealed class ProjectSyncServiceTests
                 Description = "Created manually on this PC",
                 Status = WorkStatus.Todo,
                 Priority = TaskPriority.Low,
-                Assignee = "Joel Fuller",
+                Assignee = "Alex Rivera",
                 SortOrder = 1.0
             };
 
@@ -201,10 +201,10 @@ public sealed class ProjectSyncServiceTests
 
         fakeClient.Items =
         [
-            RemoteAdoItem(8347, "Candidate Hub PDF Fix", WorkStatus.Todo, TaskPriority.Critical,
-                "Fuller, Joel", @"public website rewrite\QA Testing Team\QA Bug Tracking board"),
+            RemoteAdoItem(8347, "Sample Hub PDF Fix", WorkStatus.Todo, TaskPriority.Critical,
+                "Rivera, Alex", @"sample portal\QA Testing Team\QA Bug Tracking board"),
             RemoteAdoItem(8227, "Feedback Form / Contact Us", WorkStatus.InProgress, TaskPriority.High,
-                "Fuller, Joel", @"public website rewrite\Content Updates\About the Board Hub")
+                "Rivera, Alex", @"sample portal\Content Updates\About the Portal")
         ];
 
         using var tempAttachments = new TempAttachmentRoot();
@@ -230,7 +230,7 @@ public sealed class ProjectSyncServiceTests
             Assert.Contains(features, f => f.Name == "QA Testing Team" && f.ParentFeatureId == null);
             var qaParent = features.Single(f => f.Name == "QA Testing Team");
             Assert.Contains(features, f => f.Name == "QA Bug Tracking board" && f.ParentFeatureId == qaParent.Id);
-            Assert.DoesNotContain(features, f => f.Name.Equals("public website rewrite", StringComparison.OrdinalIgnoreCase));
+            Assert.DoesNotContain(features, f => f.Name.Equals("sample portal", StringComparison.OrdinalIgnoreCase));
 
             var links = await db.ExternalWorkItemLinks.Where(l => l.Task.Feature.ProjectId == projectId).ToListAsync();
             Assert.Equal(2, links.Count);
@@ -256,10 +256,10 @@ public sealed class ProjectSyncServiceTests
         clock.Advance(TimeSpan.FromHours(1));
         fakeClient.Items =
         [
-            RemoteAdoItem(8347, "Candidate Hub PDF Fix", WorkStatus.Review, TaskPriority.High,
-                "Fuller, Joel", @"public website rewrite\QA Testing Team\QA Bug Tracking board", matchesQuery: true),
+            RemoteAdoItem(8347, "Sample Hub PDF Fix", WorkStatus.Review, TaskPriority.High,
+                "Rivera, Alex", @"sample portal\QA Testing Team\QA Bug Tracking board", matchesQuery: true),
             RemoteAdoItem(8227, "Feedback Form / Contact Us", WorkStatus.Done, TaskPriority.High,
-                "Other Dev", @"public website rewrite\Content Updates\About the Board Hub", matchesQuery: false)
+                "Other Dev", @"sample portal\Content Updates\About the Portal", matchesQuery: false)
         ];
 
         var pass3 = await service.SyncProjectAsync(projectId, "sync");
@@ -293,8 +293,8 @@ public sealed class ProjectSyncServiceTests
         {
             Items =
             [
-                RemoteAdoItem(7901, "Military Voting Box Alignment", WorkStatus.InProgress, TaskPriority.High,
-                    "Fuller, Joel", @"public website rewrite\QA Testing Team\QA Bug Tracking board")
+                RemoteAdoItem(7901, "Mobile Navigation Alignment", WorkStatus.InProgress, TaskPriority.High,
+                    "Rivera, Alex", @"sample portal\QA Testing Team\QA Bug Tracking board")
             ]
         };
 
@@ -306,8 +306,8 @@ public sealed class ProjectSyncServiceTests
                 Name = "TwoWay Pull Safety",
                 SyncProvider = ProjectSyncProvider.AzureDevOps,
                 SyncDirection = ProjectSyncDirection.TwoWay,
-                SyncOrganization = "https://dev.azure.com/ILSBEADO",
-                SyncProject = "public website rewrite"
+                SyncOrganization = "https://dev.azure.com/example-org",
+                SyncProject = "sample portal"
             };
             db.Projects.Add(project);
             await db.SaveChangesAsync();
@@ -412,10 +412,10 @@ public sealed class ProjectSyncServiceTests
         new(
             Provider: ExternalProvider.AzureDevOps,
             ExternalNumber: id,
-            ExternalNodeId: $"ado:ilsbeado/public website rewrite:{id}",
-            RepositoryExternalId: "ado:ilsbeado/public website rewrite",
-            RepositoryOwner: "ILSBEADO",
-            RepositoryName: "public website rewrite",
+            ExternalNodeId: $"ado:example-org/sample portal:{id}",
+            RepositoryExternalId: "ado:example-org/sample portal",
+            RepositoryOwner: "example-org",
+            RepositoryName: "sample portal",
             Title: title,
             Description: $"**Azure DevOps:** #{id}",
             WorkItemType: "Bug",
@@ -424,9 +424,9 @@ public sealed class ProjectSyncServiceTests
             MappedPriority: priority,
             Assignee: assignee,
             AreaPath: areaPath,
-            IterationPath: "public website rewrite",
+            IterationPath: "sample portal",
             Tags: null,
-            WebUrl: $"https://dev.azure.com/ILSBEADO/public%20website%20rewrite/_workitems/edit/{id}",
+            WebUrl: $"https://dev.azure.com/example-org/sample%20portal/_workitems/edit/{id}",
             ChangedAtUtc: DateTime.UtcNow,
             MatchesQuery: matchesQuery);
 
@@ -495,7 +495,7 @@ public sealed class ProjectSyncServiceTests
             INSERT INTO TaskAttachments
                 (TaskItemId, ExternalAttachmentId, SourceUrl, FileName, ContentType, SizeBytes, RelativePath, IsInline, CreatedAt)
             VALUES
-                (1, 'att-1', 'https://dev.azure.com/ILSBEADO/shot.png', 'shot.png', 'image/png', 8, 'tasks/1/att-1-shot.png', 0, '2026-12-11T18:00:00Z');
+                (1, 'att-1', 'https://dev.azure.com/example-org/shot.png', 'shot.png', 'image/png', 8, 'tasks/1/att-1-shot.png', 0, '2026-12-11T18:00:00Z');
             """;
         Assert.Equal(1, insert.ExecuteNonQuery());
     }
@@ -508,15 +508,15 @@ public sealed class ProjectSyncServiceTests
         var html =
             $"""
             <p>See &amp; verify screenshot:</p>
-            <p><img src="/ILSBEADO/proj/_apis/wit/attachments/{imgGuid1}?fileName=shot1.png&amp;download=true" alt="Shot 1"></p>
-            <p><a href="https://dev.azure.com/ILSBEADO/proj/_apis/wit/attachments/{imgGuid2}?fileName=thumb.png"><img src="https://dev.azure.com/ILSBEADO/proj/_apis/wit/attachments/{imgGuid2}?fileName=thumb.png" alt="Thumb"></a></p>
+            <p><img src="/example-org/proj/_apis/wit/attachments/{imgGuid1}?fileName=shot1.png&amp;download=true" alt="Shot 1"></p>
+            <p><a href="https://dev.azure.com/example-org/proj/_apis/wit/attachments/{imgGuid2}?fileName=thumb.png"><img src="https://dev.azure.com/example-org/proj/_apis/wit/attachments/{imgGuid2}?fileName=thumb.png" alt="Thumb"></a></p>
             <p>More info: <a href="https://example.org/docs">Spec &amp; Notes</a></p>
             """;
 
         var md = AzureDevOpsTrackerClient.ConvertHtmlToMarkdown(
             html,
             resolveImageUrl: (guid, url) => guid is not null ? $"/api/attachments/{guid}" : url,
-            orgRootUrl: "https://dev.azure.com/ILSBEADO");
+            orgRootUrl: "https://dev.azure.com/example-org");
 
         Assert.Contains("See & verify screenshot:", md, StringComparison.Ordinal);
         Assert.Contains($"![Shot 1](/api/attachments/{imgGuid1})", md, StringComparison.Ordinal);
@@ -527,7 +527,7 @@ public sealed class ProjectSyncServiceTests
             {
                 "rev": 1,
                 "revisedDate": "9999-01-01T00:00:00Z",
-                "revisedBy": { "displayName": "Chaim D" },
+                "revisedBy": { "displayName": "Morgan Lee" },
                 "fields": {
                     "System.ChangedDate": { "newValue": "2026-10-08T14:00:00Z" },
                     "System.Title": { "newValue": "Sample bug" },
@@ -539,7 +539,7 @@ public sealed class ProjectSyncServiceTests
         var rev1 = AzureDevOpsTrackerClient.ParseUpdateRevision(8347, rev1Doc.RootElement);
         Assert.NotNull(rev1);
         Assert.Equal("ado:8347:rev:1", rev1.EntityKey);
-        Assert.Equal("Chaim D", rev1.Actor);
+        Assert.Equal("Morgan Lee", rev1.Actor);
         Assert.Contains("ADO rev #1 (Created):", rev1.Message, StringComparison.Ordinal);
         using var rev1Before = JsonDocument.Parse(rev1.BeforeJson!);
         Assert.Equal(JsonValueKind.Null, rev1Before.RootElement.GetProperty("status").ValueKind);
@@ -548,17 +548,17 @@ public sealed class ProjectSyncServiceTests
             {
                 "rev": 2,
                 "revisedDate": "2026-10-09T15:30:00Z",
-                "revisedBy": { "displayName": "Joel Fuller" },
+                "revisedBy": { "displayName": "Alex Rivera" },
                 "fields": {
                     "System.State": { "oldValue": "New", "newValue": "Active" },
-                    "System.AssignedTo": { "oldValue": null, "newValue": { "displayName": "Joel Fuller" } }
+                    "System.AssignedTo": { "oldValue": null, "newValue": { "displayName": "Alex Rivera" } }
                 }
             }
             """);
         var rev2 = AzureDevOpsTrackerClient.ParseUpdateRevision(8347, rev2Doc.RootElement);
         Assert.NotNull(rev2);
         Assert.Contains("State New -> Active", rev2.Message, StringComparison.Ordinal);
-        Assert.Contains("Assignee: Joel Fuller", rev2.Message, StringComparison.Ordinal);
+        Assert.Contains("Assignee: Alex Rivera", rev2.Message, StringComparison.Ordinal);
         using var rev2Before = JsonDocument.Parse(rev2.BeforeJson!);
         using var rev2After = JsonDocument.Parse(rev2.AfterJson!);
         Assert.Equal("Todo", rev2Before.RootElement.GetProperty("status").GetString());
@@ -611,8 +611,8 @@ public sealed class ProjectSyncServiceTests
                 SyncDirection = ProjectSyncDirection.LocalOnly,
                 SyncEnabled = true,
                 SyncIntervalHours = 24,
-                SyncOrganization = "https://dev.azure.com/ILSBEADO",
-                SyncProject = "public website rewrite",
+                SyncOrganization = "https://dev.azure.com/example-org",
+                SyncProject = "sample portal",
                 SyncAssigneeFilter = "@Me"
             };
             var localFeature = new Feature { Project = project, Name = "Local Notes", SortOrder = 1 };
@@ -623,7 +623,7 @@ public sealed class ProjectSyncServiceTests
                 Description = "Stay untouched",
                 Status = WorkStatus.Todo,
                 Priority = TaskPriority.Low,
-                Assignee = "Joel Fuller",
+                Assignee = "Alex Rivera",
                 SortOrder = 1.0
             };
             db.Projects.Add(project);
@@ -634,54 +634,54 @@ public sealed class ProjectSyncServiceTests
             localTaskId = localTask.Id;
         }
 
-        var descHtml = $"<p>Candidate PDF broken</p><p><img src=\"https://dev.azure.com/ILSBEADO/proj/_apis/wit/attachments/{pngGuid}?fileName=shot.png\" alt=\"Shot\"></p>";
-        var commentHtml = $"<p>Re-tested with screenshot:</p><p><img src=\"https://dev.azure.com/ILSBEADO/proj/_apis/wit/attachments/{pngGuid}?fileName=shot.png\" alt=\"Proof\"></p>";
+        var descHtml = $"<p>Document PDF broken</p><p><img src=\"https://dev.azure.com/example-org/proj/_apis/wit/attachments/{pngGuid}?fileName=shot.png\" alt=\"Shot\"></p>";
+        var commentHtml = $"<p>Re-tested with screenshot:</p><p><img src=\"https://dev.azure.com/example-org/proj/_apis/wit/attachments/{pngGuid}?fileName=shot.png\" alt=\"Proof\"></p>";
 
         var remoteItem = new RemoteWorkItem(
             Provider: ExternalProvider.AzureDevOps,
             ExternalNumber: 8347,
-            ExternalNodeId: "ado:ilsbeado/public website rewrite:8347",
-            RepositoryExternalId: "ado:ilsbeado/public website rewrite",
-            RepositoryOwner: "ILSBEADO",
-            RepositoryName: "public website rewrite",
-            Title: "Candidate Hub PDF Fix",
+            ExternalNodeId: "ado:example-org/sample portal:8347",
+            RepositoryExternalId: "ado:example-org/sample portal",
+            RepositoryOwner: "example-org",
+            RepositoryName: "sample portal",
+            Title: "Sample Hub PDF Fix",
             Description: "initial placeholder",
             WorkItemType: "Bug",
             RemoteState: "Active",
             MappedStatus: WorkStatus.InProgress,
             MappedPriority: TaskPriority.High,
-            Assignee: "Joel Fuller",
-            AreaPath: @"public website rewrite\QA Testing Team\QA Bug Tracking board",
-            IterationPath: "public website rewrite",
+            Assignee: "Alex Rivera",
+            AreaPath: @"sample portal\QA Testing Team\QA Bug Tracking board",
+            IterationPath: "sample portal",
             Tags: "QA",
-            WebUrl: "https://dev.azure.com/ILSBEADO/public%20website%20rewrite/_workitems/edit/8347",
+            WebUrl: "https://dev.azure.com/example-org/sample%20portal/_workitems/edit/8347",
             ChangedAtUtc: new DateTime(2026, 12, 10, 12, 0, 0, DateTimeKind.Utc),
             MatchesQuery: true,
             Metadata: new RemoteWorkItemMetadata(
                 Reason: "Accepted",
                 Severity: "2 - High",
-                CreatedBy: "Chaim D",
+                CreatedBy: "Morgan Lee",
                 CreatedAtUtc: new DateTime(2026, 10, 8, 14, 0, 0, DateTimeKind.Utc),
-                ChangedBy: "Joel Fuller",
+                ChangedBy: "Alex Rivera",
                 RawDescriptionHtml: descHtml),
             Attachments:
             [
-                new RemoteAttachmentRef(pdfGuid, $"https://dev.azure.com/ILSBEADO/proj/_apis/wit/attachments/{pdfGuid}?fileName=Nominating.pdf", "Nominating.pdf", "application/pdf", 14, IsInline: false, Comment: "Test packet"),
-                new RemoteAttachmentRef(pngGuid, $"https://dev.azure.com/ILSBEADO/proj/_apis/wit/attachments/{pngGuid}?fileName=shot.png", "shot.png", "image/png", 8, IsInline: true)
+                new RemoteAttachmentRef(pdfGuid, $"https://dev.azure.com/example-org/proj/_apis/wit/attachments/{pdfGuid}?fileName=Document.pdf", "Document.pdf", "application/pdf", 14, IsInline: false, Comment: "Test packet"),
+                new RemoteAttachmentRef(pngGuid, $"https://dev.azure.com/example-org/proj/_apis/wit/attachments/{pngGuid}?fileName=shot.png", "shot.png", "image/png", 8, IsInline: true)
             ],
             RelatedLinks:
             [
-                new RemoteRelatedLink("Tested By", 643, "https://dev.azure.com/ILSBEADO/public%20website%20rewrite/_workitems/edit/643")
+                new RemoteRelatedLink("Tested By", 643, "https://dev.azure.com/example-org/sample%20portal/_workitems/edit/643")
             ],
             Comments:
             [
-                new RemoteComment(9001, "Chaim D", new DateTime(2026, 10, 9, 10, 0, 0, DateTimeKind.Utc), "Re-tested", commentHtml)
+                new RemoteComment(9001, "Morgan Lee", new DateTime(2026, 10, 9, 10, 0, 0, DateTimeKind.Utc), "Re-tested", commentHtml)
             ],
             History:
             [
-                new RemoteHistoryEntry(1, "ado:8347:rev:1", "Chaim D", new DateTime(2026, 10, 8, 14, 0, 0, DateTimeKind.Utc),
+                new RemoteHistoryEntry(1, "ado:8347:rev:1", "Morgan Lee", new DateTime(2026, 10, 8, 14, 0, 0, DateTimeKind.Utc),
                     "ADO rev #1 (Created): State: New", "{\"status\":null,\"adoState\":null}", "{\"status\":\"Todo\",\"adoState\":\"New\"}"),
-                new RemoteHistoryEntry(2, "ado:8347:rev:2", "Joel Fuller", new DateTime(2026, 10, 9, 11, 0, 0, DateTimeKind.Utc),
+                new RemoteHistoryEntry(2, "ado:8347:rev:2", "Alex Rivera", new DateTime(2026, 10, 9, 11, 0, 0, DateTimeKind.Utc),
                     "ADO rev #2: State New -> Active", "{\"status\":\"Todo\",\"adoState\":\"New\"}", "{\"status\":\"InProgress\",\"adoState\":\"Active\"}")
             ]);
 
@@ -690,7 +690,7 @@ public sealed class ProjectSyncServiceTests
         var storage = new TaskAttachmentStorage(tempAttachments.Path);
         var service = new ProjectSyncService(factory, [fakeClient], storage, clock, NullLogger<ProjectSyncService>.Instance);
 
-        var pass1 = await service.SyncProjectAsync(projectId, "Joel Fuller");
+        var pass1 = await service.SyncProjectAsync(projectId, "Alex Rivera");
         Assert.True(pass1.Succeeded);
         Assert.Equal(1, pass1.Created);
         Assert.Equal(0, pass1.Pushed);
@@ -726,7 +726,7 @@ public sealed class ProjectSyncServiceTests
             Assert.Contains("#643", syncedTask.Description!, StringComparison.Ordinal);
 
             var syncedComment = Assert.Single(syncedTask.Comments);
-            Assert.Equal("Chaim D", syncedComment.Author);
+            Assert.Equal("Morgan Lee", syncedComment.Author);
             Assert.Contains($"/api/attachments/{pngAttachmentId}", syncedComment.Text, StringComparison.Ordinal);
             Assert.Contains("<!-- ado-comment:9001 -->", syncedComment.Text, StringComparison.Ordinal);
 
@@ -744,8 +744,8 @@ public sealed class ProjectSyncServiceTests
             db.TaskComments.Add(new TaskComment
             {
                 TaskItemId = syncedTaskId,
-                Text = "Local follow-up note by Joel",
-                Author = "Joel Fuller",
+                Text = "Local follow-up note by Alex",
+                Author = "Alex Rivera",
                 Type = CommentType.Note,
                 CreatedAt = clock.GetUtcNow().UtcDateTime
             });
@@ -754,7 +754,7 @@ public sealed class ProjectSyncServiceTests
 
         // Pass 2: Re-syncing identical payload must be 100% idempotent (0 downloads, 0 dup rows, local note intact).
         clock.Advance(TimeSpan.FromHours(1));
-        var pass2 = await service.SyncProjectAsync(projectId, "Joel Fuller");
+        var pass2 = await service.SyncProjectAsync(projectId, "Alex Rivera");
         Assert.True(pass2.Succeeded);
         Assert.Equal(0, pass2.Created);
         Assert.Equal(0, pass2.Updated);
@@ -770,7 +770,7 @@ public sealed class ProjectSyncServiceTests
             Assert.Equal(2, await db.TaskAttachments.CountAsync(a => a.TaskItemId == syncedTaskId));
             var comments = await db.TaskComments.Where(c => c.TaskItemId == syncedTaskId).ToListAsync();
             Assert.Equal(2, comments.Count);
-            Assert.Contains(comments, c => c.Text == "Local follow-up note by Joel");
+            Assert.Contains(comments, c => c.Text == "Local follow-up note by Alex");
             Assert.Equal(2, await db.ActivityEvents.CountAsync(e =>
                 e.TaskId == syncedTaskId && e.EntityKey != null && e.EntityKey.StartsWith("ado:8347:rev:")));
 
@@ -779,21 +779,105 @@ public sealed class ProjectSyncServiceTests
         }
     }
 
+    [Fact]
+    public async Task SyncProjectAsync_SerializesConcurrentSyncsPerProject_WithoutDuplicateInserts()
+    {
+        using var factory = new SqliteTestFactory();
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 11, 18, 0, 0, TimeSpan.Zero));
+        var fakeClient = new FakeTrackerClient(ProjectSyncProvider.AzureDevOps)
+        {
+            Items =
+            [
+                RemoteAdoItem(9101, "Concurrent Sync Safety", WorkStatus.Todo, TaskPriority.High,
+                    "Alex Rivera", @"sample portal\Sprint 1")
+            ],
+            OnBeforeFetchAsync = async ct => await Task.Delay(75, ct)
+        };
+
+        int projectId;
+        await using (var db = await factory.CreateDbContextAsync())
+        {
+            var project = new Project
+            {
+                Name = "Concurrent Sync Project",
+                SyncProvider = ProjectSyncProvider.AzureDevOps,
+                SyncDirection = ProjectSyncDirection.LocalOnly,
+                SyncOrganization = "https://dev.azure.com/example-org",
+                SyncProject = "sample portal"
+            };
+            db.Projects.Add(project);
+            await db.SaveChangesAsync();
+            projectId = project.Id;
+        }
+
+        using var tempAttachments = new TempAttachmentRoot();
+        var service = new ProjectSyncService(
+            factory,
+            [fakeClient],
+            new TaskAttachmentStorage(tempAttachments.Path),
+            clock,
+            NullLogger<ProjectSyncService>.Instance);
+
+        var results = await Task.WhenAll(
+            service.SyncProjectAsync(projectId, "Alex Rivera"),
+            service.SyncProjectAsync(projectId, "Alex Rivera"));
+
+        Assert.All(results, r =>
+        {
+            Assert.True(r.Succeeded);
+            Assert.Null(r.Error);
+        });
+        Assert.Equal(1, fakeClient.MaxConcurrentFetches);
+        Assert.Equal(2, fakeClient.RequestedProjectIds.Count);
+
+        await using (var verifyDb = await factory.CreateDbContextAsync())
+        {
+            Assert.Equal(1, await verifyDb.Tasks.CountAsync(t => t.Feature.ProjectId == projectId));
+            Assert.Equal(1, await verifyDb.ExternalWorkItemLinks.CountAsync());
+            var savedProject = await verifyDb.Projects.SingleAsync(p => p.Id == projectId);
+            Assert.Null(savedProject.LastSyncError);
+        }
+    }
+
     private sealed class FakeTrackerClient(ProjectSyncProvider provider) : IExternalTrackerClient
     {
+        private int concurrentFetches;
+        private int maxConcurrentFetches;
+
         public ProjectSyncProvider Provider { get; } = provider;
         public List<RemoteWorkItem> Items { get; set; } = [];
         public List<int> RequestedProjectIds { get; } = [];
         public Dictionary<string, (byte[] Bytes, string ContentType)> AttachmentPayloads { get; } = new(StringComparer.OrdinalIgnoreCase);
         public int DownloadCallCount { get; private set; }
+        public Func<CancellationToken, Task>? OnBeforeFetchAsync { get; set; }
+        public int MaxConcurrentFetches => Volatile.Read(ref maxConcurrentFetches);
 
-        public Task<IReadOnlyList<RemoteWorkItem>> FetchWorkItemsAsync(
+        public async Task<IReadOnlyList<RemoteWorkItem>> FetchWorkItemsAsync(
             Project project,
             IReadOnlyCollection<int> trackedExternalNumbers,
             CancellationToken ct)
         {
-            RequestedProjectIds.Add(project.Id);
-            return Task.FromResult<IReadOnlyList<RemoteWorkItem>>(Items);
+            var active = Interlocked.Increment(ref concurrentFetches);
+            try
+            {
+                while (true)
+                {
+                    var observed = Volatile.Read(ref maxConcurrentFetches);
+                    if (active <= observed)
+                        break;
+                    if (Interlocked.CompareExchange(ref maxConcurrentFetches, active, observed) == observed)
+                        break;
+                }
+
+                RequestedProjectIds.Add(project.Id);
+                if (OnBeforeFetchAsync is not null)
+                    await OnBeforeFetchAsync(ct).ConfigureAwait(false);
+                return Items;
+            }
+            finally
+            {
+                Interlocked.Decrement(ref concurrentFetches);
+            }
         }
 
         public Task<DownloadedAttachmentContent?> DownloadAttachmentAsync(

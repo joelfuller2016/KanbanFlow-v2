@@ -536,7 +536,7 @@ public static class ApiEndpoints
         });
 
         // POST /api/projects — create
-        app.MapPost("/api/projects", async (ProjectDto dto, AppDbContext db, CancellationToken ct) =>
+        app.MapPost("/api/projects", async (ProjectDto dto, IConfiguration config, AppDbContext db, CancellationToken ct) =>
         {
             if (string.IsNullOrWhiteSpace(dto.Name))
                 return Results.UnprocessableEntity(new { message = "Name is required." });
@@ -553,7 +553,7 @@ public static class ApiEndpoints
             if (dto.TargetVelocityPointsPerDay is { } postTv && (!double.IsFinite(postTv) || postTv <= 0 || postTv > 500))
                 return Results.UnprocessableEntity(new { message = "TargetVelocityPointsPerDay must be a finite positive number <= 500." });
 
-            if (!TryNormalizeLocalDocsRootPath(dto.LocalDocsRootPath, out var resolvedDocsRoot, out var docsRootErr))
+            if (!TryNormalizeLocalDocsRootPath(dto.LocalDocsRootPath, config, out var resolvedDocsRoot, out var docsRootErr))
                 return Results.UnprocessableEntity(new { message = docsRootErr });
 
             if (!ProjectRepositoryHelper.TryNormalizeName(dto.RepositoryName, out var resolvedRepoName, out var repoNameErr))
@@ -622,7 +622,7 @@ public static class ApiEndpoints
         });
 
         // PUT /api/projects/{id} — update
-        app.MapPut("/api/projects/{id:int}", async (int id, ProjectDto dto, AppDbContext db, CancellationToken ct) =>
+        app.MapPut("/api/projects/{id:int}", async (int id, ProjectDto dto, IConfiguration config, AppDbContext db, CancellationToken ct) =>
         {
             var project = await db.Projects.FindAsync([id], ct);
             if (project is null)
@@ -643,7 +643,7 @@ public static class ApiEndpoints
             if (dto.TargetVelocityPointsPerDay is { } putTv && (!double.IsFinite(putTv) || putTv <= 0 || putTv > 500))
                 return Results.UnprocessableEntity(new { message = "TargetVelocityPointsPerDay must be a finite positive number <= 500." });
 
-            if (!TryNormalizeLocalDocsRootPath(dto.LocalDocsRootPath, out var resolvedDocsRoot, out var docsRootErr))
+            if (!TryNormalizeLocalDocsRootPath(dto.LocalDocsRootPath, config, out var resolvedDocsRoot, out var docsRootErr))
                 return Results.UnprocessableEntity(new { message = docsRootErr });
 
             if (!ProjectRepositoryHelper.TryNormalizeName(dto.RepositoryName, out var resolvedRepoName, out var repoNameErr))
@@ -789,7 +789,15 @@ public static class ApiEndpoints
                 return Results.NotFound(new { message = $"Attachment {id} not found." });
 
             if (Services.TaskResourceService.IsLinkAttachment(att))
-                return Results.Redirect(att.SourceUrl);
+            {
+                if (!Services.ProjectRepositoryHelper.TryNormalizeUrl(att.SourceUrl, out var safeUrl, out _)
+                    || string.IsNullOrEmpty(safeUrl))
+                {
+                    return Results.UnprocessableEntity(new { message = "Attachment link URL must be a valid http or https URL." });
+                }
+
+                return Results.Redirect(safeUrl);
+            }
 
             if (!attachmentStorage.TryResolveExistingFile(att.RelativePath, out var fullPath))
                 return Results.NotFound(new { message = $"Attachment file for {id} is missing from local storage." });
@@ -886,7 +894,15 @@ public static class ApiEndpoints
             if (!httpRequest.HasFormContentType)
                 return Results.UnprocessableEntity(new { message = "Multipart form-data with a 'file' field is required." });
 
-            var form = await httpRequest.ReadFormAsync(ct);
+            IFormCollection form;
+            try
+            {
+                form = await httpRequest.ReadFormAsync(ct);
+            }
+            catch (Exception ex) when (ex is InvalidDataException or BadHttpRequestException or IOException && !ct.IsCancellationRequested)
+            {
+                return Results.BadRequest(new { message = "Malformed multipart form upload." });
+            }
             var file = form.Files.GetFile("file") ?? form.Files.FirstOrDefault();
             if (file is null || file.Length <= 0)
                 return Results.UnprocessableEntity(new { message = "A non-empty file upload is required." });
@@ -1341,6 +1357,7 @@ public static class ApiEndpoints
             int projectId,
             string? relativePath,
             HttpContext http,
+            IConfiguration config,
             AppDbContext db,
             CancellationToken ct) =>
         {
@@ -1373,6 +1390,13 @@ public static class ApiEndpoints
             if (string.IsNullOrWhiteSpace(docsRoot) || !Directory.Exists(docsRoot))
                 return Results.NotFound(new { message = "Local documentation assets root is not configured for this project." });
 
+            if (!TryResolveRealPath(docsRoot, out var realDocsRoot))
+                return Results.NotFound(new { message = "Local documentation assets root could not be resolved." });
+
+            var (hasAllowedRootConfig, allowedRoots) = GetConfiguredAllowedDocsRoots(config);
+            if (hasAllowedRootConfig && !allowedRoots.Any(r => IsWithinDirectory(realDocsRoot, r)))
+                return Results.NotFound(new { message = "Local documentation assets root is outside allowed directories." });
+
             var rootWithSep = Path.GetFullPath(docsRoot)
                 .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
                 + Path.DirectorySeparatorChar;
@@ -1388,17 +1412,31 @@ public static class ApiEndpoints
                 return Results.BadRequest(new { message = "Invalid asset path." });
             }
 
-            if (!fullPath.StartsWith(rootWithSep, StringComparison.OrdinalIgnoreCase) || !File.Exists(fullPath))
+            if (!IsWithinDirectory(fullPath, Path.GetFullPath(docsRoot).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
+                || !File.Exists(fullPath))
                 return Results.NotFound(new { message = "Asset file not found." });
 
-            if (!TryResolveWikiAssetContentType(fullPath, out var contentType, out var downloadOnly))
+            if (!TryResolveRealPath(fullPath, out var realFilePath)
+                || string.Equals(realFilePath, realDocsRoot, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)
+                || !IsWithinDirectory(realFilePath, realDocsRoot)
+                || !File.Exists(realFilePath))
+                return Results.NotFound(new { message = "Asset file not found." });
+
+            if (!TryResolveWikiAssetContentType(realFilePath, out var contentType, out var downloadOnly))
                 return Results.NotFound(new { message = "Asset file type is not permitted." });
 
             http.Response.Headers.CacheControl = "private, max-age=60";
+            http.Response.Headers["X-Content-Type-Options"] = "nosniff";
+            if (contentType.StartsWith("text/html", StringComparison.OrdinalIgnoreCase))
+            {
+                http.Response.Headers["Content-Security-Policy"] =
+                    "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'";
+            }
+
             return Results.File(
-                fullPath,
+                realFilePath,
                 contentType: contentType,
-                fileDownloadName: downloadOnly ? Path.GetFileName(fullPath) : null,
+                fileDownloadName: downloadOnly ? Path.GetFileName(realFilePath) : null,
                 enableRangeProcessing: true);
         });
 
@@ -4938,7 +4976,11 @@ public static class ApiEndpoints
         return false;
     }
 
-    private static bool TryNormalizeLocalDocsRootPath(string? value, out string? normalized, out string? error)
+    private static bool TryNormalizeLocalDocsRootPath(
+        string? value,
+        IConfiguration? config,
+        out string? normalized,
+        out string? error)
     {
         normalized = null;
         error = null;
@@ -4979,8 +5021,122 @@ public static class ApiEndpoints
             return false;
         }
 
-        normalized = fullPath;
+        if (!TryResolveRealPath(fullPath, out var realPath))
+        {
+            error = "LocalDocsRootPath could not be resolved.";
+            return false;
+        }
+
+        var realRoot = Path.GetPathRoot(realPath)?.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        if (string.IsNullOrEmpty(realPath) || string.Equals(realPath, realRoot, StringComparison.OrdinalIgnoreCase))
+        {
+            error = "LocalDocsRootPath cannot be a bare drive or filesystem root.";
+            return false;
+        }
+
+        var (hasAllowedRootConfig, allowedRoots) = GetConfiguredAllowedDocsRoots(config);
+        if (hasAllowedRootConfig && !allowedRoots.Any(r => IsWithinDirectory(realPath, r)))
+        {
+            error = "LocalDocsRootPath must be inside a configured allowed root directory.";
+            return false;
+        }
+
+        normalized = realPath;
         return true;
+    }
+
+    private static (bool HasConfiguredRoots, List<string> ResolvedRoots) GetConfiguredAllowedDocsRoots(IConfiguration? config)
+    {
+        var rawEntries = new List<string>();
+
+        void AddDelimitedEntries(string? raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+                return;
+
+            foreach (var part in raw.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (!string.IsNullOrWhiteSpace(part))
+                    rawEntries.Add(part);
+            }
+        }
+
+        AddDelimitedEntries(config?["Workflow:ProjectsRoot"]);
+        AddDelimitedEntries(config?["KANBANFLOW_ALLOWED_DOCS_ROOTS"]);
+
+        if (rawEntries.Count == 0)
+            return (false, []);
+
+        var resolved = new List<string>();
+        foreach (var entry in rawEntries)
+        {
+            if (Directory.Exists(entry) && TryResolveRealPath(entry, out var realEntry))
+                resolved.Add(realEntry);
+        }
+
+        return (true, resolved);
+    }
+
+    private static bool IsWithinDirectory(string candidatePath, string rootPath)
+    {
+        var comparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+
+        var normalizedCandidate = candidatePath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var normalizedRoot = rootPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+        if (string.Equals(normalizedCandidate, normalizedRoot, comparison))
+            return true;
+
+        var rootPrefix = normalizedRoot + Path.DirectorySeparatorChar;
+        return normalizedCandidate.StartsWith(rootPrefix, comparison);
+    }
+
+    private static bool TryResolveRealPath(string path, out string realPath)
+    {
+        realPath = string.Empty;
+        try
+        {
+            var fullPath = Path.GetFullPath(path);
+            var root = Path.GetPathRoot(fullPath);
+            if (string.IsNullOrEmpty(root))
+                return false;
+
+            var remainder = fullPath[root.Length..];
+            var segments = remainder.Split(
+                [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
+                StringSplitOptions.RemoveEmptyEntries);
+
+            var current = root;
+            foreach (var segment in segments)
+            {
+                current = Path.Combine(current, segment);
+                if (Directory.Exists(current))
+                {
+                    var target = new DirectoryInfo(current).ResolveLinkTarget(returnFinalTarget: true);
+                    if (target is not null)
+                        current = Path.GetFullPath(target.FullName);
+                }
+                else if (File.Exists(current))
+                {
+                    var target = new FileInfo(current).ResolveLinkTarget(returnFinalTarget: true);
+                    if (target is not null)
+                        current = Path.GetFullPath(target.FullName);
+                }
+            }
+
+            var currentRoot = Path.GetPathRoot(current);
+            if (!string.IsNullOrEmpty(currentRoot) && !string.Equals(current, currentRoot, StringComparison.OrdinalIgnoreCase))
+                current = current.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+            realPath = current;
+            return true;
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException or IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     private static bool TryResolveWikiAssetContentType(string fullPath, out string contentType, out bool downloadOnly)

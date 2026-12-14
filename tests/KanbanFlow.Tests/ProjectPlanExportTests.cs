@@ -38,7 +38,7 @@ public sealed class ProjectPlanExportTests
         private static string BuildSyntheticMapScript()
         {
             return """
-                window.SBE_MAP_DATA = {
+                window.SYSTEM_MAP_DATA = {
                   "statusMeta": {
                     "Live": { "bg": "#10b98122", "fg": "#10b981" },
                     "Planned": { "bg": "#94a3b822", "fg": "#94a3b8" },

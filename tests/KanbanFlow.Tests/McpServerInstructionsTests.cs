@@ -84,7 +84,7 @@ public sealed class McpServerInstructionsTests
         Assert.Contains("get_workspace_capabilities", instructions, StringComparison.Ordinal);
         Assert.Contains("workflow_command", instructions, StringComparison.Ordinal);
         Assert.Contains("search_nodes", instructions, StringComparison.Ordinal);
-        Assert.Contains("Joel Fuller", instructions, StringComparison.Ordinal);
+        Assert.Contains("Alex Rivera", instructions, StringComparison.Ordinal);
 
         // 2. resources/list and resources/templates/list advertise kanbanflow://guide and kanbanflow://docs/* resources
         var resourcesList = await PostMcpAsync(client, new { jsonrpc = "2.0", id = 2, method = "resources/list", @params = new { } });

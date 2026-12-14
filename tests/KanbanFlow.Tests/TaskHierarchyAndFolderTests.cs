@@ -153,7 +153,7 @@ public sealed class TaskHierarchyAndFolderTests
         {
             var project = new Project { Name = "Promote Project" };
             var feature = new Feature { Name = "Phase 1", Project = project };
-            var task = new TaskItem { Name = "Parent Milestone", Feature = feature, Priority = TaskPriority.High, Assignee = "Joel" };
+            var task = new TaskItem { Name = "Parent Milestone", Feature = feature, Priority = TaskPriority.High, Assignee = "Alex" };
             db.AddRange(project, feature, task);
             await db.SaveChangesAsync();
 
@@ -192,7 +192,7 @@ public sealed class TaskHierarchyAndFolderTests
             Assert.Equal(parentTaskId, stepA.ParentTaskId);
             Assert.Equal(WorkStatus.Done, stepA.Status);
             Assert.Equal(TaskPriority.High, stepA.Priority);
-            Assert.Equal("Joel", stepA.Assignee);
+            Assert.Equal("Alex", stepA.Assignee);
 
             Assert.Equal(parentTaskId, stepB.ParentTaskId);
             Assert.Equal(WorkStatus.Todo, stepB.Status);
@@ -396,5 +396,53 @@ public sealed class TaskHierarchyAndFolderTests
         Assert.Equal(1, ranks[1]);
         Assert.Equal(2, ranks[3]);
         Assert.False(ranks.ContainsKey(2));
+    }
+
+    [Fact]
+    public async Task TaskService_CrossFeatureMoveOfChildTask_PromotesToRoot_SoSourceFeatureDeletesCleanly()
+    {
+        using var factory = new SqliteTestFactory();
+        var taskSvc = new TaskService(factory);
+
+        int featureAId;
+        int featureBId;
+        await using (var db = await factory.CreateDbContextAsync())
+        {
+            var project = new Project { Name = "Cross Feature Subtask Move" };
+            var featureA = new Feature { Name = "Feature A", SortOrder = 1, Project = project };
+            var featureB = new Feature { Name = "Feature B", SortOrder = 2, Project = project };
+            db.AddRange(project, featureA, featureB);
+            await db.SaveChangesAsync();
+            featureAId = featureA.Id;
+            featureBId = featureB.Id;
+        }
+
+        var parent = await taskSvc.CreateAsync(new TaskCreate(featureAId, "Parent Task"), "Alex Rivera");
+        var child1 = await taskSvc.CreateAsync(new TaskCreate(featureAId, "Child 1", ParentTaskId: parent.Id), "Alex Rivera");
+        var grandchild1 = await taskSvc.CreateAsync(new TaskCreate(featureAId, "Grandchild 1", ParentTaskId: child1.Id), "Alex Rivera");
+        var child2 = await taskSvc.CreateAsync(new TaskCreate(featureAId, "Child 2", ParentTaskId: parent.Id), "Alex Rivera");
+
+        var reassigned = await taskSvc.ReassignToFeatureAsync(child1.Id, featureBId, "Alex Rivera");
+        Assert.Equal(featureBId, reassigned.FeatureId);
+        Assert.Null(reassigned.ParentTaskId);
+
+        var movedInOutline = await taskSvc.MoveInOutlineAsync(child2.Id, featureBId, beforeTaskId: 0, "Alex Rivera");
+        Assert.Equal(featureBId, movedInOutline.FeatureId);
+        Assert.Null(movedInOutline.ParentTaskId);
+
+        await using (var verifyDb = await factory.CreateDbContextAsync())
+        {
+            var reloadedGrandchild = await verifyDb.Tasks.SingleAsync(t => t.Id == grandchild1.Id);
+            Assert.Equal(featureBId, reloadedGrandchild.FeatureId);
+            Assert.Equal(child1.Id, reloadedGrandchild.ParentTaskId);
+
+            await ProjectGraphDeleter.DeleteFeatureTreeAsync(verifyDb, featureAId);
+            await verifyDb.SaveChangesAsync();
+
+            Assert.False(await verifyDb.Features.AnyAsync(f => f.Id == featureAId));
+            Assert.True(await verifyDb.Tasks.AnyAsync(t => t.Id == child1.Id && t.FeatureId == featureBId));
+            Assert.True(await verifyDb.Tasks.AnyAsync(t => t.Id == grandchild1.Id && t.FeatureId == featureBId));
+            Assert.True(await verifyDb.Tasks.AnyAsync(t => t.Id == child2.Id && t.FeatureId == featureBId));
+        }
     }
 }

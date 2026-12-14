@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.RegularExpressions;
 using KanbanFlow.Data;
 using KanbanFlow.Models;
@@ -11,6 +12,7 @@ namespace KanbanFlow.Services.ExternalSync;
 /// </summary>
 public sealed partial class ProjectSyncService : IProjectSyncService
 {
+    private static readonly ConcurrentDictionary<int, SemaphoreSlim> ProjectLocks = new();
     private static readonly Regex PlaceholderAttachmentRegex = new(
         @"ado-att://([0-9a-fA-F-]+)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
@@ -45,6 +47,23 @@ public sealed partial class ProjectSyncService : IProjectSyncService
         int projectId,
         string actor = "sync",
         CancellationToken ct = default)
+    {
+        var gate = ProjectLocks.GetOrAdd(projectId, static _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            return await SyncProjectCoreAsync(projectId, actor, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private async Task<ProjectSyncResult> SyncProjectCoreAsync(
+        int projectId,
+        string actor,
+        CancellationToken ct)
     {
         var now = timeProvider.GetUtcNow().UtcDateTime;
         var normalizedActor = string.IsNullOrWhiteSpace(actor) ? "sync" : actor.Trim();

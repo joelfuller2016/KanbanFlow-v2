@@ -437,10 +437,14 @@ public sealed class TaskService(
         // → silent, non-deterministic order). Append to the END of the destination, mirroring CreateAsync.
         // MaxAsync runs before SaveChanges while the task still has its OLD FeatureId in the DB, so it
         // correctly excludes the moved task and yields a clean, collision-free append.
+        var featureChanged = oldFeatureId != newFeatureId;
+        var targetParentTaskId = featureChanged ? (int?)null : task.ParentTaskId;
         var maxSort = await db.Tasks
-            .Where(t => t.FeatureId == newFeatureId && t.ParentTaskId == task.ParentTaskId)
+            .Where(t => t.FeatureId == newFeatureId && t.ParentTaskId == targetParentTaskId)
             .MaxAsync(t => (double?)t.SortOrder, ct);
         task.FeatureId = newFeatureId;
+        if (featureChanged)
+            task.ParentTaskId = null;
         task.SortOrder = AllocateAppendSortOrder(maxSort);
         task.UpdatedAt = DateTime.UtcNow;
 
@@ -500,11 +504,14 @@ public sealed class TaskService(
         if (destinationFeature.ProjectId != projectId)
             throw new CrossProjectReassignmentException(taskId, projectId, destinationFeature.ProjectId);
 
+        var featureChanged = oldFeatureId != newFeatureId;
+        var targetParentTaskId = featureChanged ? (int?)null : task.ParentTaskId;
+
         // Unlike the board, outline order is feature-scoped across every status. Expanded
         // subtask DOM siblings are deliberately absent from this persisted candidate list.
         var destinationTasks = await db.Tasks
             .AsNoTracking()
-            .Where(t => t.FeatureId == newFeatureId && t.ParentTaskId == task.ParentTaskId)
+            .Where(t => t.FeatureId == newFeatureId && t.ParentTaskId == targetParentTaskId)
             .ToListAsync(ct);
         destinationTasks = TaskOrdering.Order(destinationTasks).ToList();
         var originalOrder = destinationTasks.Select(t => t.Id).ToArray();
@@ -514,7 +521,6 @@ public sealed class TaskService(
         var desiredOrder = destinationTasks.Select(t => t.Id).ToList();
         desiredOrder.Insert(insertIndex, taskId);
 
-        var featureChanged = oldFeatureId != newFeatureId;
         var orderChanged = !originalOrder.SequenceEqual(desiredOrder);
         if (!featureChanged && !orderChanged)
             return task;
@@ -530,6 +536,7 @@ public sealed class TaskService(
         {
             task.FeatureId = newFeatureId;
             task.Feature = destinationFeature;
+            task.ParentTaskId = null;
             await CascadeFeatureToDescendantsAsync(db, task.Id, projectId, newFeatureId, now, ct);
         }
 
@@ -699,9 +706,12 @@ public sealed class TaskService(
             .AsSplitQuery()
             .ToListAsync(ct);
 
+        var featureChanged = oldFeatureId != newFeatureId;
+        var targetParentTaskId = featureChanged ? (int?)null : task.ParentTaskId;
+
         var projectRanks = TaskCompletionOrdering.ComputeRanks(projectTasks);
         var destinationTasks = TaskCompletionOrdering
-            .OrderTasks(projectTasks.Where(t => t.FeatureId == newFeatureId && t.ParentTaskId == task.ParentTaskId), projectRanks)
+            .OrderTasks(projectTasks.Where(t => t.FeatureId == newFeatureId && t.ParentTaskId == targetParentTaskId), projectRanks)
             .ToList();
         var originalOrder = destinationTasks.Select(t => t.Id).ToArray();
 
@@ -710,7 +720,6 @@ public sealed class TaskService(
         var desiredOrder = destinationTasks.Select(t => t.Id).ToList();
         desiredOrder.Insert(insertIndex, taskId);
 
-        var featureChanged = oldFeatureId != newFeatureId;
         var orderChanged = !originalOrder.SequenceEqual(desiredOrder);
         if (!featureChanged && !orderChanged)
             return task;
@@ -731,6 +740,7 @@ public sealed class TaskService(
         {
             task.FeatureId = newFeatureId;
             task.Feature = destinationFeature;
+            task.ParentTaskId = null;
             await CascadeFeatureToDescendantsAsync(db, task.Id, projectId, newFeatureId, now, ct);
         }
 

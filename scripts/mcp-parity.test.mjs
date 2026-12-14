@@ -342,7 +342,7 @@ test("stdio initialize returns server instructions and resources capability", as
     assert.equal(init.error, undefined);
     assert.ok(init.result.capabilities.resources, "expected capabilities.resources");
     assert.equal(typeof init.result.instructions, "string");
-    for (const expected of ["list_projects", "get_project_context", "create_project_doc", "sync_project", "get_workspace_capabilities", "workflow_command", "Joel Fuller"]) {
+    for (const expected of ["list_projects", "get_project_context", "create_project_doc", "sync_project", "get_workspace_capabilities", "workflow_command", "Alex Rivera"]) {
       assert.ok(init.result.instructions.includes(expected), `initialize instructions missing '${expected}'`);
     }
   });
@@ -392,6 +392,8 @@ test("stdio resources/list, resources/read, and get_kanbanflow_guide return comp
     assert.equal(invalid.error?.code, -32602);
     const invalidDocsUri = await rpc("resources/read", { uri: "kanbanflow://docs/unknown" });
     assert.equal(invalidDocsUri.error?.code, -32602);
+    const malformedUri = await rpc("resources/read", { uri: "kanbanflow://guide/%E0%A4%A" });
+    assert.equal(malformedUri.error?.code, -32602);
     assert.equal(requests.length, 0, "local guide calls must not hit REST");
   });
 });
@@ -402,12 +404,12 @@ test("stdio wiki docs and sync_project tools route cleanly through REST", async 
     assert.equal(requests[0].method, "GET");
     assert.equal(requests[0].url, "/api/projects/2/docs");
 
-    await callTool(rpc, "create_project_doc", { projectId: 2, title: "Folder A", isFolder: true, actor: "Joel Fuller" });
+    await callTool(rpc, "create_project_doc", { projectId: 2, title: "Folder A", isFolder: true, actor: "Alex Rivera" });
     assert.equal(requests[1].method, "POST");
     assert.equal(requests[1].url, "/api/projects/2/docs");
     assert.equal(requests[1].body.isFolder, true);
 
-    await callTool(rpc, "sync_project", { projectId: 2, actor: "Joel Fuller" });
+    await callTool(rpc, "sync_project", { projectId: 2, actor: "Alex Rivera" });
     assert.equal(requests[2].method, "POST");
     assert.equal(requests[2].url, "/api/projects/2/sync");
   });

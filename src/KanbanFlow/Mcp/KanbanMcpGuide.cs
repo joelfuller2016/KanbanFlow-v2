@@ -29,7 +29,7 @@ public static class KanbanMcpGuide
         - Built-in Documentation Section: call `get_kanbanflow_guide(topic?)` for `app`, `planning`, `tasks`, `rules`, `board`, `wiki`, `sync`, `workspaces`, `workflows`, `ideas`, or `memory`, OR read MCP resources `kanbanflow://docs/app`, `kanbanflow://docs/tasks`, `kanbanflow://docs/planning`, `kanbanflow://guide`, and `kanbanflow://guide/{topic}`.
 
         2. ATTRIBUTION, ENUMS & OPERATING RULES
-        - Always pass `actor` on every mutation and comment (use the human owner's name, e.g. `"Joel Fuller"`, when acting on their behalf — never label actions as AI).
+        - Always pass `actor` on every mutation and comment (use the human owner's name, e.g. `"Alex Rivera"`, when acting on their behalf — never label actions as AI).
         - Treat KanbanFlow as authoritative project state; do not mirror project decisions into external files or separate memory stores.
         - All update tools apply partial updates cleanly: omitted fields stay untouched; whitespace/empty optional text clears nullable fields.
         - Valid enum strings (case-insensitive):
@@ -123,7 +123,7 @@ public static class KanbanMcpGuide
             ["rules"] = """
                 ## Core Operating Rules & Conventions
                 - **Human Attribution (`actor`)**
-                  - Pass the human owner's name (for example `"Joel Fuller"`) in `actor` whenever editing tasks, status, comments, wiki docs, workflows, workspaces, or sync; never attribute client/board notes as AI when working as the user's assistant.
+                  - Pass the human owner's name (for example `"Alex Rivera"`) in `actor` whenever editing tasks, status, comments, wiki docs, workflows, workspaces, or sync; never attribute client/board notes as AI when working as the user's assistant.
                 - **Authoritative State**
                   - KanbanFlow is the source of truth for board tasks, acceptance criteria, project memory, workflows, and wiki docs. Always read `get_project_context` before making assumptions.
                 - **Exact Enum Names (Case-Insensitive)**

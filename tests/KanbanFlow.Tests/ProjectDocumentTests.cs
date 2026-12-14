@@ -1,18 +1,23 @@
+using System.Diagnostics;
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Reflection;
+using System.Text;
 using System.Text.Json;
 using KanbanFlow.Components.Shared;
 using KanbanFlow.Data;
 using KanbanFlow.Mcp;
 using KanbanFlow.Models;
 using KanbanFlow.Services;
+using KanbanFlow.Services.ExternalSync;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -84,7 +89,7 @@ public sealed class ProjectDocumentTests
                 INSERT INTO ProjectDocuments
                     (ProjectId, ParentDocumentId, IsFolder, Title, Category, Content, IsPinned, SortOrder, UpdatedBy, CreatedAt, UpdatedAt)
                 VALUES
-                    (1, NULL, 1, 'Links Folder', 'Links', '', 0, 1, 'Joel Fuller', '2026-12-11T19:00:00Z', '2026-12-11T19:00:00Z');
+                    (1, NULL, 1, 'Links Folder', 'Links', '', 0, 1, 'Alex Rivera', '2026-12-11T19:00:00Z', '2026-12-11T19:00:00Z');
                 SELECT last_insert_rowid();
                 """;
             folderId = (long)insertFolder.ExecuteScalar()!;
@@ -95,7 +100,7 @@ public sealed class ProjectDocumentTests
             INSERT INTO ProjectDocuments
                 (ProjectId, ParentDocumentId, IsFolder, Title, Category, Content, IsPinned, SortOrder, UpdatedBy, CreatedAt, UpdatedAt)
             VALUES
-                (1, @parentId, 0, 'Useful Links', 'Links', '- [ADO](https://dev.azure.com/ILSBEADO)', 1, 1, 'Joel Fuller', '2026-12-11T19:00:00Z', '2026-12-11T19:00:00Z');
+                (1, @parentId, 0, 'Useful Links', 'Links', '- [ADO](https://dev.azure.com/example-org)', 1, 1, 'Alex Rivera', '2026-12-11T19:00:00Z', '2026-12-11T19:00:00Z');
             """;
         insert.Parameters.AddWithValue("@parentId", folderId);
         Assert.Equal(1, insert.ExecuteNonQuery());
@@ -135,7 +140,7 @@ public sealed class ProjectDocumentTests
                 INSERT INTO ProjectDocuments
                     (ProjectId, Title, Category, Content, IsPinned, SortOrder, UpdatedBy, CreatedAt, UpdatedAt)
                 VALUES
-                    (1, 'Existing Legacy Page', 'Guides', '# Legacy', 0, 1, 'Joel Fuller', '2026-12-11T18:00:00Z', '2026-12-11T18:00:00Z');
+                    (1, 'Existing Legacy Page', 'Guides', '# Legacy', 0, 1, 'Alex Rivera', '2026-12-11T18:00:00Z', '2026-12-11T18:00:00Z');
                 """;
             legacy.ExecuteNonQuery();
         }
@@ -189,7 +194,7 @@ public sealed class ProjectDocumentTests
 
         await using var app = await StartMinimalApiAsync(factory);
         using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
-        client.DefaultRequestHeaders.Add("X-KanbanFlow-Actor", "Joel Fuller");
+        client.DefaultRequestHeaders.Add("X-KanbanFlow-Actor", "Alex Rivera");
 
         // Reject blank title
         using var invalid = await client.PostAsJsonAsync($"/api/projects/{projectId}/docs",
@@ -211,7 +216,7 @@ public sealed class ProjectDocumentTests
         Assert.Equal("Environment Links", created.GetProperty("title").GetString());
         Assert.Equal("Links", created.GetProperty("category").GetString());
         Assert.True(created.GetProperty("isPinned").GetBoolean());
-        Assert.Equal("Joel Fuller", created.GetProperty("updatedBy").GetString());
+        Assert.Equal("Alex Rivera", created.GetProperty("updatedBy").GetString());
 
         // List & single GET
         var list = await client.GetFromJsonAsync<JsonElement[]>($"/api/projects/{projectId}/docs");
@@ -280,12 +285,12 @@ public sealed class ProjectDocumentTests
             category: "Architecture",
             content: "## Service Map\n\n- [Health](/api/admin/health)",
             isPinned: true,
-            actor: "Joel Fuller");
+            actor: "Alex Rivera");
 
         Assert.Equal("Architecture & Endpoints", created.Title);
         Assert.Equal("Architecture", created.Category);
         Assert.True(created.IsPinned);
-        Assert.Equal("Joel Fuller", created.UpdatedBy);
+        Assert.Equal("Alex Rivera", created.UpdatedBy);
 
         var listed = await KanbanMcpTools.ListProjectDocs(factory, projectId);
         var summary = Assert.Single(listed);
@@ -298,15 +303,15 @@ public sealed class ProjectDocumentTests
             factory,
             projectId,
             created.Id,
-            content: "## Updated Map\n\n- [Azure DevOps](https://dev.azure.com/ILSBEADO)",
-            actor: "Joel Fuller");
-        Assert.Contains("ILSBEADO", updated.Content, StringComparison.Ordinal);
+            content: "## Updated Map\n\n- [Azure DevOps](https://dev.azure.com/example-org)",
+            actor: "Alex Rivera");
+        Assert.Contains("example-org", updated.Content, StringComparison.Ordinal);
 
         var ctx = await KanbanMcpTools.GetProjectContext(factory, projectId);
         var ctxDoc = Assert.Single(ctx.Documents);
         Assert.Equal("Architecture & Endpoints", ctxDoc.Title);
 
-        var deleted = await KanbanMcpTools.DeleteProjectDoc(factory, projectId, created.Id, actor: "Joel Fuller");
+        var deleted = await KanbanMcpTools.DeleteProjectDoc(factory, projectId, created.Id, actor: "Alex Rivera");
         Assert.True(deleted.Deleted);
         Assert.Empty(await KanbanMcpTools.ListProjectDocs(factory, projectId));
     }
@@ -436,7 +441,7 @@ public sealed class ProjectDocumentTests
 
         await using var app = await StartMinimalApiAsync(factory);
         using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
-        client.DefaultRequestHeaders.Add("X-KanbanFlow-Actor", "Joel Fuller");
+        client.DefaultRequestHeaders.Add("X-KanbanFlow-Actor", "Alex Rivera");
 
         // Create root folder -> nested sub-folder -> page inside sub-folder -> sub-page under that page.
         using var rootResp = await client.PostAsJsonAsync($"/api/projects/{projectId}/docs",
@@ -510,28 +515,28 @@ public sealed class ProjectDocumentTests
 
         // Mirror hierarchy, cycle guard, clearParent, and subtree delete through MCP tools.
         var mcpFolder = await KanbanMcpTools.CreateProjectDoc(
-            factory, projectId, title: "MCP Root", isFolder: true, actor: "Joel Fuller");
+            factory, projectId, title: "MCP Root", isFolder: true, actor: "Alex Rivera");
         var mcpSubfolder = await KanbanMcpTools.CreateProjectDoc(
-            factory, projectId, title: "MCP Child Folder", parentDocumentId: mcpFolder.Id, isFolder: true, actor: "Joel Fuller");
+            factory, projectId, title: "MCP Child Folder", parentDocumentId: mcpFolder.Id, isFolder: true, actor: "Alex Rivera");
         var mcpPage = await KanbanMcpTools.CreateProjectDoc(
-            factory, projectId, title: "MCP Child Page", content: "Details", parentDocumentId: mcpSubfolder.Id, actor: "Joel Fuller");
+            factory, projectId, title: "MCP Child Page", content: "Details", parentDocumentId: mcpSubfolder.Id, actor: "Alex Rivera");
 
         Assert.True(mcpFolder.IsFolder);
         Assert.Equal(mcpFolder.Id, mcpSubfolder.ParentDocumentId);
         Assert.Equal(mcpSubfolder.Id, mcpPage.ParentDocumentId);
 
         await Assert.ThrowsAsync<McpException>(() => KanbanMcpTools.UpdateProjectDoc(
-            factory, projectId, mcpFolder.Id, parentDocumentId: mcpPage.Id, actor: "Joel Fuller"));
+            factory, projectId, mcpFolder.Id, parentDocumentId: mcpPage.Id, actor: "Alex Rivera"));
 
         var movedMcpPage = await KanbanMcpTools.UpdateProjectDoc(
-            factory, projectId, mcpPage.Id, clearParent: true, actor: "Joel Fuller");
+            factory, projectId, mcpPage.Id, clearParent: true, actor: "Alex Rivera");
         Assert.Null(movedMcpPage.ParentDocumentId);
 
         var reAttached = await KanbanMcpTools.UpdateProjectDoc(
-            factory, projectId, mcpPage.Id, parentDocumentId: mcpSubfolder.Id, actor: "Joel Fuller");
+            factory, projectId, mcpPage.Id, parentDocumentId: mcpSubfolder.Id, actor: "Alex Rivera");
         Assert.Equal(mcpSubfolder.Id, reAttached.ParentDocumentId);
 
-        var deleteResult = await KanbanMcpTools.DeleteProjectDoc(factory, projectId, mcpFolder.Id, actor: "Joel Fuller");
+        var deleteResult = await KanbanMcpTools.DeleteProjectDoc(factory, projectId, mcpFolder.Id, actor: "Alex Rivera");
         Assert.True(deleteResult.Deleted);
         Assert.Empty(await KanbanMcpTools.ListProjectDocs(factory, projectId));
     }
@@ -633,10 +638,14 @@ public sealed class ProjectDocumentTests
             using var pngResp = await client.GetAsync($"/api/projects/{projectId}/docs/assets/sub/sample.png");
             Assert.Equal(HttpStatusCode.OK, pngResp.StatusCode);
             Assert.Equal("image/png", pngResp.Content.Headers.ContentType?.MediaType);
+            Assert.Equal("nosniff", Assert.Single(pngResp.Headers.GetValues("X-Content-Type-Options")));
 
             using var htmlResp = await client.GetAsync($"/api/projects/{projectId}/docs/assets/map.html");
             Assert.Equal(HttpStatusCode.OK, htmlResp.StatusCode);
             Assert.Equal("text/html", htmlResp.Content.Headers.ContentType?.MediaType);
+            Assert.Equal("nosniff", Assert.Single(htmlResp.Headers.GetValues("X-Content-Type-Options")));
+            var htmlCsp = Assert.Single(htmlResp.Headers.GetValues("Content-Security-Policy"));
+            Assert.Contains("sandbox", htmlCsp, StringComparison.OrdinalIgnoreCase);
             Assert.Contains("Map", await htmlResp.Content.ReadAsStringAsync(), StringComparison.Ordinal);
 
             using var docxResp = await client.GetAsync($"/api/projects/{projectId}/docs/assets/guide.docx");
@@ -672,6 +681,159 @@ public sealed class ProjectDocumentTests
         }
     }
 
+    [Fact]
+    public async Task DocsAssets_EnforcesAllowedRootsConfig_AndBlocksSymlinkOrJunctionEscape()
+    {
+        var baseDir = Path.Combine(Path.GetTempPath(), $"kanbanflow-docs-sec-{Guid.NewGuid():N}");
+        var allowedRoot = Path.Combine(baseDir, "allowed");
+        var docsRoot = Path.Combine(allowedRoot, "project-docs");
+        var outsideDir = Path.Combine(baseDir, "outside");
+        var escapeLinkPath = Path.Combine(docsRoot, "escape-link");
+        Directory.CreateDirectory(docsRoot);
+        Directory.CreateDirectory(outsideDir);
+
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(docsRoot, "inside.txt"), "safe doc");
+            await File.WriteAllTextAsync(Path.Combine(outsideDir, "secret.txt"), "secret outside");
+
+            var linkCreated = TryCreateDirectoryLink(escapeLinkPath, outsideDir);
+
+            using var factory = new SqliteFileTestFactory();
+            int projectId;
+            await using (var db = factory.CreateDbContext())
+            {
+                var p = new Project { Name = "Allowed Root Security" };
+                db.Projects.Add(p);
+                await db.SaveChangesAsync();
+                projectId = p.Id;
+            }
+
+            await using var app = await StartMinimalApiAsync(
+                factory,
+                configOverrides: new Dictionary<string, string?>
+                {
+                    ["Workflow:ProjectsRoot"] = allowedRoot
+                });
+            using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+            using var outsideResp = await client.PutAsJsonAsync($"/api/projects/{projectId}", new
+            {
+                name = "Allowed Root Security",
+                localDocsRootPath = outsideDir
+            });
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, outsideResp.StatusCode);
+
+            using var insideRootResp = await client.PutAsJsonAsync($"/api/projects/{projectId}", new
+            {
+                name = "Allowed Root Security",
+                localDocsRootPath = docsRoot
+            });
+            Assert.Equal(HttpStatusCode.OK, insideRootResp.StatusCode);
+
+            using var insideAssetResp = await client.GetAsync($"/api/projects/{projectId}/docs/assets/inside.txt");
+            Assert.Equal(HttpStatusCode.OK, insideAssetResp.StatusCode);
+
+            Assert.True(linkCreated, "Expected directory junction/symlink creation to succeed on test host.");
+            using var escapeResp = await client.GetAsync($"/api/projects/{projectId}/docs/assets/escape-link/secret.txt");
+            Assert.Equal(HttpStatusCode.NotFound, escapeResp.StatusCode);
+        }
+        finally
+        {
+            try
+            {
+                if (Directory.Exists(escapeLinkPath))
+                    Directory.Delete(escapeLinkPath, recursive: false);
+            }
+            catch
+            {
+                // Ignore if junction already removed.
+            }
+            if (Directory.Exists(baseDir))
+                Directory.Delete(baseDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Attachments_RejectUnsafeLinkRedirect_AndMalformedMultipartUpload()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var storageRoot = Path.Combine(Path.GetTempPath(), $"kanbanflow-att-sec-{Guid.NewGuid():N}");
+        try
+        {
+            int taskId;
+            int badAttachmentId;
+            await using (var db = factory.CreateDbContext())
+            {
+                var project = new Project { Name = "Attachment Security" };
+                var feature = new Feature { Name = "Phase 1", Project = project };
+                var task = new TaskItem { Name = "Task 1", Feature = feature };
+                db.AddRange(project, feature, task);
+                await db.SaveChangesAsync();
+                taskId = task.Id;
+
+                var badLink = new TaskAttachment
+                {
+                    TaskItemId = taskId,
+                    ExternalAttachmentId = "link:bad",
+                    SourceUrl = "javascript:alert(1)",
+                    FileName = "evil",
+                    ContentType = TaskResourceService.LinkContentType,
+                    SizeBytes = 0,
+                    RelativePath = "link:bad",
+                    IsInline = false,
+                    CreatedAt = DateTime.UtcNow
+                };
+                db.TaskAttachments.Add(badLink);
+                await db.SaveChangesAsync();
+                badAttachmentId = badLink.Id;
+            }
+
+            await using var app = await StartMinimalApiAsync(factory, attachmentStorageRoot: storageRoot);
+            using var noRedirectHandler = new HttpClientHandler { AllowAutoRedirect = false };
+            using var client = new HttpClient(noRedirectHandler) { BaseAddress = new Uri(app.Urls.Single()) };
+
+            using var redirectResp = await client.GetAsync($"/api/attachments/{badAttachmentId}");
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, redirectResp.StatusCode);
+
+            using var malformedContent = new StringContent("not-a-valid-multipart-body", Encoding.UTF8);
+            malformedContent.Headers.ContentType = MediaTypeHeaderValue.Parse("multipart/form-data; boundary=missing-boundary");
+            using var malformedResp = await client.PostAsync($"/api/tasks/{taskId}/attachments", malformedContent);
+            Assert.Equal(HttpStatusCode.BadRequest, malformedResp.StatusCode);
+        }
+        finally
+        {
+            if (Directory.Exists(storageRoot))
+                Directory.Delete(storageRoot, recursive: true);
+        }
+    }
+
+    private static bool TryCreateDirectoryLink(string linkPath, string targetPath)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            using var proc = Process.Start(new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{linkPath}\" \"{targetPath}\"")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            });
+            proc?.WaitForExit(5000);
+            return proc is { ExitCode: 0 };
+        }
+
+        try
+        {
+            Directory.CreateSymbolicLink(linkPath, targetPath);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private static T GetField<T>(object target, string name) =>
         (T)target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(target)!;
 
@@ -681,14 +843,33 @@ public sealed class ProjectDocumentTests
     private static object? InvokeMethod(object target, string name, params object?[] args) =>
         target.GetType().GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(target, args);
 
-    private static async Task<WebApplication> StartMinimalApiAsync(SqliteFileTestFactory factory)
+    private static async Task<WebApplication> StartMinimalApiAsync(
+        SqliteFileTestFactory factory,
+        IDictionary<string, string?>? configOverrides = null,
+        string? attachmentStorageRoot = null)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
         builder.Logging.ClearProviders();
+        var mergedConfig = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Workflow:ProjectsRoot"] = string.Empty,
+            ["KANBANFLOW_ALLOWED_DOCS_ROOTS"] = string.Empty
+        };
+        if (configOverrides is not null)
+        {
+            foreach (var (key, value) in configOverrides)
+                mergedConfig[key] = value;
+        }
+        builder.Configuration.AddInMemoryCollection(mergedConfig);
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Services.AddHttpContextAccessor();
         builder.Services.AddDbContextFactory<AppDbContext>(options => options.UseSqlite(factory.ConnectionString));
         builder.Services.AddSingleton(new ClaimTtlSetting(ClaimPolicy.DefaultTtl));
+        if (attachmentStorageRoot is not null)
+        {
+            builder.Services.AddSingleton(new TaskAttachmentStorage(attachmentStorageRoot));
+            builder.Services.AddScoped<ITaskResourceService, TaskResourceService>();
+        }
         builder.Services.AddScoped<ITaskService, TaskService>();
         builder.Services.AddScoped<ITaskDependencyService, TaskDependencyService>();
         builder.Services.AddScoped<IIdeaService, IdeaService>();

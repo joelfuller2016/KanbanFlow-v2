@@ -1090,9 +1090,11 @@ public sealed partial class AzureDevOpsTrackerClient : IExternalTrackerClient
             var stderr = await stderrTask.ConfigureAwait(false);
             return (process.ExitCode == 0, stdout, stderr);
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        catch (OperationCanceledException)
         {
             try { process.Kill(entireProcessTree: true); } catch { /* best-effort cleanup */ }
+            if (ct.IsCancellationRequested)
+                throw;
             return (false, string.Empty, $"Timed out waiting for '{fileName}'.");
         }
     }

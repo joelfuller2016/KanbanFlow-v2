@@ -1874,7 +1874,7 @@ else
 
         try
         {
-            var result = await ProjectSync.SyncProjectAsync(project.Id, "Joel Fuller", _cts.Token);
+            var result = await ProjectSync.SyncProjectAsync(project.Id, "User", _cts.Token);
             syncFeedback = result.Summary;
             syncFeedbackError = !result.Succeeded;
             await LoadProject();

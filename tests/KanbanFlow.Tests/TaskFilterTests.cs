@@ -505,7 +505,7 @@ public sealed class TaskFilterTests
         {
             Search = "firewall",
             FeatureId = 42,
-            Assignee = "Joel",
+            Assignee = "Alex",
             Blocked = BlockedFilterMode.Blocked,
             HideDone = true,
             Priorities = [TaskPriority.High],

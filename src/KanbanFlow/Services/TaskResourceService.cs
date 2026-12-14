@@ -87,6 +87,15 @@ public sealed class TaskResourceService(
         if (cleanFileName.Length > MaxFileNameLength)
             cleanFileName = cleanFileName[..MaxFileNameLength];
 
+        await using var db = await dbFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+        var taskInfo = await db.Tasks
+            .AsNoTracking()
+            .Where(t => t.Id == taskId)
+            .Select(t => new { t.Id, ProjectId = t.Feature.ProjectId, t.Name })
+            .FirstOrDefaultAsync(ct).ConfigureAwait(false);
+        if (taskInfo is null)
+            throw new TaskNotFoundException(taskId);
+
         await using var buffer = new MemoryStream();
         var chunk = new byte[81920];
         long total = 0;
@@ -105,15 +114,6 @@ public sealed class TaskResourceService(
 
         if (total == 0)
             throw new ValidationException("Cannot upload an empty file.");
-
-        await using var db = await dbFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
-        var taskInfo = await db.Tasks
-            .AsNoTracking()
-            .Where(t => t.Id == taskId)
-            .Select(t => new { t.Id, ProjectId = t.Feature.ProjectId, t.Name })
-            .FirstOrDefaultAsync(ct).ConfigureAwait(false);
-        if (taskInfo is null)
-            throw new TaskNotFoundException(taskId);
 
         var externalId = $"local:{Guid.NewGuid():N}";
         var resolvedContentType = TaskAttachmentStorage.GuessContentType(cleanFileName, contentType);
