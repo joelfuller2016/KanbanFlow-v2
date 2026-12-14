@@ -181,4 +181,44 @@ public sealed class OutlineHierarchyTests
         Assert.Contains("data-testid=\"outline-toggle-steps\"", razor, StringComparison.Ordinal);
         Assert.Contains("position: sticky;", css, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void BuildTaskAncestorMap_And_ToggleAllSteps_SupportArbitraryDepthChildTasks()
+    {
+        var childL2 = new TaskItem { Id = 202, FeatureId = 10, ParentTaskId = 201, Name = "Subtask L2", Status = WorkStatus.Todo };
+        var childL1 = new TaskItem { Id = 201, FeatureId = 10, ParentTaskId = 200, Name = "Subtask L1", Status = WorkStatus.Todo };
+        var root = new TaskItem { Id = 200, FeatureId = 10, Name = "Root Task", Status = WorkStatus.Todo };
+        var leaf = new TaskItem { Id = 203, FeatureId = 10, Name = "Leaf Task", Status = WorkStatus.Todo };
+
+        var ancestorMap = OutlineHierarchy.BuildTaskAncestorMap([root, childL1, childL2, leaf]);
+        Assert.Empty(ancestorMap[200]);
+        Assert.Equal([200], ancestorMap[201]);
+        Assert.Equal([201, 200], ancestorMap[202]);
+
+        var project = new Project
+        {
+            Id = 1,
+            Name = "Nested",
+            Features =
+            [
+                new Feature
+                {
+                    Id = 10,
+                    ProjectId = 1,
+                    Name = "Phase 1",
+                    Tasks = [root, childL1, childL2, leaf]
+                }
+            ]
+        };
+
+        var expandedFeatures = new HashSet<int>();
+        var expandedTasks = new HashSet<int>();
+
+        Assert.True(OutlineHierarchy.ToggleAllSteps(project, expandedFeatures, expandedTasks));
+        Assert.True(OutlineHierarchy.AreStepsExpanded(project, expandedFeatures, expandedTasks));
+        Assert.Contains(200, expandedTasks);
+        Assert.Contains(201, expandedTasks);
+        Assert.DoesNotContain(202, expandedTasks);
+        Assert.DoesNotContain(203, expandedTasks);
+    }
 }

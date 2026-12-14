@@ -4,6 +4,7 @@ public class TaskItem
 {
     public int Id { get; set; }
     public int FeatureId { get; set; }
+    public int? ParentTaskId { get; set; }
     public required string Name { get; set; }
     public string? Description { get; set; }
     public WorkStatus Status { get; set; } = WorkStatus.Backlog;
@@ -27,6 +28,8 @@ public class TaskItem
     public DateTime? CompletedAt { get; set; }
 
     public Feature Feature { get; set; } = null!;
+    public TaskItem? ParentTask { get; set; }
+    public List<TaskItem> ChildTasks { get; set; } = [];
     public List<Subtask> Subtasks { get; set; } = [];
     public List<AcceptanceCriterion> AcceptanceCriteria { get; set; } = [];
     public List<TaskComment> Comments { get; set; } = [];
@@ -34,6 +37,7 @@ public class TaskItem
     public List<TaskDependency> BlockingDependencies { get; set; } = [];
     public List<ExternalWorkItemLink> ExternalLinks { get; set; } = [];
     public List<TaskAttachment> Attachments { get; set; } = [];
+    public List<TaskDocumentLink> DocumentLinks { get; set; } = [];
 }
 
 // ON-DISK CONTRACT: persisted as a raw ordinal int (no HasConversion). Append only — never

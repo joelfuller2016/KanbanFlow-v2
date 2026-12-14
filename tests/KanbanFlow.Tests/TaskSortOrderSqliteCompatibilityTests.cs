@@ -130,6 +130,7 @@ public sealed class TaskSortOrderSqliteCompatibilityTests
         CREATE TABLE Tasks (
             Id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
             FeatureId INTEGER NOT NULL,
+            ParentTaskId INTEGER NULL,
             Name TEXT NOT NULL,
             Description TEXT NULL,
             Status INTEGER NOT NULL,

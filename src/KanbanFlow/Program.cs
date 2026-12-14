@@ -72,6 +72,7 @@ builder.Services.AddSingleton(new TaskAttachmentStorage(
     Path.Combine(
         Path.GetDirectoryName(dbResolution.Path) is { Length: > 0 } dbDir ? dbDir : AppContext.BaseDirectory,
         "attachments")));
+builder.Services.AddScoped<ITaskResourceService, TaskResourceService>();
 builder.Services.AddScoped<IExternalTrackerClient, AzureDevOpsTrackerClient>();
 builder.Services.AddScoped<IExternalTrackerClient, GitHubTrackerClient>();
 builder.Services.AddScoped<IProjectSyncService, ProjectSyncService>();
@@ -223,6 +224,7 @@ using (var scope = app.Services.CreateScope())
     SchemaPatcher.EnsureProjectSyncColumns(db);
     SchemaPatcher.EnsureTaskAttachmentsTable(db);
     SchemaPatcher.EnsureProjectDocumentsTable(db);
+    SchemaPatcher.EnsureTaskHierarchyAndResourcesSchema(db);
     IdeaWorkspaceSchema.EnsureTables(db);
     SeedData.Initialize(db);
 }

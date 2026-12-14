@@ -120,8 +120,13 @@ export function bindBoardLink(items) {
             if (subEl && subEl !== row) subEl.classList.add('is-hierarchy-linked');
         }
 
+        for (const ancTaskId of parseIds(row.dataset.ancestorTaskIds)) {
+            const ancEl = items.querySelector(`[data-testid="outline-task-${cssEscape(ancTaskId)}"]`);
+            if (ancEl && ancEl !== row) ancEl.classList.add('is-hierarchy-linked');
+        }
+
         const parentTaskId = row.dataset.parentTaskId;
-        if (parentTaskId) {
+        if (parentTaskId && !row.dataset.childTaskId) {
             const parentTaskEl = items.querySelector(`[data-testid="outline-task-${cssEscape(parentTaskId)}"]`);
             if (parentTaskEl && parentTaskEl !== row) parentTaskEl.classList.add('is-hierarchy-linked');
         }
@@ -438,7 +443,7 @@ export function bindBoardLink(items) {
         parts.excerptEl.hidden = !excerpt;
         parts.excerptEl.textContent = excerpt;
 
-        const activeSubtaskId = subtaskRow?.dataset?.subtaskId || null;
+        const activeSubtaskId = subtaskRow?.dataset?.subtaskId || subtaskRow?.dataset?.childTaskId || null;
         activePopoverSubtaskId = activeSubtaskId;
         renderPreviewSteps(parts, parseSteps(taskRow, subtaskRow), activeSubtaskId);
 
@@ -487,15 +492,38 @@ export function bindBoardLink(items) {
         applyOutlineHierarchy(row);
 
         const outlineKind = row.dataset.outlineKind || '';
-        const isSubtask = outlineKind === 'subtask' || Boolean(row.dataset.parentTaskId);
-        const taskId = isSubtask ? row.dataset.parentTaskId : row.dataset.taskId;
+        const isChildTask = outlineKind === 'child-task' && Boolean(row.dataset.childTaskId);
+        const isLegacySubtask = !isChildTask && (outlineKind === 'subtask' || Boolean(row.dataset.parentTaskId));
+        let taskId = null;
+        let taskRow = null;
+        let stepRow = null;
+        let subtaskId = null;
+
+        if (isChildTask) {
+            const childTaskId = row.dataset.childTaskId;
+            const rootTaskId = row.dataset.rootTaskId || row.dataset.parentTaskId;
+            if (findBoardCard(childTaskId)) {
+                taskId = childTaskId;
+                taskRow = row;
+            } else {
+                taskId = rootTaskId;
+                taskRow = items.querySelector(`[data-testid="outline-task-${cssEscape(rootTaskId)}"]`) || row;
+                stepRow = row;
+                subtaskId = childTaskId;
+            }
+        } else if (isLegacySubtask) {
+            taskId = row.dataset.parentTaskId;
+            taskRow = items.querySelector(`[data-testid="outline-task-${cssEscape(taskId)}"]`);
+            stepRow = row;
+            subtaskId = row.dataset.subtaskId || null;
+        } else {
+            taskId = row.dataset.taskId;
+            taskRow = row;
+        }
+
         const featureIdsRaw = row.dataset.outlineFeatureIds;
 
         if (taskId) {
-            const taskRow = isSubtask
-                ? items.querySelector(`[data-testid="outline-task-${cssEscape(taskId)}"]`)
-                : row;
-            const subtaskId = isSubtask ? (row.dataset.subtaskId || null) : null;
             const sameBoardTask = activeTaskId === taskId;
             const popoverOpen = Boolean(popoverEl && !popoverEl.hidden);
 
@@ -516,11 +544,11 @@ export function bindBoardLink(items) {
 
             if (taskRow && (!sameBoardTask || !popoverOpen || activePopoverSubtaskId !== subtaskId)) {
                 if (sameBoardTask && popoverOpen) {
-                    showPopoverForRow(row, taskRow, taskId, isSubtask ? row : null);
+                    showPopoverForRow(row, taskRow, taskId, stepRow);
                 } else {
                     popoverTimer = setTimeout(() => {
                         popoverTimer = null;
-                        showPopoverForRow(row, taskRow, taskId, isSubtask ? row : null);
+                        showPopoverForRow(row, taskRow, taskId, stepRow);
                     }, showIntentDelay ? POPOVER_DELAY_MS : 180);
                 }
             }
@@ -574,19 +602,40 @@ export function bindBoardLink(items) {
         applyOutlineHierarchy(row);
 
         const outlineKind = row.dataset.outlineKind || '';
-        const isSubtask = outlineKind === 'subtask' || Boolean(row.dataset.parentTaskId);
-        const taskId = isSubtask ? row.dataset.parentTaskId : row.dataset.taskId;
+        const isChildTask = outlineKind === 'child-task' && Boolean(row.dataset.childTaskId);
+        const isLegacySubtask = !isChildTask && (outlineKind === 'subtask' || Boolean(row.dataset.parentTaskId));
+        let taskId = null;
+        let taskRow = null;
+        let stepRow = null;
+
+        if (isChildTask) {
+            const childTaskId = row.dataset.childTaskId;
+            const rootTaskId = row.dataset.rootTaskId || row.dataset.parentTaskId;
+            if (findBoardCard(childTaskId)) {
+                taskId = childTaskId;
+                taskRow = row;
+            } else {
+                taskId = rootTaskId;
+                taskRow = items.querySelector(`[data-testid="outline-task-${cssEscape(rootTaskId)}"]`) || row;
+                stepRow = row;
+            }
+        } else if (isLegacySubtask) {
+            taskId = row.dataset.parentTaskId;
+            taskRow = items.querySelector(`[data-testid="outline-task-${cssEscape(taskId)}"]`);
+            stepRow = row;
+        } else {
+            taskId = row.dataset.taskId;
+            taskRow = row;
+        }
+
         const featureIdsRaw = row.dataset.outlineFeatureIds;
 
         if (taskId) {
-            const taskRow = isSubtask
-                ? items.querySelector(`[data-testid="outline-task-${cssEscape(taskId)}"]`)
-                : row;
             applyBoardTaskHighlight(taskId);
             if (focusVisible && taskRow) {
                 popoverTimer = setTimeout(() => {
                     popoverTimer = null;
-                    showPopoverForRow(row, taskRow, taskId, isSubtask ? row : null);
+                    showPopoverForRow(row, taskRow, taskId, stepRow);
                 }, 180);
             }
         } else if (featureIdsRaw) {

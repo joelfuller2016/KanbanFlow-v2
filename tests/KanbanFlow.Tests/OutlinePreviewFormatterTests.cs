@@ -106,4 +106,25 @@ public sealed class OutlinePreviewFormatterTests
         using var doc = JsonDocument.Parse(cappedJson);
         Assert.Equal(2, doc.RootElement.GetArrayLength());
     }
+
+    [Fact]
+    public void BuildStepsJson_IncludesRecursiveChildTasksWithDepths()
+    {
+        var root = new TaskItem { Id = 10, FeatureId = 1, Name = "Root", SortOrder = 0 };
+        var child1 = new TaskItem { Id = 11, FeatureId = 1, ParentTaskId = 10, Name = "Child A", Status = WorkStatus.Done, SortOrder = 0 };
+        var grandchild = new TaskItem { Id = 12, FeatureId = 1, ParentTaskId = 11, Name = "Grandchild A1", Status = WorkStatus.Todo, SortOrder = 0 };
+
+        var json = OutlinePreviewFormatter.BuildStepsJson([root, child1, grandchild], root);
+        using var doc = JsonDocument.Parse(json);
+        var arr = doc.RootElement;
+
+        Assert.Equal(2, arr.GetArrayLength());
+        Assert.Equal(11, arr[0].GetProperty("id").GetInt32());
+        Assert.True(arr[0].GetProperty("done").GetBoolean());
+        Assert.Equal(0, arr[0].GetProperty("depth").GetInt32());
+
+        Assert.Equal(12, arr[1].GetProperty("id").GetInt32());
+        Assert.False(arr[1].GetProperty("done").GetBoolean());
+        Assert.Equal(1, arr[1].GetProperty("depth").GetInt32());
+    }
 }

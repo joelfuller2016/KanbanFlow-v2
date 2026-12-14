@@ -236,6 +236,14 @@ public interface ITaskService
     /// "allowed types" 422 body shape.
     /// </summary>
     bool IsUserCommentType(CommentType type);
+
+    /// <summary>
+    /// Atomically promotes legacy checklist <see cref="Subtask"/> items under a task (or all tasks
+    /// in a project when <paramref name="taskId"/> is null) into full recursive
+    /// <see cref="TaskItem"/> child tasks, preserving parent-child nesting, sort order, and
+    /// completion status, then removes the migrated <see cref="Subtask"/> rows leaf-first.
+    /// </summary>
+    Task<int> PromoteSubtasksToChildTasksAsync(int projectId, int? taskId = null, string? actor = null, CancellationToken ct = default);
 }
 
 /// <summary>Create payload for <see cref="ITaskService.CreateAsync"/>. Status/Priority null → Backlog/Low.</summary>
@@ -247,7 +255,8 @@ public sealed record TaskCreate(
     TaskPriority? Priority = null,
     string? Assignee = null,
     double? SortOrder = null,
-    double? CompletionOrder = null);
+    double? CompletionOrder = null,
+    int? ParentTaskId = null);
 
 /// <summary>
 /// Update payload for <see cref="ITaskService.UpdateAsync"/>. Optional fields are
@@ -262,4 +271,6 @@ public sealed record TaskUpdate(
     string? Assignee = null,
     double? SortOrder = null,
     double? CompletionOrder = null,
-    bool ClearCompletionOrder = false);
+    bool ClearCompletionOrder = false,
+    int? ParentTaskId = null,
+    bool ClearParentTask = false);

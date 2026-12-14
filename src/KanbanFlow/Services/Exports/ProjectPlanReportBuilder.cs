@@ -766,9 +766,17 @@ public sealed class ProjectPlanReportBuilder(IMarkdownRenderer markdownRenderer)
         ProjectPlanExportOptions options,
         int depth)
     {
+        var featureTaskIds = feature.Tasks.Select(t => t.Id).ToHashSet();
+        var topLevelFeatureTasks = feature.Tasks
+            .Where(t => t.ParentTaskId is null || !featureTaskIds.Contains(t.ParentTaskId.Value));
+        var childTasksByParent = feature.Tasks
+            .Where(t => t.ParentTaskId is int pid && pid != t.Id && featureTaskIds.Contains(pid))
+            .GroupBy(t => t.ParentTaskId!.Value)
+            .ToDictionary(g => g.Key, g => TaskOrdering.Order(g).ToList());
+
         var orderedTasks = options.IsCompletionOrder
-            ? TaskCompletionOrdering.OrderTasks(feature.Tasks, completionRanks).ToList()
-            : TaskOrdering.Order(feature.Tasks).ToList();
+            ? TaskCompletionOrdering.OrderTasks(topLevelFeatureTasks, completionRanks).ToList()
+            : TaskOrdering.Order(topLevelFeatureTasks).ToList();
 
         var doneCount = orderedTasks.Count(t => t.Status == WorkStatus.Done);
         var pct = orderedTasks.Count > 0 ? Math.Round(doneCount * 100.0 / orderedTasks.Count, 1) : 0.0;
@@ -857,7 +865,7 @@ public sealed class ProjectPlanReportBuilder(IMarkdownRenderer markdownRenderer)
                                 <td class="step-cell">{stepNumber}</td>
                                 <td>
                                     <div class="milestone-title">{Esc(task.Name)}</div>
-                                    {BuildTaskDetailsHtml(task, options)}
+                                    {BuildTaskDetailsHtml(task, childTasksByParent, options)}
                                 </td>
                                 <td>{Esc(string.IsNullOrWhiteSpace(task.Assignee) ? "Unassigned" : task.Assignee)}</td>
                                 <td>
@@ -870,8 +878,9 @@ public sealed class ProjectPlanReportBuilder(IMarkdownRenderer markdownRenderer)
                 }
                 else
                 {
-                    var totalChecks = task.Subtasks.Count + task.AcceptanceCriteria.Count;
-                    var doneChecks = task.Subtasks.Count(s => s.Completed) + task.AcceptanceCriteria.Count(c => c.Completed);
+                    var (childDone, childTotal) = CountChildTaskTree(task.Id, childTasksByParent);
+                    var totalChecks = childTotal + task.Subtasks.Count + task.AcceptanceCriteria.Count;
+                    var doneChecks = childDone + task.Subtasks.Count(s => s.Completed) + task.AcceptanceCriteria.Count(c => c.Completed);
                     var checklistText = totalChecks > 0 ? $"{doneChecks}/{totalChecks}" : "—";
 
                     sb.Append($"""
@@ -879,7 +888,7 @@ public sealed class ProjectPlanReportBuilder(IMarkdownRenderer markdownRenderer)
                                 <td class="step-cell">{stepNumber}</td>
                                 <td>
                                     <div class="milestone-title">{Esc(task.Name)}</div>
-                                    {BuildTaskDetailsHtml(task, options)}
+                                    {BuildTaskDetailsHtml(task, childTasksByParent, options)}
                                 </td>
                                 <td>{Esc(string.IsNullOrWhiteSpace(task.Assignee) ? "Unassigned" : task.Assignee)}</td>
                                 <td><small>{task.Priority}</small></td>
@@ -907,7 +916,10 @@ public sealed class ProjectPlanReportBuilder(IMarkdownRenderer markdownRenderer)
         return sawOpenDep;
     }
 
-    private string BuildTaskDetailsHtml(TaskItem task, ProjectPlanExportOptions options)
+    private string BuildTaskDetailsHtml(
+        TaskItem task,
+        IReadOnlyDictionary<int, List<TaskItem>> childTasksByParent,
+        ProjectPlanExportOptions options)
     {
         if (!options.ShowTaskDetailsRow)
             return string.Empty;
@@ -936,9 +948,15 @@ public sealed class ProjectPlanReportBuilder(IMarkdownRenderer markdownRenderer)
             }
         }
 
-        if (options.IncludeSubtasks && task.Subtasks.Count > 0)
+        var hasChildTasks = childTasksByParent.TryGetValue(task.Id, out var directChildTasks) && directChildTasks.Count > 0;
+        if (options.IncludeSubtasks && (hasChildTasks || task.Subtasks.Count > 0))
         {
             parts.Append("<div class=\"task-tech-details\"><div class=\"detail-subhead\">Checklist Steps</div><ul>");
+            if (hasChildTasks)
+            {
+                var visited = new HashSet<int> { task.Id };
+                AppendChildTaskBullets(parts, directChildTasks!, childTasksByParent, visited, options.IsExecutiveMode);
+            }
             foreach (var sub in task.Subtasks.OrderBy(s => s.SortOrder).ThenBy(s => s.Id))
             {
                 parts.Append($"<li>[{(sub.Completed ? "x" : " ")}] {Esc(sub.Text)}</li>");
@@ -957,6 +975,61 @@ public sealed class ProjectPlanReportBuilder(IMarkdownRenderer markdownRenderer)
         }
 
         return parts.ToString();
+    }
+
+    private static void AppendChildTaskBullets(
+        StringBuilder parts,
+        List<TaskItem> children,
+        IReadOnlyDictionary<int, List<TaskItem>> childTasksByParent,
+        HashSet<int> visited,
+        bool executiveMode)
+    {
+        foreach (var child in children)
+        {
+            if (!visited.Add(child.Id))
+                continue;
+
+            var mark = child.Status == WorkStatus.Done ? "x" : " ";
+            var suffix = executiveMode ? "" : $" <small style=\"color: var(--muted);\">({FormatHumanStatus(child.Status)})</small>";
+            parts.Append($"<li>[{mark}] {Esc(child.Name)}{suffix}");
+            if (childTasksByParent.TryGetValue(child.Id, out var grandChildren) && grandChildren.Count > 0)
+            {
+                parts.Append("<ul>");
+                AppendChildTaskBullets(parts, grandChildren, childTasksByParent, visited, executiveMode);
+                parts.Append("</ul>");
+            }
+            parts.Append("</li>");
+        }
+    }
+
+    private static (int done, int total) CountChildTaskTree(
+        int rootTaskId,
+        IReadOnlyDictionary<int, List<TaskItem>> childTasksByParent)
+    {
+        var done = 0;
+        var total = 0;
+        var visited = new HashSet<int> { rootTaskId };
+        var stack = new Stack<int>();
+        stack.Push(rootTaskId);
+
+        while (stack.Count > 0)
+        {
+            var id = stack.Pop();
+            if (!childTasksByParent.TryGetValue(id, out var children))
+                continue;
+
+            foreach (var child in children)
+            {
+                if (!visited.Add(child.Id))
+                    continue;
+                total++;
+                if (child.Status == WorkStatus.Done)
+                    done++;
+                stack.Push(child.Id);
+            }
+        }
+
+        return (done, total);
     }
 
     private static void AppendDiagramSection(StringBuilder sb, RenderedMapDiagram diagram, string sectionNum, bool includeLegends, bool isExec)

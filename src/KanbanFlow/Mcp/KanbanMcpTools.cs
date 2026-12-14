@@ -54,7 +54,7 @@ public static class KanbanMcpTools
         try
         {
             var task = await service.UpdateAsync(taskId, update, NormalizeActor(actor), cancellationToken);
-            return new(task.Id, task.FeatureId, task.Name, task.Description, task.Status.ToString(), task.Priority.ToString(), task.Assignee, task.SortOrder, "Task updated", task.CompletionOrder);
+            return new(task.Id, task.FeatureId, task.Name, task.Description, task.Status.ToString(), task.Priority.ToString(), task.Assignee, task.SortOrder, "Task updated", task.CompletionOrder, task.ParentTaskId);
         }
         catch (TaskNotFoundException ex) { throw new McpException(ex.Message); }
         catch (DefinitionOfDoneNotMetException ex) { throw new McpException(ex.Message); }
@@ -427,7 +427,8 @@ public static class KanbanMcpTools
             task.Dependencies.Select(d => d.DependsOnTaskItemId).OrderBy(id => id).ToList(),
             task.Comments.OrderBy(c => c.CreatedAt).ThenBy(c => c.Id)
                 .Select(c => new TaskCommentDetail(c.Id, c.Text, c.Author, c.Type.ToString(), c.CreatedAt)).ToList(),
-            task.CompletionOrder);
+            task.CompletionOrder,
+            task.ParentTaskId);
     }
 
     /// <summary>
@@ -560,6 +561,7 @@ public static class KanbanMcpTools
         [Description("Optional finite task rank within the column; may be fractional. Defaults to appending after the feature's last task.")] double? sortOrder = null,
         [Description("Optional actor label recorded in the audit trail (default 'mcp-agent').")] string? actor = null,
         [Description("Optional finite execution/completion order rank (decoupled from board sortOrder).")] double? completionOrder = null,
+        [Description("Optional parent task id in the same feature for nested child subtasks.")] int? parentTaskId = null,
         CancellationToken cancellationToken = default)
     {
         WorkStatus? parsedStatus = null;
@@ -583,7 +585,7 @@ public static class KanbanMcpTools
         try
         {
             var created = await taskService.CreateAsync(
-                new TaskCreate(featureId, name, description, parsedStatus, parsedPriority, assignee, sortOrder, completionOrder),
+                new TaskCreate(featureId, name, description, parsedStatus, parsedPriority, assignee, sortOrder, completionOrder, parentTaskId),
                 string.IsNullOrWhiteSpace(actor) ? DefaultActor : actor.Trim(),
                 cancellationToken);
             return new TaskDetailResult(
@@ -591,7 +593,8 @@ public static class KanbanMcpTools
                 created.Status.ToString(), created.Priority.ToString(), created.Assignee,
                 created.SortOrder,
                 "Task created; audit event recorded.",
-                created.CompletionOrder);
+                created.CompletionOrder,
+                created.ParentTaskId);
         }
         catch (FeatureNotFoundException)
         {
@@ -1611,11 +1614,11 @@ public sealed record ProjectDocDeleteResult(int Id, bool Deleted, string Message
 /// <summary>A complete current memory version with its stable reference and source metadata.</summary>
 public sealed record ProjectMemoryContext(int Id, string Reference, string Type, string Content, string? Source, DateTime ValidFrom);
 public sealed record ChecklistItem(int Id, string Text, bool Completed);
-public sealed record TaskDetail(int Id, int FeatureId, string Name, string? Description, string Status, string Priority, string? Assignee, string? ClaimedBy, IReadOnlyList<ChecklistItem> AcceptanceCriteria, IReadOnlyList<ChecklistItem> Subtasks, IReadOnlyList<int> DependsOnTaskIds, IReadOnlyList<TaskCommentDetail>? Comments = null, double? CompletionOrder = null);
+public sealed record TaskDetail(int Id, int FeatureId, string Name, string? Description, string Status, string Priority, string? Assignee, string? ClaimedBy, IReadOnlyList<ChecklistItem> AcceptanceCriteria, IReadOnlyList<ChecklistItem> Subtasks, IReadOnlyList<int> DependsOnTaskIds, IReadOnlyList<TaskCommentDetail>? Comments = null, double? CompletionOrder = null, int? ParentTaskId = null);
 public sealed record TaskCommentDetail(int Id, string Text, string? Author, string Type, DateTime CreatedAt);
 public sealed record NextTask(int Id, string Name, string Status, string Priority, string? ClaimedBy, string Reason);
 public sealed record TaskStatusResult(int Id, string Name, string Status, string Message);
-public sealed record TaskDetailResult(int Id, int FeatureId, string Name, string? Description, string Status, string Priority, string? Assignee, double SortOrder, string Message, double? CompletionOrder = null);
+public sealed record TaskDetailResult(int Id, int FeatureId, string Name, string? Description, string Status, string Priority, string? Assignee, double SortOrder, string Message, double? CompletionOrder = null, int? ParentTaskId = null);
 public sealed record TaskDeleteResult(int Id, bool Deleted, string Message);
 public sealed record AcceptanceCriterionResult(int Id, int TaskItemId, string Text, bool Completed, int SortOrder, string Message);
 public sealed record TaskCommentResult(int Id, int TaskItemId, string Text, string? Author, string Type, DateTime CreatedAt);

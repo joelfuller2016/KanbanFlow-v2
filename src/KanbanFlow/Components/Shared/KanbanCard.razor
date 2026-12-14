@@ -70,6 +70,15 @@
             </div>
         }
 
+        @if (Task.ParentTaskId.HasValue && !string.IsNullOrWhiteSpace(ParentTaskName))
+        {
+            <div class="mt-1">
+                <span class="badge rounded-pill board-card-parent-pill text-truncate"
+                      title="Subtask of @ParentTaskName"
+                      data-testid="board-card-@Task.Id-parent">↳ @ParentTaskName</span>
+            </div>
+        }
+
         <div class="d-flex align-items-center gap-1 mt-1 board-card-phase-row">
             <span class="board-card-phase-dot flex-shrink-0" style="background-color: @ResolvedPhaseColor;" aria-hidden="true"></span>
             <small class="text-muted fst-italic text-truncate board-card-meta-label" title="@Task.Feature?.Name">@Task.Feature?.Name</small>
@@ -102,6 +111,7 @@
     [Parameter] public int? CompletionRank { get; set; }
     [Parameter] public bool ShowCompletionRank { get; set; } = true;
     [Parameter] public string? PhaseColor { get; set; }
+    [Parameter] public string? ParentTaskName { get; set; }
     [Parameter] public EventCallback<TaskItem> OnToggleTaskDone { get; set; }
     [Parameter] public EventCallback<TaskItem> OnOpenTaskDetail { get; set; }
 

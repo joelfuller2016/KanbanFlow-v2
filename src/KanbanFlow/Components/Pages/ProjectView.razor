@@ -226,7 +226,7 @@ else
                                         Assignees="assigneeFilterOptions"
                                         TextResetToken="filterTextResetToken"
                                         MatchCount="filteredTasks.Count"
-                                        TotalCount="allTasks.Count"
+                                        TotalCount="@(filter.ShowSubtasks ? allTasks.Count : topLevelTaskCount)"
                                         OnSearchChanged="OnSearchChanged"
                                         OnFeatureChanged="OnFeatureChanged"
                                         OnAssigneeChanged="OnAssigneeChanged"
@@ -234,6 +234,7 @@ else
                                         OnBlockedChanged="OnBlockedChanged"
                                         OnPriorityToggled="OnPriorityToggled"
                                         OnHideDoneChanged="OnHideDoneChanged"
+                                        OnShowSubtasksChanged="OnShowSubtasksChanged"
                                         OnClear="ClearFilters" />
                     </details>
                 }
@@ -500,13 +501,21 @@ else
                             Order
                         </button>
                     </div>
+                    <button type="button"
+                            class="btn btn-sm @(filter.ShowSubtasks ? "btn-primary" : "btn-outline-secondary") py-0 px-2"
+                            aria-pressed="@(filter.ShowSubtasks ? "true" : "false")"
+                            title="@(filter.ShowSubtasks ? "Hide nested subtasks from the Kanban board" : "Show nested subtasks on the Kanban board")"
+                            data-testid="board-toggle-subtasks"
+                            @onclick="() => OnShowSubtasksChanged(!filter.ShowSubtasks)">
+                        @(childTaskCount > 0 ? $"Subtasks ({childTaskCount})" : "Show subtasks")
+                    </button>
                     @if (filter.IsActive)
                     {
                         <button type="button"
                                 class="btn btn-sm btn-outline-primary py-0 px-2"
                                 data-testid="board-header-open-filters"
                                 @onclick="OpenHeaderMenuAsync">
-                            Filters: @filteredTasks.Count/@allTasks.Count
+                            Filters: @filteredTasks.Count/@(filter.ShowSubtasks ? allTasks.Count : topLevelTaskCount)
                         </button>
                         <button type="button"
                                 class="btn btn-sm btn-outline-secondary py-0 px-2"
@@ -517,7 +526,20 @@ else
                     }
                     else
                     {
-                        <span class="text-muted small">@allTasks.Count tasks</span>
+                        <span class="text-muted small">
+                            @if (filter.ShowSubtasks)
+                            {
+                                @($"{allTasks.Count} tasks")
+                            }
+                            else if (childTaskCount > 0)
+                            {
+                                @($"{topLevelTaskCount} tasks (+{childTaskCount} subtasks)")
+                            }
+                            else
+                            {
+                                @($"{allTasks.Count} tasks")
+                            }
+                        </span>
                     }
                 </HeaderExtra>
                 <CardTemplate Context="task">
@@ -532,6 +554,7 @@ else
                                 CompletionRank="@(projectCompletionRanks.TryGetValue(task.Id, out var completionRank) ? completionRank : null)"
                                 ShowCompletionRank="@(projectCompletionRanks.ContainsKey(task.Id))"
                                 PhaseColor="@(featurePhaseColors.TryGetValue(task.FeatureId, out var phaseColor) ? phaseColor : TaskVisuals.DefaultPhaseColor)"
+                                ParentTaskName="@(task.ParentTaskId is int pid && parentTaskNameById.TryGetValue(pid, out var pName) ? pName : null)"
                                 OnToggleTaskDone="ToggleTaskDone"
                                 OnOpenTaskDetail="OpenTaskDetail" />
                 </CardTemplate>
@@ -592,10 +615,15 @@ else
 <KanbanFlow.Components.Shared.TaskDetailPanel
     Task="selectedTask"
     Features="project?.Features?.ToList()"
+    AllProjectTasks="allTasks"
+    ProjectDocuments="project?.Documents?.ToList()"
     IsOpen="detailPanelOpen"
     AddSubtaskParentId="detailPanelAddSubtaskParentId"
-                     OnClose="OnDetailClose"
-                     OnShowInOutline="ShowInOutline"
+    ExpandSubtasksOnOpen="detailPanelExpandSubtasks"
+    OnClose="OnDetailClose"
+    OnShowInOutline="ShowInOutline"
+    OnSelectTask="SelectTaskFromDetailPanel"
+    OnOpenDocument="OpenDocumentFromTaskAsync"
     OnTaskUpdated="OnTaskUpdated"
     OnTaskDeleted="OnTaskDeleted" />
 
@@ -730,6 +758,11 @@ else
     private string boardOrderMode = "board";
     private Dictionary<int, int> projectCompletionRanks = [];
     private Dictionary<int, string> featurePhaseColors = [];
+    private Dictionary<int, string> parentTaskNameById = [];
+    private HashSet<int> parentTaskIds = [];
+    private int topLevelTaskCount;
+    private int childTaskCount;
+    private bool detailPanelExpandSubtasks;
 
     private async Task ToggleDesktopOutlineAsync()
     {
@@ -806,6 +839,7 @@ else
             ? new(OutlineItemKind.Subtask, subtaskId) : new(OutlineItemKind.Task, task.Id));
         selectedTask = task;
         detailPanelAddSubtaskParentId = addSubtaskParentId;
+        detailPanelExpandSubtasks = forceTaskExpansion || addSubtaskParentId.HasValue;
         detailPanelOpen = true;
 
         if (forceTaskExpansion)
@@ -816,12 +850,48 @@ else
         StateHasChanged();
     }
 
+    private void SelectTaskFromDetailPanel(TaskItem targetTask)
+    {
+        var resolved = allTasks.FirstOrDefault(t => t.Id == targetTask.Id) ?? targetTask;
+        SelectOutlineItem(new(OutlineItemKind.Task, resolved.Id));
+        selectedTask = resolved;
+        detailPanelAddSubtaskParentId = null;
+        detailPanelExpandSubtasks = true;
+        detailPanelOpen = true;
+        StateHasChanged();
+    }
+
+    private async Task OpenDocumentFromTaskAsync(int docId)
+    {
+        detailPanelOpen = false;
+        selectedTask = null;
+        detailPanelAddSubtaskParentId = null;
+        detailPanelExpandSubtasks = false;
+        selectedDocId = docId;
+        isDocsView = true;
+        observedDocParam = docId;
+        observedViewParam = "docs";
+
+        if (hasRenderedInteractively)
+        {
+            var nextUri = Nav.GetUriWithQueryParameters(new Dictionary<string, object?>
+            {
+                ["view"] = "docs",
+                ["doc"] = docId
+            });
+            Nav.NavigateTo(nextUri, replace: false);
+        }
+
+        await LoadProject();
+    }
+
     private async Task OnDetailClose()
     {
         pendingDetailFocusReturnTaskId = selectedTask?.Id;
         detailPanelOpen = false;
         selectedTask = null;
         detailPanelAddSubtaskParentId = null;
+        detailPanelExpandSubtasks = false;
         await LoadProject();
     }
 
@@ -1214,6 +1284,10 @@ else
                         .ThenInclude(t => t.Attachments)
                 .Include(p => p.Features)
                     .ThenInclude(f => f.Tasks)
+                        .ThenInclude(t => t.DocumentLinks)
+                            .ThenInclude(l => l.ProjectDocument)
+                .Include(p => p.Features)
+                    .ThenInclude(f => f.Tasks)
                         .ThenInclude(t => t.Dependencies)
                             .ThenInclude(d => d.DependsOnTaskItem)
                 .Include(p => p.Features)
@@ -1242,6 +1316,10 @@ else
             notFound = false;
             historyRefreshToken++;
             allTasks = project.Features.SelectMany(f => f.Tasks).ToList();
+            parentTaskNameById = allTasks.ToDictionary(t => t.Id, t => t.Name);
+            parentTaskIds = allTasks.Where(t => t.ParentTaskId.HasValue).Select(t => t.ParentTaskId!.Value).ToHashSet();
+            topLevelTaskCount = allTasks.Count(t => t.ParentTaskId is null);
+            childTaskCount = allTasks.Count - topLevelTaskCount;
             projectCompletionRanks = TaskCompletionOrdering.ComputeRanks(allTasks);
             featurePhaseColors = TaskVisuals.BuildFeaturePhaseColors(project.Features);
             if (filter.FeatureId is int staleFeatureId && !project.Features.Any(f => f.Id == staleFeatureId))
@@ -1292,7 +1370,7 @@ else
             expandedFeatures.Add(f.Id);
         }
 
-        foreach (var t in allTasks.Where(t => t.Subtasks.Count > 0))
+        foreach (var t in allTasks.Where(t => t.Subtasks.Count > 0 || parentTaskIds.Contains(t.Id)))
         {
             expandedTasks.Add(t.Id);
         }
@@ -1702,6 +1780,8 @@ else
     private void OnBlockedChanged(BlockedFilterMode mode) => UpdateFilter(filter with { Blocked = mode });
 
     private void OnHideDoneChanged(bool value) => UpdateFilter(filter with { HideDone = value });
+
+    private void OnShowSubtasksChanged(bool value) => UpdateFilter(filter with { ShowSubtasks = value });
 
     private void OnPriorityToggled((TaskPriority Priority, bool Selected) change)
     {

@@ -159,6 +159,17 @@
             <label class="form-check-label small" for="board-filter-hide-done">Hide done</label>
         </div>
 
+        <div class="form-check form-switch mb-0">
+            <input class="form-check-input"
+                   type="checkbox"
+                   role="switch"
+                   id="board-filter-show-subtasks"
+                   data-testid="board-filter-show-subtasks"
+                   checked="@Filter.ShowSubtasks"
+                   @onchange="e => OnShowSubtasksChanged.InvokeAsync(e.Value is true)" />
+            <label class="form-check-label small" for="board-filter-show-subtasks">Show subtasks</label>
+        </div>
+
         @* Announced politely, not assertively: narrowing a board is not an emergency, and with
            `oninput` binding this text changes on every keystroke. *@
         <span class="text-muted small" aria-live="polite" aria-atomic="true" data-testid="board-filter-summary">
@@ -235,6 +246,9 @@
 
     /// <summary>Raised when the hide-done switch is flipped.</summary>
     [Parameter] public EventCallback<bool> OnHideDoneChanged { get; set; }
+
+    /// <summary>Raised when the show-subtasks switch is flipped.</summary>
+    [Parameter] public EventCallback<bool> OnShowSubtasksChanged { get; set; }
 
     /// <summary>Raised when "Clear filters" is pressed.</summary>
     [Parameter] public EventCallback OnClear { get; set; }

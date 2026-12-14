@@ -685,6 +685,81 @@ public static class SchemaPatcher
     }
 
     /// <summary>
+    /// Ensures <c>Tasks.ParentTaskId</c> (self-referential arbitrary-depth subtasks) and
+    /// <c>TaskDocumentLinks</c> exist on pre-existing SQLite databases. No-op on non-SQLite providers.
+    /// </summary>
+    public static void EnsureTaskHierarchyAndResourcesSchema(AppDbContext db)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+
+        if (!db.Database.IsSqlite())
+            return;
+
+        db.Database.OpenConnection();
+        Exception? patchException = null;
+        try
+        {
+            EnsureTaskHierarchyAndResourcesSchema(db.Database.GetDbConnection());
+        }
+        catch (Exception ex)
+        {
+            patchException = ex;
+            throw;
+        }
+        finally
+        {
+            try
+            {
+                db.Database.CloseConnection();
+            }
+            catch when (patchException is not null)
+            {
+                // Preserve the patch failure; cleanup is best-effort only on failure path.
+            }
+        }
+    }
+
+    /// <summary>Connection-level worker for <see cref="EnsureTaskHierarchyAndResourcesSchema(AppDbContext)"/>.</summary>
+    public static void EnsureTaskHierarchyAndResourcesSchema(DbConnection connection)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+
+        using var transaction = connection.BeginTransaction();
+
+        AddColumnIfMissing(connection, transaction, "Tasks", "ParentTaskId", "INTEGER NULL REFERENCES Tasks(Id) ON DELETE RESTRICT");
+
+        Execute(connection, transaction, """
+            CREATE INDEX IF NOT EXISTS IX_Tasks_ParentTaskId
+            ON Tasks (ParentTaskId)
+            """);
+
+        Execute(connection, transaction, """
+            CREATE TABLE IF NOT EXISTS TaskDocumentLinks (
+                Id INTEGER NOT NULL CONSTRAINT PK_TaskDocumentLinks PRIMARY KEY AUTOINCREMENT,
+                TaskItemId INTEGER NOT NULL,
+                ProjectDocumentId INTEGER NOT NULL,
+                CreatedAt TEXT NOT NULL,
+                CONSTRAINT FK_TaskDocumentLinks_Tasks_TaskItemId FOREIGN KEY (TaskItemId)
+                    REFERENCES Tasks (Id) ON DELETE CASCADE,
+                CONSTRAINT FK_TaskDocumentLinks_ProjectDocuments_ProjectDocumentId FOREIGN KEY (ProjectDocumentId)
+                    REFERENCES ProjectDocuments (Id) ON DELETE CASCADE
+            )
+            """);
+
+        Execute(connection, transaction, """
+            CREATE UNIQUE INDEX IF NOT EXISTS IX_TaskDocumentLinks_TaskItemId_ProjectDocumentId
+            ON TaskDocumentLinks (TaskItemId, ProjectDocumentId)
+            """);
+
+        Execute(connection, transaction, """
+            CREATE INDEX IF NOT EXISTS IX_TaskDocumentLinks_ProjectDocumentId
+            ON TaskDocumentLinks (ProjectDocumentId)
+            """);
+
+        transaction.Commit();
+    }
+
+    /// <summary>
     /// Adds <paramref name="column"/> to <paramref name="table"/> unless <c>PRAGMA table_info</c>
     /// already lists it, so the patch is a no-op on fresh and already-patched databases.
     /// </summary>

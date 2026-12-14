@@ -193,6 +193,66 @@
     gap: .25rem .75rem;
 }
 
+.task-detail-breadcrumbs {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .25rem;
+    padding: .35rem .55rem;
+    margin-bottom: .55rem;
+    border-radius: var(--bs-border-radius);
+    background: var(--bs-tertiary-bg);
+    border: 1px solid var(--bs-border-color);
+    font-size: .78rem;
+}
+
+.task-folder-view {
+    display: flex;
+    flex-direction: column;
+    gap: .55rem;
+}
+
+.task-folder-inherited {
+    background: #f8fafc;
+    border: 1px dashed #cbd5e1;
+    border-radius: var(--bs-border-radius);
+    padding: .45rem .6rem;
+}
+
+.task-folder-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: .4rem;
+    padding: .35rem .5rem;
+    background: var(--bs-tertiary-bg);
+    border: 1px solid var(--bs-border-color);
+    border-radius: var(--bs-border-radius);
+}
+
+.task-folder-tree-branch {
+    border-left: 1.5px solid #cbd5e1;
+    padding-left: .6rem;
+    margin-left: .45rem;
+}
+
+.task-folder-item-row {
+    display: flex;
+    align-items: center;
+    gap: .4rem;
+    padding: .22rem .35rem;
+    border-radius: .25rem;
+}
+
+.task-folder-item-row:hover {
+    background: #f8fafc;
+}
+
+.task-folder-upload-label {
+    cursor: pointer;
+}
+
 @media (max-width: 991.98px) {
     .task-detail-panel {
         width: 100vw;

@@ -428,6 +428,17 @@ h1:focus {
     line-height: 1.2;
 }
 
+.board-card-parent-pill {
+    max-width: 100%;
+    background-color: #f1f5f9;
+    color: #475569;
+    border: 1px solid #cbd5e1;
+    font-size: .63rem;
+    font-weight: 500;
+    padding: .14em .48em;
+    line-height: 1.2;
+}
+
 .board-card-phase-dot {
     width: 7px;
     height: 7px;

@@ -122,11 +122,14 @@ public static class TaskCompletionOrdering
     }
 
     /// <summary>
-    /// Computes 1-based project-wide completion ranks (<c>1..N</c>) keyed by <see cref="TaskItem.Id"/>.
+    /// Computes 1-based project-wide completion ranks (<c>1..N</c>) keyed by <see cref="TaskItem.Id"/>
+    /// over top-level project milestones (tasks without a <see cref="TaskItem.ParentTaskId"/>).
     /// </summary>
     public static Dictionary<int, int> ComputeRanks(IReadOnlyCollection<TaskItem> projectTasks)
     {
-        var ordered = OrderProject(projectTasks);
+        ArgumentNullException.ThrowIfNull(projectTasks);
+        var topLevelTasks = projectTasks.Where(t => t.ParentTaskId is null).ToList();
+        var ordered = OrderProject(topLevelTasks);
         var ranks = new Dictionary<int, int>(ordered.Count);
         for (var i = 0; i < ordered.Count; i++)
         {

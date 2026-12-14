@@ -440,6 +440,7 @@ const tools = [
         assignee: { type: "string", description: "Optional free-text assignee label." },
         sortOrder: { type: "number", description: "Optional finite task rank within the column; may be fractional." },
         completionOrder: { type: "number", description: "Optional finite execution/completion order rank (decoupled from board sortOrder)." },
+        parentTaskId: { type: "integer", minimum: 1, description: "Optional parent task id in the same feature for nested child subtasks." },
         actor: { type: "string", description: "Optional actor label recorded in the audit trail (default 'mcp-agent')." }
       },
       required: ["featureId", "name"]
@@ -467,7 +468,9 @@ const tools = [
         assignee: { type: ["string", "null"], description: "Assignee label: omit or null to preserve, empty/whitespace to clear, non-empty text to replace." },
         sortOrder: { type: "number", description: "New finite task rank within the column; may be fractional." },
         completionOrder: { type: "number", description: "Optional finite execution/completion order rank (decoupled from board sortOrder)." },
-        clearCompletionOrder: { type: "boolean", description: "Set true to clear explicit completionOrder back to automatic dependency ordering." }
+        clearCompletionOrder: { type: "boolean", description: "Set true to clear explicit completionOrder back to automatic dependency ordering." },
+        parentTaskId: { type: "integer", minimum: 0, description: "Optional parent task id to nest under (0 removes parent)." },
+        clearParentTask: { type: "boolean", description: "Set true to promote a nested subtask back to top level." }
       },
       required: ["taskId", "name"]
     }
@@ -1610,6 +1613,7 @@ async function callTool(toolName, args) {
           assignee: optionalNonEmptyString(args, "assignee"),
           sortOrder: optionalFiniteNumber(args, "sortOrder"),
           completionOrder: optionalFiniteNumber(args, "completionOrder"),
+          parentTaskId: optionalInt(args, "parentTaskId", { min: 1 }),
           // Actor is optional and defaults to "mcp-agent", mirroring the native tool (F2 parity fix).
           actor: optionalString(args, "actor")?.trim() || "mcp-agent"
         }
@@ -1629,7 +1633,9 @@ async function callTool(toolName, args) {
           assignee: optionalString(args, "assignee"),
           sortOrder: optionalFiniteNumber(args, "sortOrder"),
           completionOrder: optionalFiniteNumber(args, "completionOrder"),
-          clearCompletionOrder: args.clearCompletionOrder === true ? true : undefined
+          clearCompletionOrder: args.clearCompletionOrder === true ? true : undefined,
+          parentTaskId: optionalInt(args, "parentTaskId", { min: 0 }),
+          clearParentTask: args.clearParentTask === true ? true : undefined
         }
       });
     case "delete_task": {

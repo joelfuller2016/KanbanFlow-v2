@@ -24,20 +24,51 @@ public static class OutlineHierarchy
     public static Dictionary<int, IReadOnlyList<int>> BuildSubtaskAncestorMap(IEnumerable<Subtask>? subtasks) =>
         BuildAncestorChains(subtasks, s => s.Id, s => s.ParentSubtaskId, includeSelf: false);
 
+    /// <summary>
+    /// Maps each task ID to its strict ancestor task IDs
+    /// <c>[parentTaskId, grandparentTaskId, ...]</c>, terminating safely on missing or cyclic
+    /// references.
+    /// </summary>
+    public static Dictionary<int, IReadOnlyList<int>> BuildTaskAncestorMap(IEnumerable<TaskItem>? tasks) =>
+        BuildAncestorChains(tasks, t => t.Id, t => t.ParentTaskId, includeSelf: false);
+
     /// <summary>Formats ancestor IDs cleanly as comma-separated values for DOM attributes.</summary>
     public static string FormatCsv(IEnumerable<int> ids) => string.Join(',', ids);
+
+    /// <summary>Collects the set of task IDs in <paramref name="project"/> that own at least one child task.</summary>
+    public static HashSet<int> CollectParentTaskIds(Project? project)
+    {
+        var set = new HashSet<int>();
+        if (project is null)
+            return set;
+
+        foreach (var task in project.Features.SelectMany(f => f.Tasks))
+        {
+            if (task.ParentTaskId is int pid && pid != task.Id)
+                set.Add(pid);
+        }
+
+        return set;
+    }
 
     /// <summary>True when at least one project phase/feature is expanded in the outline.</summary>
     public static bool ArePhasesExpanded(Project? project, IReadOnlySet<int> expandedFeatures) =>
         project is not null && project.Features.Any(f => expandedFeatures.Contains(f.Id));
 
-    /// <summary>True when at least one phase and one task with subtasks are both expanded.</summary>
+    /// <summary>True when at least one phase and one task with steps or child subtasks are both expanded.</summary>
     public static bool AreStepsExpanded(
         Project? project,
         IReadOnlySet<int> expandedFeatures,
-        IReadOnlySet<int> expandedTasks) =>
-        ArePhasesExpanded(project, expandedFeatures)
-        && project!.Features.SelectMany(f => f.Tasks).Any(t => t.Subtasks.Count > 0 && expandedTasks.Contains(t.Id));
+        IReadOnlySet<int> expandedTasks)
+    {
+        if (!ArePhasesExpanded(project, expandedFeatures))
+            return false;
+
+        var parentTaskIds = CollectParentTaskIds(project);
+        return project!.Features
+            .SelectMany(f => f.Tasks)
+            .Any(t => (t.Subtasks.Count > 0 || parentTaskIds.Contains(t.Id)) && expandedTasks.Contains(t.Id));
+    }
 
     /// <summary>
     /// Collapses all phases and steps when any phase is expanded; otherwise expands all phases so
@@ -82,8 +113,9 @@ public static class OutlineHierarchy
     }
 
     /// <summary>
-    /// Collapses all subtask steps while keeping phases/tasks open, or expands all phases and all
-    /// tasks containing steps. Returns true when previously closed features were expanded.
+    /// Collapses all subtask steps and nested child tasks while keeping phases/tasks open, or
+    /// expands all phases and all tasks containing steps or nested child tasks. Returns true when
+    /// previously closed features were expanded.
     /// </summary>
     public static bool ToggleAllSteps(Project? project, HashSet<int> expandedFeatures, HashSet<int> expandedTasks)
     {
@@ -97,9 +129,10 @@ public static class OutlineHierarchy
         }
 
         var expandedAnyFeature = ExpandAllFeatures(project, expandedFeatures);
+        var parentTaskIds = CollectParentTaskIds(project);
         foreach (var task in project.Features.SelectMany(f => f.Tasks))
         {
-            if (task.Subtasks.Count > 0)
+            if (task.Subtasks.Count > 0 || parentTaskIds.Contains(task.Id))
             {
                 expandedTasks.Add(task.Id);
             }

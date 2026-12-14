@@ -57,6 +57,9 @@ public sealed record TaskFilterState
     /// <summary>Hide <see cref="WorkStatus.Done"/> tasks. Off by default — the Done column is real work.</summary>
     public bool HideDone { get; init; }
 
+    /// <summary>Show nested child subtasks (<see cref="TaskItem.ParentTaskId"/> != null) on the Kanban board. Off by default.</summary>
+    public bool ShowSubtasks { get; init; }
+
     /// <summary>
     /// Whether anything is actually narrowing the board. Drives the "no tasks match these filters"
     /// empty state, which must stay distinguishable from "this column is genuinely empty".
@@ -83,6 +86,7 @@ public sealed record TaskFilterState
     public bool Equals(TaskFilterState? other) =>
         other is not null
         && HideDone == other.HideDone
+        && ShowSubtasks == other.ShowSubtasks
         && FeatureId == other.FeatureId
         && Blocked == other.Blocked
         && string.Equals(Assignee, other.Assignee, StringComparison.Ordinal)
@@ -101,7 +105,7 @@ public sealed record TaskFilterState
             priorityBits ^= 1 << (int)priority;
         }
 
-        return HashCode.Combine(Assignee, ClaimedBy, Search, HideDone, priorityBits, FeatureId, Blocked);
+        return HashCode.Combine(Assignee, ClaimedBy, Search, HideDone, ShowSubtasks, priorityBits, FeatureId, Blocked);
     }
 
     // ── URL round-trip ───────────────────────────────────────────────────────────────────────────
@@ -126,6 +130,9 @@ public sealed record TaskFilterState
 
     /// <summary>Query-string key for <see cref="Blocked"/>.</summary>
     public const string BlockedKey = "blocked";
+
+    /// <summary>Query-string key for <see cref="ShowSubtasks"/>.</summary>
+    public const string ShowSubtasksKey = "showSubtasks";
 
     /// <summary>
     /// Render this state as a query string (leading <c>?</c>, or <see cref="string.Empty"/> when the
@@ -163,6 +170,9 @@ public sealed record TaskFilterState
 
         if (HideDone)
             parts.Add(new(HideDoneKey, "true"));
+
+        if (ShowSubtasks)
+            parts.Add(new(ShowSubtasksKey, "true"));
 
         return parts.Count == 0 ? string.Empty : QueryHelpers.AddQueryString(string.Empty, parts);
     }
@@ -224,6 +234,7 @@ public sealed record TaskFilterState
             ClaimedBy = Single(parsed, ClaimedByKey),
             Blocked = blocked,
             HideDone = string.Equals(Single(parsed, HideDoneKey), "true", StringComparison.OrdinalIgnoreCase),
+            ShowSubtasks = string.Equals(Single(parsed, ShowSubtasksKey), "true", StringComparison.OrdinalIgnoreCase),
         };
 
         static string? Single(Dictionary<string, Microsoft.Extensions.Primitives.StringValues> parsed, string key)
@@ -271,6 +282,9 @@ public static class TaskFilter
     {
         ArgumentNullException.ThrowIfNull(task);
         ArgumentNullException.ThrowIfNull(state);
+
+        if (!state.ShowSubtasks && task.ParentTaskId.HasValue)
+            return false;
 
         if (state.HideDone && task.Status == WorkStatus.Done)
             return false;

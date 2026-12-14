@@ -389,3 +389,12 @@ test("stdio wiki docs and sync_project tools route cleanly through REST", async 
     assert.equal(requests[2].url, "/api/projects/2/sync");
   });
 });
+
+test("stdio create_task forwards parentTaskId for nested child subtasks", async () => {
+  await withTransport(201, { id: 44, featureId: 3, parentTaskId: 12 }, async (rpc, requests) => {
+    await callTool(rpc, "create_task", { featureId: 3, name: "nested-child", parentTaskId: 12 });
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].method, "POST");
+    assert.equal(requests[0].body.parentTaskId, 12);
+  });
+});

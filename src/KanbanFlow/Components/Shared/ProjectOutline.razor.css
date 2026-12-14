@@ -100,6 +100,19 @@
     padding: .15em .34em;
 }
 
+.outline-task-children {
+    margin-left: .65rem;
+    padding-left: .4rem;
+    border-left: 1.5px solid #cbd5e1;
+}
+
+.outline-resource-pill {
+    font-size: .58rem;
+    color: #64748b;
+    padding: 0 .2rem;
+    line-height: 1;
+}
+
 .project-outline-items {
     flex: 1;
     min-height: 0;

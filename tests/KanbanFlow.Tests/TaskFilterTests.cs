@@ -26,11 +26,13 @@ public sealed class TaskFilterTests
         string? assignee = null,
         string? claimedBy = null,
         int featureId = 0,
+        int? parentTaskId = null,
         List<TaskDependency>? dependencies = null) =>
         new()
         {
             Id = id,
             FeatureId = featureId,
+            ParentTaskId = parentTaskId,
             Name = name,
             Description = description,
             Priority = priority,
@@ -523,5 +525,28 @@ public sealed class TaskFilterTests
         Assert.Null(invalid.FeatureId);
         Assert.Equal(BlockedFilterMode.All, invalid.Blocked);
         Assert.False(invalid.IsActive);
+    }
+
+    [Fact]
+    public void ShowSubtasks_HidesChildTasksByDefault_ToggleRevealsAndRoundTripsUrl()
+    {
+        var topTask = Task(id: 1, name: "Milestone");
+        var childTask = Task(id: 2, name: "Nested Subtask", parentTaskId: 1);
+
+        Assert.False(TaskFilterState.Empty.ShowSubtasks);
+        Assert.True(TaskFilter.Matches(topTask, TaskFilterState.Empty));
+        Assert.False(TaskFilter.Matches(childTask, TaskFilterState.Empty));
+
+        var withSubtasks = new TaskFilterState { ShowSubtasks = true };
+        Assert.False(withSubtasks.IsActive);
+        Assert.True(TaskFilter.Matches(topTask, withSubtasks));
+        Assert.True(TaskFilter.Matches(childTask, withSubtasks));
+
+        var query = withSubtasks.ToQuery();
+        Assert.Equal("?showSubtasks=true", query);
+        var roundTripped = TaskFilterState.FromQuery(query);
+        Assert.Equal(withSubtasks, roundTripped);
+        Assert.Equal(withSubtasks.GetHashCode(), roundTripped.GetHashCode());
+        Assert.True(roundTripped.ShowSubtasks);
     }
 }

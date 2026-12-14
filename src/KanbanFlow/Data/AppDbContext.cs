@@ -45,6 +45,7 @@ public class AppDbContext : DbContext
     public DbSet<ExternalWriteOperation> ExternalWriteOperations => Set<ExternalWriteOperation>();
     public DbSet<TaskAttachment> TaskAttachments => Set<TaskAttachment>();
     public DbSet<ProjectDocument> ProjectDocuments => Set<ProjectDocument>();
+    public DbSet<TaskDocumentLink> TaskDocumentLinks => Set<TaskDocumentLink>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -68,12 +69,22 @@ public class AppDbContext : DbContext
 
         modelBuilder.Entity<TaskItem>(e =>
         {
+            e.HasMany(t => t.ChildTasks).WithOne(t => t.ParentTask).HasForeignKey(t => t.ParentTaskId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(t => t.ParentTaskId);
             e.HasMany(t => t.Subtasks).WithOne(s => s.TaskItem).HasForeignKey(s => s.TaskItemId).OnDelete(DeleteBehavior.Cascade);
             e.HasMany(t => t.AcceptanceCriteria).WithOne(c => c.TaskItem).HasForeignKey(c => c.TaskItemId).OnDelete(DeleteBehavior.Cascade);
             e.HasMany(t => t.Dependencies).WithOne(d => d.TaskItem).HasForeignKey(d => d.TaskItemId).OnDelete(DeleteBehavior.Cascade);
             e.HasMany(t => t.BlockingDependencies).WithOne(d => d.DependsOnTaskItem).HasForeignKey(d => d.DependsOnTaskItemId).OnDelete(DeleteBehavior.Cascade);
             e.HasMany(t => t.ExternalLinks).WithOne(l => l.Task).HasForeignKey(l => l.TaskId).OnDelete(DeleteBehavior.Cascade);
             e.HasMany(t => t.Attachments).WithOne(a => a.TaskItem).HasForeignKey(a => a.TaskItemId).OnDelete(DeleteBehavior.Cascade);
+            e.HasMany(t => t.DocumentLinks).WithOne(l => l.TaskItem).HasForeignKey(l => l.TaskItemId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<TaskDocumentLink>(e =>
+        {
+            e.HasIndex(l => new { l.TaskItemId, l.ProjectDocumentId }).IsUnique();
+            e.HasIndex(l => l.ProjectDocumentId);
+            e.HasOne(l => l.ProjectDocument).WithMany().HasForeignKey(l => l.ProjectDocumentId).OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<TaskAttachment>(e =>

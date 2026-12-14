@@ -270,6 +270,7 @@ public static class ApiEndpoints
                 {
                     task.Id,
                     task.FeatureId,
+                    task.ParentTaskId,
                     FeatureName = feature.Name,
                     task.Name,
                     task.Description,
@@ -761,6 +762,243 @@ public static class ApiEndpoints
                 .ToListAsync(ct);
 
             return Results.Ok(items);
+        });
+
+        // POST /api/tasks/{taskId}/attachments — upload a local file attachment onto any task or nested subtask
+        app.MapPost("/api/tasks/{taskId:int}/attachments", async (
+            int taskId,
+            HttpRequest httpRequest,
+            [Microsoft.AspNetCore.Mvc.FromServices] Services.ITaskResourceService resourceSvc,
+            CancellationToken ct) =>
+        {
+            if (!httpRequest.HasFormContentType)
+                return Results.UnprocessableEntity(new { message = "Multipart form-data with a 'file' field is required." });
+
+            var form = await httpRequest.ReadFormAsync(ct);
+            var file = form.Files.GetFile("file") ?? form.Files.FirstOrDefault();
+            if (file is null || file.Length <= 0)
+                return Results.UnprocessableEntity(new { message = "A non-empty file upload is required." });
+
+            var comment = form["comment"].FirstOrDefault();
+            var actor = form["actor"].FirstOrDefault();
+
+            try
+            {
+                await using var stream = file.OpenReadStream();
+                var saved = await resourceSvc.UploadAttachmentAsync(
+                    taskId, file.FileName, file.ContentType, stream, comment, actor, ct);
+                return Results.Created($"/api/attachments/{saved.Id}", new
+                {
+                    saved.Id,
+                    saved.TaskItemId,
+                    saved.ExternalAttachmentId,
+                    saved.FileName,
+                    saved.ContentType,
+                    saved.SizeBytes,
+                    saved.IsInline,
+                    saved.Comment,
+                    saved.CreatedAt,
+                    Url = $"/api/attachments/{saved.Id}",
+                    DownloadUrl = $"/api/attachments/{saved.Id}?download=true"
+                });
+            }
+            catch (Services.TaskNotFoundException)
+            {
+                return Results.NotFound(new { message = $"Task {taskId} not found." });
+            }
+            catch (Services.ValidationException ex)
+            {
+                return Results.UnprocessableEntity(new { message = ex.Message });
+            }
+        }).DisableAntiforgery();
+
+        // DELETE /api/attachments/{id} — remove a task attachment record and its local binary
+        app.MapDelete("/api/attachments/{id:int}", async (
+            int id,
+            string? actor,
+            [Microsoft.AspNetCore.Mvc.FromServices] Services.ITaskResourceService resourceSvc,
+            CancellationToken ct) =>
+        {
+            var deleted = await resourceSvc.DeleteAttachmentAsync(id, actor, ct);
+            return deleted
+                ? Results.NoContent()
+                : Results.NotFound(new { message = $"Attachment {id} not found." });
+        });
+
+        // GET /api/tasks/{taskId}/documents — list wiki docs linked directly to this task
+        app.MapGet("/api/tasks/{taskId:int}/documents", async (int taskId, AppDbContext db, CancellationToken ct) =>
+        {
+            var exists = await db.Tasks.AsNoTracking().AnyAsync(t => t.Id == taskId, ct);
+            if (!exists)
+                return Results.NotFound(new { message = $"Task {taskId} not found." });
+
+            var docs = await db.TaskDocumentLinks
+                .AsNoTracking()
+                .Where(l => l.TaskItemId == taskId)
+                .OrderByDescending(l => l.ProjectDocument.IsPinned)
+                .ThenBy(l => l.ProjectDocument.SortOrder)
+                .ThenBy(l => l.ProjectDocument.Title)
+                .Select(l => new
+                {
+                    l.ProjectDocument.Id,
+                    l.ProjectDocument.ProjectId,
+                    l.ProjectDocument.Title,
+                    l.ProjectDocument.Category,
+                    l.ProjectDocument.IsFolder,
+                    l.ProjectDocument.IsPinned,
+                    l.ProjectDocument.UpdatedAt,
+                    LinkedAt = l.CreatedAt
+                })
+                .ToListAsync(ct);
+
+            return Results.Ok(docs);
+        });
+
+        // POST /api/tasks/{taskId}/documents — link an existing project doc or create & link a new one
+        app.MapPost("/api/tasks/{taskId:int}/documents", async (
+            int taskId,
+            LinkTaskDocumentDto dto,
+            [Microsoft.AspNetCore.Mvc.FromServices] Services.ITaskResourceService resourceSvc,
+            CancellationToken ct) =>
+        {
+            try
+            {
+                if (dto.DocumentId is int docId && docId > 0)
+                {
+                    var link = await resourceSvc.LinkDocumentAsync(taskId, docId, dto.Actor, ct);
+                    return Results.Ok(new { link.Id, link.TaskItemId, link.ProjectDocumentId, link.CreatedAt });
+                }
+
+                if (string.IsNullOrWhiteSpace(dto.Title))
+                    return Results.UnprocessableEntity(new { message = "Either documentId or title is required." });
+
+                var (doc, createdLink) = await resourceSvc.CreateAndLinkDocumentAsync(
+                    taskId, dto.Title, dto.Category, dto.Content, dto.Actor, ct);
+                return Results.Created($"/api/projects/{doc.ProjectId}/docs/{doc.Id}", new
+                {
+                    Document = new { doc.Id, doc.ProjectId, doc.Title, doc.Category, doc.CreatedAt, doc.UpdatedAt },
+                    Link = new { createdLink.Id, createdLink.TaskItemId, createdLink.ProjectDocumentId, createdLink.CreatedAt }
+                });
+            }
+            catch (Services.TaskNotFoundException)
+            {
+                return Results.NotFound(new { message = $"Task {taskId} not found." });
+            }
+            catch (Services.ValidationException ex)
+            {
+                return Results.UnprocessableEntity(new { message = ex.Message });
+            }
+        });
+
+        // DELETE /api/tasks/{taskId}/documents/{docId} — unlink documentation from a task
+        app.MapDelete("/api/tasks/{taskId:int}/documents/{docId:int}", async (
+            int taskId,
+            int docId,
+            string? actor,
+            [Microsoft.AspNetCore.Mvc.FromServices] Services.ITaskResourceService resourceSvc,
+            CancellationToken ct) =>
+        {
+            var removed = await resourceSvc.UnlinkDocumentAsync(taskId, docId, actor, ct);
+            return removed
+                ? Results.NoContent()
+                : Results.NotFound(new { message = $"Document link {docId} on task {taskId} not found." });
+        });
+
+        // GET /api/tasks/{taskId}/folder — Task-as-Folder tree with ancestor inherited attachments & docs
+        app.MapGet("/api/tasks/{taskId:int}/folder", async (int taskId, AppDbContext db, CancellationToken ct) =>
+        {
+            var projectId = await db.Tasks
+                .AsNoTracking()
+                .Where(t => t.Id == taskId)
+                .Select(t => (int?)t.Feature.ProjectId)
+                .FirstOrDefaultAsync(ct);
+            if (projectId is null)
+                return Results.NotFound(new { message = $"Task {taskId} not found." });
+
+            var projectTasks = await db.Tasks
+                .AsNoTracking()
+                .Where(t => t.Feature.ProjectId == projectId.Value)
+                .Include(t => t.Attachments)
+                .Include(t => t.DocumentLinks)
+                    .ThenInclude(l => l.ProjectDocument)
+                .AsSplitQuery()
+                .ToListAsync(ct);
+
+            var projectDocs = await db.ProjectDocuments
+                .AsNoTracking()
+                .Where(d => d.ProjectId == projectId.Value)
+                .ToListAsync(ct);
+
+            var snapshot = Services.TaskFolderHierarchy.Build(taskId, projectTasks, projectDocs);
+            if (snapshot is null)
+                return Results.NotFound(new { message = $"Task {taskId} not found." });
+
+            object MapAttachment(TaskAttachment a) => new
+            {
+                a.Id,
+                a.TaskItemId,
+                a.FileName,
+                a.ContentType,
+                a.SizeBytes,
+                a.IsInline,
+                a.Comment,
+                a.CreatedAt,
+                Url = $"/api/attachments/{a.Id}",
+                DownloadUrl = $"/api/attachments/{a.Id}?download=true"
+            };
+
+            object MapDoc(ProjectDocument d) => new
+            {
+                d.Id,
+                d.ProjectId,
+                d.Title,
+                d.Category,
+                d.IsFolder,
+                d.IsPinned,
+                d.UpdatedAt
+            };
+
+            object MapNode(Services.TaskFolderNode n) => new
+            {
+                TaskId = n.Task.Id,
+                n.Task.ParentTaskId,
+                n.Task.FeatureId,
+                n.Task.Name,
+                Status = n.Task.Status.ToString(),
+                Priority = n.Task.Priority.ToString(),
+                n.TotalDescendants,
+                n.CompletedDescendants,
+                n.TotalAttachmentsInSubtree,
+                n.TotalDocumentsInSubtree,
+                Attachments = n.Attachments.Select(MapAttachment).ToList(),
+                Documents = n.Documents.Select(MapDoc).ToList(),
+                Children = n.Children.Select(MapNode).ToList()
+            };
+
+            return Results.Ok(new
+            {
+                Ancestors = snapshot.Ancestors.Select(a => new
+                {
+                    TaskId = a.Task.Id,
+                    a.Task.Name,
+                    Status = a.Task.Status.ToString(),
+                    Attachments = a.Attachments.Select(MapAttachment).ToList(),
+                    Documents = a.Documents.Select(MapDoc).ToList()
+                }).ToList(),
+                InheritedAttachments = snapshot.InheritedAttachments.Select(i => new
+                {
+                    i.SourceTaskId,
+                    i.SourceTaskName,
+                    Attachment = MapAttachment(i.Attachment)
+                }).ToList(),
+                InheritedDocuments = snapshot.InheritedDocuments.Select(i => new
+                {
+                    i.SourceTaskId,
+                    i.SourceTaskName,
+                    Document = MapDoc(i.Document)
+                }).ToList(),
+                CurrentFolder = MapNode(snapshot.CurrentFolder)
+            });
         });
 
         // ── Project Documentation / Wiki Pages ──
@@ -1789,6 +2027,7 @@ public static class ApiEndpoints
             {
                 t.Id,
                 t.FeatureId,
+                t.ParentTaskId,
                 FeatureName = t.Feature.Name,
                 t.Name,
                 t.Description,
@@ -1837,6 +2076,7 @@ public static class ApiEndpoints
                         {
                             t.Id,
                             t.FeatureId,
+                            t.ParentTaskId,
                             FeatureName = t.Feature.Name,
                             t.Name,
                             t.Description,
@@ -1881,6 +2121,7 @@ public static class ApiEndpoints
             {
                 task.Id,
                 task.FeatureId,
+                task.ParentTaskId,
                 FeatureName = task.Feature.Name,
                 task.Name,
                 task.Description,
@@ -2146,13 +2387,15 @@ public static class ApiEndpoints
                     Priority: priority,
                     Assignee: dto.Assignee,
                     SortOrder: dto.SortOrder,
-                    CompletionOrder: dto.CompletionOrder);
+                    CompletionOrder: dto.CompletionOrder,
+                    ParentTaskId: dto.ParentTaskId);
                 var task = await taskSvc.CreateAsync(create, dto.Actor, ct);
 
                 return Results.Created($"/api/tasks/{task.Id}", new
                 {
                     task.Id,
                     task.FeatureId,
+                    task.ParentTaskId,
                     task.Name,
                     task.Description,
                     Status = task.Status.ToString(),
@@ -2170,6 +2413,137 @@ public static class ApiEndpoints
             catch (Services.FeatureNotFoundException)
             {
                 return Results.NotFound(new { message = $"Feature {featureId} not found." });
+            }
+            catch (Services.ValidationException ex)
+            {
+                return Results.UnprocessableEntity(new { message = ex.Message });
+            }
+        });
+
+        // POST /api/tasks/{parentTaskId}/child-tasks — create a full child TaskItem nested under parentTaskId
+        app.MapPost("/api/tasks/{parentTaskId:int}/child-tasks", async (
+            int parentTaskId,
+            TaskDto dto,
+            AppDbContext db,
+            Services.ITaskService taskSvc,
+            CancellationToken ct) =>
+        {
+            if (string.IsNullOrWhiteSpace(dto.Name))
+                return Results.UnprocessableEntity(new { message = "Name is required." });
+
+            var parentFeatureId = await db.Tasks
+                .AsNoTracking()
+                .Where(t => t.Id == parentTaskId)
+                .Select(t => (int?)t.FeatureId)
+                .FirstOrDefaultAsync(ct);
+            if (parentFeatureId is null)
+                return Results.NotFound(new { message = $"Parent task {parentTaskId} not found." });
+
+            WorkStatus? status = WorkStatus.Todo;
+            if (dto.Status is not null)
+            {
+                if (!Enum.TryParse<WorkStatus>(dto.Status, ignoreCase: true, out var parsedStatus)
+                    || !Enum.IsDefined(typeof(WorkStatus), parsedStatus))
+                {
+                    return Results.UnprocessableEntity(new { message = $"Invalid status: {dto.Status}. Valid values: {string.Join(", ", Enum.GetNames<WorkStatus>())}" });
+                }
+                status = parsedStatus;
+            }
+
+            TaskPriority? priority = null;
+            if (dto.Priority is not null)
+            {
+                if (!Enum.TryParse<TaskPriority>(dto.Priority, ignoreCase: true, out var parsedPriority)
+                    || !Enum.IsDefined(typeof(TaskPriority), parsedPriority))
+                {
+                    return Results.UnprocessableEntity(new { message = $"Invalid priority: {dto.Priority}. Valid values: {string.Join(", ", Enum.GetNames<TaskPriority>())}" });
+                }
+                priority = parsedPriority;
+            }
+
+            try
+            {
+                var task = await taskSvc.CreateAsync(new Services.TaskCreate(
+                    FeatureId: parentFeatureId.Value,
+                    Name: dto.Name,
+                    Description: dto.Description,
+                    Status: status,
+                    Priority: priority,
+                    Assignee: dto.Assignee,
+                    SortOrder: dto.SortOrder,
+                    CompletionOrder: dto.CompletionOrder,
+                    ParentTaskId: parentTaskId), dto.Actor, ct);
+
+                return Results.Created($"/api/tasks/{task.Id}", new
+                {
+                    task.Id,
+                    task.FeatureId,
+                    task.ParentTaskId,
+                    task.Name,
+                    task.Description,
+                    Status = task.Status.ToString(),
+                    Priority = task.Priority.ToString(),
+                    task.Assignee,
+                    task.ClaimedBy,
+                    task.ClaimedAt,
+                    task.SortOrder,
+                    task.CompletionOrder,
+                    task.CreatedAt,
+                    task.UpdatedAt,
+                    task.CompletedAt
+                });
+            }
+            catch (Services.ValidationException ex)
+            {
+                return Results.UnprocessableEntity(new { message = ex.Message });
+            }
+        });
+
+        // POST /api/projects/{projectId}/promote-subtasks & /api/tasks/{taskId}/promote-subtasks
+        app.MapPost("/api/projects/{projectId:int}/promote-subtasks", async (
+            int projectId,
+            string? actor,
+            Services.ITaskService taskSvc,
+            CancellationToken ct) =>
+        {
+            try
+            {
+                var promotedCount = await taskSvc.PromoteSubtasksToChildTasksAsync(projectId, taskId: null, actor, ct);
+                return Results.Ok(new { projectId, promotedCount });
+            }
+            catch (Services.ProjectNotFoundException)
+            {
+                return Results.NotFound(new { message = $"Project {projectId} not found." });
+            }
+            catch (Services.ValidationException ex)
+            {
+                return Results.UnprocessableEntity(new { message = ex.Message });
+            }
+        });
+
+        app.MapPost("/api/tasks/{taskId:int}/promote-subtasks", async (
+            int taskId,
+            string? actor,
+            AppDbContext db,
+            Services.ITaskService taskSvc,
+            CancellationToken ct) =>
+        {
+            var projectId = await db.Tasks
+                .AsNoTracking()
+                .Where(t => t.Id == taskId)
+                .Select(t => (int?)t.Feature.ProjectId)
+                .FirstOrDefaultAsync(ct);
+            if (projectId is null)
+                return Results.NotFound(new { message = $"Task {taskId} not found." });
+
+            try
+            {
+                var promotedCount = await taskSvc.PromoteSubtasksToChildTasksAsync(projectId.Value, taskId, actor, ct);
+                return Results.Ok(new { projectId = projectId.Value, taskId, promotedCount });
+            }
+            catch (Services.TaskNotFoundException)
+            {
+                return Results.NotFound(new { message = $"Task {taskId} not found." });
             }
             catch (Services.ValidationException ex)
             {
@@ -2222,13 +2596,16 @@ public static class ApiEndpoints
                     Assignee: dto.Assignee,
                     SortOrder: dto.SortOrder,
                     CompletionOrder: dto.CompletionOrder,
-                    ClearCompletionOrder: dto.ClearCompletionOrder);
+                    ClearCompletionOrder: dto.ClearCompletionOrder,
+                    ParentTaskId: dto.ParentTaskId,
+                    ClearParentTask: dto.ClearParentTask);
                 var task = await taskSvc.UpdateAsync(id, update, dto.Actor, ct);
 
                 return Results.Ok(new
                 {
                     task.Id,
                     task.FeatureId,
+                    task.ParentTaskId,
                     task.Name,
                     task.Description,
                     Status = task.Status.ToString(),
@@ -4276,7 +4653,16 @@ public record TaskDto(
     double? SortOrder,
     string? Actor = null,
     double? CompletionOrder = null,
-    bool ClearCompletionOrder = false);
+    bool ClearCompletionOrder = false,
+    int? ParentTaskId = null,
+    bool ClearParentTask = false);
+
+public sealed record LinkTaskDocumentDto(
+    int? DocumentId = null,
+    string? Title = null,
+    string? Category = null,
+    string? Content = null,
+    string? Actor = null);
 
 /// <summary>Complete task content and verified immutable identity for atomic inbound projection.</summary>
 public sealed record ProjectInboundGitHubIssueDto(

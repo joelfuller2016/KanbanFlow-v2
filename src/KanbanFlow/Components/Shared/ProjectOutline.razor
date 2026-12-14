@@ -164,13 +164,16 @@
     <div class="project-outline-items" data-testid="outline-items" data-reveal-request="@RevealRequest" @ref="itemsElement">
     @{
         var rootFeatures = Project.Features.Where(f => f.ParentFeatureId == null).OrderBy(f => f.SortOrder).ToList();
+        var allProjectTasks = Project.Features.SelectMany(f => f.Tasks).ToList();
         var taskStatusById = BuildTaskStatusLookup();
         var phaseColors = FeaturePhaseColors ?? TaskVisuals.BuildFeaturePhaseColors(Project.Features);
         var featureAncestors = OutlineHierarchy.BuildFeatureAncestorMap(Project.Features);
+        var taskAncestors = OutlineHierarchy.BuildTaskAncestorMap(allProjectTasks);
+        var childrenByParentTask = BuildChildTaskLookup(allProjectTasks);
     }
     @foreach (var rootFeature in rootFeatures)
     {
-        @RenderFeatureNode(rootFeature, 0, taskStatusById, phaseColors, featureAncestors)
+        @RenderFeatureNode(rootFeature, 0, allProjectTasks, taskStatusById, phaseColors, featureAncestors, taskAncestors, childrenByParentTask)
     }
 
     @if (Project.Features.Count == 0)
@@ -230,7 +233,7 @@
     private void ToggleHeaderCollapsed() => headerCollapsed = !headerCollapsed;
     private bool HasAnyFeatures => Project.Features.Count > 0;
     private bool HasAnyTasks => Project.Features.Any(f => f.Tasks.Count > 0);
-    private bool HasAnySteps => Project.Features.SelectMany(f => f.Tasks).Any(t => t.Subtasks.Count > 0);
+    private bool HasAnySteps => Project.Features.SelectMany(f => f.Tasks).Any(t => t.Subtasks.Count > 0 || t.ParentTaskId.HasValue);
     private bool ArePhasesExpanded => OutlineHierarchy.ArePhasesExpanded(Project, ExpandedFeatures);
     private bool AreStepsExpanded => OutlineHierarchy.AreStepsExpanded(Project, ExpandedFeatures, ExpandedTasks);
 
@@ -268,8 +271,10 @@
 
     private (int done, int total) GetFeatureTaskCounts(Feature feature)
     {
-        var done = feature.Tasks.Count(t => t.Status == WorkStatus.Done);
-        var total = feature.Tasks.Count;
+        var featureTaskIds = feature.Tasks.Select(t => t.Id).ToHashSet();
+        var topTasks = feature.Tasks.Where(t => t.ParentTaskId is null || !featureTaskIds.Contains(t.ParentTaskId.Value)).ToList();
+        var done = topTasks.Count(t => t.Status == WorkStatus.Done);
+        var total = topTasks.Count;
         var children = Project.Features.Where(f => f.ParentFeatureId == feature.Id).ToList();
 
         foreach (var child in children)
@@ -285,9 +290,12 @@
     private RenderFragment RenderFeatureNode(
         Feature feature,
         int depth,
+        IReadOnlyList<TaskItem> allProjectTasks,
         IReadOnlyDictionary<int, WorkStatus> taskStatusById,
         IReadOnlyDictionary<int, string> phaseColors,
-        IReadOnlyDictionary<int, IReadOnlyList<int>> featureAncestors) => __builder =>
+        IReadOnlyDictionary<int, IReadOnlyList<int>> featureAncestors,
+        IReadOnlyDictionary<int, IReadOnlyList<int>> taskAncestors,
+        IReadOnlyDictionary<int, List<TaskItem>> childrenByParentTask) => __builder =>
     {
         var (doneCount, totalCount) = GetFeatureTaskCounts(feature);
         var isExpanded = ExpandedFeatures.Contains(feature.Id);
@@ -297,6 +305,8 @@
         var phaseColor = ResolvePhaseColor(feature.Id, phaseColors);
         var strictFeatureAncestorsCsv = OutlineHierarchy.FormatCsv(GetStrictFeatureAncestors(feature.Id, featureAncestors));
         var taskFeatureAncestorsCsv = OutlineHierarchy.FormatCsv(GetFeatureAncestorsInclusive(feature.Id, featureAncestors));
+        var featureTaskIds = feature.Tasks.Select(t => t.Id).ToHashSet();
+        var topLevelTasks = feature.Tasks.Where(t => t.ParentTaskId is null || !featureTaskIds.Contains(t.ParentTaskId.Value));
 
         <div @key="feature.Id" class="@RowClass(OutlineItemKind.Feature, feature.Id)"
              style="--kf-outline-phase-color: @phaseColor; border-left: 4px solid @phaseColor; cursor: pointer;"
@@ -368,13 +378,15 @@
         @if (isExpanded)
         {
             <div class="feature-tasks" data-testid="outline-feature-@feature.Id-tasks" data-feature-id="@feature.Id">
-            @foreach (var task in OrderOutlineTasks(feature.Tasks))
+            @foreach (var task in OrderOutlineTasks(topLevelTasks))
             {
-                var taskHasSubtasks = task.Subtasks.Count > 0;
+                childrenByParentTask.TryGetValue(task.Id, out var directChildTasks);
+                var taskHasSubtasks = (directChildTasks is { Count: > 0 }) || task.Subtasks.Count > 0;
                 var taskIsExpanded = ExpandedTasks.Contains(task.Id);
                 var taskIsDone = task.Status == WorkStatus.Done;
                 var completionStep = CompletionRanks is not null && CompletionRanks.TryGetValue(task.Id, out var r) ? r : (int?)null;
                 var incompleteBlockerCount = CountIncompleteBlockers(task, taskStatusById);
+                var taskResourceCount = task.Attachments.Count + task.DocumentLinks.Count;
 
                 @* CheckboxResetToken rides in the key for the same reason it does on the board
                    card: this row's done checkbox is `checked="@taskIsDone"` with @onchange, so a
@@ -398,7 +410,7 @@
                      data-preview-step="@(completionStep.HasValue ? $"#{completionStep.Value}" : "")"
                      data-preview-blockers="@incompleteBlockerCount"
                      data-preview-excerpt="@OutlinePreviewFormatter.BuildExcerpt(task.Description)"
-                     data-preview-steps="@OutlinePreviewFormatter.BuildStepsJson(task.Subtasks)"
+                     data-preview-steps="@OutlinePreviewFormatter.BuildStepsJson(allProjectTasks, task)"
                      @onclick="() => OnOpenEditTask.InvokeAsync(task)">
                     <div class="card-body outline-row-body">
                         <div class="d-flex align-items-center">
@@ -444,6 +456,10 @@
                                     @onclick="() => OnOpenEditTask.InvokeAsync(task)"
                                     @onclick:stopPropagation="true"
                                     aria-label="Open task details for @task.Name" aria-current="@Current(OutlineItemKind.Task, task.Id)"><span class="outline-task-title-text">@task.Name</span></button>
+                            @if (taskResourceCount > 0)
+                            {
+                                <span class="outline-resource-pill flex-shrink-0" aria-label="@taskResourceCount attached files or documents">@taskResourceCount📎</span>
+                            }
                             <span class="ms-1 @TaskVisuals.PriorityBadgeClass(task.Priority) outline-priority-pill flex-shrink-0"
                                   aria-label="Priority @task.Priority">@FormatPriorityShort(task.Priority)</span>
                             <button type="button" class="outline-action-btn ms-1"
@@ -464,20 +480,165 @@
 
                 @if (taskIsExpanded && taskHasSubtasks)
                 {
-                    var rootSubtasks = task.Subtasks.Where(s => s.ParentSubtaskId == null).OrderBy(s => s.SortOrder).ToList();
-                    var subtaskAncestors = OutlineHierarchy.BuildSubtaskAncestorMap(task.Subtasks);
-                    @foreach (var subtask in rootSubtasks)
+                    <div class="outline-task-children" data-testid="outline-task-@task.Id-children">
+                    @if (directChildTasks is { Count: > 0 })
                     {
-                        @RenderOutlineSubtask(subtask, task, phaseColor, subtaskAncestors, taskFeatureAncestorsCsv)
+                        var visitedPath = new HashSet<int> { task.Id };
+                        @foreach (var childTask in directChildTasks)
+                        {
+                            @RenderOutlineChildTask(childTask, task, feature.Name, phaseColor, allProjectTasks, taskStatusById, taskAncestors, childrenByParentTask, taskFeatureAncestorsCsv, visitedPath)
+                        }
                     }
+                    @if (task.Subtasks.Count > 0)
+                    {
+                        var rootSubtasks = task.Subtasks.Where(s => s.ParentSubtaskId == null).OrderBy(s => s.SortOrder).ToList();
+                        var subtaskAncestors = OutlineHierarchy.BuildSubtaskAncestorMap(task.Subtasks);
+                        @foreach (var subtask in rootSubtasks)
+                        {
+                            @RenderOutlineSubtask(subtask, task, phaseColor, subtaskAncestors, taskFeatureAncestorsCsv)
+                        }
+                    }
+                    </div>
                 }
             }
             </div>
 
             @foreach (var child in childFeatures)
             {
-                @RenderFeatureNode(child, depth + 1, taskStatusById, phaseColors, featureAncestors)
+                @RenderFeatureNode(child, depth + 1, allProjectTasks, taskStatusById, phaseColors, featureAncestors, taskAncestors, childrenByParentTask)
             }
+        }
+    };
+
+    private RenderFragment RenderOutlineChildTask(
+        TaskItem child,
+        TaskItem rootTask,
+        string featureName,
+        string phaseColor,
+        IReadOnlyList<TaskItem> allProjectTasks,
+        IReadOnlyDictionary<int, WorkStatus> taskStatusById,
+        IReadOnlyDictionary<int, IReadOnlyList<int>> taskAncestors,
+        IReadOnlyDictionary<int, List<TaskItem>> childrenByParentTask,
+        string taskFeatureAncestorsCsv,
+        HashSet<int> visitedPath) => __builder =>
+    {
+        if (!visitedPath.Add(child.Id))
+            return;
+
+        try
+        {
+            childrenByParentTask.TryGetValue(child.Id, out var nestedChildren);
+            var hasNestedChildren = (nestedChildren is { Count: > 0 }) || child.Subtasks.Count > 0;
+            var childExpanded = ExpandedTasks.Contains(child.Id);
+            var childIsDone = child.Status == WorkStatus.Done;
+            var incompleteBlockerCount = CountIncompleteBlockers(child, taskStatusById);
+            var ancestorTaskCsv = OutlineHierarchy.FormatCsv(
+                taskAncestors.TryGetValue(child.Id, out var anc) ? anc : [rootTask.Id]);
+            var resourceCount = child.Attachments.Count + child.DocumentLinks.Count;
+
+            <div class="@RowClass(OutlineItemKind.Task, child.Id) outline-child-task" @key="(child.Id, CheckboxResetToken)"
+                 style="--kf-outline-phase-color: @phaseColor; border-left: 3px solid @phaseColor; @(childIsDone && !IsSelected(OutlineItemKind.Task, child.Id) ? "opacity: 0.6;" : "") cursor: pointer;"
+                 data-testid="outline-task-@child.Id"
+                 data-outline-kind="child-task"
+                 data-child-task-id="@child.Id"
+                 data-root-task-id="@rootTask.Id"
+                 data-parent-task-id="@(child.ParentTaskId ?? rootTask.Id)"
+                 data-ancestor-task-ids="@ancestorTaskCsv"
+                 data-ancestor-feature-ids="@taskFeatureAncestorsCsv"
+                 data-preview-title="@child.Name"
+                 data-preview-status="@FormatStatusLabel(child.Status)"
+                 data-preview-status-key="@child.Status.ToString().ToLowerInvariant()"
+                 data-preview-priority="@child.Priority.ToString()"
+                 data-preview-priority-key="@child.Priority.ToString().ToLowerInvariant()"
+                 data-preview-owner="@(string.IsNullOrWhiteSpace(child.Assignee) ? "Unassigned" : child.Assignee)"
+                 data-preview-feature="@featureName"
+                 data-preview-phase-color="@phaseColor"
+                 data-preview-step=""
+                 data-preview-blockers="@incompleteBlockerCount"
+                 data-preview-excerpt="@OutlinePreviewFormatter.BuildExcerpt(child.Description)"
+                 data-preview-steps="@OutlinePreviewFormatter.BuildStepsJson(allProjectTasks, child)"
+                 data-preview-subtask-text="@OutlinePreviewFormatter.CleanStepText(child.Name)"
+                 data-preview-subtask-done="@(childIsDone ? "true" : "false")"
+                 @onclick="() => OnOpenEditTask.InvokeAsync(child)">
+                <div class="card-body outline-subtask-body">
+                    <div class="d-flex align-items-center">
+                        @if (hasNestedChildren)
+                        {
+                            <button type="button"
+                                    class="btn btn-link text-reset me-1 p-0 flex-shrink-0 d-flex align-items-center justify-content-center"
+                                    style="width: 14px; height: 14px;"
+                                    aria-label="Toggle subtasks for @child.Name" data-testid="outline-task-@child.Id-toggle"
+                                    @onclick="() => OnToggleTask.InvokeAsync(child.Id)" @onclick:stopPropagation="true"
+                                    @onkeydown:stopPropagation="true">
+                                <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" fill="currentColor" class="text-muted"
+                                     viewBox="0 0 16 16" style="transition: transform 0.15s; transform: rotate(@(childExpanded ? "90" : "0")deg);">
+                                    <path fill-rule="evenodd" d="M4.646 1.646a.5.5 0 0 1 .708 0l6 6a.5.5 0 0 1 0 .708l-6 6a.5.5 0 0 1-.708-.708L10.293 8 4.646 2.354a.5.5 0 0 1 0-.708"/>
+                                </svg>
+                            </button>
+                        }
+                        else
+                        {
+                            <span class="me-1 flex-shrink-0" style="width: 14px; display: inline-block;"></span>
+                        }
+                        <input type="checkbox" class="form-check-input me-1 flex-shrink-0 outline-done-checkbox" style="margin-top: 0; cursor: pointer;"
+                               checked="@childIsDone"
+                               @onchange="() => OnToggleTaskDone.InvokeAsync(child)"
+                               @onclick:stopPropagation="true"
+                               @onkeydown:stopPropagation="true"
+                               aria-label="Mark @child.Name as @(childIsDone ? "not done" : "done")"
+                               data-testid="outline-task-@child.Id-done-checkbox" />
+                        <button type="button"
+                                class="btn btn-link text-reset text-decoration-none text-start p-0 flex-grow-1 outline-task-title @(childIsDone ? "text-decoration-line-through text-muted" : "")"
+                                @onclick="() => OnOpenEditTask.InvokeAsync(child)"
+                                @onclick:stopPropagation="true"
+                                aria-label="Open subtask details for @child.Name" aria-current="@Current(OutlineItemKind.Task, child.Id)"><span class="outline-task-title-text">@child.Name</span></button>
+                        @if (resourceCount > 0)
+                        {
+                            <span class="outline-resource-pill flex-shrink-0" aria-label="@resourceCount attached files or documents">@resourceCount📎</span>
+                        }
+                        <span class="ms-1 @TaskVisuals.PriorityBadgeClass(child.Priority) outline-priority-pill flex-shrink-0"
+                              aria-label="Priority @child.Priority">@FormatPriorityShort(child.Priority)</span>
+                        <button type="button" class="outline-action-btn ms-1"
+                                @onclick="() => OnOpenAddTaskSubtask.InvokeAsync(child)"
+                                @onclick:stopPropagation="true"
+                                @onkeydown:stopPropagation="true"
+                                title="Add sub-item under @child.Name"
+                                aria-label="Add sub-item under @child.Name"
+                                data-testid="outline-task-@child.Id-add-button">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                                <path fill-rule="evenodd" d="M8 2a.5.5 0 0 1 .5.5v5h5a.5.5 0 0 1 0 1h-5v5a.5.5 0 0 1-1 0v-5h-5a.5.5 0 0 1 0-1h5v-5A.5.5 0 0 1 8 2"/>
+                            </svg>
+                            <span class="visually-hidden">Add</span>
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            @if (childExpanded && hasNestedChildren)
+            {
+                <div class="outline-task-children" data-testid="outline-task-@child.Id-children">
+                @if (nestedChildren is { Count: > 0 })
+                {
+                    @foreach (var grandchild in nestedChildren)
+                    {
+                        @RenderOutlineChildTask(grandchild, rootTask, featureName, phaseColor, allProjectTasks, taskStatusById, taskAncestors, childrenByParentTask, taskFeatureAncestorsCsv, visitedPath)
+                    }
+                }
+                @if (child.Subtasks.Count > 0)
+                {
+                    var childRootSubtasks = child.Subtasks.Where(s => s.ParentSubtaskId == null).OrderBy(s => s.SortOrder).ToList();
+                    var childSubtaskAncestors = OutlineHierarchy.BuildSubtaskAncestorMap(child.Subtasks);
+                    @foreach (var legacySub in childRootSubtasks)
+                    {
+                        @RenderOutlineSubtask(legacySub, child, phaseColor, childSubtaskAncestors, taskFeatureAncestorsCsv)
+                    }
+                }
+                </div>
+            }
+        }
+        finally
+        {
+            visitedPath.Remove(child.Id);
         }
     };
 
@@ -552,6 +713,16 @@
             @RenderOutlineSubtask(child, parentTask, phaseColor, subtaskAncestors, taskFeatureAncestorsCsv)
         }
     };
+
+    private Dictionary<int, List<TaskItem>> BuildChildTaskLookup(IReadOnlyList<TaskItem> allProjectTasks)
+    {
+        var ids = allProjectTasks.Select(t => t.Id).ToHashSet();
+        var grouped = allProjectTasks
+            .Where(t => t.ParentTaskId is int pid && pid != t.Id && ids.Contains(pid))
+            .GroupBy(t => t.ParentTaskId!.Value)
+            .ToDictionary(g => g.Key, g => OrderOutlineTasks(g).ToList());
+        return grouped;
+    }
 
     private Dictionary<int, WorkStatus> BuildTaskStatusLookup()
     {

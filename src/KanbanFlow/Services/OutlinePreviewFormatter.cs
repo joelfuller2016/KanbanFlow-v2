@@ -146,4 +146,94 @@ public static class OutlinePreviewFormatter
 
         return items.Count == 0 ? string.Empty : JsonSerializer.Serialize(items, StepJsonOptions);
     }
+
+    /// <summary>
+    /// Builds a bounded, cycle-safe camelCase JSON array of steps combining recursive child
+    /// <see cref="TaskItem"/>s and any legacy <see cref="Subtask"/>s under <paramref name="rootTask"/>.
+    /// </summary>
+    public static string BuildStepsJson(
+        IEnumerable<TaskItem>? allProjectTasks,
+        TaskItem? rootTask,
+        int maxItems = 20,
+        int maxTextLength = 160)
+    {
+        if (rootTask is null || maxItems <= 0)
+            return string.Empty;
+
+        var items = new List<PreviewStepItem>(maxItems);
+
+        if (allProjectTasks is not null)
+        {
+            var tasks = allProjectTasks.ToList();
+            var byId = new Dictionary<int, TaskItem>(tasks.Count);
+            foreach (var t in tasks)
+                byId.TryAdd(t.Id, t);
+
+            var childrenByParent = new Dictionary<int, List<TaskItem>>();
+            foreach (var t in tasks)
+            {
+                if (t.ParentTaskId is int pid && pid != t.Id && byId.ContainsKey(pid))
+                {
+                    if (!childrenByParent.TryGetValue(pid, out var list))
+                    {
+                        list = [];
+                        childrenByParent[pid] = list;
+                    }
+                    list.Add(t);
+                }
+            }
+
+            foreach (var list in childrenByParent.Values)
+                list.Sort((a, b) => TaskOrdering.Compare(a.SortOrder, a.Id, b));
+
+            var visitedTasks = new HashSet<int> { rootTask.Id };
+
+            void VisitTask(TaskItem current, int depth)
+            {
+                if (items.Count >= maxItems)
+                    return;
+
+                items.Add(new PreviewStepItem(
+                    current.Id,
+                    CleanStepText(current.Name, maxTextLength),
+                    current.Status == WorkStatus.Done,
+                    depth));
+
+                if (!childrenByParent.TryGetValue(current.Id, out var children))
+                    return;
+
+                foreach (var child in children)
+                {
+                    if (items.Count >= maxItems)
+                        break;
+                    if (visitedTasks.Add(child.Id))
+                        VisitTask(child, depth + 1);
+                }
+            }
+
+            if (childrenByParent.TryGetValue(rootTask.Id, out var directChildren))
+            {
+                foreach (var child in directChildren)
+                {
+                    if (items.Count >= maxItems)
+                        break;
+                    if (visitedTasks.Add(child.Id))
+                        VisitTask(child, 0);
+                }
+            }
+        }
+
+        if (items.Count < maxItems && rootTask.Subtasks is { Count: > 0 })
+        {
+            var legacyRaw = BuildStepsJson(rootTask.Subtasks, maxItems - items.Count, maxTextLength);
+            if (!string.IsNullOrEmpty(legacyRaw))
+            {
+                var legacyItems = JsonSerializer.Deserialize<List<PreviewStepItem>>(legacyRaw, StepJsonOptions);
+                if (legacyItems is not null)
+                    items.AddRange(legacyItems);
+            }
+        }
+
+        return items.Count == 0 ? string.Empty : JsonSerializer.Serialize(items, StepJsonOptions);
+    }
 }
