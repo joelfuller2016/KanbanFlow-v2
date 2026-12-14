@@ -1323,6 +1323,9 @@ public sealed class TaskService(
         {
             var current = await candidates.FirstOrDefaultAsync(t => t.Id == taskId, ct)
                 ?? throw new TaskNotFoundException(taskId);
+            if (!string.IsNullOrWhiteSpace(current.ClaimedBy)
+                && !ClaimPolicy.IsSameActor(current.ClaimedBy, trimmedActor))
+                throw new TaskClaimConflictException(taskId, current.ClaimedBy, current.ClaimedAt);
             if (current.ClaimedBy is not null || current.ClaimedAt is not null)
                 throw new TaskClaimStateChangedException(taskId, current.ClaimedBy, current.ClaimedAt);
             return current;

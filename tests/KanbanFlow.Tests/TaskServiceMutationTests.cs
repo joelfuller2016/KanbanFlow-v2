@@ -527,6 +527,27 @@ public sealed class TaskServiceMutationTests
         Assert.Single(await db.ActivityEvents.Where(e => e.EventType == "TaskReleased").ToListAsync());
     }
 
+    [Fact]
+    public async Task Release_WhenAnotherActorClaimsDuringRelease_ThrowsClaimConflict()
+    {
+        using var f = new SqliteTestFactory();
+        var (_, taskId) = SeedFeatureWithTask(f, claimedBy: "alice", claimedAt: DateTime.UtcNow.AddMinutes(-5));
+        var concurrent = new TaskService(f);
+        var service = new TaskService(new ReleaseInterleavingFactory(f, async ct =>
+        {
+            await concurrent.ReleaseAsync(taskId, "alice", ct);
+            await concurrent.ClaimAsync(taskId, "bob", ct);
+        }));
+
+        var conflict = await Assert.ThrowsAsync<TaskClaimConflictException>(
+            () => service.ReleaseAsync(taskId, "alice"));
+
+        Assert.Equal("bob", conflict.ClaimedBy);
+        using var db = f.CreateDbContext();
+        var persisted = await db.Tasks.SingleAsync(t => t.Id == taskId);
+        Assert.Equal("bob", persisted.ClaimedBy);
+    }
+
     private sealed class ReleaseInterleavingFactory(SqliteTestFactory inner, Func<CancellationToken, Task> beforeTransaction)
         : IDbContextFactory<AppDbContext>
     {
