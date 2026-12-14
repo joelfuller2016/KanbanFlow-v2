@@ -4,8 +4,8 @@
 @inject IJSRuntime JS
 @implements IAsyncDisposable
 
-<div id="project-outline" class="project-outline border-end bg-light p-2" data-testid="project-outline">
-    <div class="project-outline-header">
+<div id="project-outline" class="project-outline border-end bg-light" data-testid="project-outline">
+    <div class="project-outline-header @(headerCollapsed ? "is-collapsed" : null)" data-testid="project-outline-header">
         <div class="outline-title-row">
             <button type="button"
                     class="btn btn-sm btn-outline-secondary icon-btn"
@@ -20,6 +20,27 @@
             <h6 class="outline-title" title="@Project.Name">@Project.Name</h6>
             <button type="button"
                     class="btn btn-sm btn-outline-secondary icon-btn"
+                    @onclick="ToggleHeaderCollapsed"
+                    title="@(headerCollapsed ? "Expand outline header controls" : "Collapse outline header controls")"
+                    aria-label="@(headerCollapsed ? "Expand outline header controls" : "Collapse outline header controls")"
+                    aria-expanded="@(!headerCollapsed)"
+                    aria-controls="outline-header-body"
+                    data-testid="outline-header-collapse-toggle">
+                @if (headerCollapsed)
+                {
+                    <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                        <path fill-rule="evenodd" d="M1.646 4.646a.5.5 0 0 1 .708 0L8 10.293l5.646-5.647a.5.5 0 0 1 .708.708l-6 6a.5.5 0 0 1-.708 0l-6-6a.5.5 0 0 1 0-.708"/>
+                    </svg>
+                }
+                else
+                {
+                    <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                        <path fill-rule="evenodd" d="M7.646 4.646a.5.5 0 0 1 .708 0l6 6a.5.5 0 0 1-.708.708L8 5.707l-5.646 5.647a.5.5 0 0 1-.708-.708z"/>
+                    </svg>
+                }
+            </button>
+            <button type="button"
+                    class="btn btn-sm btn-outline-secondary icon-btn"
                     @onclick="() => OnOpenEditProject.InvokeAsync()"
                     title="Edit project"
                     aria-label="Edit project"
@@ -32,7 +53,7 @@
             <button type="button"
                     class="btn btn-sm btn-outline-secondary icon-btn"
                     @onclick="() => OnCloseOutline.InvokeAsync()"
-                    title="Collapse project outline"
+                    title="Hide project outline sidebar"
                     aria-label="Hide project outline"
                     data-testid="close-project-outline-button">
                 <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
@@ -41,63 +62,103 @@
                 </svg>
             </button>
         </div>
-        <div class="outline-navigation" role="group" aria-label="Outline navigation">
-            <button type="button" class="btn btn-sm btn-outline-secondary icon-btn"
-                    disabled="@(!CanGoBack)" @onclick="() => OnBack.InvokeAsync()"
-                    title="Previous outline item" aria-label="Previous outline item" data-testid="outline-back-button">
-                <svg width="16" height="16" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
-                    <path fill-rule="evenodd" d="M11.354 1.646a.5.5 0 0 1 0 .708L5.707 8l5.647 5.646a.5.5 0 0 1-.708.708l-6-6a.5.5 0 0 1 0-.708l6-6a.5.5 0 0 1 .708 0" />
-                </svg>
-            </button>
-            <button type="button" class="btn btn-sm btn-outline-secondary icon-btn"
-                    disabled="@(!CanGoForward)" @onclick="() => OnForward.InvokeAsync()"
-                    title="Next outline item" aria-label="Next outline item" data-testid="outline-forward-button">
-                <svg width="16" height="16" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
-                    <path fill-rule="evenodd" d="M4.646 1.646a.5.5 0 0 1 .708 0l6 6a.5.5 0 0 1 0 .708l-6 6a.5.5 0 0 1-.708-.708L10.293 8 4.646 2.354a.5.5 0 0 1 0-.708" />
-                </svg>
-            </button>
-            <div class="btn-group btn-group-sm ms-auto outline-order-toggle" role="group" aria-label="Outline task ordering">
-                <button type="button"
-                        class="btn @(OrderMode == "completion" ? "btn-primary" : "btn-outline-secondary")"
-                        @onclick='() => OnOrderModeChanged.InvokeAsync("completion")'
-                        title="Order outline by dependency-aware completion order"
-                        data-testid="outline-order-completion">
-                    Order
-                </button>
-                <button type="button"
-                        class="btn @(OrderMode == "board" ? "btn-primary" : "btn-outline-secondary")"
-                        @onclick='() => OnOrderModeChanged.InvokeAsync("board")'
-                        title="Order outline by board SortOrder"
-                        data-testid="outline-order-board">
-                    Board
-                </button>
+        @if (!headerCollapsed)
+        {
+            <div id="outline-header-body" class="outline-header-body" data-testid="outline-header-body">
+                <div class="btn-group btn-group-sm w-100 outline-level-toggles"
+                     role="group"
+                     aria-label="Collapse or expand outline hierarchy levels"
+                     data-testid="outline-level-toggles">
+                    <button type="button"
+                            class="btn @(ArePhasesExpanded ? "btn-outline-primary" : "btn-outline-secondary") outline-level-btn"
+                            disabled="@(!HasAnyFeatures)"
+                            aria-pressed="@ArePhasesExpanded"
+                            title="@(ArePhasesExpanded ? "Collapse all Phases to top level" : "Expand all Phases")"
+                            data-testid="outline-toggle-phases"
+                            @onclick="() => OnToggleAllPhases.InvokeAsync()">
+                        <span class="outline-level-chevron" aria-hidden="true">@(ArePhasesExpanded ? "▾" : "▸")</span>
+                        <span>Phases</span>
+                    </button>
+                    <button type="button"
+                            class="btn @(ArePhasesExpanded ? "btn-outline-primary" : "btn-outline-secondary") outline-level-btn"
+                            disabled="@(!HasAnyTasks)"
+                            aria-pressed="@ArePhasesExpanded"
+                            title="@(AreStepsExpanded ? "Collapse Steps to focus on Tasks" : (ArePhasesExpanded ? "Collapse Tasks into Phases" : "Expand Phases to show Tasks"))"
+                            data-testid="outline-toggle-tasks"
+                            @onclick="() => OnToggleAllTasks.InvokeAsync()">
+                        <span class="outline-level-chevron" aria-hidden="true">@(ArePhasesExpanded ? "▾" : "▸")</span>
+                        <span>Tasks</span>
+                    </button>
+                    <button type="button"
+                            class="btn @(AreStepsExpanded ? "btn-outline-primary" : "btn-outline-secondary") outline-level-btn"
+                            disabled="@(!HasAnySteps)"
+                            aria-pressed="@AreStepsExpanded"
+                            title="@(AreStepsExpanded ? "Collapse all Steps inside Tasks" : "Expand all Steps inside Tasks")"
+                            data-testid="outline-toggle-steps"
+                            @onclick="() => OnToggleAllSteps.InvokeAsync()">
+                        <span class="outline-level-chevron" aria-hidden="true">@(AreStepsExpanded ? "▾" : "▸")</span>
+                        <span>Steps</span>
+                    </button>
+                </div>
+                <div class="outline-navigation" role="group" aria-label="Outline navigation">
+                    <button type="button" class="btn btn-sm btn-outline-secondary icon-btn"
+                            disabled="@(!CanGoBack)" @onclick="() => OnBack.InvokeAsync()"
+                            title="Previous outline item" aria-label="Previous outline item" data-testid="outline-back-button">
+                        <svg width="16" height="16" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                            <path fill-rule="evenodd" d="M11.354 1.646a.5.5 0 0 1 0 .708L5.707 8l5.647 5.646a.5.5 0 0 1-.708.708l-6-6a.5.5 0 0 1 0-.708l6-6a.5.5 0 0 1 .708 0" />
+                        </svg>
+                    </button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary icon-btn"
+                            disabled="@(!CanGoForward)" @onclick="() => OnForward.InvokeAsync()"
+                            title="Next outline item" aria-label="Next outline item" data-testid="outline-forward-button">
+                        <svg width="16" height="16" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                            <path fill-rule="evenodd" d="M4.646 1.646a.5.5 0 0 1 .708 0l6 6a.5.5 0 0 1 0 .708l-6 6a.5.5 0 0 1-.708-.708L10.293 8 4.646 2.354a.5.5 0 0 1 0-.708" />
+                        </svg>
+                    </button>
+                    <div class="btn-group btn-group-sm ms-auto outline-order-toggle" role="group" aria-label="Outline task ordering">
+                        <button type="button"
+                                class="btn @(OrderMode == "completion" ? "btn-primary" : "btn-outline-secondary")"
+                                @onclick='() => OnOrderModeChanged.InvokeAsync("completion")'
+                                title="Order outline by dependency-aware completion order"
+                                data-testid="outline-order-completion">
+                            Order
+                        </button>
+                        <button type="button"
+                                class="btn @(OrderMode == "board" ? "btn-primary" : "btn-outline-secondary")"
+                                @onclick='() => OnOrderModeChanged.InvokeAsync("board")'
+                                title="Order outline by board SortOrder"
+                                data-testid="outline-order-board">
+                            Board
+                        </button>
+                    </div>
+                </div>
+                <div class="d-flex gap-1">
+                    <button type="button"
+                            class="btn btn-sm btn-primary d-flex align-items-center justify-content-center gap-1 flex-grow-1"
+                            @onclick="() => OnOpenAddProject.InvokeAsync()"
+                            title="Add a top-level feature or task to @Project.Name"
+                            aria-label="Add a top-level feature or task to @Project.Name"
+                            data-testid="add-project-item-button">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                            <path fill-rule="evenodd" d="M8 2a.5.5 0 0 1 .5.5v5h5a.5.5 0 0 1 0 1h-5v5a.5.5 0 0 1-1 0v-5h-5a.5.5 0 0 1 0-1h5v-5A.5.5 0 0 1 8 2"/>
+                        </svg>
+                        <span>Add Feature / Task</span>
+                    </button>
+                    <button type="button"
+                            class="btn btn-sm btn-outline-secondary d-flex align-items-center justify-content-center gap-1 flex-shrink-0"
+                            @onclick="() => OnOpenExportPlan.InvokeAsync()"
+                            title="Export @Project.Name into an Executive Project Plan (PDF / Print Preview)"
+                            aria-label="Export project plan"
+                            data-testid="export-plan-button">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                            <path d="M.5 9.9a.5.5 0 0 1 .5.5v2.5a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-2.5a.5.5 0 0 1 1 0v2.5a2 2 0 0 1-2 2H2a2 2 0 0 1-2-2v-2.5a.5.5 0 0 1 .5-.5"/>
+                            <path d="M7.646 11.854a.5.5 0 0 0 .708 0l3-3a.5.5 0 0 0-.708-.708L8.5 10.293V1.5a.5.5 0 0 0-1 0v8.793L5.354 8.146a.5.5 0 1 0-.708.708z"/>
+                        </svg>
+                        <span>Export</span>
+                    </button>
+                </div>
             </div>
-        </div>
-        <div class="d-flex gap-1">
-            <button type="button"
-                    class="btn btn-sm btn-primary d-flex align-items-center justify-content-center gap-1 flex-grow-1"
-                    @onclick="() => OnOpenAddProject.InvokeAsync()"
-                    title="Add a top-level feature or task to @Project.Name"
-                    aria-label="Add a top-level feature or task to @Project.Name"
-                    data-testid="add-project-item-button">
-                <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
-                    <path fill-rule="evenodd" d="M8 2a.5.5 0 0 1 .5.5v5h5a.5.5 0 0 1 0 1h-5v5a.5.5 0 0 1-1 0v-5h-5a.5.5 0 0 1 0-1h5v-5A.5.5 0 0 1 8 2"/>
-                </svg>
-                <span>Add Feature / Task</span>
-            </button>
-            <button type="button"
-                    class="btn btn-sm btn-outline-secondary d-flex align-items-center justify-content-center gap-1 flex-shrink-0"
-                    @onclick="() => OnOpenExportPlan.InvokeAsync()"
-                    title="Export @Project.Name into an Executive Project Plan (PDF / Print Preview)"
-                    aria-label="Export project plan"
-                    data-testid="export-plan-button">
-                <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
-                    <path d="M.5 9.9a.5.5 0 0 1 .5.5v2.5a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-2.5a.5.5 0 0 1 1 0v2.5a2 2 0 0 1-2 2H2a2 2 0 0 1-2-2v-2.5a.5.5 0 0 1 .5-.5"/>
-                    <path d="M7.646 11.854a.5.5 0 0 0 .708 0l3-3a.5.5 0 0 0-.708-.708L8.5 10.293V1.5a.5.5 0 0 0-1 0v8.793L5.354 8.146a.5.5 0 1 0-.708.708z"/>
-                </svg>
-                <span>Export</span>
-            </button>
-        </div>
+        }
     </div>
 
     <div class="project-outline-items" data-testid="outline-items" data-reveal-request="@RevealRequest" @ref="itemsElement">
@@ -142,6 +203,9 @@
     [Parameter] public EventCallback OnForward { get; set; }
     [Parameter] public EventCallback<int> OnToggleFeature { get; set; }
     [Parameter] public EventCallback<int> OnToggleTask { get; set; }
+    [Parameter] public EventCallback OnToggleAllPhases { get; set; }
+    [Parameter] public EventCallback OnToggleAllTasks { get; set; }
+    [Parameter] public EventCallback OnToggleAllSteps { get; set; }
     [Parameter] public EventCallback<TaskItem> OnToggleTaskDone { get; set; }
 
     /// <summary>
@@ -160,7 +224,15 @@
     private ElementReference itemsElement;
     private ProjectOutlineInterop? interop;
     private int appliedRevealRequest;
+    private bool headerCollapsed;
     private readonly CancellationTokenSource revealCancellation = new();
+
+    private void ToggleHeaderCollapsed() => headerCollapsed = !headerCollapsed;
+    private bool HasAnyFeatures => Project.Features.Count > 0;
+    private bool HasAnyTasks => Project.Features.Any(f => f.Tasks.Count > 0);
+    private bool HasAnySteps => Project.Features.SelectMany(f => f.Tasks).Any(t => t.Subtasks.Count > 0);
+    private bool ArePhasesExpanded => OutlineHierarchy.ArePhasesExpanded(Project, ExpandedFeatures);
+    private bool AreStepsExpanded => OutlineHierarchy.AreStepsExpanded(Project, ExpandedFeatures, ExpandedTasks);
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {

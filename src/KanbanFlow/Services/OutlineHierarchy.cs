@@ -27,6 +27,101 @@ public static class OutlineHierarchy
     /// <summary>Formats ancestor IDs cleanly as comma-separated values for DOM attributes.</summary>
     public static string FormatCsv(IEnumerable<int> ids) => string.Join(',', ids);
 
+    /// <summary>True when at least one project phase/feature is expanded in the outline.</summary>
+    public static bool ArePhasesExpanded(Project? project, IReadOnlySet<int> expandedFeatures) =>
+        project is not null && project.Features.Any(f => expandedFeatures.Contains(f.Id));
+
+    /// <summary>True when at least one phase and one task with subtasks are both expanded.</summary>
+    public static bool AreStepsExpanded(
+        Project? project,
+        IReadOnlySet<int> expandedFeatures,
+        IReadOnlySet<int> expandedTasks) =>
+        ArePhasesExpanded(project, expandedFeatures)
+        && project!.Features.SelectMany(f => f.Tasks).Any(t => t.Subtasks.Count > 0 && expandedTasks.Contains(t.Id));
+
+    /// <summary>
+    /// Collapses all phases and steps when any phase is expanded; otherwise expands all phases so
+    /// tasks are visible. Returns true when previously closed features were expanded.
+    /// </summary>
+    public static bool ToggleAllPhases(Project? project, HashSet<int> expandedFeatures, HashSet<int> expandedTasks)
+    {
+        if (project is null || project.Features.Count == 0)
+            return false;
+
+        if (ArePhasesExpanded(project, expandedFeatures))
+        {
+            expandedFeatures.Clear();
+            expandedTasks.Clear();
+            return false;
+        }
+
+        return ExpandAllFeatures(project, expandedFeatures);
+    }
+
+    /// <summary>
+    /// Focuses the outline on Phases + Tasks (collapsing steps or expanding closed phases), or
+    /// collapses down to Phases only when already showing Phases + Tasks without steps. Returns true
+    /// when previously closed features were expanded.
+    /// </summary>
+    public static bool ToggleAllTasks(Project? project, HashSet<int> expandedFeatures, HashSet<int> expandedTasks)
+    {
+        if (project is null || project.Features.Count == 0)
+            return false;
+
+        var phasesOpen = ArePhasesExpanded(project, expandedFeatures);
+        var stepsOpen = AreStepsExpanded(project, expandedFeatures, expandedTasks);
+        if (!phasesOpen || stepsOpen)
+        {
+            expandedTasks.Clear();
+            return ExpandAllFeatures(project, expandedFeatures);
+        }
+
+        expandedFeatures.Clear();
+        expandedTasks.Clear();
+        return false;
+    }
+
+    /// <summary>
+    /// Collapses all subtask steps while keeping phases/tasks open, or expands all phases and all
+    /// tasks containing steps. Returns true when previously closed features were expanded.
+    /// </summary>
+    public static bool ToggleAllSteps(Project? project, HashSet<int> expandedFeatures, HashSet<int> expandedTasks)
+    {
+        if (project is null || project.Features.Count == 0)
+            return false;
+
+        if (AreStepsExpanded(project, expandedFeatures, expandedTasks))
+        {
+            expandedTasks.Clear();
+            return false;
+        }
+
+        var expandedAnyFeature = ExpandAllFeatures(project, expandedFeatures);
+        foreach (var task in project.Features.SelectMany(f => f.Tasks))
+        {
+            if (task.Subtasks.Count > 0)
+            {
+                expandedTasks.Add(task.Id);
+            }
+        }
+
+        return expandedAnyFeature;
+    }
+
+    private static bool ExpandAllFeatures(Project project, HashSet<int> expandedFeatures)
+    {
+        var expandedAny = false;
+        foreach (var feature in project.Features)
+        {
+            if (expandedFeatures.Add(feature.Id))
+            {
+                expandedAny = true;
+            }
+        }
+
+        return expandedAny;
+    }
+
     private static Dictionary<int, IReadOnlyList<int>> BuildAncestorChains<T>(
         IEnumerable<T>? items,
         Func<T, int> getId,
