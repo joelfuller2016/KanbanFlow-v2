@@ -77,13 +77,23 @@
     transition: box-shadow 0.14s ease, transform 0.14s ease, background-color 0.14s ease;
 }
 
-.outline-item:hover,
 .outline-item.is-board-linked {
     background-color: #f1f5f9;
-    outline: 2px solid #334155;
+    outline: 2px solid var(--kf-outline-phase-color, #334155);
     outline-offset: -2px;
+    border-left-width: 5px !important;
     box-shadow: 0 8px 20px rgba(15, 23, 42, 0.22), 0 3px 8px rgba(15, 23, 42, 0.12);
     transform: translateY(-1px);
+    position: relative;
+    z-index: 3;
+}
+
+.outline-item.is-hierarchy-linked {
+    background-color: #eef5ff;
+    outline: 1.5px solid var(--kf-outline-phase-color, #334155);
+    outline-offset: -1.5px;
+    border-left-width: 5px !important;
+    box-shadow: 0 4px 12px rgba(15, 23, 42, 0.14);
     position: relative;
     z-index: 2;
 }

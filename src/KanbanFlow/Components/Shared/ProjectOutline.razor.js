@@ -19,14 +19,16 @@ export async function revealSelection(items, request, focus) {
 export function bindBoardLink(items) {
     if (!items || boundCleanups.has(items)) return;
 
-    const HIGHLIGHT_DELAY_MS = 60;
-    const PHASE_DELAY_MS = 80;
-    const POPOVER_DELAY_MS = 320;
+    const HIGHLIGHT_DELAY_MS = 50;
+    const PHASE_DELAY_MS = 60;
+    const POPOVER_DELAY_MS = 280;
 
     let hoverTimer = null;
     let popoverTimer = null;
     let boardHoverTimer = null;
+    let activeRowEl = null;
     let activeTaskId = null;
+    let activePopoverSubtaskId = null;
     let activeFeatureIds = [];
     let activeBoardTaskId = null;
     let popoverEl = null;
@@ -39,6 +41,10 @@ export function bindBoardLink(items) {
             return CSS.escape(String(value));
         }
         return String(value).replace(/[^a-zA-Z0-9_-]/g, '\\$&');
+    }
+
+    function parseIds(csv) {
+        return csv ? csv.split(',').map(s => s.trim()).filter(Boolean) : [];
     }
 
     function clearTimers() {
@@ -59,13 +65,17 @@ export function bindBoardLink(items) {
         }
     }
 
-    function clearTaskHighlights() {
-        document.querySelectorAll('.board-card.is-outline-linked')
-            .forEach(el => el.classList.remove('is-outline-linked'));
+    function clearOutlineHighlights() {
         document.querySelectorAll('.outline-item.is-board-linked')
             .forEach(el => el.classList.remove('is-board-linked'));
+        document.querySelectorAll('.outline-item.is-hierarchy-linked')
+            .forEach(el => el.classList.remove('is-hierarchy-linked'));
+    }
+
+    function clearBoardTaskHighlights() {
+        document.querySelectorAll('.board-card.is-outline-linked')
+            .forEach(el => el.classList.remove('is-outline-linked'));
         activeTaskId = null;
-        activeBoardTaskId = null;
     }
 
     function clearFeatureHighlights() {
@@ -79,20 +89,47 @@ export function bindBoardLink(items) {
             popoverEl.hidden = true;
             popoverEl.style.visibility = '';
         }
+        activePopoverSubtaskId = null;
     }
 
     function clearAll() {
         clearTimers();
         clearBoardHoverTimer();
-        clearTaskHighlights();
+        clearOutlineHighlights();
+        clearBoardTaskHighlights();
         clearFeatureHighlights();
         hidePopover();
+        activeRowEl = null;
+        activeBoardTaskId = null;
     }
 
     function findBoardCard(taskId) {
         const board = document.querySelector('[data-testid="kanban-board"]');
         if (!board) return null;
         return board.querySelector(`.board-card[data-task-id="${cssEscape(taskId)}"]`);
+    }
+
+    function applyOutlineHierarchy(row) {
+        clearOutlineHighlights();
+        if (!row || !row.isConnected) return;
+
+        row.classList.add('is-board-linked');
+
+        for (const subId of parseIds(row.dataset.ancestorSubtaskIds)) {
+            const subEl = items.querySelector(`[data-testid="outline-subtask-${cssEscape(subId)}"]`);
+            if (subEl && subEl !== row) subEl.classList.add('is-hierarchy-linked');
+        }
+
+        const parentTaskId = row.dataset.parentTaskId;
+        if (parentTaskId) {
+            const parentTaskEl = items.querySelector(`[data-testid="outline-task-${cssEscape(parentTaskId)}"]`);
+            if (parentTaskEl && parentTaskEl !== row) parentTaskEl.classList.add('is-hierarchy-linked');
+        }
+
+        for (const fid of parseIds(row.dataset.ancestorFeatureIds)) {
+            const featureEl = items.querySelector(`[data-testid="outline-feature-${cssEscape(fid)}"]`);
+            if (featureEl && featureEl !== row) featureEl.classList.add('is-hierarchy-linked');
+        }
     }
 
     function inspectBoardCardVisibility(taskId) {
@@ -143,7 +180,12 @@ export function bindBoardLink(items) {
     }
 
     function ensurePopover() {
-        if (popoverEl && popoverEl.isConnected) return popoverEl;
+        const existing = Array.from(document.querySelectorAll('[data-testid="outline-hover-preview"]'));
+        for (const node of existing) {
+            if (node === popoverEl && node.isConnected && node._parts) continue;
+            node.remove();
+        }
+        if (popoverEl && popoverEl.isConnected && popoverEl._parts) return popoverEl;
 
         const root = document.createElement('div');
         root.className = 'outline-hover-preview';
@@ -165,6 +207,11 @@ export function bindBoardLink(items) {
 
         badges.append(stepEl, statusEl, blockerEl, priorityEl);
 
+        const subtaskEl = document.createElement('div');
+        subtaskEl.className = 'outline-hover-preview-subtask';
+        subtaskEl.setAttribute('data-testid', 'outline-hover-preview-subtask');
+        subtaskEl.hidden = true;
+
         const titleEl = document.createElement('div');
         titleEl.className = 'outline-hover-preview-title';
         titleEl.setAttribute('data-testid', 'outline-hover-preview-title');
@@ -185,8 +232,8 @@ export function bindBoardLink(items) {
         boardStateEl.className = 'outline-hover-preview-board-state';
         boardStateEl.setAttribute('data-testid', 'outline-hover-preview-board-state');
 
-        root.append(badges, titleEl, excerptEl, metaEl, boardStateEl);
-        root._parts = { stepEl, statusEl, priorityEl, blockerEl, titleEl, excerptEl, metaEl, ownerEl, featureEl, boardStateEl };
+        root.append(badges, subtaskEl, titleEl, excerptEl, metaEl, boardStateEl);
+        root._parts = { stepEl, statusEl, priorityEl, blockerEl, subtaskEl, titleEl, excerptEl, metaEl, ownerEl, featureEl, boardStateEl };
         document.body.appendChild(root);
         popoverEl = root;
         return root;
@@ -231,13 +278,9 @@ export function bindBoardLink(items) {
         if (boardVisibility.state === 'visible' && boardVisibility.rect && rectsOverlap(box, boardVisibility.rect, 10)) {
             const cardRect = boardVisibility.rect;
             const candidates = [
-                // Below the highlighted card
                 { left: clamp(cardRect.left, margin, vw - popW - margin), top: cardRect.bottom + 12 },
-                // Above the highlighted card
                 { left: clamp(cardRect.left, margin, vw - popW - margin), top: cardRect.top - popH - 12 },
-                // Right of the highlighted card
                 { left: cardRect.right + 12, top: clamp(cardRect.top, margin, vh - popH - margin) },
-                // Left of the highlighted card
                 { left: cardRect.left - popW - 12, top: clamp(cardRect.top, margin, vh - popH - margin) }
             ];
 
@@ -260,22 +303,22 @@ export function bindBoardLink(items) {
         pop.style.visibility = 'visible';
     }
 
-    function showPopoverForRow(row, taskId) {
-        if (!row.isConnected || isDragActive()) return;
+    function showPopoverForRow(anchorRow, taskRow, taskId, subtaskRow = null) {
+        if (!anchorRow.isConnected || !taskRow || !taskRow.isConnected || isDragActive()) return;
         const pop = ensurePopover();
         const parts = pop._parts;
 
-        const step = row.dataset.previewStep || '';
-        const status = row.dataset.previewStatus || '';
-        const statusKey = row.dataset.previewStatusKey || 'backlog';
-        const priority = row.dataset.previewPriority || '';
-        const priorityKey = row.dataset.previewPriorityKey || 'low';
-        const blockers = Number.parseInt(row.dataset.previewBlockers || '0', 10) || 0;
-        const title = row.dataset.previewTitle || '';
-        const excerpt = row.dataset.previewExcerpt || '';
-        const owner = row.dataset.previewOwner || 'Unassigned';
-        const featureName = row.dataset.previewFeature || '';
-        const phaseColor = row.dataset.previewPhaseColor || '';
+        const step = taskRow.dataset.previewStep || '';
+        const status = taskRow.dataset.previewStatus || '';
+        const statusKey = taskRow.dataset.previewStatusKey || 'backlog';
+        const priority = taskRow.dataset.previewPriority || '';
+        const priorityKey = taskRow.dataset.previewPriorityKey || 'low';
+        const blockers = Number.parseInt(taskRow.dataset.previewBlockers || '0', 10) || 0;
+        const title = taskRow.dataset.previewTitle || '';
+        const excerpt = taskRow.dataset.previewExcerpt || '';
+        const owner = taskRow.dataset.previewOwner || 'Unassigned';
+        const featureName = taskRow.dataset.previewFeature || '';
+        const phaseColor = taskRow.dataset.previewPhaseColor || '';
 
         pop.setAttribute('data-status-key', statusKey);
         if (phaseColor) {
@@ -296,6 +339,18 @@ export function bindBoardLink(items) {
         parts.blockerEl.hidden = blockers <= 0;
         parts.blockerEl.textContent = blockers > 0 ? `${blockers} blocked` : '';
 
+        const subtaskText = subtaskRow?.dataset?.previewSubtaskText || '';
+        if (subtaskText) {
+            const doneMark = subtaskRow.dataset.previewSubtaskDone === 'true' ? '\u2713 ' : '\u25cb ';
+            parts.subtaskEl.textContent = `${doneMark}${subtaskText}`;
+            parts.subtaskEl.hidden = false;
+            activePopoverSubtaskId = subtaskRow.dataset.subtaskId || null;
+        } else {
+            parts.subtaskEl.textContent = '';
+            parts.subtaskEl.hidden = true;
+            activePopoverSubtaskId = null;
+        }
+
         parts.titleEl.textContent = title;
 
         parts.excerptEl.hidden = !excerpt;
@@ -309,16 +364,15 @@ export function bindBoardLink(items) {
         parts.boardStateEl.textContent = vis.text;
         parts.boardStateEl.className = `outline-hover-preview-board-state state-${vis.state}`;
 
-        positionPopover(row, pop, vis);
+        positionPopover(anchorRow, pop, vis);
     }
 
-    function applyTaskHighlight(row, taskId) {
+    function applyBoardTaskHighlight(taskId) {
         clearFeatureHighlights();
         if (activeTaskId !== taskId) {
-            clearTaskHighlights();
+            clearBoardTaskHighlights();
             activeTaskId = taskId;
         }
-        row.classList.add('is-board-linked');
         const card = findBoardCard(taskId);
         if (card) {
             card.classList.add('is-outline-linked');
@@ -326,7 +380,7 @@ export function bindBoardLink(items) {
     }
 
     function applyFeatureHighlight(ids) {
-        clearTaskHighlights();
+        clearBoardTaskHighlights();
         hidePopover();
         clearFeatureHighlights();
         const board = document.querySelector('[data-testid="kanban-board"]');
@@ -340,35 +394,66 @@ export function bindBoardLink(items) {
 
     function handleOutlineEnter(row, showIntentDelay) {
         if (isDragActive()) return;
-        const taskId = row.dataset.taskId;
+        if (activeRowEl === row && row.isConnected) return;
+
+        activeRowEl = row;
+        clearTimers();
+        applyOutlineHierarchy(row);
+
+        const outlineKind = row.dataset.outlineKind || '';
+        const isSubtask = outlineKind === 'subtask' || Boolean(row.dataset.parentTaskId);
+        const taskId = isSubtask ? row.dataset.parentTaskId : row.dataset.taskId;
         const featureIdsRaw = row.dataset.outlineFeatureIds;
 
         if (taskId) {
-            const isSameTask = activeTaskId === taskId && !popoverTimer;
-            clearTimers();
-            hoverTimer = setTimeout(() => {
-                hoverTimer = null;
-                applyTaskHighlight(row, taskId);
-            }, showIntentDelay ? HIGHLIGHT_DELAY_MS : 0);
+            const taskRow = isSubtask
+                ? items.querySelector(`[data-testid="outline-task-${cssEscape(taskId)}"]`)
+                : row;
+            const subtaskId = isSubtask ? (row.dataset.subtaskId || null) : null;
+            const sameBoardTask = activeTaskId === taskId;
+            const popoverOpen = Boolean(popoverEl && !popoverEl.hidden);
 
-            if (!isSameTask || (popoverEl && popoverEl.hidden)) {
+            clearFeatureHighlights();
+            if (!sameBoardTask) {
+                clearBoardTaskHighlights();
+                hidePopover();
+            }
+
+            if (sameBoardTask) {
+                applyBoardTaskHighlight(taskId);
+            } else {
+                hoverTimer = setTimeout(() => {
+                    hoverTimer = null;
+                    applyBoardTaskHighlight(taskId);
+                }, showIntentDelay ? HIGHLIGHT_DELAY_MS : 0);
+            }
+
+            if (taskRow && (!sameBoardTask || !popoverOpen || activePopoverSubtaskId !== subtaskId)) {
+                const delay = sameBoardTask && popoverOpen
+                    ? 120
+                    : (showIntentDelay ? POPOVER_DELAY_MS : 180);
                 popoverTimer = setTimeout(() => {
                     popoverTimer = null;
-                    showPopoverForRow(row, taskId);
-                }, showIntentDelay ? POPOVER_DELAY_MS : 180);
+                    showPopoverForRow(row, taskRow, taskId, isSubtask ? row : null);
+                }, delay);
             }
             return;
         }
 
         if (featureIdsRaw) {
-            const ids = featureIdsRaw.split(',').map(s => s.trim()).filter(Boolean);
-            clearTimers();
+            const ids = parseIds(featureIdsRaw);
+            clearBoardTaskHighlights();
             hidePopover();
             hoverTimer = setTimeout(() => {
                 hoverTimer = null;
                 applyFeatureHighlight(ids);
             }, showIntentDelay ? PHASE_DELAY_MS : 0);
+            return;
         }
+
+        clearBoardTaskHighlights();
+        clearFeatureHighlights();
+        hidePopover();
     }
 
     function onItemsMouseOver(e) {
@@ -397,19 +482,28 @@ export function bindBoardLink(items) {
         const row = e.target?.closest?.('.outline-item');
         if (!row || !items.contains(row)) return;
         const focusVisible = typeof e.target?.matches === 'function' && e.target.matches(':focus-visible');
-        const taskId = row.dataset.taskId;
-        const featureIdsRaw = row.dataset.outlineFeatureIds;
         clearTimers();
+        activeRowEl = row;
+        applyOutlineHierarchy(row);
+
+        const outlineKind = row.dataset.outlineKind || '';
+        const isSubtask = outlineKind === 'subtask' || Boolean(row.dataset.parentTaskId);
+        const taskId = isSubtask ? row.dataset.parentTaskId : row.dataset.taskId;
+        const featureIdsRaw = row.dataset.outlineFeatureIds;
+
         if (taskId) {
-            applyTaskHighlight(row, taskId);
-            if (focusVisible) {
+            const taskRow = isSubtask
+                ? items.querySelector(`[data-testid="outline-task-${cssEscape(taskId)}"]`)
+                : row;
+            applyBoardTaskHighlight(taskId);
+            if (focusVisible && taskRow) {
                 popoverTimer = setTimeout(() => {
                     popoverTimer = null;
-                    showPopoverForRow(row, taskId);
+                    showPopoverForRow(row, taskRow, taskId, isSubtask ? row : null);
                 }, 180);
             }
         } else if (featureIdsRaw) {
-            applyFeatureHighlight(featureIdsRaw.split(',').map(s => s.trim()).filter(Boolean));
+            applyFeatureHighlight(parseIds(featureIdsRaw));
         }
     }
 
@@ -426,15 +520,19 @@ export function bindBoardLink(items) {
         const taskId = card.dataset.taskId;
         if (!taskId) return;
         clearBoardHoverTimer();
+        clearTimers();
+        hidePopover();
+        clearBoardTaskHighlights();
+        clearFeatureHighlights();
         boardHoverTimer = setTimeout(() => {
             boardHoverTimer = null;
             if (activeBoardTaskId === taskId) return;
-            document.querySelectorAll('.outline-item.is-board-linked')
-                .forEach(el => el.classList.remove('is-board-linked'));
             activeBoardTaskId = taskId;
             const outlineRow = items.querySelector(`[data-testid="outline-task-${cssEscape(taskId)}"]`);
             if (outlineRow) {
-                outlineRow.classList.add('is-board-linked');
+                applyOutlineHierarchy(outlineRow);
+            } else {
+                clearOutlineHighlights();
             }
         }, HIGHLIGHT_DELAY_MS);
     }
@@ -444,13 +542,12 @@ export function bindBoardLink(items) {
         if (!card) return;
         if (e.relatedTarget && card.contains(e.relatedTarget)) return;
         clearBoardHoverTimer();
-        document.querySelectorAll('.outline-item.is-board-linked')
-            .forEach(el => el.classList.remove('is-board-linked'));
+        clearOutlineHighlights();
         activeBoardTaskId = null;
     }
 
     function onDocumentScroll(e) {
-        if (activeTaskId || activeFeatureIds.length > 0 || (popoverEl && !popoverEl.hidden)) {
+        if (activeRowEl || activeTaskId || activeFeatureIds.length > 0 || (popoverEl && !popoverEl.hidden)) {
             if (items.contains(e.target) || e.target?.closest?.('[data-testid="kanban-board"]')) {
                 clearAll();
             }
