@@ -1,4 +1,7 @@
 @using KanbanFlow.Services.Exports
+@using Microsoft.EntityFrameworkCore
+@inject IDbContextFactory<AppDbContext> DbFactory
+@inject SystemMapLoader MapLoader
 @inject ProjectPlanExportService ExportSvc
 @inject IServiceProvider Services
 
@@ -9,6 +12,7 @@
      aria-labelledby="export-plan-modal-title"
      data-testid="export-plan-modal"
      style="display: @(IsOpen ? "block" : "none");"
+     @onkeydown="HandleModalKeyDown"
      @onclick="CloseAsync">
     <div class="modal-dialog modal-lg modal-dialog-scrollable" @onclick:stopPropagation="true">
         <div class="modal-content">
@@ -27,7 +31,7 @@
             <div class="modal-body">
                 @if (!string.IsNullOrWhiteSpace(loadError))
                 {
-                    <div class="alert alert-warning py-2 small">@loadError</div>
+                    <div class="alert alert-warning py-2 small" role="alert" data-testid="export-load-error">@loadError</div>
                 }
 
                 <div class="row g-3 mb-3">
@@ -151,13 +155,24 @@
                                 Include System Mapping Diagrams &amp; Legends
                             </label>
                         </div>
-                        <div class="d-flex align-items-center gap-2">
+                        <div class="d-flex flex-wrap align-items-center gap-2">
                             @if (capabilities is not null)
                             {
                                 <span class="badge @(HasSystemMap ? "text-bg-success" : "text-bg-secondary")"
                                       data-testid="export-sysmap-status-badge">
                                     @(HasSystemMap ? "Map Data Connected" : "Not Configured")
                                 </span>
+                            }
+                            @if (Project is not null)
+                            {
+                                <button type="button"
+                                        class="btn btn-sm btn-outline-secondary"
+                                        aria-expanded="@showSourceConfig"
+                                        aria-controls="export-map-config-panel"
+                                        data-testid="export-configure-map-button"
+                                        @onclick="() => showSourceConfig = !showSourceConfig">
+                                    @(showSourceConfig ? "Hide Source Settings" : "Configure Source")
+                                </button>
                             }
                             @if (Project is not null && ManagedAssetStorage is not null)
                             {
@@ -178,6 +193,12 @@
 
                     @if (HasSystemMap)
                     {
+                        @if (!string.IsNullOrWhiteSpace(capabilities?.SystemMapSourceDisplay))
+                        {
+                            <p class="text-muted small mb-2 ps-4" data-testid="export-sysmap-source-info">
+                                Source: <strong>@capabilities!.SystemMapSourceDisplay</strong>
+                            </p>
+                        }
                         <div class="ps-4 d-flex flex-column gap-1">
                             <div class="form-check">
                                 <input class="form-check-input"
@@ -219,8 +240,105 @@
                     else
                     {
                         <p class="text-muted small mb-0 ps-4">
-                            No system map data file (<code>data/*-map-data.js</code> or <code>data/system-map-data.js</code>) was found under this project&rsquo;s uploaded assets or linked docs folder.
+                            Connect this project to <strong>System Map Studio</strong>, supply a server file/folder path or map data URL below, or click <strong>Upload Map Data</strong> (<code>*-map-data.js</code> / <code>.json</code>).
                         </p>
+                    }
+
+                    @if (!string.IsNullOrWhiteSpace(capabilities?.SystemMapError))
+                    {
+                        <div class="alert alert-warning py-1 px-2 small mt-2 mb-0" role="alert" data-testid="export-sysmap-error">
+                            @capabilities!.SystemMapError
+                        </div>
+                    }
+
+                    @if (showSourceConfig && Project is not null)
+                    {
+                        <div id="export-map-config-panel" class="border rounded p-2 px-3 mt-2 bg-light-subtle d-flex flex-column gap-2" data-testid="export-map-config-panel">
+                            <div class="row g-2">
+                                <div class="col-md-7">
+                                    <label class="form-label small fw-semibold mb-1" for="export-sysmap-studio-url">System Map Studio URL</label>
+                                    <input id="export-sysmap-studio-url"
+                                           type="url"
+                                           class="form-control form-control-sm"
+                                           placeholder="@(capabilities?.DefaultStudioUrl ?? "http://127.0.0.1:5130")"
+                                           data-testid="export-sysmap-studio-url"
+                                           @bind="configStudioUrl" />
+                                </div>
+                                <div class="col-md-5">
+                                    <label class="form-label small fw-semibold mb-1" for="export-sysmap-slug">System Slug</label>
+                                    <div class="input-group input-group-sm">
+                                        <input id="export-sysmap-slug"
+                                               type="text"
+                                               class="form-control form-control-sm"
+                                               placeholder="e.g., sbe-public-website"
+                                               data-testid="export-sysmap-slug"
+                                               @bind="configSlug" />
+                                        <button type="button"
+                                                class="btn btn-outline-secondary"
+                                                disabled="@discoveringSystems"
+                                                data-testid="export-sysmap-discover-button"
+                                                @onclick="OnDiscoverStudioSystemsAsync">
+                                            @(discoveringSystems ? "Browsing…" : "Browse Systems")
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+                            <div class="form-text small mt-0">
+                                Use <code>http://127.0.0.1:5130</code> when System Map Studio runs on the same machine/server (avoids Cloudflare Access/SSO sign-in walls).
+                            </div>
+
+                            @if (!string.IsNullOrWhiteSpace(studioDiscoverError))
+                            {
+                                <div class="alert alert-warning py-1 px-2 small mb-0" role="alert" data-testid="export-sysmap-discover-error">
+                                    @studioDiscoverError
+                                </div>
+                            }
+
+                            @if (discoveredSystems.Count > 0)
+                            {
+                                <div>
+                                    <label class="form-label small fw-semibold mb-1" for="export-sysmap-slug-select">Select Discovered System</label>
+                                    <select id="export-sysmap-slug-select"
+                                            class="form-select form-select-sm"
+                                            data-testid="export-sysmap-slug-select"
+                                            value="@(configSlug ?? string.Empty)"
+                                            @onchange="OnStudioSystemSelected">
+                                        <option value="">-- Choose a discovered system --</option>
+                                        @foreach (var sys in discoveredSystems)
+                                        {
+                                            <option value="@sys.Slug">@sys.Title (@sys.Slug · @sys.NodeCount nodes)</option>
+                                        }
+                                    </select>
+                                </div>
+                            }
+
+                            <div>
+                                <label class="form-label small fw-semibold mb-1" for="export-sysmap-source-path">Custom Map File/Folder Path or URL</label>
+                                <input id="export-sysmap-source-path"
+                                       type="text"
+                                       class="form-control form-control-sm"
+                                       placeholder="C:\path\to\interactive-system-map or https://.../sbe-map-data.js"
+                                       data-testid="export-sysmap-source-path"
+                                       @bind="configSourcePath" />
+                            </div>
+
+                            <div class="d-flex flex-wrap align-items-center gap-2">
+                                <button type="button"
+                                        class="btn btn-sm btn-primary"
+                                        disabled="@savingMapConfig"
+                                        data-testid="export-sysmap-save-button"
+                                        @onclick="OnSaveSourceConfigAsync">
+                                    @(savingMapConfig ? "Saving…" : "Save & Test Source")
+                                </button>
+                                <button type="button"
+                                        class="btn btn-sm btn-outline-secondary"
+                                        disabled="@savingMapConfig"
+                                        data-testid="export-sysmap-clear-button"
+                                        @onclick="OnClearSourceConfigAsync">
+                                    Clear Source
+                                </button>
+                            </div>
+                        </div>
                     }
                     @if (!string.IsNullOrWhiteSpace(mapUploadStatus))
                     {
@@ -281,11 +399,20 @@
     [Parameter] public Project? Project { get; set; }
     [Parameter] public string DefaultOrderMode { get; set; } = "completion";
     [Parameter] public EventCallback OnClose { get; set; }
+    [Parameter] public EventCallback OnProjectUpdated { get; set; }
 
     private ProjectPlanExportCapabilities? capabilities;
     private string? loadError;
     private string? mapUploadStatus;
     private bool uploadingMapData;
+    private bool showSourceConfig;
+    private bool savingMapConfig;
+    private bool discoveringSystems;
+    private string? studioDiscoverError;
+    private string configStudioUrl = string.Empty;
+    private string configSlug = string.Empty;
+    private string configSourcePath = string.Empty;
+    private List<StudioSystemOption> discoveredSystems = [];
     private bool wasOpen;
     private int? loadedProjectId;
 
@@ -321,12 +448,19 @@
         orderMode = string.Equals(DefaultOrderMode, "board", StringComparison.OrdinalIgnoreCase) ? "board" : "completion";
         loadError = null;
         mapUploadStatus = null;
+        studioDiscoverError = null;
+        discoveredSystems = [];
         loadedProjectId = Project.Id;
 
         try
         {
             capabilities = await ExportSvc.GetCapabilitiesAsync(Project.Id);
             includeSystemMapping = capabilities?.HasSystemMap == true;
+            configStudioUrl = capabilities?.ConfiguredStudioUrl ?? string.Empty;
+            configSlug = capabilities?.ConfiguredSlug ?? string.Empty;
+            configSourcePath = capabilities?.ConfiguredSourcePath ?? string.Empty;
+            showSourceConfig = capabilities?.HasSystemMap != true
+                || !string.IsNullOrWhiteSpace(capabilities?.SystemMapError);
         }
         catch (Exception ex)
         {
@@ -451,6 +585,8 @@
 
             capabilities = await ExportSvc.GetCapabilitiesAsync(Project.Id);
             includeSystemMapping = capabilities?.HasSystemMap == true;
+            if (HasSystemMap && string.IsNullOrWhiteSpace(capabilities?.SystemMapError))
+                showSourceConfig = false;
             mapUploadStatus = $"Uploaded {saved.RelativePath} ({capabilities?.MainDiagramNodes ?? 0} main nodes, {capabilities?.DbMigrationNodes ?? 0} DB migration nodes).";
         }
         catch (Exception ex)
@@ -460,6 +596,156 @@
         finally
         {
             uploadingMapData = false;
+        }
+    }
+
+    private async Task OnDiscoverStudioSystemsAsync()
+    {
+        discoveringSystems = true;
+        studioDiscoverError = null;
+        try
+        {
+            var result = await MapLoader.DiscoverStudioSystemsAsync(configStudioUrl);
+            if (result.Available)
+            {
+                discoveredSystems = result.Systems.ToList();
+                if (!string.IsNullOrWhiteSpace(result.StudioUrl) && string.IsNullOrWhiteSpace(configStudioUrl))
+                    configStudioUrl = result.StudioUrl;
+                if (discoveredSystems.Count == 0)
+                    studioDiscoverError = "Connected to System Map Studio, but no systems were found.";
+            }
+            else
+            {
+                discoveredSystems = [];
+                studioDiscoverError = result.Error ?? "Could not reach System Map Studio.";
+            }
+        }
+        finally
+        {
+            discoveringSystems = false;
+        }
+    }
+
+    private void OnStudioSystemSelected(ChangeEventArgs e)
+    {
+        var selected = e.Value?.ToString();
+        if (!string.IsNullOrWhiteSpace(selected))
+            configSlug = selected.Trim();
+    }
+
+    private Task OnSaveSourceConfigAsync()
+        => PersistSourceConfigAsync(configStudioUrl, configSlug, configSourcePath, cleared: false);
+
+    private Task OnClearSourceConfigAsync()
+    {
+        configStudioUrl = string.Empty;
+        configSlug = string.Empty;
+        configSourcePath = string.Empty;
+        discoveredSystems = [];
+        studioDiscoverError = null;
+        return PersistSourceConfigAsync(null, null, null, cleared: true);
+    }
+
+    private async Task PersistSourceConfigAsync(
+        string? rawStudioUrl,
+        string? rawSlug,
+        string? rawSourcePath,
+        bool cleared)
+    {
+        if (Project is null)
+            return;
+
+        loadError = null;
+        mapUploadStatus = null;
+
+        if (!SystemMapSourceHelper.TryValidateProjectMapConfig(
+            rawStudioUrl,
+            rawSlug,
+            rawSourcePath,
+            MapLoader.Configuration,
+            out var normalizedStudioUrl,
+            out var normalizedSlug,
+            out var normalizedSourcePath,
+            out var validationError))
+        {
+            loadError = validationError;
+            return;
+        }
+
+        savingMapConfig = true;
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var entity = await db.Projects.FindAsync(Project.Id);
+            if (entity is null)
+            {
+                loadError = "Project not found.";
+                return;
+            }
+
+            var changed = false;
+            if (!string.Equals(entity.SystemMapStudioUrl, normalizedStudioUrl, StringComparison.Ordinal))
+            {
+                entity.SystemMapStudioUrl = normalizedStudioUrl;
+                changed = true;
+            }
+            if (!string.Equals(entity.SystemMapSlug, normalizedSlug, StringComparison.Ordinal))
+            {
+                entity.SystemMapSlug = normalizedSlug;
+                changed = true;
+            }
+            if (!string.Equals(entity.SystemMapSourcePath, normalizedSourcePath, StringComparison.Ordinal))
+            {
+                entity.SystemMapSourcePath = normalizedSourcePath;
+                changed = true;
+            }
+
+            if (changed)
+            {
+                entity.UpdatedAt = DateTime.UtcNow;
+                await db.SaveChangesWithAuditAsync("User");
+            }
+
+            Project.SystemMapStudioUrl = normalizedStudioUrl;
+            Project.SystemMapSlug = normalizedSlug;
+            Project.SystemMapSourcePath = normalizedSourcePath;
+
+            configStudioUrl = normalizedStudioUrl ?? string.Empty;
+            configSlug = normalizedSlug ?? string.Empty;
+            configSourcePath = normalizedSourcePath ?? string.Empty;
+
+            if (OnProjectUpdated.HasDelegate)
+                await OnProjectUpdated.InvokeAsync();
+
+            capabilities = await ExportSvc.GetCapabilitiesAsync(Project.Id);
+            includeSystemMapping = capabilities?.HasSystemMap == true;
+
+            if (cleared)
+            {
+                showSourceConfig = capabilities?.HasSystemMap != true;
+                mapUploadStatus = capabilities?.HasSystemMap == true
+                    ? $"Cleared custom map settings; using {capabilities.SystemMapSourceDisplay}."
+                    : "Cleared configured System Map Studio and custom source settings.";
+            }
+            else if (capabilities?.HasSystemMap == true && string.IsNullOrWhiteSpace(capabilities.SystemMapError))
+            {
+                showSourceConfig = false;
+                mapUploadStatus = $"Connected {capabilities.SystemMapSourceDisplay} ({capabilities.MainDiagramNodes} main nodes, {capabilities.DbMigrationNodes} DB migration nodes).";
+            }
+            else
+            {
+                showSourceConfig = true;
+                if (capabilities?.HasSystemMap == true)
+                    mapUploadStatus = $"Saved source settings; active fallback is {capabilities.SystemMapSourceDisplay}.";
+            }
+        }
+        catch (Exception ex)
+        {
+            loadError = $"Unable to save system map source: {ex.Message}";
+        }
+        finally
+        {
+            savingMapConfig = false;
         }
     }
 
@@ -480,6 +766,9 @@
     }
 
     private static string BoolParam(bool value) => value ? "true" : "false";
+
+    private Task HandleModalKeyDown(KeyboardEventArgs e)
+        => string.Equals(e.Key, "Escape", StringComparison.Ordinal) ? CloseAsync() : Task.CompletedTask;
 
     private Task CloseAsync() => OnClose.InvokeAsync();
 }

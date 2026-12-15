@@ -96,7 +96,10 @@ public static class KanbanMcpTools
                 featureCounts.GetValueOrDefault(p.Id),
                 taskCounts.GetValueOrDefault(p.Id),
                 p.RepositoryName,
-                p.RepositoryUrl))
+                p.RepositoryUrl,
+                p.SystemMapStudioUrl,
+                p.SystemMapSlug,
+                p.SystemMapSourcePath))
             .ToList();
     }
 
@@ -198,6 +201,9 @@ public static class KanbanMcpTools
         {
             RepositoryName = project.RepositoryName,
             RepositoryUrl = project.RepositoryUrl,
+            SystemMapStudioUrl = project.SystemMapStudioUrl,
+            SystemMapSlug = project.SystemMapSlug,
+            SystemMapSourcePath = project.SystemMapSourcePath,
             Documents = documents,
             Memory = memory.Take(200).Select(m => new ProjectMemoryContext(
                 m.Id, $"MemoryNode:{m.Id}", m.Type.ToString(), m.Content, m.Source, m.ValidFrom)).ToList(),
@@ -1610,7 +1616,7 @@ public static class KanbanMcpTools
 }
 
 // ── Response DTOs (records → serialised to JSON by the MCP SDK) ────────────────────
-public sealed record ProjectSummary(int Id, string Name, string? Description, string? Goals, int FeatureCount, int TaskCount, string? RepositoryName = null, string? RepositoryUrl = null);
+public sealed record ProjectSummary(int Id, string Name, string? Description, string? Goals, int FeatureCount, int TaskCount, string? RepositoryName = null, string? RepositoryUrl = null, string? SystemMapStudioUrl = null, string? SystemMapSlug = null, string? SystemMapSourcePath = null);
 public sealed record FeatureNode(int Id, int? ParentFeatureId, string Name, string? Description);
 public sealed record TaskNode(int Id, int FeatureId, string Name, string Status, string Priority, string? Assignee, string? ClaimedBy, string? ExecutiveSummary = null);
 /// <summary>Project records and one memory page; use MemoryNextCursor to retrieve remaining current memory.</summary>
@@ -1620,6 +1626,9 @@ public sealed record ProjectContext(int Id, string Name, string? Description, st
     public string Reference => $"Project:{Id}";
     public string? RepositoryName { get; init; }
     public string? RepositoryUrl { get; init; }
+    public string? SystemMapStudioUrl { get; init; }
+    public string? SystemMapSlug { get; init; }
+    public string? SystemMapSourcePath { get; init; }
     public IReadOnlyList<ProjectDocSummary> Documents { get; init; } = [];
     public IReadOnlyList<ProjectMemoryContext> Memory { get; init; } = [];
     public bool MemoryTruncated { get; init; }

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace KanbanFlow.Services.Exports;
@@ -50,6 +51,7 @@ public sealed record SystemMapView
     public List<SystemMapZone> Zones { get; init; } = [];
 
     [JsonPropertyName("highlights")]
+    [JsonConverter(typeof(LenientHighlightListConverter))]
     public List<SystemMapHighlight> Highlights { get; init; } = [];
 
     [JsonPropertyName("nodes")]
@@ -69,7 +71,8 @@ public sealed record SystemMapZone(
     [property: JsonPropertyName("title")] string? Title,
     [property: JsonPropertyName("sub")] string? Sub,
     [property: JsonPropertyName("executiveTitle")] string? ExecutiveTitle = null,
-    [property: JsonPropertyName("executiveSub")] string? ExecutiveSub = null);
+    [property: JsonPropertyName("executiveSub")] string? ExecutiveSub = null,
+    [property: JsonPropertyName("extra")] JsonElement? Extra = null);
 
 public sealed record SystemMapHighlight(
     [property: JsonPropertyName("id")] string? Id,
@@ -99,7 +102,8 @@ public sealed record SystemMapNode(
     [property: JsonPropertyName("executiveTitle")] string? ExecutiveTitle = null,
     [property: JsonPropertyName("executiveSub")] string? ExecutiveSub = null,
     [property: JsonPropertyName("executiveRole")] string? ExecutiveRole = null,
-    [property: JsonPropertyName("executiveSummary")] string? ExecutiveSummary = null);
+    [property: JsonPropertyName("executiveSummary")] string? ExecutiveSummary = null,
+    [property: JsonPropertyName("extra")] JsonElement? Extra = null);
 
 public sealed record SystemMapEdge(
     [property: JsonPropertyName("from")] string From,
@@ -113,4 +117,49 @@ public sealed record SystemMapAvailability(
     bool Available,
     string? ResolvedPath,
     int MainDiagramNodes,
-    int DbMigrationNodes);
+    int DbMigrationNodes,
+    string? SourceKind = null,
+    string? SourceDisplay = null,
+    string? DiagnosticError = null);
+
+/// <summary>
+/// Tolerates non-array or null highlight entries (for example from external Studio bundles) without failing map load.
+/// </summary>
+internal sealed class LenientHighlightListConverter : JsonConverter<List<SystemMapHighlight>>
+{
+    public override bool HandleNull => true;
+
+    public override List<SystemMapHighlight> Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType == JsonTokenType.Null)
+            return [];
+
+        if (reader.TokenType != JsonTokenType.StartArray)
+        {
+            reader.Skip();
+            return [];
+        }
+
+        var list = new List<SystemMapHighlight>();
+        while (reader.Read())
+        {
+            if (reader.TokenType == JsonTokenType.EndArray)
+                break;
+
+            if (reader.TokenType != JsonTokenType.StartObject)
+            {
+                reader.Skip();
+                continue;
+            }
+
+            var item = JsonSerializer.Deserialize<SystemMapHighlight>(ref reader, options);
+            if (item is not null)
+                list.Add(item);
+        }
+
+        return list;
+    }
+
+    public override void Write(Utf8JsonWriter writer, List<SystemMapHighlight> value, JsonSerializerOptions options)
+        => JsonSerializer.Serialize(writer, value, options);
+}

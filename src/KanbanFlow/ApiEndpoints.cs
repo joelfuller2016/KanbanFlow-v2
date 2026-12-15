@@ -64,6 +64,9 @@ public static class ApiEndpoints
                     p.Goals,
                     p.Readme,
                     p.LocalDocsRootPath,
+                    p.SystemMapStudioUrl,
+                    p.SystemMapSlug,
+                    p.SystemMapSourcePath,
                     p.RepositoryName,
                     p.RepositoryUrl,
                     p.SyncProvider,
@@ -131,6 +134,9 @@ public static class ApiEndpoints
                 project.Goals,
                 project.Readme,
                 project.LocalDocsRootPath,
+                project.SystemMapStudioUrl,
+                project.SystemMapSlug,
+                project.SystemMapSourcePath,
                 project.RepositoryName,
                 project.RepositoryUrl,
                 SyncProvider = project.SyncProvider.ToString(),
@@ -369,6 +375,10 @@ public static class ApiEndpoints
                     project.Description,
                     project.Goals,
                     project.Readme,
+                    project.LocalDocsRootPath,
+                    project.SystemMapStudioUrl,
+                    project.SystemMapSlug,
+                    project.SystemMapSourcePath,
                     project.RepositoryName,
                     project.RepositoryUrl,
                     project.TargetVelocityPointsPerDay,
@@ -559,6 +569,19 @@ public static class ApiEndpoints
             if (!TryNormalizeLocalDocsRootPath(dto.LocalDocsRootPath, config, out var resolvedDocsRoot, out var docsRootErr))
                 return Results.UnprocessableEntity(new { message = docsRootErr });
 
+            if (!Services.Exports.SystemMapSourceHelper.TryValidateProjectMapConfig(
+                dto.SystemMapStudioUrl,
+                dto.SystemMapSlug,
+                dto.SystemMapSourcePath,
+                config,
+                out var resolvedStudioUrl,
+                out var resolvedMapSlug,
+                out var resolvedMapSourcePath,
+                out var sysMapErr))
+            {
+                return Results.UnprocessableEntity(new { message = sysMapErr });
+            }
+
             if (!ProjectRepositoryHelper.TryNormalizeName(dto.RepositoryName, out var resolvedRepoName, out var repoNameErr))
                 return Results.UnprocessableEntity(new { message = repoNameErr });
 
@@ -581,6 +604,9 @@ public static class ApiEndpoints
                 Goals = dto.Goals?.Trim(),
                 Readme = dto.Readme?.Trim(),
                 LocalDocsRootPath = resolvedDocsRoot,
+                SystemMapStudioUrl = resolvedStudioUrl,
+                SystemMapSlug = resolvedMapSlug,
+                SystemMapSourcePath = resolvedMapSourcePath,
                 RepositoryName = resolvedRepoName,
                 RepositoryUrl = resolvedRepoUrl,
                 SyncProvider = resolvedProvider,
@@ -605,6 +631,9 @@ public static class ApiEndpoints
                 project.Goals,
                 project.Readme,
                 project.LocalDocsRootPath,
+                project.SystemMapStudioUrl,
+                project.SystemMapSlug,
+                project.SystemMapSourcePath,
                 project.RepositoryName,
                 project.RepositoryUrl,
                 SyncProvider = project.SyncProvider.ToString(),
@@ -649,6 +678,19 @@ public static class ApiEndpoints
             if (!TryNormalizeLocalDocsRootPath(dto.LocalDocsRootPath, config, out var resolvedDocsRoot, out var docsRootErr))
                 return Results.UnprocessableEntity(new { message = docsRootErr });
 
+            if (!Services.Exports.SystemMapSourceHelper.TryValidateProjectMapConfig(
+                dto.SystemMapStudioUrl,
+                dto.SystemMapSlug,
+                dto.SystemMapSourcePath,
+                config,
+                out var resolvedStudioUrl,
+                out var resolvedMapSlug,
+                out var resolvedMapSourcePath,
+                out var sysMapErr))
+            {
+                return Results.UnprocessableEntity(new { message = sysMapErr });
+            }
+
             if (!ProjectRepositoryHelper.TryNormalizeName(dto.RepositoryName, out var resolvedRepoName, out var repoNameErr))
                 return Results.UnprocessableEntity(new { message = repoNameErr });
 
@@ -689,6 +731,24 @@ public static class ApiEndpoints
                 && !string.Equals(project.LocalDocsRootPath, resolvedDocsRoot, StringComparison.Ordinal))
             {
                 project.LocalDocsRootPath = resolvedDocsRoot;
+                changed = true;
+            }
+            if (dto.SystemMapStudioUrl is not null
+                && !string.Equals(project.SystemMapStudioUrl, resolvedStudioUrl, StringComparison.Ordinal))
+            {
+                project.SystemMapStudioUrl = resolvedStudioUrl;
+                changed = true;
+            }
+            if (dto.SystemMapSlug is not null
+                && !string.Equals(project.SystemMapSlug, resolvedMapSlug, StringComparison.Ordinal))
+            {
+                project.SystemMapSlug = resolvedMapSlug;
+                changed = true;
+            }
+            if (dto.SystemMapSourcePath is not null
+                && !string.Equals(project.SystemMapSourcePath, resolvedMapSourcePath, StringComparison.Ordinal))
+            {
+                project.SystemMapSourcePath = resolvedMapSourcePath;
                 changed = true;
             }
             if (dto.RepositoryName is not null
@@ -736,6 +796,9 @@ public static class ApiEndpoints
                 project.Goals,
                 project.Readme,
                 project.LocalDocsRootPath,
+                project.SystemMapStudioUrl,
+                project.SystemMapSlug,
+                project.SystemMapSourcePath,
                 project.RepositoryName,
                 project.RepositoryUrl,
                 SyncProvider = project.SyncProvider.ToString(),
@@ -1574,7 +1637,7 @@ public static class ApiEndpoints
             if (!Services.ExternalSync.ProjectDocAssetStorage.TryResolveRealPath(docsRoot, out var realDocsRoot))
                 return Results.NotFound(new { message = "Local documentation assets root could not be resolved." });
 
-            var (hasAllowedRootConfig, allowedRoots) = GetConfiguredAllowedDocsRoots(config);
+            var (hasAllowedRootConfig, allowedRoots) = Services.Exports.SystemMapSourceHelper.GetConfiguredAllowedDocsRoots(config);
             if (hasAllowedRootConfig && !allowedRoots.Any(r => Services.ExternalSync.ProjectDocAssetStorage.IsWithinDirectory(realDocsRoot, r, allowEqual: true)))
                 return Results.NotFound(new { message = "Local documentation assets root is outside allowed directories." });
 
@@ -1641,6 +1704,23 @@ public static class ApiEndpoints
             return caps is null
                 ? Results.NotFound(new { message = $"Project {id} not found." })
                 : Results.Ok(caps);
+        });
+
+        // GET /api/system-map-studio/systems — discover systems from System Map Studio (?url= override)
+        app.MapGet("/api/system-map-studio/systems", async (
+            string? url,
+            HttpContext httpContext,
+            CancellationToken ct) =>
+        {
+            if (!string.IsNullOrWhiteSpace(url)
+                && !Services.Exports.SystemMapSourceHelper.TryNormalizeStudioUrl(url, out _, out var urlError))
+            {
+                return Results.UnprocessableEntity(new { message = urlError });
+            }
+
+            var mapLoader = httpContext.RequestServices.GetRequiredService<Services.Exports.SystemMapLoader>();
+            var discovery = await mapLoader.DiscoverStudioSystemsAsync(url, ct);
+            return Results.Ok(discovery);
         });
 
         app.MapGet("/api/projects/{id:int}/export-plan", async (
@@ -5301,7 +5381,7 @@ public static class ApiEndpoints
             return false;
         }
 
-        var (hasAllowedRootConfig, allowedRoots) = GetConfiguredAllowedDocsRoots(config);
+        var (hasAllowedRootConfig, allowedRoots) = Services.Exports.SystemMapSourceHelper.GetConfiguredAllowedDocsRoots(config);
         if (hasAllowedRootConfig && !allowedRoots.Any(r => Services.ExternalSync.ProjectDocAssetStorage.IsWithinDirectory(realPath, r, allowEqual: true)))
         {
             error = "LocalDocsRootPath must be inside a configured allowed root directory.";
@@ -5310,38 +5390,6 @@ public static class ApiEndpoints
 
         normalized = realPath;
         return true;
-    }
-
-    private static (bool HasConfiguredRoots, List<string> ResolvedRoots) GetConfiguredAllowedDocsRoots(IConfiguration? config)
-    {
-        var rawEntries = new List<string>();
-
-        void AddDelimitedEntries(string? raw)
-        {
-            if (string.IsNullOrWhiteSpace(raw))
-                return;
-
-            foreach (var part in raw.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-            {
-                if (!string.IsNullOrWhiteSpace(part))
-                    rawEntries.Add(part);
-            }
-        }
-
-        AddDelimitedEntries(config?["Workflow:ProjectsRoot"]);
-        AddDelimitedEntries(config?["KANBANFLOW_ALLOWED_DOCS_ROOTS"]);
-
-        if (rawEntries.Count == 0)
-            return (false, []);
-
-        var resolved = new List<string>();
-        foreach (var entry in rawEntries)
-        {
-            if (Directory.Exists(entry) && Services.ExternalSync.ProjectDocAssetStorage.TryResolveRealPath(entry, out var realEntry))
-                resolved.Add(realEntry);
-        }
-
-        return (true, resolved);
     }
 
     private static IResult BuildWikiAssetFileResult(
@@ -5440,7 +5488,10 @@ public record ProjectDto(
     double? TargetVelocityPointsPerDay = null,
     bool? IncludeWeekendsInForecast = null,
     string? RepositoryName = null,
-    string? RepositoryUrl = null);
+    string? RepositoryUrl = null,
+    string? SystemMapStudioUrl = null,
+    string? SystemMapSlug = null,
+    string? SystemMapSourcePath = null);
 
 public sealed record UpdateProjectVelocityDto(
     double? TargetVelocityPointsPerDay = null,

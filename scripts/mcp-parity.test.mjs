@@ -449,6 +449,45 @@ test("stdio create_project and update_project forward repositoryName and reposit
   });
 });
 
+test("stdio create_project and update_project forward System Map settings", async () => {
+  await withTransport(
+    200,
+    {
+      id: 6,
+      name: "Mapped Project",
+      systemMapStudioUrl: "http://127.0.0.1:5130",
+      systemMapSlug: "sbe",
+      systemMapSourcePath: "https://example.com/sbe-map-data.js"
+    },
+    async (rpc, requests) => {
+      await callTool(rpc, "create_project", {
+        name: "Mapped Project",
+        systemMapStudioUrl: "http://127.0.0.1:5130",
+        systemMapSlug: "sbe",
+        systemMapSourcePath: "https://example.com/sbe-map-data.js"
+      });
+      assert.equal(requests[0].method, "POST");
+      assert.equal(requests[0].url, "/api/projects");
+      assert.equal(requests[0].body.systemMapStudioUrl, "http://127.0.0.1:5130");
+      assert.equal(requests[0].body.systemMapSlug, "sbe");
+      assert.equal(requests[0].body.systemMapSourcePath, "https://example.com/sbe-map-data.js");
+
+      await callTool(rpc, "update_project", {
+        projectId: 6,
+        name: "Mapped Project",
+        systemMapStudioUrl: " ",
+        systemMapSlug: "",
+        systemMapSourcePath: "https://example.com/updated-map-data.js"
+      });
+      assert.equal(requests[1].method, "PUT");
+      assert.equal(requests[1].url, "/api/projects/6");
+      assert.equal(requests[1].body.systemMapStudioUrl, " ");
+      assert.equal(requests[1].body.systemMapSlug, "");
+      assert.equal(requests[1].body.systemMapSourcePath, "https://example.com/updated-map-data.js");
+    }
+  );
+});
+
 test("stdio claim_task advertises renewal, expiry, and audited takeover", async () => {
   await withTransport(500, undefined, async (rpc, requests) => {
     const claim = await toolDescription(rpc, "claim_task");

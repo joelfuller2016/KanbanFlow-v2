@@ -1,9 +1,21 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text;
+using System.Text.Json;
 using System.Xml.Linq;
 using KanbanFlow.Data;
+using KanbanFlow.Mcp;
 using KanbanFlow.Models;
 using KanbanFlow.Services;
 using KanbanFlow.Services.Exports;
 using KanbanFlow.Services.ExternalSync;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace KanbanFlow.Tests;
 
@@ -547,6 +559,544 @@ public sealed class ProjectPlanExportTests
             if (Directory.Exists(storageRoot))
                 Directory.Delete(storageRoot, recursive: true);
         }
+    }
+
+    [Fact]
+    public void SystemMapSourceHelper_ValidatesUrlsSlugsAndLocalPaths()
+    {
+        using var fixture = new TempMapFixture();
+        var allowedConfig = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["KANBANFLOW_ALLOWED_DOCS_ROOTS"] = fixture.RootPath,
+                ["KANBANFLOW_SYSTEM_MAP_STUDIO_URL"] = "https://systemmap.heystack.studio/"
+            })
+            .Build();
+
+        // Studio URL normalization & guards
+        Assert.True(SystemMapSourceHelper.TryNormalizeStudioUrl("  http://127.0.0.1:5130/  ", out var studioUrl, out var err));
+        Assert.Equal("http://127.0.0.1:5130", studioUrl);
+        Assert.Null(err);
+        Assert.True(SystemMapSourceHelper.TryNormalizeStudioUrl("   ", out var emptyStudio, out _));
+        Assert.Null(emptyStudio);
+        Assert.False(SystemMapSourceHelper.TryNormalizeStudioUrl("ftp://127.0.0.1:5130", out _, out _));
+        Assert.False(SystemMapSourceHelper.TryNormalizeStudioUrl("https://user:pass@systemmap.example.com", out _, out _));
+        Assert.False(SystemMapSourceHelper.TryNormalizeStudioUrl("https://example.com/" + new string('a', 2048), out _, out _));
+        Assert.False(SystemMapSourceHelper.TryNormalizeStudioUrl("http://127.0.0.1:5130\nbad", out _, out _));
+
+        // Slug validation
+        Assert.True(SystemMapSourceHelper.TryNormalizeSlug("  sbe-v2.prod_1  ", out var slug, out _));
+        Assert.Equal("sbe-v2.prod_1", slug);
+        Assert.True(SystemMapSourceHelper.TryNormalizeSlug("", out var emptySlug, out _));
+        Assert.Null(emptySlug);
+        Assert.False(SystemMapSourceHelper.TryNormalizeSlug("../secret", out _, out _));
+        Assert.False(SystemMapSourceHelper.TryNormalizeSlug("has space", out _, out _));
+        Assert.False(SystemMapSourceHelper.TryNormalizeSlug(new string('x', 121), out _, out _));
+
+        // Custom source path / URL validation
+        Assert.True(SystemMapSourceHelper.TryNormalizeSourcePath(fixture.MapFilePath, allowedConfig, out var fileSource, out _));
+        Assert.Equal(Path.GetFullPath(fixture.MapFilePath), fileSource);
+        Assert.True(SystemMapSourceHelper.TryNormalizeSourcePath(fixture.RootPath, allowedConfig, out var dirSource, out _));
+        Assert.Equal(Path.GetFullPath(fixture.RootPath), dirSource);
+        Assert.True(SystemMapSourceHelper.TryNormalizeSourcePath("https://cdn.example.com/maps/sbe-map-data.js", allowedConfig, out var remoteSource, out _));
+        Assert.Equal("https://cdn.example.com/maps/sbe-map-data.js", remoteSource);
+
+        var badTxt = Path.Combine(fixture.RootPath, "notes.txt");
+        File.WriteAllText(badTxt, "hi");
+        Assert.False(SystemMapSourceHelper.TryNormalizeSourcePath(badTxt, allowedConfig, out _, out _));
+        Assert.False(SystemMapSourceHelper.TryNormalizeSourcePath("relative/path.js", allowedConfig, out _, out _));
+        Assert.False(SystemMapSourceHelper.TryNormalizeSourcePath("file:///C:/temp/sbe-map-data.js", allowedConfig, out _, out _));
+        Assert.False(SystemMapSourceHelper.TryNormalizeSourcePath("https://user:secret@cdn.example.com/sbe.js", allowedConfig, out _, out _));
+        Assert.False(SystemMapSourceHelper.TryNormalizeSourcePath(Path.GetPathRoot(fixture.RootPath), allowedConfig, out _, out _));
+
+        var outsideDir = Path.Combine(Path.GetTempPath(), $"kanbanflow-outside-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(outsideDir);
+        try
+        {
+            Assert.False(SystemMapSourceHelper.TryNormalizeSourcePath(outsideDir, allowedConfig, out _, out _));
+        }
+        finally
+        {
+            if (Directory.Exists(outsideDir))
+                Directory.Delete(outsideDir, recursive: true);
+        }
+
+        // Default Studio URL fallback
+        Assert.Equal("http://127.0.0.1:5130", SystemMapSourceHelper.ResolveEffectiveStudioUrl("http://127.0.0.1:5130/", allowedConfig));
+        Assert.Equal("https://systemmap.heystack.studio", SystemMapSourceHelper.ResolveEffectiveStudioUrl(null, allowedConfig));
+    }
+
+    [Fact]
+    public async Task SystemMapLoader_LoadsStudioBundle_HydratesExtraMetadata_AndHandlesPriorityAndRedirects()
+    {
+        using var fixture = new TempMapFixture();
+        var storageRoot = Path.Combine(Path.GetTempPath(), $"kanbanflow-studio-test-{Guid.NewGuid():N}");
+        var storage = new ProjectDocAssetStorage(storageRoot);
+        var studioBundleJson = """
+            {
+              "slug": "sbe",
+              "title": "SBE Live",
+              "nodeW": 244,
+              "nodeH": 66,
+              "statusMeta": { "Live": { "bg": "#10b98122", "fg": "#10b981" } },
+              "edgeStyle": { "deploy": { "color": "#2563eb", "dash": "", "label": "Deploy" } },
+              "views": {
+                "envsql": {
+                  "id": "envsql",
+                  "worldW": 1000,
+                  "worldH": 500,
+                  "highlights": null,
+                  "zones": [
+                    {
+                      "id": "z1",
+                      "title": "STUDIO ZONE",
+                      "sub": "studio",
+                      "x": 10, "y": 10, "w": 420, "h": 220,
+                      "accent": "#2563eb",
+                      "extra": {
+                        "executiveTitle": "Studio Exec Zone",
+                        "executiveSub": "Hydrated from extra"
+                      }
+                    }
+                  ],
+                  "nodes": [
+                    {
+                      "id": "studio-node-1",
+                      "zone": "z1",
+                      "x": 30, "y": 50,
+                      "title": "studio-webapp-prod",
+                      "sub": "App Service",
+                      "type": "Web App",
+                      "status": "Live",
+                      "summary": "Tech summary.",
+                      "extra": {
+                        "executiveTitle": "Production Web Portal",
+                        "executiveRole": "Primary Citizen Portal",
+                        "executiveSummary": "Hydrated Studio executive summary from Extra."
+                      }
+                    }
+                  ],
+                  "edges": []
+                },
+                "dbmigration": {
+                  "id": "dbmigration",
+                  "worldW": 900,
+                  "worldH": 400,
+                  "zones": [
+                    { "id": "zm", "title": "MIGRATION", "sub": "db", "x": 10, "y": 10, "w": 360, "h": 180, "accent": "#059669" }
+                  ],
+                  "highlights": [],
+                  "nodes": [
+                    { "id": "studio-mig-1", "zone": "zm", "x": 30, "y": 50, "title": "studio-sql-mi", "sub": "SQL", "type": "SQL", "status": "Live", "summary": "DB node." }
+                  ],
+                  "edges": []
+                }
+              }
+            }
+            """;
+        var studioListJson = """
+            [
+              { "slug": "zeta", "title": "Zeta System", "subtitle": "Z", "viewCount": 1, "nodeCount": 2, "revision": 1 },
+              { "slug": "sbe", "title": "Alpha SBE", "subtitle": "SBE", "viewCount": 7, "nodeCount": 88, "revision": 5 }
+            ]
+            """;
+
+        var studioShouldFail = false;
+        var handler = new StubHttpHandler(req =>
+        {
+            var url = req.RequestUri!.ToString();
+            if (url == "https://studio.test/api/systems")
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(studioListJson, Encoding.UTF8, "application/json") };
+            if (url == "https://studio.test/api/systems/sbe/bundle")
+            {
+                if (studioShouldFail)
+                    return new HttpResponseMessage(HttpStatusCode.InternalServerError);
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(studioBundleJson, Encoding.UTF8, "application/json") };
+            }
+            if (url == "https://redirect.test/hop1")
+            {
+                var r = new HttpResponseMessage(HttpStatusCode.Found);
+                r.Headers.Location = new Uri("/hop2", UriKind.Relative);
+                return r;
+            }
+            if (url == "https://redirect.test/hop2")
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(File.ReadAllText(fixture.MapFilePath), Encoding.UTF8, "application/javascript")
+                };
+            }
+            if (url.StartsWith("https://loop.test/hop", StringComparison.Ordinal))
+            {
+                var hop = int.Parse(url["https://loop.test/hop".Length..], System.Globalization.CultureInfo.InvariantCulture);
+                var r = new HttpResponseMessage(HttpStatusCode.Redirect);
+                r.Headers.Location = new Uri($"https://loop.test/hop{hop + 1}", UriKind.Absolute);
+                return r;
+            }
+            if (url == "https://redirect-file.test/bad")
+            {
+                var r = new HttpResponseMessage(HttpStatusCode.Redirect);
+                r.Headers.Location = new Uri("file:///C:/Windows/win.ini", UriKind.Absolute);
+                return r;
+            }
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+
+        try
+        {
+            using var factory = new SqliteTestFactory();
+            var loader = new SystemMapLoader(storage, new StubHttpClientFactory(handler));
+
+            // 1. Discover systems sorted alphabetically
+            var discovery = await loader.DiscoverStudioSystemsAsync("https://studio.test/");
+            Assert.True(discovery.Available);
+            Assert.Equal("https://studio.test", discovery.StudioUrl);
+            Assert.Equal(["sbe", "zeta"], discovery.Systems.Select(s => s.Slug).ToArray());
+
+            // Seed uploaded fallback asset too (priority below Studio and custom URL)
+            await using (var s = File.OpenRead(fixture.MapFilePath))
+            {
+                await storage.SaveAsync(1, "data/uploaded-map-data.js", s);
+            }
+
+            // 2. Studio wins over upload and HydrateExecutiveMetadata extracts Extra fields
+            await using (var db = factory.CreateDbContext())
+            {
+                var proj = new Project
+                {
+                    Name = "Studio Project",
+                    SystemMapStudioUrl = "https://studio.test",
+                    SystemMapSlug = "sbe",
+                    LocalDocsRootPath = fixture.RootPath
+                };
+                db.Projects.Add(proj);
+                await db.SaveChangesAsync();
+
+                var feature = new Feature { ProjectId = proj.Id, Name = "Phase 1", SortOrder = 1 };
+                db.Features.Add(feature);
+                await db.SaveChangesAsync();
+                db.Tasks.Add(new TaskItem { FeatureId = feature.Id, Name = "Task 1", SortOrder = 1 });
+                await db.SaveChangesAsync();
+            }
+
+            var exportSvc = new ProjectPlanExportService(
+                factory,
+                loader,
+                new ProjectPlanReportBuilder(new MarkdownRenderer()),
+                new StubPdfRenderer());
+
+            var caps = await exportSvc.GetCapabilitiesAsync(1);
+            Assert.NotNull(caps);
+            Assert.True(caps!.HasSystemMap);
+            Assert.Equal("studio", caps.SystemMapSourceKind);
+            Assert.Equal("System Map Studio (sbe)", caps.SystemMapSourceDisplay);
+            Assert.Null(caps.SystemMapError);
+            Assert.Equal(1, caps.MainDiagramNodes);
+            Assert.Equal(1, caps.DbMigrationNodes);
+
+            var execExport = await exportSvc.ExportAsync(1, new ProjectPlanExportOptions
+            {
+                DetailLevel = "executive",
+                IncludeSystemMapping = true,
+                IncludeMainDiagram = true,
+                IncludeDbMigrationDiagram = true,
+                IncludeDiagramLegends = true
+            }, generatePdf: false);
+            Assert.NotNull(execExport);
+            Assert.Contains("<svg", execExport!.HtmlContent, StringComparison.Ordinal);
+            Assert.Contains("Production Web Portal", execExport.HtmlContent, StringComparison.Ordinal);
+            Assert.Contains("Hydrated Studio executive summary from Extra.", execExport.HtmlContent, StringComparison.Ordinal);
+            Assert.Contains("Studio Exec Zone", execExport.HtmlContent, StringComparison.Ordinal);
+
+            // 3. When Studio returns 500, gracefully falls back to uploaded asset and records DiagnosticError
+            studioShouldFail = true;
+            var fallbackCaps = await exportSvc.GetCapabilitiesAsync(1);
+            Assert.NotNull(fallbackCaps);
+            Assert.True(fallbackCaps!.HasSystemMap);
+            Assert.Equal("upload", fallbackCaps.SystemMapSourceKind);
+            Assert.Contains("500", fallbackCaps.SystemMapError!, StringComparison.Ordinal);
+            Assert.Contains("fallback", fallbackCaps.SystemMapError!, StringComparison.OrdinalIgnoreCase);
+
+            // 4. Custom path/URL wins when Studio is unset & handles safe redirects / rejects >3 redirects & file:// redirects
+            var redirectInfo = await loader.InspectAvailabilityAsync(
+                new SystemMapSourceConfig(0, null, null, "https://redirect.test/hop1", null));
+            Assert.True(redirectInfo.Available);
+            Assert.Equal("url", redirectInfo.SourceKind);
+
+            var tooManyInfo = await loader.InspectAvailabilityAsync(
+                new SystemMapSourceConfig(0, null, null, "https://loop.test/hop0", null));
+            Assert.False(tooManyInfo.Available);
+            Assert.Contains("redirect", tooManyInfo.DiagnosticError!, StringComparison.OrdinalIgnoreCase);
+
+            var badRedirectInfo = await loader.InspectAvailabilityAsync(
+                new SystemMapSourceConfig(0, null, null, "https://redirect-file.test/bad", null));
+            Assert.False(badRedirectInfo.Available);
+            Assert.Contains("http or https", badRedirectInfo.DiagnosticError!, StringComparison.OrdinalIgnoreCase);
+
+            // 5. Studio failure with no fallback surfaces clear DiagnosticError and Available=false
+            var noFallback = await loader.InspectAvailabilityAsync(
+                new SystemMapSourceConfig(999, "https://studio.test", "sbe", null, null));
+            Assert.False(noFallback.Available);
+            Assert.Contains("500", noFallback.DiagnosticError!, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(storageRoot))
+                Directory.Delete(storageRoot, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task SystemMapLoader_RejectsHtmlWall_SurfacesMissingSlug_AndEnforcesReadTimeAllowedRoots()
+    {
+        using var allowedFixture = new TempMapFixture();
+        using var outsideFixture = new TempMapFixture();
+        var allowedConfig = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["KANBANFLOW_ALLOWED_DOCS_ROOTS"] = allowedFixture.RootPath
+            })
+            .Build();
+
+        const string accessHtml = "<!DOCTYPE html><html><head><title>Sign in</title><style>:root{--a:1;}</style></head><body>Cloudflare Access</body></html>";
+        var handler = new StubHttpHandler(req =>
+        {
+            var resp = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(accessHtml, Encoding.UTF8, "text/html")
+            };
+            return resp;
+        });
+
+        var loader = new SystemMapLoader(null, new StubHttpClientFactory(handler), allowedConfig);
+
+        // 1. HTML / SSO login wall produces actionable hint during discovery and bundle fetch
+        var discovery = await loader.DiscoverStudioSystemsAsync("https://systemmap.heystack.studio");
+        Assert.False(discovery.Available);
+        Assert.Contains("HTML page", discovery.Error!, StringComparison.Ordinal);
+        Assert.Contains("127.0.0.1:5130", discovery.Error!, StringComparison.Ordinal);
+
+        var wallBundle = await loader.InspectAvailabilityAsync(
+            new SystemMapSourceConfig(0, "https://systemmap.heystack.studio", "sbe-public-website", null, null));
+        Assert.False(wallBundle.Available);
+        Assert.Contains("HTML page", wallBundle.DiagnosticError!, StringComparison.Ordinal);
+
+        // 2. Studio URL set without slug explains that a System Slug is needed
+        var missingSlug = await loader.InspectAvailabilityAsync(
+            new SystemMapSourceConfig(0, "http://127.0.0.1:5130", null, null, null));
+        Assert.False(missingSlug.Available);
+        Assert.Contains("System Slug", missingSlug.DiagnosticError!, StringComparison.Ordinal);
+
+        // 3. Read-time path resolution enforces KANBANFLOW_ALLOWED_DOCS_ROOTS
+        Assert.Equal(Path.GetFullPath(allowedFixture.MapFilePath), loader.ResolveCustomLocalPath(allowedFixture.MapFilePath));
+        Assert.Null(loader.ResolveCustomLocalPath(outsideFixture.MapFilePath));
+        Assert.Null(loader.ResolveCustomLocalPath(outsideFixture.RootPath));
+    }
+
+    [Fact]
+    public async Task ProjectSystemMapMetadata_SchemaPatcher_RestApi_AndMcp_RoundTripAndPartiallyUpdate()
+    {
+        using var conn = new SqliteConnection("Data Source=:memory:");
+        conn.Open();
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = """
+                CREATE TABLE Projects (
+                    Id INTEGER NOT NULL CONSTRAINT PK_Projects PRIMARY KEY AUTOINCREMENT,
+                    Name TEXT NOT NULL,
+                    Description TEXT NULL,
+                    Goals TEXT NULL,
+                    Readme TEXT NULL,
+                    CreatedAt TEXT NOT NULL,
+                    UpdatedAt TEXT NOT NULL
+                );
+                INSERT INTO Projects (Name, CreatedAt, UpdatedAt)
+                VALUES ('Legacy Project', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+                """;
+            cmd.ExecuteNonQuery();
+        }
+
+        SchemaPatcher.EnsureProjectSyncColumns(conn);
+        SchemaPatcher.EnsureProjectSyncColumns(conn);
+        var cols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        using (var pragma = conn.CreateCommand())
+        {
+            pragma.CommandText = "PRAGMA table_info('Projects')";
+            using var reader = pragma.ExecuteReader();
+            while (reader.Read())
+                cols.Add(reader.GetString(1));
+        }
+        Assert.Contains("SystemMapStudioUrl", cols);
+        Assert.Contains("SystemMapSlug", cols);
+        Assert.Contains("SystemMapSourcePath", cols);
+
+        using var factory = new SqliteFileTestFactory();
+        var storageRoot = Path.Combine(Path.GetTempPath(), $"kanbanflow-api-sysmap-{Guid.NewGuid():N}");
+        var storage = new ProjectDocAssetStorage(storageRoot);
+        var studioBundleJson = """
+            {
+              "nodeW": 244, "nodeH": 66,
+              "statusMeta": { "Live": { "bg": "#10b98122", "fg": "#10b981" } },
+              "edgeStyle": { "deploy": { "color": "#2563eb", "dash": "", "label": "Deploy" } },
+              "views": {
+                "envsql": {
+                  "id": "envsql", "worldW": 900, "worldH": 400, "highlights": [], "edges": [],
+                  "zones": [{ "id": "z1", "title": "Z", "sub": "s", "x": 10, "y": 10, "w": 300, "h": 150, "accent": "#2563eb" }],
+                  "nodes": [{ "id": "n1", "zone": "z1", "x": 20, "y": 30, "title": "api-node", "sub": "sub", "type": "App", "status": "Live", "summary": "sum" }]
+                },
+                "dbmigration": {
+                  "id": "dbmigration", "worldW": 900, "worldH": 400, "highlights": [], "edges": [],
+                  "zones": [{ "id": "z2", "title": "Z2", "sub": "s2", "x": 10, "y": 10, "w": 300, "h": 150, "accent": "#059669" }],
+                  "nodes": [{ "id": "n2", "zone": "z2", "x": 20, "y": 30, "title": "db-node", "sub": "sub", "type": "DB", "status": "Live", "summary": "sum" }]
+                }
+              }
+            }
+            """;
+        var httpHandler = new StubHttpHandler(req =>
+        {
+            var url = req.RequestUri!.ToString();
+            if (url == "https://studio.local/api/systems")
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""[{"slug":"sbe","title":"SBE","subtitle":"Map","viewCount":2,"nodeCount":2,"revision":1}]""", Encoding.UTF8, "application/json") };
+            if (url == "https://studio.local/api/systems/sbe/bundle")
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(studioBundleJson, Encoding.UTF8, "application/json") };
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
+        builder.Logging.ClearProviders();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Services.AddHttpContextAccessor();
+        builder.Services.AddDbContextFactory<AppDbContext>(options => options.UseSqlite(factory.ConnectionString));
+        builder.Services.AddSingleton(new ClaimTtlSetting(ClaimPolicy.DefaultTtl));
+        builder.Services.AddSingleton(storage);
+        builder.Services.AddSingleton<IHttpClientFactory>(new StubHttpClientFactory(httpHandler));
+        builder.Services.AddSingleton<SystemMapLoader>();
+        builder.Services.AddSingleton<ProjectPlanReportBuilder>();
+        builder.Services.AddSingleton<IHeadlessPdfRenderer, StubPdfRenderer>();
+        builder.Services.AddSingleton<IMarkdownRenderer, MarkdownRenderer>();
+        builder.Services.AddScoped<ProjectPlanExportService>();
+        builder.Services.AddScoped<ITaskService, TaskService>();
+        builder.Services.AddScoped<ITaskDependencyService, TaskDependencyService>();
+        builder.Services.AddScoped<IIdeaService, IdeaService>();
+        builder.Services.AddScoped<IMemoryService, MemoryService>();
+        builder.Services.AddScoped<IExternalWorkItemService, ExternalWorkItemService>();
+        builder.Services.AddSingleton<IMemorySearch>(_ => throw new NotSupportedException());
+
+        await using var app = builder.Build();
+        app.MapApiEndpoints();
+        await app.StartAsync();
+
+        try
+        {
+            using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+            // Validation rejects bad Studio URL, bad slug, and invalid local/file path
+            using (var badUrl = await client.PostAsJsonAsync("/api/projects", new { name = "Bad1", systemMapStudioUrl = "ftp://bad.local" }))
+                Assert.Equal(HttpStatusCode.UnprocessableEntity, badUrl.StatusCode);
+            using (var badSlug = await client.PostAsJsonAsync("/api/projects", new { name = "Bad2", systemMapSlug = "../bad" }))
+                Assert.Equal(HttpStatusCode.UnprocessableEntity, badSlug.StatusCode);
+            using (var badPath = await client.PostAsJsonAsync("/api/projects", new { name = "Bad3", systemMapSourcePath = "file:///c:/bad.js" }))
+                Assert.Equal(HttpStatusCode.UnprocessableEntity, badPath.StatusCode);
+            using (var badDiscovery = await client.GetAsync("/api/system-map-studio/systems?url=javascript:alert(1)"))
+                Assert.Equal(HttpStatusCode.UnprocessableEntity, badDiscovery.StatusCode);
+
+            // Discovery endpoint succeeds
+            using (var discResp = await client.GetAsync("/api/system-map-studio/systems?url=https://studio.local/"))
+            {
+                Assert.Equal(HttpStatusCode.OK, discResp.StatusCode);
+                var discJson = await discResp.Content.ReadFromJsonAsync<JsonElement>();
+                Assert.True(discJson.GetProperty("available").GetBoolean());
+                Assert.Equal("sbe", discJson.GetProperty("systems")[0].GetProperty("slug").GetString());
+            }
+
+            // POST creates project with System Map settings
+            int projectId;
+            using (var postResp = await client.PostAsJsonAsync("/api/projects", new
+            {
+                name = "Mapped Board",
+                systemMapStudioUrl = "https://studio.local/",
+                systemMapSlug = "  sbe  ",
+                systemMapSourcePath = "https://cdn.example.org/fallback.js"
+            }))
+            {
+                Assert.Equal(HttpStatusCode.Created, postResp.StatusCode);
+                var created = await postResp.Content.ReadFromJsonAsync<JsonElement>();
+                projectId = created.GetProperty("id").GetInt32();
+                Assert.Equal("https://studio.local", created.GetProperty("systemMapStudioUrl").GetString());
+                Assert.Equal("sbe", created.GetProperty("systemMapSlug").GetString());
+                Assert.Equal("https://cdn.example.org/fallback.js", created.GetProperty("systemMapSourcePath").GetString());
+            }
+
+            // Export capabilities read live Studio bundle
+            using (var capsResp = await client.GetAsync($"/api/projects/{projectId}/export-plan/capabilities"))
+            {
+                Assert.Equal(HttpStatusCode.OK, capsResp.StatusCode);
+                var capsJson = await capsResp.Content.ReadFromJsonAsync<JsonElement>();
+                Assert.True(capsJson.GetProperty("hasSystemMap").GetBoolean());
+                Assert.Equal("studio", capsJson.GetProperty("systemMapSourceKind").GetString());
+                Assert.Equal("System Map Studio (sbe)", capsJson.GetProperty("systemMapSourceDisplay").GetString());
+            }
+
+            // GET /api/projects, /api/projects/{id}, /context, and MCP tools expose settings
+            using (var getResp = await client.GetAsync($"/api/projects/{projectId}/context"))
+            {
+                Assert.Equal(HttpStatusCode.OK, getResp.StatusCode);
+                var ctxProj = (await getResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("project");
+                Assert.Equal("https://studio.local", ctxProj.GetProperty("systemMapStudioUrl").GetString());
+                Assert.Equal("sbe", ctxProj.GetProperty("systemMapSlug").GetString());
+            }
+
+            var mcpSummary = Assert.Single(await KanbanMcpTools.ListProjects(factory), p => p.Id == projectId);
+            Assert.Equal("https://studio.local", mcpSummary.SystemMapStudioUrl);
+            Assert.Equal("sbe", mcpSummary.SystemMapSlug);
+            Assert.Equal("https://cdn.example.org/fallback.js", mcpSummary.SystemMapSourcePath);
+
+            var mcpCtx = await KanbanMcpTools.GetProjectContext(factory, projectId);
+            Assert.Equal("https://studio.local", mcpCtx.SystemMapStudioUrl);
+            Assert.Equal("sbe", mcpCtx.SystemMapSlug);
+
+            // Partial PUT preserves omitted System Map settings (#203)
+            using (var renameResp = await client.PutAsJsonAsync($"/api/projects/{projectId}", new { name = "Mapped Board v2" }))
+            {
+                Assert.Equal(HttpStatusCode.OK, renameResp.StatusCode);
+                var updated = await renameResp.Content.ReadFromJsonAsync<JsonElement>();
+                Assert.Equal("https://studio.local", updated.GetProperty("systemMapStudioUrl").GetString());
+                Assert.Equal("sbe", updated.GetProperty("systemMapSlug").GetString());
+                Assert.Equal("https://cdn.example.org/fallback.js", updated.GetProperty("systemMapSourcePath").GetString());
+            }
+
+            // Whitespace clears System Map settings back to null
+            using (var clearResp = await client.PutAsJsonAsync($"/api/projects/{projectId}", new
+            {
+                name = "Mapped Board v2",
+                systemMapStudioUrl = " ",
+                systemMapSlug = "",
+                systemMapSourcePath = "   "
+            }))
+            {
+                Assert.Equal(HttpStatusCode.OK, clearResp.StatusCode);
+                var cleared = await clearResp.Content.ReadFromJsonAsync<JsonElement>();
+                Assert.Equal(JsonValueKind.Null, cleared.GetProperty("systemMapStudioUrl").ValueKind);
+                Assert.Equal(JsonValueKind.Null, cleared.GetProperty("systemMapSlug").ValueKind);
+                Assert.Equal(JsonValueKind.Null, cleared.GetProperty("systemMapSourcePath").ValueKind);
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(storageRoot))
+                Directory.Delete(storageRoot, recursive: true);
+        }
+    }
+
+    private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => Task.FromResult(responder(request));
+    }
+
+    private sealed class StubHttpClientFactory(HttpMessageHandler handler) : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => new(handler, disposeHandler: false);
     }
 
     private sealed class StubPdfRenderer : IHeadlessPdfRenderer

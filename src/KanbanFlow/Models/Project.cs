@@ -8,6 +8,12 @@ public class Project
     public string? Goals { get; set; }
     public string? Readme { get; set; }
     public string? LocalDocsRootPath { get; set; }
+    /// <summary>Optional base URL of a System Map Studio instance (e.g., <c>http://127.0.0.1:5130</c>).</summary>
+    public string? SystemMapStudioUrl { get; set; }
+    /// <summary>Optional System Map Studio system slug (e.g., <c>sbe</c>) for live bundle export.</summary>
+    public string? SystemMapSlug { get; set; }
+    /// <summary>Optional custom server file/folder path or direct HTTP/HTTPS URL to a system map data file.</summary>
+    public string? SystemMapSourcePath { get; set; }
     /// <summary>Optional short display name of the project's source repository (e.g., <c>owner/repo</c>).</summary>
     public string? RepositoryName { get; set; }
     /// <summary>Optional clickable HTTP/HTTPS URL of the project's source repository.</summary>

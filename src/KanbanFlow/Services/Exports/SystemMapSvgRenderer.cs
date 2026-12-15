@@ -212,34 +212,37 @@ public static class SystemMapSvgRenderer
         }
 
         // Highlights (e.g. "YET TO BE BUILT" or "TARGET MODE")
-        foreach (var hl in view.Highlights)
+        if (view.Highlights is not null)
         {
-            var color = NormalizeHexColor(hl.Color, "#ea580c");
-            var fillOp = Fmt(hl.FillOpacity ?? 0.065);
-            var hlLabel = executiveMode ? (hl.ExecutiveLabel ?? hl.Label) : hl.Label;
-            sb.Append("  <g>\n");
-            if (!string.IsNullOrWhiteSpace(hl.Path))
+            foreach (var hl in view.Highlights)
             {
-                sb.Append(CultureInfo.InvariantCulture,
-                    $"    <path d=\"{Esc(hl.Path)}\" fill=\"{Esc(color)}\" fill-opacity=\"{fillOp}\" stroke=\"{Esc(color)}\" stroke-width=\"2.5\" stroke-dasharray=\"9,5\" />\n");
-            }
-            else if (hl.X.HasValue && hl.Y.HasValue && hl.W.HasValue && hl.H.HasValue)
-            {
-                sb.Append(CultureInfo.InvariantCulture,
-                    $"    <rect x=\"{Fmt(hl.X.Value)}\" y=\"{Fmt(hl.Y.Value)}\" width=\"{Fmt(hl.W.Value)}\" height=\"{Fmt(hl.H.Value)}\" rx=\"16\" fill=\"{Esc(color)}\" fill-opacity=\"{fillOp}\" stroke=\"{Esc(color)}\" stroke-width=\"2.5\" stroke-dasharray=\"9,5\" />\n");
-            }
+                var color = NormalizeHexColor(hl.Color, "#ea580c");
+                var fillOp = Fmt(hl.FillOpacity ?? 0.065);
+                var hlLabel = executiveMode ? (hl.ExecutiveLabel ?? hl.Label) : hl.Label;
+                sb.Append("  <g>\n");
+                if (!string.IsNullOrWhiteSpace(hl.Path))
+                {
+                    sb.Append(CultureInfo.InvariantCulture,
+                        $"    <path d=\"{Esc(hl.Path)}\" fill=\"{Esc(color)}\" fill-opacity=\"{fillOp}\" stroke=\"{Esc(color)}\" stroke-width=\"2.5\" stroke-dasharray=\"9,5\" />\n");
+                }
+                else if (hl.X.HasValue && hl.Y.HasValue && hl.W.HasValue && hl.H.HasValue)
+                {
+                    sb.Append(CultureInfo.InvariantCulture,
+                        $"    <rect x=\"{Fmt(hl.X.Value)}\" y=\"{Fmt(hl.Y.Value)}\" width=\"{Fmt(hl.W.Value)}\" height=\"{Fmt(hl.H.Value)}\" rx=\"16\" fill=\"{Esc(color)}\" fill-opacity=\"{fillOp}\" stroke=\"{Esc(color)}\" stroke-width=\"2.5\" stroke-dasharray=\"9,5\" />\n");
+                }
 
-            if (!string.IsNullOrWhiteSpace(hlLabel))
-            {
-                var bw = Math.Max(hl.BadgeW ?? 180, hlLabel!.Length * 6.4 + 26);
-                var bx = hl.BadgeX ?? ((hl.X ?? 0) + 18);
-                var by = hl.BadgeY ?? ((hl.Y ?? 0) - 12);
-                sb.Append(CultureInfo.InvariantCulture,
-                    $"    <rect x=\"{Fmt(bx)}\" y=\"{Fmt(by)}\" width=\"{Fmt(bw)}\" height=\"24\" rx=\"12\" fill=\"{Esc(color)}\" />\n");
-                sb.Append(CultureInfo.InvariantCulture,
-                    $"    <text x=\"{Fmt(bx + bw / 2)}\" y=\"{Fmt(by + 16)}\" fill=\"#ffffff\" font-family=\"Segoe UI, Arial, sans-serif\" font-size=\"11\" font-weight=\"700\" text-anchor=\"middle\">{Esc(hlLabel)}</text>\n");
+                if (!string.IsNullOrWhiteSpace(hlLabel))
+                {
+                    var bw = Math.Max(hl.BadgeW ?? 180, hlLabel!.Length * 6.4 + 26);
+                    var bx = hl.BadgeX ?? ((hl.X ?? 0) + 18);
+                    var by = hl.BadgeY ?? ((hl.Y ?? 0) - 12);
+                    sb.Append(CultureInfo.InvariantCulture,
+                        $"    <rect x=\"{Fmt(bx)}\" y=\"{Fmt(by)}\" width=\"{Fmt(bw)}\" height=\"24\" rx=\"12\" fill=\"{Esc(color)}\" />\n");
+                    sb.Append(CultureInfo.InvariantCulture,
+                        $"    <text x=\"{Fmt(bx + bw / 2)}\" y=\"{Fmt(by + 16)}\" fill=\"#ffffff\" font-family=\"Segoe UI, Arial, sans-serif\" font-size=\"11\" font-weight=\"700\" text-anchor=\"middle\">{Esc(hlLabel)}</text>\n");
+                }
+                sb.Append("  </g>\n");
             }
-            sb.Append("  </g>\n");
         }
 
         // Edges + optional edge labels

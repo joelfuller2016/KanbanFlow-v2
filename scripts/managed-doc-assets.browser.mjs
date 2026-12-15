@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
+import http from "node:http";
 
-function buildSyntheticMapScript(stamp) {
-  const payload = {
+function buildSyntheticMapPayload(prefix, stamp, extraExecSummary) {
+  return {
     statusMeta: {
       Live: { bg: "#10b98122", fg: "#10b981" },
       Planned: { bg: "#94a3b822", fg: "#94a3b8" },
@@ -30,18 +31,19 @@ function buildSyntheticMapScript(stamp) {
             sub: "Dev environment",
           },
         ],
-        highlights: [],
+        highlights: null,
         nodes: [
           {
             id: "env-dev-web",
             zone: "zone-dev",
             x: 40,
             y: 60,
-            title: `webapp-e2e-dev-${stamp}`,
+            title: `${prefix}-node-${stamp}`,
             sub: "App Service",
             type: "Web App",
             status: "Live",
             summary: "E2E managed map node.",
+            extra: extraExecSummary ? { executiveSummary: extraExecSummary } : undefined,
           },
         ],
         edges: [],
@@ -71,7 +73,7 @@ function buildSyntheticMapScript(stamp) {
             zone: "zone-db",
             x: 40,
             y: 60,
-            title: `db-e2e-dev-${stamp}`,
+            title: `${prefix}-db-${stamp}`,
             sub: "SQL Database",
             type: "SQL DB",
             status: "Live",
@@ -82,7 +84,49 @@ function buildSyntheticMapScript(stamp) {
       },
     },
   };
+}
+
+function buildSyntheticMapScript(stamp, prefix = "webapp-e2e-dev") {
+  const payload = buildSyntheticMapPayload(prefix, stamp);
   return `window.SYSTEM_MAP_DATA = ${JSON.stringify(payload, null, 2)};\n`;
+}
+
+async function startStubStudioServer(stamp) {
+  const studioBundle = buildSyntheticMapPayload("studio-e2e", stamp, "Studio E2E executive summary text");
+  const customScript = buildSyntheticMapScript(stamp, "custom-url");
+  const server = http.createServer((req, res) => {
+    const reqPath = (req.url || "/").split("?")[0];
+    if (reqPath === "/api/systems") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify([
+        {
+          slug: "sbe-e2e",
+          title: "SBE Studio Live",
+          subtitle: "E2E Stub Studio",
+          viewCount: 2,
+          nodeCount: 2,
+          revision: 7,
+        },
+      ]));
+      return;
+    }
+    if (reqPath === "/api/systems/sbe-e2e/bundle") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify(studioBundle));
+      return;
+    }
+    if (reqPath === "/custom/custom-map-data.js") {
+      res.writeHead(200, { "content-type": "application/javascript" });
+      res.end(customScript);
+      return;
+    }
+    res.writeHead(404);
+    res.end("Not found");
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const addr = server.address();
+  return { server, baseUrl: `http://127.0.0.1:${addr.port}` };
 }
 
 export async function verifyManagedDocAssetsAndExportMap(page, api, clickUntil) {
@@ -107,6 +151,8 @@ export async function verifyManagedDocAssetsAndExportMap(page, api, clickUntil) 
     name: `Managed Assets E2E ${stamp}`,
     description: "Verify uploaded wiki assets and system map export without LocalDocsRootPath.",
   });
+
+  const stubStudio = await startStubStudioServer(stamp);
 
   try {
     const feature = await api("POST", `/api/projects/${project.id}/features`, {
@@ -149,12 +195,74 @@ export async function verifyManagedDocAssetsAndExportMap(page, api, clickUntil) 
     await page.getByRole("button", { name: "Delete asset Documentation/architecture/architecture-note.md" }).click();
     await page.getByTestId("wiki-assets-empty").waitFor({ state: "visible" });
 
-    // 2. Open Export Plan modal & upload a synthetic *-map-data.js without LocalDocsRootPath
+    // 2. Export modal: connect live System Map Studio URL + discover system slug + verify hydrated SVG/executive copy
     await clickUntil(() => page.getByTestId("export-plan-button").click(), page.getByTestId("export-plan-modal"));
     const statusBadge = page.getByTestId("export-sysmap-status-badge");
     await statusBadge.waitFor({ state: "visible" });
     assert.equal((await statusBadge.innerText()).trim(), "Not Configured");
     assert.equal(await page.getByTestId("export-opt-system-map").isDisabled(), true);
+
+    await page.getByTestId("export-map-config-panel").waitFor({ state: "visible" });
+    await page.getByTestId("export-sysmap-studio-url").fill(stubStudio.baseUrl);
+    await page.getByTestId("export-sysmap-discover-button").click();
+    const slugSelect = page.getByTestId("export-sysmap-slug-select");
+    await slugSelect.waitFor({ state: "visible" });
+    await slugSelect.selectOption("sbe-e2e");
+    await page.waitForFunction(
+      () => document.querySelector('[data-testid="export-sysmap-slug"]')?.value === "sbe-e2e",
+    );
+    assert.equal(await page.getByTestId("export-sysmap-slug").inputValue(), "sbe-e2e");
+
+    await page.getByTestId("export-sysmap-save-button").click();
+    await page.waitForFunction(
+      () => document.querySelector('[data-testid="export-sysmap-status-badge"]')?.textContent?.trim() === "Map Data Connected",
+    );
+    const sourceInfo = await page.getByTestId("export-sysmap-source-info").innerText();
+    assert.match(sourceInfo, /System Map Studio \(sbe-e2e\)/);
+    assert.equal(await page.getByTestId("export-opt-system-map").isEnabled(), true);
+    assert.equal(await page.getByTestId("export-opt-system-map").isChecked(), true);
+
+    const studioPreviewHref = await page.getByTestId("export-preview-link").getAttribute("href");
+    assert.ok(studioPreviewHref && studioPreviewHref.includes("systemMap=true"), `Expected systemMap=true: ${studioPreviewHref}`);
+    const studioHtml = await (await fetch(`${origin}${studioPreviewHref}`)).text();
+    assert.ok(studioHtml.includes("<svg"), "Expected SVG diagram from Studio bundle");
+    assert.ok(studioHtml.includes(`studio-e2e-node-${stamp}`), "Expected Studio node in exported HTML");
+    assert.ok(studioHtml.includes(`studio-e2e-db-${stamp}`), "Expected Studio DB migration node in exported HTML");
+    assert.ok(studioHtml.includes("Studio E2E executive summary text"), "Expected Extra executiveSummary hydrated in HTML");
+
+    await page.getByTestId("export-plan-close-button").click();
+    await page.getByTestId("export-plan-modal").waitFor({ state: "hidden" });
+
+    // 3. Project Settings (EditItemModal): inspect Studio config, switch to Custom remote URL, verify export
+    if (!(await page.getByTestId("project-settings-button").isVisible())) {
+      await clickUntil(() => page.getByTestId("toggle-project-header-menu-button").click(), page.getByTestId("project-settings-button"));
+    }
+    await clickUntil(() => page.getByTestId("project-settings-button").click(), page.getByTestId("project-system-map-settings"));
+    assert.equal(await page.getByTestId("edit-project-sysmap-studio-url").inputValue(), stubStudio.baseUrl);
+    assert.equal(await page.getByTestId("edit-project-sysmap-slug").inputValue(), "sbe-e2e");
+
+    await page.getByTestId("edit-project-sysmap-studio-url").fill("");
+    await page.getByTestId("edit-project-sysmap-slug").fill("");
+    await page.getByTestId("edit-project-sysmap-source-path").fill(`${stubStudio.baseUrl}/custom/custom-map-data.js`);
+    await page.getByTestId("edit-item-save-button").click();
+    await page.getByTestId("edit-item-modal").waitFor({ state: "hidden" });
+
+    await clickUntil(() => page.getByTestId("export-plan-button").click(), page.getByTestId("export-plan-modal"));
+    await page.waitForFunction(
+      () => document.querySelector('[data-testid="export-sysmap-status-badge"]')?.textContent?.trim() === "Map Data Connected",
+    );
+    const customSourceInfo = await page.getByTestId("export-sysmap-source-info").innerText();
+    assert.match(customSourceInfo, /Remote URL/);
+    const customPreviewHref = await page.getByTestId("export-preview-link").getAttribute("href");
+    const customHtml = await (await fetch(`${origin}${customPreviewHref}`)).text();
+    assert.ok(customHtml.includes(`custom-url-node-${stamp}`), "Expected custom URL map node in exported HTML");
+
+    // 4. Clear configured source -> upload *-map-data.js fallback -> verify uploaded asset export
+    await page.getByTestId("export-configure-map-button").click();
+    await page.getByTestId("export-sysmap-clear-button").click();
+    await page.waitForFunction(
+      () => document.querySelector('[data-testid="export-sysmap-status-badge"]')?.textContent?.trim() === "Not Configured",
+    );
 
     await page.getByTestId("export-upload-map-input").setInputFiles({
       name: "sbe-map-data.js",
@@ -166,8 +274,8 @@ export async function verifyManagedDocAssetsAndExportMap(page, api, clickUntil) 
       () => document.querySelector('[data-testid="export-sysmap-status-badge"]')?.textContent?.trim() === "Map Data Connected",
     );
     await page.getByTestId("export-map-upload-status").waitFor({ state: "visible" });
-    assert.equal(await page.getByTestId("export-opt-system-map").isDisabled(), false);
-    assert.equal(await page.getByTestId("export-opt-system-map").isChecked(), true);
+    const uploadSourceInfo = await page.getByTestId("export-sysmap-source-info").innerText();
+    assert.match(uploadSourceInfo, /Uploaded file \(data\/sbe-map-data\.js\)/);
 
     const previewHref = await page.getByTestId("export-preview-link").getAttribute("href");
     assert.ok(previewHref && previewHref.includes("systemMap=true"), `Expected systemMap=true in preview href: ${previewHref}`);
@@ -175,8 +283,8 @@ export async function verifyManagedDocAssetsAndExportMap(page, api, clickUntil) 
     assert.equal(exportResp.status, 200);
     const exportHtml = await exportResp.text();
     assert.ok(exportHtml.includes("<svg"), "Expected SVG diagram in exported HTML");
-    assert.ok(exportHtml.includes(`webapp-e2e-dev-${stamp}`), "Expected main diagram node in exported HTML");
-    assert.ok(exportHtml.includes(`db-e2e-dev-${stamp}`), "Expected DB migration node in exported HTML");
+    assert.ok(exportHtml.includes(`webapp-e2e-dev-node-${stamp}`), "Expected uploaded map node in exported HTML");
+    assert.ok(exportHtml.includes(`webapp-e2e-dev-db-${stamp}`), "Expected uploaded DB migration node in exported HTML");
 
     await page.getByTestId("export-plan-close-button").click();
     await page.getByTestId("export-plan-modal").waitFor({ state: "hidden" });
@@ -186,6 +294,7 @@ export async function verifyManagedDocAssetsAndExportMap(page, api, clickUntil) 
     page.off("console", onConsole);
     page.off("pageerror", onPageError);
     page.off("response", onResponse);
+    await new Promise((resolve) => stubStudio.server.close(resolve));
     await api("DELETE", `/api/projects/${project.id}`).catch(() => {});
   }
 }
