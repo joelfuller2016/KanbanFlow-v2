@@ -833,6 +833,7 @@ else
     HistoryRefreshToken="historyRefreshToken"
     AllFeatures="project?.Features?.ToList()"
     InitialName="@editModalName"
+    InitialExecutiveSummary="@editModalExecutiveSummary"
     InitialDescription="@editModalDescription"
     InitialGoals="@editModalGoals"
     InitialReadme="@editModalReadme"
@@ -1154,6 +1155,7 @@ else
     private int? editModalFeatureId;
     private int? editModalTaskId;
     private string? editModalName;
+    private string? editModalExecutiveSummary;
     private string? editModalDescription;
     private string? editModalGoals;
     private string? editModalReadme;
@@ -1902,6 +1904,7 @@ else
         editModalTaskId = null;
         editModalExternalLinks = [];
         editModalName = project.Name;
+        editModalExecutiveSummary = null;
         editModalDescription = project.Description;
         editModalGoals = project.Goals;
         editModalReadme = project.Readme;
@@ -1974,6 +1977,7 @@ else
         editModalTaskId = null;
         editModalExternalLinks = [];
         editModalName = feature.Name;
+        editModalExecutiveSummary = null;
         editModalDescription = feature.Description;
         editModalParentFeatureId = feature.ParentFeatureId.HasValue ? feature.ParentFeatureId.Value : 0;
         editModalOpen = true;
@@ -1986,6 +1990,7 @@ else
         editModalTaskId = task.Id;
         editModalExternalLinks = task.ExternalLinks.ToList();
         editModalName = task.Name;
+        editModalExecutiveSummary = task.ExecutiveSummary;
         editModalDescription = task.Description;
         editModalTaskFeatureId = task.FeatureId;
         editModalStatus = (int)task.Status;

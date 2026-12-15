@@ -30,6 +30,20 @@
                     <input id="edit-item-name" type="text" class="form-control" data-dialog-autofocus="true" @bind="editName" @bind:event="oninput" />
                 </div>
 
+                @if (EditMode == EditItemType.Task)
+                {
+                    <div class="mb-3">
+                        <label class="form-label small text-muted mb-1" for="edit-item-executive-summary">Short Summary (Project Plan, optional)</label>
+                        <textarea id="edit-item-executive-summary"
+                                  class="form-control form-control-sm"
+                                  rows="2"
+                                  maxlength="@KanbanFlow.Services.TaskService.MaxExecutiveSummaryLength"
+                                  data-testid="edit-item-executive-summary"
+                                  placeholder="1–2 plain-English sentences exported to Executive Project Plans..."
+                                  @bind="editExecutiveSummary"></textarea>
+                    </div>
+                }
+
                 @* Task description (#357). The SAME component TaskDetailPanel uses — read mode
                    renders markdown, one click swaps in the raw source. Deliberately not forked:
                    two copies is how this codebase ended up with two different clocks (#306).
@@ -434,6 +448,7 @@
 
     // Pre-populated values
     [Parameter] public string? InitialName { get; set; }
+    [Parameter] public string? InitialExecutiveSummary { get; set; }
     [Parameter] public string? InitialDescription { get; set; }
     [Parameter] public string? InitialGoals { get; set; }
     [Parameter] public string? InitialReadme { get; set; }
@@ -461,6 +476,7 @@
     [Parameter] public EventCallback OnSaved { get; set; }
 
     private string? editName;
+    private string? editExecutiveSummary;
     private string? editDescription;
     private string? editGoals;
     private string? editReadme;
@@ -522,6 +538,7 @@
         if (IsOpen && (!wasOpen || EditTaskId != lastOpenedTaskId))
         {
             editName = InitialName;
+            editExecutiveSummary = InitialExecutiveSummary;
             editDescription = InitialDescription;
             editGoals = InitialGoals;
             editReadme = InitialReadme;
@@ -785,6 +802,8 @@
                     // the same TaskUpdated / TaskStatusChanged audit events (and StatusChange
                     // comment) as the REST/MCP surfaces — instead of a silent SaveChanges
                     // bypass (#88). UpdateAsync handles the CompletedAt invariant internally.
+                    var trimmedSummary = string.IsNullOrWhiteSpace(editExecutiveSummary) ? null : editExecutiveSummary.Trim();
+                    var clearSummary = trimmedSummary is null && !string.IsNullOrWhiteSpace(InitialExecutiveSummary);
                     await TaskService.UpdateAsync(EditTaskId.Value, new TaskUpdate(
                         Name: editName,
                         Description: editDescription,
@@ -792,7 +811,9 @@
                         Priority: (TaskPriority)editPriority,
                         Assignee: editAssignee,
                         CompletionOrder: parsedCompletionOrder,
-                        ClearCompletionOrder: clearCompletionOrder), actor: "User");
+                        ClearCompletionOrder: clearCompletionOrder,
+                        ExecutiveSummary: trimmedSummary,
+                        ClearExecutiveSummary: clearSummary), actor: "User");
                     // Feature moves are a separate audit concern (TaskFeatureChanged) with a
                     // cross-project guard; no-op when the feature is unchanged.
                     await TaskService.ReassignToFeatureAsync(EditTaskId.Value, editFeatureId, actor: "User");

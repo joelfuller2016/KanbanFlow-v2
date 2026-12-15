@@ -287,6 +287,51 @@ public static class SchemaPatcher
     }
 
     /// <summary>
+    /// Ensure the optional <c>ExecutiveSummary</c> column on <c>Tasks</c> exists on
+    /// pre-existing SQLite databases. Idempotent no-op on non-SQLite providers and patched DBs.
+    /// </summary>
+    public static void EnsureTaskExecutiveSummaryColumn(AppDbContext db)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+
+        if (!db.Database.IsSqlite())
+            return;
+
+        db.Database.OpenConnection();
+        Exception? patchException = null;
+        try
+        {
+            EnsureTaskExecutiveSummaryColumn(db.Database.GetDbConnection());
+        }
+        catch (Exception ex)
+        {
+            patchException = ex;
+            throw;
+        }
+        finally
+        {
+            try
+            {
+                db.Database.CloseConnection();
+            }
+            catch when (patchException is not null)
+            {
+                // Preserve the patch failure; cleanup is best-effort only on failure path.
+            }
+        }
+    }
+
+    /// <summary>Connection-level worker for <see cref="EnsureTaskExecutiveSummaryColumn(AppDbContext)"/>.</summary>
+    public static void EnsureTaskExecutiveSummaryColumn(DbConnection connection)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+
+        using var transaction = connection.BeginTransaction();
+        AddColumnIfMissing(connection, transaction, "Tasks", "ExecutiveSummary", "TEXT NULL");
+        transaction.Commit();
+    }
+
+    /// <summary>
     /// Ensure the memory data model tables (<c>MemoryNodes</c>, <c>Observations</c>,
     /// <c>MemoryRelations</c>) and their indexes exist, and canonicalize legacy project scope keys
     /// with attributed audits. No-op on non-SQLite providers. Opens and closes the context connection.

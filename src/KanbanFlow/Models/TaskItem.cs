@@ -6,6 +6,11 @@ public class TaskItem
     public int FeatureId { get; set; }
     public int? ParentTaskId { get; set; }
     public required string Name { get; set; }
+    /// <summary>
+    /// Optional short non-technical summary (max 1000 chars) written for leadership and
+    /// exported into Project Plan reports ahead of detailed technical descriptions.
+    /// </summary>
+    public string? ExecutiveSummary { get; set; }
     public string? Description { get; set; }
     public WorkStatus Status { get; set; } = WorkStatus.Backlog;
     public TaskPriority Priority { get; set; } = TaskPriority.Low;

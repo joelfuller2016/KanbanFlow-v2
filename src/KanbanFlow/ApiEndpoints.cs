@@ -282,6 +282,7 @@ public static class ApiEndpoints
                     task.ParentTaskId,
                     FeatureName = feature.Name,
                     task.Name,
+                    task.ExecutiveSummary,
                     task.Description,
                     Status = task.Status.ToString(),
                     Priority = task.Priority.ToString(),
@@ -492,6 +493,7 @@ public static class ApiEndpoints
                     ranked.Task.FeatureId,
                     FeatureName = ranked.Task.Feature.Name,
                     ranked.Task.Name,
+                    ranked.Task.ExecutiveSummary,
                     ranked.Task.Description,
                     Status = ranked.Task.Status.ToString(),
                     Priority = ranked.Task.Priority.ToString(),
@@ -518,6 +520,7 @@ public static class ApiEndpoints
                     x.Task.FeatureId,
                     FeatureName = x.Task.Feature.Name,
                     x.Task.Name,
+                    x.Task.ExecutiveSummary,
                     Status = x.Task.Status.ToString(),
                     Priority = x.Task.Priority.ToString(),
                     IsBlocked = true,
@@ -2418,6 +2421,7 @@ public static class ApiEndpoints
                     {
                         t.Id,
                         t.Name,
+                        t.ExecutiveSummary,
                         Status = t.Status.ToString(),
                         Priority = t.Priority.ToString(),
                         t.Assignee,
@@ -2640,6 +2644,7 @@ public static class ApiEndpoints
                 t.ParentTaskId,
                 FeatureName = t.Feature.Name,
                 t.Name,
+                t.ExecutiveSummary,
                 t.Description,
                 Status = t.Status.ToString(),
                 Priority = t.Priority.ToString(),
@@ -2690,6 +2695,7 @@ public static class ApiEndpoints
                             t.ParentTaskId,
                             FeatureName = t.Feature.Name,
                             t.Name,
+                            t.ExecutiveSummary,
                             t.Description,
                             Status = t.Status.ToString(),
                             Priority = t.Priority.ToString(),
@@ -2698,6 +2704,7 @@ public static class ApiEndpoints
                             t.ClaimedAt,
                             t.SortOrder,
                             t.CompletionOrder,
+                            t.StoryPoints,
                             t.CreatedAt,
                             t.UpdatedAt,
                             t.CompletedAt,
@@ -2735,6 +2742,7 @@ public static class ApiEndpoints
                 task.ParentTaskId,
                 FeatureName = task.Feature.Name,
                 task.Name,
+                task.ExecutiveSummary,
                 task.Description,
                 Status = task.Status.ToString(),
                 Priority = task.Priority.ToString(),
@@ -2743,6 +2751,7 @@ public static class ApiEndpoints
                 task.ClaimedAt,
                 task.SortOrder,
                 task.CompletionOrder,
+                task.StoryPoints,
                 task.CreatedAt,
                 task.UpdatedAt,
                 task.CompletedAt,
@@ -2913,6 +2922,7 @@ public static class ApiEndpoints
                     task.Id,
                     task.FeatureId,
                     task.Name,
+                    task.ExecutiveSummary,
                     task.Description,
                     Status = task.Status.ToString(),
                     Priority = task.Priority.ToString(),
@@ -3002,7 +3012,8 @@ public static class ApiEndpoints
                     CompletionOrder: dto.CompletionOrder,
                     ParentTaskId: dto.ParentTaskId,
                     StoryPoints: dto.StoryPoints,
-                    CompletedAt: dto.CompletedAt);
+                    CompletedAt: dto.CompletedAt,
+                    ExecutiveSummary: dto.ExecutiveSummary);
                 var task = await taskSvc.CreateAsync(create, dto.Actor, ct);
 
                 return Results.Created($"/api/tasks/{task.Id}", new
@@ -3011,6 +3022,7 @@ public static class ApiEndpoints
                     task.FeatureId,
                     task.ParentTaskId,
                     task.Name,
+                    task.ExecutiveSummary,
                     task.Description,
                     Status = task.Status.ToString(),
                     Priority = task.Priority.ToString(),
@@ -3088,7 +3100,8 @@ public static class ApiEndpoints
                     SortOrder: dto.SortOrder,
                     CompletionOrder: dto.CompletionOrder,
                     ParentTaskId: parentTaskId,
-                    StoryPoints: dto.StoryPoints), dto.Actor, ct);
+                    StoryPoints: dto.StoryPoints,
+                    ExecutiveSummary: dto.ExecutiveSummary), dto.Actor, ct);
 
                 return Results.Created($"/api/tasks/{task.Id}", new
                 {
@@ -3096,6 +3109,7 @@ public static class ApiEndpoints
                     task.FeatureId,
                     task.ParentTaskId,
                     task.Name,
+                    task.ExecutiveSummary,
                     task.Description,
                     Status = task.Status.ToString(),
                     Priority = task.Priority.ToString(),
@@ -3218,7 +3232,9 @@ public static class ApiEndpoints
                     ClearParentTask: dto.ClearParentTask,
                     StoryPoints: dto.StoryPoints,
                     ClearStoryPoints: dto.ClearStoryPoints,
-                    CompletedAt: dto.CompletedAt);
+                    CompletedAt: dto.CompletedAt,
+                    ExecutiveSummary: dto.ExecutiveSummary,
+                    ClearExecutiveSummary: dto.ClearExecutiveSummary);
                 var task = await taskSvc.UpdateAsync(id, update, dto.Actor, ct);
 
                 return Results.Ok(new
@@ -3227,6 +3243,7 @@ public static class ApiEndpoints
                     task.FeatureId,
                     task.ParentTaskId,
                     task.Name,
+                    task.ExecutiveSummary,
                     task.Description,
                     Status = task.Status.ToString(),
                     Priority = task.Priority.ToString(),
@@ -4705,7 +4722,9 @@ public static class ApiEndpoints
     {
         t.Id,
         t.FeatureId,
+        t.ParentTaskId,
         t.Name,
+        t.ExecutiveSummary,
         t.Description,
         Status = t.Status.ToString(),
         Priority = t.Priority.ToString(),
@@ -5455,7 +5474,9 @@ public record TaskDto(
     bool ClearParentTask = false,
     int? StoryPoints = null,
     bool ClearStoryPoints = false,
-    DateTime? CompletedAt = null);
+    DateTime? CompletedAt = null,
+    string? ExecutiveSummary = null,
+    bool ClearExecutiveSummary = false);
 
 public sealed record UpdateAttachmentDto(
     bool? IsInline = null,

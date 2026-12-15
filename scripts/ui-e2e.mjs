@@ -19,6 +19,7 @@ import { projectSkipNavigation } from "./project-skip-navigation.browser.mjs";
 import { verifyWorkspaceFeatures } from "./kf-workspace-features.browser.mjs";
 import { verifyManagedDocAssetsAndExportMap } from "./managed-doc-assets.browser.mjs";
 import { verifyIdeaPriorityCanBeCleared } from "./idea-clear-priority.browser.mjs";
+import { verifyTaskExecutiveSummary } from "./task-executive-summary.browser.mjs";
 import { spawn, spawnSync, execSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
@@ -1014,6 +1015,8 @@ async function main() {
       () => verifyWorkspaceFeatures(page, api, clickUntil));
     await test("Managed project doc assets and system map export upload work without LocalDocsRootPath (#639)",
       () => verifyManagedDocAssetsAndExportMap(page, api, clickUntil));
+    await test("Short non-technical ExecutiveSummary edits in panel/modal and exports cleanly (#641)",
+      () => verifyTaskExecutiveSummary(page, api, clickUntil));
 
     // ── Scenario A: create a project through the Home "New Project" modal ──
     const modalProjectName = `E2E Modal ${stamp}`;

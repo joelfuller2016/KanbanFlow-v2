@@ -745,7 +745,10 @@ public sealed class ProjectPlanReportBuilder(IMarkdownRenderer markdownRenderer)
                 {
                     var step = completionRanks.GetValueOrDefault(item.Blocker.Id, 0);
                     var stepPrefix = step > 0 ? $"<strong>Step {step}</strong> — " : "";
-                    sb.Append($"<li>{stepPrefix}{Esc(item.Blocker.Name)}<br /><small style=\"color: var(--muted);\">{item.UnlocksCount} downstream item{(item.UnlocksCount == 1 ? "" : "s")} depend on this step · Owner: {Esc(item.Blocker.Assignee ?? "Unassigned")} · {FormatHumanStatus(item.Blocker.Status)}</small></li>");
+                    var blockerSummary = options.IncludePlainSummaries && !string.IsNullOrWhiteSpace(item.Blocker.ExecutiveSummary)
+                        ? $"<div style=\"color: #374151; font-size: 8.2pt; margin-top: 2px;\">{Esc(item.Blocker.ExecutiveSummary.Trim())}</div>"
+                        : string.Empty;
+                    sb.Append($"<li>{stepPrefix}{Esc(item.Blocker.Name)}{blockerSummary}<br /><small style=\"color: var(--muted);\">{item.UnlocksCount} downstream item{(item.UnlocksCount == 1 ? "" : "s")} depend on this step · Owner: {Esc(item.Blocker.Assignee ?? "Unassigned")} · {FormatHumanStatus(item.Blocker.Status)}</small></li>");
                 }
             }
             sb.Append("</ul></div>\n");
@@ -762,7 +765,10 @@ public sealed class ProjectPlanReportBuilder(IMarkdownRenderer markdownRenderer)
                     var step = completionRanks.GetValueOrDefault(rec.Task.Id, 0);
                     var stepPrefix = step > 0 ? $"<strong>Step {step}</strong> — " : "";
                     var readiness = rec.Task.Status == WorkStatus.InProgress ? "Currently underway" : "Ready to proceed";
-                    sb.Append($"<li>{stepPrefix}{Esc(rec.Task.Name)}<br /><small style=\"color: var(--muted);\">{readiness} · Owner: {Esc(rec.Task.Assignee ?? "Unassigned")}</small></li>");
+                    var actionSummary = options.IncludePlainSummaries && !string.IsNullOrWhiteSpace(rec.Task.ExecutiveSummary)
+                        ? $"<div style=\"color: #374151; font-size: 8.2pt; margin-top: 2px;\">{Esc(rec.Task.ExecutiveSummary.Trim())}</div>"
+                        : string.Empty;
+                    sb.Append($"<li>{stepPrefix}{Esc(rec.Task.Name)}{actionSummary}<br /><small style=\"color: var(--muted);\">{readiness} · Owner: {Esc(rec.Task.Assignee ?? "Unassigned")}</small></li>");
                 }
             }
             sb.Append("</ul></div>\n");
@@ -981,20 +987,24 @@ public sealed class ProjectPlanReportBuilder(IMarkdownRenderer markdownRenderer)
         if (!options.ShowTaskDetailsRow)
             return string.Empty;
 
+        var hasExecutiveSummary = !string.IsNullOrWhiteSpace(task.ExecutiveSummary);
         var parsed = ReportDescriptionParser.Split(task.Description);
+        var plainSummaryMarkdown = hasExecutiveSummary
+            ? task.ExecutiveSummary!.Trim()
+            : parsed.OverviewMarkdown;
         var parts = new StringBuilder();
 
-        if (options.IncludePlainSummaries && !string.IsNullOrWhiteSpace(parsed.OverviewMarkdown))
+        if (options.IncludePlainSummaries && !string.IsNullOrWhiteSpace(plainSummaryMarkdown))
         {
-            parts.Append("<div class=\"task-overview\">");
-            parts.Append(markdownRenderer.RenderToSafeHtml(parsed.OverviewMarkdown));
+            parts.Append($"<div class=\"task-overview\" data-testid=\"report-task-summary-{task.Id}\">");
+            parts.Append(markdownRenderer.RenderToSafeHtml(plainSummaryMarkdown));
             parts.Append("</div>");
         }
 
         if (options.IncludeDescriptions)
         {
             var techMarkdown = parsed.TechnicalDetailsMarkdown;
-            if (string.IsNullOrWhiteSpace(techMarkdown) && !options.IncludePlainSummaries)
+            if (string.IsNullOrWhiteSpace(techMarkdown) && (hasExecutiveSummary || !options.IncludePlainSummaries))
                 techMarkdown = task.Description;
 
             if (!string.IsNullOrWhiteSpace(techMarkdown))
@@ -1012,7 +1022,7 @@ public sealed class ProjectPlanReportBuilder(IMarkdownRenderer markdownRenderer)
             if (hasChildTasks)
             {
                 var visited = new HashSet<int> { task.Id };
-                AppendChildTaskBullets(parts, directChildTasks!, childTasksByParent, visited, options.IsExecutiveMode);
+                AppendChildTaskBullets(parts, directChildTasks!, childTasksByParent, visited, options.IsExecutiveMode, options.IncludePlainSummaries);
             }
             foreach (var sub in task.Subtasks.OrderBy(s => s.SortOrder).ThenBy(s => s.Id))
             {
@@ -1039,7 +1049,8 @@ public sealed class ProjectPlanReportBuilder(IMarkdownRenderer markdownRenderer)
         List<TaskItem> children,
         IReadOnlyDictionary<int, List<TaskItem>> childTasksByParent,
         HashSet<int> visited,
-        bool executiveMode)
+        bool executiveMode,
+        bool includePlainSummaries)
     {
         foreach (var child in children)
         {
@@ -1048,11 +1059,14 @@ public sealed class ProjectPlanReportBuilder(IMarkdownRenderer markdownRenderer)
 
             var mark = child.Status == WorkStatus.Done ? "x" : " ";
             var suffix = executiveMode ? "" : $" <small style=\"color: var(--muted);\">({FormatHumanStatus(child.Status)})</small>";
-            parts.Append($"<li>[{mark}] {Esc(child.Name)}{suffix}");
+            var childSummaryHtml = includePlainSummaries && !string.IsNullOrWhiteSpace(child.ExecutiveSummary)
+                ? $"<div style=\"color: var(--muted); font-size: 8pt; margin-top: 1px;\">{Esc(child.ExecutiveSummary.Trim())}</div>"
+                : string.Empty;
+            parts.Append($"<li>[{mark}] {Esc(child.Name)}{suffix}{childSummaryHtml}");
             if (childTasksByParent.TryGetValue(child.Id, out var grandChildren) && grandChildren.Count > 0)
             {
                 parts.Append("<ul>");
-                AppendChildTaskBullets(parts, grandChildren, childTasksByParent, visited, executiveMode);
+                AppendChildTaskBullets(parts, grandChildren, childTasksByParent, visited, executiveMode, includePlainSummaries);
                 parts.Append("</ul>");
             }
             parts.Append("</li>");
