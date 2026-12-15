@@ -441,12 +441,12 @@ public static class KanbanMcpTools
     /// so a crashed agent cannot park work permanently.
     /// </summary>
     [McpServerTool(Name = "get_next_tasks")]
-    [Description("Recommend what to work on next in a project: not-done tasks, excluding any blocked by incomplete dependencies, priority-sorted (Critical first), de-prioritising tasks claimed by other actors. Each result includes a human-readable reason. This is the project's 'direction' primitive.")]
+    [Description("Recommend unfinished, unblocked project tasks by priority (Critical first), de-prioritising only tasks with fresh claims held by other actors. Claims past their TTL rank as available, and each result includes the reason.")]
     public static async Task<IReadOnlyList<NextTask>> GetNextTasks(
         IDbContextFactory<AppDbContext> dbFactory,
         ClaimTtlSetting claimTtlSetting,
         [Description("The project id.")] int projectId,
-        [Description("Optional actor label; tasks claimed by a different actor are de-prioritised.")] string? actor = null,
+        [Description("Optional actor label. Only fresh claims held by a different actor are de-prioritised.")] string? actor = null,
         [Description("Maximum results (default 5, clamped to 1-50).")] int limit = 5,
         CancellationToken cancellationToken = default)
     {
@@ -678,7 +678,7 @@ public static class KanbanMcpTools
     }
 
     [McpServerTool(Name = "claim_task")]
-    [Description("Claim a task for an actor through the audit-aware service layer (no HTTP hop). Audit behavior: a new claim writes TaskClaimed; a fresh same-actor renewal writes no event; an expired same-actor renewal writes TaskClaimRenewed; takeover of a stale claim writes TaskClaimStolen. Claim before starting work so other agents skip it. Re-claiming by the same actor RENEWS the claim: call it periodically during long work to keep the lease alive, or the claim expires at the TTL and another agent may take the task over.")]
+    [Description("Claim a task for an actor through the audit-aware service layer (no HTTP hop). Audit behavior: a new claim writes TaskClaimed; a fresh same-actor renewal writes a TaskClaimHeartbeat event; an expired same-actor renewal writes TaskClaimRenewed; takeover of a stale claim writes TaskClaimStolen. Claim before starting work so other agents skip it. Re-claiming by the same actor RENEWS the claim: call it periodically during long work to keep the lease alive, or the claim expires at the TTL and another agent may take the task over.")]
     public static async Task<TaskClaimResult> ClaimTask(
         ITaskService taskService,
         [Description("The task id to claim.")] int taskId,
@@ -699,7 +699,7 @@ public static class KanbanMcpTools
         catch (TaskClaimConflictException ex)
         {
             throw new McpException(
-                $"Task {taskId} is already claimed by {ex.ClaimedBy}. Ask {ex.ClaimedBy} to release it, or work a different task.");
+                $"Task {taskId} has a fresh claim held by {ex.ClaimedBy}. Retry claim_task once the claim has passed its configured TTL.");
         }
         catch (ValidationException ex)
         {
@@ -708,7 +708,7 @@ public static class KanbanMcpTools
     }
 
     [McpServerTool(Name = "release_task")]
-    [Description("Release a task you previously claimed through the audit-aware service layer (writes a TaskReleased activity event; no HTTP hop). Clears the claim so other actors can pick it up.")]
+    [Description("Release a task you previously claimed so other actors can pick it up. An actual release records a TaskReleased activity event. An already unclaimed task needs no change.")]
     public static async Task<TaskClaimResult> ReleaseTask(
         ITaskService taskService,
         [Description("The task id to release.")] int taskId,
@@ -721,7 +721,7 @@ public static class KanbanMcpTools
                 taskId, string.IsNullOrWhiteSpace(actor) ? DefaultActor : actor.Trim(), cancellationToken);
             return new TaskClaimResult(
                 released.Id, released.Name, released.ClaimedBy, released.ClaimedAt,
-                "Task released; audit event recorded.");
+                "Task is unclaimed.");
         }
         catch (TaskNotFoundException)
         {
@@ -731,6 +731,10 @@ public static class KanbanMcpTools
         {
             throw new McpException(
                 $"Task {taskId} is claimed by {ex.ClaimedBy}, not by the releasing actor. Only {ex.ClaimedBy} can release it.");
+        }
+        catch (TaskClaimStateChangedException ex)
+        {
+            throw new McpException(ex.Message);
         }
         catch (ValidationException ex)
         {
@@ -1441,23 +1445,23 @@ public static class KanbanMcpTools
         IReadOnlyList<MemoryHit> hits;
         try
         {
-            hits = await memorySearch.SearchAsync(MemoryScope.Agent, key, query, k, opts: null, cancellationToken);
+            hits = await memorySearch.SearchAsync(MemoryScope.Agent, key, query, k,
+                new RetrievalOptions { RequireQuerySignal = true }, cancellationToken);
         }
         catch (ValidationException ex)
         {
             throw new McpException(ex.Message);
         }
 
-        // The hybrid retrieval ranks EVERY candidate (recency/usefulness are query-independent), but
-        // the official contract returns MATCHING entities. Keep only hits carrying a query-driven
-        // signal — a keyword (BM25) or vector (cosine) rank — in their ranked order, best first.
-        // Resolution is id-targeted (uncapped ListAsync + per-id reads), so a match is never
-        // silently dropped by the read_graph cap (Copilot review, PR #259); the ContainsKey guard
-        // only drops a hit whose node was retired between the search and this read.
+        // The search has already limited the results to query matches. Resolve them through the
+        // uncapped list in rank order, skipping nodes retired between the two reads.
+        if (hits.Count == 0)
+            return new KnowledgeGraph([], []);
+
         var byId = (await memoryService.ListAsync(MemoryScope.Agent, key, type: null, includeSuperseded: false, cancellationToken))
             .ToDictionary(n => n.Id);
         var matched = hits
-            .Where(h => (h.KeywordRank is not null || h.VectorRank is not null) && byId.ContainsKey(h.Id))
+            .Where(h => byId.ContainsKey(h.Id))
             .Select(h => byId[h.Id])
             .ToList();
 

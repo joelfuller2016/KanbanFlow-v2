@@ -13,9 +13,10 @@
 // task's status and identity-anchored order. These tests drive a real drag (mouse events) AND
 // the done-checkbox path — both re-group the card into the destination column.
 
-import { chromium } from "playwright";
+import { projectOutlineStaleTarget } from "./project-outline-stale-target.browser.mjs";
+import { projectRequirementLinks } from "./project-requirement-links.browser.mjs";
 import { projectSkipNavigation } from "./project-skip-navigation.browser.mjs";
-import { spawn, execSync } from "node:child_process";
+import { spawn, spawnSync, execSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { mkdtempSync, rmSync } from "node:fs";
 import path from "node:path";
@@ -575,7 +576,25 @@ async function focusFirstInDialog(page, modalSelector) {
 async function startApp() {
   if (process.env.SKIP_BUILD !== "1") {
     log("Building app (worktree)...");
-    execSync(`dotnet build "${csproj}" -c Debug --nologo`, { stdio: "inherit" });
+    const build = spawnSync("dotnet", ["build", csproj, "-c", "Debug", "--nologo"], {
+      encoding: "utf8",
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    const stdout = build.stdout ?? "";
+    const stderr = build.stderr ?? "";
+    const locked = build.status !== 0 &&
+      /\bMSB302[167]\b[^\r\n]*(?:being used by another process|file is locked by:|text file busy)/i.test(stdout + "\n" + stderr);
+    // Keep the final MSBuild errors and lock owner while dropping repeated copy warnings.
+    const diagnostics = output => locked
+      ? output.replace(/^.*\bwarning MSB3026\b[^\r\n]*(?:\r?\n|$)/gim, "")
+      : output;
+    process.stdout.write(diagnostics(stdout));
+    process.stderr.write(diagnostics(stderr));
+    if (build.error) throw new Error("Could not run dotnet build.", { cause: build.error });
+    if (locked) {
+      throw new Error("Build output is locked. Stop the app running from this checkout or run the tests in a separate git worktree.");
+    }
+    if (build.status !== 0) throw new Error(`dotnet build failed (${build.signal ?? `exit ${build.status}`}).`);
   }
   tempDbDir = mkdtempSync(path.join(os.tmpdir(), "kf-uie2e-"));
   const dbPath = path.join(tempDbDir, "ui-e2e.db");
@@ -678,12 +697,19 @@ function stopApp() {
 }
 
 async function main() {
+  const { chromium } = await import("playwright").catch(error => {
+    if (error?.code === "ERR_MODULE_NOT_FOUND") {
+      throw new Error("Playwright dependencies are unavailable. Run npm ci first.", { cause: error });
+    }
+    throw error;
+  });
   await startApp();
   const browser = await chromium.launch();
-  const page = await browser.newPage();
-  page.setDefaultTimeout(15000);
+  let completed = false;
 
   try {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(15000);
     const stamp = Date.now();
 
     // ── Regression guard (#312): clickUntil must not re-click an opener it has already opened ──
@@ -967,6 +993,11 @@ async function main() {
 
     await test("Project keyboard bypass reaches search and cards without traversing the outline (#482)",
       () => projectSkipNavigation(page, api));
+
+    await test("Show in outline explains when its task was removed (#446)",
+      () => projectOutlineStaleTarget(page, api));
+    await test("Requirement links have a readable and accessible separator (#447)",
+      () => projectRequirementLinks(page, api, clickUntil));
 
     // ── Scenario A: create a project through the Home "New Project" modal ──
     const modalProjectName = `E2E Modal ${stamp}`;
@@ -2270,7 +2301,7 @@ async function main() {
 
     const ideaTitle = `E2E Idea ${stamp}`;
     const ideaTag = `e2etag${stamp}`;
-    await test("New-idea modal creates a card", async () => {
+    await test("New-idea modal persists the selected priority", async () => {
       await clickUntil(
         () => page.locator('[data-testid="new-idea-button"]').click(),
         page.locator("#idea-title"),
@@ -2278,10 +2309,13 @@ async function main() {
       await page.locator("#idea-title").fill(ideaTitle);
       await page.locator("#idea-body").fill("captured via e2e");
       await page.locator("#idea-tags").fill(ideaTag);
-      await page.locator('[data-testid="idea-priority-select"]').selectOption(String(2)); // High
+      await page.getByTestId("idea-priority-select").selectOption({ label: "High" });
       await page.locator('[data-testid="idea-save-button"]').click();
       // the new card appears in the grid with that title
       await page.getByText(ideaTitle, { exact: true }).waitFor({ state: "visible" });
+      const saved = (await api("GET", `/api/ideas?q=${encodeURIComponent(ideaTitle)}`))
+        .find((idea) => idea.title === ideaTitle);
+      assert(saved?.priority === "High", `expected saved priority High, got ${saved?.priority}`);
     });
 
     // Resolve the created idea's id via the REST surface so we can target its card precisely.
@@ -2290,7 +2324,7 @@ async function main() {
     assert(createdIdea, "created idea not found via API");
 
     const ideaTitleEdited = `${ideaTitle} (edited)`;
-    await test("Editing an idea updates its card title", async () => {
+    await test("Editing an idea persists the selected title, status, and priority", async () => {
       await clickUntil(
         () => page.locator(`[data-testid="idea-card-menu-${createdIdea.id}"]`).click(),
         page.locator(`[data-testid="idea-card-edit-${createdIdea.id}"]`),
@@ -2298,9 +2332,110 @@ async function main() {
       await page.locator(`[data-testid="idea-card-edit-${createdIdea.id}"]`).click();
       await page.locator("#idea-title").waitFor({ state: "visible" });
       await page.locator("#idea-title").fill(ideaTitleEdited);
-      await page.locator('[data-testid="idea-status-select"]').selectOption(String(1)); // Triaging
+      await page.getByTestId("idea-status-select").selectOption({ label: "Triaging" });
+      await page.getByTestId("idea-priority-select").selectOption({ label: "Critical" });
       await page.locator('[data-testid="idea-save-button"]').click();
+      await page.getByTestId("idea-modal").waitFor({ state: "hidden" });
       await page.getByText(ideaTitleEdited, { exact: true }).waitFor({ state: "visible" });
+      const saved = await api("GET", `/api/ideas/${createdIdea.id}`);
+      assert(saved.status === "Triaging", `expected saved status Triaging, got ${saved.status}`);
+      assert(saved.priority === "Critical", `expected saved priority Critical, got ${saved.priority}`);
+    });
+
+    await test("The Ideas status select filters rendered cards and restores them with All statuses", async () => {
+      const other = await api("POST", "/api/ideas", { title: `E2E status filter ${stamp}` });
+      const newCard = page.getByTestId(`idea-card-${other.id}`);
+      const triaging = page.getByTestId(`idea-card-${createdIdea.id}`);
+      const filter = page.getByTestId("idea-status-filter");
+      try {
+        await page.goto(`${baseUrl}/ideas/board`);
+        await triaging.waitFor({ state: "visible" });
+        await newCard.waitFor({ state: "visible" });
+        // The board is prerendered. Repeat the selection until the interactive circuit removes the New card.
+        for (let attempt = 0; attempt < 3 && await newCard.isVisible(); attempt++) {
+          await filter.selectOption({ label: "All statuses" });
+          await filter.selectOption({ label: "Triaging" });
+          await newCard.waitFor({ state: "detached", timeout: 1500 }).catch(() => {});
+        }
+        await newCard.waitFor({ state: "detached" });
+        await triaging.waitFor({ state: "visible" });
+        assert(!await page.getByTestId("idea-load-error").isVisible(), "the status filter rendered an error");
+        await filter.selectOption({ label: "All statuses" });
+        await newCard.waitFor({ state: "visible" });
+        await triaging.waitFor({ state: "visible" });
+      } finally {
+        await api("DELETE", `/api/ideas/${other.id}`);
+      }
+    });
+
+    await test("An invalid status value falls back to All statuses and the circuit keeps working", async () => {
+      const other = await api("POST", "/api/ideas", { title: `E2E invalid status ${stamp}` });
+      const newCard = page.getByTestId(`idea-card-${other.id}`);
+      const triaging = page.getByTestId(`idea-card-${createdIdea.id}`);
+      const filter = page.getByTestId("idea-status-filter");
+      try {
+        await page.goto(`${baseUrl}/ideas/board`);
+        await triaging.waitFor({ state: "visible" });
+        await newCard.waitFor({ state: "visible" });
+        // Wait for the interactive circuit to attach before dispatching the invalid value.
+        for (let attempt = 0; attempt < 3 && await newCard.isVisible(); attempt++) {
+          await filter.selectOption({ label: "All statuses" });
+          await filter.selectOption({ label: "Triaging" });
+          await newCard.waitFor({ state: "detached", timeout: 1500 }).catch(() => {});
+        }
+        await newCard.waitFor({ state: "detached" });
+        // Inject a real option with a non-numeric value while Triaging is active so that ONLY
+        // falling back to All statuses makes newCard visible again without restarting the circuit.
+        // "999" with no matching <option> causes the browser to clear the selection to "" before the
+        // event fires, which exercises the IsNullOrWhiteSpace guard only — not Enum.TryParse (#472).
+        await filter.evaluate((el) => {
+          const opt = document.createElement("option");
+          opt.value = "not-a-number";
+          el.appendChild(opt);
+          el.value = "not-a-number";
+          el.dispatchEvent(new Event("change", { bubbles: true }));
+          el.removeChild(opt);
+        });
+        // Guard falls back to null (All statuses): both cards appear, no error or circuit fault.
+        await triaging.waitFor({ state: "visible" });
+        await newCard.waitFor({ state: "visible" });
+        assert(!await page.locator("#components-reconnect-modal").isVisible(), "invalid status value faulted the SignalR circuit");
+        assert(!await page.getByTestId("idea-load-error").isVisible(), "invalid status value rendered an error");
+        // The circuit must remain operational: selecting Triaging should still filter.
+        for (let attempt = 0; attempt < 3 && await newCard.isVisible(); attempt++) {
+          await filter.selectOption({ label: "Triaging" });
+          await newCard.waitFor({ state: "detached", timeout: 1500 }).catch(() => {});
+        }
+        await newCard.waitFor({ state: "detached" });
+        await triaging.waitFor({ state: "visible" });
+      } finally {
+        await api("DELETE", `/api/ideas/${other.id}`);
+      }
+    });
+
+    await test("An idea edited elsewhere renders a save error and preserves the newer card", async () => {
+      const other = await api("POST", "/api/ideas", { title: `E2E stale idea ${stamp}` });
+      const modal = page.getByTestId("idea-modal");
+      try {
+        await page.goto(`${baseUrl}/ideas/board`);
+        const edit = page.getByTestId(`idea-card-edit-${other.id}`);
+        await clickUntil(() => page.getByTestId(`idea-card-menu-${other.id}`).click(), edit);
+        await edit.click();
+        const save = modal.getByTestId("idea-save-button");
+        await save.waitFor({ state: "visible" });
+        await page.waitForFunction(() => !document.querySelector('[data-testid="idea-save-button"]').disabled);
+        await modal.getByTestId("idea-priority-select").selectOption({ label: "High" });
+        const otherTitle = `${other.title} revised`;
+        await api("PATCH", `/api/ideas/${other.id}`, { title: otherTitle, expectedWorkflowVersion: other.workflowVersion });
+        await save.click();
+        const error = modal.getByRole("alert").filter({ hasText: "This idea was modified by another client. Reload before saving again." });
+        await error.waitFor({ state: "visible" });
+        const saved = await api("GET", `/api/ideas/${other.id}`);
+        assert(saved.title === otherTitle && saved.priority == null, "the stale modal overwrote the newer card");
+      } finally {
+        if (await modal.isVisible()) await modal.getByTestId("idea-cancel-button").click();
+        await api("DELETE", `/api/ideas/${other.id}`);
+      }
     });
 
     await test("Tag filter narrows the list to the matching idea", async () => {
@@ -4207,20 +4342,33 @@ async function main() {
     for (const i of leftoverIdeas.filter((i) => i.title.includes(String(stamp)))) {
       await api("DELETE", `/api/ideas/${i.id}`).catch(() => {});
     }
+    completed = true;
   } finally {
-    await browser.close();
+    try {
+      await browser.close();
+    } catch (error) {
+      if (completed) throw error;
+      console.error("UI e2e browser cleanup error:", error);
+    }
   }
 }
 
-main()
-  .then(() => {
-    const failed = results.filter((r) => !r.ok);
-    log(`\nUI e2e: ${results.length - failed.length}/${results.length} passed`);
-    stopApp();
-    process.exit(failed.length === 0 ? 0 : 1);
-  })
-  .catch((err) => {
-    log(`\nUI e2e harness error: ${err.stack || err.message}`);
-    stopApp();
-    process.exit(1);
-  });
+let outcome = "passed";
+let exitCode;
+try {
+  await main();
+  exitCode = results.some(result => !result.ok) ? 1 : 0;
+} catch (error) {
+  console.error("UI e2e harness error:", error);
+  const reason = (error?.message ?? String(error)).split(/\r?\n/).find(line => line.trim());
+  outcome = `— HARNESS FAILED: ${reason?.trim() || "Unknown error"}`;
+  exitCode = 1;
+} finally {
+  stopApp();
+}
+const passed = results.filter(result => result.ok).length;
+// Piped streams may still have queued data. Flush both before exiting even if a
+// failed teardown left a child handle open.
+await new Promise(resolve => process.stderr.write("", resolve));
+await new Promise(resolve => process.stdout.write(`\nUI e2e: ${passed}/${results.length} ${outcome}\n`, resolve));
+process.exit(exitCode);

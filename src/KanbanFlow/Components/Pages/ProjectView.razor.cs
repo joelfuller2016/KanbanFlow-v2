@@ -11,6 +11,9 @@ public partial class ProjectView
     private int outlineRevealRequest;
     private bool outlineFocusSelection;
     private bool outlineSortablesRefreshPending;
+    private bool outlineRevealUnavailable;
+    private bool outlineRevealFocusPending;
+    private int outlineActionGeneration;
 
     private OutlineItem? CurrentOutlineItem => outlineHistoryIndex >= 0 &&
         OutlineItemExists(outlineHistory[outlineHistoryIndex]) ? outlineHistory[outlineHistoryIndex] : null;
@@ -26,6 +29,9 @@ public partial class ProjectView
     private void SelectOutlineItem(OutlineItem item)
     {
         if (!OutlineItemExists(item)) return;
+        outlineActionGeneration++;
+        outlineRevealUnavailable = false;
+        outlineRevealFocusPending = false;
         if (CurrentOutlineItem != item)
         {
             outlineHistory.RemoveRange(outlineHistoryIndex + 1, outlineHistory.Count - outlineHistoryIndex - 1);
@@ -48,6 +54,7 @@ public partial class ProjectView
     {
         var index = FindOutlineHistoryIndex(direction);
         if (index < 0) return;
+        outlineActionGeneration++;
         outlineHistoryIndex = index;
         // Keep keyboard focus on the header button so repeated navigation stays easy.
         RevealOutlineItem(outlineHistory[index]);
@@ -91,12 +98,27 @@ public partial class ProjectView
     private async Task ShowInOutline()
     {
         // The panel releases its focus trap before invoking this callback.
-        await OnDetailClose();
+        var selection = CurrentOutlineItem;
+        var projectId = Id;
+        var actionGen = outlineActionGeneration;
+        await OnDetailClose(returnFocus: false);
+        if (_cts.IsCancellationRequested || Id != projectId || outlineActionGeneration != actionGen || detailPanelOpen) return;
+        if (selection is not { } item || !OutlineItemExists(item))
+        {
+            outlineOpen = false;
+            outlineRevealUnavailable = true;
+            outlineRevealFocusPending = true;
+            return;
+        }
+        if (CurrentOutlineItem != item) return;
+
+        outlineRevealUnavailable = false;
         pendingDetailFocusReturnTaskId = null;
         outlineCollapsed = false;
         outlineOpen = true;
         await PersistSidebarStateAsync();
-        if (CurrentOutlineItem is { } item) RevealOutlineItem(item, focus: true);
+        if (_cts.IsCancellationRequested || Id != projectId || outlineActionGeneration != actionGen || detailPanelOpen || outlineCollapsed || CurrentOutlineItem != item) return;
+        RevealOutlineItem(item, focus: true);
     }
 
     private void OpenOutlineTask(TaskItem task)

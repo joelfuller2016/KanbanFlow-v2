@@ -14,7 +14,7 @@
 | | |
 |---|---|
 | **Stack** | .NET 10 · Blazor Server · SQLite (EF Core 10) · Minimal APIs · Node 18+ for the MCP wrapper |
-| **Surfaces** | 8 UI routes · 103 REST operations · 60 native MCP tools · 79 Node-wrapper MCP tools (REST and MCP measured in a disposable app, November 22, 2026) |
+| **Surfaces** | 8 UI routes · 106 REST operations · 60 native MCP tools · 79 Node-wrapper MCP tools (REST and MCP measured in a disposable app, November 26, 2026) |
 | **Sync** | GitHub → board projection, plus one explicit additive board → GitHub issue-create path. Preview is the default; live create requires `--allow-write --task <id>` and a durable journal. No edit/close/delete path — see [Who owns what](#who-owns-what) |
 | **Tests** | Post-merge follow-up: 2,182 xUnit · 444 script unit · current targeted browser and HTTP/native/stdio checks; earlier 16-suite/restart receipts remain source-pinned — [all local, no CI](#deliberate-non-features) |
 | **Runs at** | `http://127.0.0.1:5123` — localhost only, no auth, no Docker, no cloud |
@@ -140,7 +140,7 @@ flowchart LR
     subgraph OUT["surfaces over the same graph"]
         direction TB
         UI["Blazor UI<br/>/ · /project/{id} · /ideas · /memory"]
-        REST["REST · 103 operations"]
+        REST["REST · 106 operations"]
         MCP["MCP · 60 native / 79 wrapper"]
     end
 
@@ -264,7 +264,7 @@ The single most useful table here. Before you edit a field, know which side wins
 | Task **status** | **Shared** | Verified GitHub closures move cards to `Done` once board completion checks pass. A blocked closure or an open issue linked to a `Done` card is reported as drift |
 | Task **feature** (milestone) | **GitHub** | An issue's milestone change moves the task via `PATCH /api/tasks/{id}/feature` (`syncTasks()`) |
 | Task **description** | **GitHub on import, board after import** | Creation stores the full issue body. Recovery restores recognizable incomplete legacy imports and retains differing board text. |
-| **Comments** | **GitHub, append-only** | Issue comments, PR conversation, PR reviews, and inline `file:line` comments are appended, deduped by node id. Board-authored comments are never pushed |
+| **Comments** | **GitHub, append-only** | Issue comments, plus conversation, reviews, and inline `file:line` comments from every linked open PR, are appended and deduplicated by node ID per task. A PR that closes several issues contributes its discussion to each issue's task. Board-authored comments are never pushed |
 | **`ActivityEvent`** | **Derived** | Written by the service layer as a side effect of task writes. Never read from or sent to GitHub |
 | `TaskDependency` (DAG) | **Board** | No GitHub representation. Authored by you and by agents |
 | `AcceptanceCriterion` | **Board** | No GitHub representation |
@@ -303,7 +303,7 @@ that assumes otherwise will be wrong.
 | **Assignees are not synchronised** | GitHub assignees are read once, only to infer `InProgress` on create (`deriveStatus()`). `TaskItem.Assignee` is never populated from GitHub |
 | **Labels collapse to one priority** | The first matching severity label becomes `TaskItem.Priority`. Every other label survives only as text inside the description block — there is no label entity, and no filtering by label on the board |
 | **Comment edits, deletions, and reactions are never reconciled** | Dedupe is by GitHub node id; an id already seen is skipped forever. An edited GitHub comment keeps its original mirrored text, and a deleted one stays on the board |
-| **PR comments on a PR that closes no issue are dropped** | With no `Closes #n` there is no task to attach them to. They are counted and reported, never silently discarded |
+| **PR discussions require a linked issue in the sync** | Comments from open PRs that close no issue in the selected import are counted and reported. New task descriptions and repairs of incomplete imports list all linked open PRs in PR-number order. Existing complete cards refresh recognized PR links after a complete source read and a match against the saved description, preserving the rest of the text. |
 | **Large discussions require extra reads** | Sync fetches inline review comments through the paginated GitHub API. It also fetches all pages of issue comments, PR conversation comments, or PR reviews when a list result reaches 100 entries. A discussion read failure gives sync a nonzero exit code |
 | **Fetches are capped per list** | `GH_PAGE_LIMIT` defaults to `2000` (`KANBANFLOW_GH_PAGE_LIMIT` overrides it). Hitting the cap is a hard failure, not a warning — a count derived from a partial read is worse than no count |
 | **No general board → GitHub editing** | The only outbound path creates one issue after `--allow-write --task`. Titles/bodies/status/comments of existing issues are never written back; no issue is closed or deleted |
@@ -705,14 +705,14 @@ the same comment stream and history.
 
 [Issue #277](https://github.com/joelfuller2016/KanbanFlow-v2/issues/277) exists because this
 README under-reported its own surface. REST and MCP counts below were measured against the
-November 22 combined workflow/workspace application. UI inventories were checked in source;
+November 26 application with the leaf entity GET routes. UI inventories were checked in source;
 test receipts retain their execution dates and do not imply a new full browser run.
 
 | Surface | Count | Command that produced it |
 |---|---:|---|
-| REST operations (app) | 98 | [Run the inventory below](#reproduce-surface-counts): `rest.application` |
+| REST operations (app) | 101 | [Run the inventory below](#reproduce-surface-counts): `rest.application` |
 | REST operations (admin) | 5 | [Run the inventory below](#reproduce-surface-counts): `rest.admin` |
-| **REST operations total** | **103** | [Run the inventory below](#reproduce-surface-counts): `rest.total` |
+| **REST operations total** | **106** | [Run the inventory below](#reproduce-surface-counts): `rest.total` |
 | Native MCP tools (`POST /mcp`) | 60 | [Actual native `tools/list`](#reproduce-surface-counts): `nativeMcpTools` |
 | Node-wrapper MCP tools | 79 | [Actual stdio `tools/list`](#reproduce-surface-counts): `stdioMcpTools` |
 | Blazor routes | 8 | `rg '^@page' src/KanbanFlow/Components` includes the gallery, preserved `/ideas/board` and `/ideas/workspace/{Kind}/{SourceId:int}` |
@@ -738,9 +738,9 @@ operations, separating `/api/admin/` from other `/api/` routes. See the
 Historical inventory corrections from the original README revision: **53 → 60** endpoints (both memory
 endpoints and `GET /api/tasks/{id}/context` were missing from the route list entirely);
 **41 → 50** wrapper tools; native tool count stated for the first time (**24**); in-app suite
-**40 → 56**; and `GET /api/subtasks/{id}`, `GET /api/acceptance-criteria/{id}`,
-`GET /api/requirements/{id}` were listed as existing — **they do not exist**. The route map in
-[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#rest-surface) now marks them.
+**40 → 56**. The original README also listed three leaf entity GET routes before they existed.
+Subtasks, acceptance criteria and requirements now support GET by ID at the `Location` returned
+by their respective create endpoints. See the [REST route map](docs/ARCHITECTURE.md#leaf-entities).
 
 Also corrected: `#82`, `#83`, `#85`, `#88`, and `#89` were all cited as open/broken. All five
 are **closed**, and the code enforces what they asked for.
@@ -864,8 +864,8 @@ dotnet test tests/KanbanFlow.Tests/KanbanFlow.Tests.csproj # all xUnit tests; da
 ```
 
 ```bash
-node ./scripts/smoke-mcp.mjs 1          # MCP tool surface — needs the app running on :5123
-npm run test:mcp                        # stdio framing A/B + the MCP smoke suite
+node ./scripts/smoke-mcp.mjs 2          # use an explicit project ID on the disposable app
+npm run test:mcp                        # stdio framing A/B + smoke against the lowest available project ID
 npm run test:scripts                    # node:test units, including local Git/HTTP child
                                         # fixtures. No configured live app is required.
                                         # An optional live GitHub issue/label read runs when
@@ -874,6 +874,9 @@ npm run test:scripts                    # node:test units, including local Git/H
 npm run test:ui                         # Playwright e2e — builds, boots an isolated instance
                                         # (fixed port 5198 + throwaway DB), drives chromium, tears down
 ```
+
+Set `KANBANFLOW_API_URL` to an app running with a disposable copy of the seed database before
+running the MCP smoke suite. The suite creates temporary test records and cleans them up.
 
 > **`test:ui` binds a fixed port (`5198`).** Two concurrent runs — two agents, or you and an
 > agent — share that port but get *separate* throwaway databases, so one run's API calls land on

@@ -448,3 +448,14 @@ test("stdio create_project and update_project forward repositoryName and reposit
     assert.equal(requests[1].body.repositoryUrl, "https://github.com/owner/updated");
   });
 });
+
+test("stdio claim_task advertises renewal, expiry, and audited takeover", async () => {
+  await withTransport(500, undefined, async (rpc, requests) => {
+    const claim = await toolDescription(rpc, "claim_task");
+    assert.match(claim.description, /renew/i);
+    assert.match(claim.description, /fresh claim/i);
+    assert.match(claim.description, /\bTTL\b/);
+    assert.match(claim.description, /TaskClaimStolen/);
+    assert.deepEqual(requests, []);
+  });
+});
