@@ -475,7 +475,7 @@ public static class KanbanMcpTools
     }
 
     [McpServerTool(Name = "release_task")]
-    [Description("Release a task you previously claimed through the audit-aware service layer (writes a TaskReleased activity event; no HTTP hop). Clears the claim so other actors can pick it up.")]
+    [Description("Release a task you previously claimed so other actors can pick it up. An actual release records a TaskReleased activity event. An already unclaimed task needs no change.")]
     public static async Task<TaskClaimResult> ReleaseTask(
         ITaskService taskService,
         [Description("The task id to release.")] int taskId,
@@ -488,7 +488,7 @@ public static class KanbanMcpTools
                 taskId, string.IsNullOrWhiteSpace(actor) ? DefaultActor : actor.Trim(), cancellationToken);
             return new TaskClaimResult(
                 released.Id, released.Name, released.ClaimedBy, released.ClaimedAt,
-                "Task released; audit event recorded.");
+                "Task is unclaimed.");
         }
         catch (TaskNotFoundException)
         {
@@ -498,6 +498,10 @@ public static class KanbanMcpTools
         {
             throw new McpException(
                 $"Task {taskId} is claimed by {ex.ClaimedBy}, not by the releasing actor. Only {ex.ClaimedBy} can release it.");
+        }
+        catch (TaskClaimStateChangedException ex)
+        {
+            throw new McpException(ex.Message);
         }
         catch (ValidationException ex)
         {
@@ -1208,23 +1212,23 @@ public static class KanbanMcpTools
         IReadOnlyList<MemoryHit> hits;
         try
         {
-            hits = await memorySearch.SearchAsync(MemoryScope.Agent, key, query, k, opts: null, cancellationToken);
+            hits = await memorySearch.SearchAsync(MemoryScope.Agent, key, query, k,
+                new RetrievalOptions { RequireQuerySignal = true }, cancellationToken);
         }
         catch (ValidationException ex)
         {
             throw new McpException(ex.Message);
         }
 
-        // The hybrid retrieval ranks EVERY candidate (recency/usefulness are query-independent), but
-        // the official contract returns MATCHING entities. Keep only hits carrying a query-driven
-        // signal — a keyword (BM25) or vector (cosine) rank — in their ranked order, best first.
-        // Resolution is id-targeted (uncapped ListAsync + per-id reads), so a match is never
-        // silently dropped by the read_graph cap (Copilot review, PR #259); the ContainsKey guard
-        // only drops a hit whose node was retired between the search and this read.
+        // The search has already limited the results to query matches. Resolve them through the
+        // uncapped list in rank order, skipping nodes retired between the two reads.
+        if (hits.Count == 0)
+            return new KnowledgeGraph([], []);
+
         var byId = (await memoryService.ListAsync(MemoryScope.Agent, key, type: null, includeSuperseded: false, cancellationToken))
             .ToDictionary(n => n.Id);
         var matched = hits
-            .Where(h => (h.KeywordRank is not null || h.VectorRank is not null) && byId.ContainsKey(h.Id))
+            .Where(h => byId.ContainsKey(h.Id))
             .Select(h => byId[h.Id])
             .ToList();
 
