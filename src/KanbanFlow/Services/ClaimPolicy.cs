@@ -45,6 +45,11 @@ public sealed record ClaimTtlSetting
 /// </remarks>
 public static class ClaimPolicy
 {
+    /// <summary>Compare a stored claim with a trimmed actor label using ordinal case equivalence.</summary>
+    /// <remarks>Actor labels retain their Unicode normalization form.</remarks>
+    internal static bool IsSameActor(string? claimedBy, string? trimmedActor) =>
+        trimmedActor is not null && string.Equals(claimedBy, trimmedActor, StringComparison.OrdinalIgnoreCase);
+
     /// <summary>Default time-to-live for a claim before another actor may take it over.</summary>
     /// <remarks>
     /// 24 hours: long enough that a slow human or a long agent run is never stolen from, short
@@ -172,6 +177,19 @@ public static class ClaimPolicy
         // boundary has to fall on one side deliberately; favouring the holder means a claim is
         // never stolen a tick early.
         return now - claimedAt.Value > ttl;
+    }
+
+    /// <summary>Describe the prior claim timestamp in a renewal or takeover audit message.</summary>
+    internal static string DescribeClaimAge(DateTime now, DateTime? claimedAt, TimeSpan ttl)
+    {
+        if (claimedAt is null)
+            return $"claim had no timestamp; TTL {ttl.TotalHours:0.##}h";
+
+        var age = now - claimedAt.Value;
+        if (age < TimeSpan.Zero)
+            return $"claim timestamp was {-age.TotalHours:0.##}h in the future, possibly due to clock skew. TTL {ttl.TotalHours:0.##}h";
+
+        return $"claim was {age.TotalHours:0.##}h old; TTL {ttl.TotalHours:0.##}h";
     }
 
     /// <summary>
