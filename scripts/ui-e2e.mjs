@@ -17,6 +17,7 @@ import { projectOutlineStaleTarget } from "./project-outline-stale-target.browse
 import { projectRequirementLinks } from "./project-requirement-links.browser.mjs";
 import { projectSkipNavigation } from "./project-skip-navigation.browser.mjs";
 import { verifyWorkspaceFeatures } from "./kf-workspace-features.browser.mjs";
+import { verifyManagedDocAssetsAndExportMap } from "./managed-doc-assets.browser.mjs";
 import { verifyIdeaPriorityCanBeCleared } from "./idea-clear-priority.browser.mjs";
 import { spawn, spawnSync, execSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -1011,6 +1012,8 @@ async function main() {
       () => projectRequirementLinks(page, api, clickUntil));
     await test("Workspace readability, collapsible panels, hover hierarchy, subtasks folder, velocity, calendar, and wiki render cleanly (#638)",
       () => verifyWorkspaceFeatures(page, api, clickUntil));
+    await test("Managed project doc assets and system map export upload work without LocalDocsRootPath (#639)",
+      () => verifyManagedDocAssetsAndExportMap(page, api, clickUntil));
 
     // ── Scenario A: create a project through the Home "New Project" modal ──
     const modalProjectName = `E2E Modal ${stamp}`;

@@ -1,13 +1,17 @@
 using System.Text.Json;
+using KanbanFlow.Services.ExternalSync;
 
 namespace KanbanFlow.Services.Exports;
 
 /// <summary>
 /// Safely locates and parses <c>interactive-system-map/data/*-map-data.js</c> or
-/// <c>data/system-map-data.js</c> as pure JSON without executing JavaScript.
+/// <c>data/system-map-data.js</c> (from managed uploaded doc assets first, falling back to
+/// <c>LocalDocsRootPath</c>) as pure JSON without executing JavaScript.
 /// </summary>
-public sealed class SystemMapLoader
+public sealed class SystemMapLoader(ProjectDocAssetStorage? managedAssetStorage = null)
 {
+    private readonly ProjectDocAssetStorage? _managedAssetStorage = managedAssetStorage;
+
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
         PropertyNameCaseInsensitive = true,
@@ -39,6 +43,34 @@ public sealed class SystemMapLoader
             dataDirectories.Add(Path.Combine(parent.FullName, "interactive-system-map", "data"));
         }
 
+        return FindMapDataFileInDirectories(dataDirectories, includeJson: false);
+    }
+
+    public string? ResolveMapDataPath(int projectId, string? localDocsRootPath)
+    {
+        if (_managedAssetStorage is not null && projectId > 0)
+        {
+            var managedRoot = _managedAssetStorage.GetProjectDocsRoot(projectId);
+            if (Directory.Exists(managedRoot))
+            {
+                var managedDirs = new[]
+                {
+                    Path.Combine(managedRoot, "interactive-system-map", "data"),
+                    Path.Combine(managedRoot, "data"),
+                    managedRoot
+                };
+
+                var found = FindMapDataFileInDirectories(managedDirs, includeJson: true);
+                if (found is not null)
+                    return found;
+            }
+        }
+
+        return ResolveMapDataPath(localDocsRootPath);
+    }
+
+    private static string? FindMapDataFileInDirectories(IEnumerable<string> dataDirectories, bool includeJson)
+    {
         foreach (var dir in dataDirectories)
         {
             if (!Directory.Exists(dir))
@@ -51,21 +83,35 @@ public sealed class SystemMapLoader
                     return Path.GetFullPath(candidate);
             }
 
-            var discovered = Directory
+            var discoveredJs = Directory
                 .EnumerateFiles(dir, "*-map-data.js", SearchOption.TopDirectoryOnly)
                 .OrderBy(path => Path.GetFileName(path), StringComparer.OrdinalIgnoreCase)
                 .FirstOrDefault();
 
-            if (discovered is not null)
-                return Path.GetFullPath(discovered);
+            if (discoveredJs is not null)
+                return Path.GetFullPath(discoveredJs);
+
+            if (includeJson)
+            {
+                var discoveredJson = Directory
+                    .EnumerateFiles(dir, "*-map-data.json", SearchOption.TopDirectoryOnly)
+                    .OrderBy(path => Path.GetFileName(path), StringComparer.OrdinalIgnoreCase)
+                    .FirstOrDefault();
+
+                if (discoveredJson is not null)
+                    return Path.GetFullPath(discoveredJson);
+            }
         }
 
         return null;
     }
 
-    public async Task<SystemMapData?> LoadFromProjectRootAsync(string? localDocsRootPath, CancellationToken ct = default)
+    public Task<SystemMapData?> LoadFromProjectRootAsync(string? localDocsRootPath, CancellationToken ct = default) =>
+        LoadFromProjectRootAsync(projectId: 0, localDocsRootPath, ct);
+
+    public async Task<SystemMapData?> LoadFromProjectRootAsync(int projectId, string? localDocsRootPath, CancellationToken ct = default)
     {
-        var path = ResolveMapDataPath(localDocsRootPath);
+        var path = ResolveMapDataPath(projectId, localDocsRootPath);
         return path is null ? null : await LoadAsync(path, ct);
     }
 
@@ -73,14 +119,24 @@ public sealed class SystemMapLoader
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
         var raw = await File.ReadAllTextAsync(filePath, ct);
-        var json = ExtractJsonObject(raw);
-        var parsed = JsonSerializer.Deserialize<SystemMapData>(json, JsonOptions);
-        return parsed ?? throw new InvalidOperationException($"Failed to parse system map data from '{filePath}'.");
+        return ParseContent(raw, filePath);
     }
 
-    public async Task<SystemMapAvailability> InspectAvailabilityAsync(string? localDocsRootPath, CancellationToken ct = default)
+    public static SystemMapData ParseContent(string rawContent, string? sourceLabel = null)
     {
-        var path = ResolveMapDataPath(localDocsRootPath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(rawContent);
+        var json = ExtractJsonObject(rawContent);
+        var parsed = JsonSerializer.Deserialize<SystemMapData>(json, JsonOptions);
+        return parsed ?? throw new InvalidOperationException(
+            $"Failed to parse system map data{(string.IsNullOrWhiteSpace(sourceLabel) ? "" : $" from '{sourceLabel}'")}.");
+    }
+
+    public Task<SystemMapAvailability> InspectAvailabilityAsync(string? localDocsRootPath, CancellationToken ct = default) =>
+        InspectAvailabilityAsync(projectId: 0, localDocsRootPath, ct);
+
+    public async Task<SystemMapAvailability> InspectAvailabilityAsync(int projectId, string? localDocsRootPath, CancellationToken ct = default)
+    {
+        var path = ResolveMapDataPath(projectId, localDocsRootPath);
         if (path is null)
             return new SystemMapAvailability(false, null, 0, 0);
 

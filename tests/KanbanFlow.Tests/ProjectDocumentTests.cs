@@ -808,6 +808,235 @@ public sealed class ProjectDocumentTests
         }
     }
 
+    [Fact]
+    public async Task ManagedDocsAssets_UploadListServeDelete_AndProjectDeleteCleanup_WorkWithoutLocalRoot()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var baseDir = Path.Combine(Path.GetTempPath(), $"kanbanflow-managed-docs-{Guid.NewGuid():N}");
+        var storageRoot = Path.Combine(baseDir, "storage");
+        var localFallbackRoot = Path.Combine(baseDir, "local-fallback");
+        Directory.CreateDirectory(localFallbackRoot);
+
+        try
+        {
+            int projectId;
+            await using (var db = factory.CreateDbContext())
+            {
+                var project = new Project { Name = "Remote Docs Project", LocalDocsRootPath = null };
+                db.Projects.Add(project);
+                await db.SaveChangesAsync();
+                projectId = project.Id;
+            }
+
+            await using var app = await StartMinimalApiAsync(factory, attachmentStorageRoot: storageRoot);
+            using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+            // Empty list before any uploads
+            using (var initialListResp = await client.GetAsync($"/api/projects/{projectId}/docs/assets"))
+            {
+                Assert.Equal(HttpStatusCode.OK, initialListResp.StatusCode);
+                var listJson = await initialListResp.Content.ReadFromJsonAsync<JsonElement>();
+                Assert.Equal(projectId, listJson.GetProperty("projectId").GetInt32());
+                Assert.Equal(0, listJson.GetProperty("items").GetArrayLength());
+            }
+
+            // POST multipart upload with nested relativePath works even when LocalDocsRootPath == null
+            var htmlBytes = "<html><body><h1>Network Diagram</h1></body></html>"u8.ToArray();
+            using (var form = new MultipartFormDataContent())
+            {
+                var fileContent = new ByteArrayContent(htmlBytes);
+                fileContent.Headers.ContentType = MediaTypeHeaderValue.Parse("text/html");
+                form.Add(fileContent, "file", "diagram.html");
+                form.Add(new StringContent("Documentation/architecture/diagram.html"), "relativePath");
+                form.Add(new StringContent("Joel Fuller"), "actor");
+
+                using var postResp = await client.PostAsync($"/api/projects/{projectId}/docs/assets", form);
+                Assert.Equal(HttpStatusCode.Created, postResp.StatusCode);
+                var createdJson = await postResp.Content.ReadFromJsonAsync<JsonElement>();
+                Assert.Equal("Documentation/architecture/diagram.html", createdJson.GetProperty("relativePath").GetString());
+                Assert.Equal(htmlBytes.Length, createdJson.GetProperty("sizeBytes").GetInt64());
+                Assert.Equal($"/api/projects/{projectId}/docs/assets/Documentation/architecture/diagram.html", createdJson.GetProperty("url").GetString());
+            }
+
+            // PUT raw body upload at fixed relative path + downloadOnly extension (.svg)
+            var svgBytes = "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>"u8.ToArray();
+            using (var rawBody = new ByteArrayContent(svgBytes))
+            {
+                rawBody.Headers.ContentType = MediaTypeHeaderValue.Parse("application/octet-stream");
+                using var putResp = await client.PutAsync($"/api/projects/{projectId}/docs/assets/diagrams/map.svg", rawBody);
+                Assert.Equal(HttpStatusCode.OK, putResp.StatusCode);
+            }
+
+            // Verify GET serves HTML with sandbox CSP header and SVG as attachment download
+            using (var getHtmlResp = await client.GetAsync($"/api/projects/{projectId}/docs/assets/Documentation/architecture/diagram.html"))
+            {
+                Assert.Equal(HttpStatusCode.OK, getHtmlResp.StatusCode);
+                Assert.Equal("nosniff", getHtmlResp.Headers.GetValues("X-Content-Type-Options").Single());
+                Assert.Contains("sandbox", getHtmlResp.Headers.GetValues("Content-Security-Policy").Single(), StringComparison.OrdinalIgnoreCase);
+                Assert.Equal(htmlBytes, await getHtmlResp.Content.ReadAsByteArrayAsync());
+            }
+            using (var getSvgResp = await client.GetAsync($"/api/projects/{projectId}/docs/assets/diagrams/map.svg"))
+            {
+                Assert.Equal(HttpStatusCode.OK, getSvgResp.StatusCode);
+                Assert.NotNull(getSvgResp.Content.Headers.ContentDisposition);
+                Assert.Equal("attachment", getSvgResp.Content.Headers.ContentDisposition!.DispositionType);
+            }
+
+            // Managed storage takes precedence over LocalDocsRootPath if both exist
+            await File.WriteAllTextAsync(Path.Combine(localFallbackRoot, "override.txt"), "local-fallback-version");
+            using (var setRoot = await client.PutAsJsonAsync($"/api/projects/{projectId}", new { name = "Remote Docs Project", localDocsRootPath = localFallbackRoot }))
+            {
+                Assert.Equal(HttpStatusCode.OK, setRoot.StatusCode);
+            }
+            using (var putManaged = await client.PutAsync(
+                $"/api/projects/{projectId}/docs/assets/override.txt",
+                new ByteArrayContent("managed-version"u8.ToArray())))
+            {
+                Assert.Equal(HttpStatusCode.OK, putManaged.StatusCode);
+            }
+            using (var servedOverride = await client.GetAsync($"/api/projects/{projectId}/docs/assets/override.txt"))
+            {
+                Assert.Equal(HttpStatusCode.OK, servedOverride.StatusCode);
+                Assert.Equal("managed-version", await servedOverride.Content.ReadAsStringAsync());
+            }
+
+            // Reject disallowed extension (.exe), empty upload, and traversal paths
+            using (var exeForm = new MultipartFormDataContent())
+            {
+                exeForm.Add(new ByteArrayContent("MZ"u8.ToArray()), "file", "bad.exe");
+                using var exeResp = await client.PostAsync($"/api/projects/{projectId}/docs/assets", exeForm);
+                Assert.Equal(HttpStatusCode.UnprocessableEntity, exeResp.StatusCode);
+            }
+            using (var emptyForm = new MultipartFormDataContent())
+            {
+                emptyForm.Add(new ByteArrayContent([]), "file", "empty.txt");
+                using var emptyResp = await client.PostAsync($"/api/projects/{projectId}/docs/assets", emptyForm);
+                Assert.Equal(HttpStatusCode.UnprocessableEntity, emptyResp.StatusCode);
+            }
+            using (var traversalPut = await client.PutAsync(
+                $"/api/projects/{projectId}/docs/assets/%2e%2e/escape.txt",
+                new ByteArrayContent("bad"u8.ToArray())))
+            {
+                Assert.True(traversalPut.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.NotFound);
+            }
+
+            // Reject > 25 MB upload in ProjectDocAssetStorage cleanly
+            var storage = new ProjectDocAssetStorage(storageRoot);
+            await using (var oversized = new MemoryStream(new byte[ProjectDocAssetStorage.MaxUploadBytes + 1]))
+            {
+                await Assert.ThrowsAsync<ValidationException>(() =>
+                    storage.SaveAsync(projectId, "too-large.bin.txt", oversized));
+            }
+
+            // List returns all 3 managed assets in alphabetical order
+            using (var listResp = await client.GetAsync($"/api/projects/{projectId}/docs/assets"))
+            {
+                Assert.Equal(HttpStatusCode.OK, listResp.StatusCode);
+                var items = (await listResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("items");
+                Assert.Equal(3, items.GetArrayLength());
+            }
+
+            // Delete removes file + empty subdirectory, and second delete returns 404
+            using (var delResp = await client.DeleteAsync($"/api/projects/{projectId}/docs/assets/diagrams/map.svg"))
+            {
+                Assert.Equal(HttpStatusCode.NoContent, delResp.StatusCode);
+            }
+            Assert.False(Directory.Exists(Path.Combine(storage.GetProjectDocsRoot(projectId), "diagrams")));
+            using (var delAgain = await client.DeleteAsync($"/api/projects/{projectId}/docs/assets/diagrams/map.svg"))
+            {
+                Assert.Equal(HttpStatusCode.NotFound, delAgain.StatusCode);
+            }
+
+            // Deleting the project deletes the entire managed project directory
+            var managedProjDir = storage.GetProjectDirectory(projectId);
+            Assert.True(Directory.Exists(managedProjDir));
+            using (var delProj = await client.DeleteAsync($"/api/projects/{projectId}"))
+            {
+                Assert.Equal(HttpStatusCode.NoContent, delProj.StatusCode);
+            }
+            Assert.False(Directory.Exists(managedProjDir));
+        }
+        finally
+        {
+            if (Directory.Exists(baseDir))
+                Directory.Delete(baseDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task TaskAttachments_SupportIsInlineOnUpload_AndPatchMetadata()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var storageRoot = Path.Combine(Path.GetTempPath(), $"kanbanflow-att-inline-{Guid.NewGuid():N}");
+        try
+        {
+            int taskId;
+            await using (var db = factory.CreateDbContext())
+            {
+                var project = new Project { Name = "Inline Attachments Project" };
+                var feature = new Feature { Name = "Phase 1", Project = project };
+                var task = new TaskItem { Name = "Task 1", Feature = feature };
+                db.AddRange(project, feature, task);
+                await db.SaveChangesAsync();
+                taskId = task.Id;
+            }
+
+            await using var app = await StartMinimalApiAsync(factory, attachmentStorageRoot: storageRoot);
+            using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+            int inlineId;
+            using (var form = new MultipartFormDataContent())
+            {
+                var img = new ByteArrayContent([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+                img.Headers.ContentType = MediaTypeHeaderValue.Parse("image/png");
+                form.Add(img, "file", "screenshot.png");
+                form.Add(new StringContent("true"), "isInline");
+                form.Add(new StringContent("Inline diagram"), "comment");
+                form.Add(new StringContent("Joel Fuller"), "actor");
+
+                using var postResp = await client.PostAsync($"/api/tasks/{taskId}/attachments", form);
+                Assert.Equal(HttpStatusCode.Created, postResp.StatusCode);
+                var json = await postResp.Content.ReadFromJsonAsync<JsonElement>();
+                inlineId = json.GetProperty("id").GetInt32();
+                Assert.True(json.GetProperty("isInline").GetBoolean());
+                Assert.Equal("Inline diagram", json.GetProperty("comment").GetString());
+            }
+
+            // Invalid isInline rejected with 422
+            using (var badForm = new MultipartFormDataContent())
+            {
+                badForm.Add(new ByteArrayContent([1, 2, 3]), "file", "other.png");
+                badForm.Add(new StringContent("not-a-bool"), "isInline");
+                using var badResp = await client.PostAsync($"/api/tasks/{taskId}/attachments", badForm);
+                Assert.Equal(HttpStatusCode.UnprocessableEntity, badResp.StatusCode);
+            }
+
+            // PATCH toggles isInline to false and updates/clears comment
+            using (var patchResp = await client.PatchAsJsonAsync($"/api/attachments/{inlineId}", new
+            {
+                isInline = false,
+                comment = "Moved to attachment list",
+                actor = "Joel Fuller"
+            }))
+            {
+                Assert.Equal(HttpStatusCode.OK, patchResp.StatusCode);
+                var patched = await patchResp.Content.ReadFromJsonAsync<JsonElement>();
+                Assert.False(patched.GetProperty("isInline").GetBoolean());
+                Assert.Equal("Moved to attachment list", patched.GetProperty("comment").GetString());
+            }
+
+            using (var missingPatch = await client.PatchAsJsonAsync("/api/attachments/999999", new { isInline = true }))
+            {
+                Assert.Equal(HttpStatusCode.NotFound, missingPatch.StatusCode);
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(storageRoot))
+                Directory.Delete(storageRoot, recursive: true);
+        }
+    }
+
     private static bool TryCreateDirectoryLink(string linkPath, string targetPath)
     {
         if (OperatingSystem.IsWindows())
@@ -868,8 +1097,10 @@ public sealed class ProjectDocumentTests
         if (attachmentStorageRoot is not null)
         {
             builder.Services.AddSingleton(new TaskAttachmentStorage(attachmentStorageRoot));
+            builder.Services.AddSingleton(new ProjectDocAssetStorage(attachmentStorageRoot));
             builder.Services.AddScoped<ITaskResourceService, TaskResourceService>();
         }
+        builder.Services.AddSingleton<KanbanFlow.Services.Exports.SystemMapLoader>();
         builder.Services.AddScoped<ITaskService, TaskService>();
         builder.Services.AddScoped<ITaskDependencyService, TaskDependencyService>();
         builder.Services.AddScoped<IIdeaService, IdeaService>();

@@ -1,5 +1,6 @@
 @using KanbanFlow.Services.Exports
 @inject ProjectPlanExportService ExportSvc
+@inject IServiceProvider Services
 
 <div class="modal fade @(IsOpen ? "show" : "")"
      tabindex="-1"
@@ -138,7 +139,7 @@
                 </div>
 
                 <div class="border rounded p-3">
-                    <div class="d-flex align-items-center justify-content-between mb-2">
+                    <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2">
                         <div class="form-check mb-0">
                             <input class="form-check-input"
                                    type="checkbox"
@@ -150,12 +151,29 @@
                                 Include System Mapping Diagrams &amp; Legends
                             </label>
                         </div>
-                        @if (capabilities is not null)
-                        {
-                            <span class="badge @(HasSystemMap ? "text-bg-success" : "text-bg-secondary")">
-                                @(HasSystemMap ? "Map Data Connected" : "Not Configured")
-                            </span>
-                        }
+                        <div class="d-flex align-items-center gap-2">
+                            @if (capabilities is not null)
+                            {
+                                <span class="badge @(HasSystemMap ? "text-bg-success" : "text-bg-secondary")"
+                                      data-testid="export-sysmap-status-badge">
+                                    @(HasSystemMap ? "Map Data Connected" : "Not Configured")
+                                </span>
+                            }
+                            @if (Project is not null && ManagedAssetStorage is not null)
+                            {
+                                <InputFile id="export-upload-map-input"
+                                           class="visually-hidden"
+                                           accept=".js,.json"
+                                           disabled="@uploadingMapData"
+                                           data-testid="export-upload-map-input"
+                                           OnChange="OnUploadSystemMapAsync" />
+                                <label class="btn btn-sm btn-outline-primary mb-0 @(uploadingMapData ? "disabled" : "")"
+                                       for="export-upload-map-input"
+                                       data-testid="export-upload-map-label">
+                                    @(uploadingMapData ? "Uploading…" : (HasSystemMap ? "Replace Map Data" : "Upload Map Data"))
+                                </label>
+                            }
+                        </div>
                     </div>
 
                     @if (HasSystemMap)
@@ -201,8 +219,14 @@
                     else
                     {
                         <p class="text-muted small mb-0 ps-4">
-                            No system map data file (<code>data/*-map-data.js</code> or <code>data/system-map-data.js</code>) was found under this project&rsquo;s linked docs folder.
+                            No system map data file (<code>data/*-map-data.js</code> or <code>data/system-map-data.js</code>) was found under this project&rsquo;s uploaded assets or linked docs folder.
                         </p>
+                    }
+                    @if (!string.IsNullOrWhiteSpace(mapUploadStatus))
+                    {
+                        <div class="alert alert-success py-1 px-2 small mt-2 mb-0" role="status" data-testid="export-map-upload-status">
+                            @mapUploadStatus
+                        </div>
                     }
                 </div>
             </div>
@@ -260,8 +284,13 @@
 
     private ProjectPlanExportCapabilities? capabilities;
     private string? loadError;
+    private string? mapUploadStatus;
+    private bool uploadingMapData;
     private bool wasOpen;
     private int? loadedProjectId;
+
+    private ProjectDocAssetStorage? ManagedAssetStorage =>
+        Services.GetService(typeof(ProjectDocAssetStorage)) as ProjectDocAssetStorage;
 
     private string orderMode = "completion";
     private string audience = "Executive Leadership";
@@ -291,6 +320,7 @@
 
         orderMode = string.Equals(DefaultOrderMode, "board", StringComparison.OrdinalIgnoreCase) ? "board" : "completion";
         loadError = null;
+        mapUploadStatus = null;
         loadedProjectId = Project.Id;
 
         try
@@ -357,6 +387,96 @@
         };
 
         return $"/api/projects/{Project.Id}/export-plan?{string.Join('&', q)}";
+    }
+
+    private async Task OnUploadSystemMapAsync(InputFileChangeEventArgs e)
+    {
+        if (Project is null || ManagedAssetStorage is null)
+            return;
+
+        loadError = null;
+        mapUploadStatus = null;
+        uploadingMapData = true;
+        try
+        {
+            var file = e.File;
+            var fileName = Path.GetFileName(file.Name?.Trim() ?? string.Empty);
+            var ext = Path.GetExtension(fileName).ToLowerInvariant();
+            if (ext is not (".js" or ".json"))
+            {
+                loadError = "System map file must be a .js or .json data file.";
+                return;
+            }
+
+            await using var readStream = file.OpenReadStream(ProjectDocAssetStorage.MaxUploadBytes);
+            using var ms = new MemoryStream();
+            await readStream.CopyToAsync(ms);
+            if (ms.Length == 0)
+            {
+                loadError = "Uploaded system map file cannot be empty.";
+                return;
+            }
+
+            ms.Position = 0;
+            using var reader = new StreamReader(ms, leaveOpen: true);
+            var raw = await reader.ReadToEndAsync();
+            var parsed = SystemMapLoader.ParseContent(raw, fileName);
+            var mainCount = parsed.Views.TryGetValue("envsql", out var mv) ? mv.Nodes.Count : 0;
+            var migCount = parsed.Views.TryGetValue("dbmigration", out var dv) ? dv.Nodes.Count : 0;
+            if (mainCount == 0 && migCount == 0)
+            {
+                loadError = "Uploaded file does not contain any 'envsql' or 'dbmigration' nodes.";
+                return;
+            }
+
+            var targetName = ResolveStoredMapFileName(fileName, ext);
+            var existingMapAssets = ManagedAssetStorage
+                .ListAssets(Project.Id)
+                .Where(a => a.RelativePath.StartsWith("data/", StringComparison.OrdinalIgnoreCase)
+                    && (a.RelativePath.EndsWith("-map-data.js", StringComparison.OrdinalIgnoreCase)
+                        || a.RelativePath.EndsWith("-map-data.json", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(a.RelativePath, "data/system-map-data.js", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(a.RelativePath, "data/map-data.js", StringComparison.OrdinalIgnoreCase)))
+                .Select(a => a.RelativePath)
+                .ToList();
+
+            ms.Position = 0;
+            var saved = await ManagedAssetStorage.SaveAsync(Project.Id, $"data/{targetName}", ms);
+
+            foreach (var prev in existingMapAssets)
+            {
+                if (!string.Equals(prev, saved.RelativePath, StringComparison.OrdinalIgnoreCase))
+                    ManagedAssetStorage.DeleteAsset(Project.Id, prev);
+            }
+
+            capabilities = await ExportSvc.GetCapabilitiesAsync(Project.Id);
+            includeSystemMapping = capabilities?.HasSystemMap == true;
+            mapUploadStatus = $"Uploaded {saved.RelativePath} ({capabilities?.MainDiagramNodes ?? 0} main nodes, {capabilities?.DbMigrationNodes ?? 0} DB migration nodes).";
+        }
+        catch (Exception ex)
+        {
+            loadError = $"Unable to upload system map data: {ex.Message}";
+        }
+        finally
+        {
+            uploadingMapData = false;
+        }
+    }
+
+    private static string ResolveStoredMapFileName(string fileName, string ext)
+    {
+        if (string.Equals(fileName, "system-map-data.js", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(fileName, "map-data.js", StringComparison.OrdinalIgnoreCase)
+            || fileName.EndsWith("-map-data.js", StringComparison.OrdinalIgnoreCase)
+            || fileName.EndsWith("-map-data.json", StringComparison.OrdinalIgnoreCase))
+        {
+            return fileName;
+        }
+
+        var stem = Path.GetFileNameWithoutExtension(fileName);
+        if (string.IsNullOrWhiteSpace(stem))
+            stem = "system";
+        return $"{stem}-map-data{ext}";
     }
 
     private static string BoolParam(bool value) => value ? "true" : "false";

@@ -228,6 +228,114 @@ public sealed class ProjectVelocityAndTimelineTests
     }
 
     [Fact]
+    public async Task RestEndpoints_PreserveExplicitCompletedAtOnDoneTasks_AndRejectNonDone()
+    {
+        using var factory = new SqliteTestFactory();
+        int projectId;
+        int featureId;
+
+        await using (var db = factory.CreateDbContext())
+        {
+            var project = new Project { Name = "CompletedAt Migration Test" };
+            var feature = new Feature { Name = "Phase 1", Project = project, SortOrder = 1 };
+            db.AddRange(project, feature);
+            await db.SaveChangesAsync();
+            projectId = project.Id;
+            featureId = feature.Id;
+        }
+
+        await using var host = await VelocityEndpointHost.StartAsync(factory);
+
+        // Create a Done task with an explicit historical CompletedAt
+        var day1Iso = "2026-12-01T14:30:00Z";
+        int done1Id;
+        using (var resp = await host.Client.PostAsJsonAsync($"/api/features/{featureId}/tasks", new
+        {
+            name = "Done Day 1",
+            status = "Done",
+            storyPoints = 5,
+            completedAt = day1Iso,
+            actor = "Tester"
+        }))
+        {
+            Assert.Equal(HttpStatusCode.Created, resp.StatusCode);
+            var json = await resp.Content.ReadFromJsonAsync<JsonElement>();
+            done1Id = json.GetProperty("id").GetInt32();
+            var completedAtStr = json.GetProperty("completedAt").GetString()!;
+            Assert.StartsWith("2026-12-01", completedAtStr, StringComparison.Ordinal);
+        }
+
+        // Reject CompletedAt when creating a non-Done task
+        using (var badCreate = await host.Client.PostAsJsonAsync($"/api/features/{featureId}/tasks", new
+        {
+            name = "Todo With CompletedAt",
+            status = "Todo",
+            completedAt = day1Iso
+        }))
+        {
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, badCreate.StatusCode);
+        }
+
+        // Create a Todo task then move to Done with a distinct historical date, plus update CompletedAt on an already-Done task
+        int done2Id;
+        using (var resp = await host.Client.PostAsJsonAsync($"/api/features/{featureId}/tasks", new
+        {
+            name = "Open Task",
+            status = "Todo",
+            storyPoints = 5
+        }))
+        {
+            Assert.Equal(HttpStatusCode.Created, resp.StatusCode);
+            done2Id = (await resp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt32();
+        }
+
+        // Reject CompletedAt while still Todo
+        using (var badPut = await host.Client.PutAsJsonAsync($"/api/tasks/{done2Id}", new
+        {
+            name = "Open Task",
+            completedAt = "2026-12-03T12:00:00Z"
+        }))
+        {
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, badPut.StatusCode);
+        }
+
+        using (var goodPut = await host.Client.PutAsJsonAsync($"/api/tasks/{done2Id}", new
+        {
+            name = "Open Task",
+            status = "Done",
+            completedAt = "2026-12-03T12:00:00Z",
+            actor = "Tester"
+        }))
+        {
+            Assert.Equal(HttpStatusCode.OK, goodPut.StatusCode);
+            var json = await goodPut.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.StartsWith("2026-12-03", json.GetProperty("completedAt").GetString()!, StringComparison.Ordinal);
+        }
+
+        // Updating CompletedAt alone on an already-Done task is NOT treated as a no-op
+        using (var backfillPut = await host.Client.PutAsJsonAsync($"/api/tasks/{done1Id}", new
+        {
+            name = "Done Day 1",
+            completedAt = "2026-11-30T16:00:00Z",
+            actor = "Tester"
+        }))
+        {
+            var backfillBody = await backfillPut.Content.ReadAsStringAsync();
+            Assert.True(backfillPut.StatusCode == HttpStatusCode.OK, $"Expected 200 OK on backfillPut, got {(int)backfillPut.StatusCode} ({backfillPut.StatusCode}): {backfillBody}");
+            var json = JsonSerializer.Deserialize<JsonElement>(backfillBody, JsonOpts);
+            Assert.StartsWith("2026-11-30", json.GetProperty("completedAt").GetString()!, StringComparison.Ordinal);
+        }
+
+        // Velocity calculation reflects the preserved multi-day history (Nov 30 + Dec 3) rather than collapsing into 1 day
+        var velocity = await host.Client.GetFromJsonAsync<JsonElement>($"/api/projects/{projectId}/velocity");
+        Assert.Equal(10, velocity.GetProperty("completedPoints").GetInt32());
+        Assert.True(velocity.GetProperty("activeWorkdaysElapsed").GetInt32() > 1);
+        var burndown = velocity.GetProperty("burndownHistory").EnumerateArray().ToList();
+        Assert.Contains(burndown, e => e.GetProperty("date").GetString() == "2026-11-30" && e.GetProperty("completedOnDay").GetInt32() == 5);
+        Assert.Contains(burndown, e => e.GetProperty("date").GetString() == "2026-12-03" && e.GetProperty("completedOnDay").GetInt32() == 5);
+    }
+
+    [Fact]
     public async Task RestEndpoints_ValidateMin3StoryPoints_AndPersistVelocitySettings()
     {
         using var factory = new SqliteTestFactory();
