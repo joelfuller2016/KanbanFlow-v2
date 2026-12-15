@@ -14,6 +14,7 @@
 // the done-checkbox path — both re-group the card into the destination column.
 
 import { chromium } from "playwright";
+import { projectOutlineStaleTarget } from "./project-outline-stale-target.browser.mjs";
 import { projectRequirementLinks } from "./project-requirement-links.browser.mjs";
 import { projectSkipNavigation } from "./project-skip-navigation.browser.mjs";
 import { spawn, execSync } from "node:child_process";
@@ -969,6 +970,8 @@ async function main() {
     await test("Project keyboard bypass reaches search and cards without traversing the outline (#482)",
       () => projectSkipNavigation(page, api));
 
+    await test("Show in outline explains when its task was removed (#446)",
+      () => projectOutlineStaleTarget(page, api));
     await test("Requirement links have a readable and accessible separator (#447)",
       () => projectRequirementLinks(page, api, clickUntil));
 
