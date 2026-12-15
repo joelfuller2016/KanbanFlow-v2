@@ -50,6 +50,7 @@ public sealed class TaskService(
         task.FeatureId,
         task.ParentTaskId,
         task.Name,
+        task.ExecutiveSummary,
         task.Description,
         Status = task.Status.ToString(),
         Priority = task.Priority.ToString(),
@@ -1128,7 +1129,7 @@ public sealed class TaskService(
             throw new InvalidOperationException($"Task {taskId} has no feature; cannot resolve project for audit.");
 
         // No-op: caller passed nothing to change (SortOrder / CompletionOrder included — #190).
-        if (dto.Name is null && dto.Description is null && dto.Status is null && dto.Priority is null && dto.Assignee is null && dto.SortOrder is null && dto.CompletionOrder is null && !dto.ClearCompletionOrder && dto.ParentTaskId is null && !dto.ClearParentTask && dto.StoryPoints is null && !dto.ClearStoryPoints && dto.CompletedAt is null)
+        if (dto.Name is null && dto.ExecutiveSummary is null && !dto.ClearExecutiveSummary && dto.Description is null && dto.Status is null && dto.Priority is null && dto.Assignee is null && dto.SortOrder is null && dto.CompletionOrder is null && !dto.ClearCompletionOrder && dto.ParentTaskId is null && !dto.ClearParentTask && dto.StoryPoints is null && !dto.ClearStoryPoints && dto.CompletedAt is null)
             return task;
 
         // Validate up-front so we never do half a mutation. Service is the trust boundary
@@ -1140,6 +1141,8 @@ public sealed class TaskService(
             if (dto.Name.Length > MaxNameLength)
                 throw new ValidationException($"Name cannot exceed {MaxNameLength} characters.");
         }
+        if (!dto.ClearExecutiveSummary && dto.ExecutiveSummary is not null && dto.ExecutiveSummary.Trim().Length > MaxExecutiveSummaryLength)
+            throw new ValidationException($"ExecutiveSummary cannot exceed {MaxExecutiveSummaryLength} characters.");
         if (dto.Status is not null && !Enum.IsDefined(dto.Status.Value))
             throw new ValidationException($"Invalid status '{dto.Status.Value}'.");
         if (dto.Priority is not null && !Enum.IsDefined(dto.Priority.Value))
@@ -1184,6 +1187,24 @@ public sealed class TaskService(
         {
             task.Name = dto.Name.Trim();
             changedFields.Add("Name");
+        }
+
+        if (dto.ClearExecutiveSummary)
+        {
+            if (task.ExecutiveSummary is not null)
+            {
+                task.ExecutiveSummary = null;
+                changedFields.Add("ExecutiveSummary");
+            }
+        }
+        else if (dto.ExecutiveSummary is not null)
+        {
+            var summary = string.IsNullOrWhiteSpace(dto.ExecutiveSummary) ? null : dto.ExecutiveSummary.Trim();
+            if (task.ExecutiveSummary != summary)
+            {
+                task.ExecutiveSummary = summary;
+                changedFields.Add("ExecutiveSummary");
+            }
         }
 
         if (dto.Description is not null)
@@ -1350,6 +1371,7 @@ public sealed class TaskService(
     }
 
     private const int MaxNameLength = 500;
+    internal const int MaxExecutiveSummaryLength = 1000;
 
     public async Task<TaskItem> CreateAsync(TaskCreate dto, string? actor, CancellationToken ct = default)
     {
@@ -1406,6 +1428,7 @@ public sealed class TaskService(
             FeatureId = dto.FeatureId,
             ParentTaskId = dto.ParentTaskId,
             Name = dto.Name.Trim(),
+            ExecutiveSummary = string.IsNullOrWhiteSpace(dto.ExecutiveSummary) ? null : dto.ExecutiveSummary.Trim(),
             Description = string.IsNullOrWhiteSpace(dto.Description) ? null : dto.Description,
             Status = status,
             Priority = priority,
@@ -1453,6 +1476,8 @@ public sealed class TaskService(
             throw new ValidationException("Name cannot be empty or whitespace.");
         if (dto.Name.Length > MaxNameLength)
             throw new ValidationException($"Name cannot exceed {MaxNameLength} characters.");
+        if (dto.ExecutiveSummary is not null && dto.ExecutiveSummary.Trim().Length > MaxExecutiveSummaryLength)
+            throw new ValidationException($"ExecutiveSummary cannot exceed {MaxExecutiveSummaryLength} characters.");
         if (dto.Status is not null && !Enum.IsDefined(dto.Status.Value))
             throw new ValidationException($"Invalid status '{dto.Status.Value}'.");
         if (dto.Priority is not null && !Enum.IsDefined(dto.Priority.Value))

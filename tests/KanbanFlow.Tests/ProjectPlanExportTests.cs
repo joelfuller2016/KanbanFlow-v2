@@ -560,4 +560,129 @@ public sealed class ProjectPlanExportTests
             return Task.FromResult("%PDF-1.4\n"u8.ToArray());
         }
     }
+
+    [Fact]
+    public void ReportBuilder_PrefersExecutiveSummaryOverTechnicalOverview_InParentChildAndCallouts()
+    {
+        var project = new Project
+        {
+            Id = 42,
+            Name = "Executive Summary Precedence Project",
+            Description = "Deliver upgrades cleanly"
+        };
+        var feature = new Feature { Id = 1, ProjectId = 42, Name = "Phase 1", SortOrder = 1 };
+
+        var blocker = new TaskItem
+        {
+            Id = 100,
+            FeatureId = 1,
+            Feature = feature,
+            Name = "T-01: Approve hosting access",
+            ExecutiveSummary = "Confirm leadership sign-off for staff accounts before rollout begins.",
+            Description = """
+                ### Overview
+                Technical `entra-app-secret` setup on `192.0.2.43` that should NOT win when ExecutiveSummary is set.
+
+                ### Technical Details & Workflow
+                Run `az ad app update --id 0000`
+                """,
+            Status = WorkStatus.InProgress,
+            Priority = TaskPriority.High,
+            Assignee = "IT Director",
+            SortOrder = 1,
+            CompletionOrder = 1
+        };
+
+        var childStep = new TaskItem
+        {
+            Id = 101,
+            FeatureId = 1,
+            ParentTaskId = 100,
+            Feature = feature,
+            Name = "Step 1: Enable staff login",
+            ExecutiveSummary = "Connects staff single sign-on so editors can test safely.",
+            Description = "Register callback https://internal.example/oidc on webapp-test",
+            Status = WorkStatus.Todo,
+            Priority = TaskPriority.Medium,
+            SortOrder = 1
+        };
+
+        var downstream = new TaskItem
+        {
+            Id = 102,
+            FeatureId = 1,
+            Feature = feature,
+            Name = "T-02: Fallback Overview Only",
+            ExecutiveSummary = null,
+            Description = """
+                ### Overview
+                Fallback plain summary when ExecutiveSummary is left empty.
+
+                ### Technical Details & Workflow
+                SecretFlag=Alpha
+                """,
+            Status = WorkStatus.Todo,
+            Priority = TaskPriority.Medium,
+            Assignee = "Platform Team",
+            SortOrder = 2,
+            CompletionOrder = 2
+        };
+        downstream.Dependencies.Add(new TaskDependency { TaskItemId = 102, DependsOnTaskItemId = 100, DependsOnTaskItem = blocker });
+
+        feature.Tasks.Add(blocker);
+        feature.Tasks.Add(childStep);
+        feature.Tasks.Add(downstream);
+        project.Features.Add(feature);
+
+        var builder = new ProjectPlanReportBuilder(new MarkdownRenderer());
+
+        // Executive mode: prefers ExecutiveSummary, hides technical Description & technical ### Overview override
+        var execHtml = builder.BuildHtml(project, new ProjectPlanExportOptions
+        {
+            OrderMode = "completion",
+            DetailLevel = "executive",
+            IncludeExecutiveSummary = true,
+            IncludeBlockersAndNext = true,
+            IncludeTaskTable = true,
+            IncludePlainSummaries = true,
+            IncludeDescriptions = false,
+            IncludeSubtasks = true
+        }, systemMap: null);
+
+        Assert.Contains("Confirm leadership sign-off for staff accounts before rollout begins.", execHtml, StringComparison.Ordinal);
+        Assert.Contains("Connects staff single sign-on so editors can test safely.", execHtml, StringComparison.Ordinal);
+        Assert.Contains("Fallback plain summary when ExecutiveSummary is left empty.", execHtml, StringComparison.Ordinal);
+        Assert.DoesNotContain("entra-app-secret", execHtml, StringComparison.Ordinal);
+        Assert.DoesNotContain("192.0.2.43", execHtml, StringComparison.Ordinal);
+        Assert.DoesNotContain("az ad app update", execHtml, StringComparison.Ordinal);
+        Assert.DoesNotContain("webapp-test", execHtml, StringComparison.Ordinal);
+        Assert.DoesNotContain("SecretFlag=Alpha", execHtml, StringComparison.Ordinal);
+
+        // Full detail mode: shows ExecutiveSummary AND full technical Description even when Description has no ### Overview heading
+        var noHeadingsTask = new TaskItem
+        {
+            Id = 103,
+            FeatureId = 1,
+            Feature = feature,
+            Name = "T-03: Unstructured Description",
+            ExecutiveSummary = "Short executive takeaway for managers.",
+            Description = "Raw technical deployment command `az webapp config appsettings set`",
+            Status = WorkStatus.Todo,
+            Priority = TaskPriority.Low,
+            SortOrder = 3,
+            CompletionOrder = 3
+        };
+        feature.Tasks.Add(noHeadingsTask);
+
+        var fullHtml = builder.BuildHtml(project, new ProjectPlanExportOptions
+        {
+            DetailLevel = "full",
+            IncludePlainSummaries = true,
+            IncludeDescriptions = true,
+            IncludeSubtasks = true
+        }, systemMap: null);
+
+        Assert.Contains("Short executive takeaway for managers.", fullHtml, StringComparison.Ordinal);
+        Assert.Contains("az webapp config appsettings set", fullHtml, StringComparison.Ordinal);
+    }
 }

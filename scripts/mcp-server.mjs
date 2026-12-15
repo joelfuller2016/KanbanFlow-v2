@@ -74,7 +74,7 @@ const SERVER_INSTRUCTIONS = `KanbanFlow is a shared human + AI visual project bo
 
 3. BOARD, TASKS, FILE-EXPLORER SUBTASKS, ACCEPTANCE CRITERIA & ACTIVITY
 - Hierarchy: Project -> Feature (Phase, nestable) -> Task -> Unlimited-depth Child Tasks (parentTaskId) / File-Explorer Attachments, Web Links & Linked Docs / AcceptanceCriteria / Comments / Dependencies.
-- Task description standard: start every major task description with \`### Overview\` (plain-English executive summary for leadership) followed by \`### Technical Details & Workflow\` (exact commands, systems, configs, and verification steps).
+- Task summary & description standard: populate \`executiveSummary\` (1–2 plain-English non-technical sentences, <= 1000 chars) on every task/subtask for leadership Project Plan exports, and structure \`description\` with \`### Overview\` (fallback plain-English summary) followed by \`### Technical Details & Workflow\` (exact commands, systems, configs, and verification steps).
 - Ordering separation: \`completionOrder\` sequences the Outline \`Order\` mode, card \`#step\` badges, and Executive Plan Exports independently of Kanban column \`sortOrder\`.
 - File-Explorer subtasks (\`parentTaskId\`): nested child tasks stay hidden off main board columns unless \`Subtasks\` (\`?showSubtasks=true\`) is toggled, support 3-zone drag-and-drop reorder/nesting (\`PATCH /api/tasks/{id}/move-in-folder\`), and inherit parent attachments (\`<= 25 MB\`), validated \`http\`/\`https\` links (\`/api/tasks/{id}/links\`), and linked Wiki docs downward.
 - Definition-of-Done gate: tasks with incomplete acceptance criteria cannot transition to \`Done\` without checking them off (\`list_acceptance_criteria\` -> \`mark_acceptance_criterion_done\`) or passing an explicit \`overrideReason\` (\`update_task_status\`).
@@ -115,7 +115,7 @@ const GUIDE_SECTIONS = {
 
   planning: `## How a Project Plan Is Designed in KanbanFlow
 - **Core Principle (One Graph, Two Audiences)**
-  - Top-level Phases (\`Feature\`), Milestones (\`ParentTaskId == null\`), and \`### Overview\` sections are written in clear plain English for executives; \`### Technical Details & Workflow\`, nested File-Explorer subtasks (\`ParentTaskId != null\`), attachments, links, and Wiki pages hold deep engineering steps without cluttering management boards.
+  - Top-level Phases (\`Feature\`), Milestones (\`ParentTaskId == null\`), and each item's \`executiveSummary\` field (with \`### Overview\` as fallback) are written in clear plain English for executives; \`### Technical Details & Workflow\`, nested File-Explorer subtasks (\`ParentTaskId != null\`), attachments, links, and Wiki pages hold deep engineering steps without cluttering management boards.
 - **7-Step Plan Design Blueprint**
   - **1. Project Charter (\`Project\`)**: Populate plain-English \`Description\` (problem + business outcome), measurable \`Goals\`, \`Readme\` (architecture/repos orientation), optional \`RepositoryName\` / \`RepositoryUrl\` (shown at the top of the project page), and optional \`LocalDocsRootPath\` for Wiki visual assets.
   - **2. Delivery Phases (\`Feature\` tree)**: Group work into ordered delivery stages (or parallel functional tracks) via \`Feature.SortOrder\`; KanbanFlow assigns deterministic Phase accent colors across Outline headings and card borders.
@@ -126,10 +126,11 @@ const GUIDE_SECTIONS = {
   - **7. Verification Gates & Executive Export**: Guard milestones with crisp binary Acceptance Criteria and verify stakeholders can read \`GET /api/projects/{id}/export-plan?format=html&order=completion&detail=executive\` cleanly (plain-English summaries, % complete without static bars, phase rollups, blockers, and optional numbered diagram legends).`,
 
   tasks: `## How to Fill Out Projects, Tasks & Subtasks Correctly
-- **Title & Mandatory Two-Part Description**
+- **Title, Executive Summary & Two-Part Description**
   - Start titles with an action verb (plus optional tracking code like \`T-01:\` / \`M-04:\`).
+  - Populate \`executiveSummary\` (<= 1000 chars) with 1–2 short, non-technical sentences explaining **what** work happens and **why** it matters to stakeholders — \`ProjectPlanReportBuilder\` exports this directly to leadership reports and child bullet summaries ahead of \`### Overview\`.
   - Format task and major subtask descriptions with two explicit headings parsed by \`ReportDescriptionParser\`:
-    * \`### Overview\` -> 2–4 plain-English non-technical sentences explaining **what** problem is solved, **what** is delivered, and **why** it matters (surfaced in Executive Exports and card summaries; avoid raw CLI flags or internal table dumps here).
+    * \`### Overview\` -> 2–4 plain-English non-technical sentences used as fallback when \`executiveSummary\` is omitted.
     * \`### Technical Details & Workflow\` -> Concrete targets (files, services, endpoints), settings/configs, ordered execution steps, edge cases, and verification proof commands.
 - **Severity / Priority Rules**
   - \`Critical\` (**Red pill ONLY**): active outage, security exposure, or hard cutover/release blocker.
@@ -161,7 +162,7 @@ const GUIDE_SECTIONS = {
 - **Orientation & Ranking**
   - \`list_projects\`, \`get_project\`, \`get_project_context(projectId)\`, \`get_project_board(projectId)\`, \`get_next_tasks(projectId, limit?)\` (clamped 1..50).
 - **Task & Folder Hierarchy Mutations**
-  - \`create_feature\`, \`create_task\` (supports \`completionOrder\`, \`parentTaskId\`, \`storyPoints\`), \`update_task\` (supports \`storyPoints\`, \`clearStoryPoints\`), \`reassign_task\`, \`delete_task\`, \`create_subtask\`, \`create_dependency\`, \`project_github_issue\`.
+  - \`create_feature\`, \`create_task\` (supports \`completionOrder\`, \`parentTaskId\`, \`storyPoints\`, \`executiveSummary\`), \`update_task\` (supports \`executiveSummary\`, \`clearExecutiveSummary\`, \`storyPoints\`, \`clearStoryPoints\`), \`reassign_task\`, \`delete_task\`, \`create_subtask\`, \`create_dependency\`, \`project_github_issue\`.
   - Velocity & Schedule REST endpoints: \`GET /api/projects/{id}/velocity\`, \`PATCH /api/projects/{id}/velocity\`, and \`GET\`/\`POST\`/\`DELETE /api/projects/{id}/time-off\`.
   - REST Folder & Tree operations: \`POST /api/tasks/{id}/child-tasks\`, \`PATCH /api/tasks/{id}/move-in-folder\`, \`POST /api/tasks/{id}/links\`, \`/api/tasks/{id}/attachments\`, \`/api/tasks/{id}/documents\`, \`/api/tasks/{id}/folder\`, and \`POST /api/projects/{id}/promote-subtasks\`.
 - **Definition of Done & Acceptance Criteria**
@@ -403,6 +404,8 @@ const tools = [
       properties: {
         projectId: { type: "integer", minimum: 1, description: "Project id to update." },
         name: { type: "string", description: "New name (required by API; must be non-empty)." },
+        executiveSummary: { type: ["string", "null"], maxLength: 1000, description: "Short non-technical summary (<= 1000 chars) for Executive Project Plans: omit or null to preserve, empty/whitespace to clear, non-empty text to replace." },
+        clearExecutiveSummary: { type: "boolean", description: "Set true to clear executiveSummary back to unset." },
         description: { type: ["string", "null"], description: "Markdown description: omit or null to preserve, empty/whitespace to clear, non-empty text to replace." },
         goals: { type: ["string", "null"], description: "Markdown goals: omit or null to preserve, empty/whitespace to clear, non-empty text to replace." },
         readme: { type: ["string", "null"], description: "Markdown README: omit or null to preserve, empty/whitespace to clear, non-empty text to replace." },
@@ -435,6 +438,8 @@ const tools = [
       properties: {
         featureId: { type: "integer", minimum: 1, description: "Feature id to update." },
         name: { type: "string", description: "New name (required by API; must be non-empty)." },
+        executiveSummary: { type: ["string", "null"], maxLength: 1000, description: "Short non-technical summary (<= 1000 chars) for Executive Project Plans: omit or null to preserve, empty/whitespace to clear, non-empty text to replace." },
+        clearExecutiveSummary: { type: "boolean", description: "Set true to clear executiveSummary back to unset." },
         description: { type: ["string", "null"], description: "Markdown description: omit or null to preserve, empty/whitespace to clear, non-empty text to replace." },
         parentFeatureId: { type: "integer", minimum: 0, description: "New parent feature id, or 0 to make top-level." },
         sortOrder: { type: "integer", minimum: 0, description: "New sort order within parent." }
@@ -501,6 +506,7 @@ const tools = [
         completionOrder: { type: "number", description: "Optional finite execution/completion order rank (decoupled from board sortOrder)." },
         parentTaskId: { type: "integer", minimum: 1, description: "Optional parent task id in the same feature for nested child subtasks." },
         storyPoints: { type: "integer", minimum: 3, description: "Optional developer story points estimate (minimum 3; defaults to 3)." },
+        executiveSummary: { type: "string", maxLength: 1000, description: "Optional short non-technical summary (<= 1000 chars) exported to Executive Project Plans." },
         actor: { type: "string", description: "Optional actor label recorded in the audit trail (default 'mcp-agent')." }
       },
       required: ["featureId", "name"]
@@ -514,6 +520,8 @@ const tools = [
       properties: {
         taskId: { type: "integer", minimum: 1, description: "Task id to update." },
         name: { type: "string", description: "New name (required by API; must be non-empty)." },
+        executiveSummary: { type: ["string", "null"], maxLength: 1000, description: "Short non-technical summary (<= 1000 chars) for Executive Project Plans: omit or null to preserve, empty/whitespace to clear, non-empty text to replace." },
+        clearExecutiveSummary: { type: "boolean", description: "Set true to clear executiveSummary back to unset." },
         description: { type: ["string", "null"], description: "Markdown description: omit or null to preserve, empty/whitespace to clear, non-empty text to replace." },
         status: {
           type: "string",
@@ -1656,6 +1664,8 @@ async function callTool(toolName, args) {
         method: "PUT",
         body: {
           name: requiredString(args, "name"),
+          executiveSummary: optionalString(args, "executiveSummary"),
+          clearExecutiveSummary: args.clearExecutiveSummary === true ? true : undefined,
           description: optionalString(args, "description"),
           goals: optionalString(args, "goals"),
           readme: optionalString(args, "readme"),
@@ -1678,6 +1688,8 @@ async function callTool(toolName, args) {
         method: "PUT",
         body: {
           name: requiredString(args, "name"),
+          executiveSummary: optionalString(args, "executiveSummary"),
+          clearExecutiveSummary: args.clearExecutiveSummary === true ? true : undefined,
           description: optionalString(args, "description"),
           parentFeatureId: optionalInt(args, "parentFeatureId", { min: 0 }),
           sortOrder: optionalInt(args, "sortOrder", { min: 0 })
@@ -1721,6 +1733,7 @@ async function callTool(toolName, args) {
           completionOrder: optionalFiniteNumber(args, "completionOrder"),
           parentTaskId: optionalInt(args, "parentTaskId", { min: 1 }),
           storyPoints: optionalInt(args, "storyPoints", { min: 3 }),
+          executiveSummary: optionalNonEmptyString(args, "executiveSummary"),
           // Actor is optional and defaults to "mcp-agent", mirroring the native tool (F2 parity fix).
           actor: optionalString(args, "actor")?.trim() || "mcp-agent"
         }
@@ -1734,6 +1747,8 @@ async function callTool(toolName, args) {
         method: "PUT",
         body: {
           name: requiredString(args, "name"),
+          executiveSummary: optionalString(args, "executiveSummary"),
+          clearExecutiveSummary: args.clearExecutiveSummary === true ? true : undefined,
           description: optionalString(args, "description"),
           status: optionalString(args, "status"),
           priority: optionalString(args, "priority"),

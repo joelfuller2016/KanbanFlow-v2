@@ -391,6 +391,27 @@
                 }
             </section>
 
+            @* B0. Short Non-Technical Summary exported to leadership Project Plan reports *@
+            <section class="task-detail-executive-summary-section mb-2" data-testid="task-detail-executive-summary-section" aria-label="Short summary for project plan export">
+                <div class="d-flex align-items-baseline justify-content-between gap-2 mb-1">
+                    <label class="form-label small text-muted mb-0" for="task-detail-executive-summary">Short Summary (Project Plan)</label>
+                    <span class="text-muted" style="font-size: 0.72rem;">Non-technical · exported to leadership reports</span>
+                </div>
+                <textarea id="task-detail-executive-summary"
+                          class="form-control form-control-sm"
+                          rows="2"
+                          maxlength="@TaskService.MaxExecutiveSummaryLength"
+                          data-testid="task-detail-executive-summary"
+                          placeholder="Write 1–2 plain-English sentences for the executive project plan..."
+                          @bind="editingExecutiveSummary"
+                          @bind:event="oninput"
+                          @onblur="SaveExecutiveSummaryAsync"></textarea>
+                @if (executiveSummaryError is not null)
+                {
+                    <div class="text-danger small mt-1" role="alert" data-testid="task-detail-executive-summary-error">@executiveSummaryError</div>
+                }
+            </section>
+
             @* B. Description (#357) — always immediately visible at top below the summary bar. *@
             <div class="task-detail-description-section @(descriptionExpanded ? "is-expanded" : "")" data-testid="task-detail-description-section">
                 <EditableMarkdown ElementId="task-detail-description"
@@ -978,6 +999,8 @@
     // Description editing. The buffer and token are reset ONLY on a fresh open or a task switch.
     // An ordinary parent re-render must preserve an in-progress draft instead of reseeding it from
     // the task's last persisted Description (#357).
+    private string? editingExecutiveSummary;
+    private string? executiveSummaryError;
     private string? editingDescription;
     private int descriptionResetToken;
 
@@ -1105,6 +1128,8 @@
                     }
                 }
             }
+            editingExecutiveSummary = Task?.ExecutiveSummary;
+            executiveSummaryError = null;
             editingDescription = Task?.Description;
             descriptionResetToken++;   // a new editing session always starts in read mode (#357)
         }
@@ -1707,6 +1732,39 @@
         {
             storyPointsErrorTaskId = Task.Id;
             storyPointsError = ex.Message;
+        }
+    }
+
+    // ── Short Executive Summary (Project Plan Export) ──
+
+    private async Task SaveExecutiveSummaryAsync()
+    {
+        if (Task is null) return;
+        executiveSummaryError = null;
+        var newSummary = string.IsNullOrWhiteSpace(editingExecutiveSummary) ? null : editingExecutiveSummary.Trim();
+        var currentSummary = string.IsNullOrWhiteSpace(Task.ExecutiveSummary) ? null : Task.ExecutiveSummary.Trim();
+        if (string.Equals(newSummary, currentSummary, StringComparison.Ordinal)) return;
+
+        try
+        {
+            var payload = newSummary is null
+                ? new TaskUpdate(ClearExecutiveSummary: true)
+                : new TaskUpdate(ExecutiveSummary: newSummary);
+            var updated = await TaskSvc.UpdateAsync(Task.Id, payload, actor: "User");
+            Task.ExecutiveSummary = updated.ExecutiveSummary;
+            Task.UpdatedAt = updated.UpdatedAt;
+            editingExecutiveSummary = updated.ExecutiveSummary;
+            activityRefreshToken++;
+
+            await OnTaskUpdated.InvokeAsync();
+        }
+        catch (ValidationException ex)
+        {
+            executiveSummaryError = ex.Message;
+        }
+        catch (TaskNotFoundException)
+        {
+            await OnTaskUpdated.InvokeAsync();
         }
     }
 

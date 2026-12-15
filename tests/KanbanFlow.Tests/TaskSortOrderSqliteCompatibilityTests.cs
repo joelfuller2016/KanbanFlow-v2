@@ -132,6 +132,7 @@ public sealed class TaskSortOrderSqliteCompatibilityTests
             FeatureId INTEGER NOT NULL,
             ParentTaskId INTEGER NULL,
             Name TEXT NOT NULL,
+            ExecutiveSummary TEXT NULL,
             Description TEXT NULL,
             Status INTEGER NOT NULL,
             Priority INTEGER NOT NULL,

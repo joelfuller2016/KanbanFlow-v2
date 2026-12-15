@@ -278,7 +278,8 @@ public sealed record TaskCreate(
     double? CompletionOrder = null,
     int? ParentTaskId = null,
     int? StoryPoints = null,
-    DateTime? CompletedAt = null);
+    DateTime? CompletedAt = null,
+    string? ExecutiveSummary = null);
 
 /// <summary>
 /// Update payload for <see cref="ITaskService.UpdateAsync"/>. Optional fields are
@@ -298,4 +299,6 @@ public sealed record TaskUpdate(
     bool ClearParentTask = false,
     int? StoryPoints = null,
     bool ClearStoryPoints = false,
-    DateTime? CompletedAt = null);
+    DateTime? CompletedAt = null,
+    string? ExecutiveSummary = null,
+    bool ClearExecutiveSummary = false);

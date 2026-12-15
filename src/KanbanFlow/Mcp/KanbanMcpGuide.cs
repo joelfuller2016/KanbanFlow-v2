@@ -40,7 +40,7 @@ public static class KanbanMcpGuide
 
         3. BOARD, TASKS, FILE-EXPLORER SUBTASKS, ACCEPTANCE CRITERIA & ACTIVITY
         - Hierarchy: `Project -> Feature (Phase, nestable) -> Task -> Unlimited-depth Child Tasks (parentTaskId) / File-Explorer Attachments, Web Links & Linked Docs / AcceptanceCriteria / Comments / Dependencies`.
-        - Task description standard: start every major task description with `### Overview` (plain-English executive summary for leadership) followed by `### Technical Details & Workflow` (exact commands, systems, configs, and verification steps).
+        - Task summary & description standard: populate `executiveSummary` (1–2 plain-English non-technical sentences, <= 1000 chars) on every task/subtask for leadership Project Plan exports, and structure `description` with `### Overview` (fallback plain-English summary) followed by `### Technical Details & Workflow` (exact commands, systems, configs, and verification steps).
         - Ordering separation: `completionOrder` sequences the Outline `Order` mode, card `#step` badges, and Executive Plan Exports independently of Kanban column `sortOrder`.
         - File-Explorer subtasks (`parentTaskId`): nested child tasks stay hidden off main board columns unless `Subtasks` (`?showSubtasks=true`) is toggled, support 3-zone drag-and-drop reorder/nesting (`PATCH /api/tasks/{id}/move-in-folder`), and inherit parent attachments (`<= 25 MB`), validated `http`/`https` links (`/api/tasks/{id}/links`), and linked Wiki docs downward.
         - Definition-of-Done gate: tasks with incomplete acceptance criteria cannot transition to `Done` without checking them off (`list_acceptance_criteria` -> `mark_acceptance_criterion_done`) or supplying an explicit `overrideReason` (`update_task_status`).
@@ -87,7 +87,7 @@ public static class KanbanMcpGuide
             ["planning"] = """
                 ## How a Project Plan Is Designed in KanbanFlow
                 - **Core Principle (One Graph, Two Audiences)**
-                  - Top-level Phases (`Feature`), Milestones (`ParentTaskId == null`), and `### Overview` sections are written in clear plain English for executives; `### Technical Details & Workflow`, nested File-Explorer subtasks (`ParentTaskId != null`), attachments, links, and Wiki pages hold deep engineering steps without cluttering management boards.
+                  - Top-level Phases (`Feature`), Milestones (`ParentTaskId == null`), and each item's `executiveSummary` field (with `### Overview` as fallback) are written in clear plain English for executives; `### Technical Details & Workflow`, nested File-Explorer subtasks (`ParentTaskId != null`), attachments, links, and Wiki pages hold deep engineering steps without cluttering management boards.
                 - **7-Step Plan Design Blueprint**
                   - **1. Project Charter (`Project`)**: Populate plain-English `Description` (problem + business outcome), measurable `Goals`, `Readme` (architecture/repos orientation), optional `RepositoryName` / `RepositoryUrl` (shown at the top of the project page), and optional `LocalDocsRootPath` for Wiki visual assets.
                   - **2. Delivery Phases (`Feature` tree)**: Group work into ordered delivery stages (or parallel functional tracks) via `Feature.SortOrder`; KanbanFlow assigns deterministic Phase accent colors across Outline headings and card borders.
@@ -100,10 +100,11 @@ public static class KanbanMcpGuide
 
             ["tasks"] = """
                 ## How to Fill Out Projects, Tasks & Subtasks Correctly
-                - **Title & Mandatory Two-Part Description**
+                - **Title, Executive Summary & Two-Part Description**
                   - Start titles with an action verb (plus optional tracking code like `T-01:` / `M-04:`).
+                  - Populate `executiveSummary` (<= 1000 chars) with 1–2 short, non-technical sentences explaining **what** work happens and **why** it matters to stakeholders — `ProjectPlanReportBuilder` exports this directly to leadership reports and child bullet summaries ahead of `### Overview`.
                   - Format task and major subtask descriptions with two explicit headings parsed by `ReportDescriptionParser`:
-                    * `### Overview` -> 2–4 plain-English non-technical sentences explaining **what** problem is solved, **what** is delivered, and **why** it matters (surfaced in Executive Exports and card summaries; avoid raw CLI flags or internal table dumps here).
+                    * `### Overview` -> 2–4 plain-English non-technical sentences used as fallback when `executiveSummary` is omitted.
                     * `### Technical Details & Workflow` -> Concrete targets (files, services, endpoints), settings/configs, ordered execution steps, edge cases, and verification proof commands.
                 - **Severity / Priority Rules**
                   - `Critical` (**Red pill ONLY**): active outage, security exposure, or hard cutover/release blocker.
@@ -143,8 +144,8 @@ public static class KanbanMcpGuide
                   - `get_project_context(projectId, memoryCursor?)` -> loads project README/goals, ordered docs summary, features, tasks, and up to 200 current memory nodes per page (`memoryTruncated` / `memoryNextCursor`).
                   - `get_next_tasks(projectId, actor?, limit?)` -> recommends `1..50` open unblocked tasks ranked for pickup (excludes Done and dependency-blocked tasks).
                 - **Task & Folder Hierarchy Lifecycle**
-                  - `get_task(taskId)` -> returns full description, status, priority, assignee, claim state, acceptance criteria, subtasks, dependencies, comments, `completionOrder`, and `parentTaskId`.
-                  - `create_task(featureId, name, ..., completionOrder?, parentTaskId?, storyPoints?)` / `update_task(taskId, update, actor?)` (supports `storyPoints` / `clearStoryPoints`) / `delete_task(taskId, actor?)` -> audited task mutations; pass `parentTaskId` for arbitrary-depth nested subtasks (`POST /api/tasks/{id}/child-tasks`, `PATCH /api/tasks/{id}/move-in-folder`, `POST /api/projects/{id}/promote-subtasks`).
+                  - `get_task(taskId)` -> returns full description, `executiveSummary`, status, priority, assignee, claim state, acceptance criteria, subtasks, dependencies, comments, `completionOrder`, and `parentTaskId`.
+                  - `create_task(featureId, name, ..., completionOrder?, parentTaskId?, storyPoints?, executiveSummary?)` / `update_task(taskId, update, actor?)` (supports `executiveSummary` / `clearExecutiveSummary`, `storyPoints` / `clearStoryPoints`) / `delete_task(taskId, actor?)` -> audited task mutations; pass `parentTaskId` for arbitrary-depth nested subtasks (`POST /api/tasks/{id}/child-tasks`, `PATCH /api/tasks/{id}/move-in-folder`, `POST /api/projects/{id}/promote-subtasks`).
                   - Velocity & Schedule REST endpoints: `GET /api/projects/{id}/velocity`, `PATCH /api/projects/{id}/velocity` (`targetVelocityPointsPerDay`, `clearTargetVelocity`, `includeWeekendsInForecast`, `workingHoursPerDay`, `workdayStartTime`, `excludeUsHolidaysInForecast`), and `GET`/`POST`/`DELETE /api/projects/{id}/time-off`.
                   - Task-as-Folder resources on REST: `/api/tasks/{id}/attachments`, `/api/tasks/{id}/links`, `/api/tasks/{id}/documents`, and `/api/tasks/{id}/folder`.
                   - `project_github_issue(...)` -> idempotently creates a linked board task with canonical GitHub marker and audit record.

@@ -93,6 +93,17 @@
                             </select>
                         </div>
                     </div>
+
+                    <div class="mb-3">
+                        <label class="form-label small text-muted mb-1" for="add-item-executive-summary">Short Summary (Project Plan, optional)</label>
+                        <textarea id="add-item-executive-summary"
+                                  class="form-control form-control-sm"
+                                  rows="2"
+                                  maxlength="@KanbanFlow.Services.TaskService.MaxExecutiveSummaryLength"
+                                  data-testid="add-item-executive-summary"
+                                  placeholder="1–2 plain-English sentences exported to Executive Project Plans..."
+                                  @bind="itemExecutiveSummary"></textarea>
+                    </div>
                 }
 
                 @* Description *@
@@ -134,6 +145,7 @@
 
     private string itemType = "task";
     private string? itemName;
+    private string? itemExecutiveSummary;
     private string? itemDescription;
     private int selectedFeatureId;
     private int selectedStatus;
@@ -153,6 +165,7 @@
             selectedStatus = DefaultStatus.HasValue ? (int)DefaultStatus.Value : (int)WorkStatus.Backlog;
             selectedPriority = (int)TaskPriority.Medium;
             itemName = null;
+            itemExecutiveSummary = null;
             itemDescription = null;
             errorMessage = null;
         }
@@ -281,7 +294,8 @@
                     Name: itemName,
                     Description: itemDescription,
                     Status: (WorkStatus)selectedStatus,
-                    Priority: (TaskPriority)selectedPriority), actor: "User");
+                    Priority: (TaskPriority)selectedPriority,
+                    ExecutiveSummary: itemExecutiveSummary), actor: "User");
             }
 
             await OnItemCreated.InvokeAsync();

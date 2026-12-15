@@ -459,3 +459,40 @@ test("stdio claim_task advertises renewal, expiry, and audited takeover", async 
     assert.deepEqual(requests, []);
   });
 });
+
+test("stdio create_task and update_task forward executiveSummary and clearExecutiveSummary", async () => {
+  await withTransport(200, { id: 77, featureId: 3, name: "Exec Sum Task", executiveSummary: "Short summary" }, async (rpc, requests) => {
+    await callTool(rpc, "create_task", {
+      featureId: 3,
+      name: "Exec Sum Task",
+      description: "Technical steps",
+      executiveSummary: "Plain leadership summary."
+    });
+    assert.equal(requests[0].method, "POST");
+    assert.equal(requests[0].body.executiveSummary, "Plain leadership summary.");
+
+    await callTool(rpc, "update_task", {
+      taskId: 77,
+      name: "Exec Sum Task",
+      executiveSummary: "Updated leadership summary."
+    });
+    assert.equal(requests[1].method, "PUT");
+    assert.equal(requests[1].body.executiveSummary, "Updated leadership summary.");
+    assert.equal(requests[1].body.clearExecutiveSummary, undefined);
+
+    await callTool(rpc, "update_task", {
+      taskId: 77,
+      name: "Exec Sum Task",
+      clearExecutiveSummary: true
+    });
+    assert.equal(requests[2].method, "PUT");
+    assert.equal(requests[2].body.clearExecutiveSummary, true);
+  });
+});
+
+test("stdio docs guide mentions executiveSummary", async () => {
+  await withTransport(200, {}, async (rpc) => {
+    const readDocsTasks = await rpc("resources/read", { uri: "kanbanflow://docs/tasks" });
+    assert.ok(readDocsTasks.result.contents[0].text.includes("executiveSummary"));
+  });
+});
