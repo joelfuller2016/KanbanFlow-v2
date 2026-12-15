@@ -114,6 +114,7 @@ public partial class ProjectView
 
         outlineRevealUnavailable = false;
         pendingDetailFocusReturnTaskId = null;
+        sidebarStateTouchedByUser = true;
         outlineCollapsed = false;
         outlineOpen = true;
         await PersistSidebarStateAsync();

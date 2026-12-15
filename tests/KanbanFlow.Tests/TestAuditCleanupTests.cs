@@ -215,4 +215,53 @@ public sealed class TestAuditCleanupTests
             Assert.Equal(3, await db.ActivityEvents.CountAsync());
         }
     }
+
+    [Fact]
+    public async Task PurgeOrphanedSince_PurgesDeletedFixtureProjectDocumentAuditAndPreservesLiveProjectDocumentAudit()
+    {
+        using var factory = new SqliteTestFactory();
+        var runStart = DateTime.UtcNow;
+
+        int liveProjectId, fixtureProjectId;
+        await using (var db = await factory.CreateDbContextAsync())
+        {
+            var liveProject = new Project { Name = "Live Docs Project" };
+            db.Projects.Add(liveProject);
+            await db.SaveChangesAsync();
+            liveProjectId = liveProject.Id;
+
+            db.ProjectDocuments.Add(new ProjectDocument
+            {
+                ProjectId = liveProjectId,
+                Title = "Live Runbook",
+                Content = "# Runbook",
+            });
+            await db.SaveChangesWithAuditAsync("user");
+
+            var fixtureProject = new Project { Name = "Fixture Docs Project" };
+            db.Projects.Add(fixtureProject);
+            await db.SaveChangesAsync();
+            fixtureProjectId = fixtureProject.Id;
+
+            db.ProjectDocuments.Add(new ProjectDocument
+            {
+                ProjectId = fixtureProjectId,
+                Title = "Fixture Runbook",
+                Content = "# Temp",
+            });
+            await db.SaveChangesWithAuditAsync("test-runner");
+            await new TaskService(factory).DeleteProjectAsync(fixtureProjectId, "test-runner");
+        }
+
+        var purged = await TestAuditCleanup.PurgeOrphanedSinceAsync(
+            factory, runStart, [], [fixtureProjectId], []);
+
+        Assert.True(purged >= 2, $"Expected fixture project and document audit rows to be purged, got {purged}");
+        await using (var verifyDb = await factory.CreateDbContextAsync())
+        {
+            Assert.Empty(await verifyDb.ActivityEvents.Where(e => e.ProjectId == fixtureProjectId).ToListAsync());
+            Assert.Contains(await verifyDb.ActivityEvents.ToListAsync(),
+                e => e.ProjectId == liveProjectId && e.EntityType == nameof(ProjectDocument));
+        }
+    }
 }

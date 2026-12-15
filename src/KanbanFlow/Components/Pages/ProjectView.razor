@@ -46,7 +46,8 @@ else if (project is null)
 }
 else
 {
-    <div class="project-shell d-flex @(outlineCollapsed ? "outline-collapsed" : null) @(headerMenuOpen ? "header-menu-open" : null) @(outlineOpen ? "outline-open" : null) @(mobileHeaderMenuOpen ? "mobile-header-menu-open" : null)">
+    <div class="project-shell d-flex @(outlineCollapsed ? "outline-collapsed" : null) @(headerMenuOpen ? "header-menu-open" : null) @(outlineOpen ? "outline-open" : null) @(mobileHeaderMenuOpen ? "mobile-header-menu-open" : null)"
+         data-sidebar-hydrated="@(sidebarStateHydrated ? "true" : "false")">
 
         <aside class="project-left-rail d-none d-lg-flex flex-column align-items-center border-end bg-body-tertiary py-2 gap-2"
                aria-label="Project panels"
@@ -151,6 +152,7 @@ else
                         OnOpenAddTaskSubtask="OpenAddSubtaskForTask"
                         OnOpenAddSubtaskChild="OpenAddChildSubtaskFromOutline"
                         OnOpenEditTask="OpenOutlineTask"
+                        OnOpenEditTaskModal="OpenEditModalForTask"
                         OnOpenSubtask="OpenOutlineSubtask"
                         Selection="CurrentOutlineItem"
                         RevealRequest="outlineRevealRequest"
@@ -950,6 +952,8 @@ else
     private bool headerMenuOpen;
     private bool mobileHeaderMenuOpen;
     private bool sidebarStateLoaded;
+    private bool sidebarStateHydrated;
+    private bool sidebarStateTouchedByUser;
     private bool orderModesLoaded;
     private bool exportPlanModalOpen;
     private string outlineOrderMode = "completion";
@@ -967,6 +971,7 @@ else
     {
         var projectId = Id;
         var actionGen = ++outlineActionGeneration;
+        sidebarStateTouchedByUser = true;
         outlineCollapsed = !outlineCollapsed;
         if (outlineCollapsed) outlineOpen = false;
         await PersistSidebarStateAsync();
@@ -976,6 +981,7 @@ else
 
     private async Task ToggleDesktopHeaderMenuAsync()
     {
+        sidebarStateTouchedByUser = true;
         headerMenuOpen = !headerMenuOpen;
         if (!headerMenuOpen) mobileHeaderMenuOpen = false;
         await PersistSidebarStateAsync();
@@ -983,6 +989,7 @@ else
 
     private async Task OpenHeaderMenuAsync()
     {
+        sidebarStateTouchedByUser = true;
         headerMenuOpen = true;
         mobileHeaderMenuOpen = true;
         await PersistSidebarStateAsync();
@@ -990,6 +997,7 @@ else
 
     private async Task CloseHeaderMenuAsync()
     {
+        sidebarStateTouchedByUser = true;
         headerMenuOpen = false;
         mobileHeaderMenuOpen = false;
         await PersistSidebarStateAsync();
@@ -1018,6 +1026,7 @@ else
     private async Task CloseOutlineAsync()
     {
         outlineActionGeneration++;
+        sidebarStateTouchedByUser = true;
         outlineCollapsed = true;
         outlineOpen = false;
         await PersistSidebarStateAsync();
@@ -1289,42 +1298,28 @@ else
     {
         hasRenderedInteractively = true;
 
-        if (project is not null && activeView == "board" && !sortablesInitialized)
-        {
-            sortablesInitialized = true;
-            dotNetRef = DotNetObjectReference.Create(this);
-            try
-            {
-                // Small delay to ensure DOM is fully rendered before SortableJS init
-                await Task.Delay(100);
-                await JS.InvokeVoidAsync("KanbanFlow.initBoardDragDrop", dotNetRef);
-                await JS.InvokeVoidAsync("KanbanFlow.initLeftNavDragDrop", dotNetRef);
-            }
-            catch (JSDisconnectedException) { }
-            catch (ObjectDisposedException) { }
-            catch (InvalidOperationException) { }
-        }
-
         if (project is not null && !sidebarStateLoaded)
         {
             sidebarStateLoaded = true;
             try
             {
-                var saved = await JS.InvokeAsync<SidebarStateDto?>("KanbanFlow.getProjectSidebarState");
-                if (saved is not null)
+                var saved = await JS.InvokeAsync<SidebarStateDto?>("KanbanFlow.getProjectSidebarState", _cts.Token);
+                if (saved is not null && !sidebarStateTouchedByUser)
                 {
                     var nextHeaderOpen = saved.HeaderMenuOpen || filter.IsActive || WorkflowRequestId.HasValue;
-                    if (saved.OutlineCollapsed != outlineCollapsed || nextHeaderOpen != headerMenuOpen)
-                    {
-                        outlineCollapsed = saved.OutlineCollapsed;
-                        headerMenuOpen = nextHeaderOpen;
-                        StateHasChanged();
-                    }
+                    outlineCollapsed = saved.OutlineCollapsed;
+                    headerMenuOpen = nextHeaderOpen;
                 }
             }
+            catch (OperationCanceledException) { }
             catch (JSDisconnectedException) { }
             catch (ObjectDisposedException) { }
             catch (InvalidOperationException) { }
+            if (!_cts.IsCancellationRequested)
+            {
+                sidebarStateHydrated = true;
+                StateHasChanged();
+            }
         }
 
         if (project is not null && !orderModesLoaded)
@@ -1332,7 +1327,7 @@ else
             orderModesLoaded = true;
             try
             {
-                var modes = await JS.InvokeAsync<ProjectOrderModesDto?>("KanbanFlow.getProjectOrderModes");
+                var modes = await JS.InvokeAsync<ProjectOrderModesDto?>("KanbanFlow.getProjectOrderModes", _cts.Token);
                 if (modes is not null)
                 {
                     var nextOutline = modes.OutlineOrderMode == "board" ? "board" : "completion";
@@ -1345,6 +1340,7 @@ else
                     }
                 }
             }
+            catch (OperationCanceledException) { }
             catch (JSDisconnectedException) { }
             catch (ObjectDisposedException) { }
             catch (InvalidOperationException) { }
@@ -1354,8 +1350,26 @@ else
         {
             try
             {
-                await JS.InvokeVoidAsync("KanbanFlow.initProjectOutlineAccessibility");
+                await JS.InvokeVoidAsync("KanbanFlow.initProjectOutlineAccessibility", _cts.Token);
             }
+            catch (OperationCanceledException) { }
+            catch (JSDisconnectedException) { }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
+        }
+
+        if (project is not null && activeView == "board" && !sortablesInitialized)
+        {
+            sortablesInitialized = true;
+            dotNetRef = DotNetObjectReference.Create(this);
+            try
+            {
+                // Small delay to ensure DOM is fully rendered before SortableJS init
+                await Task.Delay(100, _cts.Token);
+                await JS.InvokeVoidAsync("KanbanFlow.initBoardDragDrop", _cts.Token, dotNetRef);
+                await JS.InvokeVoidAsync("KanbanFlow.initLeftNavDragDrop", _cts.Token, dotNetRef);
+            }
+            catch (OperationCanceledException) { }
             catch (JSDisconnectedException) { }
             catch (ObjectDisposedException) { }
             catch (InvalidOperationException) { }
@@ -1370,8 +1384,9 @@ else
             }
             try
             {
-                await JS.InvokeVoidAsync("KanbanFlow.initBoardColumnLayout");
+                await JS.InvokeVoidAsync("KanbanFlow.initBoardColumnLayout", _cts.Token);
             }
+            catch (OperationCanceledException) { }
             catch (JSDisconnectedException) { }
             catch (ObjectDisposedException) { }
             catch (InvalidOperationException) { }
@@ -1382,8 +1397,9 @@ else
             pendingDetailFocusReturnTaskId = null;
             try
             {
-                await JS.InvokeVoidAsync("KanbanFlow.focusTaskCard", taskId);
+                await JS.InvokeVoidAsync("KanbanFlow.focusTaskCard", _cts.Token, taskId);
             }
+            catch (OperationCanceledException) { }
             catch (JSDisconnectedException) { }
             catch (ObjectDisposedException) { }
             catch (InvalidOperationException) { }
@@ -2256,11 +2272,13 @@ else
         {
             if (hasRenderedInteractively)
             {
-                await JS.InvokeVoidAsync("KanbanFlow.destroySortables");
-                await JS.InvokeVoidAsync("KanbanFlow.destroyProjectOutlineAccessibility");
-                await JS.InvokeVoidAsync("KanbanFlow.destroyBoardColumnLayout");
+                using var disposeCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(250));
+                await JS.InvokeVoidAsync("KanbanFlow.destroySortables", disposeCts.Token);
+                await JS.InvokeVoidAsync("KanbanFlow.destroyProjectOutlineAccessibility", disposeCts.Token);
+                await JS.InvokeVoidAsync("KanbanFlow.destroyBoardColumnLayout", disposeCts.Token);
             }
         }
+        catch (OperationCanceledException) { }
         catch (JSDisconnectedException) { }
         catch (ObjectDisposedException) { }
         catch (InvalidOperationException) { }

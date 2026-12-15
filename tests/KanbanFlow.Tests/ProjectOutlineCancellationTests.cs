@@ -5,6 +5,8 @@ using KanbanFlow.Data;
 using KanbanFlow.Models;
 using KanbanFlow.Models.Workflows;
 using KanbanFlow.Services;
+using KanbanFlow.Services.Exports;
+using KanbanFlow.Services.ExternalSync;
 using KanbanFlow.Services.Workflows;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.HtmlRendering.Infrastructure;
@@ -46,6 +48,51 @@ public sealed class ProjectOutlineCancellationTests
         cancellation.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => reveal);
         Assert.Equal(cancellation.Token, module.Token);
+    }
+
+    [Fact]
+    public async Task DisposeAsync_DoesNotBlock_WhenModuleImportIsPending_AndDisposesIfImportLaterResolves()
+    {
+        var runtime = new Runtime();
+        var interop = new ProjectOutlineInterop(runtime);
+        using var bindCts = new CancellationTokenSource();
+        var bindTask = interop.BindBoardLinkAsync(default, bindCts.Token).AsTask();
+        bindCts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => bindTask);
+
+        // Dispose must return immediately without awaiting an unresolved module import.
+        await interop.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(1));
+
+        var module = new Module();
+        runtime.Import.SetResult(module);
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(2);
+        while (module.DisposeCount == 0 && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(10);
+        }
+
+        Assert.Equal(1, module.DisposeCount);
+    }
+
+    [Fact]
+    public async Task DisposeAsync_BoundsHangingUnbindCall_DuringCircuitDisconnect()
+    {
+        var runtime = new Runtime();
+        var module = new Module
+        {
+            WaitForCancellation = true,
+            WaitForCancellationIdentifier = "unbindBoardLink"
+        };
+        runtime.Import.SetResult(module);
+        var interop = new ProjectOutlineInterop(runtime);
+        await interop.BindBoardLinkAsync(default);
+
+        await interop.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(2));
+
+        Assert.Equal("unbindBoardLink", module.LastIdentifier);
+        Assert.True(module.Token.CanBeCanceled);
+        Assert.True(module.Token.IsCancellationRequested);
+        Assert.Equal(1, module.DisposeCount);
     }
 
     [Fact]
@@ -151,7 +198,104 @@ public sealed class ProjectOutlineCancellationTests
         });
     }
 
-    private static ServiceProvider CreateProjectViewServices(SqliteTestFactory sqlFactory, IDbContextFactory<AppDbContext> deferredFactory) =>
+    [Fact]
+    public async Task ShowInOutline_AbortsReveal_WhenNewerSelectionOccursDuringPersistSidebarState()
+    {
+        using var sqlFactory = new SqliteTestFactory();
+        var js = new BlockingJsRuntime();
+
+        int projectId;
+        TaskItem taskA;
+        TaskItem taskB;
+        await using (var db = await sqlFactory.CreateDbContextAsync())
+        {
+            var project = new Project { Name = "Outline Sidebar Race" };
+            var feature = new Feature { Name = "F1", Project = project };
+            taskA = new TaskItem { Name = "Task A", Feature = feature, Status = WorkStatus.Todo };
+            taskB = new TaskItem { Name = "Task B", Feature = feature, Status = WorkStatus.Todo };
+            db.AddRange(project, feature, taskA, taskB);
+            await db.SaveChangesAsync();
+            projectId = project.Id;
+        }
+
+        await using var services = CreateProjectViewServices(sqlFactory, sqlFactory, js);
+        await using var renderer = new ProjectViewRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var output = renderer.BeginRenderingComponent(
+                typeof(ProjectView),
+                ParameterView.FromDictionary(new Dictionary<string, object?> { [nameof(ProjectView.Id)] = projectId }));
+            await output.QuiescenceTask;
+
+            var view = Assert.IsType<ProjectView>(renderer.View);
+            SetField(view, "hasRenderedInteractively", true);
+            InvokeMethod(view, "OpenTaskDetail", taskA, null, false);
+
+            var deferredPersist = js.DeferIdentifier("KanbanFlow.setProjectSidebarState");
+            var showTask = Assert.IsAssignableFrom<Task>(InvokeMethod(view, "ShowInOutline"));
+            await deferredPersist.Started.Task;
+
+            InvokeMethod(view, "SelectTaskFromDetailPanel", taskB);
+            var revealAfterSelect = GetField<int>(view, "outlineRevealRequest");
+
+            deferredPersist.Release();
+            await showTask;
+
+            Assert.Equal(revealAfterSelect, GetField<int>(view, "outlineRevealRequest"));
+            Assert.True(GetField<bool>(view, "detailPanelOpen"));
+            Assert.Equal(taskB.Id, GetField<TaskItem?>(view, "selectedTask")?.Id);
+        });
+    }
+
+    [Fact]
+    public async Task ToggleDesktopOutlineAsync_AbortsReveal_WhenGenerationAdvancesDuringPersistSidebarState()
+    {
+        using var sqlFactory = new SqliteTestFactory();
+        var js = new BlockingJsRuntime();
+
+        int projectId;
+        TaskItem taskA;
+        await using (var db = await sqlFactory.CreateDbContextAsync())
+        {
+            var project = new Project { Name = "Toggle Outline Race" };
+            var feature = new Feature { Name = "F1", Project = project };
+            taskA = new TaskItem { Name = "Task A", Feature = feature, Status = WorkStatus.Todo };
+            db.AddRange(project, feature, taskA);
+            await db.SaveChangesAsync();
+            projectId = project.Id;
+        }
+
+        await using var services = CreateProjectViewServices(sqlFactory, sqlFactory, js);
+        await using var renderer = new ProjectViewRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var output = renderer.BeginRenderingComponent(
+                typeof(ProjectView),
+                ParameterView.FromDictionary(new Dictionary<string, object?> { [nameof(ProjectView.Id)] = projectId }));
+            await output.QuiescenceTask;
+
+            var view = Assert.IsType<ProjectView>(renderer.View);
+            SetField(view, "hasRenderedInteractively", true);
+            SetField(view, "outlineCollapsed", true);
+
+            var deferredPersist = js.DeferIdentifier("KanbanFlow.setProjectSidebarState");
+            var toggleTask = Assert.IsAssignableFrom<Task>(InvokeMethod(view, "ToggleDesktopOutlineAsync"));
+            await deferredPersist.Started.Task;
+
+            InvokeMethod(view, "OpenTaskDetail", taskA, null, false);
+            var revealBeforeResume = GetField<int>(view, "outlineRevealRequest");
+
+            deferredPersist.Release();
+            await toggleTask;
+
+            Assert.Equal(revealBeforeResume, GetField<int>(view, "outlineRevealRequest"));
+        });
+    }
+
+    private static ServiceProvider CreateProjectViewServices(
+        SqliteTestFactory sqlFactory,
+        IDbContextFactory<AppDbContext> deferredFactory,
+        IJSRuntime? jsRuntime = null) =>
         new ServiceCollection()
             .AddLogging()
             .AddSingleton<IDbContextFactory<AppDbContext>>(deferredFactory)
@@ -160,10 +304,17 @@ public sealed class ProjectOutlineCancellationTests
             .AddScoped<WorkspaceService>()
             .AddScoped<IWorkspaceService>(sp => sp.GetRequiredService<WorkspaceService>())
             .AddSingleton<NavigationManager>(new TestNavigationManager())
-            .AddSingleton<IJSRuntime>(new NoopJsRuntime())
+            .AddSingleton<IJSRuntime>(jsRuntime ?? new NoopJsRuntime())
             .AddSingleton<ITaskService>(_ => new TaskService(sqlFactory))
+            .AddSingleton(_ => new TaskAttachmentStorage(Path.Combine(Path.GetTempPath(), "kf-outline-cancel-tests")))
+            .AddSingleton<ITaskResourceService>(sp => new TaskResourceService(sqlFactory, sp.GetRequiredService<TaskAttachmentStorage>()))
+            .AddSingleton<IProjectSyncService>(new DummyProjectSyncService())
             .AddSingleton<IHttpClientFactory>(new DummyHttpClientFactory())
             .AddSingleton<IMarkdownRenderer, MarkdownRenderer>()
+            .AddSingleton<SystemMapLoader>()
+            .AddSingleton<ProjectPlanReportBuilder>()
+            .AddSingleton<IHeadlessPdfRenderer, HeadlessBrowserPdfRenderer>()
+            .AddScoped<ProjectPlanExportService>()
             .BuildServiceProvider();
 
     private const BindingFlags InstanceMembers = BindingFlags.Instance | BindingFlags.NonPublic;
@@ -227,9 +378,62 @@ public sealed class ProjectOutlineCancellationTests
         public ValueTask<TValue> InvokeAsync<TValue>(string identifier, CancellationToken cancellationToken, object?[]? args) => ValueTask.FromResult(default(TValue)!);
     }
 
+    private sealed class BlockingJsRuntime : IJSRuntime
+    {
+        private string? deferredIdentifier;
+        private DeferredJsCall? pending;
+
+        public DeferredJsCall DeferIdentifier(string identifier)
+        {
+            deferredIdentifier = identifier;
+            pending = new DeferredJsCall();
+            return pending;
+        }
+
+        public ValueTask<TValue> InvokeAsync<TValue>(string identifier, object?[]? args) =>
+            InvokeAsync<TValue>(identifier, CancellationToken.None, args);
+
+        public async ValueTask<TValue> InvokeAsync<TValue>(string identifier, CancellationToken cancellationToken, object?[]? args)
+        {
+            if (deferredIdentifier == identifier && pending is { } call)
+            {
+                deferredIdentifier = null;
+                pending = null;
+                call.Started.TrySetResult();
+                await call.Gate.Task.WaitAsync(cancellationToken);
+            }
+            return default!;
+        }
+
+        public sealed class DeferredJsCall
+        {
+            public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            public TaskCompletionSource Gate { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            public void Release() => Gate.TrySetResult();
+        }
+    }
+
     private sealed class DummyHttpClientFactory : IHttpClientFactory
     {
         public HttpClient CreateClient(string name) => new();
+    }
+
+    private sealed class DummyProjectSyncService : IProjectSyncService
+    {
+        public Task<ProjectSyncResult> SyncProjectAsync(int projectId, string actor = "sync", CancellationToken ct = default) =>
+            Task.FromResult(new ProjectSyncResult(
+                projectId,
+                ProjectSyncProvider.None,
+                ProjectSyncDirection.LocalOnly,
+                true,
+                0,
+                0,
+                0,
+                0,
+                0,
+                "ok",
+                DateTime.UtcNow));
+        public Task<int> SyncDueProjectsAsync(CancellationToken ct = default) => Task.FromResult(0);
     }
 
     private sealed class Runtime : IJSRuntime
@@ -249,15 +453,24 @@ public sealed class ProjectOutlineCancellationTests
     private sealed class Module : IJSObjectReference
     {
         public CancellationToken Token { get; private set; }
+        public string? LastIdentifier { get; private set; }
+        public int DisposeCount { get; private set; }
         public bool WaitForCancellation { get; init; }
+        public string? WaitForCancellationIdentifier { get; init; }
         public ValueTask<TValue> InvokeAsync<TValue>(string identifier, object?[]? args) => InvokeAsync<TValue>(identifier, CancellationToken.None, args);
         public async ValueTask<TValue> InvokeAsync<TValue>(string identifier, CancellationToken cancellationToken, object?[]? args)
         {
-            Assert.Equal("revealSelection", identifier);
+            Assert.Contains(identifier, new[] { "revealSelection", "bindBoardLink", "unbindBoardLink" });
+            LastIdentifier = identifier;
             Token = cancellationToken;
-            if (WaitForCancellation) await Task.Delay(Timeout.Infinite, cancellationToken);
+            if (WaitForCancellation && (WaitForCancellationIdentifier is null || WaitForCancellationIdentifier == identifier))
+                await Task.Delay(Timeout.Infinite, cancellationToken);
             return default!;
         }
-        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        public ValueTask DisposeAsync()
+        {
+            DisposeCount++;
+            return ValueTask.CompletedTask;
+        }
     }
 }

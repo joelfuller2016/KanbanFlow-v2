@@ -192,7 +192,7 @@ const GUIDE_SECTIONS = {
 - Mutate with \`workflow_command\`: always pass \`actor\` and unique \`key\`, plus \`requestId\` and \`expectedVersion\` after the initial four operations (\`capture\`, \`adopt_idea\`, \`create_project\`, \`register_repository\`).`,
 
   ideas: `## Idea Inbox
-- Manage ideas via \`create_idea\`, \`list_ideas\` (limit 1..500), \`get_idea\`, \`update_idea\` (\`New\`, \`Triaging\`, \`Archived\`, \`Rejected\`), and \`promote_idea\`.`,
+- Manage ideas via \`create_idea\`, \`list_ideas\` (limit 1..500), \`get_idea\`, \`update_idea\` (\`New\`, \`Triaging\`, \`Archived\`, \`Rejected\`; pass \`clearPriority: true\` to clear priority back to unset), and \`promote_idea\`.`,
 
   memory: `## Knowledge-Graph Memory
 - Read with \`read_graph\` (capped at 900 current entities), \`search_nodes\` (hybrid BM25 + semantic, k 1..100), and \`open_nodes\`.

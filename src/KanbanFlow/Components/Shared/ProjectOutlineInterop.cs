@@ -36,19 +36,41 @@ internal sealed class ProjectOutlineInterop(IJSRuntime js) : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         disposed = true;
-        if (moduleTask is null) return;
-        try
+        var pendingModuleTask = moduleTask;
+        if (pendingModuleTask is null) return;
+
+        // During page unload or enhanced navigation, awaiting an unresolved module import or
+        // unawaited JS unbind can stall CircuitHost.DisposeAsync() and pin /_blazor/disconnect beacons.
+        if (!pendingModuleTask.IsCompleted)
         {
-            var module = await moduleTask;
-            if (boundItems is { } items)
-            {
-                try { await module.InvokeVoidAsync(UnbindBoardLinkMethod, items); }
-                catch (JSDisconnectedException) { }
-                catch (TaskCanceledException) { }
-                catch (ObjectDisposedException) { }
-            }
-            await module.DisposeAsync();
+            _ = pendingModuleTask.ContinueWith(
+                static async t =>
+                {
+                    if (!t.IsCompletedSuccessfully) return;
+                    try { await t.Result.DisposeAsync(); }
+                    catch { }
+                },
+                TaskScheduler.Default);
+            return;
         }
+
+        if (!pendingModuleTask.IsCompletedSuccessfully) return;
+
+        using var disposeCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(250));
+        var module = pendingModuleTask.Result;
+        if (boundItems is { } items)
+        {
+            try { await module.InvokeVoidAsync(UnbindBoardLinkMethod, disposeCts.Token, items); }
+            catch (OperationCanceledException) { }
+            catch (JSDisconnectedException) { }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
+        }
+
+        try { await module.DisposeAsync().AsTask().WaitAsync(disposeCts.Token); }
+        catch (OperationCanceledException) { }
         catch (JSDisconnectedException) { }
+        catch (ObjectDisposedException) { }
+        catch (InvalidOperationException) { }
     }
 }

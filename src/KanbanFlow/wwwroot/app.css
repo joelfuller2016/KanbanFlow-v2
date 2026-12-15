@@ -46,10 +46,9 @@ a, .btn-link {
                  has to be re-derived, not merely kept;
          24px    WCAG 2.5.8 minimum target size (cleared ~4x over).
 
-       6rem = 96px clears all three with ~20px headroom, and still leaves a 1-card column only
-       ~20px of slack below its card -- against the ~545px void it replaces. Raising this trades
-       drop comfort for dead space; below 5rem the placeholder starts to clip. */
-    --kf-board-drop-floor: 6rem;
+       7.5rem = 120px clears all three (>= 117px card stride with compact badge/phase rows) while
+       leaving minimal slack below a 1-card column. Below 5rem the placeholder starts to clip. */
+    --kf-board-drop-floor: 7.5rem;
 }
 
 /* High-priority badge ("badge bg-orange text-white"). Bootstrap has no bg-orange, so without this

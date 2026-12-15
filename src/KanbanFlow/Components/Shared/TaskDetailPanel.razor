@@ -1273,9 +1273,10 @@
     [JSInvokable]
     public Task CloseFromJs() => ClosePanel();
 
-    private async Task SafeDestroyDialogAsync()
+    private async Task SafeDestroyDialogAsync(CancellationToken ct = default)
     {
-        try { await JS.InvokeVoidAsync("KanbanFlow.destroyDialog", panelRoot); }
+        try { await JS.InvokeVoidAsync("KanbanFlow.destroyDialog", ct, panelRoot); }
+        catch (OperationCanceledException) { }
         catch (JSDisconnectedException) { }
         catch (ObjectDisposedException) { }
         catch (InvalidOperationException) { }
@@ -1283,10 +1284,12 @@
 
     public async ValueTask DisposeAsync()
     {
+        using var disposeCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(250));
         if (_panelResizeInited)
         {
             _panelResizeInited = false;
-            try { await JS.InvokeVoidAsync("KanbanFlow.destroyTaskDetailResize", panelRoot); }
+            try { await JS.InvokeVoidAsync("KanbanFlow.destroyTaskDetailResize", disposeCts.Token, panelRoot); }
+            catch (OperationCanceledException) { }
             catch (JSDisconnectedException) { }
             catch (ObjectDisposedException) { }
             catch (InvalidOperationException) { }
@@ -1294,13 +1297,14 @@
         if (_folderDndAttached)
         {
             _folderDndAttached = false;
-            try { await JS.InvokeVoidAsync("KanbanFlow.destroyTaskFolderDragDrop", folderTreeElement); }
+            try { await JS.InvokeVoidAsync("KanbanFlow.destroyTaskFolderDragDrop", disposeCts.Token, folderTreeElement); }
+            catch (OperationCanceledException) { }
             catch (JSDisconnectedException) { }
             catch (ObjectDisposedException) { }
             catch (InvalidOperationException) { }
         }
         if (_dialogInited)
-            await SafeDestroyDialogAsync();
+            await SafeDestroyDialogAsync(disposeCts.Token);
         _selfRef?.Dispose();
     }
 

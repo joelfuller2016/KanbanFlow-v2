@@ -12,8 +12,17 @@ export async function projectRequirementLinks(page, api, clickUntil) {
 
     const origin = new URL(page.url()).origin;
     await page.goto(`${origin}/project/${project.id}`);
+    await page.locator('.project-shell[data-sidebar-hydrated="true"]').waitFor({ state: "attached" });
     const dualRow = page.getByTestId(`requirement-row-${dual.id}`);
     const toggle = page.getByTestId("requirements-toggle");
+    const menuToggle = page.getByTestId("toggle-project-header-menu-button");
+    if ((await menuToggle.getAttribute("aria-expanded")) !== "true") {
+      await menuToggle.click();
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="toggle-project-header-menu-button"]')?.getAttribute("aria-expanded") === "true"
+      );
+    }
+    await toggle.waitFor({ state: "visible" });
     await clickUntil(() => toggle.click(), dualRow);
 
     const featureLabel = "Feature: Dashboard";

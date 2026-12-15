@@ -26,8 +26,11 @@ document.addEventListener('click', (event) => {
     const modal = visibleModal();
     if (modal && !modal.contains(target)) return;
 
-    // If the target lives inside the collapsible secondary left menu while inert, expand it first.
-    if (target.closest('[inert]')) {
+    // If the target lives inside the collapsible secondary left menu while inert or hidden, expand it first.
+    const headerMenu = target.closest('#project-header-menu');
+    const targetHidden = Boolean(target.closest('[inert]')) ||
+        Boolean(headerMenu && getComputedStyle(headerMenu).visibility === 'hidden');
+    if (targetHidden) {
         const isMobile = window.matchMedia('(max-width: 991.98px)').matches;
         const toggleSelector = isMobile
             ? '[data-testid="mobile-toggle-project-header-menu-button"]'
@@ -35,10 +38,10 @@ document.addEventListener('click', (event) => {
         const toggle = document.querySelector(toggleSelector);
         if (toggle) toggle.click();
 
-        const deadline = Date.now() + 600;
+        const deadline = Date.now() + 2000;
         const focusWhenReady = () => {
             const current = document.getElementById(targetId);
-            if (current && !current.closest('[inert]')) {
+            if (current && !current.closest('[inert]') && getComputedStyle(current).visibility !== 'hidden') {
                 current.focus();
             } else if (Date.now() < deadline) {
                 window.setTimeout(focusWhenReady, 16);

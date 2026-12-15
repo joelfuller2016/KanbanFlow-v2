@@ -132,7 +132,7 @@ public static class KanbanMcpGuide
                   - `CommentType`: `Note`, `Decision`, `Question`, `Blocked`, `Handoff`, `Verification`, `Comment`
                   - `IdeaStatus`: `New`, `Triaging`, `Promoted`, `Archived`, `Rejected`
                 - **Partial Updates & Idempotency**
-                  - `update_task`, `update_project_doc`, `update_idea`, `update_acceptance_criterion`, and `update_workspace_component` keep omitted/null fields unchanged.
+                  - `update_task`, `update_project_doc`, `update_idea` (pass `clearPriority: true` to clear priority back to unset), `update_acceptance_criterion`, and `update_workspace_component` keep omitted/null fields unchanged.
                   - Workspace commands require a caller-supplied unique `operationId` plus `expectedRevision`; workflow commands require `actor`, unique `key`, and `requestId` + `expectedVersion` once initialized.
                 """,
 
@@ -212,7 +212,7 @@ public static class KanbanMcpGuide
                 - `create_idea(title, body?, plan?, tags?, priority?, actor?)` -> captures a new idea.
                 - `list_ideas(status?, tag?, query?, limit?)` -> lists ideas newest first (`limit` `1..500`).
                 - `get_idea(ideaId)` -> inspects complete details and `promotedProjectId`.
-                - `update_idea(ideaId, ...)` -> partial update (`New`, `Triaging`, `Archived`, `Rejected`; use `promote_idea` instead of setting `Promoted` manually).
+                - `update_idea(ideaId, ..., priority?, clearPriority?)` -> partial update (`New`, `Triaging`, `Archived`, `Rejected`; pass `clearPriority: true` to clear priority back to unset; use `promote_idea` instead of setting `Promoted` manually).
                 - `promote_idea(ideaId, actor?)` -> creates a new project (`Title -> Name`, `Body -> Description`, `Plan -> Goals`) inside an audited transaction.
                 """,
 

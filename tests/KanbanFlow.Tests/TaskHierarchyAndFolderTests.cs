@@ -445,4 +445,76 @@ public sealed class TaskHierarchyAndFolderTests
             Assert.True(await verifyDb.Tasks.AnyAsync(t => t.Id == child2.Id && t.FeatureId == featureBId));
         }
     }
+
+    [Fact]
+    public async Task UploadAttachmentAsync_RejectsInvalidInputBeforeReadingStreamAndRejectsOversizedWithoutSaving()
+    {
+        using var factory = new SqliteTestFactory();
+        var storageRoot = Path.Combine(Path.GetTempPath(), $"kf-upload-guard-{Guid.NewGuid():N}");
+        var storage = new TaskAttachmentStorage(storageRoot);
+        var svc = new TaskResourceService(factory, storage);
+
+        int existingTaskId;
+        await using (var db = await factory.CreateDbContextAsync())
+        {
+            var project = new Project { Name = "Upload Guard Project" };
+            var feature = new Feature { Name = "Phase 1", Project = project };
+            var task = new TaskItem { Name = "Task 1", Feature = feature, Status = WorkStatus.Todo };
+            db.AddRange(project, feature, task);
+            await db.SaveChangesAsync();
+            existingTaskId = task.Id;
+        }
+
+        try
+        {
+            using var blankStream = new CountingReadStream(16);
+            await Assert.ThrowsAsync<ValidationException>(() =>
+                svc.UploadAttachmentAsync(existingTaskId, "   ", "text/plain", blankStream));
+            Assert.Equal(0, blankStream.ReadCount);
+
+            using var missingTaskStream = new CountingReadStream(16);
+            await Assert.ThrowsAsync<TaskNotFoundException>(() =>
+                svc.UploadAttachmentAsync(999999, "valid.txt", "text/plain", missingTaskStream));
+            Assert.Equal(0, missingTaskStream.ReadCount);
+
+            using var oversizedStream = new CountingReadStream(TaskResourceService.MaxUploadBytes + 1);
+            await Assert.ThrowsAsync<ValidationException>(() =>
+                svc.UploadAttachmentAsync(existingTaskId, "too-big.bin", "application/octet-stream", oversizedStream));
+            Assert.True(oversizedStream.ReadCount > 0);
+            Assert.False(Directory.Exists(storageRoot) && Directory.GetFiles(storageRoot, "*", SearchOption.AllDirectories).Length > 0);
+
+            await using var verifyDb = await factory.CreateDbContextAsync();
+            Assert.Empty(await verifyDb.TaskAttachments.ToListAsync());
+        }
+        finally
+        {
+            if (Directory.Exists(storageRoot))
+                Directory.Delete(storageRoot, recursive: true);
+        }
+    }
+
+    private sealed class CountingReadStream(long length) : Stream
+    {
+        private long position;
+        public int ReadCount { get; private set; }
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => length;
+        public override long Position { get => position; set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            ReadCount++;
+            var remaining = length - position;
+            if (remaining <= 0) return 0;
+            var toCopy = (int)Math.Min(count, remaining);
+            Array.Clear(buffer, offset, toCopy);
+            position += toCopy;
+            return toCopy;
+        }
+    }
 }
