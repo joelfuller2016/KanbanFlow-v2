@@ -71,6 +71,26 @@ else
                         <MarkdownContent Markdown="@p.Description"
                                          CssClass="card-text text-muted small project-card-description" />
                     }
+                    @if (p.RepositoryDisplay is not null)
+                    {
+                        <div class="small text-truncate mb-2" data-testid="project-card-repo">
+                            @if (!string.IsNullOrWhiteSpace(p.RepositoryDisplay.Url))
+                            {
+                                <a class="link-primary text-decoration-none"
+                                   data-testid="project-card-repo-link"
+                                   href="@p.RepositoryDisplay.Url"
+                                   target="_blank"
+                                   rel="noopener noreferrer"
+                                   title="@p.RepositoryDisplay.Url">
+                                    @(p.RepositoryDisplay.Name ?? p.RepositoryDisplay.Url) <span aria-hidden="true">↗</span>
+                                </a>
+                            }
+                            else
+                            {
+                                <span class="text-muted" data-testid="project-card-repo-name">@p.RepositoryDisplay.Name</span>
+                            }
+                        </div>
+                    }
                     @* Everything below flows from the TOP; only the Open button is pinned to the
                        bottom (`mt-auto` on the button itself). Wrapping the whole block in an
                        `mt-auto` div — which is what this used to be, back when the block was two
@@ -201,6 +221,16 @@ else
                         <div class="mb-3">
                             <label class="form-label" for="project-goals">Goals</label>
                             <InputTextArea id="project-goals" @bind-Value="editingProject.Goals" class="form-control" rows="3" placeholder="- Goal 1&#10;- Goal 2" />
+                        </div>
+                        <div class="row g-2 mb-3">
+                            <div class="col-12 col-sm-5">
+                                <label class="form-label" for="project-repo-name">Repository</label>
+                                <InputText id="project-repo-name" @bind-Value="editingProject.RepositoryName" class="form-control form-control-sm" placeholder="owner/repo" />
+                            </div>
+                            <div class="col-12 col-sm-7">
+                                <label class="form-label" for="project-repo-url">Repository URL</label>
+                                <InputText id="project-repo-url" @bind-Value="editingProject.RepositoryUrl" class="form-control form-control-sm" placeholder="https://github.com/owner/repo" />
+                            </div>
                         </div>
                     </div>
                     <div class="modal-footer">
@@ -376,6 +406,7 @@ else
             Id = s.Id,
             Name = s.Name,
             Description = s.Description,
+            RepositoryDisplay = ProjectRepositoryHelper.ResolveDisplay(s.RepositoryName, s.RepositoryUrl),
             FeatureCount = s.FeatureCount,
             TaskCount = s.TaskCount,
             Progress = s.Progress,
@@ -443,7 +474,9 @@ else
                     Id = project.Id,
                     Name = project.Name,
                     Description = project.Description,
-                    Goals = project.Goals
+                    Goals = project.Goals,
+                    RepositoryName = project.RepositoryName,
+                    RepositoryUrl = project.RepositoryUrl
                 };
                 saveError = null;
                 showEditModal = true;
@@ -476,6 +509,17 @@ else
 
         try
         {
+            if (!ProjectRepositoryHelper.TryNormalizeName(editingProject.RepositoryName, out var normalizedRepoName, out var repoNameErr))
+            {
+                saveError = repoNameErr;
+                return;
+            }
+            if (!ProjectRepositoryHelper.TryNormalizeUrl(editingProject.RepositoryUrl, out var normalizedRepoUrl, out var repoUrlErr))
+            {
+                saveError = repoUrlErr;
+                return;
+            }
+
             using var db = await DbFactory.CreateDbContextAsync();
 
             if (editingProject.Id == 0)
@@ -485,7 +529,9 @@ else
                 {
                     Name = editingProject.Name.Trim(),
                     Description = editingProject.Description?.Trim(),
-                    Goals = editingProject.Goals?.Trim()
+                    Goals = editingProject.Goals?.Trim(),
+                    RepositoryName = normalizedRepoName,
+                    RepositoryUrl = normalizedRepoUrl
                 };
                 db.Projects.Add(project);
                 await db.SaveChangesWithAuditAsync("User");
@@ -499,6 +545,8 @@ else
                     project.Name = editingProject.Name.Trim();
                     project.Description = editingProject.Description?.Trim();
                     project.Goals = editingProject.Goals?.Trim();
+                    project.RepositoryName = normalizedRepoName;
+                    project.RepositoryUrl = normalizedRepoUrl;
                     project.UpdatedAt = DateTime.UtcNow;
                     await db.SaveChangesWithAuditAsync("User");
                 }
@@ -583,6 +631,7 @@ else
         public required int Id { get; init; }
         public required string Name { get; init; }
         public string? Description { get; init; }
+        public ProjectRepositoryDisplay? RepositoryDisplay { get; init; }
         public required int FeatureCount { get; init; }
         public required int TaskCount { get; init; }
 
@@ -624,5 +673,7 @@ else
         public string? Name { get; set; }
         public string? Description { get; set; }
         public string? Goals { get; set; }
+        public string? RepositoryName { get; set; }
+        public string? RepositoryUrl { get; set; }
     }
 }

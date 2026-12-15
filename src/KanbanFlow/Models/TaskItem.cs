@@ -4,6 +4,7 @@ public class TaskItem
 {
     public int Id { get; set; }
     public int FeatureId { get; set; }
+    public int? ParentTaskId { get; set; }
     public required string Name { get; set; }
     public string? Description { get; set; }
     public WorkStatus Status { get; set; } = WorkStatus.Backlog;
@@ -16,17 +17,31 @@ public class TaskItem
     /// persisted siblings without rewriting either sibling's rank (#307).
     /// </summary>
     public double SortOrder { get; set; }
+    /// <summary>
+    /// Optional explicit execution/completion rank used in the Outline and execution views,
+    /// stored independently from <see cref="SortOrder"/> so reordering completion sequence never
+    /// alters Kanban board card order and vice versa.
+    /// </summary>
+    public double? CompletionOrder { get; set; }
+    /// <summary>
+    /// Optional developer effort estimate in Story Points (minimum 3 when set; leaf tasks default to 3).
+    /// </summary>
+    public int? StoryPoints { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? CompletedAt { get; set; }
 
     public Feature Feature { get; set; } = null!;
+    public TaskItem? ParentTask { get; set; }
+    public List<TaskItem> ChildTasks { get; set; } = [];
     public List<Subtask> Subtasks { get; set; } = [];
     public List<AcceptanceCriterion> AcceptanceCriteria { get; set; } = [];
     public List<TaskComment> Comments { get; set; } = [];
     public List<TaskDependency> Dependencies { get; set; } = [];
     public List<TaskDependency> BlockingDependencies { get; set; } = [];
     public List<ExternalWorkItemLink> ExternalLinks { get; set; } = [];
+    public List<TaskAttachment> Attachments { get; set; } = [];
+    public List<TaskDocumentLink> DocumentLinks { get; set; } = [];
 }
 
 // ON-DISK CONTRACT: persisted as a raw ordinal int (no HasConversion). Append only — never

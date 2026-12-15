@@ -1,0 +1,1490 @@
+@using System.Globalization
+@using KanbanFlow.Services
+@inject IDbContextFactory<AppDbContext> DbFactory
+@inject IJSRuntime JS
+
+<div class="project-wiki-shell" data-testid="project-docs-wiki">
+    <aside class="project-wiki-sidebar border-end bg-light" data-testid="wiki-sidebar" aria-label="Documentation pages">
+        <div class="p-2 px-3 border-bottom d-flex align-items-center justify-content-between gap-1">
+            <h2 class="h6 mb-0">Documentation</h2>
+            <div class="d-flex align-items-center gap-1">
+                <button type="button"
+                        class="btn btn-sm btn-primary"
+                        data-testid="wiki-new-page-button"
+                        title="Create new wiki page"
+                        @onclick="() => BeginCreateItem(parentId: null, isFolder: false)">
+                    + Page
+                </button>
+                <button type="button"
+                        class="btn btn-sm btn-outline-secondary"
+                        data-testid="wiki-new-folder-button"
+                        title="Create new wiki folder"
+                        @onclick="() => BeginCreateItem(parentId: null, isFolder: true)">
+                    + Folder
+                </button>
+            </div>
+        </div>
+
+        <div class="p-2 border-bottom d-flex flex-column gap-1">
+            <label class="visually-hidden" for="wiki-search-input">Filter documentation pages</label>
+            <input id="wiki-search-input"
+                   type="search"
+                   class="form-control form-control-sm"
+                   placeholder="Filter pages, folders &amp; links…"
+                   data-testid="wiki-search-input"
+                   @bind="searchQuery"
+                   @bind:event="oninput" />
+            @if (HasAnyParentableFolders)
+            {
+                <div class="d-flex align-items-center justify-content-between px-1">
+                    <span class="small text-muted">@Project.Documents.Count items</span>
+                    <div class="d-flex gap-2">
+                        <button type="button"
+                                class="btn btn-link btn-sm p-0 text-decoration-none small"
+                                data-testid="wiki-expand-all-button"
+                                @onclick="ExpandAllFolders">
+                            Expand all
+                        </button>
+                        <button type="button"
+                                class="btn btn-link btn-sm p-0 text-decoration-none small"
+                                data-testid="wiki-collapse-all-button"
+                                @onclick="CollapseAllFolders">
+                            Collapse all
+                        </button>
+                    </div>
+                </div>
+            }
+        </div>
+
+        <div class="p-2 overflow-auto flex-grow-1 d-flex flex-column gap-1">
+            <button type="button"
+                    class="wiki-nav-item btn btn-sm text-start w-100 d-flex align-items-center justify-content-between @(IsOverviewActive ? "active" : "")"
+                    data-testid="wiki-page-overview"
+                    @onclick="() => SelectOverviewAsync()">
+                <span class="text-truncate fw-medium">Overview &amp; README</span>
+                <span class="badge text-bg-light border text-muted">Home</span>
+            </button>
+
+            @if (PinnedDocuments.Count > 0)
+            {
+                <div class="wiki-nav-group-label text-uppercase text-muted small fw-semibold px-2 pt-2">Pinned</div>
+                @foreach (var doc in PinnedDocuments)
+                {
+                    <button type="button"
+                            class="wiki-nav-item btn btn-sm text-start w-100 d-flex align-items-center justify-content-between @(IsDocActive(doc.Id) ? "active" : "")"
+                            data-testid="@($"wiki-pinned-{doc.Id}")"
+                            @onclick="() => SelectDocumentAsync(doc.Id)">
+                        <span class="text-truncate">@doc.Title</span>
+                        @if (!string.IsNullOrWhiteSpace(doc.Category))
+                        {
+                            <span class="badge text-bg-secondary ms-1 flex-shrink-0">@doc.Category</span>
+                        }
+                    </button>
+                }
+            }
+
+            <div class="wiki-nav-group-label text-uppercase text-muted small fw-semibold px-2 pt-2">Pages &amp; Folders</div>
+            <div class="wiki-tree-root d-flex flex-column" role="tree" aria-label="Wiki pages and folders" data-testid="wiki-tree">
+                @{
+                    var visibleSet = ComputeVisibleSearchIds();
+                    var rootNodes = GetOrderedChildren(null, visibleSet);
+                }
+                @foreach (var root in rootNodes)
+                {
+                    @RenderTreeNode(root, 0, visibleSet)
+                }
+            </div>
+
+            @if (visibleSet is not null && rootNodes.Count == 0)
+            {
+                <div class="text-muted small px-2 py-2" data-testid="wiki-search-empty">No pages match "@searchQuery".</div>
+            }
+            else if (Project.Documents.Count == 0)
+            {
+                <div class="text-muted small px-2 py-2" data-testid="wiki-empty-pages-hint">
+                    Add folders, sub-folders, and pages for links, runbooks, or meeting docs.
+                </div>
+            }
+        </div>
+    </aside>
+
+    <section class="project-wiki-content" data-testid="wiki-content" aria-label="Documentation content">
+        @if (!string.IsNullOrWhiteSpace(statusMessage))
+        {
+            <div class="alert @(statusIsError ? "alert-danger" : "alert-success") py-1 px-2 small mb-3 d-flex align-items-center justify-content-between"
+                 role="status"
+                 data-testid="wiki-status-banner">
+                <span>@statusMessage</span>
+                <button type="button" class="btn-close btn-close-sm ms-2" aria-label="Dismiss status" @onclick="ClearStatus"></button>
+            </div>
+        }
+
+        @if (creatingNewPage)
+        {
+            <div class="card shadow-sm project-wiki-page is-creating" data-testid="wiki-create-form">
+                <div class="card-header d-flex align-items-center justify-content-between">
+                    <strong>@(newIsFolder ? "New Documentation Folder" : "New Documentation Page")</strong>
+                    <button type="button" class="btn-close" aria-label="Cancel new item" @onclick="CancelCreatePage"></button>
+                </div>
+                <div class="card-body d-flex flex-column gap-3">
+                    <div class="d-flex flex-wrap align-items-center gap-2">
+                        <span class="small text-muted fw-semibold">Type:</span>
+                        <div class="btn-group btn-group-sm" role="group" aria-label="Item type">
+                            <button type="button"
+                                    class="btn @(!newIsFolder ? "btn-primary" : "btn-outline-secondary")"
+                                    data-testid="wiki-new-type-page"
+                                    @onclick="() => newIsFolder = false">
+                                Page
+                            </button>
+                            <button type="button"
+                                    class="btn @(newIsFolder ? "btn-primary" : "btn-outline-secondary")"
+                                    data-testid="wiki-new-type-folder"
+                                    @onclick="() => newIsFolder = true">
+                                Folder
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="row g-2">
+                        <div class="col-md-5">
+                            <label class="form-label small fw-semibold" for="wiki-new-title">Title</label>
+                            <input id="wiki-new-title"
+                                   type="text"
+                                   class="form-control form-control-sm"
+                                   placeholder="@(newIsFolder ? "e.g., Architecture, Runbooks, 2026-12" : "e.g., Important Links, Deployment Guide")"
+                                   data-testid="wiki-new-title-input"
+                                   @bind="newTitle"
+                                   @bind:event="oninput" />
+                        </div>
+                        <div class="col-md-4">
+                            <label class="form-label small fw-semibold" for="wiki-new-parent">Location (Parent Folder / Page)</label>
+                            <select id="wiki-new-parent"
+                                    class="form-select form-select-sm"
+                                    data-testid="wiki-new-parent-select"
+                                    value="@(newParentDocumentId?.ToString(CultureInfo.InvariantCulture) ?? "")"
+                                    @onchange="OnNewParentChanged">
+                                <option value="">(Project Wiki Root)</option>
+                                @foreach (var opt in GetParentOptions(excludeDocId: null))
+                                {
+                                    <option value="@opt.Id.ToString(CultureInfo.InvariantCulture)">@opt.DisplayLabel</option>
+                                }
+                            </select>
+                        </div>
+                        <div class="col-md-3">
+                            <label class="form-label small fw-semibold" for="wiki-new-category">Category (optional)</label>
+                            <input id="wiki-new-category"
+                                   type="text"
+                                   class="form-control form-control-sm"
+                                   list="wiki-category-presets"
+                                   placeholder="e.g., Links, Architecture"
+                                   data-testid="wiki-new-category-input"
+                                   @bind="newCategory"
+                                   @bind:event="oninput" />
+                        </div>
+                    </div>
+
+                    @if (!newIsFolder)
+                    {
+                        <div class="d-flex flex-wrap align-items-center gap-2">
+                            <span class="small text-muted">Starter template:</span>
+                            <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => ApplyTemplate(WikiTemplate.Blank)">Blank</button>
+                            <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => ApplyTemplate(WikiTemplate.Links)">Links &amp; Resources</button>
+                            <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => ApplyTemplate(WikiTemplate.Runbook)">Runbook / Guide</button>
+                            <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => ApplyTemplate(WikiTemplate.Architecture)">Architecture Notes</button>
+                        </div>
+
+                        <div class="form-check">
+                            <input id="wiki-new-pinned" class="form-check-input" type="checkbox" @bind="newIsPinned" />
+                            <label class="form-check-label small" for="wiki-new-pinned">Pin page at top of sidebar</label>
+                        </div>
+                    }
+
+                    <div class="markdown-split-container" @ref="newPageSplitRef">
+                        <div class="markdown-split-toolbar d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2">
+                            <label class="form-label small fw-semibold mb-0" for="wiki-new-content">
+                                @(newIsFolder ? "Folder Overview Notes (optional Markdown)" : "Content (Markdown)")
+                            </label>
+                            <div class="btn-group btn-group-sm" role="group" aria-label="New page editor layout">
+                                <button type="button"
+                                        class="btn @(newPageSplitMode == NewPageSplitMode.Write ? "btn-secondary" : "btn-outline-secondary")"
+                                        data-testid="wiki-new-mode-write"
+                                        @onclick="() => newPageSplitMode = NewPageSplitMode.Write">
+                                    Write
+                                </button>
+                                <button type="button"
+                                        class="btn @(newPageSplitMode == NewPageSplitMode.Split ? "btn-secondary" : "btn-outline-secondary")"
+                                        data-testid="wiki-new-mode-split"
+                                        @onclick="() => newPageSplitMode = NewPageSplitMode.Split">
+                                    Side by side
+                                </button>
+                                <button type="button"
+                                        class="btn @(newPageSplitMode == NewPageSplitMode.Preview ? "btn-secondary" : "btn-outline-secondary")"
+                                        data-testid="wiki-new-mode-preview"
+                                        @onclick="() => newPageSplitMode = NewPageSplitMode.Preview">
+                                    Preview
+                                </button>
+                            </div>
+                        </div>
+                        <div class="markdown-split-grid @NewPageSplitModeClass">
+                            <div class="markdown-split-pane markdown-split-editor-pane">
+                                <div class="markdown-split-pane-header">Markdown</div>
+                                <textarea id="wiki-new-content"
+                                          class="form-control form-control-sm markdown-split-textarea"
+                                          rows="@(newIsFolder ? 6 : 12)"
+                                          placeholder="@(newIsFolder ? "Optional overview or index notes shown when opening this folder..." : "Write Markdown here — headings, links ([Label](https://...)), checklists, tables, or code snippets.")"
+                                          data-testid="wiki-new-content-input"
+                                          @bind="newContent"
+                                          @bind:event="oninput"></textarea>
+                            </div>
+                            <div class="markdown-split-pane markdown-split-preview-pane" data-testid="wiki-new-live-preview">
+                                <div class="markdown-split-pane-header d-flex align-items-center justify-content-between gap-2">
+                                    <span>Live preview</span>
+                                    <span class="markdown-split-line-badge badge text-bg-light border text-muted"
+                                          data-testid="wiki-new-active-line-badge"></span>
+                                </div>
+                                <div class="markdown-split-preview-body">
+                                    <MarkdownContent Markdown="@newContent"
+                                                     IncludeSourceLines="true"
+                                                     EnableHeadingAnchors="true"
+                                                     CssClass="small"
+                                                     EmptyText="Live preview appears here as you write Markdown..." />
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="d-flex align-items-center gap-2">
+                        <button type="button"
+                                class="btn btn-sm btn-primary"
+                                data-testid="wiki-create-submit-button"
+                                disabled="@saving"
+                                @onclick="CreatePageAsync">
+                            @(saving ? "Creating…" : newIsFolder ? "Create Folder" : "Create Page")
+                        </button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="CancelCreatePage">Cancel</button>
+                    </div>
+                </div>
+            </div>
+        }
+        else if (SelectedDocument is { } doc)
+        {
+            var directChildren = GetOrderedChildren(doc.Id, visibleSet: null);
+            var subtreeCount = CountDescendants(doc.Id) + 1;
+            var breadcrumbs = BuildBreadcrumbs(doc);
+
+            <article class="project-wiki-page" data-testid="@($"wiki-doc-view-{doc.Id}")">
+                <nav class="wiki-breadcrumb small mb-2" aria-label="Documentation breadcrumb" data-testid="wiki-breadcrumb">
+                    <button type="button" class="btn btn-link btn-sm p-0 text-decoration-none" @onclick="() => SelectOverviewAsync()">Overview</button>
+                    @foreach (var crumb in breadcrumbs)
+                    {
+                        <span class="text-muted mx-1">/</span>
+                        if (crumb.Id == doc.Id)
+                        {
+                            <span class="fw-semibold text-body">@crumb.Title</span>
+                        }
+                        else
+                        {
+                            <button type="button" class="btn btn-link btn-sm p-0 text-decoration-none" @onclick="() => SelectDocumentAsync(crumb.Id)">@crumb.Title</button>
+                        }
+                    }
+                </nav>
+
+                <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+                    <div class="flex-grow-1" style="min-width: 200px;">
+                        <label class="visually-hidden" for="wiki-doc-title">Title</label>
+                        <input id="wiki-doc-title"
+                               type="text"
+                               class="form-control form-control-sm fw-semibold fs-6"
+                               data-testid="wiki-doc-title-input"
+                               @bind="editingTitle"
+                               @bind:event="oninput"
+                               @onblur="SaveDocMetadataAsync"
+                               @onkeydown="HandleMetadataKeyDownAsync" />
+                    </div>
+                    <div style="width: 210px;">
+                        <label class="visually-hidden" for="wiki-doc-parent">Parent folder or page</label>
+                        <select id="wiki-doc-parent"
+                                class="form-select form-select-sm"
+                                title="Parent folder or page"
+                                data-testid="wiki-doc-parent-select"
+                                value="@(doc.ParentDocumentId?.ToString(CultureInfo.InvariantCulture) ?? "")"
+                                @onchange="OnSelectedParentChangedAsync">
+                            <option value="">Location: (Root)</option>
+                            @foreach (var opt in GetParentOptions(excludeDocId: doc.Id))
+                            {
+                                <option value="@opt.Id.ToString(CultureInfo.InvariantCulture)">@opt.DisplayLabel</option>
+                            }
+                        </select>
+                    </div>
+                    <div style="width: 165px;">
+                        <label class="visually-hidden" for="wiki-doc-category">Category</label>
+                        <input id="wiki-doc-category"
+                               type="text"
+                               class="form-control form-control-sm"
+                               list="wiki-category-presets"
+                               placeholder="Category"
+                               data-testid="wiki-doc-category-input"
+                               @bind="editingCategory"
+                               @bind:event="oninput"
+                               @onblur="SaveDocMetadataAsync"
+                               @onkeydown="HandleMetadataKeyDownAsync" />
+                    </div>
+
+                    <button type="button"
+                            class="btn btn-sm btn-outline-primary"
+                            data-testid="@(doc.IsFolder ? "wiki-folder-add-page-button" : "wiki-doc-add-subpage-button")"
+                            @onclick="() => BeginCreateItem(parentId: doc.Id, isFolder: false)">
+                        + Sub-page
+                    </button>
+
+                    @if (doc.IsFolder)
+                    {
+                        <button type="button"
+                                class="btn btn-sm btn-outline-secondary"
+                                data-testid="wiki-folder-add-folder-button"
+                                @onclick="() => BeginCreateItem(parentId: doc.Id, isFolder: true)">
+                            + Sub-folder
+                        </button>
+                    }
+                    else
+                    {
+                        <button type="button"
+                                class="btn btn-sm @(doc.IsPinned ? "btn-warning" : "btn-outline-secondary")"
+                                data-testid="wiki-doc-pin-button"
+                                disabled="@saving"
+                                @onclick="TogglePinAsync">
+                            @(doc.IsPinned ? "Pinned" : "Pin")
+                        </button>
+                    }
+
+                    <button type="button"
+                            class="btn btn-sm btn-outline-primary"
+                            data-testid="wiki-add-link-button"
+                            @onclick="ToggleAddLink">
+                        + Add Link
+                    </button>
+
+                    @if (!confirmingDelete)
+                    {
+                        <button type="button"
+                                class="btn btn-sm btn-outline-danger"
+                                data-testid="wiki-doc-delete-button"
+                                @onclick="() => confirmingDelete = true">
+                            Delete
+                        </button>
+                    }
+                    else
+                    {
+                        <div class="d-flex align-items-center gap-1" data-testid="wiki-doc-delete-confirmation">
+                            <button type="button"
+                                    class="btn btn-sm btn-danger"
+                                    data-testid="wiki-doc-delete-confirm"
+                                    disabled="@saving"
+                                    @onclick="DeleteSelectedDocAsync">
+                                @(subtreeCount > 1 ? $"Confirm Delete ({subtreeCount} items)" : "Confirm Delete")
+                            </button>
+                            <button type="button"
+                                    class="btn btn-sm btn-outline-secondary"
+                                    @onclick="() => confirmingDelete = false">
+                                Cancel
+                            </button>
+                        </div>
+                    }
+                </div>
+
+                <div class="text-muted small mb-3" data-testid="wiki-doc-meta">
+                    @(doc.IsFolder ? "Folder" : "Page") · Updated @doc.UpdatedAt.ToLocalTime().ToString("g")@(string.IsNullOrWhiteSpace(doc.UpdatedBy) ? "" : $" by {doc.UpdatedBy}")
+                </div>
+
+                @if (addingLink)
+                {
+                    @RenderQuickAddLinkForm()
+                }
+
+                @if (doc.IsFolder)
+                {
+                    <div class="card mb-3" data-testid="wiki-folder-contents">
+                        <div class="card-header py-2 d-flex align-items-center justify-content-between">
+                            <strong class="small">Folder Contents (@directChildren.Count)</strong>
+                        </div>
+                        @if (directChildren.Count == 0)
+                        {
+                            <div class="card-body py-3 text-muted small">
+                                This folder is empty. Use <strong>+ Sub-page</strong> or <strong>+ Sub-folder</strong> to organize content inside it.
+                            </div>
+                        }
+                        else
+                        {
+                            <div class="list-group list-group-flush">
+                                @foreach (var child in directChildren)
+                                {
+                                    var nestedCount = CountDescendants(child.Id);
+                                    <button type="button"
+                                            class="list-group-item list-group-item-action d-flex align-items-center gap-2 py-2"
+                                            data-testid="@($"wiki-child-card-{child.Id}")"
+                                            @onclick="() => SelectDocumentAsync(child.Id)">
+                                        @RenderItemIcon(child.IsFolder)
+                                        <span class="fw-medium">@child.Title</span>
+                                        @if (!string.IsNullOrWhiteSpace(child.Category))
+                                        {
+                                            <span class="badge text-bg-light border text-muted">@child.Category</span>
+                                        }
+                                        @if (nestedCount > 0)
+                                        {
+                                            <span class="ms-auto small text-muted">@nestedCount nested</span>
+                                        }
+                                    </button>
+                                }
+                            </div>
+                        }
+                    </div>
+                }
+
+                <EditableMarkdown ElementId="wiki-doc-body"
+                                  TestId="wiki-doc-body"
+                                  Label="@(doc.IsFolder ? "Folder Overview Notes (Markdown)" : "Page Content (Markdown)")"
+                                  Placeholder="@(doc.IsFolder ? "Optional Markdown overview notes for this folder..." : "Click to edit Markdown — add headings, links ([Label](https://...)), checklists, tables, or code snippets.")"
+                                  Rows="@(doc.IsFolder ? 8 : 16)"
+                                  EnableSideBySidePreview="true"
+                                  EnableHeadingAnchors="true"
+                                  ResetToken="docResetToken"
+                                  @bind-Value="editingContent"
+                                  OnCommit="SaveDocContentAsync" />
+
+                @if (!doc.IsFolder && directChildren.Count > 0)
+                {
+                    <section class="mt-4 pt-3 border-top" data-testid="wiki-subpages-section">
+                        <h3 class="h6 text-muted mb-2">Sub-pages &amp; Nested Folders (@directChildren.Count)</h3>
+                        <div class="list-group">
+                            @foreach (var child in directChildren)
+                            {
+                                <button type="button"
+                                        class="list-group-item list-group-item-action d-flex align-items-center gap-2 py-2"
+                                        data-testid="@($"wiki-child-card-{child.Id}")"
+                                        @onclick="() => SelectDocumentAsync(child.Id)">
+                                    @RenderItemIcon(child.IsFolder)
+                                    <span class="fw-medium">@child.Title</span>
+                                    @if (!string.IsNullOrWhiteSpace(child.Category))
+                                    {
+                                        <span class="badge text-bg-light border text-muted ms-auto">@child.Category</span>
+                                    }
+                                </button>
+                            }
+                        </div>
+                    </section>
+                }
+            </article>
+        }
+        else
+        {
+            <article class="project-wiki-page" data-testid="wiki-overview-view">
+                <div class="d-flex flex-wrap align-items-start justify-content-between gap-2 mb-3">
+                    <div>
+                        <h1 class="h5 mb-1">@Project.Name</h1>
+                        @if (!string.IsNullOrWhiteSpace(Project.Description))
+                        {
+                            <p class="text-muted small mb-0">@Project.Description</p>
+                        }
+                    </div>
+                    <button type="button"
+                            class="btn btn-sm btn-outline-primary flex-shrink-0"
+                            data-testid="wiki-add-link-button"
+                            @onclick="ToggleAddLink">
+                        + Add Link
+                    </button>
+                </div>
+
+                @if (addingLink)
+                {
+                    @RenderQuickAddLinkForm()
+                }
+
+                <div class="mb-4">
+                    <EditableMarkdown ElementId="wiki-project-goals"
+                                      TestId="wiki-project-goals"
+                                      Label="Goals &amp; Milestones"
+                                      Placeholder="Click to add project goals and milestones in Markdown..."
+                                      Rows="5"
+                                      EnableSideBySidePreview="true"
+                                      EnableHeadingAnchors="true"
+                                      ResetToken="overviewResetToken"
+                                      @bind-Value="editingGoals"
+                                      OnCommit="SaveOverviewAsync" />
+                </div>
+
+                <div>
+                    <EditableMarkdown ElementId="wiki-project-readme"
+                                      TestId="wiki-project-readme"
+                                      Label="Overview &amp; README"
+                                      Placeholder="Click to write project README, architecture notes, and key links in Markdown..."
+                                      Rows="14"
+                                      EnableSideBySidePreview="true"
+                                      EnableHeadingAnchors="true"
+                                      ResetToken="overviewResetToken"
+                                      @bind-Value="editingReadme"
+                                      OnCommit="SaveOverviewAsync" />
+                </div>
+            </article>
+        }
+    </section>
+
+    <datalist id="wiki-category-presets">
+        <option value="Links" />
+        <option value="Architecture" />
+        <option value="Environments" />
+        <option value="Runbooks" />
+        <option value="Meeting Notes" />
+        <option value="Reference" />
+        <option value="General" />
+    </datalist>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public Project Project { get; set; } = default!;
+    [Parameter] public int? SelectedDocumentId { get; set; }
+    [Parameter] public EventCallback<int?> SelectedDocumentIdChanged { get; set; }
+    [Parameter] public EventCallback OnProjectChanged { get; set; }
+
+    private const string ActorName = "User";
+
+    private string? searchQuery;
+    private bool creatingNewPage;
+    private bool addingLink;
+    private bool confirmingDelete;
+    private bool saving;
+    private string? statusMessage;
+    private bool statusIsError;
+
+    // Tree expansion state
+    private readonly HashSet<int> expandedFolderIds = [];
+
+    // Overview buffers
+    private string? editingGoals;
+    private string? editingReadme;
+    private int overviewResetToken;
+
+    // Selected document buffers
+    private string editingTitle = "";
+    private string? editingCategory;
+    private string? editingContent;
+    private int docResetToken;
+
+    // Seed tracking so keystrokes are never overwritten
+    private int? syncedProjectId;
+    private int? syncedDocId;
+    private int? lastHashScrollDocId;
+    private bool initialHashChecked;
+    private bool syncedOverview;
+
+    // New page / folder form fields
+    private string newTitle = "";
+    private string? newCategory = "Links";
+    private string newContent = "";
+    private bool newIsPinned;
+    private bool newIsFolder;
+    private int? newParentDocumentId;
+    private NewPageSplitMode newPageSplitMode = NewPageSplitMode.Split;
+    private ElementReference newPageSplitRef;
+    private bool newPageScrollInitialized;
+
+    // Quick add link form fields
+    private string linkLabel = "";
+    private string linkUrl = "";
+    private string? linkNotes;
+    private string? linkError;
+
+    private ProjectDocument? SelectedDocument =>
+        SelectedDocumentId is int id ? Project.Documents.FirstOrDefault(d => d.Id == id) : null;
+
+    private bool IsOverviewActive => !creatingNewPage && SelectedDocument is null;
+
+    private bool IsDocActive(int docId) => !creatingNewPage && SelectedDocument?.Id == docId;
+
+    private bool HasAnyParentableFolders =>
+        Project.Documents.Any(d => d.IsFolder)
+        || Project.Documents.Any(d => d.ParentDocumentId is not null);
+
+    private string NewPageSplitModeClass => newPageSplitMode switch
+    {
+        NewPageSplitMode.Write => "mode-write",
+        NewPageSplitMode.Preview => "mode-preview",
+        _ => "mode-split"
+    };
+
+    private List<ProjectDocument> PinnedDocuments
+    {
+        get
+        {
+            var docs = (Project.Documents ?? []).Where(d => d.IsPinned && !d.IsFolder);
+            if (!string.IsNullOrWhiteSpace(searchQuery))
+            {
+                var q = searchQuery.Trim();
+                docs = docs.Where(d => MatchesSearch(d, q));
+            }
+            return docs
+                .OrderBy(d => d.SortOrder)
+                .ThenBy(d => d.Title, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(d => d.Id)
+                .ToList();
+        }
+    }
+
+    protected override void OnParametersSet()
+    {
+        var projectChanged = syncedProjectId != Project.Id;
+        if (projectChanged)
+        {
+            syncedProjectId = Project.Id;
+            syncedOverview = false;
+            syncedDocId = null;
+            creatingNewPage = false;
+            newPageScrollInitialized = false;
+            addingLink = false;
+            confirmingDelete = false;
+            statusMessage = null;
+            statusIsError = false;
+            expandedFolderIds.Clear();
+        }
+
+        if (!syncedOverview)
+        {
+            editingGoals = Project.Goals;
+            editingReadme = Project.Readme;
+            overviewResetToken++;
+            syncedOverview = true;
+        }
+
+        if (SelectedDocument is { } doc)
+        {
+            if (syncedDocId != doc.Id)
+            {
+                editingTitle = doc.Title;
+                editingCategory = doc.Category;
+                editingContent = doc.Content;
+                docResetToken++;
+                syncedDocId = doc.Id;
+                confirmingDelete = false;
+                linkError = null;
+                ExpandAncestors(doc.Id);
+            }
+        }
+        else
+        {
+            syncedDocId = null;
+            confirmingDelete = false;
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            try
+            {
+                await JS.InvokeVoidAsync("KanbanFlow.initWikiAnchorNavigation");
+            }
+            catch (JSDisconnectedException) { }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
+        }
+
+        var currentDocId = SelectedDocument?.Id;
+        if (!initialHashChecked || lastHashScrollDocId != currentDocId)
+        {
+            initialHashChecked = true;
+            lastHashScrollDocId = currentDocId;
+            try
+            {
+                await JS.InvokeVoidAsync("KanbanFlow.scrollToWikiHash");
+            }
+            catch (JSDisconnectedException) { }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
+        }
+
+        if (creatingNewPage && !newPageScrollInitialized)
+        {
+            try
+            {
+                await JS.InvokeVoidAsync("KanbanFlow.initMarkdownSplitScrollSync", newPageSplitRef);
+                newPageScrollInitialized = true;
+            }
+            catch (JSDisconnectedException) { }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
+        }
+        else if (!creatingNewPage)
+        {
+            newPageScrollInitialized = false;
+        }
+    }
+
+    private RenderFragment RenderTreeNode(ProjectDocument node, int depth, HashSet<int>? visibleSet) => __builder =>
+    {
+        var children = GetOrderedChildren(node.Id, visibleSet);
+        var hasChildren = children.Count > 0;
+        var isExpanded = visibleSet is not null ? hasChildren : expandedFolderIds.Contains(node.Id);
+        var active = IsDocActive(node.Id);
+
+        <div @key="node.Id"
+             class="wiki-tree-node"
+             role="treeitem"
+             aria-expanded="@((node.IsFolder || hasChildren) ? (isExpanded ? "true" : "false") : null)">
+            <div class="wiki-tree-row @(active ? "active" : "")"
+                 style="@($"padding-left: {4 + depth * 16}px;")">
+                @if (node.IsFolder || hasChildren)
+                {
+                    <button type="button"
+                            class="wiki-tree-chevron btn btn-sm p-0"
+                            aria-label="@(isExpanded ? $"Collapse {node.Title}" : $"Expand {node.Title}")"
+                            data-testid="@($"wiki-toggle-{node.Id}")"
+                            @onclick="() => ToggleFolderExpanded(node.Id)"
+                            @onclick:stopPropagation="true">
+                        @if (isExpanded)
+                        {
+                            <span>&#9662;</span>
+                        }
+                        else
+                        {
+                            <span>&#9656;</span>
+                        }
+                    </button>
+                }
+                else
+                {
+                    <span class="wiki-tree-chevron-spacer" aria-hidden="true"></span>
+                }
+
+                <button type="button"
+                        class="wiki-tree-select btn btn-sm text-start flex-grow-1 text-truncate d-flex align-items-center gap-1"
+                        data-testid="@($"wiki-page-{node.Id}")"
+                        title="@node.Title"
+                        @onclick="() => SelectDocumentAsync(node.Id)">
+                    @RenderItemIcon(node.IsFolder)
+                    <span class="text-truncate">@node.Title</span>
+                </button>
+
+                <div class="wiki-tree-actions d-flex align-items-center flex-shrink-0">
+                    <button type="button"
+                            class="wiki-tree-action-btn btn btn-sm p-0"
+                            title="@($"Add sub-page under {node.Title}")"
+                            aria-label="@($"Add sub-page under {node.Title}")"
+                            data-testid="@($"wiki-add-child-page-{node.Id}")"
+                            @onclick="() => BeginCreateItem(parentId: node.Id, isFolder: false)"
+                            @onclick:stopPropagation="true">
+                        +
+                    </button>
+                    <button type="button"
+                            class="wiki-tree-action-btn btn btn-sm p-0"
+                            title="@($"Add sub-folder under {node.Title}")"
+                            aria-label="@($"Add sub-folder under {node.Title}")"
+                            data-testid="@($"wiki-add-child-folder-{node.Id}")"
+                            @onclick="() => BeginCreateItem(parentId: node.Id, isFolder: true)"
+                            @onclick:stopPropagation="true">
+                        <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                            <path d="m.5 3 .04.87a2 2 0 0 0-.342 1.311l.637 7A2 2 0 0 0 2.826 14H9v-1H2.826a1 1 0 0 1-.995-.91l-.637-7A1 1 0 0 1 2.19 4h11.62a1 1 0 0 1 .996 1.09L14.54 8h1.005l.256-2.819A2 2 0 0 0 13.81 3H9.828a2 2 0 0 1-1.414-.586l-.828-.828A2 2 0 0 0 6.172 1H2.5a2 2 0 0 0-2 2m5.672-1a1 1 0 0 1 .707.293L7.586 3H2.19q-.362.002-.683.12L1.5 2.98a1 1 0 0 1 1-.98z"/>
+                            <path d="M13.5 9a.5.5 0 0 1 .5.5V11h1.5a.5.5 0 1 1 0 1H14v1.5a.5.5 0 1 1-1 0V12h-1.5a.5.5 0 1 1 0-1H13V9.5a.5.5 0 0 1 .5-.5"/>
+                        </svg>
+                    </button>
+                </div>
+            </div>
+
+            @if (isExpanded && hasChildren)
+            {
+                <div role="group">
+                    @foreach (var child in children)
+                    {
+                        @RenderTreeNode(child, depth + 1, visibleSet)
+                    }
+                </div>
+            }
+        </div>
+    };
+
+    private static RenderFragment RenderItemIcon(bool isFolder) => __builder =>
+    {
+        if (isFolder)
+        {
+            <svg class="flex-shrink-0 text-warning" width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                <path d="M.54 3.87.5 3a2 2 0 0 1 2-2h3.672a2 2 0 0 1 1.414.586l.828.828A2 2 0 0 0 9.828 3h3.982a2 2 0 0 1 1.992 2.181l-.637 7A2 2 0 0 1 13.174 14H2.826a2 2 0 0 1-1.991-1.819l-.637-7a2 2 0 0 1 .342-1.31zM2.19 4a1 1 0 0 0-.996 1.09l.637 7a1 1 0 0 0 .995.91h10.348a1 1 0 0 0 .995-.91l.637-7A1 1 0 0 0 13.81 4zm4.69-1.707A1 1 0 0 0 6.172 2H2.5a1 1 0 0 0-1 .981l.006.139q.323-.119.684-.12h5.396z"/>
+            </svg>
+        }
+        else
+        {
+            <svg class="flex-shrink-0 opacity-75" width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                <path d="M5 4a.5.5 0 0 0 0 1h6a.5.5 0 0 0 0-1zm-.5 2.5A.5.5 0 0 1 5 6h6a.5.5 0 0 1 0 1H5a.5.5 0 0 1-.5-.5M5 8a.5.5 0 0 0 0 1h6a.5.5 0 0 0 0-1zm0 2a.5.5 0 0 0 0 1h3a.5.5 0 0 0 0-1z"/>
+                <path d="M2 2a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2zm10-1H4a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V2a1 1 0 0 0-1-1"/>
+            </svg>
+        }
+    };
+
+    private RenderFragment RenderQuickAddLinkForm() => @<div class="card mb-3 bg-light" data-testid="wiki-add-link-form">
+        <div class="card-body py-2 px-3">
+            <div class="row g-2 align-items-end">
+                <div class="col-md-3">
+                    <label class="form-label small mb-1" for="wiki-link-label">Link Label</label>
+                    <input id="wiki-link-label"
+                           type="text"
+                           class="form-control form-control-sm"
+                           placeholder="e.g., ADO Board"
+                           data-testid="wiki-link-label-input"
+                           @bind="linkLabel"
+                           @bind:event="oninput" />
+                </div>
+                <div class="col-md-5">
+                    <label class="form-label small mb-1" for="wiki-link-url">URL</label>
+                    <input id="wiki-link-url"
+                           type="url"
+                           class="form-control form-control-sm"
+                           placeholder="https://..."
+                           data-testid="wiki-link-url-input"
+                           @bind="linkUrl"
+                           @bind:event="oninput" />
+                </div>
+                <div class="col-md-2">
+                    <label class="form-label small mb-1" for="wiki-link-notes">Notes (optional)</label>
+                    <input id="wiki-link-notes"
+                           type="text"
+                           class="form-control form-control-sm"
+                           placeholder="Context"
+                           data-testid="wiki-link-notes-input"
+                           @bind="linkNotes"
+                           @bind:event="oninput" />
+                </div>
+                <div class="col-md-2 d-flex gap-1">
+                    <button type="button"
+                            class="btn btn-sm btn-primary flex-grow-1"
+                            data-testid="wiki-link-insert-button"
+                            disabled="@saving"
+                            @onclick="InsertLinkAsync">
+                        Insert Link
+                    </button>
+                    <button type="button"
+                            class="btn btn-sm btn-outline-secondary"
+                            aria-label="Cancel add link"
+                            @onclick="() => { addingLink = false; linkError = null; }">
+                        Cancel
+                    </button>
+                </div>
+            </div>
+            @if (!string.IsNullOrWhiteSpace(linkError))
+            {
+                <div class="text-danger small mt-1" data-testid="wiki-link-error">@linkError</div>
+            }
+        </div>
+    </div>;
+
+    private List<ProjectDocument> GetOrderedChildren(int? parentId, HashSet<int>? visibleSet)
+    {
+        var query = (Project.Documents ?? []).Where(d => d.ParentDocumentId == parentId);
+        if (visibleSet is not null)
+            query = query.Where(d => visibleSet.Contains(d.Id));
+
+        return query
+            .OrderByDescending(d => d.IsFolder)
+            .ThenBy(d => d.SortOrder)
+            .ThenBy(d => d.Title, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(d => d.Id)
+            .ToList();
+    }
+
+    private HashSet<int>? ComputeVisibleSearchIds()
+    {
+        if (string.IsNullOrWhiteSpace(searchQuery))
+            return null;
+
+        var q = searchQuery.Trim();
+        var docsById = Project.Documents.ToDictionary(d => d.Id);
+        var visible = new HashSet<int>();
+
+        foreach (var doc in Project.Documents)
+        {
+            if (!MatchesSearch(doc, q))
+                continue;
+
+            var cursor = doc;
+            var guard = new HashSet<int>();
+            while (cursor is not null && guard.Add(cursor.Id))
+            {
+                visible.Add(cursor.Id);
+                cursor = cursor.ParentDocumentId is int pid && docsById.TryGetValue(pid, out var parent)
+                    ? parent
+                    : null;
+            }
+        }
+
+        return visible;
+    }
+
+    private static bool MatchesSearch(ProjectDocument doc, string query) =>
+        doc.Title.Contains(query, StringComparison.OrdinalIgnoreCase)
+        || (!string.IsNullOrWhiteSpace(doc.Category) && doc.Category.Contains(query, StringComparison.OrdinalIgnoreCase))
+        || doc.Content.Contains(query, StringComparison.OrdinalIgnoreCase);
+
+    private List<(int Id, string DisplayLabel)> GetParentOptions(int? excludeDocId)
+    {
+        var excluded = new HashSet<int>();
+        if (excludeDocId is int excludedRoot)
+            CollectDescendantIds(excludedRoot, excluded);
+
+        var result = new List<(int, string)>();
+        void Walk(int? parentId, int depth)
+        {
+            foreach (var item in GetOrderedChildren(parentId, visibleSet: null))
+            {
+                if (excluded.Contains(item.Id))
+                    continue;
+                var prefix = depth == 0 ? "" : new string('\u00A0', depth * 2) + "└ ";
+                var kind = item.IsFolder ? "[Folder] " : "";
+                result.Add((item.Id, $"{prefix}{kind}{item.Title}"));
+                Walk(item.Id, depth + 1);
+            }
+        }
+        Walk(null, 0);
+        return result;
+    }
+
+    private void CollectDescendantIds(int rootId, HashSet<int> collected)
+    {
+        if (!collected.Add(rootId))
+            return;
+        foreach (var child in Project.Documents.Where(d => d.ParentDocumentId == rootId))
+            CollectDescendantIds(child.Id, collected);
+    }
+
+    private int CountDescendants(int rootId)
+    {
+        var set = new HashSet<int>();
+        CollectDescendantIds(rootId, set);
+        return Math.Max(0, set.Count - 1);
+    }
+
+    private List<ProjectDocument> BuildBreadcrumbs(ProjectDocument current)
+    {
+        var docsById = Project.Documents.ToDictionary(d => d.Id);
+        var list = new List<ProjectDocument>();
+        var seen = new HashSet<int>();
+        ProjectDocument? cursor = current;
+        while (cursor is not null && seen.Add(cursor.Id))
+        {
+            list.Add(cursor);
+            cursor = cursor.ParentDocumentId is int pid && docsById.TryGetValue(pid, out var parent)
+                ? parent
+                : null;
+        }
+        list.Reverse();
+        return list;
+    }
+
+    private void ExpandAncestors(int docId)
+    {
+        var docsById = Project.Documents.ToDictionary(d => d.Id);
+        if (!docsById.TryGetValue(docId, out var current))
+            return;
+        var seen = new HashSet<int>();
+        var pid = current.ParentDocumentId;
+        while (pid is int id && seen.Add(id) && docsById.TryGetValue(id, out var parent))
+        {
+            expandedFolderIds.Add(id);
+            pid = parent.ParentDocumentId;
+        }
+    }
+
+    private void ToggleFolderExpanded(int folderId)
+    {
+        if (!expandedFolderIds.Remove(folderId))
+            expandedFolderIds.Add(folderId);
+    }
+
+    private void ExpandAllFolders()
+    {
+        foreach (var doc in Project.Documents)
+        {
+            if (doc.IsFolder || Project.Documents.Any(c => c.ParentDocumentId == doc.Id))
+                expandedFolderIds.Add(doc.Id);
+        }
+    }
+
+    private void CollapseAllFolders() => expandedFolderIds.Clear();
+
+    private async Task SelectOverviewAsync()
+    {
+        creatingNewPage = false;
+        newPageScrollInitialized = false;
+        confirmingDelete = false;
+        addingLink = false;
+        linkError = null;
+        ClearStatus();
+        await SelectedDocumentIdChanged.InvokeAsync(null);
+    }
+
+    private async Task SelectDocumentAsync(int docId)
+    {
+        creatingNewPage = false;
+        newPageScrollInitialized = false;
+        confirmingDelete = false;
+        addingLink = false;
+        linkError = null;
+        ExpandAncestors(docId);
+        ClearStatus();
+        await SelectedDocumentIdChanged.InvokeAsync(docId);
+    }
+
+    private void BeginCreateItem(int? parentId, bool isFolder)
+    {
+        creatingNewPage = true;
+        newPageScrollInitialized = false;
+        addingLink = false;
+        confirmingDelete = false;
+        newTitle = "";
+        newParentDocumentId = parentId;
+        newIsFolder = isFolder;
+        newCategory = parentId is int pid
+            ? Project.Documents.FirstOrDefault(d => d.Id == pid)?.Category ?? (isFolder ? null : "Links")
+            : isFolder ? null : "Links";
+        newContent = "";
+        newIsPinned = false;
+        newPageSplitMode = isFolder ? NewPageSplitMode.Write : NewPageSplitMode.Split;
+        ClearStatus();
+    }
+
+    private void CancelCreatePage()
+    {
+        creatingNewPage = false;
+        newPageScrollInitialized = false;
+        ClearStatus();
+    }
+
+    private void OnNewParentChanged(ChangeEventArgs e)
+    {
+        var raw = e.Value?.ToString();
+        newParentDocumentId = int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)
+            ? parsed
+            : null;
+    }
+
+    private async Task OnSelectedParentChangedAsync(ChangeEventArgs e)
+    {
+        if (SelectedDocument is not { } doc)
+            return;
+
+        var raw = e.Value?.ToString();
+        int? nextParentId = int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)
+            ? parsed
+            : null;
+
+        if (doc.ParentDocumentId == nextParentId)
+            return;
+
+        saving = true;
+        ClearStatus();
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var error = await ProjectGraphDeleter.ValidateParentDocumentAsync(db, Project.Id, doc.Id, nextParentId);
+            if (error is not null)
+            {
+                SetStatus(error, isError: true);
+                return;
+            }
+
+            var dbDoc = await db.ProjectDocuments.FirstOrDefaultAsync(d => d.Id == doc.Id && d.ProjectId == Project.Id);
+            if (dbDoc is null)
+            {
+                SetStatus("Documentation item no longer exists.", isError: true);
+                return;
+            }
+
+            dbDoc.ParentDocumentId = nextParentId;
+            dbDoc.UpdatedBy = ActorName;
+            dbDoc.UpdatedAt = DateTime.UtcNow;
+            await db.SaveChangesWithAuditAsync(ActorName);
+
+            doc.ParentDocumentId = dbDoc.ParentDocumentId;
+            doc.UpdatedBy = dbDoc.UpdatedBy;
+            doc.UpdatedAt = dbDoc.UpdatedAt;
+
+            if (nextParentId is int pid)
+                expandedFolderIds.Add(pid);
+
+            await OnProjectChanged.InvokeAsync();
+            SetStatus("Moved to updated folder location.", isError: false);
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"Move failed: {ex.Message}", isError: true);
+        }
+        finally
+        {
+            saving = false;
+        }
+    }
+
+    private void ApplyTemplate(WikiTemplate template)
+    {
+        switch (template)
+        {
+            case WikiTemplate.Blank:
+                newContent = "";
+                break;
+            case WikiTemplate.Links:
+                if (string.IsNullOrWhiteSpace(newCategory)) newCategory = "Links";
+                newContent = "## Key Links\n\n- [Resource Title](https://example.com) — short note\n\n## Environment URLs\n\n- [Dev](https://example.com)\n";
+                break;
+            case WikiTemplate.Runbook:
+                if (string.IsNullOrWhiteSpace(newCategory)) newCategory = "Runbooks";
+                newContent = "## Purpose\n\n\n## Prerequisites\n\n- \n\n## Steps\n\n1. \n\n## Verification\n\n- \n";
+                break;
+            case WikiTemplate.Architecture:
+                if (string.IsNullOrWhiteSpace(newCategory)) newCategory = "Architecture";
+                newContent = "## Overview\n\n\n## Components & Services\n\n- \n\n## Decisions & Guardrails\n\n- \n";
+                break;
+        }
+    }
+
+    private async Task CreatePageAsync()
+    {
+        ClearStatus();
+        if (string.IsNullOrWhiteSpace(newTitle))
+        {
+            SetStatus("Please enter a title.", isError: true);
+            return;
+        }
+
+        var trimmedTitle = newTitle.Trim();
+        if (trimmedTitle.Length > 200)
+        {
+            SetStatus("Title must be at most 200 characters.", isError: true);
+            return;
+        }
+
+        saving = true;
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var parentError = await ProjectGraphDeleter.ValidateParentDocumentAsync(db, Project.Id, null, newParentDocumentId);
+            if (parentError is not null)
+            {
+                SetStatus(parentError, isError: true);
+                return;
+            }
+
+            var maxSort = (await db.ProjectDocuments
+                .Where(d => d.ProjectId == Project.Id)
+                .Select(d => (int?)d.SortOrder)
+                .MaxAsync()) ?? 0;
+
+            var now = DateTime.UtcNow;
+            var doc = new ProjectDocument
+            {
+                ProjectId = Project.Id,
+                ParentDocumentId = newParentDocumentId,
+                IsFolder = newIsFolder,
+                Title = trimmedTitle,
+                Category = NormalizeNullable(newCategory),
+                Content = newContent ?? string.Empty,
+                IsPinned = !newIsFolder && newIsPinned,
+                SortOrder = maxSort + 1,
+                UpdatedBy = ActorName,
+                CreatedAt = now,
+                UpdatedAt = now
+            };
+
+            db.ProjectDocuments.Add(doc);
+            await db.SaveChangesWithAuditAsync(ActorName);
+
+            Project.Documents.Add(doc);
+            creatingNewPage = false;
+            newPageScrollInitialized = false;
+            editingTitle = doc.Title;
+            editingCategory = doc.Category;
+            editingContent = doc.Content;
+            docResetToken++;
+            syncedDocId = doc.Id;
+            if (doc.ParentDocumentId is int pid)
+                expandedFolderIds.Add(pid);
+            if (doc.IsFolder)
+                expandedFolderIds.Add(doc.Id);
+
+            await SelectedDocumentIdChanged.InvokeAsync(doc.Id);
+            await OnProjectChanged.InvokeAsync();
+            SetStatus($"Created \"{(doc.IsFolder ? "folder " : "")}{doc.Title}\".", isError: false);
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"Unable to create item: {ex.Message}", isError: true);
+        }
+        finally
+        {
+            saving = false;
+        }
+    }
+
+    private async Task SaveOverviewAsync()
+    {
+        ClearStatus();
+        saving = true;
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var dbProject = await db.Projects.FirstOrDefaultAsync(p => p.Id == Project.Id);
+            if (dbProject is null) return;
+
+            var nextGoals = NormalizeNullable(editingGoals);
+            var nextReadme = NormalizeNullable(editingReadme);
+            if (string.Equals(dbProject.Goals, nextGoals, StringComparison.Ordinal)
+                && string.Equals(dbProject.Readme, nextReadme, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            dbProject.Goals = nextGoals;
+            dbProject.Readme = nextReadme;
+            dbProject.UpdatedAt = DateTime.UtcNow;
+            await db.SaveChangesWithAuditAsync(ActorName);
+
+            Project.Goals = dbProject.Goals;
+            Project.Readme = dbProject.Readme;
+            Project.UpdatedAt = dbProject.UpdatedAt;
+
+            await OnProjectChanged.InvokeAsync();
+            SetStatus("Saved project overview.", isError: false);
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"Unable to save overview: {ex.Message}", isError: true);
+        }
+        finally
+        {
+            saving = false;
+        }
+    }
+
+    private Task HandleMetadataKeyDownAsync(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter")
+            return SaveDocMetadataAsync();
+        return Task.CompletedTask;
+    }
+
+    private async Task SaveDocMetadataAsync()
+    {
+        if (SelectedDocument is not { } doc) return;
+
+        var trimmedTitle = editingTitle.Trim();
+        if (string.IsNullOrWhiteSpace(trimmedTitle))
+        {
+            editingTitle = doc.Title;
+            SetStatus("Title cannot be empty.", isError: true);
+            return;
+        }
+
+        if (trimmedTitle.Length > 200)
+        {
+            editingTitle = doc.Title;
+            SetStatus("Title must be at most 200 characters.", isError: true);
+            return;
+        }
+
+        var nextCategory = NormalizeNullable(editingCategory);
+        if (string.Equals(doc.Title, trimmedTitle, StringComparison.Ordinal)
+            && string.Equals(doc.Category, nextCategory, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        await PersistDocUpdateAsync(doc, dbDoc =>
+        {
+            dbDoc.Title = trimmedTitle;
+            dbDoc.Category = nextCategory;
+        }, "Saved details.");
+    }
+
+    private async Task TogglePinAsync()
+    {
+        if (SelectedDocument is not { } doc) return;
+        await PersistDocUpdateAsync(doc, dbDoc => dbDoc.IsPinned = !dbDoc.IsPinned,
+            doc.IsPinned ? "Unpinned page." : "Pinned page.");
+    }
+
+    private async Task SaveDocContentAsync()
+    {
+        if (SelectedDocument is not { } doc) return;
+        var nextContent = editingContent ?? string.Empty;
+        if (string.Equals(doc.Content, nextContent, StringComparison.Ordinal))
+            return;
+
+        await PersistDocUpdateAsync(doc, dbDoc => dbDoc.Content = nextContent, "Saved content.");
+    }
+
+    private void ToggleAddLink()
+    {
+        addingLink = !addingLink;
+        linkError = null;
+        if (addingLink)
+        {
+            linkLabel = "";
+            linkUrl = "";
+            linkNotes = null;
+        }
+    }
+
+    private async Task InsertLinkAsync()
+    {
+        linkError = null;
+        var rawUrl = (linkUrl ?? string.Empty).Trim();
+        if (!IsAllowedLinkUrl(rawUrl))
+        {
+            linkError = "Enter a valid URL starting with https://, http://, /, or mailto:.";
+            return;
+        }
+
+        var rawLabel = string.IsNullOrWhiteSpace(linkLabel) ? rawUrl : linkLabel.Trim();
+        var safeLabel = rawLabel.Replace("[", "\\[").Replace("]", "\\]");
+        var markdownLine = string.IsNullOrWhiteSpace(linkNotes)
+            ? $"- [{safeLabel}]({rawUrl})"
+            : $"- [{safeLabel}]({rawUrl}) — {linkNotes.Trim()}";
+
+        if (SelectedDocument is { } doc)
+        {
+            var baseContent = (editingContent ?? string.Empty).TrimEnd();
+            editingContent = string.IsNullOrEmpty(baseContent)
+                ? markdownLine
+                : $"{baseContent}\n{markdownLine}";
+
+            await PersistDocUpdateAsync(doc, dbDoc => dbDoc.Content = editingContent, "Inserted link.");
+            docResetToken++;
+        }
+        else
+        {
+            var baseReadme = (editingReadme ?? string.Empty).TrimEnd();
+            editingReadme = string.IsNullOrEmpty(baseReadme)
+                ? $"## Useful Links\n\n{markdownLine}"
+                : $"{baseReadme}\n{markdownLine}";
+
+            await SaveOverviewAsync();
+            overviewResetToken++;
+        }
+
+        if (!statusIsError)
+        {
+            linkLabel = "";
+            linkUrl = "";
+            linkNotes = null;
+            addingLink = false;
+        }
+    }
+
+    private async Task DeleteSelectedDocAsync()
+    {
+        if (SelectedDocument is not { } doc) return;
+
+        saving = true;
+        ClearStatus();
+        try
+        {
+            var parentToSelect = doc.ParentDocumentId;
+            var deletedTitle = doc.Title;
+            var removedIds = new HashSet<int>();
+            CollectDescendantIds(doc.Id, removedIds);
+
+            await using var db = await DbFactory.CreateDbContextAsync();
+            await ProjectGraphDeleter.DeleteProjectDocumentSubtreeAsync(db, Project.Id, doc.Id);
+            await db.SaveChangesWithAuditAsync(ActorName);
+
+            Project.Documents.RemoveAll(d => removedIds.Contains(d.Id));
+            confirmingDelete = false;
+            syncedDocId = null;
+
+            await SelectedDocumentIdChanged.InvokeAsync(parentToSelect);
+            await OnProjectChanged.InvokeAsync();
+            SetStatus(removedIds.Count > 1
+                ? $"Deleted \"{deletedTitle}\" and {removedIds.Count - 1} nested items."
+                : $"Deleted \"{deletedTitle}\".", isError: false);
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"Unable to delete item: {ex.Message}", isError: true);
+        }
+        finally
+        {
+            saving = false;
+        }
+    }
+
+    private async Task PersistDocUpdateAsync(ProjectDocument doc, Action<ProjectDocument> apply, string successMessage)
+    {
+        saving = true;
+        ClearStatus();
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var dbDoc = await db.ProjectDocuments.FirstOrDefaultAsync(d => d.Id == doc.Id && d.ProjectId == Project.Id);
+            if (dbDoc is null)
+            {
+                SetStatus("Documentation item no longer exists.", isError: true);
+                return;
+            }
+
+            apply(dbDoc);
+            dbDoc.UpdatedBy = ActorName;
+            dbDoc.UpdatedAt = DateTime.UtcNow;
+            await db.SaveChangesWithAuditAsync(ActorName);
+
+            doc.Title = dbDoc.Title;
+            doc.Category = dbDoc.Category;
+            doc.Content = dbDoc.Content;
+            doc.IsPinned = dbDoc.IsPinned;
+            doc.UpdatedBy = dbDoc.UpdatedBy;
+            doc.UpdatedAt = dbDoc.UpdatedAt;
+
+            await OnProjectChanged.InvokeAsync();
+            SetStatus(successMessage, isError: false);
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"Save failed: {ex.Message}", isError: true);
+        }
+        finally
+        {
+            saving = false;
+        }
+    }
+
+    private static bool IsAllowedLinkUrl(string url) =>
+        !string.IsNullOrWhiteSpace(url)
+        && (url.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+            || url.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+            || url.StartsWith("/", StringComparison.Ordinal)
+            || url.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase));
+
+    private static string? NormalizeNullable(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    private void SetStatus(string message, bool isError)
+    {
+        statusMessage = message;
+        statusIsError = isError;
+    }
+
+    private void ClearStatus()
+    {
+        statusMessage = null;
+        statusIsError = false;
+    }
+
+    private enum WikiTemplate
+    {
+        Blank,
+        Links,
+        Runbook,
+        Architecture
+    }
+
+    private enum NewPageSplitMode
+    {
+        Write,
+        Split,
+        Preview
+    }
+}

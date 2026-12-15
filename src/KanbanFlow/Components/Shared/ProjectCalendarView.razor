@@ -1,0 +1,939 @@
+@using System.Globalization
+@using KanbanFlow.Models
+@using KanbanFlow.Services
+
+<div class="cal-root" data-testid="project-calendar-view">
+    @* Header & Schedule Controls Toolbar *@
+    <section class="card shadow-sm cal-controls-card" data-testid="calendar-controls-bar">
+        <div class="card-body py-2 px-3 d-flex flex-column gap-2">
+            <div class="d-flex flex-wrap align-items-center justify-content-between gap-2">
+                <div class="d-flex flex-wrap align-items-center gap-2">
+                    <h2 class="h5 fw-bold mb-0">Project Schedule Calendar &amp; Gantt</h2>
+                    <span class="badge text-bg-light border text-dark" data-testid="calendar-projected-finish">
+                        @if (activeSnapshot.RemainingPoints <= 0)
+                        {
+                            <span>All @activeSnapshot.TotalPoints pts complete</span>
+                        }
+                        else
+                        {
+                            <span>@activeSnapshot.EstimatedWorkdaysRemaining workdays → @(activeSnapshot.ProjectedCompletionDate?.ToString("MMM d, yyyy", CultureInfo.InvariantCulture) ?? "TBD")</span>
+                        }
+                    </span>
+                    <span class="badge text-bg-light border text-secondary">
+                        @activeSnapshot.EffectivePointsPerDay.ToString("0.##", CultureInfo.InvariantCulture) pts/day (@activeSnapshot.VelocitySource)
+                    </span>
+                </div>
+
+                <div class="d-flex flex-wrap align-items-center gap-2">
+                    <div class="btn-group btn-group-sm" role="group" aria-label="Calendar display mode">
+                        <button type="button"
+                                class="btn @(calendarMode == "gantt" ? "btn-primary" : "btn-outline-secondary")"
+                                data-testid="calendar-mode-gantt"
+                                @onclick='() => calendarMode = "gantt"'>
+                            Gantt Calendar
+                        </button>
+                        <button type="button"
+                                class="btn @(calendarMode == "month" ? "btn-primary" : "btn-outline-secondary")"
+                                data-testid="calendar-mode-month"
+                                @onclick='() => calendarMode = "month"'>
+                            Month Grid
+                        </button>
+                    </div>
+
+                    <button type="button"
+                            class="btn btn-sm @(showAddTimeOff ? "btn-warning" : "btn-outline-primary")"
+                            data-testid="calendar-add-timeoff-toggle"
+                            @onclick="ToggleAddTimeOff">
+                        + Add Time Off
+                    </button>
+                </div>
+            </div>
+
+            @* Working Hours, Shift Window, Holiday & Weekend Controls *@
+            <div class="d-flex flex-wrap align-items-end gap-3 pt-1 border-top">
+                <div>
+                    <label class="form-label small fw-semibold text-muted mb-1" for="cal-working-hours">Working hours / day</label>
+                    <div class="d-flex flex-wrap align-items-center gap-1">
+                        @foreach (var h in HoursPresets)
+                        {
+                            var isSel = Math.Abs(previewWorkingHours - h) < 0.05;
+                            <button type="button"
+                                    class="btn btn-sm py-0 px-2 @(isSel ? "btn-dark" : "btn-outline-secondary")"
+                                    data-testid="calendar-hours-preset-@h.ToString("0", CultureInfo.InvariantCulture)"
+                                    @onclick="() => SetWorkingHours(h)">
+                                @h.ToString("0", CultureInfo.InvariantCulture)h
+                            </button>
+                        }
+                        <div class="input-group input-group-sm ms-1" style="width: 138px; flex: 0 0 138px;">
+                            <input id="cal-working-hours"
+                                   type="number"
+                                   min="1"
+                                   max="16"
+                                   step="0.5"
+                                   class="form-control"
+                                   data-testid="calendar-working-hours-input"
+                                   value="@previewWorkingHours.ToString("0.##", CultureInfo.InvariantCulture)"
+                                   @onchange="OnWorkingHoursChanged" />
+                            <span class="input-group-text">hrs/d</span>
+                        </div>
+                    </div>
+                </div>
+
+                <div>
+                    <label class="form-label small fw-semibold text-muted mb-1" for="cal-start-time">Workday hours</label>
+                    <div class="d-flex align-items-center gap-2">
+                        <select id="cal-start-time"
+                                class="form-select form-select-sm"
+                                style="width: 112px;"
+                                data-testid="calendar-start-time-select"
+                                value="@previewWorkdayStartTime"
+                                @onchange="OnStartTimeChanged">
+                            @foreach (var opt in StartTimeOptions)
+                            {
+                                <option value="@opt">@FormatTimeLabel(opt)</option>
+                            }
+                        </select>
+                        <span class="small text-muted text-nowrap" data-testid="calendar-shift-window">
+                            @FormatWorkWindow(previewWorkdayStartTime, previewWorkingHours)
+                        </span>
+                    </div>
+                </div>
+
+                <div class="d-flex flex-wrap align-items-center gap-3 pb-1">
+                    <div class="form-check form-switch mb-0">
+                        <input id="cal-us-holidays"
+                               type="checkbox"
+                               class="form-check-input"
+                               role="switch"
+                               checked="@previewExcludeUsHolidays"
+                               data-testid="calendar-us-holidays-toggle"
+                               @onchange="OnUsHolidaysChanged" />
+                        <label class="form-check-label small" for="cal-us-holidays">Block US Holidays</label>
+                    </div>
+
+                    <div class="form-check form-switch mb-0">
+                        <input id="cal-weekends"
+                               type="checkbox"
+                               class="form-check-input"
+                               role="switch"
+                               checked="@previewIncludeWeekends"
+                               data-testid="calendar-weekends-toggle"
+                               @onchange="OnWeekendsChanged" />
+                        <label class="form-check-label small" for="cal-weekends">Include Weekends</label>
+                    </div>
+
+                    @if (calendarMode == "gantt")
+                    {
+                        <div class="form-check mb-0">
+                            <input id="cal-show-subtasks"
+                                   type="checkbox"
+                                   class="form-check-input"
+                                   checked="@showSubtasksInGantt"
+                                   data-testid="calendar-show-subtasks"
+                                   @onchange="e => showSubtasksInGantt = e.Value is bool b && b" />
+                            <label class="form-check-label small" for="cal-show-subtasks">Subtasks</label>
+                        </div>
+                    }
+                </div>
+
+                <div class="ms-auto d-flex align-items-center gap-2">
+                    @if (!string.IsNullOrWhiteSpace(scheduleStatusMessage))
+                    {
+                        <span class="badge @(scheduleError ? "text-bg-danger" : "text-bg-success")" data-testid="calendar-status-msg">
+                            @scheduleStatusMessage
+                        </span>
+                    }
+                    <button type="button"
+                            class="btn btn-sm btn-success"
+                            data-testid="calendar-save-schedule-btn"
+                            disabled="@(savingSchedule || !HasUnsavedScheduleChanges)"
+                            @onclick="SaveScheduleAsync">
+                        @(savingSchedule ? "Saving..." : "Save Schedule")
+                    </button>
+                </div>
+            </div>
+
+            @* Inline Add Time Off Form *@
+            @if (showAddTimeOff)
+            {
+                <div class="cal-add-timeoff-box" data-testid="calendar-timeoff-form">
+                    <div class="row g-2 align-items-end">
+                        <div class="col-md-3">
+                            <label class="form-label small fw-semibold mb-1" for="cal-pto-title">Time Off Reason</label>
+                            <input id="cal-pto-title"
+                                   type="text"
+                                   class="form-control form-control-sm"
+                                   maxlength="120"
+                                   placeholder="e.g. PTO / Conference / Appointment"
+                                   data-testid="calendar-timeoff-title"
+                                   @bind="newOffTitle"
+                                   @bind:event="oninput" />
+                        </div>
+                        <div class="col-auto">
+                            <label class="form-label small fw-semibold mb-1" for="cal-pto-start">Start Date</label>
+                            <input id="cal-pto-start"
+                                   type="date"
+                                   class="form-control form-control-sm"
+                                   data-testid="calendar-timeoff-start"
+                                   value="@newOffStartDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)"
+                                   @onchange="OnNewOffStartChanged" />
+                        </div>
+                        <div class="col-auto">
+                            <label class="form-label small fw-semibold mb-1" for="cal-pto-end">End Date</label>
+                            <input id="cal-pto-end"
+                                   type="date"
+                                   class="form-control form-control-sm"
+                                   data-testid="calendar-timeoff-end"
+                                   value="@newOffEndDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)"
+                                   @onchange="OnNewOffEndChanged" />
+                        </div>
+                        <div class="col-auto">
+                            <div class="form-check mb-1">
+                                <input id="cal-pto-partial"
+                                       type="checkbox"
+                                       class="form-check-input"
+                                       checked="@newOffIsPartial"
+                                       data-testid="calendar-timeoff-partial-toggle"
+                                       @onchange="e => newOffIsPartial = e.Value is bool b && b" />
+                                <label class="form-check-label small" for="cal-pto-partial">Partial day (hours off)</label>
+                            </div>
+                            @if (newOffIsPartial)
+                            {
+                                <input type="number"
+                                       min="0.5"
+                                       max="16"
+                                       step="0.5"
+                                       class="form-control form-control-sm"
+                                       style="width: 110px;"
+                                       data-testid="calendar-timeoff-hours"
+                                       value="@newOffHours.ToString("0.##", CultureInfo.InvariantCulture)"
+                                       @onchange="OnNewOffHoursChanged" />
+                            }
+                        </div>
+                        <div class="col-auto d-flex gap-2">
+                            <button type="button"
+                                    class="btn btn-sm btn-primary"
+                                    data-testid="calendar-submit-timeoff-btn"
+                                    disabled="@savingTimeOff"
+                                    @onclick="SubmitTimeOffAsync">
+                                @(savingTimeOff ? "Adding..." : "Save Time Off")
+                            </button>
+                            <button type="button"
+                                    class="btn btn-sm btn-outline-secondary"
+                                    @onclick="() => showAddTimeOff = false">
+                                Cancel
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            }
+
+            @* Active Time Off & Blocked US Federal Holidays Strip *@
+            <div class="d-flex flex-wrap align-items-center gap-2 pt-1 border-top cal-blocks-strip" data-testid="calendar-blocks-strip">
+                <span class="small fw-semibold text-muted">Time Off:</span>
+                @if (activeSnapshot.TimeOffEntries.Count == 0)
+                {
+                    <span class="small text-muted">None scheduled (click any day or <strong>+ Add Time Off</strong> to block PTO and auto-adjust).</span>
+                }
+                else
+                {
+                    @foreach (var pto in activeSnapshot.TimeOffEntries)
+                    {
+                        var spanTxt = pto.StartDate == pto.EndDate
+                            ? pto.StartDate.ToString("MMM d", CultureInfo.InvariantCulture)
+                            : $"{pto.StartDate:MMM d}–{pto.EndDate:MMM d}";
+                        var hoursTxt = pto.HoursOff is double h ? $"{h:0.#}h off" : "Full day";
+                        <span class="cal-chip cal-chip-pto" data-testid="calendar-timeoff-chip-@pto.Id">
+                            <span>@pto.Title · @spanTxt (@hoursTxt)</span>
+                            <button type="button"
+                                    class="cal-chip-remove"
+                                    title="Remove time off"
+                                    aria-label="Remove @pto.Title"
+                                    data-testid="calendar-delete-timeoff-@pto.Id"
+                                    @onclick="() => DeleteTimeOffAsync(pto.Id)">
+                                ×
+                            </button>
+                        </span>
+                    }
+                }
+
+                <span class="cal-strip-sep" aria-hidden="true">|</span>
+                <span class="small fw-semibold text-muted">US Holidays in Window:</span>
+                @{
+                    var windowHolidays = UsHolidayCalendar.GetHolidaysInRange(ganttRangeStart, ganttRangeEnd);
+                }
+                @if (windowHolidays.Count == 0)
+                {
+                    <span class="small text-muted">None in current span</span>
+                }
+                else
+                {
+                    @foreach (var hol in windowHolidays)
+                    {
+                        <span class="cal-chip @(previewExcludeUsHolidays ? "cal-chip-holiday" : "cal-chip-holiday-muted")"
+                              data-testid="calendar-holiday-chip-@hol.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)"
+                              title="@(hol.IsObserved ? $"Observed {hol.Date:MMM d} (Actual {hol.ActualDate:MMM d})" : hol.Name)">
+                            @hol.Date.ToString("MMM d", CultureInfo.InvariantCulture) · @hol.Name @(previewExcludeUsHolidays ? "(Blocked)" : "(Open)")
+                        </span>
+                    }
+                }
+            </div>
+        </div>
+    </section>
+
+    @if (calendarMode == "gantt")
+    {
+        @* Legend & Sub-toolbar *@
+        <div class="cal-legend-row">
+            <span class="cal-legend-item"><span class="cal-swatch cal-swatch-today"></span> Today</span>
+            <span class="cal-legend-item"><span class="cal-swatch cal-swatch-holiday"></span> US Federal Holiday</span>
+            <span class="cal-legend-item"><span class="cal-swatch cal-swatch-pto"></span> Time Off (PTO)</span>
+            <span class="cal-legend-item"><span class="cal-swatch cal-swatch-weekend"></span> Weekend</span>
+            <span class="small text-muted ms-auto">Click any day header to add Time Off, or click any Gantt bar to open task details.</span>
+        </div>
+
+        @* Hybrid Split Screen Gantt + Calendar Grid *@
+        <section class="cal-gantt-shell card shadow-sm" data-testid="calendar-gantt-view">
+            <div class="cal-gantt-scroller">
+                <div class="cal-gantt-table" style="min-width: @(340 + ganttDays.Count * DayColPx)px;">
+                    @* Dual-tier Sticky Calendar Header *@
+                    <div class="cal-gantt-thead">
+                        <div class="cal-gantt-row cal-gantt-month-row">
+                            <div class="cal-gantt-left cal-gantt-corner fw-bold small text-uppercase text-secondary">
+                                Phase &amp; Deliverable
+                            </div>
+                            <div class="cal-gantt-track" style="grid-template-columns: repeat(@ganttDays.Count, @(DayColPx)px);">
+                                @{
+                                    var colCursor = 1;
+                                }
+                                @foreach (var grp in GetMonthGroups())
+                                {
+                                    <div class="cal-month-hdr-cell"
+                                         style="grid-column: @colCursor / span @grp.DayCount;">
+                                        @grp.MonthStart.ToString("MMMM yyyy", CultureInfo.InvariantCulture)
+                                    </div>
+                                    colCursor += grp.DayCount;
+                                }
+                            </div>
+                        </div>
+
+                        <div class="cal-gantt-row cal-gantt-day-hdr-row">
+                            <div class="cal-gantt-left cal-gantt-corner small text-muted d-flex justify-content-between">
+                                <span>Task (#Step)</span>
+                                <span>Pts · Est</span>
+                            </div>
+                            <div class="cal-gantt-track" style="grid-template-columns: repeat(@ganttDays.Count, @(DayColPx)px);">
+                                @for (var i = 0; i < ganttDays.Count; i++)
+                                {
+                                    var day = ganttDays[i];
+                                    var meta = GetDayMeta(day);
+                                    <button type="button"
+                                            class="cal-day-hdr-btn @meta.CssClass"
+                                            style="grid-column: @(i + 1);"
+                                            title="@meta.Tooltip (Click to add Time Off on @day.ToString("MMM d", CultureInfo.InvariantCulture))"
+                                            data-testid="cal-gantt-day-hdr-@day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)"
+                                            @onclick="() => OpenAddTimeOffForDate(day)">
+                                        <span class="cal-day-dow">@day.ToString("ddd", CultureInfo.InvariantCulture)[..2]</span>
+                                        <span class="cal-day-num">@day.Day</span>
+                                        @if (meta.Holiday is not null)
+                                        {
+                                            <span class="cal-day-tag cal-tag-hol">US</span>
+                                        }
+                                        else if (meta.TimeOff is not null)
+                                        {
+                                            <span class="cal-day-tag cal-tag-pto">OFF</span>
+                                        }
+                                    </button>
+                                }
+                            </div>
+                        </div>
+                    </div>
+
+                    @* Phase Rows & Scheduled Task Gantt Bars *@
+                    @foreach (var phase in activeSnapshot.PhaseTimelines)
+                    {
+                        var phaseExpanded = !collapsedPhaseIds.Contains(phase.FeatureId);
+                        var phaseBars = GetVisibleBarsForPhase(phase.FeatureId);
+                        <div class="cal-gantt-row cal-phase-row" data-testid="cal-gantt-phase-@phase.FeatureId">
+                            <button type="button"
+                                    class="cal-gantt-left cal-phase-left"
+                                    style="border-left: 4px solid @phase.PhaseColor;"
+                                    @onclick="() => TogglePhase(phase.FeatureId)">
+                                <span class="me-1 text-muted">@(phaseExpanded ? "▾" : "▸")</span>
+                                <span class="fw-semibold text-truncate flex-grow-1 text-start">@phase.FeatureName</span>
+                                <span class="badge text-bg-light border text-secondary ms-2">@phase.CompletedPoints/@phase.TotalPoints pts</span>
+                            </button>
+
+                            <div class="cal-gantt-track" style="grid-template-columns: repeat(@ganttDays.Count, @(DayColPx)px);">
+                                @for (var i = 0; i < ganttDays.Count; i++)
+                                {
+                                    var meta = GetDayMeta(ganttDays[i]);
+                                    <div class="cal-day-bg @meta.CssClass" style="grid-row: 1; grid-column: @(i + 1);" title="@meta.Tooltip"></div>
+                                }
+                                @if (phase.ProjectedStartDate is DateOnly ps && phase.ProjectedEndDate is DateOnly pe
+                                     && TryGetGridSpan(ps, pe, out var pCol, out var pSpan))
+                                {
+                                    <div class="cal-phase-span-bar"
+                                         style="grid-row: 1; grid-column: @pCol / span @pSpan; border-color: @phase.PhaseColor; background: color-mix(in srgb, @phase.PhaseColor 14%, #ffffff);"
+                                         title="@phase.FeatureName: @ps.ToString("MMM d") – @pe.ToString("MMM d") (@phase.EstimatedWorkdays.ToString("0.#", CultureInfo.InvariantCulture) workdays)">
+                                        <span class="text-truncate">@phase.PercentPointsComplete.ToString("0.#", CultureInfo.InvariantCulture)%</span>
+                                    </div>
+                                }
+                            </div>
+                        </div>
+
+                        @if (phaseExpanded)
+                        {
+                            @foreach (var bar in phaseBars)
+                            {
+                                var isChild = bar.Depth > 0;
+                                <div class="cal-gantt-row cal-task-row @(bar.IsCompleted ? "is-completed" : "")"
+                                     data-testid="cal-gantt-task-@bar.TaskId">
+                                    <button type="button"
+                                            class="cal-gantt-left cal-task-left"
+                                            style="padding-left: @(10 + bar.Depth * 14)px;"
+                                            @onclick="() => SelectTaskById(bar.TaskId)">
+                                        @if (bar.CompletionRank is int rk && !isChild)
+                                        {
+                                            <span class="badge text-bg-light border text-secondary me-1" style="font-size: .64rem;">#@rk</span>
+                                        }
+                                        else if (isChild)
+                                        {
+                                            <span class="text-muted me-1 small">↳</span>
+                                        }
+                                        <span class="text-truncate flex-grow-1 text-start @(bar.IsCompleted ? "text-decoration-line-through text-muted" : "")" title="@bar.Name">
+                                            @bar.Name
+                                        </span>
+                                        <span class="ms-2 text-muted small text-nowrap">@bar.EffectivePoints pts · @bar.EstimatedHours.ToString("0.#", CultureInfo.InvariantCulture)h</span>
+                                    </button>
+
+                                    <div class="cal-gantt-track" style="grid-template-columns: repeat(@ganttDays.Count, @(DayColPx)px);">
+                                        @for (var i = 0; i < ganttDays.Count; i++)
+                                        {
+                                            var meta = GetDayMeta(ganttDays[i]);
+                                            <div class="cal-day-bg @meta.CssClass" style="grid-row: 1; grid-column: @(i + 1);" title="@meta.Tooltip"></div>
+                                        }
+
+                                        @* Faint connector across holidays/weekends/PTO when task splits across blocked days *@
+                                        @if (bar.ActiveSegments.Count > 1
+                                             && TryGetGridSpan(bar.ScheduledStartDate, bar.ScheduledEndDate, out var fullCol, out var fullSpan))
+                                        {
+                                            <div class="cal-task-bridge"
+                                                 style="grid-row: 1; grid-column: @fullCol / span @fullSpan; border-color: @bar.PhaseColor;"></div>
+                                        }
+
+                                        @foreach (var seg in bar.ActiveSegments)
+                                        {
+                                            if (TryGetGridSpan(seg.StartDate, seg.EndDate, out var sCol, out var sSpan))
+                                            {
+                                                var fillPct = bar.EffectivePoints > 0
+                                                    ? Math.Round(100.0 * bar.EarnedPoints / bar.EffectivePoints, 0)
+                                                    : 0;
+                                                <button type="button"
+                                                        class="cal-gantt-bar @(isChild ? "is-subtask" : "") @(bar.IsCompleted ? "is-done" : "")"
+                                                        style="grid-row: 1; grid-column: @sCol / span @sSpan; border-color: @bar.PhaseColor; background: color-mix(in srgb, @bar.PhaseColor @(bar.IsCompleted ? "28%" : "16%"), #ffffff);"
+                                                        data-testid="cal-gantt-bar-@bar.TaskId"
+                                                        title="@bar.Name (@bar.EffectivePoints pts · @bar.EstimatedHours.ToString("0.#", CultureInfo.InvariantCulture)h · @bar.ScheduledStartDate.ToString("MMM d")–@bar.ScheduledEndDate.ToString("MMM d") · @bar.Status)"
+                                                        @onclick="() => SelectTaskById(bar.TaskId)">
+                                                    @if (fillPct > 0 && fillPct < 100)
+                                                    {
+                                                        <span class="cal-bar-progress" style="width: @(fillPct)%; background: color-mix(in srgb, @bar.PhaseColor 30%, transparent);"></span>
+                                                    }
+                                                    <span class="cal-bar-label">
+                                                        @(bar.IsCompleted ? "✓ " : bar.CompletionRank is int r ? $"#{r} " : "")@bar.Name
+                                                    </span>
+                                                </button>
+                                            }
+                                        }
+                                    </div>
+                                </div>
+                            }
+                        }
+                    }
+                </div>
+            </div>
+        </section>
+    }
+    else
+    {
+        @* Visual 7-Column Month Grid Calendar *@
+        <section class="card shadow-sm" data-testid="calendar-month-view">
+            <div class="card-header bg-white py-2 px-3 d-flex flex-wrap align-items-center justify-content-between gap-2">
+                <div class="d-flex align-items-center gap-2">
+                    <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="calendar-prev-month" @onclick="() => StepMonth(-1)">‹ Prev</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="calendar-today-month" @onclick="JumpToCurrentMonth">Today</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="calendar-next-month" @onclick="() => StepMonth(1)">Next ›</button>
+                    <h3 class="h6 fw-bold mb-0 ms-2" data-testid="calendar-month-title">
+                        @activeMonthStart.ToString("MMMM yyyy", CultureInfo.InvariantCulture)
+                    </h3>
+                </div>
+                <span class="small text-muted">
+                    Click <strong>+ Off</strong> inside any day cell to schedule Time Off or click any task pill to open its details.
+                </span>
+            </div>
+            <div class="card-body p-2">
+                <div class="cal-month-grid">
+                    @foreach (var dow in WeekdayHeaders)
+                    {
+                        <div class="cal-month-dow">@dow</div>
+                    }
+                    @foreach (var cellDate in GetMonthGridCells())
+                    {
+                        var isCurrentMonth = cellDate.Month == activeMonthStart.Month && cellDate.Year == activeMonthStart.Year;
+                        var meta = GetDayMeta(cellDate);
+                        var dateStr = cellDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                        var dayBars = GetTopTasksActiveOnDate(cellDate);
+                        <div class="cal-month-cell @(isCurrentMonth ? "" : "is-outside") @meta.CssClass"
+                             data-testid="calendar-month-cell-@dateStr">
+                            <div class="cal-month-cell-top">
+                                <span class="cal-month-day-num @(meta.IsToday ? "is-today-pill" : "")">@cellDate.Day</span>
+                                <button type="button"
+                                        class="cal-month-add-off"
+                                        title="Add Time Off starting @cellDate.ToString("MMM d", CultureInfo.InvariantCulture)"
+                                        data-testid="calendar-day-add-off-@dateStr"
+                                        @onclick="() => OpenAddTimeOffForDate(cellDate)">
+                                    + Off
+                                </button>
+                            </div>
+
+                            @if (meta.Holiday is { } hol)
+                            {
+                                <div class="cal-cell-holiday"
+                                     data-testid="calendar-holiday-@dateStr"
+                                     title="@hol.Name">
+                                    US Holiday: @hol.Name
+                                </div>
+                            }
+
+                            @foreach (var pto in meta.TimeOffs)
+                            {
+                                <div class="cal-cell-pto" data-testid="calendar-timeoff-@dateStr">
+                                    <span class="text-truncate">@pto.Title @(pto.HoursOff is double ho ? $"({ho:0.#}h)" : "(Off)")</span>
+                                    <button type="button" class="cal-cell-pto-del" title="Remove time off" @onclick="() => DeleteTimeOffAsync(pto.Id)">×</button>
+                                </div>
+                            }
+
+                            <div class="cal-cell-tasks">
+                                @foreach (var bar in dayBars.Take(4))
+                                {
+                                    <button type="button"
+                                            class="cal-cell-task-pill @(bar.IsCompleted ? "is-done" : "")"
+                                            style="border-left: 3px solid @bar.PhaseColor; background: color-mix(in srgb, @bar.PhaseColor 12%, #ffffff);"
+                                            title="@bar.Name (@bar.EffectivePoints pts · @bar.EstimatedHours.ToString("0.#", CultureInfo.InvariantCulture)h)"
+                                            @onclick="() => SelectTaskById(bar.TaskId)">
+                                        @(bar.IsCompleted ? "✓ " : bar.CompletionRank is int r ? $"#{r} " : "")@bar.Name
+                                    </button>
+                                }
+                                @if (dayBars.Count > 4)
+                                {
+                                    <div class="small text-muted px-1" style="font-size: .68rem;">+@(dayBars.Count - 4) more scheduled</div>
+                                }
+                            </div>
+                        </div>
+                    }
+                </div>
+            </div>
+        </section>
+    }
+</div>
+
+@code {
+    private const int DayColPx = 38;
+    private static readonly double[] HoursPresets = [4, 6, 8, 10];
+    private static readonly string[] StartTimeOptions = ["06:00", "07:00", "07:30", "08:00", "08:30", "09:00", "09:30", "10:00"];
+    private static readonly string[] WeekdayHeaders = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+    [Parameter, EditorRequired] public Project Project { get; set; } = default!;
+    [Parameter] public IReadOnlyCollection<Feature>? Features { get; set; }
+    [Parameter] public IReadOnlyCollection<TaskItem>? AllTasks { get; set; }
+    [Parameter] public ProjectVelocitySnapshot? VelocitySnapshot { get; set; }
+    [Parameter] public EventCallback<TaskItem> OnSelectTask { get; set; }
+    [Parameter] public EventCallback<(double WorkingHoursPerDay, string WorkdayStartTime, bool ExcludeUsHolidays, bool IncludeWeekends)> OnSaveScheduleSettings { get; set; }
+    [Parameter] public EventCallback<(string Title, DateOnly StartDate, DateOnly EndDate, double? HoursOff)> OnAddTimeOff { get; set; }
+    [Parameter] public EventCallback<int> OnDeleteTimeOff { get; set; }
+
+    private string calendarMode = "gantt";
+    private bool showSubtasksInGantt;
+    private bool showAddTimeOff;
+    private DateOnly activeMonthStart;
+
+    private int? trackedProjectId;
+    private double syncedHours = 8.0;
+    private string syncedStartTime = "08:00";
+    private bool syncedUsHolidays = true;
+    private bool syncedWeekends;
+
+    private double previewWorkingHours = 8.0;
+    private string previewWorkdayStartTime = "08:00";
+    private bool previewExcludeUsHolidays = true;
+    private bool previewIncludeWeekends;
+
+    private string newOffTitle = string.Empty;
+    private DateOnly newOffStartDate;
+    private DateOnly newOffEndDate;
+    private bool newOffIsPartial;
+    private double newOffHours = 4.0;
+
+    private bool savingSchedule;
+    private bool savingTimeOff;
+    private string? scheduleStatusMessage;
+    private bool scheduleError;
+
+    private readonly HashSet<int> collapsedPhaseIds = [];
+    private ProjectVelocitySnapshot activeSnapshot = default!;
+    private Dictionary<int, TaskItem> taskLookup = [];
+    private List<DateOnly> ganttDays = [];
+    private DateOnly ganttRangeStart;
+    private DateOnly ganttRangeEnd;
+
+    private bool HasUnsavedScheduleChanges =>
+        Math.Abs(previewWorkingHours - syncedHours) > 0.01
+        || !string.Equals(previewWorkdayStartTime, syncedStartTime, StringComparison.Ordinal)
+        || previewExcludeUsHolidays != syncedUsHolidays
+        || previewIncludeWeekends != syncedWeekends;
+
+    protected override void OnParametersSet()
+    {
+        var today = DateOnly.FromDateTime(DateTime.Now);
+        if (activeMonthStart == default)
+        {
+            activeMonthStart = new DateOnly(today.Year, today.Month, 1);
+            newOffStartDate = today.AddDays(1);
+            newOffEndDate = today.AddDays(1);
+        }
+
+        var normalizedStart = ProjectVelocityCalculator.NormalizeWorkdayStartTime(Project.WorkdayStartTime);
+        var projectHours = Project.WorkingHoursPerDay is > 0 and var wh ? Math.Round(wh, 2) : 8.0;
+
+        if (trackedProjectId != Project.Id
+            || Math.Abs(syncedHours - projectHours) > 0.01
+            || !string.Equals(syncedStartTime, normalizedStart, StringComparison.Ordinal)
+            || syncedUsHolidays != Project.ExcludeUsHolidaysInForecast
+            || syncedWeekends != Project.IncludeWeekendsInForecast)
+        {
+            trackedProjectId = Project.Id;
+            syncedHours = projectHours;
+            syncedStartTime = normalizedStart;
+            syncedUsHolidays = Project.ExcludeUsHolidaysInForecast;
+            syncedWeekends = Project.IncludeWeekendsInForecast;
+
+            previewWorkingHours = syncedHours;
+            previewWorkdayStartTime = syncedStartTime;
+            previewExcludeUsHolidays = syncedUsHolidays;
+            previewIncludeWeekends = syncedWeekends;
+        }
+
+        taskLookup = (AllTasks ?? []).ToDictionary(t => t.Id);
+        RecomputePreview();
+    }
+
+    private void RecomputePreview()
+    {
+        activeSnapshot = ProjectVelocityCalculator.Calculate(
+            Project,
+            Features ?? Project.Features.ToList(),
+            AllTasks ?? [],
+            overrideIncludeWeekends: previewIncludeWeekends,
+            overrideWorkingHoursPerDay: previewWorkingHours,
+            overrideExcludeUsHolidays: previewExcludeUsHolidays,
+            timeOffEntries: Project.TimeOffEntries);
+
+        BuildGanttDateRange();
+    }
+
+    private void BuildGanttDateRange()
+    {
+        var today = activeSnapshot.AsOfDate;
+        var minDate = today.AddDays(-2);
+        var maxDate = activeSnapshot.ProjectedCompletionDate ?? today.AddDays(21);
+
+        if (maxDate < today.AddDays(14))
+            maxDate = today.AddDays(14);
+        maxDate = maxDate.AddDays(2);
+
+        if (maxDate.DayNumber - minDate.DayNumber > 110)
+            maxDate = minDate.AddDays(110);
+
+        ganttRangeStart = minDate;
+        ganttRangeEnd = maxDate;
+
+        var days = new List<DateOnly>(maxDate.DayNumber - minDate.DayNumber + 1);
+        for (var d = minDate; d <= maxDate; d = d.AddDays(1))
+            days.Add(d);
+        ganttDays = days;
+    }
+
+    private void ToggleAddTimeOff()
+    {
+        showAddTimeOff = !showAddTimeOff;
+        if (showAddTimeOff && newOffStartDate == default)
+        {
+            newOffStartDate = activeSnapshot.AsOfDate.AddDays(1);
+            newOffEndDate = newOffStartDate;
+        }
+    }
+
+    private void OpenAddTimeOffForDate(DateOnly date)
+    {
+        newOffStartDate = date;
+        if (newOffEndDate < date || !showAddTimeOff)
+            newOffEndDate = date;
+        showAddTimeOff = true;
+    }
+
+    private void SetWorkingHours(double hours)
+    {
+        previewWorkingHours = Math.Clamp(hours, 1.0, 16.0);
+        scheduleStatusMessage = null;
+        RecomputePreview();
+    }
+
+    private void OnWorkingHoursChanged(ChangeEventArgs e)
+    {
+        if (double.TryParse(e.Value?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var h)
+            && double.IsFinite(h) && h >= 1.0 && h <= 16.0)
+        {
+            previewWorkingHours = Math.Round(h, 2);
+            scheduleStatusMessage = null;
+            RecomputePreview();
+        }
+    }
+
+    private void OnStartTimeChanged(ChangeEventArgs e)
+    {
+        previewWorkdayStartTime = ProjectVelocityCalculator.NormalizeWorkdayStartTime(e.Value?.ToString());
+        scheduleStatusMessage = null;
+    }
+
+    private void OnUsHolidaysChanged(ChangeEventArgs e)
+    {
+        previewExcludeUsHolidays = e.Value is bool b && b;
+        scheduleStatusMessage = null;
+        RecomputePreview();
+    }
+
+    private void OnWeekendsChanged(ChangeEventArgs e)
+    {
+        previewIncludeWeekends = e.Value is bool b && b;
+        scheduleStatusMessage = null;
+        RecomputePreview();
+    }
+
+    private void OnNewOffStartChanged(ChangeEventArgs e)
+    {
+        if (DateOnly.TryParseExact(e.Value?.ToString(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d))
+        {
+            newOffStartDate = d;
+            if (newOffEndDate < d)
+                newOffEndDate = d;
+        }
+    }
+
+    private void OnNewOffEndChanged(ChangeEventArgs e)
+    {
+        if (DateOnly.TryParseExact(e.Value?.ToString(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d))
+        {
+            newOffEndDate = d < newOffStartDate ? newOffStartDate : d;
+        }
+    }
+
+    private void OnNewOffHoursChanged(ChangeEventArgs e)
+    {
+        if (double.TryParse(e.Value?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var h)
+            && double.IsFinite(h) && h > 0 && h <= 16.0)
+        {
+            newOffHours = Math.Round(h, 2);
+        }
+    }
+
+    private async Task SaveScheduleAsync()
+    {
+        savingSchedule = true;
+        scheduleStatusMessage = null;
+        scheduleError = false;
+        try
+        {
+            await OnSaveScheduleSettings.InvokeAsync((previewWorkingHours, previewWorkdayStartTime, previewExcludeUsHolidays, previewIncludeWeekends));
+            syncedHours = previewWorkingHours;
+            syncedStartTime = previewWorkdayStartTime;
+            syncedUsHolidays = previewExcludeUsHolidays;
+            syncedWeekends = previewIncludeWeekends;
+            scheduleStatusMessage = "Schedule settings saved";
+        }
+        catch (Exception ex)
+        {
+            scheduleError = true;
+            scheduleStatusMessage = $"Save failed: {ex.Message}";
+        }
+        finally
+        {
+            savingSchedule = false;
+        }
+    }
+
+    private async Task SubmitTimeOffAsync()
+    {
+        var title = string.IsNullOrWhiteSpace(newOffTitle) ? "Personal Time Off" : newOffTitle.Trim();
+        var start = newOffStartDate == default ? activeSnapshot.AsOfDate.AddDays(1) : newOffStartDate;
+        var end = newOffEndDate < start ? start : newOffEndDate;
+        double? hoursOff = newOffIsPartial ? Math.Clamp(newOffHours, 0.5, 16.0) : null;
+
+        savingTimeOff = true;
+        scheduleStatusMessage = null;
+        scheduleError = false;
+        try
+        {
+            await OnAddTimeOff.InvokeAsync((title, start, end, hoursOff));
+            newOffTitle = string.Empty;
+            showAddTimeOff = false;
+            scheduleStatusMessage = "Time off added & schedule recalculated";
+        }
+        catch (Exception ex)
+        {
+            scheduleError = true;
+            scheduleStatusMessage = $"Add failed: {ex.Message}";
+        }
+        finally
+        {
+            savingTimeOff = false;
+        }
+    }
+
+    private async Task DeleteTimeOffAsync(int entryId)
+    {
+        scheduleStatusMessage = null;
+        scheduleError = false;
+        try
+        {
+            await OnDeleteTimeOff.InvokeAsync(entryId);
+            scheduleStatusMessage = "Time off removed & schedule updated";
+        }
+        catch (Exception ex)
+        {
+            scheduleError = true;
+            scheduleStatusMessage = $"Delete failed: {ex.Message}";
+        }
+    }
+
+    private async Task SelectTaskById(int taskId)
+    {
+        if (taskLookup.TryGetValue(taskId, out var t))
+            await OnSelectTask.InvokeAsync(t);
+    }
+
+    private void TogglePhase(int featureId)
+    {
+        if (!collapsedPhaseIds.Add(featureId))
+            collapsedPhaseIds.Remove(featureId);
+    }
+
+    private IReadOnlyList<ScheduledTaskBar> GetVisibleBarsForPhase(int featureId) =>
+        activeSnapshot.ScheduledTasks
+            .Where(b => b.FeatureId == featureId && (showSubtasksInGantt || b.Depth == 0))
+            .ToList();
+
+    private IReadOnlyList<ScheduledTaskBar> GetTopTasksActiveOnDate(DateOnly date) =>
+        activeSnapshot.ScheduledTasks
+            .Where(b => b.Depth == 0 && b.ActiveSegments.Any(s => date >= s.StartDate && date <= s.EndDate))
+            .ToList();
+
+    private bool TryGetGridSpan(DateOnly start, DateOnly end, out int startCol, out int span)
+    {
+        startCol = 1;
+        span = 1;
+        if (ganttDays.Count == 0 || end < ganttRangeStart || start > ganttRangeEnd)
+            return false;
+
+        var clampedStart = start < ganttRangeStart ? ganttRangeStart : start;
+        var clampedEnd = end > ganttRangeEnd ? ganttRangeEnd : end;
+        startCol = clampedStart.DayNumber - ganttRangeStart.DayNumber + 1;
+        span = Math.Max(1, clampedEnd.DayNumber - clampedStart.DayNumber + 1);
+        return true;
+    }
+
+    private IEnumerable<(DateOnly MonthStart, int DayCount)> GetMonthGroups()
+    {
+        if (ganttDays.Count == 0) yield break;
+        var start = new DateOnly(ganttDays[0].Year, ganttDays[0].Month, 1);
+        var count = 0;
+        var curMonth = ganttDays[0].Month;
+        var curYear = ganttDays[0].Year;
+        foreach (var d in ganttDays)
+        {
+            if (d.Month == curMonth && d.Year == curYear)
+            {
+                count++;
+            }
+            else
+            {
+                yield return (start, count);
+                start = new DateOnly(d.Year, d.Month, 1);
+                curMonth = d.Month;
+                curYear = d.Year;
+                count = 1;
+            }
+        }
+        if (count > 0)
+            yield return (start, count);
+    }
+
+    private void StepMonth(int delta) => activeMonthStart = activeMonthStart.AddMonths(delta);
+
+    private void JumpToCurrentMonth()
+    {
+        var today = activeSnapshot.AsOfDate;
+        activeMonthStart = new DateOnly(today.Year, today.Month, 1);
+    }
+
+    private IEnumerable<DateOnly> GetMonthGridCells()
+    {
+        var startOffset = (int)activeMonthStart.DayOfWeek;
+        var gridStart = activeMonthStart.AddDays(-startOffset);
+        for (var i = 0; i < 42; i++)
+            yield return gridStart.AddDays(i);
+    }
+
+    private DayVisualMeta GetDayMeta(DateOnly day)
+    {
+        var isToday = day == activeSnapshot.AsOfDate;
+        var isWeekend = day.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday;
+        UsHolidayCalendar.TryGetHoliday(day, out var holiday);
+        var ptos = activeSnapshot.TimeOffEntries.Where(e => day >= e.StartDate && day <= e.EndDate).ToList();
+        var primaryPto = ptos.FirstOrDefault();
+
+        var classes = new List<string>();
+        if (isToday) classes.Add("is-today");
+        if (primaryPto is not null) classes.Add("is-timeoff");
+        else if (holiday is not null && previewExcludeUsHolidays) classes.Add("is-holiday");
+        else if (isWeekend && !previewIncludeWeekends) classes.Add("is-weekend");
+
+        var tooltip = day.ToString("ddd, MMM d, yyyy", CultureInfo.InvariantCulture);
+        if (isToday) tooltip += " · Today";
+        if (holiday is not null) tooltip += $" · US Holiday: {holiday.Name}" + (previewExcludeUsHolidays ? " (Blocked)" : " (Working)");
+        if (primaryPto is not null) tooltip += $" · Time Off: {primaryPto.Title}" + (primaryPto.HoursOff is double ho ? $" ({ho:0.#}h off)" : " (Full day)");
+
+        return new DayVisualMeta(isToday, isWeekend, holiday, primaryPto, ptos, string.Join(' ', classes), tooltip);
+    }
+
+    private static string FormatTimeLabel(string hhmm) =>
+        TimeOnly.TryParseExact(hhmm, "HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out var t)
+            ? t.ToString("h:mm tt", CultureInfo.InvariantCulture)
+            : hhmm;
+
+    private static string FormatWorkWindow(string hhmm, double hours)
+    {
+        if (!TimeOnly.TryParseExact(hhmm, "HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out var start))
+            return "";
+        var end = start.AddMinutes((int)Math.Round(hours * 60));
+        return $"{start:h:mm tt} – {end:h:mm tt}";
+    }
+
+    private sealed record DayVisualMeta(
+        bool IsToday,
+        bool IsWeekend,
+        UsHoliday? Holiday,
+        ProjectTimeOffSummary? TimeOff,
+        IReadOnlyList<ProjectTimeOffSummary> TimeOffs,
+        string CssClass,
+        string Tooltip);
+}

@@ -330,6 +330,125 @@ test("stdio read_graph description states the real 900 cap, not 1000 (F7)", asyn
   });
 });
 
+// ── Onboarding instructions, guide resources, get_kanbanflow_guide, and wiki/sync parity ────────
+
+test("stdio initialize returns server instructions and resources capability", async () => {
+  await withTransport(200, {}, async (rpc) => {
+    const init = await rpc("initialize", {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: "onboarding-probe", version: "1.0" }
+    });
+    assert.equal(init.error, undefined);
+    assert.ok(init.result.capabilities.resources, "expected capabilities.resources");
+    assert.equal(typeof init.result.instructions, "string");
+    for (const expected of ["list_projects", "get_project_context", "create_project_doc", "sync_project", "get_workspace_capabilities", "workflow_command", "Alex Rivera"]) {
+      assert.ok(init.result.instructions.includes(expected), `initialize instructions missing '${expected}'`);
+    }
+  });
+});
+
+test("stdio resources/list, resources/read, and get_kanbanflow_guide return complete guide and docs section", async () => {
+  await withTransport(200, {}, async (rpc, requests) => {
+    const listed = await rpc("resources/list", {});
+    for (const uri of ["kanbanflow://guide", "kanbanflow://docs/app", "kanbanflow://docs/tasks", "kanbanflow://docs/planning"]) {
+      assert.ok(listed.result.resources.some(r => r.uri === uri), `resources/list missing '${uri}'`);
+    }
+
+    const templates = await rpc("resources/templates/list", {});
+    assert.ok(templates.result.resourceTemplates.some(t => t.uriTemplate === "kanbanflow://guide/{topic}"));
+
+    const readAll = await rpc("resources/read", { uri: "kanbanflow://guide" });
+    assert.ok(readAll.result.contents[0].text.includes("# KanbanFlow MCP Server Guide"));
+
+    const readWiki = await rpc("resources/read", { uri: "kanbanflow://guide/wiki" });
+    assert.ok(readWiki.result.contents[0].text.includes("outline format"));
+
+    const readDocsApp = await rpc("resources/read", { uri: "kanbanflow://docs/app" });
+    assert.ok(readDocsApp.result.contents[0].text.includes("Task-as-Folder"));
+
+    const readDocsTasks = await rpc("resources/read", { uri: "kanbanflow://docs/tasks" });
+    assert.ok(readDocsTasks.result.contents[0].text.includes("### Overview"));
+    assert.ok(readDocsTasks.result.contents[0].text.includes("### Technical Details & Workflow"));
+
+    const readDocsPlanning = await rpc("resources/read", { uri: "kanbanflow://docs/planning" });
+    assert.ok(readDocsPlanning.result.contents[0].text.includes("Project Charter"));
+    assert.ok(readDocsPlanning.result.contents[0].text.includes("Executive Export"));
+
+    const toolRes = await callTool(rpc, "get_kanbanflow_guide", { topic: "wiki" });
+    const parsed = JSON.parse(toolRes.result.content[0].text);
+    assert.equal(parsed.topic, "wiki");
+    assert.ok(parsed.guide.includes("/api/projects/{projectId}/docs/assets/"));
+
+    for (const docTopic of ["app", "tasks", "planning"]) {
+      const topicRes = await callTool(rpc, "get_kanbanflow_guide", { topic: docTopic });
+      const topicParsed = JSON.parse(topicRes.result.content[0].text);
+      assert.equal(topicParsed.topic, docTopic);
+      assert.ok(topicParsed.availableTopics.includes("planning"));
+      assert.ok(topicParsed.guide.length > 100);
+    }
+
+    const invalid = await rpc("tools/call", { name: "get_kanbanflow_guide", arguments: { topic: "invalid-topic" } });
+    assert.equal(invalid.error?.code, -32602);
+    const invalidDocsUri = await rpc("resources/read", { uri: "kanbanflow://docs/unknown" });
+    assert.equal(invalidDocsUri.error?.code, -32602);
+    const malformedUri = await rpc("resources/read", { uri: "kanbanflow://guide/%E0%A4%A" });
+    assert.equal(malformedUri.error?.code, -32602);
+    assert.equal(requests.length, 0, "local guide calls must not hit REST");
+  });
+});
+
+test("stdio wiki docs and sync_project tools route cleanly through REST", async () => {
+  await withTransport(200, { id: 12, title: "Folder A", isFolder: true }, async (rpc, requests) => {
+    await callTool(rpc, "list_project_docs", { projectId: 2 });
+    assert.equal(requests[0].method, "GET");
+    assert.equal(requests[0].url, "/api/projects/2/docs");
+
+    await callTool(rpc, "create_project_doc", { projectId: 2, title: "Folder A", isFolder: true, actor: "Alex Rivera" });
+    assert.equal(requests[1].method, "POST");
+    assert.equal(requests[1].url, "/api/projects/2/docs");
+    assert.equal(requests[1].body.isFolder, true);
+
+    await callTool(rpc, "sync_project", { projectId: 2, actor: "Alex Rivera" });
+    assert.equal(requests[2].method, "POST");
+    assert.equal(requests[2].url, "/api/projects/2/sync");
+  });
+});
+
+test("stdio create_task forwards parentTaskId for nested child subtasks", async () => {
+  await withTransport(201, { id: 44, featureId: 3, parentTaskId: 12 }, async (rpc, requests) => {
+    await callTool(rpc, "create_task", { featureId: 3, name: "nested-child", parentTaskId: 12 });
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].method, "POST");
+    assert.equal(requests[0].body.parentTaskId, 12);
+  });
+});
+
+test("stdio create_project and update_project forward repositoryName and repositoryUrl", async () => {
+  await withTransport(200, { id: 5, name: "Repo Demo", repositoryName: "owner/repo", repositoryUrl: "https://github.com/owner/repo" }, async (rpc, requests) => {
+    await callTool(rpc, "create_project", {
+      name: "Repo Demo",
+      repositoryName: "owner/repo",
+      repositoryUrl: "https://github.com/owner/repo"
+    });
+    assert.equal(requests[0].method, "POST");
+    assert.equal(requests[0].url, "/api/projects");
+    assert.equal(requests[0].body.repositoryName, "owner/repo");
+    assert.equal(requests[0].body.repositoryUrl, "https://github.com/owner/repo");
+
+    await callTool(rpc, "update_project", {
+      projectId: 5,
+      name: "Repo Demo",
+      repositoryName: "owner/updated",
+      repositoryUrl: "https://github.com/owner/updated"
+    });
+    assert.equal(requests[1].method, "PUT");
+    assert.equal(requests[1].url, "/api/projects/5");
+    assert.equal(requests[1].body.repositoryName, "owner/updated");
+    assert.equal(requests[1].body.repositoryUrl, "https://github.com/owner/updated");
+  });
+});
+
 test("stdio claim_task advertises renewal, expiry, and audited takeover", async () => {
   await withTransport(500, undefined, async (rpc, requests) => {
     const claim = await toolDescription(rpc, "claim_task");

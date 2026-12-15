@@ -47,6 +47,7 @@ public sealed record ProjectListSummary
     public string? Description { get; init; }
     public string? Goals { get; init; }
     public string? Readme { get; init; }
+    public string? LocalDocsRootPath { get; init; }
     public required DateTime CreatedAt { get; init; }
     public required DateTime UpdatedAt { get; init; }
 
@@ -77,6 +78,12 @@ public sealed record ProjectListSummary
 
     /// <summary>Actors holding unfinished work, busiest first. Empty when nobody holds anything.</summary>
     public IReadOnlyList<ActiveClaim> ActiveClaims { get; init; } = [];
+
+    /// <summary>Optional short display name of the project's source repository.</summary>
+    public string? RepositoryName { get; init; }
+
+    /// <summary>Optional clickable HTTP/HTTPS URL of the project's source repository.</summary>
+    public string? RepositoryUrl { get; init; }
 }
 
 /// <summary>
@@ -138,6 +145,9 @@ public static class ProjectSummaryService
                 p.Description,
                 p.Goals,
                 p.Readme,
+                p.LocalDocsRootPath,
+                p.RepositoryName,
+                p.RepositoryUrl,
                 p.CreatedAt,
                 p.UpdatedAt,
                 FeatureCount = p.Features.Count,
@@ -290,6 +300,7 @@ public static class ProjectSummaryService
                 Description = p.Description,
                 Goals = p.Goals,
                 Readme = p.Readme,
+                LocalDocsRootPath = p.LocalDocsRootPath,
                 CreatedAt = p.CreatedAt,
                 UpdatedAt = p.UpdatedAt,
                 FeatureCount = p.FeatureCount,
@@ -299,7 +310,9 @@ public static class ProjectSummaryService
                 LastActivityAt = lastActivityByProject.TryGetValue(p.Id, out var lastAt)
                     ? lastAt
                     : null,
-                ActiveClaims = activeClaims
+                ActiveClaims = activeClaims,
+                RepositoryName = p.RepositoryName,
+                RepositoryUrl = p.RepositoryUrl
             });
         }
 

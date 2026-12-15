@@ -4,6 +4,8 @@ using KanbanFlow;
 using KanbanFlow.Components;
 using KanbanFlow.Data;
 using KanbanFlow.Services;
+using KanbanFlow.Services.Exports;
+using KanbanFlow.Services.ExternalSync;
 using KanbanFlow.Services.IdeaWorkspaces;
 using KanbanFlow.Services.Workflows;
 using KanbanFlow.Models.Workflows;
@@ -63,6 +65,18 @@ builder.Services.AddScoped<ITaskDependencyService, TaskDependencyService>();
 // Durable GitHub issue identity + resumable outbound-create journal (#336). GitHub I/O remains in
 // portfolio-sync; this service owns SQLite leases, uniqueness and ActivityEvent auditing.
 builder.Services.AddScoped<IExternalWorkItemService, ExternalWorkItemService>();
+// External issue/board synchronization (pull-only daily/manual sync; local-only tasks never pushed).
+var syncBackgroundEnabled = builder.Configuration.GetValue<bool?>("Sync:BackgroundEnabled") ?? true;
+builder.Services.AddSingleton(new ProjectSyncOptions(EnableBackgroundSchedule: syncBackgroundEnabled));
+builder.Services.AddSingleton(new TaskAttachmentStorage(
+    Path.Combine(
+        Path.GetDirectoryName(dbResolution.Path) is { Length: > 0 } dbDir ? dbDir : AppContext.BaseDirectory,
+        "attachments")));
+builder.Services.AddScoped<ITaskResourceService, TaskResourceService>();
+builder.Services.AddScoped<IExternalTrackerClient, AzureDevOpsTrackerClient>();
+builder.Services.AddScoped<IExternalTrackerClient, GitHubTrackerClient>();
+builder.Services.AddScoped<IProjectSyncService, ProjectSyncService>();
+builder.Services.AddHostedService<ProjectSyncHostedService>();
 // Ideas inbox service (#180) — same single-audit-boundary rule as ITaskService.
 builder.Services.AddScoped<IIdeaService, IdeaService>();
 builder.Services.AddScoped<IIdeaWorkspaceService, IdeaWorkspaceService>();
@@ -89,6 +103,12 @@ builder.Services.AddScoped<ITestRunnerService, TestRunnerService>();
 
 // Markdown rendering (R-4.2: server-rendered, sanitized)
 builder.Services.AddSingleton<IMarkdownRenderer, MarkdownRenderer>();
+
+// Executive project plan & system map export (HTML preview + headless PDF)
+builder.Services.AddSingleton<SystemMapLoader>();
+builder.Services.AddSingleton<ProjectPlanReportBuilder>();
+builder.Services.AddSingleton<IHeadlessPdfRenderer, HeadlessBrowserPdfRenderer>();
+builder.Services.AddScoped<ProjectPlanExportService>();
 
 // LLM foundation (#218): provider-agnostic chat completions via ZeroRouter's OpenAI-compatible
 // API. Config is read from the environment the same way DbPathResolver reads the database path (see
@@ -142,9 +162,13 @@ builder.Services.AddOpenApi();
 // (no HTTP hop), unlike the Node wrapper (scripts/mcp-server.mjs), which stays as a
 // stdio fallback. Streamable HTTP transport is mapped at /mcp below. Stateless mode
 // keeps it simple for local agent clients (no session handshake required).
-builder.Services.AddMcpServer()
+builder.Services.AddMcpServer(options =>
+    {
+        options.ServerInstructions = KanbanFlow.Mcp.KanbanMcpGuide.ServerInstructions;
+    })
     .WithHttpTransport(options => options.Stateless = true)
-    .WithToolsFromAssembly()
+    .WithToolsFromAssembly(typeof(KanbanFlow.Mcp.KanbanMcpGuide).Assembly)
+    .WithResourcesFromAssembly(typeof(KanbanFlow.Mcp.KanbanMcpGuide).Assembly)
     .WithRequestFilters(filters => filters.AddCallToolFilter(
         KanbanFlow.Mcp.IdeaWorkspaceMcpArgumentValidation.RejectUnknownArguments));
 
@@ -187,6 +211,7 @@ using (var scope = app.Services.CreateScope())
     var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
     db.Database.EnsureCreated();
     EnsureTaskClaimColumns(db);
+    SchemaPatcher.EnsureTaskCompletionOrderColumn(db);
     EnsureTaskDependencyTable(db);
     EnsureAcceptanceCriteriaTable(db);
     EnsureActivityEventTable(db);
@@ -196,6 +221,12 @@ using (var scope = app.Services.CreateScope())
     SchemaPatcher.EnsureMemoryFtsTable(db);
     SchemaPatcher.EnsureExternalWorkItemTables(db);
     SchemaPatcher.EnsureNestingSchema(db);
+    SchemaPatcher.EnsureProjectSyncColumns(db);
+    SchemaPatcher.EnsureTaskAttachmentsTable(db);
+    SchemaPatcher.EnsureProjectDocumentsTable(db);
+    SchemaPatcher.EnsureTaskHierarchyAndResourcesSchema(db);
+    SchemaPatcher.EnsureEstimationAndVelocitySchema(db);
+    SchemaPatcher.EnsureCalendarScheduleSchema(db);
     IdeaWorkspaceSchema.EnsureTables(db);
     SeedData.Initialize(db);
 }

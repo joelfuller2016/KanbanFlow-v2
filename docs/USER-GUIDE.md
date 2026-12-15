@@ -1,0 +1,230 @@
+# KanbanFlow User Guide — How the Application Works in Detail
+
+KanbanFlow is a local-first, single-file SQLite visual project hub, documentation wiki, visual idea workspace, request-workflow manager, and AI knowledge-graph server running at `http://127.0.0.1:5123`.
+
+Every feature in KanbanFlow reads and writes one shared SQLite graph through three unified surfaces:
+
+| Surface | Address / Entrypoint | Designed For |
+|---|---|---|
+| **Web UI (Blazor Server)** | `http://127.0.0.1:5123` | Interactive board, file-explorer subtasks, documentation wiki, visual canvas workspaces, memory graph, and VP plan exports |
+| **REST Minimal API** | `/api/*` and `/openapi/v1.json` | Automation scripts, CI/local tooling, portfolio sync, and HTTP integrations |
+| **Native HTTP MCP** | `POST /mcp` | Direct in-process Model Context Protocol clients with zero HTTP hop |
+| **Stdio Node MCP Wrapper** | `node scripts/mcp-server.mjs` | Local CLI/IDE MCP hosts communicating over JSON-RPC stdio |
+
+---
+
+## Contents
+
+1. [Navigation & UI Routes](#1-navigation--ui-routes)
+2. [Project Workspace & Collapsible 3-Pane Layout](#2-project-workspace--collapsible-3-pane-layout)
+3. [Kanban Board Visual Language & Filtering](#3-kanban-board-visual-language--filtering)
+4. [Execution Completion Order vs. Board Sort Order](#4-execution-completion-order-vs-board-sort-order)
+5. [Task Detail Panel & File-Explorer Subtasks / Folder Tree](#5-task-detail-panel--file-explorer-subtasks--folder-tree)
+6. [Acceptance Criteria, Dependencies, Claims & Audit Trail](#6-acceptance-criteria-dependencies-claims--audit-trail)
+7. [Project Documentation Wiki](#7-project-documentation-wiki)
+8. [Executive & Technical Project Plan Export](#8-executive--technical-project-plan-export)
+9. [Ideas, Visual Workspaces, Request Workflows, External Sync & Memory](#9-ideas-visual-workspaces-request-workflows-external-sync--memory)
+10. [Built-in MCP Documentation Section](#10-built-in-mcp-documentation-section)
+
+---
+
+## 1. Navigation & UI Routes
+
+| Route | Component | Purpose |
+|---|---|---|
+| `/` | `Home.razor` | Portfolio home showing all projects, completion percentages, active claims, next recommended task, and project creation |
+| **`/project/{id}`** | `ProjectView.razor` | Main project workspace defaulting to `?view=board`, displaying the top **Velocity & Timeline Ribbon** across all tabs |
+| `/project/{id}?view=timeline` | `ProjectView.razor` + `ProjectTimelineView.razor` | Story Points sizing matrix (min 3), measured vs. target developer velocity controls, SVG burndown/forecast & daily velocity charts, and sequential phase windows |
+| `/project/{id}?view=calendar` | `ProjectView.razor` + `ProjectCalendarView.razor` | Hybrid **Gantt Calendar** split screen and **Month Grid** showing tasks, automatic US Federal Holiday blocking, full/partial Time Off entries, and adjustable Working Hours per day |
+| `/project/{id}?view=docs&doc={docId}` | `ProjectView.razor` + `ProjectDocsWiki.razor` | Project Documentation Wiki with nested folders, outline docs, and safe local asset rendering |
+| `/ideas` | `IdeaGallery.razor` | Visual gallery of pre-project ideas and interactive whiteboard canvases |
+| `/ideas/board` | `Ideas.razor` | Status-column Kanban board for triaging ideas before promoting them into Projects |
+| `/ideas/workspace/{Kind}/{SourceId}` | `IdeaWorkspace.razor` | Persistent visual canvas (`Idea` or `Project`) with components, placements, connectors, checkpoints, and plan publication |
+| `/memory` | `MemoryMap.razor` | Read-only Decision & Memory Map visualizing the knowledge graph (`900` source cap; UI renders up to `80` nodes / `320` edges) |
+| `/settings` | `Settings.razor` | Runtime database diagnostics, LLM/embedding self-tests, and in-app test runner |
+
+---
+
+## 2. Project Workspace & Collapsible 3-Pane Layout
+
+Opening `/project/{id}` presents a collapsible desktop-first workspace so the active board or documentation canvas retains maximum screen width:
+
+- **Primary Left Rail (`NavMenu`)**: Quick links to Home (`/`), Ideas (`/ideas`), Memory Map (`/memory`), and Settings (`/settings`).
+- **Collapsible Sticky Project Outline (`ProjectOutline`)**:
+  - **Sticky collapsible header**: Toggle control hides or restores the upper toolbar (`Phases | Tasks | Steps` toggles, Back/Forward outline history, `Order | Board` sequence switch, `Add Feature / Task`, and `Export`) while the scrollable outline stays pinned on the left.
+  - **Hierarchy Level Toggles (`Phases`, `Tasks`, `Steps`)**:
+    - Toggle **Phases** to expand or collapse all workstreams/phases to top level.
+    - Toggle **Tasks** to focus cleanly on phases vs. milestone cards.
+    - Toggle **Steps** to expand or collapse nested subtasks beneath tasks.
+  - **Hierarchy Hover Feedback**: Hovering any Phase, Task, or Step in the outline highlights the entire parent chain in the outline without duplicate hover cards, increases the shadow and border thickness on the matching board card, and hovering a step inside a task popup highlights both the card and that step.
+  - Clicking **`‹‹`** collapses the entire outline pane; state persists in `localStorage`.
+- **Collapsible Secondary Header Menu**: Top controls (view switch `Board | Timeline | Calendar | Docs`, board filter bar, `Subtasks (N)` toggle, Project Settings, External Sync, Export Plan, Requirements, Requests, and AI Tools) tuck cleanly into a toggleable secondary drawer (`project-header-menu`) so the Kanban columns remain front and center.
+- **Top Project Repository Banner**: When `RepositoryName` / `RepositoryUrl` (or external sync repository settings) are set, a clean clickable repository strip renders across the top of the project page alongside **Project Settings** and Home project cards (`ProjectRepositoryHelper`).
+- **Always-Visible Top Velocity & Timeline Ribbon**: Displays dynamic Story Points completed vs. total, remaining points, active developer velocity (`pts/day` and active working hours/day, showing `Measured`, `Planned`, or `Baseline`), estimated workdays remaining, projected finish date, and 1-click jumps to **`Calendar →`** (`?view=calendar`) and **`Timeline & Velocity →`** (`?view=timeline`) directly above the main workspace.
+
+---
+
+## 3. Kanban Board Visual Language & Filtering
+
+The Kanban board maps directly to the five persisted `WorkStatus` columns: **`Backlog` → `Todo` → `InProgress` → `Review` → `Done`**.
+
+### Card Visual Rules
+
+Every card (`KanbanCard`) uses a strict visual code so managers and engineers can read status, phase ownership, execution sequence, and severity at a glance:
+
+| Visual Element | Meaning | Color / Placement Rule |
+|---|---|---|
+| **Left / Outer Border Color** | Parent **Phase / Feature** | Deterministically assigned per Phase across both Outline and Board |
+| **Top-Left Pill (`#1`, `#2`, …)** | Global **Execution Step Rank** | Derived from `CompletionOrder` and dependency topological order across top-level tasks |
+| **Top-Right Pill** | **Severity / Priority** | Strict color discipline: **`Critical` = Red ONLY**, **`High` = Yellow**, **`Medium` = Blue**, **`Low` = Gray**; all other badges remain neutral |
+| **Bottom Card Story Points Pill (`X pts`)** | **Story Points Estimate** | Neutral badge showing effective Story Points (`min 3`; automatically rolled up from nested subtasks when present, zero double-counting) |
+| **Neutral Subtask Parent Pill (`↳ Parent Name`)** | Parent task context | Shown when **`Subtasks (N)`** toggle is enabled to inspect nested child tasks on the board |
+
+### URL-Persisted Filtering & Default Board Declutter
+
+- **Default Subtask Declutter**: Nested child tasks (`ParentTaskId != null`) live inside their parent task's File-Explorer folder and are hidden off the main board by default. Click the header **`Subtasks (N)`** toggle (or append `?showSubtasks=true`) to display all nested tasks directly on the columns.
+- **Persistent Filter Query String**: Text search (`q`), `priority`, `assignee`, `claimedBy`, `hideDone`, and `showSubtasks` combine with AND semantics and persist in the URL (`?q=&priority=&assignee=&claimedBy=&hideDone=&showSubtasks=true`) so filtered views survive reloads and can be shared as links.
+- **Filter-Safe Drag-and-Drop**: Dragging a card onto a column resolves placement against the next *visible* task's persisted ID (`beforeTaskId`), never a rendered DOM array index—so reordering while filtered never corrupts hidden cards' positions.
+
+---
+
+## 4. Execution Completion Order vs. Board Sort Order
+
+KanbanFlow separates **when work should happen** from **where a card sits on a column**:
+
+| Field | Scope | Controlled By | Drives |
+|---|---|---|---|
+| **`CompletionOrder`** | Whole project execution sequence | `Order` toggle in Outline, `Completion order` numeric field in Task Details, dependency-aware topological fallback | `#1, #2, …` top-left card step pills, **Outline `Order` view**, and **Project Plan Exports** (`order=completion`) |
+| **`SortOrder`** | Position within one column or folder | Board card drag-and-drop, Outline `Board` drag-and-drop, File-Explorer drag-and-drop | Vertical card order inside Kanban columns and sibling order inside a parent task folder |
+
+Dragging in **Outline `Order` mode** calls `MoveInOutlineByCompletionOrderAsync`, updating only `CompletionOrder` without disturbing carefully arranged Kanban column positions. Dragging in **Outline `Board` mode** calls `MoveInOutlineAsync`, updating `SortOrder` (and `FeatureId` when moving across phases).
+
+---
+
+## 5. Task Detail Panel & File-Explorer Subtasks / Folder Tree
+
+Clicking any card or outline item opens the half-page / full-page slide-over panel (`TaskDetailPanel`):
+
+- **Breadcrumbs**: When viewing any nested subtask, a folder breadcrumb trail at the top (`📂 Phase Name › Root Task › Subtask › Current Subtask`) lets you jump up to any ancestor in one click.
+- **Stretchable Task Panel & Description Borders**: Drag the left edge of the drawer wider/narrower (`task-detail-resize-handle`) or drag the bottom border of the description box taller/shorter (`task-detail-description-resize-handle`) for long specifications (preferences persist in `localStorage`; double-click either handle to reset).
+- **Collapsible Summary & Properties Header**: Keeps Status, Severity, Phase, Assignee, Blockers, GitHub link, `Completion order`, and **`Details`** tucked into a compact summary bar so the **Description** and **Comments & History** fit immediately on screen.
+- **Description (`### Overview` + `### Technical Details & Workflow`)**: Inline click-to-edit Markdown with split preview and optional `Show full description` expansion for long specs.
+- **Collapsible `Comments & History` (Section & Per-Item)**: Collapse or expand the entire **`Comments & History`** disclosure (`task-comments-toggle`), collapse or expand any individual comment/history entry into a single-line summary preview (`activity-entry-toggle`), or click **`Collapse all`** / **`Expand all`** over the timeline.
+
+### The Always-On Phase-to-Subtasks `Subtasks & Folder` Explorer
+
+Inside **`Subtasks & Folder`**, every task opens onto its **entire Phase hierarchy** &mdash; rooted at the parent **Phase / Feature** folder, flowing down through all sibling top-level tasks and every nested subtask, file attachment, web link, and linked Wiki document so you can orient yourself and click directly to any sibling task, parent task, or nested subtask without leaving the panel:
+
+```text
+📚 Phase 2: Staging Cutover [3/8]                                    [+ Task] [Expand all]
+ │
+ ├── 📂 M-01: Provision Staging Environment [Current] [In Progress] [High]
+ │    │   [+ File] [+ Link] [+ Doc]
+ │    ├── 📁 Validate network & DNS routes                        [In Progress] [High]  [+] [📎] [🔗] [×]
+ │    │    ├── 📁 Confirm TLS certificate chain                     [Done] [Medium]       [+] [📎] [🔗] [×]
+ │    │    └── [LINK] Portal Certificate Authority Guide   [LINK]                       [Open link] [×]
+ │    ├── 📁 Deploy database schema migration package             [To Do] [High]        [+] [📎] [🔗] [×]
+ │    │    └── [PDF] migration-checklist-v2.pdf            [PDF]  184.2 KB              [Open] [Download] [×]
+ │    ├── [DOC] Staging Architecture Runbook               [DOC]  Runbook               [Open] [×]
+ │    └── [XLSX] environment-settings-matrix.xlsx          [XLSX] 42.6 KB               [Download] [×]
+ └── 📁 M-02: Run Post-Deploy Smoke Checks                          [To Do] [Medium]      [+] [📎] [🔗] [×]
+```
+
+#### Crisp Color-Coded Icon Legend
+
+- **Phase Root Folder (`--kf-phase-accent` phase border + stacked folder icon, `PHASE`)**: Top-level header for the active task's Phase/Feature (`data-testid="task-folder-phase"`), displaying parent Feature path (if nested), Phase completion count, **`+ Task`** top-level creation, and **`Expand all` / `Collapse all`**.
+- **Active Open Task Row (`is-current-task` + `Current` badge)**: Highlighted with a crisp blue accent border so you always know where the open drawer sits inside the Phase flow, with inline **`+ File`**, **`+ Link`**, and **`+ Doc`** controls tucked right below it.
+- **Top-Level Task Folder (`#d97706` amber folder)**: Open/closed golden folder representing each top-level task inside the Phase—clicking its title navigates the drawer straight to that task while preserving your expanded explorer view.
+- **Subtask Folder (`#2563eb` blue, or `#16a34a` green when `Done`)**: Closed or open folder icon when a subtask contains child tasks, attachments, links, or docs.
+- **Leaf Subtask**: Clean subtask folder icon for actionable terminal steps that do not yet hold nested contents.
+- **Documentation Page (`#6366f1` indigo + `DOC` badge)**: Linked page in the Project Documentation Wiki—clicking **Open** jumps straight to `/project/{id}?view=docs&doc={docId}`.
+- **Web Link (`#0284c7` sky blue chain + `LINK` badge)**: Validated `http://` / `https://` reference attached to any task or subtask folder—opens cleanly in a new tab (`target="_blank"`).
+- **Attachment Filetypes (distinct icon + uppercase extension badge)**:
+  - **PDF** (`#dc2626` red, `PDF`)
+  - **Spreadsheets** (`#16a34a` green, `XLSX` / `XLS` / `CSV` / `ODS`)
+  - **Word Documents** (`#2563eb` blue, `DOCX` / `DOC` / `RTF`)
+  - **Presentations** (`#ea580c` orange, `PPTX` / `PPT` / `KEY`)
+  - **Images** (`#0d9488` teal, `PNG` / `JPG` / `WEBP` — includes compact inline thumbnail preview)
+  - **Video & Audio** (`#9333ea` purple `MP4`/`WEBM`, `#db2777` pink `MP3`/`WAV`)
+  - **Code & Data** (`#475569` slate, `CS` / `SQL` / `JSON` / `YAML` / `HTML` / `PS1` / `SH`)
+  - **Markdown & Text** (`#64748b` slate, `MD` / `TXT` / `LOG`)
+  - **Archives** (`#b45309` brown, `ZIP` / `7Z` / `TAR` / `GZ`)
+  - **Generic Files** (`#6b7280` neutral gray)
+
+#### 3-Zone File-Manager Drag-and-Drop
+
+Grab any subtask row (using the `⋮⋮` drag handle or anywhere on the row title) and drop it to reorganize your hierarchy like a file manager:
+
+| Drop Zone on Target Row | Visual Indicator | Resulting Action (`PATCH /api/tasks/{id}/move-in-folder`) |
+|---|---|---|
+| **Top 25% of target row** | Blue top insertion line | Places the dragged subtask immediately **before** the target sibling at the same nesting level |
+| **Middle 50% of target row** | Blue highlight ring around folder | **Nests** the dragged subtask **inside** the target subtask folder (and auto-expands it) |
+| **Bottom 25% of target row** | Blue bottom insertion line | Places the dragged subtask immediately **after** the target sibling at the same nesting level |
+| **Phase Root Folder Header** | Dashed blue highlight box | Promotes any nested subtask directly back to a **top-level task inside the Phase** (`parentTaskId: null`) |
+
+> Cycle protection runs in both the browser and the server transaction (`ProjectGraphDeleter.ValidateParentTaskAsync`), preventing a folder from ever being dropped inside itself or one of its own descendants.
+
+#### Ancestor Folder Inheritance & Legacy Checklist Upgrade
+
+- **Automatic Inheritance**: Files, web links, and linked Wiki documents attached to any parent or grandparent task automatically appear at the top of child subtasks under **Inherited from parent task folders** (`GET /api/tasks/{id}/folder`), labeled by their owning parent folder so teams never duplicate shared reference materials.
+- **Direct Folder Actions**: Every subtask row has inline **`+`** (add nested sub-subtask), **`📎`** (upload files up to 25 MB directly into that subtask), **`🔗`** (attach a web link directly into that subtask), and **`×`** (leaf-first delete) buttons alongside its 1-click completion checkbox.
+- **Legacy Checklist Upgrade**: Tasks carrying older `Subtask` rows show **`Upgrade N checklist items`**, which atomically converts them into full multi-level `TaskItem` folders via `POST /api/tasks/{id}/promote-subtasks` (`POST /api/projects/{id}/promote-subtasks` converts an entire project at once).
+
+---
+
+## 6. Acceptance Criteria, Dependencies, Claims & Audit Trail
+
+- **Acceptance Criteria (Definition-of-Done Gate)**: Toggleable verification checkboxes that guard completion. A task with unfinished criteria cannot move to `Done` from the board, Outline, REST, or MCP without either completing every criterion or supplying an explicit `overrideReason` (recorded as a `Verification` comment and `TaskDoneOverridden` audit event).
+- **Dependencies (Cycle-Guarded DAG)**: Link prerequisite tasks (`DependsOnTaskItemId`). Incomplete prerequisites flag the dependent task as **Blocked** (`Blocked (N)` pill), exclude it from `get_next_tasks`, and surface blockers automatically in the Executive Plan Export.
+- **Agent Claims (`ClaimedBy` / `ClaimedAt`)**: Time-bounded exclusive worker leases (`claim_task` / `release_task`) prevent two engineers or AI sessions from modifying the same card simultaneously. Same-actor re-claims act as heartbeats without cluttering the timeline.
+- **Typed Comments & Complete Audit History (`ActivityTimeline`)**: Every comment carries a semantic type (`Note`, `Decision`, `Question`, `Blocked`, `Handoff`, `Verification`), and every task mutation records an append-only `ActivityEvent` (`TaskCreated`, `TaskStatusChanged`, `TaskUpdated`, `TaskCommentAdded`, `TaskDeleted`) that survives deletion. Both the entire **Comments & History** section and each individual timeline entry can be collapsed into single-line summaries for compact reading.
+
+---
+
+## 7. Project Documentation Wiki
+
+Switch any project to **`Docs`** (`?view=docs`) to manage structured project documentation inside KanbanFlow:
+
+- **Arbitrary Folder & Page Hierarchy**: Create folders (`isFolder: true`), nested subfolders, pages (`isFolder: false`), and child sub-pages via `parentDocumentId`. Moving or deleting a folder handles subtree validation and leaf-first cleanup automatically.
+- **Pinned Pages & Outline Standard**: Pin key architecture overviews or runbooks to the top of the tree; write docs in bold-bullet outline format so both humans and AI assistants can scan quickly.
+- **Internal Cross-Links & Same-Page Anchors**:
+  - Cross-page links: `/project/{projectId}?view=docs&doc={docId}` (optionally `#heading-slug`).
+  - Same-page section jumps: `#heading-slug`.
+- **Safe Local Asset Serving (`LocalDocsRootPath`)**: Configure a project's local documentation folder to reference local images, PDFs, or HTML diagrams safely via `/api/projects/{projectId}/docs/assets/{urlEncodedRelativePath}` (path traversal and executable/database extensions are blocked).
+- **Direct Linking from Task Folders**: Any Wiki page can be linked (or created on the spot) directly inside a task or subtask folder (`+ Doc`), automatically inherited downward by child subtasks.
+
+---
+
+## 8. Executive & Technical Project Plan Export
+
+Open **Export** from the Project Outline or secondary menu (or call `GET /api/projects/{id}/export-plan`) to generate shareable management and engineering deliverables:
+
+| Export Option | Values | Behavior |
+|---|---|---|
+| **`format`** | `html` · `download-html` · `pdf` | Interactive print-ready preview in browser, downloadable standalone HTML, or headless Chromium PDF |
+| **`detail`** | `executive` · `full` | **Executive** renders clean plain-English `### Overview` summaries written for leadership; **Full** appends `### Technical Details & Workflow`, nested subtasks, and acceptance criteria |
+| **`order`** | `completion` · `board` | Follows execution step sequence (`#1, #2, …`) or Kanban column order |
+| **Report Sections** | `summary`, `phaseRollup`, `blockers`, `tasks`, `plainSummaries` | Includes executive summary header, percent-complete + dynamic Story Points, active velocity & projected finish KPIs (plain numeric metrics without static progress bars), inline SVG **Delivery Pace & Projected Timeline** chart (`report-velocity-forecast`), phase rollup table with **Story Points** & **Target Window**, and active blockers / priority next steps |
+| **System Diagrams** | `systemMap`, `mainDiagram`, `dbMigration`, `legends` | Optionally embeds architecture & database migration diagrams accompanied by numbered node legends explaining each component in plain English |
+
+---
+
+## 9. Ideas, Visual Workspaces, Request Workflows, External Sync & Memory
+
+- **Idea Inbox & Promotion (`/ideas`, `/ideas/board`)**: Capture rough concepts (`New` → `Triaging` → `Promoted`), organize sketches, and atomically promote mature ideas into full Projects (`Title → Name`, `Body → Description`, `Plan → Goals`).
+- **Visual Idea & Project Workspaces (`/ideas/workspace/{Kind}/{SourceId}`)**: Collaborate on a spatial whiteboard of components, placements, connectors, discussion threads, and saved checkpoints; turn approved workspace designs into real board phases and tasks via `propose_workspace_plan` → `accept_workspace_plan` → `preview_workspace_publication` → `publish_workspace_plan`. See [docs/idea-workspaces.md](idea-workspaces.md).
+- **Request Workflows**: Connect original stakeholder requests to revised briefs, versioned delivery plans, live Kanban tasks, verification evidence, and final conclusions via `workflow_command` (`/api/workflows`). See [docs/request-workflow.md](request-workflow.md).
+- **External Work Tracker Sync (`sync_project`)**: Pull work items, milestones/features, comments, inline images, and attachments into KanbanFlow from GitHub or Azure DevOps (`SyncProvider` in Project Settings). Sync respects board-owned structures (dependencies, acceptance criteria, subtasks, claims, memory) and never pushes unlinked local tasks outbound unintentionally. See [docs/GITHUB-SYNC.md](GITHUB-SYNC.md).
+- **Knowledge-Graph Memory (`/memory`)**: Hybrid FTS5 keyword + semantic vector cosine + recency + usefulness store (`create_entities`, `create_relations`, `add_observations`, `search_nodes`, `open_nodes`, `read_graph`) visualized in a read-only relationship map. See [docs/MEMORY_OWNERSHIP.md](MEMORY_OWNERSHIP.md).
+
+---
+
+## 10. Built-in MCP Documentation Section
+
+KanbanFlow ships its documentation directly inside the MCP protocol across **both** the native in-process HTTP server (`POST /mcp`) and the stdio Node wrapper (`scripts/mcp-server.mjs`):
+
+| Mechanism | Target / Call | What It Returns |
+|---|---|---|
+| **Auto Onboarding** | `initialize` | Delivers `ServerInstructions` covering startup calls, enums, attribution rules, Task-as-Folder authoring, Wiki links, and workspace/workflow guardrails |
+| **Browse Docs Resources** | `resources/list` / `resources/read` | Exposes **`kanbanflow://docs/app`** (this User Guide summary), **`kanbanflow://docs/tasks`** (task & File-Explorer subtask rules), **`kanbanflow://docs/planning`** (project plan design blueprint), **`kanbanflow://guide`**, and **`kanbanflow://guide/{topic}`** |
+| **Query Documentation Tool** | `get_kanbanflow_guide(topic?)` | Returns structured Markdown for `all`, `app`, `planning`, `tasks`, `rules`, `board`, `wiki`, `sync`, `workspaces`, `workflows`, `ideas`, or `memory` |

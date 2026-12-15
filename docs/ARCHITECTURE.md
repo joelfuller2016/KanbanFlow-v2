@@ -13,6 +13,8 @@ disagrees with the code, the code wins — re-derive it with the commands below.
 
 ## Contents
 
+- [User Guide](USER-GUIDE.md) — complete human and AI operational guide to every UI surface, File-Explorer subtasks, links, and exports
+- [Project Plan & Task Authoring Guide](PROJECT-PLAN-AND-TASKS-GUIDE.md) — how project plans are designed and how to write tasks and subtasks properly
 - [Request workflows](request-workflow.md) — integrated idea/brief/plan/task/result graph, shared services and MCP contracts
 - [Idea and project workspaces](idea-workspaces.md) — persistent canvas, shared project plans, delivery and transport contracts
 
@@ -72,11 +74,16 @@ grep -n 'MapMcp' src/KanbanFlow/Program.cs
 flowchart TD
     P["Project<br/><small>name · description · goals · readme (markdown)</small>"]
     P --> R["Requirement<br/><small>P0 / P1 / P2 · links a Feature or Task</small>"]
+    P --> PD["ProjectDocument<br/><small>nested Wiki folders & markdown pages (ParentDocumentId · IsFolder)</small>"]
     P --> F["Feature"]
     F -->|"recursive: sub-features"| F
-    F --> T["TaskItem<br/><small>status · priority · markdown description</small>"]
-    T --> AC["AcceptanceCriterion<br/><small>checklist item</small>"]
-    T --> S["Subtask"]
+    F --> T["TaskItem<br/><small>status · priority · SortOrder · CompletionOrder · markdown description</small>"]
+    T -->|"recursive: ParentTaskId (File-Explorer subtasks)"| T
+    T --> TA["TaskAttachment<br/><small>local files (25 MB) & validated http/https links (text/uri-list)</small>"]
+    T --> TDL["TaskDocumentLink<br/><small>inherited downward across subtask folders</small>"]
+    TDL --> PD
+    T --> AC["AcceptanceCriterion<br/><small>checklist item (DoD gate)</small>"]
+    T --> S["Subtask (legacy)<br/><small>promotable to TaskItem</small>"]
     S -->|"recursive: sub-subtasks"| S
     T --> C["TaskComment<br/><small>Note · Decision · Question · Blocked · Handoff · Verification (+ system types)</small>"]
     T --> D["TaskDependency<br/><small>DAG · cycle-protected</small>"]
@@ -86,8 +93,7 @@ flowchart TD
     MN["MemoryNode / MemoryRelation / Observation<br/><small>knowledge graph · FTS + vector recall</small>"]
 ```
 
-Feature trees, subtask trees, and the dependency graph are all cycle-protected. Every text
-field is documentation an agent can retrieve, summarise, or rewrite.
+Feature trees, recursive `TaskItem.ParentTaskId` subtask trees, wiki `ProjectDocument` folder trees, and the dependency graph are all cycle-protected (validated via `ProjectGraphDeleter` / cycle checks and removed leaf-first on deletion). Every text field is documentation an agent can retrieve, summarise, or rewrite. **`TaskFolderHierarchy`** resolves ancestor resources downward so subtasks inherit parent attachments, web links, and linked Wiki documents without copying rows; **`TaskFolderIcons`** classifies root task folders, subtask folders, leaf subtasks, wiki pages, links, and attachment filetypes consistently.
 
 **Ideas** (`/api/ideas`, `/ideas`) are the pre-project inbox: capture raw, triage, then promote
 one into a full project. `Promoted` is a **derived, terminal** status — only
@@ -181,6 +187,9 @@ actual native and stdio `tools/list`, without calling a data-writing tool.
 
 | Current feature family | Routes and complete contracts |
 |---|---|
+| Task-as-Folder, Links & Subtasks | `/api/tasks/{id}/child-tasks`, `/api/tasks/{id}/move-in-folder` (`PATCH` 3-zone DnD / reparent), `/api/projects/{id}/promote-subtasks`, `/api/tasks/{id}/promote-subtasks`, `/api/tasks/{id}/attachments`, `/api/tasks/{id}/links` (`POST` http/https web link), `/api/attachments/{id}` (`GET` / `DELETE`, redirects on links), `/api/tasks/{id}/documents`, `/api/tasks/{id}/folder` (inherited ancestor tree). |
+| Project Docs Wiki & Assets | `/api/projects/{id}/docs`, `/api/projects/{id}/docs/{docId}`, `/api/projects/{id}/docs/assets/{*relativePath}` (safe static docs/images under `LocalDocsRootPath`). |
+| Executive Plan Export & Sync | `/api/projects/{id}/export-plan` (`format=html\|download-html\|pdf`, `order=completion\|board`, `detail=executive\|full`, diagram toggles), `/api/projects/{id}/export-plan/capabilities`, `/api/projects/{id}/sync`. |
 | Request workflows | Five operations under `/api/workflows`: request list/context, idea/task context and commands. See the [workflow reference](request-workflow.md#mcp-and-rest-reference) and executable [HTTP examples](../src/KanbanFlow/Requests/workflows.http). |
 | Idea and project workspaces | `/api/workspaces` and `/api/workspace-capabilities`: catalog, full context/detail, changes, creation, canvas commands, plans and publication. See the [public surface](idea-workspaces.md#public-surface) and [write contracts](idea-workspaces.md#creation-and-write-surfaces). |
 
@@ -474,6 +483,18 @@ surface alone with **no** `TaskDoneOverridden` event.
 |---|---|
 | `list_requirements` / `get_requirement` / `create_requirement` / `update_requirement` / `assign_requirement` / `delete_requirement` | Requirements are the last entity with no MCP CRUD at all |
 | `search_project` | Blocked on the search endpoint (R-1.5, not implemented) |
+
+### Built-in MCP Documentation Section (Native + Wrapper Parity)
+
+Both the native in-process `/mcp` endpoint (`KanbanMcpGuide.cs`) and the stdio Node wrapper (`scripts/mcp-server.mjs`) expose KanbanFlow's self-documenting handbook automatically so any AI client immediately learns how the app works, how project plans are designed, and how tasks and subtasks should be written:
+
+- **Automatic `initialize` Onboarding (`ServerInstructions`)**: Delivered automatically on connection; covers startup orientation (`list_projects` -> `get_project_context`), attribution (`actor`), enum names, `### Overview` + `### Technical Details & Workflow`, File-Explorer subtasks (`parentTaskId`, `SortOrder` vs. `CompletionOrder`), Wiki outline/link rules, workspaces, workflows, and memory bounds.
+- **Documentation Tool (`get_kanbanflow_guide(topic?)`)**: Queryable Markdown documentation covering `all`, `app`, `planning`, `tasks`, `rules`, `board`, `wiki`, `sync`, `workspaces`, `workflows`, `ideas`, and `memory`.
+- **MCP Resources**:
+  - `kanbanflow://docs/app` — Complete architectural and UI operational guide
+  - `kanbanflow://docs/tasks` — Task, nested File-Explorer subtask, link, attachment, and DoD authoring rules
+  - `kanbanflow://docs/planning` — End-to-end project plan design methodology and Executive/Full export rules
+  - `kanbanflow://guide` and `kanbanflow://guide/{topic}` — Complete handbook or single-topic query
 
 ### Wiring the wrapper into Claude Code
 

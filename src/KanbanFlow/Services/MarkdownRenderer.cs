@@ -1,6 +1,13 @@
+using System.Globalization;
+using System.Text.RegularExpressions;
 using AngleSharp.Dom;
 using Ganss.Xss;
 using Markdig;
+using Markdig.Extensions.AutoIdentifiers;
+using Markdig.Extensions.Tables;
+using Markdig.Renderers;
+using Markdig.Renderers.Html;
+using Markdig.Syntax;
 
 namespace KanbanFlow.Services;
 
@@ -15,8 +22,27 @@ public sealed class MarkdownRenderer : IMarkdownRenderer
     private static readonly HashSet<string> TaskListCheckboxAttributes =
         new(StringComparer.OrdinalIgnoreCase) { "type", "disabled", "checked" };
 
+    private static readonly string[] SourceLineAttributes = ["data-kf-line", "data-kf-line-end"];
+
+    private static readonly HashSet<string> HeadingTags =
+        new(StringComparer.OrdinalIgnoreCase) { "h1", "h2", "h3", "h4", "h5", "h6" };
+
+    // Built-in window/DOM globals blocked so safe heading ids can never clobber globals on document/window.
+    private static readonly HashSet<string> BlockedHeadingAnchorIds = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "window", "document", "location", "body", "head", "top", "self", "parent",
+        "frames", "history", "navigator", "screen", "alert", "confirm", "prompt", "eval"
+    };
+
+    private static readonly Regex SafeHeadingAnchorRegex =
+        new("^[a-z0-9][a-z0-9_-]{0,127}$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
     private readonly MarkdownPipeline _pipeline;
+    private readonly MarkdownPipeline _wikiPipeline;
     private readonly HtmlSanitizer _sanitizer;
+    private readonly HtmlSanitizer _previewSanitizer;
+    private readonly HtmlSanitizer _wikiSanitizer;
+    private readonly HtmlSanitizer _wikiPreviewSanitizer;
 
     public MarkdownRenderer()
     {
@@ -24,7 +50,20 @@ public sealed class MarkdownRenderer : IMarkdownRenderer
             .UseAdvancedExtensions()
             .Build();
 
-        _sanitizer = new HtmlSanitizer();
+        _wikiPipeline = new MarkdownPipelineBuilder()
+            .UseAutoIdentifiers(AutoIdentifierOptions.GitHub)
+            .UseAdvancedExtensions()
+            .Build();
+
+        _sanitizer = CreateBaseSanitizer();
+        _previewSanitizer = CreatePreviewSanitizer();
+        _wikiSanitizer = CreateWikiSanitizer(includeSourceLines: false);
+        _wikiPreviewSanitizer = CreateWikiSanitizer(includeSourceLines: true);
+    }
+
+    private static HtmlSanitizer CreateBaseSanitizer()
+    {
+        var sanitizer = new HtmlSanitizer();
 
         // Inline style remains available for benign emphasis and Markdig GenericAttributes, but
         // its property set is closed rather than inherited from HtmlSanitizer's broad defaults
@@ -32,8 +71,8 @@ public sealed class MarkdownRenderer : IMarkdownRenderer
         // Markdown cover the viewport or escape its panel, so only colour/text presentation
         // survives. Keep the attribute explicit so later default-attribute hardening cannot
         // silently strip the six permitted declarations along with the dangerous ones.
-        _sanitizer.AllowedAttributes.Add("style");
-        _sanitizer.AllowedCssProperties.Clear();
+        sanitizer.AllowedAttributes.Add("style");
+        sanitizer.AllowedCssProperties.Clear();
         foreach (var property in new[]
         {
             "color", "background-color",
@@ -41,10 +80,10 @@ public sealed class MarkdownRenderer : IMarkdownRenderer
             "text-decoration", "text-align"
         })
         {
-            _sanitizer.AllowedCssProperties.Add(property);
+            sanitizer.AllowedCssProperties.Add(property);
         }
 
-        _sanitizer.AllowedTags.Clear();
+        sanitizer.AllowedTags.Clear();
         // Allow tags Markdig actually emits with UseAdvancedExtensions on. Notably:
         //   - <del> for strikethrough (~~text~~)
         //   - <input type="checkbox"> for task lists (scoped to that exact shape below)
@@ -61,8 +100,9 @@ public sealed class MarkdownRenderer : IMarkdownRenderer
             "input"
         })
         {
-            _sanitizer.AllowedTags.Add(tag);
+            sanitizer.AllowedTags.Add(tag);
         }
+
         // Markdig task lists emit <input disabled="disabled" type="checkbox" /> (plus
         // checked="checked" when ticked), so those THREE attributes have to survive.
         //
@@ -74,31 +114,11 @@ public sealed class MarkdownRenderer : IMarkdownRenderer
         // Remove, not just "stop adding": all three are already in HtmlSanitizer's DEFAULT
         // AllowedAttributes (95 entries in 9.1.974, measured), so the three Add() calls this
         // replaces were no-ops and deleting them alone would have changed nothing.
-        _sanitizer.AllowedAttributes.Remove("type");
-        _sanitizer.AllowedAttributes.Remove("disabled");
-        _sanitizer.AllowedAttributes.Remove("checked");
-        //
-        // RemovingAttribute fires only for an attribute that is ALREADY slated for removal, and its
-        // Cancel merely KEEPS it - so it can loosen but never tighten. That is exactly the
-        // direction needed here: leave the three attributes globally disallowed, and cancel their
-        // removal on <input> alone.
-        //
-        // "Loosen" is not the same as "harmless". RemoveReason has 8 values, and cancelling a
-        // NotAllowedUrlValue resurrects a value the URL sanitiser had already rejected - a
-        // cancel-everything handler yields <a href="javascript:alert(1)">. This handler is safe
-        // ONLY because none of type/disabled/checked is in UriAttributes (action, background,
-        // dynsrc, formaction, href, lowsrc, src), so it can never fire for a URL value.
-        // DO NOT add a URI attribute to TaskListCheckboxAttributes: that set feeds both this
-        // cancel and the PostProcessDom whitelist below, so one edit would widen both.
-        //
-        // ACCEPTED LOSS, decided not overlooked: because the cancel is scoped to <input>, a raw
-        // <ol type="A"> now loses its marker style (rendered "A." before, "1." after) - `type` was
-        // in the 95 defaults, so it used to survive on <ol>. Kept as a loss: markdown has no syntax
-        // for <ol type>, it can only arrive as raw HTML, and restoring it would mean a second
-        // per-tag exception in a mechanism whose whole point is a closed set. It is also milder
-        // than the class/id losses this renderer already accepts (dead heading anchors, no
-        // fenced-code highlighting). Pinned by OrderedListTypeAttribute_IsStripped_AcceptedLoss.
-        _sanitizer.RemovingAttribute += (_, e) =>
+        sanitizer.AllowedAttributes.Remove("type");
+        sanitizer.AllowedAttributes.Remove("disabled");
+        sanitizer.AllowedAttributes.Remove("checked");
+
+        sanitizer.RemovingAttribute += (_, e) =>
         {
             if (e.Tag.LocalName.Equals("input", StringComparison.OrdinalIgnoreCase)
                 && TaskListCheckboxAttributes.Contains(e.Attribute.LocalName))
@@ -107,30 +127,9 @@ public sealed class MarkdownRenderer : IMarkdownRenderer
             }
         };
 
-        // Closed-set guard on <input> itself (#340). Scoping the three attributes above is not
-        // enough, because `value` is in HtmlSanitizer's DEFAULT allow-list: stored markdown could
-        // render <input type="text" value="Enter password"> as a live, native-looking text box in
-        // any description or comment (UI spoofing), and an <input> with no type at all still
-        // renders as a text box. Denying known-bad attributes would be an open-ended list, so this
-        // inverts it: an <input> survives only when it IS the disabled checkbox, and then keeps
-        // only the three attributes that make it one. Everything else about an input is dropped.
-        //
-        // The whitelist is scoped by attribute NAME, not by value: <input type="checkbox" disabled
-        // checked="anything"> keeps that arbitrary value. Harmless - checked is boolean, the value
-        // is ignored by the browser, and AngleSharp escapes it on serialisation - but it means this
-        // is not a value-level guard. `type` IS value-checked, in IsTaskListCheckbox below.
-        //
-        // Residual surface, in spec and deliberate: an attacker-authored
-        // `<input type="checkbox" disabled>` still renders, because it is indistinguishable from
-        // Markdig's own. So `[<input type=checkbox disabled> Approve](https://evil.example)` paints
-        // a fake checkbox-and-label inside an arbitrary link. AC1 asks only that no LIVE form field
-        // survive; a disabled checkbox is inert, so this is accepted rather than fixed.
-        //
-        // PostProcessDom is the tightening hook - it runs inside Sanitize() after the allow-list
-        // pass and before serialisation, so there is no re-parse/re-serialise round trip.
-        // (IsAllowedAttribute is private and non-virtual in 9.1.974, so subclassing is not an
-        // option; measured against the installed assembly, not assumed.)
-        _sanitizer.PostProcessDom += (_, e) =>
+        // Closed-set guard on <input> itself (#340). PostProcessDom removes any non-disabled-checkbox
+        // <input> and strips all non-whitelisted attributes on surviving checkboxes.
+        sanitizer.PostProcessDom += (_, e) =>
         {
             foreach (var input in e.Document.QuerySelectorAll("input").ToList())
             {
@@ -148,7 +147,69 @@ public sealed class MarkdownRenderer : IMarkdownRenderer
                 }
             }
         };
+
+        return sanitizer;
     }
+
+    private static HtmlSanitizer CreatePreviewSanitizer() =>
+        ConfigurePreviewSourceLineSanitizer(CreateBaseSanitizer());
+
+    private static HtmlSanitizer ConfigurePreviewSourceLineSanitizer(HtmlSanitizer sanitizer)
+    {
+        foreach (var attr in SourceLineAttributes)
+            sanitizer.AllowedAttributes.Add(attr);
+
+        sanitizer.PostProcessDom += (_, e) =>
+        {
+            foreach (var element in e.Document.All.ToList())
+            {
+                foreach (var attr in SourceLineAttributes)
+                {
+                    var val = element.GetAttribute(attr);
+                    if (val is not null
+                        && (!int.TryParse(val, NumberStyles.None, CultureInfo.InvariantCulture, out var parsed) || parsed <= 0))
+                    {
+                        element.RemoveAttribute(attr);
+                    }
+                }
+            }
+        };
+
+        return sanitizer;
+    }
+
+    private static HtmlSanitizer CreateWikiSanitizer(bool includeSourceLines)
+    {
+        var sanitizer = CreateBaseSanitizer();
+        // Keep id off AllowedAttributes so only heading elements (h1..h6) with safe slugs retain anchors.
+        sanitizer.AllowedAttributes.Remove("id");
+
+        sanitizer.RemovingAttribute += (_, e) =>
+        {
+            if (HeadingTags.Contains(e.Tag.LocalName)
+                && e.Attribute.LocalName.Equals("id", StringComparison.OrdinalIgnoreCase)
+                && IsSafeHeadingAnchorId(e.Attribute.Value))
+            {
+                e.Cancel = true;
+            }
+        };
+
+        sanitizer.PostProcessDom += (_, e) =>
+        {
+            foreach (var element in e.Document.QuerySelectorAll("[id]").ToList())
+            {
+                if (!HeadingTags.Contains(element.LocalName) || !IsSafeHeadingAnchorId(element.GetAttribute("id")))
+                    element.RemoveAttribute("id");
+            }
+        };
+
+        return includeSourceLines ? ConfigurePreviewSourceLineSanitizer(sanitizer) : sanitizer;
+    }
+
+    private static bool IsSafeHeadingAnchorId(string? value) =>
+        !string.IsNullOrEmpty(value)
+        && SafeHeadingAnchorRegex.IsMatch(value)
+        && !BlockedHeadingAnchorIds.Contains(value);
 
     /// <summary>
     /// True only for the shape Markdig emits for a task-list item: a checkbox that is disabled.
@@ -165,5 +226,86 @@ public sealed class MarkdownRenderer : IMarkdownRenderer
 
         var html = Markdown.ToHtml(markdown, _pipeline);
         return _sanitizer.Sanitize(html);
+    }
+
+    public string RenderToSafeHtmlWithSourceLines(string? markdown) =>
+        RenderWithSourceLines(markdown, _pipeline, _previewSanitizer);
+
+    public string RenderToSafeHtmlForWiki(string? markdown, bool includeSourceLines = false)
+    {
+        if (string.IsNullOrEmpty(markdown))
+            return string.Empty;
+
+        if (includeSourceLines)
+            return RenderWithSourceLines(markdown, _wikiPipeline, _wikiPreviewSanitizer);
+
+        var html = Markdown.ToHtml(markdown, _wikiPipeline);
+        return _wikiSanitizer.Sanitize(html);
+    }
+
+    private static string RenderWithSourceLines(string? markdown, MarkdownPipeline pipeline, HtmlSanitizer sanitizer)
+    {
+        if (string.IsNullOrEmpty(markdown))
+            return string.Empty;
+
+        var lineStarts = ComputeLineStarts(markdown);
+        var document = Markdown.Parse(markdown, pipeline);
+
+        foreach (var block in document.Descendants<Block>())
+        {
+            if (block is not (HeadingBlock or ParagraphBlock or ListItemBlock or FencedCodeBlock
+                or CodeBlock or QuoteBlock or ThematicBreakBlock or TableRow))
+            {
+                continue;
+            }
+
+            var startLine = block.Line > 0 || block.Span.Start == 0
+                ? block.Line + 1
+                : GetOneBasedLine(lineStarts, block.Span.Start);
+            var endOffset = Math.Clamp(block.Span.End, block.Span.Start, Math.Max(0, markdown.Length - 1));
+            var endLine = Math.Max(startLine, GetOneBasedLine(lineStarts, endOffset));
+
+            var attrs = block.GetAttributes();
+            attrs.AddPropertyIfNotExist("data-kf-line", startLine.ToString(CultureInfo.InvariantCulture));
+            attrs.AddPropertyIfNotExist("data-kf-line-end", endLine.ToString(CultureInfo.InvariantCulture));
+        }
+
+        using var writer = new StringWriter(CultureInfo.InvariantCulture);
+        var renderer = new HtmlRenderer(writer);
+        pipeline.Setup(renderer);
+        renderer.Render(document);
+        writer.Flush();
+
+        return sanitizer.Sanitize(writer.ToString());
+    }
+
+    private static List<int> ComputeLineStarts(string text)
+    {
+        var starts = new List<int> { 0 };
+        for (var i = 0; i < text.Length; i++)
+        {
+            var ch = text[i];
+            if (ch == '\r')
+            {
+                if (i + 1 < text.Length && text[i + 1] == '\n')
+                    i++;
+                starts.Add(i + 1);
+            }
+            else if (ch == '\n')
+            {
+                starts.Add(i + 1);
+            }
+        }
+        return starts;
+    }
+
+    private static int GetOneBasedLine(List<int> lineStarts, int offset)
+    {
+        var idx = lineStarts.BinarySearch(offset);
+        if (idx >= 0)
+            return idx + 1;
+
+        var preceding = (~idx) - 1;
+        return Math.Max(1, preceding + 1);
     }
 }

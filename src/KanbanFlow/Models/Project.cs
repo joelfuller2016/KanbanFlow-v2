@@ -7,10 +7,64 @@ public class Project
     public string? Description { get; set; }
     public string? Goals { get; set; }
     public string? Readme { get; set; }
+    public string? LocalDocsRootPath { get; set; }
+    /// <summary>Optional short display name of the project's source repository (e.g., <c>owner/repo</c>).</summary>
+    public string? RepositoryName { get; set; }
+    /// <summary>Optional clickable HTTP/HTTPS URL of the project's source repository.</summary>
+    public string? RepositoryUrl { get; set; }
+    public ProjectSyncProvider SyncProvider { get; set; } = ProjectSyncProvider.None;
+    public ProjectSyncDirection SyncDirection { get; set; } = ProjectSyncDirection.LocalOnly;
+    public bool SyncEnabled { get; set; }
+    public int SyncIntervalHours { get; set; } = 24;
+    public string? SyncOrganization { get; set; }
+    public string? SyncProject { get; set; }
+    public string? SyncAssigneeFilter { get; set; }
+    public DateTime? LastSyncedAtUtc { get; set; }
+    public string? LastSyncSummary { get; set; }
+    public string? LastSyncError { get; set; }
+    /// <summary>
+    /// Optional planned team velocity in Story Points completed per workday. Null uses dynamically measured velocity (or baseline when 0 tasks are completed).
+    /// </summary>
+    public double? TargetVelocityPointsPerDay { get; set; }
+    /// <summary>
+    /// When true, timeline forecasts count weekends (7-day weeks); otherwise Mon-Fri workdays (5-day weeks).
+    /// </summary>
+    public bool IncludeWeekendsInForecast { get; set; }
+    /// <summary>
+    /// Daily working hours capacity used to scale velocity and task duration across the calendar (default 8.0).
+    /// </summary>
+    public double WorkingHoursPerDay { get; set; } = 8.0;
+    /// <summary>
+    /// Local workday start time in HH:mm (default 08:00).
+    /// </summary>
+    public string WorkdayStartTime { get; set; } = "08:00";
+    /// <summary>
+    /// When true, observed US Federal Holidays are blocked out with zero capacity on forecasts and calendar views.
+    /// </summary>
+    public bool ExcludeUsHolidaysInForecast { get; set; } = true;
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 
     public List<Feature> Features { get; set; } = [];
     public List<Requirement> Requirements { get; set; } = [];
     public List<TaskDependency> TaskDependencies { get; set; } = [];
+    public List<ProjectDocument> Documents { get; set; } = [];
+    public List<ProjectTimeOff> TimeOffEntries { get; set; } = [];
+}
+
+// ON-DISK CONTRACT: persisted as a raw ordinal int. Append only; never reorder/remove.
+/// <summary>External work tracker configured for pulling work items into a KanbanFlow project.</summary>
+public enum ProjectSyncProvider
+{
+    None = 0,
+    GitHub = 1,
+    AzureDevOps = 2
+}
+
+// ON-DISK CONTRACT: persisted as a raw ordinal int. Append only; never reorder/remove.
+/// <summary>Direction policy governing whether a configured project sync only pulls locally or permits future push.</summary>
+public enum ProjectSyncDirection
+{
+    LocalOnly = 0,
+    TwoWay = 1
 }

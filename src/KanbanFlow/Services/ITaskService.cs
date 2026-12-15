@@ -103,20 +103,43 @@ public interface ITaskService
 
     /// <summary>
     /// Atomically move a task in the project outline and place it immediately before a stable
-    /// task identity in the destination feature. <paramref name="beforeTaskId"/> is <c>0</c>
-    /// to append. The anchor is resolved across every task in the feature regardless of status,
-    /// matching the outline's persisted ordering scope. Cross-feature moves retain the validation,
-    /// comment, and activity-event behavior of <see cref="ReassignToFeatureAsync"/>. A
-    /// same-feature reorder remains non-audited, matching <see cref="MoveOnBoardAsync"/>'s
-    /// behaviour for same-status reorders (see R-2.4 in docs/requirements.md).
+    /// task identity in the destination feature using board/outline <see cref="TaskItem.SortOrder"/>.
+    /// <paramref name="beforeTaskId"/> is <c>0</c> to append.
+    /// </summary>
+    Task<TaskItem> MoveInOutlineAsync(
+        int taskId,
+        int newFeatureId,
+        int beforeTaskId,
+        string? actor,
+        CancellationToken ct = default);
+
+    /// <summary>
+    /// Atomically move a task in the project outline's execution/completion order
+    /// (<see cref="TaskItem.CompletionOrder"/>) without modifying board <see cref="TaskItem.SortOrder"/>.
+    /// <paramref name="beforeTaskId"/> is <c>0</c> to append.
     /// </summary>
     /// <exception cref="TaskNotFoundException">The task does not exist.</exception>
     /// <exception cref="FeatureNotFoundException">The destination feature does not exist.</exception>
     /// <exception cref="CrossProjectReassignmentException">The destination feature belongs to another project.</exception>
     /// <exception cref="ValidationException">The anchor is invalid for the destination feature.</exception>
-    Task<TaskItem> MoveInOutlineAsync(
+    Task<TaskItem> MoveInOutlineByCompletionOrderAsync(
         int taskId,
         int newFeatureId,
+        int beforeTaskId,
+        string? actor,
+        CancellationToken ct = default);
+
+    /// <summary>
+    /// Atomically move a task or nested subtask inside the Task-as-Folder tree: reorder among
+    /// siblings under <paramref name="newParentTaskId"/> (placed immediately before
+    /// <paramref name="beforeTaskId"/>, or appended when <c>0</c>), nest under another task, or
+    /// promote to top-level when <paramref name="newParentTaskId"/> is <c>null</c>. Cycle-protected.
+    /// </summary>
+    /// <exception cref="TaskNotFoundException">The task does not exist.</exception>
+    /// <exception cref="ValidationException">Target parent is invalid, cross-project, or creates a cycle.</exception>
+    Task<TaskItem> MoveChildTaskAsync(
+        int taskId,
+        int? newParentTaskId,
         int beforeTaskId,
         string? actor,
         CancellationToken ct = default);
@@ -233,6 +256,14 @@ public interface ITaskService
     /// "allowed types" 422 body shape.
     /// </summary>
     bool IsUserCommentType(CommentType type);
+
+    /// <summary>
+    /// Atomically promotes legacy checklist <see cref="Subtask"/> items under a task (or all tasks
+    /// in a project when <paramref name="taskId"/> is null) into full recursive
+    /// <see cref="TaskItem"/> child tasks, preserving parent-child nesting, sort order, and
+    /// completion status, then removes the migrated <see cref="Subtask"/> rows leaf-first.
+    /// </summary>
+    Task<int> PromoteSubtasksToChildTasksAsync(int projectId, int? taskId = null, string? actor = null, CancellationToken ct = default);
 }
 
 /// <summary>Create payload for <see cref="ITaskService.CreateAsync"/>. Status/Priority null → Backlog/Low.</summary>
@@ -243,13 +274,15 @@ public sealed record TaskCreate(
     WorkStatus? Status = null,
     TaskPriority? Priority = null,
     string? Assignee = null,
-    double? SortOrder = null);
+    double? SortOrder = null,
+    double? CompletionOrder = null,
+    int? ParentTaskId = null,
+    int? StoryPoints = null);
 
 /// <summary>
 /// Update payload for <see cref="ITaskService.UpdateAsync"/>. Optional fields are
-/// <c>null</c> for unchanged. <see cref="SortOrder"/> is a non-audited reorder concern:
-/// it persists in the SAME transaction as the audited fields (#190) yet never emits an
-/// activity event or comment (the #88 audit boundary).
+/// <c>null</c> for unchanged. <see cref="SortOrder"/> and <see cref="CompletionOrder"/> are
+/// non-audited reorder concerns: they persist in the SAME transaction as audited fields (#190).
 /// </summary>
 public sealed record TaskUpdate(
     string? Name = null,
@@ -257,4 +290,10 @@ public sealed record TaskUpdate(
     WorkStatus? Status = null,
     TaskPriority? Priority = null,
     string? Assignee = null,
-    double? SortOrder = null);
+    double? SortOrder = null,
+    double? CompletionOrder = null,
+    bool ClearCompletionOrder = false,
+    int? ParentTaskId = null,
+    bool ClearParentTask = false,
+    int? StoryPoints = null,
+    bool ClearStoryPoints = false);

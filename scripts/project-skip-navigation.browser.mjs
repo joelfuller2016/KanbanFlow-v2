@@ -13,7 +13,7 @@ export async function projectSkipNavigation(page, api) {
   const focusedTestId = () => page.evaluate(() => document.activeElement?.getAttribute('data-testid'));
   const open = async (suffix = '') => {
     await page.goto(`${origin}/project/${project.id}${suffix}`);
-    await page.getByTestId('board-filter-search').waitFor();
+    await page.getByTestId('kanban-board').waitFor();
     // Fresh document navigation gives an actual page-load keyboard starting point.
     await page.waitForFunction(() => window.KanbanFlow?._boardSortables?.some(
       (sortable) => sortable.el?.isConnected));
@@ -86,11 +86,11 @@ export async function projectSkipNavigation(page, api) {
     await page.waitForFunction(() => document.activeElement?.id === 'kanban-board-heading');
     assert.equal(await focusedId(), 'kanban-board-heading', 'desktop cards bypass must retain heading focus');
     let tabs = 2;
-    while (tabs < 5 && await focusedTestId() !== `board-card-${firstTask.id}-title`) {
+    while (tabs < 10 && await focusedTestId() !== `board-card-${firstTask.id}-title`) {
       await page.keyboard.press('Tab');
       tabs++;
     }
-    assert.equal(await focusedTestId(), `board-card-${firstTask.id}-title`, 'card title must be reachable within 5 Tabs');
+    assert.equal(await focusedTestId(), `board-card-${firstTask.id}-title`, 'card title must be reachable within 10 Tabs');
     for (const key of ['Enter', 'Space']) {
       await page.keyboard.press(key);
       await page.locator('[data-testid="task-detail-panel"]').waitFor();
@@ -146,7 +146,7 @@ export async function projectSkipNavigation(page, api) {
         if (attempt === 2) throw error;
       }
     }
-    await page.getByTestId('board-filter-search').waitFor();
+    await page.getByTestId('kanban-board').waitFor();
     await page.waitForFunction(() => window.KanbanFlow?._boardSortables?.some(
       (sortable) => sortable.el?.isConnected));
     assert.equal(await page.evaluate(() => window.skipNavigationDocument), true,

@@ -16,10 +16,11 @@
 import { projectOutlineStaleTarget } from "./project-outline-stale-target.browser.mjs";
 import { projectRequirementLinks } from "./project-requirement-links.browser.mjs";
 import { projectSkipNavigation } from "./project-skip-navigation.browser.mjs";
+import { verifyWorkspaceFeatures } from "./kf-workspace-features.browser.mjs";
 import { verifyIdeaPriorityCanBeCleared } from "./idea-clear-priority.browser.mjs";
 import { spawn, spawnSync, execSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import path from "node:path";
 import os from "node:os";
 
@@ -337,6 +338,7 @@ async function verifySettingsRunAllDoesNotRestart(browser, scenario = runSetting
 async function dragCardTo(page, cardSelector, targetColumnSelector) {
   const card = page.locator(cardSelector);
   const target = page.locator(targetColumnSelector);
+  await target.scrollIntoViewIfNeeded();
   await card.scrollIntoViewIfNeeded();
   const cb = await card.boundingBox();
   const tb = await target.boundingBox();
@@ -577,7 +579,15 @@ async function focusFirstInDialog(page, modalSelector) {
 async function startApp() {
   if (process.env.SKIP_BUILD !== "1") {
     log("Building app (worktree)...");
-    const build = spawnSync("dotnet", ["build", csproj, "-c", "Debug", "--nologo"], {
+    const objDebug = path.join(repoRoot, "src", "KanbanFlow", "obj", "Debug", "net10.0");
+    if (existsSync(objDebug)) {
+      for (const entry of readdirSync(objDebug)) {
+        if (entry === "HotReload" || entry.startsWith("staticwebassets")) {
+          rmSync(path.join(objDebug, entry), { recursive: true, force: true });
+        }
+      }
+    }
+    const build = spawnSync("dotnet", ["build", csproj, "-c", "Debug", "--nologo", "-p:EnableHotReloadInRuntimeConfigDevFile=false"], {
       encoding: "utf8",
       maxBuffer: 16 * 1024 * 1024,
     });
@@ -999,6 +1009,8 @@ async function main() {
       () => projectOutlineStaleTarget(page, api));
     await test("Requirement links have a readable and accessible separator (#447)",
       () => projectRequirementLinks(page, api, clickUntil));
+    await test("Workspace readability, collapsible panels, hover hierarchy, subtasks folder, velocity, calendar, and wiki render cleanly (#638)",
+      () => verifyWorkspaceFeatures(page, api, clickUntil));
 
     // ── Scenario A: create a project through the Home "New Project" modal ──
     const modalProjectName = `E2E Modal ${stamp}`;
@@ -1534,9 +1546,22 @@ async function main() {
         `the filter did not survive a reload — expected [${filterKeepIds}], got [${afterReload}]`);
     });
 
+    const ensureHeaderMenuOpen = async () => {
+      await page.locator('.project-shell[data-sidebar-hydrated="true"]').waitFor({ state: "attached" });
+      const bar = page.locator('[data-testid="board-filter-bar"]');
+      const menuToggle = page.locator('[data-testid="toggle-project-header-menu-button"]');
+      if ((await menuToggle.getAttribute("aria-expanded")) !== "true") {
+        await menuToggle.click();
+        await page.waitForFunction(
+          () => document.querySelector('[data-testid="toggle-project-header-menu-button"]')?.getAttribute("aria-expanded") === "true"
+        );
+      }
+      await bar.waitFor({ state: "visible" });
+    };
+
     await test("Board filter clauses combine, and Clear resets both the board and the URL", async () => {
       await page.goto(filterUrl());
-      await page.locator('[data-testid="board-filter-bar"]').waitFor({ state: "visible" });
+      await ensureHeaderMenuOpen();
       await page.locator(`[data-testid="board-card-${skipC.id}"]`).waitFor({ state: "visible" });
       // A rendered card only proves the STATIC prerender landed. Every control below is
       // `@oninput`/`@onchange`, so a keystroke sent before the interactive circuit is live is
@@ -1641,7 +1666,7 @@ async function main() {
     // types character by character, which is the only way a human uses the control.
     await test("Fast typing in the filter box keeps every character and holds the caret", async () => {
       await page.goto(filterUrl());
-      await page.locator('[data-testid="board-filter-bar"]').waitFor({ state: "visible" });
+      await ensureHeaderMenuOpen();
       await waitForSortableArmed(page, "Todo");
 
       const box = page.locator('[data-testid="board-filter-search"]');
@@ -1689,7 +1714,7 @@ async function main() {
     // `OnClaimedByChanged="OnAssigneeChanged"` in ProjectView compiles. This is the test that refuses it.
     await test("The claimed-by box filters by claim, not by assignee", async () => {
       await page.goto(filterUrl());
-      await page.locator('[data-testid="board-filter-bar"]').waitFor({ state: "visible" });
+      await ensureHeaderMenuOpen();
       await waitForSortableArmed(page, "Todo");
 
       await page.locator('[data-testid="board-filter-claimed-by"]').fill(filterClaimant);
@@ -1810,10 +1835,14 @@ async function main() {
 
     await test("Outline drag ignores expanded subtask siblings and anchors to the next task", async () => {
       await page.goto(`${baseUrl}/project/${outlineProj.id}`);
+      const boardOrderBtn = page.locator('[data-testid="outline-order-board"]');
+      await boardOrderBtn.waitFor({ state: "visible" });
+      await boardOrderBtn.click();
+      await page.waitForFunction(() => document.querySelector('[data-testid="outline-order-board"]')?.classList.contains("btn-primary"));
       for (const task of [outlineA, outlineB, outlineC]) {
         await page.locator(`[data-testid="outline-task-${task.id}"]`).waitFor({ state: "visible" });
       }
-      await page.locator(`[data-testid="outline-subtask-${outlineSubtask.id}"]`).waitFor({ state: "visible" });
+      await page.locator(`[data-testid="outline-task-${outlineA.id}-children"] [data-testid="outline-subtask-${outlineSubtask.id}"]`).waitFor({ state: "visible" });
       await page.waitForFunction((featureId) => {
         const container = document.querySelector(`[data-testid="outline-feature-${featureId}-tasks"]`);
         return container && window.Sortable && window.Sortable.get(container);
@@ -1825,7 +1854,7 @@ async function main() {
       );
       assert(directChildren.join(",") === [
         `outline-task-${outlineA.id}`,
-        `outline-subtask-${outlineSubtask.id}`,
+        `outline-task-${outlineA.id}-children`,
         `outline-task-${outlineB.id}`,
         `outline-task-${outlineC.id}`,
       ].join(","), `seed: expanded outline child sequence was [${directChildren}]`);
@@ -1884,7 +1913,7 @@ async function main() {
     const visProj = await api("POST", "/api/projects", { name: `E2E Visual ${stamp}` });
     // A deliberately long feature name: the ONLY input that exercises the ellipsis branch.
     const visLongFeature = await api("POST", `/api/projects/${visProj.id}/features`,
-      { name: "Authentication & Session Lifecycle Management" });
+      { name: "Authentication & Session Lifecycle Management Across Distributed Enterprise Environments" });
     const visShortFeature = await api("POST", `/api/projects/${visProj.id}/features`,
       { name: "Dashboard" });
 
@@ -1942,7 +1971,7 @@ async function main() {
             const r = el.getBoundingClientRect();
             // overflow:hidden clips at the PADDING box, so the trailing padding is real headroom.
             const clipRight = r.right - parseFloat(cs.borderRightWidth);
-            const badge = el.parentElement.querySelector(".badge").getBoundingClientRect();
+            const badge = el.parentElement.querySelector(".badge, .board-card-phase-dot").getBoundingClientRect();
             return {
               text: text.trim(),
               headroom: clipRight - last.getBoundingClientRect().right,
@@ -3219,7 +3248,7 @@ async function main() {
       ).catch(() => { /* fall through to the diagnostic assertion */ });
 
       const folded = await entries.count();
-      assert(folded === 10, `expected the timeline folded to 10 rows, saw ${folded}`);
+      assert(folded === 6, `expected the timeline folded to 6 rows, saw ${folded}`);
       assert(
         (await toggle.innerText()).includes(`Show all ${expectedRows}`),
         `expected "Show all ${expectedRows}" — ${seeded} comments must merge with their paired ` +
@@ -3356,7 +3385,7 @@ async function main() {
       // unrecoverable, because DeepLinkTaskId is [SupplyParameterFromQuery] and the value is gone
       // from the component too. Typing into the filter is the cheapest way to make the page write
       // the URL; the debounce is 250ms, so waitForURL does the waiting.
-      await page.locator('[data-testid="board-filter-bar"]').waitFor({ state: "visible" });
+      await ensureHeaderMenuOpen();
       await page.locator('[data-testid="board-filter-search"]').fill("card");
       await page.waitForURL((url) => url.searchParams.get("q") === "card", { timeout: 10000 });
       const afterFilter = new URL(page.url());
@@ -3632,10 +3661,10 @@ async function main() {
         { name: `E2E reopen ${stamp}`, priority: "High", assignee: "claude", actor: "e2e-bot" });
       await api("PATCH", `/api/tasks/${reopenTask.id}/status`, { status: "Review", actor: "e2e-bot" });
 
-      const modalTimeline = page.locator('[data-testid="activity-timeline"]');
+      const modalTimeline = page.locator('[data-testid="edit-item-modal"] [data-testid="activity-timeline"]');
       const openModal = async () => {
         await clickUntil(
-          () => page.locator(`[data-testid="outline-task-${reopenTask.id}"]`).click(),
+          () => page.locator(`[data-testid="outline-task-${reopenTask.id}-edit-button"]`).click(),
           modalTimeline,
         );
       };
@@ -3901,7 +3930,7 @@ async function main() {
 
       await page.goto(`${baseUrl}/project/${proj.id}`);
       await clickUntil(
-        () => page.locator(`[data-testid="outline-task-${syncedTask.id}"]`).click(),
+        () => page.locator(`[data-testid="outline-task-${syncedTask.id}-edit-button"]`).click(),
         page.locator('[data-testid="edit-item-modal"]'),
       );
       await assertIssueControl(page.locator('[data-testid="edit-item-github-link"]'), "edit modal");
@@ -4237,7 +4266,7 @@ async function main() {
     await test("Edit Task modal renders the description too, from the same shared component (#357)", async () => {
       await page.goto(`${baseUrl}/project/${proj.id}`);
       await clickUntil(
-        () => page.locator(`[data-testid="outline-task-${syncedTask.id}"]`).click(),
+        () => page.locator(`[data-testid="outline-task-${syncedTask.id}-edit-button"]`).click(),
         page.locator('[data-testid="edit-item-modal"] [data-testid="edit-item-description-read"]'),
       );
 
@@ -4296,7 +4325,7 @@ async function main() {
         "Cancel persisted a buffered modal description edit");
 
       await clickUntil(
-        () => page.locator(`[data-testid="outline-task-${syncedTask.id}"]`).click(),
+        () => page.locator(`[data-testid="outline-task-${syncedTask.id}-edit-button"]`).click(),
         page.locator('[data-testid="edit-item-modal"] [data-testid="edit-item-description-read"]'),
       );
       assert(await page.locator('[data-testid="edit-item-description-edit"]').count() === 0,

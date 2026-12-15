@@ -15,7 +15,7 @@ internal static class TestAuditCleanup
     // ProjectId can also attribute independent memory and workflow history.
     private static readonly string[] ProjectGraphAuditTypes =
     [
-        nameof(Project), nameof(Feature), "Task", nameof(Subtask), nameof(AcceptanceCriterion),
+        nameof(Project), nameof(ProjectDocument), nameof(Feature), "Task", nameof(Subtask), nameof(AcceptanceCriterion),
         nameof(TaskComment), nameof(TaskDependency), nameof(Requirement), nameof(ProjectRepository),
         nameof(ExternalWorkItemLink)
     ];

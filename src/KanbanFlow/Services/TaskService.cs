@@ -48,6 +48,7 @@ public sealed class TaskService(
     {
         task.Id,
         task.FeatureId,
+        task.ParentTaskId,
         task.Name,
         task.Description,
         Status = task.Status.ToString(),
@@ -56,6 +57,8 @@ public sealed class TaskService(
         task.ClaimedBy,
         task.ClaimedAt,
         task.SortOrder,
+        task.CompletionOrder,
+        task.StoryPoints,
         task.CompletedAt
     };
 
@@ -436,12 +439,18 @@ public sealed class TaskService(
         // → silent, non-deterministic order). Append to the END of the destination, mirroring CreateAsync.
         // MaxAsync runs before SaveChanges while the task still has its OLD FeatureId in the DB, so it
         // correctly excludes the moved task and yields a clean, collision-free append.
+        var featureChanged = oldFeatureId != newFeatureId;
+        var targetParentTaskId = featureChanged ? (int?)null : task.ParentTaskId;
         var maxSort = await db.Tasks
-            .Where(t => t.FeatureId == newFeatureId)
+            .Where(t => t.FeatureId == newFeatureId && t.ParentTaskId == targetParentTaskId)
             .MaxAsync(t => (double?)t.SortOrder, ct);
         task.FeatureId = newFeatureId;
+        if (featureChanged)
+            task.ParentTaskId = null;
         task.SortOrder = AllocateAppendSortOrder(maxSort);
         task.UpdatedAt = DateTime.UtcNow;
+
+        await CascadeFeatureToDescendantsAsync(db, task.Id, oldProjectId, newFeatureId, task.UpdatedAt, ct);
 
         db.TaskComments.Add(new TaskComment
         {
@@ -497,11 +506,14 @@ public sealed class TaskService(
         if (destinationFeature.ProjectId != projectId)
             throw new CrossProjectReassignmentException(taskId, projectId, destinationFeature.ProjectId);
 
+        var featureChanged = oldFeatureId != newFeatureId;
+        var targetParentTaskId = featureChanged ? (int?)null : task.ParentTaskId;
+
         // Unlike the board, outline order is feature-scoped across every status. Expanded
         // subtask DOM siblings are deliberately absent from this persisted candidate list.
         var destinationTasks = await db.Tasks
             .AsNoTracking()
-            .Where(t => t.FeatureId == newFeatureId)
+            .Where(t => t.FeatureId == newFeatureId && t.ParentTaskId == targetParentTaskId)
             .ToListAsync(ct);
         destinationTasks = TaskOrdering.Order(destinationTasks).ToList();
         var originalOrder = destinationTasks.Select(t => t.Id).ToArray();
@@ -511,7 +523,6 @@ public sealed class TaskService(
         var desiredOrder = destinationTasks.Select(t => t.Id).ToList();
         desiredOrder.Insert(insertIndex, taskId);
 
-        var featureChanged = oldFeatureId != newFeatureId;
         var orderChanged = !originalOrder.SequenceEqual(desiredOrder);
         if (!featureChanged && !orderChanged)
             return task;
@@ -527,6 +538,8 @@ public sealed class TaskService(
         {
             task.FeatureId = newFeatureId;
             task.Feature = destinationFeature;
+            task.ParentTaskId = null;
+            await CascadeFeatureToDescendantsAsync(db, task.Id, projectId, newFeatureId, now, ct);
         }
 
         if (orderChanged)
@@ -555,6 +568,344 @@ public sealed class TaskService(
         await db.SaveChangesWithAuditAsync(actor, ct);
         await tx.CommitAsync(ct);
         return task;
+    }
+
+    public async Task<TaskItem> MoveChildTaskAsync(
+        int taskId,
+        int? newParentTaskId,
+        int beforeTaskId,
+        string? actor,
+        CancellationToken ct = default)
+    {
+        if (beforeTaskId < 0)
+            throw new ValidationException("The before-task id must be zero or a positive task id.");
+        if (beforeTaskId == taskId)
+            throw new ValidationException("A task cannot be positioned before itself.");
+        if (newParentTaskId is <= 0)
+            throw new ValidationException("ParentTaskId must be a positive task id.");
+
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+
+        var task = await db.Tasks
+            .Include(t => t.Feature)
+            .FirstOrDefaultAsync(t => t.Id == taskId, ct);
+        if (task is null)
+            throw new TaskNotFoundException(taskId);
+        if (task.Feature is null)
+            throw new InvalidOperationException($"Task {taskId} has no feature; cannot resolve project for audit.");
+
+        var projectId = task.Feature.ProjectId;
+        var oldFeatureId = task.FeatureId;
+        var oldParentTaskId = task.ParentTaskId;
+        var targetFeatureId = task.FeatureId;
+
+        if (newParentTaskId is int pid)
+        {
+            var parentError = await ProjectGraphDeleter.ValidateParentTaskAsync(
+                db, projectId, task.Id, pid, ct);
+            if (parentError is not null)
+                throw new ValidationException(parentError);
+
+            targetFeatureId = await db.Tasks
+                .AsNoTracking()
+                .Where(t => t.Id == pid)
+                .Select(t => t.FeatureId)
+                .FirstAsync(ct);
+        }
+
+        var destinationTasks = await db.Tasks
+            .AsNoTracking()
+            .Where(t => t.FeatureId == targetFeatureId && t.ParentTaskId == newParentTaskId)
+            .ToListAsync(ct);
+        destinationTasks = TaskOrdering.Order(destinationTasks).ToList();
+        var originalOrder = destinationTasks.Select(t => t.Id).ToArray();
+
+        destinationTasks.RemoveAll(t => t.Id == taskId);
+        var insertIndex = ResolveAnchorIndex(destinationTasks, beforeTaskId, "folder");
+        var desiredOrder = destinationTasks.Select(t => t.Id).ToList();
+        desiredOrder.Insert(insertIndex, taskId);
+
+        var parentChanged = oldParentTaskId != newParentTaskId;
+        var featureChanged = oldFeatureId != targetFeatureId;
+        var orderChanged = !originalOrder.SequenceEqual(desiredOrder);
+        if (!parentChanged && !featureChanged && !orderChanged)
+            return task;
+
+        var newSortOrder = orderChanged
+            ? AllocateSortOrder(destinationTasks, insertIndex, taskId)
+            : task.SortOrder;
+
+        var before = TaskActivitySnapshot(task);
+        var now = DateTime.UtcNow;
+
+        task.ParentTaskId = newParentTaskId;
+        if (featureChanged)
+        {
+            task.FeatureId = targetFeatureId;
+            await CascadeFeatureToDescendantsAsync(db, task.Id, projectId, targetFeatureId, now, ct);
+        }
+        if (orderChanged)
+        {
+            task.SortOrder = newSortOrder;
+        }
+        task.UpdatedAt = now;
+
+        if (parentChanged || featureChanged)
+        {
+            var changedFields = new List<string>();
+            if (parentChanged) changedFields.Add("ParentTask");
+            if (featureChanged) changedFields.Add("Feature");
+
+            AddActivityEvent(
+                db, projectId, "Task", task.Id, actor,
+                "TaskUpdated", before, TaskActivitySnapshot(task),
+                $"Task '{task.Name}' updated: {string.Join(", ", changedFields)}");
+        }
+
+        await db.SaveChangesWithAuditAsync(actor, ct);
+        await tx.CommitAsync(ct);
+        return task;
+    }
+
+    public async Task<TaskItem> MoveInOutlineByCompletionOrderAsync(
+        int taskId,
+        int newFeatureId,
+        int beforeTaskId,
+        string? actor,
+        CancellationToken ct = default)
+    {
+        if (beforeTaskId < 0)
+            throw new ValidationException("The before-task id must be zero or a positive task id.");
+        if (beforeTaskId == taskId)
+            throw new ValidationException("A task cannot be positioned before itself.");
+
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+
+        var task = await db.Tasks
+            .Include(t => t.Feature)
+            .FirstOrDefaultAsync(t => t.Id == taskId, ct);
+        if (task is null)
+            throw new TaskNotFoundException(taskId);
+        if (task.Feature is null)
+            throw new InvalidOperationException($"Task {taskId} has no feature; cannot resolve project for audit.");
+
+        var destinationFeature = await db.Features.FirstOrDefaultAsync(f => f.Id == newFeatureId, ct);
+        if (destinationFeature is null)
+            throw new FeatureNotFoundException(newFeatureId);
+
+        var oldFeatureId = task.FeatureId;
+        var projectId = task.Feature.ProjectId;
+        if (destinationFeature.ProjectId != projectId)
+            throw new CrossProjectReassignmentException(taskId, projectId, destinationFeature.ProjectId);
+
+        var projectTasks = await db.Tasks
+            .AsNoTracking()
+            .Include(t => t.Feature)
+            .Include(t => t.Dependencies)
+            .Where(t => t.Feature.ProjectId == projectId)
+            .AsSplitQuery()
+            .ToListAsync(ct);
+
+        var featureChanged = oldFeatureId != newFeatureId;
+        var targetParentTaskId = featureChanged ? (int?)null : task.ParentTaskId;
+
+        var projectRanks = TaskCompletionOrdering.ComputeRanks(projectTasks);
+        var destinationTasks = TaskCompletionOrdering
+            .OrderTasks(projectTasks.Where(t => t.FeatureId == newFeatureId && t.ParentTaskId == targetParentTaskId), projectRanks)
+            .ToList();
+        var originalOrder = destinationTasks.Select(t => t.Id).ToArray();
+
+        destinationTasks.RemoveAll(t => t.Id == taskId);
+        var insertIndex = ResolveAnchorIndex(destinationTasks, beforeTaskId, "feature");
+        var desiredOrder = destinationTasks.Select(t => t.Id).ToList();
+        desiredOrder.Insert(insertIndex, taskId);
+
+        var orderChanged = !originalOrder.SequenceEqual(desiredOrder);
+        if (!featureChanged && !orderChanged)
+            return task;
+
+        var before = TaskActivitySnapshot(task);
+        var now = DateTime.UtcNow;
+
+        if (orderChanged)
+        {
+            var siblingRanks = await EnsureMonotonicCompletionRanksAsync(
+                db, destinationTasks, projectRanks, now, ct);
+            var newCompletionOrder = AllocateCompletionOrder(
+                task, destinationTasks, siblingRanks, insertIndex, projectTasks, projectRanks, newFeatureId);
+            task.CompletionOrder = newCompletionOrder;
+        }
+
+        if (featureChanged)
+        {
+            task.FeatureId = newFeatureId;
+            task.Feature = destinationFeature;
+            task.ParentTaskId = null;
+            await CascadeFeatureToDescendantsAsync(db, task.Id, projectId, newFeatureId, now, ct);
+        }
+
+        task.UpdatedAt = now;
+
+        if (featureChanged)
+        {
+            db.TaskComments.Add(new TaskComment
+            {
+                TaskItemId = task.Id,
+                Text = $"Feature changed: was feature {oldFeatureId}, now feature {newFeatureId}",
+                Author = string.IsNullOrWhiteSpace(actor) ? "System" : actor!.Trim(),
+                Type = CommentType.FeatureChange,
+                CreatedAt = now
+            });
+            AddActivityEvent(
+                db, projectId, "Task", task.Id, actor,
+                "TaskFeatureChanged", before, TaskActivitySnapshot(task),
+                $"Task '{task.Name}' reassigned from feature {oldFeatureId} to feature {newFeatureId}");
+        }
+
+        await db.SaveChangesWithAuditAsync(actor, ct);
+        await tx.CommitAsync(ct);
+        return task;
+    }
+
+    private static async Task<double[]> EnsureMonotonicCompletionRanksAsync(
+        AppDbContext db,
+        IReadOnlyList<TaskItem> orderedWithoutMoved,
+        IReadOnlyDictionary<int, int> projectRanks,
+        DateTime now,
+        CancellationToken ct)
+    {
+        var ranks = new double[orderedWithoutMoved.Count];
+        var needsMaterialization = false;
+        for (var i = 0; i < orderedWithoutMoved.Count; i++)
+        {
+            var c = orderedWithoutMoved[i].CompletionOrder;
+            if (c is null || !double.IsFinite(c.Value))
+            {
+                needsMaterialization = true;
+                break;
+            }
+
+            ranks[i] = c.Value;
+            if (i > 0 && ranks[i] <= ranks[i - 1])
+            {
+                needsMaterialization = true;
+                break;
+            }
+        }
+
+        if (!needsMaterialization)
+            return ranks;
+
+        // Materialize unique global project completion ranks on siblings lacking explicit monotonic
+        // CompletionOrder so subsequent fractional midpoint math stays strictly bounded without
+        // touching board SortOrder.
+        var siblingIds = orderedWithoutMoved.Select(t => t.Id).ToList();
+        var tracked = await db.Tasks
+            .Where(t => siblingIds.Contains(t.Id))
+            .ToDictionaryAsync(t => t.Id, ct);
+
+        for (var i = 0; i < orderedWithoutMoved.Count; i++)
+        {
+            var sibling = orderedWithoutMoved[i];
+            var candidate = projectRanks.TryGetValue(sibling.Id, out var r) ? (double)r : (double)(i + 1);
+            if (i > 0 && candidate <= ranks[i - 1])
+                candidate = ranks[i - 1] + 1d;
+
+            ranks[i] = candidate;
+            if (tracked.TryGetValue(sibling.Id, out var trackedSibling) && trackedSibling.CompletionOrder != candidate)
+            {
+                trackedSibling.CompletionOrder = candidate;
+                trackedSibling.UpdatedAt = now;
+            }
+        }
+
+        return ranks;
+    }
+
+    private static double AllocateCompletionOrder(
+        TaskItem movingTask,
+        IReadOnlyList<TaskItem> orderedWithoutMoved,
+        IReadOnlyList<double> siblingRanks,
+        int insertIndex,
+        IReadOnlyCollection<TaskItem> projectTasks,
+        IReadOnlyDictionary<int, int> projectRanks,
+        int destinationFeatureId)
+    {
+        if (orderedWithoutMoved.Count == 0)
+        {
+            if (movingTask.CompletionOrder is { } existing && double.IsFinite(existing))
+                return existing;
+            return projectRanks.TryGetValue(movingTask.Id, out var rank) ? (double)rank : 1d;
+        }
+
+        var lower = insertIndex > 0 ? siblingRanks[insertIndex - 1] : (double?)null;
+        var upper = insertIndex < siblingRanks.Count ? siblingRanks[insertIndex] : (double?)null;
+
+        if (lower is null)
+        {
+            var u = upper!.Value;
+            var lowerOther = projectTasks
+                .Where(t => t.FeatureId != destinationFeatureId && t.CompletionOrder is { } c && double.IsFinite(c) && c < u)
+                .Select(t => t.CompletionOrder!.Value)
+                .DefaultIfEmpty(double.NegativeInfinity)
+                .Max();
+
+            var candidate = u - 1d;
+            if (double.IsFinite(candidate) && candidate < u && candidate > lowerOther)
+                return candidate;
+            if (double.IsFinite(lowerOther))
+            {
+                var mid = Midpoint(lowerOther, u);
+                if (double.IsFinite(mid) && mid > lowerOther && mid < u)
+                    return mid;
+            }
+
+            var dec = Math.BitDecrement(u);
+            if (double.IsFinite(dec) && dec < u && dec > lowerOther)
+                return dec;
+
+            throw OrderingSpaceExhausted();
+        }
+
+        if (upper is null)
+        {
+            var l = lower.Value;
+            var higherOther = projectTasks
+                .Where(t => t.FeatureId != destinationFeatureId && t.CompletionOrder is { } c && double.IsFinite(c) && c > l)
+                .Select(t => t.CompletionOrder!.Value)
+                .DefaultIfEmpty(double.PositiveInfinity)
+                .Min();
+
+            var candidate = l + 1d;
+            if (double.IsFinite(candidate) && candidate > l && candidate < higherOther)
+                return candidate;
+            if (double.IsFinite(higherOther))
+            {
+                var mid = Midpoint(l, higherOther);
+                if (double.IsFinite(mid) && mid > l && mid < higherOther)
+                    return mid;
+            }
+
+            var inc = Math.BitIncrement(l);
+            if (double.IsFinite(inc) && inc > l && inc < higherOther)
+                return inc;
+
+            throw OrderingSpaceExhausted();
+        }
+
+        var lBound = lower.Value;
+        var uBound = upper.Value;
+        var between = Midpoint(lBound, uBound);
+        if (double.IsFinite(between) && between > lBound && between < uBound)
+            return between;
+
+        var step = Math.BitIncrement(lBound);
+        if (double.IsFinite(step) && step > lBound && step < uBound)
+            return step;
+
+        throw OrderingSpaceExhausted();
     }
 
     private static int ResolveAnchorIndex(List<TaskItem> destinationTasks, int beforeTaskId, string scopeName)
@@ -771,8 +1122,8 @@ public sealed class TaskService(
         if (task.Feature is null)
             throw new InvalidOperationException($"Task {taskId} has no feature; cannot resolve project for audit.");
 
-        // No-op: caller passed nothing to change (SortOrder included — #190).
-        if (dto.Name is null && dto.Description is null && dto.Status is null && dto.Priority is null && dto.Assignee is null && dto.SortOrder is null)
+        // No-op: caller passed nothing to change (SortOrder / CompletionOrder included — #190).
+        if (dto.Name is null && dto.Description is null && dto.Status is null && dto.Priority is null && dto.Assignee is null && dto.SortOrder is null && dto.CompletionOrder is null && !dto.ClearCompletionOrder && dto.ParentTaskId is null && !dto.ClearParentTask && dto.StoryPoints is null && !dto.ClearStoryPoints)
             return task;
 
         // Validate up-front so we never do half a mutation. Service is the trust boundary
@@ -790,12 +1141,34 @@ public sealed class TaskService(
             throw new ValidationException($"Invalid priority '{dto.Priority.Value}'.");
         if (dto.SortOrder is not null && !double.IsFinite(dto.SortOrder.Value))
             throw new ValidationException("SortOrder must be a finite number.");
+        if (dto.CompletionOrder is not null && !double.IsFinite(dto.CompletionOrder.Value))
+            throw new ValidationException("CompletionOrder must be a finite number.");
+        if (dto.ParentTaskId is < 0)
+            throw new ValidationException("ParentTaskId must be a non-negative task id.");
+        if (dto.StoryPoints is < ProjectVelocityCalculator.MinStoryPoints or > ProjectVelocityCalculator.MaxStoryPoints)
+            throw new ValidationException($"StoryPoints must be between {ProjectVelocityCalculator.MinStoryPoints} and {ProjectVelocityCalculator.MaxStoryPoints}.");
+
+        int? resolvedParentFeatureId = null;
+        if (!dto.ClearParentTask && dto.ParentTaskId is > 0 && dto.ParentTaskId != task.ParentTaskId)
+        {
+            var parentError = await ProjectGraphDeleter.ValidateParentTaskAsync(
+                db, task.Feature.ProjectId, task.Id, dto.ParentTaskId, ct);
+            if (parentError is not null)
+                throw new ValidationException(parentError);
+
+            resolvedParentFeatureId = await db.Tasks
+                .AsNoTracking()
+                .Where(t => t.Id == dto.ParentTaskId.Value)
+                .Select(t => t.FeatureId)
+                .FirstAsync(ct);
+        }
 
         var before = TaskActivitySnapshot(task);
         var oldStatus = task.Status;
         var changedFields = new List<string>();
         var statusChanged = false;
         var sortOrderChanged = false;
+        var completionOrderChanged = false;
         WorkStatus newStatus = oldStatus;
 
         if (dto.Name is not null && task.Name != dto.Name.Trim())
@@ -860,9 +1233,57 @@ public sealed class TaskService(
             sortOrderChanged = true;
         }
 
+        if (dto.ClearCompletionOrder)
+        {
+            if (task.CompletionOrder is not null)
+            {
+                task.CompletionOrder = null;
+                completionOrderChanged = true;
+            }
+        }
+        else if (dto.CompletionOrder.HasValue && task.CompletionOrder != dto.CompletionOrder.Value)
+        {
+            task.CompletionOrder = dto.CompletionOrder.Value;
+            completionOrderChanged = true;
+        }
+
+        if (dto.ClearParentTask || dto.ParentTaskId == 0)
+        {
+            if (task.ParentTaskId is not null)
+            {
+                task.ParentTaskId = null;
+                changedFields.Add("ParentTask");
+            }
+        }
+            else if (dto.ParentTaskId is > 0 && task.ParentTaskId != dto.ParentTaskId.Value)
+            {
+                task.ParentTaskId = dto.ParentTaskId.Value;
+                changedFields.Add("ParentTask");
+                if (resolvedParentFeatureId is int pfId && pfId != task.FeatureId)
+                {
+                    task.FeatureId = pfId;
+                    changedFields.Add("Feature");
+                    await CascadeFeatureToDescendantsAsync(db, task.Id, task.Feature.ProjectId, pfId, DateTime.UtcNow, ct);
+                }
+            }
+
+        if (dto.ClearStoryPoints)
+        {
+            if (task.StoryPoints is not null)
+            {
+                task.StoryPoints = null;
+                changedFields.Add("StoryPoints");
+            }
+        }
+        else if (dto.StoryPoints.HasValue && task.StoryPoints != dto.StoryPoints.Value)
+        {
+            task.StoryPoints = dto.StoryPoints.Value;
+            changedFields.Add("StoryPoints");
+        }
+
         // All proposed values matched current state → idempotent, skip save + audit.
-        // sortOrderChanged keeps a SortOrder-only reorder from being dropped as a no-op (#190).
-        if (changedFields.Count == 0 && !sortOrderChanged)
+        // sortOrderChanged / completionOrderChanged keep a pure reorder from being dropped as a no-op (#190).
+        if (changedFields.Count == 0 && !sortOrderChanged && !completionOrderChanged)
             return task;
 
         task.UpdatedAt = DateTime.UtcNow;
@@ -937,22 +1358,41 @@ public sealed class TaskService(
         if (projectId is null)
             throw new FeatureNotFoundException(dto.FeatureId);
 
+        if (dto.ParentTaskId is int parentId)
+        {
+            var parentError = await ProjectGraphDeleter.ValidateParentTaskAsync(
+                db, projectId.Value, taskId: null, parentId, ct);
+            if (parentError is not null)
+                throw new ValidationException(parentError);
+
+            var parentFeatureId = await db.Tasks
+                .AsNoTracking()
+                .Where(t => t.Id == parentId)
+                .Select(t => t.FeatureId)
+                .FirstAsync(ct);
+            if (parentFeatureId != dto.FeatureId)
+                throw new ValidationException($"Parent task {parentId} belongs to feature {parentFeatureId}, not feature {dto.FeatureId}.");
+        }
+
         var status = dto.Status ?? WorkStatus.Backlog;
         var priority = dto.Priority ?? TaskPriority.Low;
 
         var maxSort = await db.Tasks
-            .Where(t => t.FeatureId == dto.FeatureId)
+            .Where(t => t.FeatureId == dto.FeatureId && t.ParentTaskId == dto.ParentTaskId)
             .MaxAsync(t => (double?)t.SortOrder, ct);
 
         var task = new TaskItem
         {
             FeatureId = dto.FeatureId,
+            ParentTaskId = dto.ParentTaskId,
             Name = dto.Name.Trim(),
             Description = string.IsNullOrWhiteSpace(dto.Description) ? null : dto.Description,
             Status = status,
             Priority = priority,
             Assignee = string.IsNullOrWhiteSpace(dto.Assignee) ? null : dto.Assignee.Trim(),
             SortOrder = dto.SortOrder ?? AllocateAppendSortOrder(maxSort),
+            CompletionOrder = dto.CompletionOrder,
+            StoryPoints = dto.StoryPoints ?? ProjectVelocityCalculator.MinStoryPoints,
             CompletedAt = status == WorkStatus.Done ? DateTime.UtcNow : null
         };
 
@@ -997,6 +1437,12 @@ public sealed class TaskService(
             throw new ValidationException($"Invalid priority '{dto.Priority.Value}'.");
         if (dto.SortOrder is not null && !double.IsFinite(dto.SortOrder.Value))
             throw new ValidationException("SortOrder must be a finite number.");
+        if (dto.CompletionOrder is not null && !double.IsFinite(dto.CompletionOrder.Value))
+            throw new ValidationException("CompletionOrder must be a finite number.");
+        if (dto.ParentTaskId is <= 0)
+            throw new ValidationException("ParentTaskId must be a positive task id.");
+        if (dto.StoryPoints is < ProjectVelocityCalculator.MinStoryPoints or > ProjectVelocityCalculator.MaxStoryPoints)
+            throw new ValidationException($"StoryPoints must be between {ProjectVelocityCalculator.MinStoryPoints} and {ProjectVelocityCalculator.MaxStoryPoints}.");
     }
 
     public async Task DeleteAsync(int taskId, string? actor, CancellationToken ct = default)
@@ -1011,32 +1457,244 @@ public sealed class TaskService(
         if (task.Feature is null)
             throw new InvalidOperationException($"Task {taskId} has no feature; cannot resolve project for audit.");
 
-        await ProjectGraphDeleter.EnsureNoNonTerminalExternalWritesAsync(db, [taskId], ct);
+        var subtreeTasks = await ProjectGraphDeleter.CollectTaskSubtreeAsync(db, taskId, ct);
+        if (subtreeTasks.Count == 0)
+            subtreeTasks = [task];
+        var subtreeIds = subtreeTasks.Select(t => t.Id).ToList();
 
-        // Snapshot + emit the audit event BEFORE removal. ActivityEvent has no FK to the
-        // task (intentional — audit history must survive deletion), so the row persists.
+        await ProjectGraphDeleter.EnsureNoNonTerminalExternalWritesAsync(db, subtreeIds, ct);
+
+        var deleteMsg = subtreeIds.Count > 1
+            ? $"Task '{task.Name}' and {subtreeIds.Count - 1} nested subtask(s) deleted"
+            : $"Task '{task.Name}' deleted";
         AddActivityEvent(
             db, task.Feature.ProjectId, "Task", task.Id, actor,
             "TaskDeleted", TaskActivitySnapshot(task), null,
-            $"Task '{task.Name}' deleted");
+            deleteMsg);
 
-        // FK-safe cascade order (R1): Subtask.ChildSubtasks is OnDelete(Restrict)
-        // (self-ref), so subtasks MUST be removed leaf-first. Acceptance criteria are
-        // removed explicitly. Comments + Dependencies + BlockingDependencies are
-        // OnDelete(Cascade) and Requirement.TaskItemId is OnDelete(SetNull) — EF handles
-        // those on Remove(task). Leaf-first subtask removal lives in ONE place
-        // (ProjectGraphDeleter), shared with the project/feature cascade.
-        await ProjectGraphDeleter.DeleteSubtasksForTaskAsync(db, taskId, ct);
+        await ProjectGraphDeleter.DeleteSubtasksForTasksAsync(db, subtreeIds, ct);
+        await ProjectGraphDeleter.DeleteAcceptanceCriteriaForTasksAsync(db, subtreeIds, ct);
+        await ProjectGraphDeleter.DeleteTaskLinksAsync(db, subtreeIds, ct);
 
-        var criteria = await db.AcceptanceCriteria
-            .Where(c => c.TaskItemId == taskId)
-            .ToListAsync(ct);
-        db.AcceptanceCriteria.RemoveRange(criteria);
-        await ProjectGraphDeleter.DeleteTaskLinksAsync(db, [taskId], ct);
-
-        db.Tasks.Remove(task);
+        db.Tasks.RemoveRange(subtreeTasks);
         await db.SaveChangesWithAuditAsync(actor, ct);
         await transaction.CommitAsync(ct);
+    }
+
+    public async Task<int> PromoteSubtasksToChildTasksAsync(
+        int projectId,
+        int? taskId = null,
+        string? actor = null,
+        CancellationToken ct = default)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        var projectExists = await db.Projects.AsNoTracking().AnyAsync(p => p.Id == projectId, ct);
+        if (!projectExists)
+            throw new ProjectNotFoundException(projectId);
+
+        if (taskId is int singleTaskId)
+        {
+            var singleInfo = await db.Tasks
+                .AsNoTracking()
+                .Where(t => t.Id == singleTaskId)
+                .Select(t => new { t.Id, ProjectId = t.Feature.ProjectId })
+                .FirstOrDefaultAsync(ct);
+            if (singleInfo is null)
+                throw new TaskNotFoundException(singleTaskId);
+            if (singleInfo.ProjectId != projectId)
+                throw new ValidationException($"Task {singleTaskId} does not belong to project {projectId}.");
+        }
+
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+
+        var query = db.Tasks
+            .Include(t => t.Feature)
+            .Include(t => t.Subtasks)
+            .Where(t => t.Feature.ProjectId == projectId);
+        if (taskId.HasValue)
+            query = query.Where(t => t.Id == taskId.Value);
+
+        var parentTasks = (await query.ToListAsync(ct))
+            .Where(t => t.Subtasks.Count > 0)
+            .OrderBy(t => t.Id)
+            .ToList();
+        if (parentTasks.Count == 0)
+            return 0;
+
+        var existingChildSortMax = await db.Tasks
+            .AsNoTracking()
+            .Where(t => t.Feature.ProjectId == projectId && t.ParentTaskId != null)
+            .GroupBy(t => t.ParentTaskId!.Value)
+            .Select(g => new { ParentTaskId = g.Key, MaxSort = g.Max(x => x.SortOrder) })
+            .ToDictionaryAsync(x => x.ParentTaskId, x => x.MaxSort, ct);
+
+        var nextSortByParent = new Dictionary<int, double>(existingChildSortMax);
+        var now = DateTime.UtcNow;
+        var resolvedActor = string.IsNullOrWhiteSpace(actor) ? "User" : actor.Trim();
+        var pendingBatch = new List<(Subtask Source, TaskItem Created)>();
+        var allMigratedTaskIds = parentTasks.Select(t => t.Id).ToList();
+        var promotedCount = 0;
+
+        var taskStateByTask = new Dictionary<int, (TaskItem Owner, Dictionary<int, List<Subtask>> ChildrenBySub, Queue<(Subtask Sub, int ParentTaskId)> Queue, HashSet<int> Visited)>();
+        foreach (var owner in parentTasks)
+        {
+            var subs = owner.Subtasks.OrderBy(s => s.SortOrder).ThenBy(s => s.Id).ToList();
+            var bySubId = subs.ToDictionary(s => s.Id);
+            var childrenBySub = new Dictionary<int, List<Subtask>>();
+            var roots = new List<Subtask>();
+
+            foreach (var sub in subs)
+            {
+                if (sub.ParentSubtaskId is int psid && psid != sub.Id && bySubId.ContainsKey(psid))
+                {
+                    if (!childrenBySub.TryGetValue(psid, out var list))
+                    {
+                        list = [];
+                        childrenBySub[psid] = list;
+                    }
+                    list.Add(sub);
+                }
+                else
+                {
+                    roots.Add(sub);
+                }
+            }
+
+            var queue = new Queue<(Subtask, int)>();
+            foreach (var r in roots)
+                queue.Enqueue((r, owner.Id));
+
+            taskStateByTask[owner.Id] = (owner, childrenBySub, queue, []);
+        }
+
+        while (true)
+        {
+            pendingBatch.Clear();
+
+            foreach (var owner in parentTasks)
+            {
+                var (taskOwner, childrenBySub, queue, visited) = taskStateByTask[owner.Id];
+                var waveCount = queue.Count;
+                for (var i = 0; i < waveCount; i++)
+                {
+                    var (sub, parentTaskId) = queue.Dequeue();
+                    if (!visited.Add(sub.Id))
+                        continue;
+
+                    var rawText = string.IsNullOrWhiteSpace(sub.Text) ? "Subtask" : sub.Text.Trim();
+                    string name;
+                    string? desc = null;
+                    if (rawText.Length > MaxNameLength)
+                    {
+                        name = rawText[..(MaxNameLength - 3)].TrimEnd() + "...";
+                        desc = rawText;
+                    }
+                    else
+                    {
+                        name = rawText;
+                    }
+
+                    var sortOrder = nextSortByParent.TryGetValue(parentTaskId, out var prevSort) ? prevSort + 1d : 0d;
+                    nextSortByParent[parentTaskId] = sortOrder;
+
+                    var created = new TaskItem
+                    {
+                        FeatureId = taskOwner.FeatureId,
+                        ParentTaskId = parentTaskId,
+                        Name = name,
+                        Description = desc,
+                        Status = sub.Completed ? WorkStatus.Done : WorkStatus.Todo,
+                        Priority = taskOwner.Priority,
+                        Assignee = taskOwner.Assignee,
+                        SortOrder = sortOrder,
+                        CreatedAt = sub.CreatedAt == default ? now : sub.CreatedAt,
+                        UpdatedAt = now,
+                        CompletedAt = sub.Completed ? now : null
+                    };
+
+                    db.Tasks.Add(created);
+                    pendingBatch.Add((sub, created));
+                    promotedCount++;
+                }
+            }
+
+            if (pendingBatch.Count == 0)
+                break;
+
+            await db.SaveChangesWithAuditAsync(resolvedActor, ct);
+
+            foreach (var (sourceSub, createdTask) in pendingBatch)
+            {
+                db.TaskComments.Add(new TaskComment
+                {
+                    TaskItemId = createdTask.Id,
+                    Text = "Promoted from checklist item to full child task",
+                    Author = resolvedActor,
+                    Type = CommentType.Created,
+                    CreatedAt = now
+                });
+                AddActivityEvent(
+                    db, projectId, "Task", createdTask.Id, resolvedActor,
+                    "TaskCreated", null, TaskActivitySnapshot(createdTask),
+                    $"Subtask '{createdTask.Name}' promoted to child task");
+
+                var rootOwnerId = sourceSub.TaskItemId;
+                if (taskStateByTask.TryGetValue(rootOwnerId, out var state)
+                    && state.ChildrenBySub.TryGetValue(sourceSub.Id, out var kids))
+                {
+                    foreach (var kid in kids)
+                        state.Queue.Enqueue((kid, createdTask.Id));
+                }
+            }
+        }
+
+        await ProjectGraphDeleter.DeleteSubtasksForTasksAsync(db, allMigratedTaskIds, ct);
+        await db.SaveChangesWithAuditAsync(resolvedActor, ct);
+        await tx.CommitAsync(ct);
+
+        return promotedCount;
+    }
+
+    private static async Task CascadeFeatureToDescendantsAsync(
+        AppDbContext db,
+        int rootTaskId,
+        int projectId,
+        int newFeatureId,
+        DateTime now,
+        CancellationToken ct)
+    {
+        var projectTasks = await db.Tasks
+            .Where(t => t.Feature.ProjectId == projectId)
+            .ToListAsync(ct);
+
+        var childrenByParent = projectTasks
+            .Where(t => t.ParentTaskId.HasValue)
+            .GroupBy(t => t.ParentTaskId!.Value)
+            .ToDictionary(g => g.Key, g => g.ToList());
+
+        var visited = new HashSet<int> { rootTaskId };
+        var stack = new Stack<int>();
+        stack.Push(rootTaskId);
+
+        while (stack.Count > 0)
+        {
+            var currentId = stack.Pop();
+            if (!childrenByParent.TryGetValue(currentId, out var kids))
+                continue;
+
+            foreach (var kid in kids)
+            {
+                if (!visited.Add(kid.Id))
+                    continue;
+
+                if (kid.FeatureId != newFeatureId)
+                {
+                    kid.FeatureId = newFeatureId;
+                    kid.UpdatedAt = now;
+                }
+                stack.Push(kid.Id);
+            }
+        }
     }
 
     public async Task DeleteProjectAsync(int projectId, string? actor, CancellationToken ct = default)

@@ -1274,4 +1274,55 @@ public class ActivityTimelineTests
     // against #328 AC2's "Raw JSON is never shown to the user". #374 is scoped to tests only, so
     // the fix is filed separately rather than smuggled in here; the failing assertion and its
     // observed output are recorded on that issue. Add the guard WITH the fix, not before it.
+
+    [Fact]
+    public void CollapsedPreview_FormatsDiffsStripsMarkdownAndTruncatesCleanly()
+    {
+        var diffEntry = new TimelineEntry
+        {
+            CreatedAtUtc = T0,
+            Category = TimelineCategory.Change,
+            Kind = "TaskUpdated",
+            Badge = "Updated",
+            Tone = "change",
+            Changes =
+            [
+                new("Status", "Todo", "InProgress"),
+                new("Priority", "Medium", "High"),
+                new("Assignee", "—", "Alex")
+            ]
+        };
+        Assert.Equal("Status: Todo → InProgress, Priority: Medium → High, +1 more",
+            ActivityTimelineBuilder.CollapsedPreview(diffEntry));
+
+        var markdownEntry = new TimelineEntry
+        {
+            CreatedAtUtc = T0,
+            Category = TimelineCategory.Comment,
+            Kind = "Comment:Note",
+            Badge = "Note",
+            Tone = "comment",
+            Markdown = "<!-- hidden -->### Verified **Build**\nChecked [Guide](https://example.com) and `verify.ps1` passed cleanly."
+        };
+        Assert.Equal("Verified Build Checked Guide and verify.ps1 passed cleanly.",
+            ActivityTimelineBuilder.CollapsedPreview(markdownEntry));
+
+        var truncated = ActivityTimelineBuilder.CollapsedPreview(markdownEntry, maxLength: 24);
+        Assert.Equal("Verified Build Checked…", truncated);
+
+        var headlineEntry = new TimelineEntry
+        {
+            CreatedAtUtc = T0,
+            Category = TimelineCategory.Change,
+            Kind = "TaskCreated",
+            Badge = "Created",
+            Tone = "created",
+            Headline = "Task 'Setup' created",
+            Subject = "Task #1"
+        };
+        Assert.Equal("Task 'Setup' created", ActivityTimelineBuilder.CollapsedPreview(headlineEntry));
+
+        var subjectOnlyEntry = headlineEntry with { Headline = null };
+        Assert.Equal("Task #1", ActivityTimelineBuilder.CollapsedPreview(subjectOnlyEntry));
+    }
 }

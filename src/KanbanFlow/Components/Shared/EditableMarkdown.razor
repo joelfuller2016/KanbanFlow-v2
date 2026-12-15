@@ -50,18 +50,97 @@
 
 @if (editing)
 {
-    <label class="form-label small text-muted mb-1" for="@ElementId">@Label</label>
-    <textarea id="@ElementId"
-              @ref="editorRef"
-              class="form-control form-control-sm"
-              rows="@Rows"
-              placeholder="@Placeholder"
-              data-testid="@editTestId"
-              data-kf-escape-discard="true"
-              value="@renderedEditValue"
-              @oninput="HandleInputAsync"
-              @onkeydown="HandleEditKeyDownAsync"
-              @onblur="HandleBlurAsync"></textarea>
+    if (EnableSideBySidePreview)
+    {
+        <div class="markdown-split-container" @ref="splitContainerRef" data-testid="@($"{TestId}-split-editor")">
+            <div class="markdown-split-toolbar d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2">
+                <label class="form-label small text-muted mb-0 fw-semibold" for="@ElementId">@Label</label>
+                <div class="d-flex flex-wrap align-items-center gap-2 ms-auto">
+                    <div class="btn-group btn-group-sm" role="group" aria-label="Editor layout">
+                        <button type="button"
+                                class="btn @(splitMode == SplitEditMode.Write ? "btn-secondary" : "btn-outline-secondary")"
+                                data-testid="@($"{TestId}-mode-write")"
+                                @onclick="() => splitMode = SplitEditMode.Write">
+                            Write
+                        </button>
+                        <button type="button"
+                                class="btn @(splitMode == SplitEditMode.Split ? "btn-secondary" : "btn-outline-secondary")"
+                                data-testid="@($"{TestId}-mode-split")"
+                                @onclick="() => splitMode = SplitEditMode.Split">
+                            Side by side
+                        </button>
+                        <button type="button"
+                                class="btn @(splitMode == SplitEditMode.Preview ? "btn-secondary" : "btn-outline-secondary")"
+                                data-testid="@($"{TestId}-mode-preview")"
+                                @onclick="() => splitMode = SplitEditMode.Preview">
+                            Preview
+                        </button>
+                    </div>
+                    <button type="button"
+                            class="btn btn-sm btn-primary"
+                            data-testid="@($"{TestId}-save-button")"
+                            disabled="@_commitInProgress"
+                            title="Save changes (Ctrl+Enter)"
+                            @onclick="CommitExplicitAsync">
+                        @(_commitInProgress ? "Saving…" : "Save")
+                    </button>
+                    <button type="button"
+                            class="btn btn-sm btn-outline-secondary"
+                            data-testid="@($"{TestId}-cancel-button")"
+                            disabled="@_commitInProgress"
+                            title="Discard edits (Esc)"
+                            @onclick="CancelEditAsync">
+                        Cancel
+                    </button>
+                </div>
+            </div>
+
+            <div class="markdown-split-grid @SplitModeClass">
+                <div class="markdown-split-pane markdown-split-editor-pane">
+                    <div class="markdown-split-pane-header">Markdown</div>
+                    <textarea id="@ElementId"
+                              @ref="editorRef"
+                              class="form-control form-control-sm markdown-split-textarea"
+                              rows="@Rows"
+                              placeholder="@Placeholder"
+                              data-testid="@editTestId"
+                              data-kf-escape-discard="true"
+                              value="@renderedEditValue"
+                              @oninput="HandleInputAsync"
+                              @onkeydown="HandleEditKeyDownAsync"></textarea>
+                </div>
+                <div class="markdown-split-pane markdown-split-preview-pane" data-testid="@($"{TestId}-live-preview")">
+                    <div class="markdown-split-pane-header d-flex align-items-center justify-content-between gap-2">
+                        <span>Live preview</span>
+                        <span class="markdown-split-line-badge badge text-bg-light border text-muted"
+                              data-testid="@($"{TestId}-active-line-badge")"></span>
+                    </div>
+                    <div class="markdown-split-preview-body">
+                        <MarkdownContent Markdown="@livePreviewValue"
+                                         IncludeSourceLines="true"
+                                         EnableHeadingAnchors="EnableHeadingAnchors"
+                                         CssClass="small"
+                                         EmptyText="@Placeholder" />
+                    </div>
+                </div>
+            </div>
+        </div>
+    }
+    else
+    {
+        <label class="form-label small text-muted mb-1" for="@ElementId">@Label</label>
+        <textarea id="@ElementId"
+                  @ref="editorRef"
+                  class="form-control form-control-sm"
+                  rows="@Rows"
+                  placeholder="@Placeholder"
+                  data-testid="@editTestId"
+                  data-kf-escape-discard="true"
+                  value="@renderedEditValue"
+                  @oninput="HandleInputAsync"
+                  @onkeydown="HandleEditKeyDownAsync"
+                  @onblur="HandleBlurAsync"></textarea>
+    }
 }
 else
 {
@@ -85,7 +164,7 @@ else
          style="@rowsStyle"
          @ref="readRegionRef"
          @onclick="BeginEdit">
-        <MarkdownContent Markdown="@Value" CssClass="small" EmptyText="@Placeholder" />
+        <MarkdownContent Markdown="@Value" EnableHeadingAnchors="EnableHeadingAnchors" CssClass="small" EmptyText="@Placeholder" />
     </div>
 }
 
@@ -127,10 +206,21 @@ else
     /// </summary>
     [Parameter] public object? ResetToken { get; set; }
 
+    /// <summary>
+    /// When true (wiki documentation), editing opens an Azure DevOps-style split view with a live
+    /// Markdown preview beside the editor and explicit Save / Cancel actions instead of blur-to-save.
+    /// </summary>
+    [Parameter] public bool EnableSideBySidePreview { get; set; }
+
+    /// <summary>When true (project wiki), headings emit safe GitHub-style id anchors for in-page TOC navigation.</summary>
+    [Parameter] public bool EnableHeadingAnchors { get; set; }
+
     private bool editing;
     private bool focusPending;
     private bool readFocusPending;
     private bool suppressBlurCommit;
+    private SplitEditMode splitMode = SplitEditMode.Split;
+    private string? livePreviewValue;
     // Seeded when edit mode begins, then deliberately left unchanged while the user types. On a
     // Blazor Server circuit each input event can render after a newer character is already in the
     // browser; changing this attribute on every event would let a stale render overwrite that
@@ -139,6 +229,8 @@ else
     private ElementReference editorRef;
     private ElementReference readRegionRef;
     private ElementReference readControlRef;
+    private ElementReference splitContainerRef;
+    private bool splitScrollInitialized;
     private object? lastResetToken;
     private bool resetTokenSeen;
     // Link interception only needs re-arming when the rendered markup changes; skip the
@@ -164,6 +256,13 @@ else
     private string readAriaLabel = string.Empty;
     private string rowsStyle = string.Empty;
 
+    private string SplitModeClass => splitMode switch
+    {
+        SplitEditMode.Write => "mode-write",
+        SplitEditMode.Preview => "mode-preview",
+        _ => "mode-split"
+    };
+
     protected override void OnParametersSet()
     {
         if (!resetTokenSeen || !Equals(ResetToken, lastResetToken))
@@ -171,10 +270,13 @@ else
             resetTokenSeen = true;
             lastResetToken = ResetToken;
             editing = false;
+            splitMode = SplitEditMode.Split;
+            splitScrollInitialized = false;
             focusPending = false;
             readFocusPending = false;
             suppressBlurCommit = false;
             renderedEditValue = Value;
+            livePreviewValue = Value;
             // Invalidate any read-mode interop that may be in flight for the previous token's
             // content. The Value is about to change (different task or new modal session), so a
             // stale initMarkdownEditable continuation must not mark the fresh subtree as ready.
@@ -195,6 +297,7 @@ else
     {
         if (!editing)
         {
+            splitScrollInitialized = false;
             if (!readInitialized || !string.Equals(initializedFor, Value, StringComparison.Ordinal))
             {
                 // Wire up link-click interception so rendered <a> elements do not bubble their
@@ -235,6 +338,18 @@ else
         _readGen++;
         readInitialized = false;
 
+        if (EnableSideBySidePreview && !splitScrollInitialized)
+        {
+            try
+            {
+                await JS.InvokeVoidAsync("KanbanFlow.initMarkdownSplitScrollSync", splitContainerRef);
+                splitScrollInitialized = true;
+            }
+            catch (JSDisconnectedException) { }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
+        }
+
         // One click, not two. Without this the click lands on a div, the textarea appears
         // unfocused, and the user has to click again — which is the roadblock #357 forbids.
         if (!focusPending) return;
@@ -256,7 +371,10 @@ else
         if (editing || _commitInProgress) return;
         suppressBlurCommit = false;
         readFocusPending = false;
+        splitMode = SplitEditMode.Split;
+        splitScrollInitialized = false;
         renderedEditValue = Value;
+        livePreviewValue = Value;
         editing = true;
         focusPending = true;
     }
@@ -267,21 +385,62 @@ else
         // but do not rewrite renderedEditValue. The DOM already holds exactly what the user typed;
         // keeping the rendered attribute stable prevents a delayed Server render from replacing a
         // newer browser value or moving its caret (the same invariant as BoardFilterBar).
-        return ValueChanged.InvokeAsync(e.Value?.ToString());
+        var text = e.Value?.ToString();
+        livePreviewValue = text;
+        return ValueChanged.InvokeAsync(text);
     }
 
-    private async Task HandleEditKeyDownAsync(KeyboardEventArgs e)
+    private Task HandleEditKeyDownAsync(KeyboardEventArgs e)
     {
-        if (e.Key != "Escape") return;
+        if (e.Key == "Escape")
+            return CancelEditAsync();
 
-        // Escape is discard, not blur-save: restore the value this editing session opened with,
+        if (EnableSideBySidePreview && e.Key == "Enter" && (e.CtrlKey || e.MetaKey))
+            return CommitExplicitAsync();
+
+        return Task.CompletedTask;
+    }
+
+    private async Task CancelEditAsync()
+    {
+        // Escape / Cancel is discard, not blur-save: restore the value this editing session opened with,
         // remove the textarea, and focus the newly rendered read surface. Keep suppression set
         // until the next BeginEdit because removing a focused element may enqueue a late blur.
         suppressBlurCommit = true;
         editing = false;
+        splitScrollInitialized = false;
         focusPending = false;
         readFocusPending = true;
+        livePreviewValue = renderedEditValue;
         await ValueChanged.InvokeAsync(renderedEditValue);
+    }
+
+    private async Task CommitExplicitAsync()
+    {
+        if (!editing || _commitInProgress) return;
+        _commitInProgress = true;
+        try
+        {
+            if (OnCommit.HasDelegate)
+                await OnCommit.InvokeAsync();
+            editing = false;
+            splitScrollInitialized = false;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Markdown commit failed for {ElementId}; the editor stays open.", ElementId);
+        }
+        finally
+        {
+            _commitInProgress = false;
+        }
+    }
+
+    private enum SplitEditMode
+    {
+        Write,
+        Split,
+        Preview
     }
 
     private async Task HandleBlurAsync()
@@ -307,6 +466,7 @@ else
             // and the user's text is preserved for a retry.
             await OnCommit.InvokeAsync();
             editing = false;
+            splitScrollInitialized = false;
         }
         catch (Exception ex)
         {

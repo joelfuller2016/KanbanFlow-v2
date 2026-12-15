@@ -70,6 +70,16 @@ public partial class ProjectView
             _ => null
         };
         if (item.Kind == OutlineItemKind.Subtask && task is not null) expandedTasks.Add(task.Id);
+        if (task is not null)
+        {
+            var seenTasks = new HashSet<int> { task.Id };
+            var parentTaskCursor = task.ParentTaskId;
+            while (parentTaskCursor is int ptid && seenTasks.Add(ptid))
+            {
+                expandedTasks.Add(ptid);
+                parentTaskCursor = allTasks.FirstOrDefault(t => t.Id == ptid)?.ParentTaskId;
+            }
+        }
         int? featureId = task?.FeatureId ?? item.Id;
         var visited = new HashSet<int>();
         while (featureId is int id && visited.Add(id))
@@ -104,21 +114,24 @@ public partial class ProjectView
 
         outlineRevealUnavailable = false;
         pendingDetailFocusReturnTaskId = null;
+        sidebarStateTouchedByUser = true;
+        outlineCollapsed = false;
         outlineOpen = true;
+        await PersistSidebarStateAsync();
+        if (_cts.IsCancellationRequested || Id != projectId || outlineActionGeneration != actionGen || detailPanelOpen || outlineCollapsed || CurrentOutlineItem != item) return;
         RevealOutlineItem(item, focus: true);
     }
 
     private void OpenOutlineTask(TaskItem task)
     {
         SelectOutlineItem(new(OutlineItemKind.Task, task.Id));
-        OpenEditModalForTask(task);
+        OpenTaskDetail(task);
     }
 
     private void OpenOutlineSubtask(Subtask subtask)
     {
         var task = allTasks.FirstOrDefault(t => t.Id == subtask.TaskItemId);
         if (task is null) return;
-        SelectOutlineItem(new(OutlineItemKind.Subtask, subtask.Id));
-        OpenEditModalForTask(task);
+        OpenTaskDetail(task, subtask.Id, forceTaskExpansion: true);
     }
 }

@@ -11,8 +11,12 @@
 @typeparam TItem
 @typeparam TStatus where TStatus : struct, Enum
 
-<section class="@ColumnCssClass" data-testid="board-column-@Status" aria-labelledby="@HeadingId">
-    <div class="d-flex align-items-center mb-2">
+<section class="@ColumnCssClass" data-testid="board-column-@Status" data-column-status="@Status" aria-labelledby="@HeadingId">
+    <div class="d-flex align-items-center mb-2 kanban-column-header"
+         draggable="true"
+         data-column-drag-handle="@Status"
+         title="Drag header to reorder column">
+        <span class="kanban-column-drag-grip text-muted me-1" aria-hidden="true">&#8942;&#8942;</span>
         @* The <section> above is named by this heading (aria-labelledby), so the heading's text IS
            the column's accessible name. Without the two visually-hidden words that name computes to
            "Backlog 0" — a label and an orphaned number — which is a WORSE name for a screen-reader
@@ -135,6 +139,10 @@
             </div>
         }
     </div>
+    <div class="kanban-column-resizer"
+         data-column-resizer="@Status"
+         title="Drag edge to resize column (double-click to reset)"
+         aria-hidden="true"></div>
 </section>
 
 @code {

@@ -1,3 +1,4 @@
+@using System.Globalization
 @using Microsoft.EntityFrameworkCore
 @inject IDbContextFactory<AppDbContext> DbFactory
 @inject ITaskService TaskService
@@ -84,6 +85,27 @@
                 @* Project-only fields *@
                 @if (EditMode == EditItemType.Project)
                 {
+                    <div class="row g-2 mb-3">
+                        <div class="col-12 col-md-5">
+                            <label class="form-label small text-muted mb-1" for="edit-project-repo-name">Repository</label>
+                            <input id="edit-project-repo-name"
+                                   type="text"
+                                   class="form-control form-control-sm"
+                                   data-testid="edit-project-repo-name"
+                                   placeholder="owner/repo"
+                                   @bind="editRepositoryName" />
+                        </div>
+                        <div class="col-12 col-md-7">
+                            <label class="form-label small text-muted mb-1" for="edit-project-repo-url">Repository URL</label>
+                            <input id="edit-project-repo-url"
+                                   type="url"
+                                   class="form-control form-control-sm"
+                                   data-testid="edit-project-repo-url"
+                                   placeholder="https://github.com/owner/repo"
+                                   @bind="editRepositoryUrl" />
+                        </div>
+                    </div>
+
                     <div class="mb-3">
                         <label class="form-label small text-muted mb-1" for="edit-item-goals">Goals</label>
                         <textarea id="edit-item-goals" class="form-control form-control-sm" rows="3"
@@ -96,6 +118,135 @@
                         <textarea id="edit-item-readme" class="form-control form-control-sm" rows="8"
                                   placeholder="Project documentation (markdown)..."
                                   @bind="editReadme" style="font-family: monospace; font-size: 0.85rem;"></textarea>
+                    </div>
+
+                    <div class="card border bg-light-subtle mb-3" data-testid="project-sync-settings">
+                        <div class="card-header py-2 d-flex align-items-center justify-content-between">
+                            <span class="small fw-semibold">External Tracker Sync Settings</span>
+                            <span class="badge text-bg-secondary">Pull-only safe</span>
+                        </div>
+                        <div class="card-body py-2">
+                            <div class="row g-2 mb-2">
+                                <div class="col-12 col-md-5">
+                                    <label class="form-label small text-muted mb-1" for="edit-project-sync-provider">Sync Provider</label>
+                                    <select id="edit-project-sync-provider"
+                                            class="form-select form-select-sm"
+                                            data-testid="edit-project-sync-provider"
+                                            @bind="editSyncProvider">
+                                        <option value="@ProjectSyncProvider.None">None (Local only)</option>
+                                        <option value="@ProjectSyncProvider.AzureDevOps">Azure DevOps</option>
+                                        <option value="@ProjectSyncProvider.GitHub">GitHub</option>
+                                    </select>
+                                </div>
+                                @if (editSyncProvider != ProjectSyncProvider.None)
+                                {
+                                    <div class="col-12 col-md-7">
+                                        <label class="form-label small text-muted mb-1" for="edit-project-sync-direction">Sync Mode</label>
+                                        <select id="edit-project-sync-direction"
+                                                class="form-select form-select-sm"
+                                                data-testid="edit-project-sync-direction"
+                                                @bind="editSyncDirection">
+                                            <option value="@ProjectSyncDirection.LocalOnly">Sync locally only (Pull from provider — never push)</option>
+                                            <option value="@ProjectSyncDirection.TwoWay">Two-way sync (Pull &amp; Push)</option>
+                                        </select>
+                                    </div>
+                                }
+                            </div>
+
+                            @if (editSyncProvider != ProjectSyncProvider.None)
+                            {
+                                @if (editSyncDirection == ProjectSyncDirection.TwoWay)
+                                {
+                                    <div class="alert alert-warning py-1 px-2 small mb-2" data-testid="edit-project-sync-twoway-note">
+                                        Outbound push to external trackers is not built yet — sync currently runs locally only (pull) without pushing any changes back to Azure DevOps or GitHub.
+                                    </div>
+                                }
+                                else
+                                {
+                                    <div class="text-muted small mb-2" data-testid="edit-project-sync-local-note">
+                                        Pulls external work items locally only. Tickets created locally on this board stay separate and are never synced or pushed.
+                                    </div>
+                                }
+
+                                <div class="row g-2 mb-2">
+                                    <div class="col-12 col-md-6">
+                                        <label class="form-label small text-muted mb-1" for="edit-project-sync-organization">
+                                            @(editSyncProvider == ProjectSyncProvider.AzureDevOps ? "Azure DevOps Organization URL" : "GitHub Owner / Organization")
+                                        </label>
+                                        <input id="edit-project-sync-organization"
+                                               type="text"
+                                               class="form-control form-control-sm"
+                                               data-testid="edit-project-sync-organization"
+                                               placeholder="@(editSyncProvider == ProjectSyncProvider.AzureDevOps ? "https://dev.azure.com/example-org" : "owner")"
+                                               @bind="editSyncOrganization" />
+                                    </div>
+                                    <div class="col-12 col-md-6">
+                                        <label class="form-label small text-muted mb-1" for="edit-project-sync-project">
+                                            @(editSyncProvider == ProjectSyncProvider.AzureDevOps ? "Azure DevOps Project" : "GitHub Repository")
+                                        </label>
+                                        <input id="edit-project-sync-project"
+                                               type="text"
+                                               class="form-control form-control-sm"
+                                               data-testid="edit-project-sync-project"
+                                               placeholder="@(editSyncProvider == ProjectSyncProvider.AzureDevOps ? "sample-project" : "repo-name")"
+                                               @bind="editSyncProject" />
+                                    </div>
+                                </div>
+
+                                <div class="row g-2 align-items-end">
+                                    <div class="col-12 col-md-5">
+                                        <label class="form-label small text-muted mb-1" for="edit-project-sync-assignee">Assignee filter</label>
+                                        <input id="edit-project-sync-assignee"
+                                               type="text"
+                                               class="form-control form-control-sm"
+                                               data-testid="edit-project-sync-assignee"
+                                               placeholder="@(editSyncProvider == ProjectSyncProvider.AzureDevOps ? "@Me or display name" : "username or @Me")"
+                                               @bind="editSyncAssigneeFilter" />
+                                    </div>
+                                    <div class="col-7 col-md-4">
+                                        <div class="form-check mb-1">
+                                            <input id="edit-project-sync-enabled"
+                                                   type="checkbox"
+                                                   class="form-check-input"
+                                                   data-testid="edit-project-sync-enabled"
+                                                   @bind="editSyncEnabled" />
+                                            <label class="form-check-label small" for="edit-project-sync-enabled">Daily / scheduled sync</label>
+                                        </div>
+                                    </div>
+                                    <div class="col-5 col-md-3">
+                                        <label class="form-label small text-muted mb-1" for="edit-project-sync-interval">Interval (hours)</label>
+                                        <input id="edit-project-sync-interval"
+                                               type="number"
+                                               min="1"
+                                               max="168"
+                                               class="form-control form-control-sm"
+                                               data-testid="edit-project-sync-interval"
+                                               disabled="@(!editSyncEnabled)"
+                                               @bind="editSyncIntervalHours" />
+                                    </div>
+                                </div>
+
+                                @if (InitialLastSyncedAtUtc.HasValue || !string.IsNullOrWhiteSpace(InitialLastSyncError))
+                                {
+                                    <div class="mt-2 pt-2 border-top small">
+                                        @if (InitialLastSyncedAtUtc.HasValue)
+                                        {
+                                            <div class="text-muted">
+                                                <strong>Last synced:</strong> @InitialLastSyncedAtUtc.Value.ToLocalTime().ToString("yyyy-MM-dd HH:mm")
+                                                @if (!string.IsNullOrWhiteSpace(InitialLastSyncSummary))
+                                                {
+                                                    <span> — @InitialLastSyncSummary</span>
+                                                }
+                                            </div>
+                                        }
+                                        @if (!string.IsNullOrWhiteSpace(InitialLastSyncError))
+                                        {
+                                            <div class="text-danger mt-1"><strong>Last error:</strong> @InitialLastSyncError</div>
+                                        }
+                                    </div>
+                                }
+                            }
+                        </div>
                     </div>
                 }
 
@@ -156,9 +307,21 @@
                         </div>
                     </div>
 
-                    <div class="mb-3">
-                        <label class="form-label small text-muted mb-1" for="edit-item-assignee">Assignee</label>
-                        <input id="edit-item-assignee" type="text" class="form-control form-control-sm" placeholder="Unassigned" @bind="editAssignee" />
+                    <div class="row mb-3">
+                        <div class="col-7">
+                            <label class="form-label small text-muted mb-1" for="edit-item-assignee">Assignee</label>
+                            <input id="edit-item-assignee" type="text" class="form-control form-control-sm" placeholder="Unassigned" @bind="editAssignee" />
+                        </div>
+                        <div class="col-5">
+                            <label class="form-label small text-muted mb-1" for="edit-item-completion-order">Completion Order</label>
+                            <input id="edit-item-completion-order"
+                                   type="number"
+                                   step="any"
+                                   class="form-control form-control-sm"
+                                   placeholder="Auto (dep order)"
+                                   data-testid="edit-item-completion-order"
+                                   @bind="editCompletionOrder" />
+                        </div>
                     </div>
 
                     @* Subtasks as cards *@
@@ -274,11 +437,24 @@
     [Parameter] public string? InitialDescription { get; set; }
     [Parameter] public string? InitialGoals { get; set; }
     [Parameter] public string? InitialReadme { get; set; }
+    [Parameter] public string? InitialRepositoryName { get; set; }
+    [Parameter] public string? InitialRepositoryUrl { get; set; }
+    [Parameter] public ProjectSyncProvider InitialSyncProvider { get; set; } = ProjectSyncProvider.None;
+    [Parameter] public ProjectSyncDirection InitialSyncDirection { get; set; } = ProjectSyncDirection.LocalOnly;
+    [Parameter] public bool InitialSyncEnabled { get; set; }
+    [Parameter] public int InitialSyncIntervalHours { get; set; } = 24;
+    [Parameter] public string? InitialSyncOrganization { get; set; }
+    [Parameter] public string? InitialSyncProject { get; set; }
+    [Parameter] public string? InitialSyncAssigneeFilter { get; set; }
+    [Parameter] public DateTime? InitialLastSyncedAtUtc { get; set; }
+    [Parameter] public string? InitialLastSyncSummary { get; set; }
+    [Parameter] public string? InitialLastSyncError { get; set; }
     [Parameter] public int? InitialParentFeatureId { get; set; }
     [Parameter] public int? InitialFeatureId { get; set; }
     [Parameter] public int? InitialStatus { get; set; }
     [Parameter] public int? InitialPriority { get; set; }
     [Parameter] public string? InitialAssignee { get; set; }
+    [Parameter] public double? InitialCompletionOrder { get; set; }
     [Parameter] public IReadOnlyList<ExternalWorkItemLink>? InitialExternalLinks { get; set; }
 
     [Parameter] public EventCallback OnClose { get; set; }
@@ -288,6 +464,15 @@
     private string? editDescription;
     private string? editGoals;
     private string? editReadme;
+    private string? editRepositoryName;
+    private string? editRepositoryUrl;
+    private ProjectSyncProvider editSyncProvider;
+    private ProjectSyncDirection editSyncDirection;
+    private bool editSyncEnabled;
+    private int editSyncIntervalHours = 24;
+    private string? editSyncOrganization;
+    private string? editSyncProject;
+    private string? editSyncAssigneeFilter;
 
     // Bumped only on a fresh open / a switch to a different item, which is what returns
     // EditableMarkdown to read mode (#357). Never on an ordinary re-render: the field raises
@@ -304,6 +489,7 @@
     private int editStatus;
     private int editPriority;
     private string? editAssignee;
+    private string? editCompletionOrder;
     private string? errorMessage;
 
     // Task subtasks + comments
@@ -339,11 +525,21 @@
             editDescription = InitialDescription;
             editGoals = InitialGoals;
             editReadme = InitialReadme;
+            editRepositoryName = InitialRepositoryName;
+            editRepositoryUrl = InitialRepositoryUrl;
+            editSyncProvider = InitialSyncProvider;
+            editSyncDirection = InitialSyncDirection;
+            editSyncEnabled = InitialSyncEnabled;
+            editSyncIntervalHours = InitialSyncIntervalHours > 0 ? InitialSyncIntervalHours : 24;
+            editSyncOrganization = InitialSyncOrganization;
+            editSyncProject = InitialSyncProject;
+            editSyncAssigneeFilter = InitialSyncAssigneeFilter;
             editParentFeatureId = InitialParentFeatureId ?? 0;
             editFeatureId = InitialFeatureId ?? 0;
             editStatus = InitialStatus ?? 0;
             editPriority = InitialPriority ?? 0;
             editAssignee = InitialAssignee;
+            editCompletionOrder = InitialCompletionOrder?.ToString("G", CultureInfo.InvariantCulture);
             errorMessage = null;
             newCommentText = null;
             taskSubtasks = [];
@@ -510,10 +706,44 @@
                 case EditItemType.Project:
                     var project = await db.Projects.FindAsync(EditProjectId);
                     if (project is null) { errorMessage = "Project not found."; return; }
+                    if (editSyncProvider != ProjectSyncProvider.None)
+                    {
+                        if (string.IsNullOrWhiteSpace(editSyncOrganization) || string.IsNullOrWhiteSpace(editSyncProject))
+                        {
+                            errorMessage = "Organization and Project / Repository are required when a sync provider is selected.";
+                            return;
+                        }
+                        if (editSyncIntervalHours < 1 || editSyncIntervalHours > 168)
+                        {
+                            errorMessage = "Sync interval must be between 1 and 168 hours.";
+                            return;
+                        }
+                    }
+
+                    if (!ProjectRepositoryHelper.TryNormalizeName(editRepositoryName, out var normalizedRepoName, out var repoNameErr))
+                    {
+                        errorMessage = repoNameErr;
+                        return;
+                    }
+                    if (!ProjectRepositoryHelper.TryNormalizeUrl(editRepositoryUrl, out var normalizedRepoUrl, out var repoUrlErr))
+                    {
+                        errorMessage = repoUrlErr;
+                        return;
+                    }
+
                     project.Name = editName.Trim();
                     project.Description = string.IsNullOrWhiteSpace(editDescription) ? null : editDescription.Trim();
                     project.Goals = string.IsNullOrWhiteSpace(editGoals) ? null : editGoals.Trim();
                     project.Readme = string.IsNullOrWhiteSpace(editReadme) ? null : editReadme.Trim();
+                    project.RepositoryName = normalizedRepoName;
+                    project.RepositoryUrl = normalizedRepoUrl;
+                    project.SyncProvider = editSyncProvider;
+                    project.SyncDirection = editSyncDirection;
+                    project.SyncEnabled = editSyncProvider != ProjectSyncProvider.None && editSyncEnabled;
+                    project.SyncIntervalHours = editSyncIntervalHours > 0 ? Math.Clamp(editSyncIntervalHours, 1, 168) : 24;
+                    project.SyncOrganization = string.IsNullOrWhiteSpace(editSyncOrganization) ? null : editSyncOrganization.Trim();
+                    project.SyncProject = string.IsNullOrWhiteSpace(editSyncProject) ? null : editSyncProject.Trim();
+                    project.SyncAssigneeFilter = string.IsNullOrWhiteSpace(editSyncAssigneeFilter) ? null : editSyncAssigneeFilter.Trim();
                     project.UpdatedAt = DateTime.UtcNow;
                     break;
 
@@ -535,6 +765,22 @@
 
                 case EditItemType.Task:
                     if (EditTaskId is null) return;
+                    double? parsedCompletionOrder = null;
+                    var clearCompletionOrder = false;
+                    if (string.IsNullOrWhiteSpace(editCompletionOrder))
+                    {
+                        clearCompletionOrder = InitialCompletionOrder.HasValue;
+                    }
+                    else if (double.TryParse(editCompletionOrder.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed)
+                             && double.IsFinite(parsed))
+                    {
+                        parsedCompletionOrder = parsed;
+                    }
+                    else
+                    {
+                        errorMessage = "Completion order must be a finite number.";
+                        return;
+                    }
                     // Route the task edit through ITaskService so every field change emits
                     // the same TaskUpdated / TaskStatusChanged audit events (and StatusChange
                     // comment) as the REST/MCP surfaces — instead of a silent SaveChanges
@@ -544,7 +790,9 @@
                         Description: editDescription,
                         Status: (WorkStatus)editStatus,
                         Priority: (TaskPriority)editPriority,
-                        Assignee: editAssignee), actor: "User");
+                        Assignee: editAssignee,
+                        CompletionOrder: parsedCompletionOrder,
+                        ClearCompletionOrder: clearCompletionOrder), actor: "User");
                     // Feature moves are a separate audit concern (TaskFeatureChanged) with a
                     // cross-project guard; no-op when the feature is unchanged.
                     await TaskService.ReassignToFeatureAsync(EditTaskId.Value, editFeatureId, actor: "User");

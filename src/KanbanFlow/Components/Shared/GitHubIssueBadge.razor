@@ -1,15 +1,15 @@
-@if (Issue is not null)
+@if (WorkItem is not null)
 {
     <a class="@CssClass"
-       href="@Issue.Url"
+       href="@WorkItem.Url"
        target="_blank"
        tabindex="0"
        rel="noopener noreferrer"
-       title="@($"GitHub issue {Issue.RepositoryOwner}/{Issue.RepositoryName}#{Issue.Number}")"
-       aria-label="@($"Open GitHub issue #{Issue.Number} for {Issue.RepositoryOwner}/{Issue.RepositoryName} in a new tab")"
+       title="@WorkItem.Tooltip"
+       aria-label="@WorkItem.AriaLabel"
        data-testid="@TestId"
        @onclick:stopPropagation="true"
-       @onkeydown:stopPropagation="true">#@Issue.Number</a>
+       @onkeydown:stopPropagation="true">@WorkItem.Label</a>
 }
 
 @code {
@@ -22,7 +22,11 @@
     [Parameter] public string? TestId { get; set; }
 
     private GitHubIssueReference? Issue;
+    private ExternalWorkItemReference? WorkItem;
 
-    protected override void OnParametersSet() =>
+    protected override void OnParametersSet()
+    {
         Issue = ExternalWorkItemPresentation.FindActiveGitHubIssue(Links, Description);
+        WorkItem = ExternalWorkItemPresentation.FindActiveExternalWorkItem(Links, Description);
+    }
 }

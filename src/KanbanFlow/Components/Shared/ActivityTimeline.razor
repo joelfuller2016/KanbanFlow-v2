@@ -36,6 +36,18 @@
                 <span class="kf-chip-count">@chip.Count</span>
             </button>
         }
+        @if (visibleEntries.Count > 0)
+        {
+            var allCollapsed = AreAllVisibleEntriesCollapsed();
+            <button type="button"
+                    class="kf-chip kf-timeline-collapse-all-btn ms-auto"
+                    data-testid="activity-collapse-all-toggle"
+                    aria-pressed="@(allCollapsed ? "true" : "false")"
+                    title="@(allCollapsed ? "Expand all visible items" : "Collapse all visible items")"
+                    @onclick="ToggleAllVisibleCollapsed">
+                @(allCollapsed ? "Expand all" : "Collapse all")
+            </button>
+        }
     </div>
 
     @if (loadFailed)
@@ -58,6 +70,10 @@
         <ol class="kf-timeline" data-testid="activity-timeline-list">
             @foreach (var entry in visibleEntries)
             {
+                var entryKey = (entry.FromComment, entry.SourceId);
+                var isItemCollapsed = collapsedEntryKeys.Contains(entryKey);
+                var previewText = isItemCollapsed ? ActivityTimelineBuilder.CollapsedPreview(entry) : string.Empty;
+
                 @* @key is IDENTITY, not decoration. This list REORDERS — a filter chip, the fold
                    toggle, an optimistically appended comment and an audit refresh all rebuild it.
                    Diffing by position then patches a row in place when the row at that index has
@@ -65,8 +81,8 @@
                    onto history they do not belong to. `SourceId` alone is not unique across the
                    two sources (a comment id and an event id collide), so `FromComment` is part of
                    the key. #299 is the same class of bug on the board. *@
-                <li class="kf-timeline-item kf-tl-@entry.Tone"
-                    @key="(entry.FromComment, entry.SourceId)"
+                <li class="kf-timeline-item kf-tl-@entry.Tone @(isItemCollapsed ? "is-collapsed" : null)"
+                    @key="entryKey"
                     data-testid="activity-timeline-entry"
                     data-kind="@entry.Kind"
                     data-tone="@entry.Tone">
@@ -79,66 +95,85 @@
 
                     <div class="kf-timeline-body">
                         <div class="kf-timeline-head">
-                            <span class="kf-timeline-badge">@entry.Badge</span>
-                            <span class="kf-timeline-actor">@(entry.Actor ?? "System")</span>
-                            @* Local time on the face, absolute UTC on hover — one clock, #306.
-                               Formatting is delegated to the pure model so the zone handling is
-                               unit-testable and identical on both surfaces; a `.ToLocalTime()`
-                               written inline here would be a second, untested clock. *@
-                            <time class="kf-timeline-when"
-                                  datetime="@ActivityTimelineBuilder.FormatMachine(entry.CreatedAtUtc)"
-                                  title="@ActivityTimelineBuilder.FormatTooltip(entry.CreatedAtUtc)">
-                                @ActivityTimelineBuilder.Relative(entry.CreatedAtUtc, nowUtc)
-                            </time>
+                            <button type="button"
+                                    class="kf-timeline-head-toggle"
+                                    data-testid="activity-entry-toggle"
+                                    aria-expanded="@(!isItemCollapsed ? "true" : "false")"
+                                    title="@(isItemCollapsed ? "Expand item details" : "Collapse item details")"
+                                    @onclick="() => ToggleEntryCollapsed(entryKey)">
+                                <svg class="kf-timeline-item-chevron" width="10" height="10" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                                    <path fill-rule="evenodd" d="M1.646 4.646a.5.5 0 0 1 .708 0L8 10.293l5.646-5.647a.5.5 0 0 1 .708.708l-6 6a.5.5 0 0 1-.708 0l-6-6a.5.5 0 0 1 0-.708"/>
+                                </svg>
+                                <span class="kf-timeline-badge">@entry.Badge</span>
+                                <span class="kf-timeline-actor">@(entry.Actor ?? "System")</span>
+                                @if (isItemCollapsed && !string.IsNullOrWhiteSpace(previewText))
+                                {
+                                    <span class="kf-timeline-collapsed-preview" data-testid="activity-entry-preview">@previewText</span>
+                                }
+                                @* Local time on the face, absolute UTC on hover — one clock, #306.
+                                   Formatting is delegated to the pure model so the zone handling is
+                                   unit-testable and identical on both surfaces; a `.ToLocalTime()`
+                                   written inline here would be a second, untested clock. *@
+                                <time class="kf-timeline-when"
+                                      datetime="@ActivityTimelineBuilder.FormatMachine(entry.CreatedAtUtc)"
+                                      title="@ActivityTimelineBuilder.FormatTooltip(entry.CreatedAtUtc)">
+                                    @ActivityTimelineBuilder.Relative(entry.CreatedAtUtc, nowUtc)
+                                </time>
+                            </button>
                         </div>
 
-                        @if (entry.Subject is not null)
+                        @if (!isItemCollapsed)
                         {
-                            <div class="text-muted small" data-testid="activity-timeline-subject">@entry.Subject</div>
-                        }
-                        @if (entry.Changes.Count > 0)
-                        {
-                            <ul class="kf-timeline-changes" data-testid="activity-timeline-changes">
-                                @foreach (var change in entry.Changes)
+                            <div class="kf-timeline-entry-content" data-testid="activity-entry-content">
+                                @if (entry.Subject is not null)
                                 {
-                                    <li data-testid="activity-timeline-change">
-                                        <span class="kf-change-label">@change.Label</span>
-                                        <span class="kf-change-before">@change.Before</span>
-                                        <span class="kf-change-arrow" aria-hidden="true">→</span>
-                                        <span class="visually-hidden">changed to</span>
-                                        <span class="kf-change-after">@change.After</span>
-                                    </li>
+                                    <div class="text-muted small" data-testid="activity-timeline-subject">@entry.Subject</div>
                                 }
-                            </ul>
-                        }
-                        else if (entry.Markdown is not null)
-                        {
-                            @* Comment bodies are markdown; MarkdownContent renders + sanitises. *@
-                            <div class="task-comment-body small">
-                                <MarkdownContent Markdown="@entry.Markdown" />
+                                @if (entry.Changes.Count > 0)
+                                {
+                                    <ul class="kf-timeline-changes" data-testid="activity-timeline-changes">
+                                        @foreach (var change in entry.Changes)
+                                        {
+                                            <li data-testid="activity-timeline-change">
+                                                <span class="kf-change-label">@change.Label</span>
+                                                <span class="kf-change-before">@change.Before</span>
+                                                <span class="kf-change-arrow" aria-hidden="true">→</span>
+                                                <span class="visually-hidden">changed to</span>
+                                                <span class="kf-change-after">@change.After</span>
+                                            </li>
+                                        }
+                                    </ul>
+                                }
+                                else if (entry.Markdown is not null)
+                                {
+                                    @* Comment bodies are markdown; MarkdownContent renders + sanitises. *@
+                                    <div class="task-comment-body small">
+                                        <MarkdownContent Markdown="@entry.Markdown" />
+                                    </div>
+                                }
+                                else if (!string.IsNullOrWhiteSpace(entry.Headline))
+                                {
+                                    @* No derivable diff (create/delete carry only one side) — the audit
+                                       message is the fallback, exactly as recorded. *@
+                                    <div class="kf-timeline-headline">@entry.Headline</div>
+                                }
+                                @if (entry.BeforeDetails is not null || entry.AfterDetails is not null)
+                                {
+                                    <details class="small mt-1" data-testid="activity-saved-details">
+                                        <summary aria-label="Saved details for @entry.Subject, @entry.Badge, event @entry.SourceId">Saved details</summary>
+                                        @if (entry.BeforeDetails is not null)
+                                        {
+                                            <div class="fw-semibold">Before</div>
+                                            <pre class="small text-wrap">@entry.BeforeDetails</pre>
+                                        }
+                                        @if (entry.AfterDetails is not null)
+                                        {
+                                            <div class="fw-semibold">After</div>
+                                            <pre class="small text-wrap">@entry.AfterDetails</pre>
+                                        }
+                                    </details>
+                                }
                             </div>
-                        }
-                        else if (!string.IsNullOrWhiteSpace(entry.Headline))
-                        {
-                            @* No derivable diff (create/delete carry only one side) — the audit
-                               message is the fallback, exactly as recorded. *@
-                            <div class="kf-timeline-headline">@entry.Headline</div>
-                        }
-                        @if (entry.BeforeDetails is not null || entry.AfterDetails is not null)
-                        {
-                            <details class="small mt-1" data-testid="activity-saved-details">
-                                <summary aria-label="Saved details for @entry.Subject, @entry.Badge, event @entry.SourceId">Saved details</summary>
-                                @if (entry.BeforeDetails is not null)
-                                {
-                                    <div class="fw-semibold">Before</div>
-                                    <pre class="small text-wrap">@entry.BeforeDetails</pre>
-                                }
-                                @if (entry.AfterDetails is not null)
-                                {
-                                    <div class="fw-semibold">After</div>
-                                    <pre class="small text-wrap">@entry.AfterDetails</pre>
-                                }
-                            </details>
                         }
                     </div>
                 </li>
@@ -201,6 +236,7 @@
     private List<ActivityEvent> events = [];
     private List<TimelineEntry> allEntries = [];
     private List<TimelineEntry> visibleEntries = [];
+    private readonly HashSet<(bool FromComment, int SourceId)> collapsedEntryKeys = [];
     private int allFiltered;
     private bool expanded;
     private bool loadFailed;
@@ -241,6 +277,7 @@
             {
                 eventLimit = EventPageSize;
                 expanded = false;
+                collapsedEntryKeys.Clear();
             }
 
             loadedScope = scope;
@@ -375,6 +412,28 @@
     {
         expanded = !expanded;
         Rebuild();
+    }
+
+    private void ToggleEntryCollapsed((bool FromComment, int SourceId) key)
+    {
+        if (!collapsedEntryKeys.Remove(key))
+            collapsedEntryKeys.Add(key);
+    }
+
+    private bool AreAllVisibleEntriesCollapsed() =>
+        visibleEntries.Count > 0 && visibleEntries.All(e => collapsedEntryKeys.Contains((e.FromComment, e.SourceId)));
+
+    private void ToggleAllVisibleCollapsed()
+    {
+        var collapseAll = !AreAllVisibleEntriesCollapsed();
+        foreach (var entry in visibleEntries)
+        {
+            var key = (entry.FromComment, entry.SourceId);
+            if (collapseAll)
+                collapsedEntryKeys.Add(key);
+            else
+                collapsedEntryKeys.Remove(key);
+        }
     }
 
     // Inline SVG (16×16) — no icon font is loaded, and these must survive offline.

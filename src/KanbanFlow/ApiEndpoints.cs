@@ -1,4 +1,5 @@
 using KanbanFlow.Services;
+using KanbanFlow.Services.ExternalSync;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using KanbanFlow.Data;
@@ -14,6 +15,7 @@ public static class ApiEndpoints
     public static WebApplication MapApiEndpoints(this WebApplication app)
     {
         app.MapProjectEndpoints();
+        app.MapProjectVelocityEndpoints();
         app.MapFeatureEndpoints();
         app.MapTaskEndpoints();
         app.MapExternalWorkItemEndpoints();
@@ -61,6 +63,21 @@ public static class ApiEndpoints
                     p.Description,
                     p.Goals,
                     p.Readme,
+                    p.LocalDocsRootPath,
+                    p.RepositoryName,
+                    p.RepositoryUrl,
+                    p.SyncProvider,
+                    p.SyncDirection,
+                    p.SyncEnabled,
+                    p.SyncIntervalHours,
+                    p.SyncOrganization,
+                    p.SyncProject,
+                    p.SyncAssigneeFilter,
+                    p.LastSyncedAtUtc,
+                    p.LastSyncSummary,
+                    p.LastSyncError,
+                    p.TargetVelocityPointsPerDay,
+                    p.IncludeWeekendsInForecast,
                     p.CreatedAt,
                     p.UpdatedAt,
                     Features = p.Features.OrderBy(f => f.SortOrder).Select(f => new
@@ -113,6 +130,21 @@ public static class ApiEndpoints
                 project.Description,
                 project.Goals,
                 project.Readme,
+                project.LocalDocsRootPath,
+                project.RepositoryName,
+                project.RepositoryUrl,
+                SyncProvider = project.SyncProvider.ToString(),
+                SyncDirection = project.SyncDirection.ToString(),
+                project.SyncEnabled,
+                project.SyncIntervalHours,
+                project.SyncOrganization,
+                project.SyncProject,
+                project.SyncAssigneeFilter,
+                project.LastSyncedAtUtc,
+                project.LastSyncSummary,
+                project.LastSyncError,
+                project.TargetVelocityPointsPerDay,
+                project.IncludeWeekendsInForecast,
                 project.CreatedAt,
                 project.UpdatedAt,
                 Progress = progress.Project,
@@ -156,6 +188,7 @@ public static class ApiEndpoints
                 .Include(p => p.Requirements)
                     .ThenInclude(r => r.TaskItem)
                 .Include(p => p.TaskDependencies)
+                .Include(p => p.Documents)
                 .AsSplitQuery()
                 .AsNoTracking()
                 .FirstOrDefaultAsync(p => p.Id == id, ct);
@@ -246,6 +279,7 @@ public static class ApiEndpoints
                 {
                     task.Id,
                     task.FeatureId,
+                    task.ParentTaskId,
                     FeatureName = feature.Name,
                     task.Name,
                     task.Description,
@@ -255,6 +289,8 @@ public static class ApiEndpoints
                     task.ClaimedBy,
                     task.ClaimedAt,
                     task.SortOrder,
+                    task.CompletionOrder,
+                    task.StoryPoints,
                     task.CreatedAt,
                     task.UpdatedAt,
                     task.CompletedAt,
@@ -332,6 +368,10 @@ public static class ApiEndpoints
                     project.Description,
                     project.Goals,
                     project.Readme,
+                    project.RepositoryName,
+                    project.RepositoryUrl,
+                    project.TargetVelocityPointsPerDay,
+                    project.IncludeWeekendsInForecast,
                     project.CreatedAt,
                     project.UpdatedAt
                 },
@@ -370,7 +410,25 @@ public static class ApiEndpoints
                     .Where(f => f.ParentFeatureId == null)
                     .OrderBy(f => f.SortOrder)
                     .Select(MapFeatureContext),
-                Tasks = allTasks.Select(x => MapTaskContext(x.Task, x.Feature))
+                Tasks = allTasks.Select(x => MapTaskContext(x.Task, x.Feature)),
+                Documents = project.Documents
+                    .OrderByDescending(d => d.IsPinned)
+                    .ThenBy(d => d.SortOrder)
+                    .ThenBy(d => d.Title)
+                    .ThenBy(d => d.Id)
+                    .Select(d => new
+                    {
+                        d.Id,
+                        d.ParentDocumentId,
+                        d.IsFolder,
+                        d.Title,
+                        d.Category,
+                        d.IsPinned,
+                        d.SortOrder,
+                        d.UpdatedBy,
+                        d.CreatedAt,
+                        d.UpdatedAt
+                    })
             });
         });
 
@@ -478,17 +536,59 @@ public static class ApiEndpoints
         });
 
         // POST /api/projects — create
-        app.MapPost("/api/projects", async (ProjectDto dto, AppDbContext db, CancellationToken ct) =>
+        app.MapPost("/api/projects", async (ProjectDto dto, IConfiguration config, AppDbContext db, CancellationToken ct) =>
         {
             if (string.IsNullOrWhiteSpace(dto.Name))
                 return Results.UnprocessableEntity(new { message = "Name is required." });
+
+            if (!TryParseSyncProvider(dto.SyncProvider, out var syncProvider, out var syncErr)
+                || !TryParseSyncDirection(dto.SyncDirection, out var syncDirection, out syncErr))
+            {
+                return Results.UnprocessableEntity(new { message = syncErr });
+            }
+
+            if (dto.SyncIntervalHours is < 1 or > 168)
+                return Results.UnprocessableEntity(new { message = "SyncIntervalHours must be between 1 and 168." });
+
+            if (dto.TargetVelocityPointsPerDay is { } postTv && (!double.IsFinite(postTv) || postTv <= 0 || postTv > 500))
+                return Results.UnprocessableEntity(new { message = "TargetVelocityPointsPerDay must be a finite positive number <= 500." });
+
+            if (!TryNormalizeLocalDocsRootPath(dto.LocalDocsRootPath, config, out var resolvedDocsRoot, out var docsRootErr))
+                return Results.UnprocessableEntity(new { message = docsRootErr });
+
+            if (!ProjectRepositoryHelper.TryNormalizeName(dto.RepositoryName, out var resolvedRepoName, out var repoNameErr))
+                return Results.UnprocessableEntity(new { message = repoNameErr });
+
+            if (!ProjectRepositoryHelper.TryNormalizeUrl(dto.RepositoryUrl, out var resolvedRepoUrl, out var repoUrlErr))
+                return Results.UnprocessableEntity(new { message = repoUrlErr });
+
+            var resolvedProvider = syncProvider ?? ProjectSyncProvider.None;
+            var resolvedOrg = NormalizeOptionalString(dto.SyncOrganization);
+            var resolvedSyncProject = NormalizeOptionalString(dto.SyncProject);
+            if (resolvedProvider != ProjectSyncProvider.None && dto.SyncEnabled == true
+                && (resolvedOrg is null || resolvedSyncProject is null))
+            {
+                return Results.UnprocessableEntity(new { message = "SyncOrganization and SyncProject are required when SyncEnabled is true." });
+            }
 
             var project = new Project
             {
                 Name = dto.Name.Trim(),
                 Description = dto.Description?.Trim(),
                 Goals = dto.Goals?.Trim(),
-                Readme = dto.Readme?.Trim()
+                Readme = dto.Readme?.Trim(),
+                LocalDocsRootPath = resolvedDocsRoot,
+                RepositoryName = resolvedRepoName,
+                RepositoryUrl = resolvedRepoUrl,
+                SyncProvider = resolvedProvider,
+                SyncDirection = syncDirection ?? ProjectSyncDirection.LocalOnly,
+                SyncEnabled = dto.SyncEnabled ?? false,
+                SyncIntervalHours = dto.SyncIntervalHours ?? 24,
+                SyncOrganization = resolvedOrg,
+                SyncProject = resolvedSyncProject,
+                SyncAssigneeFilter = NormalizeOptionalString(dto.SyncAssigneeFilter),
+                TargetVelocityPointsPerDay = dto.TargetVelocityPointsPerDay,
+                IncludeWeekendsInForecast = dto.IncludeWeekendsInForecast ?? false
             };
 
             db.Projects.Add(project);
@@ -501,13 +601,28 @@ public static class ApiEndpoints
                 project.Description,
                 project.Goals,
                 project.Readme,
+                project.LocalDocsRootPath,
+                project.RepositoryName,
+                project.RepositoryUrl,
+                SyncProvider = project.SyncProvider.ToString(),
+                SyncDirection = project.SyncDirection.ToString(),
+                project.SyncEnabled,
+                project.SyncIntervalHours,
+                project.SyncOrganization,
+                project.SyncProject,
+                project.SyncAssigneeFilter,
+                project.LastSyncedAtUtc,
+                project.LastSyncSummary,
+                project.LastSyncError,
+                project.TargetVelocityPointsPerDay,
+                project.IncludeWeekendsInForecast,
                 project.CreatedAt,
                 project.UpdatedAt
             });
         });
 
         // PUT /api/projects/{id} — update
-        app.MapPut("/api/projects/{id:int}", async (int id, ProjectDto dto, AppDbContext db, CancellationToken ct) =>
+        app.MapPut("/api/projects/{id:int}", async (int id, ProjectDto dto, IConfiguration config, AppDbContext db, CancellationToken ct) =>
         {
             var project = await db.Projects.FindAsync([id], ct);
             if (project is null)
@@ -515,6 +630,34 @@ public static class ApiEndpoints
 
             if (string.IsNullOrWhiteSpace(dto.Name))
                 return Results.UnprocessableEntity(new { message = "Name is required." });
+
+            if (!TryParseSyncProvider(dto.SyncProvider, out var parsedProvider, out var syncErr)
+                || !TryParseSyncDirection(dto.SyncDirection, out var parsedDirection, out syncErr))
+            {
+                return Results.UnprocessableEntity(new { message = syncErr });
+            }
+
+            if (dto.SyncIntervalHours is < 1 or > 168)
+                return Results.UnprocessableEntity(new { message = "SyncIntervalHours must be between 1 and 168." });
+
+            if (dto.TargetVelocityPointsPerDay is { } putTv && (!double.IsFinite(putTv) || putTv <= 0 || putTv > 500))
+                return Results.UnprocessableEntity(new { message = "TargetVelocityPointsPerDay must be a finite positive number <= 500." });
+
+            if (!TryNormalizeLocalDocsRootPath(dto.LocalDocsRootPath, config, out var resolvedDocsRoot, out var docsRootErr))
+                return Results.UnprocessableEntity(new { message = docsRootErr });
+
+            if (!ProjectRepositoryHelper.TryNormalizeName(dto.RepositoryName, out var resolvedRepoName, out var repoNameErr))
+                return Results.UnprocessableEntity(new { message = repoNameErr });
+
+            if (!ProjectRepositoryHelper.TryNormalizeUrl(dto.RepositoryUrl, out var resolvedRepoUrl, out var repoUrlErr))
+                return Results.UnprocessableEntity(new { message = repoUrlErr });
+
+            var nextProvider = parsedProvider ?? project.SyncProvider;
+            var nextEnabled = dto.SyncEnabled ?? project.SyncEnabled;
+            var nextOrg = dto.SyncOrganization is not null ? NormalizeOptionalString(dto.SyncOrganization) : project.SyncOrganization;
+            var nextSyncProject = dto.SyncProject is not null ? NormalizeOptionalString(dto.SyncProject) : project.SyncProject;
+            if (nextProvider != ProjectSyncProvider.None && nextEnabled && (nextOrg is null || nextSyncProject is null))
+                return Results.UnprocessableEntity(new { message = "SyncOrganization and SyncProject are required when SyncEnabled is true." });
 
             // Partial update: only overwrite a field the caller actually sent. An omitted field arrives
             // as null and MUST be left untouched (otherwise an MCP rename that sends only `name` would
@@ -539,6 +682,45 @@ public static class ApiEndpoints
                 var next = string.IsNullOrWhiteSpace(dto.Readme) ? null : dto.Readme.Trim();
                 if (!string.Equals(project.Readme, next, StringComparison.Ordinal)) { project.Readme = next; changed = true; }
             }
+            if (dto.LocalDocsRootPath is not null
+                && !string.Equals(project.LocalDocsRootPath, resolvedDocsRoot, StringComparison.Ordinal))
+            {
+                project.LocalDocsRootPath = resolvedDocsRoot;
+                changed = true;
+            }
+            if (dto.RepositoryName is not null
+                && !string.Equals(project.RepositoryName, resolvedRepoName, StringComparison.Ordinal))
+            {
+                project.RepositoryName = resolvedRepoName;
+                changed = true;
+            }
+            if (dto.RepositoryUrl is not null
+                && !string.Equals(project.RepositoryUrl, resolvedRepoUrl, StringComparison.Ordinal))
+            {
+                project.RepositoryUrl = resolvedRepoUrl;
+                changed = true;
+            }
+            if (parsedProvider.HasValue && project.SyncProvider != parsedProvider.Value) { project.SyncProvider = parsedProvider.Value; changed = true; }
+            if (parsedDirection.HasValue && project.SyncDirection != parsedDirection.Value) { project.SyncDirection = parsedDirection.Value; changed = true; }
+            if (dto.SyncEnabled.HasValue && project.SyncEnabled != dto.SyncEnabled.Value) { project.SyncEnabled = dto.SyncEnabled.Value; changed = true; }
+            if (dto.SyncIntervalHours.HasValue && project.SyncIntervalHours != dto.SyncIntervalHours.Value) { project.SyncIntervalHours = dto.SyncIntervalHours.Value; changed = true; }
+            if (dto.SyncOrganization is not null && !string.Equals(project.SyncOrganization, nextOrg, StringComparison.Ordinal)) { project.SyncOrganization = nextOrg; changed = true; }
+            if (dto.SyncProject is not null && !string.Equals(project.SyncProject, nextSyncProject, StringComparison.Ordinal)) { project.SyncProject = nextSyncProject; changed = true; }
+            if (dto.SyncAssigneeFilter is not null)
+            {
+                var nextAssigneeFilter = NormalizeOptionalString(dto.SyncAssigneeFilter);
+                if (!string.Equals(project.SyncAssigneeFilter, nextAssigneeFilter, StringComparison.Ordinal)) { project.SyncAssigneeFilter = nextAssigneeFilter; changed = true; }
+            }
+            if (dto.TargetVelocityPointsPerDay is { } nextTv && project.TargetVelocityPointsPerDay != nextTv)
+            {
+                project.TargetVelocityPointsPerDay = nextTv;
+                changed = true;
+            }
+            if (dto.IncludeWeekendsInForecast is bool nextWk && project.IncludeWeekendsInForecast != nextWk)
+            {
+                project.IncludeWeekendsInForecast = nextWk;
+                changed = true;
+            }
             if (changed) project.UpdatedAt = DateTime.UtcNow;
 
             await db.SaveChangesWithAuditAsync(ct: ct);
@@ -550,9 +732,712 @@ public static class ApiEndpoints
                 project.Description,
                 project.Goals,
                 project.Readme,
+                project.LocalDocsRootPath,
+                project.RepositoryName,
+                project.RepositoryUrl,
+                SyncProvider = project.SyncProvider.ToString(),
+                SyncDirection = project.SyncDirection.ToString(),
+                project.SyncEnabled,
+                project.SyncIntervalHours,
+                project.SyncOrganization,
+                project.SyncProject,
+                project.SyncAssigneeFilter,
+                project.LastSyncedAtUtc,
+                project.LastSyncSummary,
+                project.LastSyncError,
+                project.TargetVelocityPointsPerDay,
+                project.IncludeWeekendsInForecast,
                 project.CreatedAt,
                 project.UpdatedAt
             });
+        });
+
+        // POST /api/projects/{id}/sync — pull remote tracker items into local board (never pushes outbound)
+        app.MapPost("/api/projects/{id:int}/sync", async (int id, HttpContext http, IProjectSyncService syncService, CancellationToken ct) =>
+        {
+            var actor = http.Request.Headers["X-KanbanFlow-Actor"].FirstOrDefault()?.Trim() is { Length: > 0 } h ? h : "api";
+            try
+            {
+                var result = await syncService.SyncProjectAsync(id, actor, ct);
+                return result.Succeeded
+                    ? Results.Ok(result)
+                    : Results.Json(result, statusCode: StatusCodes.Status502BadGateway);
+            }
+            catch (ProjectNotFoundException ex)
+            {
+                return Results.NotFound(new { message = ex.Message });
+            }
+            catch (ValidationException ex)
+            {
+                return Results.UnprocessableEntity(new { message = ex.Message });
+            }
+        });
+
+        // GET /api/attachments/{id} — serve stored task attachments (with HTTP range support for video)
+        app.MapGet("/api/attachments/{id:int}", async (
+            int id,
+            bool? download,
+            AppDbContext db,
+            [Microsoft.AspNetCore.Mvc.FromServices] Services.ExternalSync.TaskAttachmentStorage attachmentStorage,
+            CancellationToken ct) =>
+        {
+            var att = await db.TaskAttachments
+                .AsNoTracking()
+                .FirstOrDefaultAsync(a => a.Id == id, ct);
+
+            if (att is null)
+                return Results.NotFound(new { message = $"Attachment {id} not found." });
+
+            if (Services.TaskResourceService.IsLinkAttachment(att))
+            {
+                if (!Services.ProjectRepositoryHelper.TryNormalizeUrl(att.SourceUrl, out var safeUrl, out _)
+                    || string.IsNullOrEmpty(safeUrl))
+                {
+                    return Results.UnprocessableEntity(new { message = "Attachment link URL must be a valid http or https URL." });
+                }
+
+                return Results.Redirect(safeUrl);
+            }
+
+            if (!attachmentStorage.TryResolveExistingFile(att.RelativePath, out var fullPath))
+                return Results.NotFound(new { message = $"Attachment file for {id} is missing from local storage." });
+
+            var forceDownload = (download ?? false) || !Services.ExternalSync.TaskAttachmentStorage.IsSafeInlineContentType(att.ContentType);
+            return Results.File(
+                fullPath,
+                contentType: att.ContentType,
+                fileDownloadName: forceDownload ? att.FileName : null,
+                enableRangeProcessing: true);
+        });
+
+        // GET /api/tasks/{taskId}/attachments — list locally synced attachments for a task
+        app.MapGet("/api/tasks/{taskId:int}/attachments", async (int taskId, AppDbContext db, CancellationToken ct) =>
+        {
+            var exists = await db.Tasks.AsNoTracking().AnyAsync(t => t.Id == taskId, ct);
+            if (!exists)
+                return Results.NotFound(new { message = $"Task {taskId} not found." });
+
+            var items = await db.TaskAttachments
+                .AsNoTracking()
+                .Where(a => a.TaskItemId == taskId)
+                .OrderBy(a => a.IsInline)
+                .ThenBy(a => a.Id)
+                .Select(a => new
+                {
+                    a.Id,
+                    a.TaskItemId,
+                    a.ExternalAttachmentId,
+                    a.FileName,
+                    a.ContentType,
+                    a.SizeBytes,
+                    a.SourceUrl,
+                    IsLink = a.ContentType == Services.TaskResourceService.LinkContentType && a.SourceUrl != "",
+                    a.IsInline,
+                    a.Comment,
+                    a.CreatedAt,
+                    Url = a.ContentType == Services.TaskResourceService.LinkContentType && a.SourceUrl != ""
+                        ? a.SourceUrl
+                        : $"/api/attachments/{a.Id}",
+                    DownloadUrl = a.ContentType == Services.TaskResourceService.LinkContentType && a.SourceUrl != ""
+                        ? (string?)null
+                        : $"/api/attachments/{a.Id}?download=true"
+                })
+                .ToListAsync(ct);
+
+            return Results.Ok(items);
+        });
+
+        // POST /api/tasks/{taskId}/links — attach a validated http(s) web link to any task or subtask folder
+        app.MapPost("/api/tasks/{taskId:int}/links", async (
+            int taskId,
+            TaskLinkDto dto,
+            [Microsoft.AspNetCore.Mvc.FromServices] Services.ITaskResourceService resourceSvc,
+            CancellationToken ct) =>
+        {
+            try
+            {
+                var saved = await resourceSvc.AddLinkAsync(taskId, dto.Url, dto.Title, dto.Comment, dto.Actor, ct);
+                return Results.Created($"/api/attachments/{saved.Id}", new
+                {
+                    saved.Id,
+                    saved.TaskItemId,
+                    saved.ExternalAttachmentId,
+                    saved.FileName,
+                    saved.ContentType,
+                    saved.SizeBytes,
+                    saved.SourceUrl,
+                    IsLink = true,
+                    saved.IsInline,
+                    saved.Comment,
+                    saved.CreatedAt,
+                    Url = saved.SourceUrl,
+                    DownloadUrl = (string?)null
+                });
+            }
+            catch (Services.TaskNotFoundException)
+            {
+                return Results.NotFound(new { message = $"Task {taskId} not found." });
+            }
+            catch (Services.ValidationException ex)
+            {
+                return Results.UnprocessableEntity(new { message = ex.Message });
+            }
+        });
+
+        // POST /api/tasks/{taskId}/attachments — upload a local file attachment onto any task or nested subtask
+        app.MapPost("/api/tasks/{taskId:int}/attachments", async (
+            int taskId,
+            HttpRequest httpRequest,
+            [Microsoft.AspNetCore.Mvc.FromServices] Services.ITaskResourceService resourceSvc,
+            CancellationToken ct) =>
+        {
+            if (!httpRequest.HasFormContentType)
+                return Results.UnprocessableEntity(new { message = "Multipart form-data with a 'file' field is required." });
+
+            IFormCollection form;
+            try
+            {
+                form = await httpRequest.ReadFormAsync(ct);
+            }
+            catch (Exception ex) when (ex is InvalidDataException or BadHttpRequestException or IOException && !ct.IsCancellationRequested)
+            {
+                return Results.BadRequest(new { message = "Malformed multipart form upload." });
+            }
+            var file = form.Files.GetFile("file") ?? form.Files.FirstOrDefault();
+            if (file is null || file.Length <= 0)
+                return Results.UnprocessableEntity(new { message = "A non-empty file upload is required." });
+
+            var comment = form["comment"].FirstOrDefault();
+            var actor = form["actor"].FirstOrDefault();
+
+            try
+            {
+                await using var stream = file.OpenReadStream();
+                var saved = await resourceSvc.UploadAttachmentAsync(
+                    taskId, file.FileName, file.ContentType, stream, comment, actor, ct);
+                return Results.Created($"/api/attachments/{saved.Id}", new
+                {
+                    saved.Id,
+                    saved.TaskItemId,
+                    saved.ExternalAttachmentId,
+                    saved.FileName,
+                    saved.ContentType,
+                    saved.SizeBytes,
+                    saved.IsInline,
+                    saved.Comment,
+                    saved.CreatedAt,
+                    Url = $"/api/attachments/{saved.Id}",
+                    DownloadUrl = $"/api/attachments/{saved.Id}?download=true"
+                });
+            }
+            catch (Services.TaskNotFoundException)
+            {
+                return Results.NotFound(new { message = $"Task {taskId} not found." });
+            }
+            catch (Services.ValidationException ex)
+            {
+                return Results.UnprocessableEntity(new { message = ex.Message });
+            }
+        }).DisableAntiforgery();
+
+        // DELETE /api/attachments/{id} — remove a task attachment record and its local binary
+        app.MapDelete("/api/attachments/{id:int}", async (
+            int id,
+            string? actor,
+            [Microsoft.AspNetCore.Mvc.FromServices] Services.ITaskResourceService resourceSvc,
+            CancellationToken ct) =>
+        {
+            var deleted = await resourceSvc.DeleteAttachmentAsync(id, actor, ct);
+            return deleted
+                ? Results.NoContent()
+                : Results.NotFound(new { message = $"Attachment {id} not found." });
+        });
+
+        // GET /api/tasks/{taskId}/documents — list wiki docs linked directly to this task
+        app.MapGet("/api/tasks/{taskId:int}/documents", async (int taskId, AppDbContext db, CancellationToken ct) =>
+        {
+            var exists = await db.Tasks.AsNoTracking().AnyAsync(t => t.Id == taskId, ct);
+            if (!exists)
+                return Results.NotFound(new { message = $"Task {taskId} not found." });
+
+            var docs = await db.TaskDocumentLinks
+                .AsNoTracking()
+                .Where(l => l.TaskItemId == taskId)
+                .OrderByDescending(l => l.ProjectDocument.IsPinned)
+                .ThenBy(l => l.ProjectDocument.SortOrder)
+                .ThenBy(l => l.ProjectDocument.Title)
+                .Select(l => new
+                {
+                    l.ProjectDocument.Id,
+                    l.ProjectDocument.ProjectId,
+                    l.ProjectDocument.Title,
+                    l.ProjectDocument.Category,
+                    l.ProjectDocument.IsFolder,
+                    l.ProjectDocument.IsPinned,
+                    l.ProjectDocument.UpdatedAt,
+                    LinkedAt = l.CreatedAt
+                })
+                .ToListAsync(ct);
+
+            return Results.Ok(docs);
+        });
+
+        // POST /api/tasks/{taskId}/documents — link an existing project doc or create & link a new one
+        app.MapPost("/api/tasks/{taskId:int}/documents", async (
+            int taskId,
+            LinkTaskDocumentDto dto,
+            [Microsoft.AspNetCore.Mvc.FromServices] Services.ITaskResourceService resourceSvc,
+            CancellationToken ct) =>
+        {
+            try
+            {
+                if (dto.DocumentId is int docId && docId > 0)
+                {
+                    var link = await resourceSvc.LinkDocumentAsync(taskId, docId, dto.Actor, ct);
+                    return Results.Ok(new { link.Id, link.TaskItemId, link.ProjectDocumentId, link.CreatedAt });
+                }
+
+                if (string.IsNullOrWhiteSpace(dto.Title))
+                    return Results.UnprocessableEntity(new { message = "Either documentId or title is required." });
+
+                var (doc, createdLink) = await resourceSvc.CreateAndLinkDocumentAsync(
+                    taskId, dto.Title, dto.Category, dto.Content, dto.Actor, ct);
+                return Results.Created($"/api/projects/{doc.ProjectId}/docs/{doc.Id}", new
+                {
+                    Document = new { doc.Id, doc.ProjectId, doc.Title, doc.Category, doc.CreatedAt, doc.UpdatedAt },
+                    Link = new { createdLink.Id, createdLink.TaskItemId, createdLink.ProjectDocumentId, createdLink.CreatedAt }
+                });
+            }
+            catch (Services.TaskNotFoundException)
+            {
+                return Results.NotFound(new { message = $"Task {taskId} not found." });
+            }
+            catch (Services.ValidationException ex)
+            {
+                return Results.UnprocessableEntity(new { message = ex.Message });
+            }
+        });
+
+        // DELETE /api/tasks/{taskId}/documents/{docId} — unlink documentation from a task
+        app.MapDelete("/api/tasks/{taskId:int}/documents/{docId:int}", async (
+            int taskId,
+            int docId,
+            string? actor,
+            [Microsoft.AspNetCore.Mvc.FromServices] Services.ITaskResourceService resourceSvc,
+            CancellationToken ct) =>
+        {
+            var removed = await resourceSvc.UnlinkDocumentAsync(taskId, docId, actor, ct);
+            return removed
+                ? Results.NoContent()
+                : Results.NotFound(new { message = $"Document link {docId} on task {taskId} not found." });
+        });
+
+        // GET /api/tasks/{taskId}/folder — Task-as-Folder tree with ancestor inherited attachments & docs
+        app.MapGet("/api/tasks/{taskId:int}/folder", async (int taskId, AppDbContext db, CancellationToken ct) =>
+        {
+            var projectId = await db.Tasks
+                .AsNoTracking()
+                .Where(t => t.Id == taskId)
+                .Select(t => (int?)t.Feature.ProjectId)
+                .FirstOrDefaultAsync(ct);
+            if (projectId is null)
+                return Results.NotFound(new { message = $"Task {taskId} not found." });
+
+            var projectTasks = await db.Tasks
+                .AsNoTracking()
+                .Where(t => t.Feature.ProjectId == projectId.Value)
+                .Include(t => t.Attachments)
+                .Include(t => t.DocumentLinks)
+                    .ThenInclude(l => l.ProjectDocument)
+                .AsSplitQuery()
+                .ToListAsync(ct);
+
+            var projectDocs = await db.ProjectDocuments
+                .AsNoTracking()
+                .Where(d => d.ProjectId == projectId.Value)
+                .ToListAsync(ct);
+
+            var snapshot = Services.TaskFolderHierarchy.Build(taskId, projectTasks, projectDocs);
+            if (snapshot is null)
+                return Results.NotFound(new { message = $"Task {taskId} not found." });
+
+            object MapAttachment(TaskAttachment a)
+            {
+                var isLink = Services.TaskResourceService.IsLinkAttachment(a);
+                return new
+                {
+                    a.Id,
+                    a.TaskItemId,
+                    a.FileName,
+                    a.ContentType,
+                    a.SizeBytes,
+                    a.SourceUrl,
+                    IsLink = isLink,
+                    a.IsInline,
+                    a.Comment,
+                    a.CreatedAt,
+                    Url = isLink ? a.SourceUrl : $"/api/attachments/{a.Id}",
+                    DownloadUrl = isLink ? null : $"/api/attachments/{a.Id}?download=true"
+                };
+            }
+
+            object MapDoc(ProjectDocument d) => new
+            {
+                d.Id,
+                d.ProjectId,
+                d.Title,
+                d.Category,
+                d.IsFolder,
+                d.IsPinned,
+                d.UpdatedAt
+            };
+
+            object MapNode(Services.TaskFolderNode n) => new
+            {
+                TaskId = n.Task.Id,
+                n.Task.ParentTaskId,
+                n.Task.FeatureId,
+                n.Task.Name,
+                Status = n.Task.Status.ToString(),
+                Priority = n.Task.Priority.ToString(),
+                n.TotalDescendants,
+                n.CompletedDescendants,
+                n.TotalAttachmentsInSubtree,
+                n.TotalDocumentsInSubtree,
+                Attachments = n.Attachments.Select(MapAttachment).ToList(),
+                Documents = n.Documents.Select(MapDoc).ToList(),
+                Children = n.Children.Select(MapNode).ToList()
+            };
+
+            return Results.Ok(new
+            {
+                Ancestors = snapshot.Ancestors.Select(a => new
+                {
+                    TaskId = a.Task.Id,
+                    a.Task.Name,
+                    Status = a.Task.Status.ToString(),
+                    Attachments = a.Attachments.Select(MapAttachment).ToList(),
+                    Documents = a.Documents.Select(MapDoc).ToList()
+                }).ToList(),
+                InheritedAttachments = snapshot.InheritedAttachments.Select(i => new
+                {
+                    i.SourceTaskId,
+                    i.SourceTaskName,
+                    Attachment = MapAttachment(i.Attachment)
+                }).ToList(),
+                InheritedDocuments = snapshot.InheritedDocuments.Select(i => new
+                {
+                    i.SourceTaskId,
+                    i.SourceTaskName,
+                    Document = MapDoc(i.Document)
+                }).ToList(),
+                CurrentFolder = MapNode(snapshot.CurrentFolder)
+            });
+        });
+
+        // ── Project Documentation / Wiki Pages ──
+
+        app.MapGet("/api/projects/{projectId:int}/docs", async (int projectId, AppDbContext db, CancellationToken ct) =>
+        {
+            var projectExists = await db.Projects.AsNoTracking().AnyAsync(p => p.Id == projectId, ct);
+            if (!projectExists)
+                return Results.NotFound(new { message = $"Project {projectId} not found." });
+
+            var docs = await db.ProjectDocuments
+                .AsNoTracking()
+                .Where(d => d.ProjectId == projectId)
+                .OrderByDescending(d => d.IsPinned)
+                .ThenBy(d => d.SortOrder)
+                .ThenBy(d => d.Title)
+                .ThenBy(d => d.Id)
+                .Select(d => new
+                {
+                    d.Id,
+                    d.ProjectId,
+                    d.ParentDocumentId,
+                    d.IsFolder,
+                    d.Title,
+                    d.Category,
+                    d.Content,
+                    d.IsPinned,
+                    d.SortOrder,
+                    d.UpdatedBy,
+                    d.CreatedAt,
+                    d.UpdatedAt
+                })
+                .ToListAsync(ct);
+
+            return Results.Ok(docs);
+        });
+
+        app.MapGet("/api/projects/{projectId:int}/docs/{docId:int}", async (int projectId, int docId, AppDbContext db, CancellationToken ct) =>
+        {
+            var doc = await db.ProjectDocuments
+                .AsNoTracking()
+                .FirstOrDefaultAsync(d => d.Id == docId && d.ProjectId == projectId, ct);
+
+            if (doc is null)
+                return Results.NotFound(new { message = $"Document {docId} not found in project {projectId}." });
+
+            return Results.Ok(new
+            {
+                doc.Id,
+                doc.ProjectId,
+                doc.ParentDocumentId,
+                doc.IsFolder,
+                doc.Title,
+                doc.Category,
+                doc.Content,
+                doc.IsPinned,
+                doc.SortOrder,
+                doc.UpdatedBy,
+                doc.CreatedAt,
+                doc.UpdatedAt
+            });
+        });
+
+        app.MapPost("/api/projects/{projectId:int}/docs", async (
+            int projectId,
+            CreateProjectDocumentDto dto,
+            HttpContext http,
+            AppDbContext db,
+            CancellationToken ct) =>
+        {
+            if (string.IsNullOrWhiteSpace(dto.Title))
+                return Results.UnprocessableEntity(new { message = "Document title is required." });
+
+            var title = dto.Title.Trim();
+            if (title.Length > 200)
+                return Results.UnprocessableEntity(new { message = "Document title must be at most 200 characters." });
+
+            var projectExists = await db.Projects.AsNoTracking().AnyAsync(p => p.Id == projectId, ct);
+            if (!projectExists)
+                return Results.NotFound(new { message = $"Project {projectId} not found." });
+
+            var normalizedParentId = dto.ParentDocumentId is > 0 ? dto.ParentDocumentId : null;
+            var parentError = await Services.ProjectGraphDeleter.ValidateParentDocumentAsync(
+                db, projectId, docId: null, normalizedParentId, ct);
+            if (parentError is not null)
+                return Results.UnprocessableEntity(new { message = parentError });
+
+            var maxSort = (await db.ProjectDocuments
+                .Where(d => d.ProjectId == projectId)
+                .Select(d => (int?)d.SortOrder)
+                .MaxAsync(ct)) ?? 0;
+
+            var actor = http.Request.Headers["X-KanbanFlow-Actor"].FirstOrDefault()?.Trim() is { Length: > 0 } h ? h : "api";
+            var now = DateTime.UtcNow;
+            var doc = new ProjectDocument
+            {
+                ProjectId = projectId,
+                ParentDocumentId = normalizedParentId,
+                IsFolder = dto.IsFolder ?? false,
+                Title = title,
+                Category = NormalizeOptionalString(dto.Category),
+                Content = dto.Content ?? string.Empty,
+                IsPinned = dto.IsPinned ?? false,
+                SortOrder = dto.SortOrder ?? (maxSort + 1),
+                UpdatedBy = actor,
+                CreatedAt = now,
+                UpdatedAt = now
+            };
+
+            db.ProjectDocuments.Add(doc);
+            await db.SaveChangesWithAuditAsync(actor, ct);
+
+            var payload = new
+            {
+                doc.Id,
+                doc.ProjectId,
+                doc.ParentDocumentId,
+                doc.IsFolder,
+                doc.Title,
+                doc.Category,
+                doc.Content,
+                doc.IsPinned,
+                doc.SortOrder,
+                doc.UpdatedBy,
+                doc.CreatedAt,
+                doc.UpdatedAt
+            };
+            return Results.Created($"/api/projects/{projectId}/docs/{doc.Id}", payload);
+        });
+
+        app.MapPut("/api/projects/{projectId:int}/docs/{docId:int}", async (
+            int projectId,
+            int docId,
+            UpdateProjectDocumentDto dto,
+            HttpContext http,
+            AppDbContext db,
+            CancellationToken ct) =>
+        {
+            var doc = await db.ProjectDocuments.FirstOrDefaultAsync(d => d.Id == docId && d.ProjectId == projectId, ct);
+            if (doc is null)
+                return Results.NotFound(new { message = $"Document {docId} not found in project {projectId}." });
+
+            if (dto.Title is not null)
+            {
+                if (string.IsNullOrWhiteSpace(dto.Title))
+                    return Results.UnprocessableEntity(new { message = "Document title cannot be empty." });
+                var trimmedTitle = dto.Title.Trim();
+                if (trimmedTitle.Length > 200)
+                    return Results.UnprocessableEntity(new { message = "Document title must be at most 200 characters." });
+                doc.Title = trimmedTitle;
+            }
+
+            if (dto.ClearParent == true || dto.ParentDocumentId == 0)
+            {
+                doc.ParentDocumentId = null;
+            }
+            else if (dto.ParentDocumentId.HasValue)
+            {
+                var parentError = await Services.ProjectGraphDeleter.ValidateParentDocumentAsync(
+                    db, projectId, doc.Id, dto.ParentDocumentId, ct);
+                if (parentError is not null)
+                    return Results.UnprocessableEntity(new { message = parentError });
+                doc.ParentDocumentId = dto.ParentDocumentId.Value;
+            }
+
+            if (dto.IsFolder.HasValue)
+                doc.IsFolder = dto.IsFolder.Value;
+
+            if (dto.Category is not null)
+                doc.Category = NormalizeOptionalString(dto.Category);
+
+            if (dto.Content is not null)
+                doc.Content = dto.Content;
+
+            if (dto.IsPinned.HasValue)
+                doc.IsPinned = dto.IsPinned.Value;
+
+            if (dto.SortOrder.HasValue)
+                doc.SortOrder = dto.SortOrder.Value;
+
+            var actor = http.Request.Headers["X-KanbanFlow-Actor"].FirstOrDefault()?.Trim() is { Length: > 0 } h ? h : "api";
+            doc.UpdatedBy = actor;
+            doc.UpdatedAt = DateTime.UtcNow;
+
+            await db.SaveChangesWithAuditAsync(actor, ct);
+
+            return Results.Ok(new
+            {
+                doc.Id,
+                doc.ProjectId,
+                doc.ParentDocumentId,
+                doc.IsFolder,
+                doc.Title,
+                doc.Category,
+                doc.Content,
+                doc.IsPinned,
+                doc.SortOrder,
+                doc.UpdatedBy,
+                doc.CreatedAt,
+                doc.UpdatedAt
+            });
+        });
+
+        app.MapDelete("/api/projects/{projectId:int}/docs/{docId:int}", async (
+            int projectId,
+            int docId,
+            HttpContext http,
+            AppDbContext db,
+            CancellationToken ct) =>
+        {
+            var removed = await Services.ProjectGraphDeleter.DeleteProjectDocumentSubtreeAsync(db, projectId, docId, ct);
+            if (removed == 0)
+                return Results.NotFound(new { message = $"Document {docId} not found in project {projectId}." });
+
+            var actor = http.Request.Headers["X-KanbanFlow-Actor"].FirstOrDefault()?.Trim() is { Length: > 0 } h ? h : "api";
+            await db.SaveChangesWithAuditAsync(actor, ct);
+            return Results.NoContent();
+        });
+
+        // GET /api/projects/{projectId}/docs/assets/{*relativePath} — serve safe local docs assets under LocalDocsRootPath
+        app.MapGet("/api/projects/{projectId:int}/docs/assets/{*relativePath}", async (
+            int projectId,
+            string? relativePath,
+            HttpContext http,
+            IConfiguration config,
+            AppDbContext db,
+            CancellationToken ct) =>
+        {
+            if (string.IsNullOrWhiteSpace(relativePath)
+                || relativePath.Contains('\0')
+                || relativePath.Contains(':')
+                || relativePath.StartsWith('/')
+                || relativePath.StartsWith('\\'))
+            {
+                return Results.BadRequest(new { message = "Invalid asset path." });
+            }
+
+            var rawSegments = relativePath.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries);
+            if (rawSegments.Length == 0 || rawSegments.Any(seg =>
+            {
+                if (seg is "." or "..") return true;
+                var unescaped = Uri.UnescapeDataString(seg);
+                return unescaped is "." or ".." || unescaped.Contains('/') || unescaped.Contains('\\') || unescaped.Contains('\0');
+            }))
+            {
+                return Results.BadRequest(new { message = "Invalid asset path." });
+            }
+
+            var docsRoot = await db.Projects
+                .AsNoTracking()
+                .Where(p => p.Id == projectId)
+                .Select(p => p.LocalDocsRootPath)
+                .FirstOrDefaultAsync(ct);
+
+            if (string.IsNullOrWhiteSpace(docsRoot) || !Directory.Exists(docsRoot))
+                return Results.NotFound(new { message = "Local documentation assets root is not configured for this project." });
+
+            if (!TryResolveRealPath(docsRoot, out var realDocsRoot))
+                return Results.NotFound(new { message = "Local documentation assets root could not be resolved." });
+
+            var (hasAllowedRootConfig, allowedRoots) = GetConfiguredAllowedDocsRoots(config);
+            if (hasAllowedRootConfig && !allowedRoots.Any(r => IsWithinDirectory(realDocsRoot, r)))
+                return Results.NotFound(new { message = "Local documentation assets root is outside allowed directories." });
+
+            var rootWithSep = Path.GetFullPath(docsRoot)
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                + Path.DirectorySeparatorChar;
+
+            var normalizedRelative = relativePath.Replace('/', Path.DirectorySeparatorChar);
+            string fullPath;
+            try
+            {
+                fullPath = Path.GetFullPath(Path.Combine(rootWithSep, normalizedRelative));
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                return Results.BadRequest(new { message = "Invalid asset path." });
+            }
+
+            if (!IsWithinDirectory(fullPath, Path.GetFullPath(docsRoot).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
+                || !File.Exists(fullPath))
+                return Results.NotFound(new { message = "Asset file not found." });
+
+            if (!TryResolveRealPath(fullPath, out var realFilePath)
+                || string.Equals(realFilePath, realDocsRoot, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)
+                || !IsWithinDirectory(realFilePath, realDocsRoot)
+                || !File.Exists(realFilePath))
+                return Results.NotFound(new { message = "Asset file not found." });
+
+            if (!TryResolveWikiAssetContentType(realFilePath, out var contentType, out var downloadOnly))
+                return Results.NotFound(new { message = "Asset file type is not permitted." });
+
+            http.Response.Headers.CacheControl = "private, max-age=60";
+            http.Response.Headers["X-Content-Type-Options"] = "nosniff";
+            if (contentType.StartsWith("text/html", StringComparison.OrdinalIgnoreCase))
+            {
+                http.Response.Headers["Content-Security-Policy"] =
+                    "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'";
+            }
+
+            return Results.File(
+                realFilePath,
+                contentType: contentType,
+                fileDownloadName: downloadOnly ? Path.GetFileName(realFilePath) : null,
+                enableRangeProcessing: true);
         });
 
         // DELETE /api/projects/{id} — FK-safe, audited cascade delete.
@@ -574,6 +1459,405 @@ public static class ApiEndpoints
             {
                 return MapExternalWorkItemConflict(ex);
             }
+        });
+
+        app.MapGet("/api/projects/{id:int}/export-plan/capabilities", async (
+            int id,
+            HttpContext httpContext,
+            CancellationToken ct) =>
+        {
+            var exportSvc = httpContext.RequestServices.GetRequiredService<Services.Exports.ProjectPlanExportService>();
+            var caps = await exportSvc.GetCapabilitiesAsync(id, ct);
+            return caps is null
+                ? Results.NotFound(new { message = $"Project {id} not found." })
+                : Results.Ok(caps);
+        });
+
+        app.MapGet("/api/projects/{id:int}/export-plan", async (
+            int id,
+            string? format,
+            string? order,
+            string? detail,
+            bool? summary,
+            bool? phaseRollup,
+            bool? blockers,
+            bool? tasks,
+            bool? plainSummaries,
+            bool? descriptions,
+            bool? subtasks,
+            bool? criteria,
+            bool? systemMap,
+            bool? mainDiagram,
+            bool? dbMigration,
+            bool? legends,
+            string? audience,
+            HttpContext httpContext,
+            CancellationToken ct) =>
+        {
+            var exportSvc = httpContext.RequestServices.GetRequiredService<Services.Exports.ProjectPlanExportService>();
+            var httpRequest = httpContext.Request;
+            var normalizedFormat = string.IsNullOrWhiteSpace(format) ? "html" : format.Trim().ToLowerInvariant();
+            if (normalizedFormat is not ("html" or "download-html" or "pdf"))
+            {
+                return Results.UnprocessableEntity(new
+                {
+                    message = $"Invalid export format '{format}'. Valid values: html, download-html, pdf."
+                });
+            }
+
+            var isFullDetail = string.Equals(detail, "full", StringComparison.OrdinalIgnoreCase);
+
+            static string BuildPreviewLink(int projectId, HttpRequest req, string newFormat)
+            {
+                var pairs = new List<string> { $"format={Uri.EscapeDataString(newFormat)}" };
+                foreach (var kvp in req.Query)
+                {
+                    if (string.Equals(kvp.Key, "format", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    foreach (var v in kvp.Value)
+                    {
+                        if (v is not null)
+                            pairs.Add($"{Uri.EscapeDataString(kvp.Key)}={Uri.EscapeDataString(v)}");
+                    }
+                }
+                return $"/api/projects/{projectId}/export-plan?{string.Join('&', pairs)}";
+            }
+
+            var options = new Services.Exports.ProjectPlanExportOptions
+            {
+                OrderMode = string.Equals(order, "board", StringComparison.OrdinalIgnoreCase) ? "board" : "completion",
+                DetailLevel = isFullDetail ? "full" : "executive",
+                IncludeExecutiveSummary = summary ?? true,
+                IncludePhaseRollup = phaseRollup ?? true,
+                IncludeBlockersAndNext = blockers ?? true,
+                IncludeTaskTable = tasks ?? true,
+                IncludePlainSummaries = plainSummaries ?? true,
+                IncludeDescriptions = descriptions ?? isFullDetail,
+                IncludeSubtasks = subtasks ?? isFullDetail,
+                IncludeAcceptanceCriteria = criteria ?? isFullDetail,
+                IncludeSystemMapping = systemMap ?? false,
+                IncludeMainDiagram = mainDiagram ?? true,
+                IncludeDbMigrationDiagram = dbMigration ?? true,
+                IncludeDiagramLegends = legends ?? true,
+                Audience = string.IsNullOrWhiteSpace(audience) ? "Executive Leadership" : audience.Trim(),
+                PdfUrl = BuildPreviewLink(id, httpRequest, "pdf"),
+                DownloadHtmlUrl = BuildPreviewLink(id, httpRequest, "download-html")
+            };
+
+            try
+            {
+                var isPdf = normalizedFormat == "pdf";
+                var result = await exportSvc.ExportAsync(id, options, generatePdf: isPdf, ct);
+                if (result is null)
+                    return Results.NotFound(new { message = $"Project {id} not found." });
+
+                if (isPdf)
+                {
+                    return Results.File(
+                        result.PdfBytes!,
+                        contentType: "application/pdf",
+                        fileDownloadName: $"{result.FileNameBase}.pdf");
+                }
+
+                if (normalizedFormat == "download-html")
+                {
+                    return Results.File(
+                        System.Text.Encoding.UTF8.GetBytes(result.HtmlContent),
+                        contentType: "text/html; charset=utf-8",
+                        fileDownloadName: $"{result.FileNameBase}.html");
+                }
+
+                return Results.Content(result.HtmlContent, "text/html; charset=utf-8");
+            }
+            catch (InvalidOperationException ex)
+            {
+                return Results.Json(new { message = ex.Message }, statusCode: 503);
+            }
+        });
+    }
+
+    internal static void MapProjectVelocityEndpoints(this WebApplication app)
+    {
+        // GET /api/projects/{id}/velocity — dynamic story-point velocity, burndown history, forecast curve & phase timeline
+        app.MapGet("/api/projects/{id:int}/velocity", async (
+            int id,
+            double? velocity,
+            bool? includeWeekends,
+            double? workingHoursPerDay,
+            bool? excludeUsHolidays,
+            AppDbContext db,
+            CancellationToken ct) =>
+        {
+            if (velocity is <= 0 or > 500 || (velocity.HasValue && !double.IsFinite(velocity.Value)))
+                return Results.UnprocessableEntity(new { message = "velocity must be a finite positive number <= 500." });
+
+            if (workingHoursPerDay is < 1.0 or > 16.0 || (workingHoursPerDay.HasValue && !double.IsFinite(workingHoursPerDay.Value)))
+                return Results.UnprocessableEntity(new { message = "workingHoursPerDay must be a finite number between 1 and 16." });
+
+            var project = await db.Projects
+                .Include(p => p.Features)
+                    .ThenInclude(f => f.Tasks)
+                .Include(p => p.TimeOffEntries)
+                .AsSplitQuery()
+                .AsNoTracking()
+                .FirstOrDefaultAsync(p => p.Id == id, ct);
+
+            if (project is null)
+                return Results.NotFound(new { message = $"Project {id} not found." });
+
+            var allTasks = project.Features.SelectMany(f => f.Tasks).ToList();
+            var snapshot = Services.ProjectVelocityCalculator.Calculate(
+                project,
+                project.Features.ToList(),
+                allTasks,
+                overrideVelocityPointsPerDay: velocity,
+                overrideIncludeWeekends: includeWeekends,
+                overrideWorkingHoursPerDay: workingHoursPerDay,
+                overrideExcludeUsHolidays: excludeUsHolidays,
+                timeOffEntries: project.TimeOffEntries);
+            return Results.Ok(snapshot);
+        });
+
+        // PATCH /api/projects/{id}/velocity — update planned velocity target / schedule settings and return recalculated snapshot
+        app.MapPatch("/api/projects/{id:int}/velocity", async (
+            int id,
+            UpdateProjectVelocityDto dto,
+            AppDbContext db,
+            CancellationToken ct) =>
+        {
+            if (!dto.ClearTargetVelocity
+                && dto.TargetVelocityPointsPerDay is { } tv
+                && (!double.IsFinite(tv) || tv <= 0 || tv > 500))
+            {
+                return Results.UnprocessableEntity(new { message = "TargetVelocityPointsPerDay must be a finite number between 0 (exclusive) and 500." });
+            }
+
+            if (dto.WorkingHoursPerDay is { } wh
+                && (!double.IsFinite(wh) || wh < 1.0 || wh > 16.0))
+            {
+                return Results.UnprocessableEntity(new { message = "WorkingHoursPerDay must be a finite number between 1 and 16." });
+            }
+
+            string? normalizedStartTime = null;
+            if (!string.IsNullOrWhiteSpace(dto.WorkdayStartTime))
+            {
+                if (!TimeOnly.TryParseExact(
+                    dto.WorkdayStartTime.Trim(),
+                    ["HH:mm", "H:mm"],
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.None,
+                    out var parsedStart))
+                {
+                    return Results.UnprocessableEntity(new { message = "WorkdayStartTime must be in HH:mm format (for example 08:00)." });
+                }
+                normalizedStartTime = parsedStart.ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture);
+            }
+
+            var project = await db.Projects
+                .Include(p => p.Features)
+                    .ThenInclude(f => f.Tasks)
+                .Include(p => p.TimeOffEntries)
+                .AsSplitQuery()
+                .FirstOrDefaultAsync(p => p.Id == id, ct);
+
+            if (project is null)
+                return Results.NotFound(new { message = $"Project {id} not found." });
+
+            var changed = false;
+            if (dto.ClearTargetVelocity)
+            {
+                if (project.TargetVelocityPointsPerDay is not null)
+                {
+                    project.TargetVelocityPointsPerDay = null;
+                    changed = true;
+                }
+            }
+            else if (dto.TargetVelocityPointsPerDay is { } targetVal)
+            {
+                var rounded = Math.Round(targetVal, 2);
+                if (project.TargetVelocityPointsPerDay != rounded)
+                {
+                    project.TargetVelocityPointsPerDay = rounded;
+                    changed = true;
+                }
+            }
+
+            if (dto.IncludeWeekendsInForecast is bool incWk && project.IncludeWeekendsInForecast != incWk)
+            {
+                project.IncludeWeekendsInForecast = incWk;
+                changed = true;
+            }
+
+            if (dto.WorkingHoursPerDay is { } whVal)
+            {
+                var roundedHours = Math.Round(whVal, 2);
+                if (Math.Abs(project.WorkingHoursPerDay - roundedHours) > 0.001)
+                {
+                    project.WorkingHoursPerDay = roundedHours;
+                    changed = true;
+                }
+            }
+
+            if (normalizedStartTime is not null && !string.Equals(project.WorkdayStartTime, normalizedStartTime, StringComparison.Ordinal))
+            {
+                project.WorkdayStartTime = normalizedStartTime;
+                changed = true;
+            }
+
+            if (dto.ExcludeUsHolidaysInForecast is bool exHol && project.ExcludeUsHolidaysInForecast != exHol)
+            {
+                project.ExcludeUsHolidaysInForecast = exHol;
+                changed = true;
+            }
+
+            if (changed)
+            {
+                project.UpdatedAt = DateTime.UtcNow;
+                await db.SaveChangesWithAuditAsync(string.IsNullOrWhiteSpace(dto.Actor) ? "User" : dto.Actor.Trim(), ct);
+            }
+
+            var allTasks = project.Features.SelectMany(f => f.Tasks).ToList();
+            return Results.Ok(Services.ProjectVelocityCalculator.Calculate(
+                project,
+                project.Features.ToList(),
+                allTasks,
+                timeOffEntries: project.TimeOffEntries));
+        });
+
+        // GET /api/projects/{id}/time-off — list scheduled time-off blocks, schedule settings & US Federal Holidays
+        app.MapGet("/api/projects/{id:int}/time-off", async (
+            int id,
+            int? year,
+            AppDbContext db,
+            CancellationToken ct) =>
+        {
+            var project = await db.Projects
+                .Include(p => p.TimeOffEntries)
+                .AsNoTracking()
+                .FirstOrDefaultAsync(p => p.Id == id, ct);
+
+            if (project is null)
+                return Results.NotFound(new { message = $"Project {id} not found." });
+
+            var targetYear = year is >= 1900 and <= 2200 ? year.Value : DateOnly.FromDateTime(DateTime.Now).Year;
+            var holidays = Services.UsHolidayCalendar.GetHolidaysInRange(
+                new DateOnly(targetYear, 1, 1),
+                new DateOnly(targetYear + 1, 12, 31));
+
+            return Results.Ok(new
+            {
+                projectId = project.Id,
+                project.WorkingHoursPerDay,
+                project.WorkdayStartTime,
+                project.ExcludeUsHolidaysInForecast,
+                project.IncludeWeekendsInForecast,
+                timeOffEntries = project.TimeOffEntries
+                    .OrderBy(e => e.StartDate)
+                    .ThenBy(e => e.EndDate)
+                    .ThenBy(e => e.Id)
+                    .Select(e => new { e.Id, e.ProjectId, e.Title, e.StartDate, e.EndDate, e.HoursOff, e.CreatedAt, e.UpdatedAt }),
+                usHolidays = holidays
+            });
+        });
+
+        // POST /api/projects/{id:int}/time-off — add a full-day or partial-day time-off block and return updated velocity snapshot
+        app.MapPost("/api/projects/{id:int}/time-off", async (
+            int id,
+            CreateProjectTimeOffDto dto,
+            AppDbContext db,
+            CancellationToken ct) =>
+        {
+            var title = dto.Title?.Trim();
+            if (string.IsNullOrWhiteSpace(title) || title.Length > 120)
+                return Results.UnprocessableEntity(new { message = "Title is required and must be <= 120 characters." });
+
+            if (!DateOnly.TryParseExact(dto.StartDate?.Trim(), "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var startDate))
+                return Results.UnprocessableEntity(new { message = "StartDate must be in yyyy-MM-dd format." });
+
+            var endRaw = string.IsNullOrWhiteSpace(dto.EndDate) ? dto.StartDate.Trim() : dto.EndDate.Trim();
+            if (!DateOnly.TryParseExact(endRaw, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var endDate))
+                return Results.UnprocessableEntity(new { message = "EndDate must be in yyyy-MM-dd format." });
+
+            if (endDate < startDate)
+                return Results.UnprocessableEntity(new { message = "EndDate cannot be earlier than StartDate." });
+
+            if (endDate.DayNumber - startDate.DayNumber > 365)
+                return Results.UnprocessableEntity(new { message = "Time off span cannot exceed 365 days." });
+
+            if (dto.HoursOff is { } ho && (!double.IsFinite(ho) || ho <= 0 || ho > 16.0))
+                return Results.UnprocessableEntity(new { message = "HoursOff must be null (full day) or between 0 (exclusive) and 16." });
+
+            var project = await db.Projects
+                .Include(p => p.Features)
+                    .ThenInclude(f => f.Tasks)
+                .Include(p => p.TimeOffEntries)
+                .AsSplitQuery()
+                .FirstOrDefaultAsync(p => p.Id == id, ct);
+
+            if (project is null)
+                return Results.NotFound(new { message = $"Project {id} not found." });
+
+            var entry = new ProjectTimeOff
+            {
+                ProjectId = project.Id,
+                Title = title,
+                StartDate = startDate,
+                EndDate = endDate,
+                HoursOff = dto.HoursOff is double h ? Math.Round(h, 2) : null,
+                CreatedAt = DateTime.UtcNow,
+                UpdatedAt = DateTime.UtcNow
+            };
+            db.ProjectTimeOffEntries.Add(entry);
+            await db.SaveChangesWithAuditAsync(string.IsNullOrWhiteSpace(dto.Actor) ? "User" : dto.Actor.Trim(), ct);
+
+            var allTasks = project.Features.SelectMany(f => f.Tasks).ToList();
+            var velocitySnapshot = Services.ProjectVelocityCalculator.Calculate(
+                project,
+                project.Features.ToList(),
+                allTasks,
+                timeOffEntries: project.TimeOffEntries);
+
+            return Results.Created($"/api/projects/{project.Id}/time-off/{entry.Id}", new
+            {
+                entry = new { entry.Id, entry.ProjectId, entry.Title, entry.StartDate, entry.EndDate, entry.HoursOff, entry.CreatedAt, entry.UpdatedAt },
+                velocity = velocitySnapshot
+            });
+        });
+
+        // DELETE /api/projects/{id:int}/time-off/{entryId:int} — remove time-off block and return recalculated velocity snapshot
+        app.MapDelete("/api/projects/{id:int}/time-off/{entryId:int}", async (
+            int id,
+            int entryId,
+            string? actor,
+            AppDbContext db,
+            CancellationToken ct) =>
+        {
+            var project = await db.Projects
+                .Include(p => p.Features)
+                    .ThenInclude(f => f.Tasks)
+                .Include(p => p.TimeOffEntries)
+                .AsSplitQuery()
+                .FirstOrDefaultAsync(p => p.Id == id, ct);
+
+            if (project is null)
+                return Results.NotFound(new { message = $"Project {id} not found." });
+
+            var target = project.TimeOffEntries.FirstOrDefault(e => e.Id == entryId);
+            if (target is null)
+                return Results.NotFound(new { message = $"Time-off entry {entryId} not found on project {id}." });
+
+            db.ProjectTimeOffEntries.Remove(target);
+            project.TimeOffEntries.Remove(target);
+            await db.SaveChangesWithAuditAsync(string.IsNullOrWhiteSpace(actor) ? "User" : actor.Trim(), ct);
+
+            var allTasks = project.Features.SelectMany(f => f.Tasks).ToList();
+            var velocitySnapshot = Services.ProjectVelocityCalculator.Calculate(
+                project,
+                project.Features.ToList(),
+                allTasks,
+                timeOffEntries: project.TimeOffEntries);
+
+            return Results.Ok(new { deletedId = entryId, velocity = velocitySnapshot });
         });
     }
 
@@ -971,6 +2255,7 @@ public static class ApiEndpoints
                         Priority = t.Priority.ToString(),
                         t.Assignee,
                         t.SortOrder,
+                        t.CompletionOrder,
                         t.CreatedAt,
                         t.UpdatedAt,
                         t.CompletedAt,
@@ -1185,6 +2470,7 @@ public static class ApiEndpoints
             {
                 t.Id,
                 t.FeatureId,
+                t.ParentTaskId,
                 FeatureName = t.Feature.Name,
                 t.Name,
                 t.Description,
@@ -1194,6 +2480,8 @@ public static class ApiEndpoints
                 t.ClaimedBy,
                 t.ClaimedAt,
                 t.SortOrder,
+                t.CompletionOrder,
+                t.StoryPoints,
                 t.CreatedAt,
                 t.UpdatedAt,
                 t.CompletedAt,
@@ -1232,6 +2520,7 @@ public static class ApiEndpoints
                         {
                             t.Id,
                             t.FeatureId,
+                            t.ParentTaskId,
                             FeatureName = t.Feature.Name,
                             t.Name,
                             t.Description,
@@ -1241,6 +2530,7 @@ public static class ApiEndpoints
                             t.ClaimedBy,
                             t.ClaimedAt,
                             t.SortOrder,
+                            t.CompletionOrder,
                             t.CreatedAt,
                             t.UpdatedAt,
                             t.CompletedAt,
@@ -1275,6 +2565,7 @@ public static class ApiEndpoints
             {
                 task.Id,
                 task.FeatureId,
+                task.ParentTaskId,
                 FeatureName = task.Feature.Name,
                 task.Name,
                 task.Description,
@@ -1284,6 +2575,7 @@ public static class ApiEndpoints
                 task.ClaimedBy,
                 task.ClaimedAt,
                 task.SortOrder,
+                task.CompletionOrder,
                 task.CreatedAt,
                 task.UpdatedAt,
                 task.CompletedAt,
@@ -1461,6 +2753,8 @@ public static class ApiEndpoints
                     task.ClaimedBy,
                     task.ClaimedAt,
                     task.SortOrder,
+                    task.CompletionOrder,
+                    task.StoryPoints,
                     task.CreatedAt,
                     task.UpdatedAt,
                     task.CompletedAt,
@@ -1537,13 +2831,17 @@ public static class ApiEndpoints
                     Status: status,
                     Priority: priority,
                     Assignee: dto.Assignee,
-                    SortOrder: dto.SortOrder);
+                    SortOrder: dto.SortOrder,
+                    CompletionOrder: dto.CompletionOrder,
+                    ParentTaskId: dto.ParentTaskId,
+                    StoryPoints: dto.StoryPoints);
                 var task = await taskSvc.CreateAsync(create, dto.Actor, ct);
 
                 return Results.Created($"/api/tasks/{task.Id}", new
                 {
                     task.Id,
                     task.FeatureId,
+                    task.ParentTaskId,
                     task.Name,
                     task.Description,
                     Status = task.Status.ToString(),
@@ -1552,6 +2850,8 @@ public static class ApiEndpoints
                     task.ClaimedBy,
                     task.ClaimedAt,
                     task.SortOrder,
+                    task.CompletionOrder,
+                    task.StoryPoints,
                     task.CreatedAt,
                     task.UpdatedAt,
                     task.CompletedAt
@@ -1560,6 +2860,139 @@ public static class ApiEndpoints
             catch (Services.FeatureNotFoundException)
             {
                 return Results.NotFound(new { message = $"Feature {featureId} not found." });
+            }
+            catch (Services.ValidationException ex)
+            {
+                return Results.UnprocessableEntity(new { message = ex.Message });
+            }
+        });
+
+        // POST /api/tasks/{parentTaskId}/child-tasks — create a full child TaskItem nested under parentTaskId
+        app.MapPost("/api/tasks/{parentTaskId:int}/child-tasks", async (
+            int parentTaskId,
+            TaskDto dto,
+            AppDbContext db,
+            Services.ITaskService taskSvc,
+            CancellationToken ct) =>
+        {
+            if (string.IsNullOrWhiteSpace(dto.Name))
+                return Results.UnprocessableEntity(new { message = "Name is required." });
+
+            var parentFeatureId = await db.Tasks
+                .AsNoTracking()
+                .Where(t => t.Id == parentTaskId)
+                .Select(t => (int?)t.FeatureId)
+                .FirstOrDefaultAsync(ct);
+            if (parentFeatureId is null)
+                return Results.NotFound(new { message = $"Parent task {parentTaskId} not found." });
+
+            WorkStatus? status = WorkStatus.Todo;
+            if (dto.Status is not null)
+            {
+                if (!Enum.TryParse<WorkStatus>(dto.Status, ignoreCase: true, out var parsedStatus)
+                    || !Enum.IsDefined(typeof(WorkStatus), parsedStatus))
+                {
+                    return Results.UnprocessableEntity(new { message = $"Invalid status: {dto.Status}. Valid values: {string.Join(", ", Enum.GetNames<WorkStatus>())}" });
+                }
+                status = parsedStatus;
+            }
+
+            TaskPriority? priority = null;
+            if (dto.Priority is not null)
+            {
+                if (!Enum.TryParse<TaskPriority>(dto.Priority, ignoreCase: true, out var parsedPriority)
+                    || !Enum.IsDefined(typeof(TaskPriority), parsedPriority))
+                {
+                    return Results.UnprocessableEntity(new { message = $"Invalid priority: {dto.Priority}. Valid values: {string.Join(", ", Enum.GetNames<TaskPriority>())}" });
+                }
+                priority = parsedPriority;
+            }
+
+            try
+            {
+                var task = await taskSvc.CreateAsync(new Services.TaskCreate(
+                    FeatureId: parentFeatureId.Value,
+                    Name: dto.Name,
+                    Description: dto.Description,
+                    Status: status,
+                    Priority: priority,
+                    Assignee: dto.Assignee,
+                    SortOrder: dto.SortOrder,
+                    CompletionOrder: dto.CompletionOrder,
+                    ParentTaskId: parentTaskId,
+                    StoryPoints: dto.StoryPoints), dto.Actor, ct);
+
+                return Results.Created($"/api/tasks/{task.Id}", new
+                {
+                    task.Id,
+                    task.FeatureId,
+                    task.ParentTaskId,
+                    task.Name,
+                    task.Description,
+                    Status = task.Status.ToString(),
+                    Priority = task.Priority.ToString(),
+                    task.Assignee,
+                    task.ClaimedBy,
+                    task.ClaimedAt,
+                    task.SortOrder,
+                    task.CompletionOrder,
+                    task.StoryPoints,
+                    task.CreatedAt,
+                    task.UpdatedAt,
+                    task.CompletedAt
+                });
+            }
+            catch (Services.ValidationException ex)
+            {
+                return Results.UnprocessableEntity(new { message = ex.Message });
+            }
+        });
+
+        // POST /api/projects/{projectId}/promote-subtasks & /api/tasks/{taskId}/promote-subtasks
+        app.MapPost("/api/projects/{projectId:int}/promote-subtasks", async (
+            int projectId,
+            string? actor,
+            Services.ITaskService taskSvc,
+            CancellationToken ct) =>
+        {
+            try
+            {
+                var promotedCount = await taskSvc.PromoteSubtasksToChildTasksAsync(projectId, taskId: null, actor, ct);
+                return Results.Ok(new { projectId, promotedCount });
+            }
+            catch (Services.ProjectNotFoundException)
+            {
+                return Results.NotFound(new { message = $"Project {projectId} not found." });
+            }
+            catch (Services.ValidationException ex)
+            {
+                return Results.UnprocessableEntity(new { message = ex.Message });
+            }
+        });
+
+        app.MapPost("/api/tasks/{taskId:int}/promote-subtasks", async (
+            int taskId,
+            string? actor,
+            AppDbContext db,
+            Services.ITaskService taskSvc,
+            CancellationToken ct) =>
+        {
+            var projectId = await db.Tasks
+                .AsNoTracking()
+                .Where(t => t.Id == taskId)
+                .Select(t => (int?)t.Feature.ProjectId)
+                .FirstOrDefaultAsync(ct);
+            if (projectId is null)
+                return Results.NotFound(new { message = $"Task {taskId} not found." });
+
+            try
+            {
+                var promotedCount = await taskSvc.PromoteSubtasksToChildTasksAsync(projectId.Value, taskId, actor, ct);
+                return Results.Ok(new { projectId = projectId.Value, taskId, promotedCount });
+            }
+            catch (Services.TaskNotFoundException)
+            {
+                return Results.NotFound(new { message = $"Task {taskId} not found." });
             }
             catch (Services.ValidationException ex)
             {
@@ -1610,13 +3043,20 @@ public static class ApiEndpoints
                     Status: newStatus,
                     Priority: newPriority,
                     Assignee: dto.Assignee,
-                    SortOrder: dto.SortOrder);
+                    SortOrder: dto.SortOrder,
+                    CompletionOrder: dto.CompletionOrder,
+                    ClearCompletionOrder: dto.ClearCompletionOrder,
+                    ParentTaskId: dto.ParentTaskId,
+                    ClearParentTask: dto.ClearParentTask,
+                    StoryPoints: dto.StoryPoints,
+                    ClearStoryPoints: dto.ClearStoryPoints);
                 var task = await taskSvc.UpdateAsync(id, update, dto.Actor, ct);
 
                 return Results.Ok(new
                 {
                     task.Id,
                     task.FeatureId,
+                    task.ParentTaskId,
                     task.Name,
                     task.Description,
                     Status = task.Status.ToString(),
@@ -1625,6 +3065,8 @@ public static class ApiEndpoints
                     task.ClaimedBy,
                     task.ClaimedAt,
                     task.SortOrder,
+                    task.CompletionOrder,
+                    task.StoryPoints,
                     task.CreatedAt,
                     task.UpdatedAt,
                     task.CompletedAt
@@ -1859,6 +3301,37 @@ public static class ApiEndpoints
                     sourceProjectId = ex.SourceProjectId,
                     targetProjectId = ex.TargetProjectId
                 });
+            }
+        });
+
+        // PATCH /api/tasks/{id}/move-in-folder — reorder siblings, nest into another task folder, or promote to root
+        app.MapPatch("/api/tasks/{id:int}/move-in-folder", async (
+            int id,
+            FolderTaskMoveDto dto,
+            Services.ITaskService taskSvc,
+            CancellationToken ct) =>
+        {
+            try
+            {
+                var task = await taskSvc.MoveChildTaskAsync(id, dto.ParentTaskId, dto.BeforeTaskId, dto.Actor, ct);
+                return Results.Ok(new
+                {
+                    task.Id,
+                    task.FeatureId,
+                    task.ParentTaskId,
+                    task.Name,
+                    Status = task.Status.ToString(),
+                    task.SortOrder,
+                    task.UpdatedAt
+                });
+            }
+            catch (Services.TaskNotFoundException)
+            {
+                return Results.NotFound(new { message = $"Task {id} not found." });
+            }
+            catch (Services.ValidationException ex)
+            {
+                return Results.UnprocessableEntity(new { message = ex.Message });
             }
         });
     }
@@ -3069,6 +4542,8 @@ public static class ApiEndpoints
         Priority = t.Priority.ToString(),
         t.Assignee,
         t.SortOrder,
+        t.CompletionOrder,
+        t.StoryPoints,
         t.CreatedAt,
         t.UpdatedAt,
         t.CompletedAt,
@@ -3530,11 +5005,341 @@ public static class ApiEndpoints
 
         return $"{task.Priority} priority task is blocked until {string.Join(", ", blockerNames)} is Done.";
     }
+
+    private static string? NormalizeOptionalString(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    private static bool TryParseSyncProvider(string? value, out ProjectSyncProvider? parsed, out string? error)
+    {
+        parsed = null;
+        error = null;
+        if (value is null)
+            return true;
+
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            parsed = ProjectSyncProvider.None;
+            return true;
+        }
+
+        if (Enum.TryParse<ProjectSyncProvider>(value.Trim(), ignoreCase: true, out var enumValue) && Enum.IsDefined(enumValue))
+        {
+            parsed = enumValue;
+            return true;
+        }
+
+        error = $"Invalid SyncProvider '{value}'. Expected None, GitHub, or AzureDevOps.";
+        return false;
+    }
+
+    private static bool TryParseSyncDirection(string? value, out ProjectSyncDirection? parsed, out string? error)
+    {
+        parsed = null;
+        error = null;
+        if (value is null)
+            return true;
+
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            parsed = ProjectSyncDirection.LocalOnly;
+            return true;
+        }
+
+        if (Enum.TryParse<ProjectSyncDirection>(value.Trim(), ignoreCase: true, out var enumValue) && Enum.IsDefined(enumValue))
+        {
+            parsed = enumValue;
+            return true;
+        }
+
+        error = $"Invalid SyncDirection '{value}'. Expected LocalOnly or TwoWay.";
+        return false;
+    }
+
+    private static bool TryNormalizeLocalDocsRootPath(
+        string? value,
+        IConfiguration? config,
+        out string? normalized,
+        out string? error)
+    {
+        normalized = null;
+        error = null;
+        if (value is null)
+            return true;
+
+        var trimmed = value.Trim();
+        if (trimmed.Length == 0)
+            return true;
+
+        if (!Path.IsPathFullyQualified(trimmed))
+        {
+            error = "LocalDocsRootPath must be an absolute directory path.";
+            return false;
+        }
+
+        string fullPath;
+        try
+        {
+            fullPath = Path.GetFullPath(trimmed).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            error = "LocalDocsRootPath is not a valid directory path.";
+            return false;
+        }
+
+        var root = Path.GetPathRoot(fullPath)?.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        if (string.IsNullOrEmpty(fullPath) || string.Equals(fullPath, root, StringComparison.OrdinalIgnoreCase))
+        {
+            error = "LocalDocsRootPath cannot be a bare drive or filesystem root.";
+            return false;
+        }
+
+        if (!Directory.Exists(fullPath))
+        {
+            error = $"LocalDocsRootPath directory '{fullPath}' does not exist.";
+            return false;
+        }
+
+        if (!TryResolveRealPath(fullPath, out var realPath))
+        {
+            error = "LocalDocsRootPath could not be resolved.";
+            return false;
+        }
+
+        var realRoot = Path.GetPathRoot(realPath)?.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        if (string.IsNullOrEmpty(realPath) || string.Equals(realPath, realRoot, StringComparison.OrdinalIgnoreCase))
+        {
+            error = "LocalDocsRootPath cannot be a bare drive or filesystem root.";
+            return false;
+        }
+
+        var (hasAllowedRootConfig, allowedRoots) = GetConfiguredAllowedDocsRoots(config);
+        if (hasAllowedRootConfig && !allowedRoots.Any(r => IsWithinDirectory(realPath, r)))
+        {
+            error = "LocalDocsRootPath must be inside a configured allowed root directory.";
+            return false;
+        }
+
+        normalized = realPath;
+        return true;
+    }
+
+    private static (bool HasConfiguredRoots, List<string> ResolvedRoots) GetConfiguredAllowedDocsRoots(IConfiguration? config)
+    {
+        var rawEntries = new List<string>();
+
+        void AddDelimitedEntries(string? raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+                return;
+
+            foreach (var part in raw.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (!string.IsNullOrWhiteSpace(part))
+                    rawEntries.Add(part);
+            }
+        }
+
+        AddDelimitedEntries(config?["Workflow:ProjectsRoot"]);
+        AddDelimitedEntries(config?["KANBANFLOW_ALLOWED_DOCS_ROOTS"]);
+
+        if (rawEntries.Count == 0)
+            return (false, []);
+
+        var resolved = new List<string>();
+        foreach (var entry in rawEntries)
+        {
+            if (Directory.Exists(entry) && TryResolveRealPath(entry, out var realEntry))
+                resolved.Add(realEntry);
+        }
+
+        return (true, resolved);
+    }
+
+    private static bool IsWithinDirectory(string candidatePath, string rootPath)
+    {
+        var comparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+
+        var normalizedCandidate = candidatePath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var normalizedRoot = rootPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+        if (string.Equals(normalizedCandidate, normalizedRoot, comparison))
+            return true;
+
+        var rootPrefix = normalizedRoot + Path.DirectorySeparatorChar;
+        return normalizedCandidate.StartsWith(rootPrefix, comparison);
+    }
+
+    private static bool TryResolveRealPath(string path, out string realPath)
+    {
+        realPath = string.Empty;
+        try
+        {
+            var fullPath = Path.GetFullPath(path);
+            var root = Path.GetPathRoot(fullPath);
+            if (string.IsNullOrEmpty(root))
+                return false;
+
+            var remainder = fullPath[root.Length..];
+            var segments = remainder.Split(
+                [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
+                StringSplitOptions.RemoveEmptyEntries);
+
+            var current = root;
+            foreach (var segment in segments)
+            {
+                current = Path.Combine(current, segment);
+                if (Directory.Exists(current))
+                {
+                    var target = new DirectoryInfo(current).ResolveLinkTarget(returnFinalTarget: true);
+                    if (target is not null)
+                        current = Path.GetFullPath(target.FullName);
+                }
+                else if (File.Exists(current))
+                {
+                    var target = new FileInfo(current).ResolveLinkTarget(returnFinalTarget: true);
+                    if (target is not null)
+                        current = Path.GetFullPath(target.FullName);
+                }
+            }
+
+            var currentRoot = Path.GetPathRoot(current);
+            if (!string.IsNullOrEmpty(currentRoot) && !string.Equals(current, currentRoot, StringComparison.OrdinalIgnoreCase))
+                current = current.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+            realPath = current;
+            return true;
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException or IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    private static bool TryResolveWikiAssetContentType(string fullPath, out string contentType, out bool downloadOnly)
+    {
+        downloadOnly = false;
+        var extension = Path.GetExtension(fullPath);
+        if (string.IsNullOrEmpty(extension))
+        {
+            var fileName = Path.GetFileName(fullPath);
+            if (string.Equals(fileName, "SHA256SUMS", StringComparison.OrdinalIgnoreCase))
+            {
+                contentType = "text/plain; charset=utf-8";
+                return true;
+            }
+            contentType = string.Empty;
+            return false;
+        }
+
+        switch (extension.ToLowerInvariant())
+        {
+            case ".png":
+                contentType = "image/png";
+                return true;
+            case ".jpg":
+            case ".jpeg":
+                contentType = "image/jpeg";
+                return true;
+            case ".gif":
+                contentType = "image/gif";
+                return true;
+            case ".webp":
+                contentType = "image/webp";
+                return true;
+            case ".pdf":
+                contentType = "application/pdf";
+                return true;
+            case ".html":
+            case ".htm":
+                contentType = "text/html; charset=utf-8";
+                return true;
+            case ".json":
+                contentType = "application/json; charset=utf-8";
+                return true;
+            case ".txt":
+            case ".md":
+            case ".tsv":
+            case ".csv":
+            case ".jsonl":
+            case ".log":
+            case ".ps1":
+            case ".cs":
+            case ".cshtml":
+            case ".sql":
+            case ".yml":
+            case ".yaml":
+            case ".xml":
+            case ".js":
+            case ".css":
+            case ".rpt":
+            case ".rdl":
+                contentType = "text/plain; charset=utf-8";
+                return true;
+            case ".eml":
+                contentType = "message/rfc822";
+                downloadOnly = true;
+                return true;
+            case ".docx":
+                contentType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+                downloadOnly = true;
+                return true;
+            case ".xlsx":
+                contentType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+                downloadOnly = true;
+                return true;
+            case ".pptx":
+                contentType = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+                downloadOnly = true;
+                return true;
+            case ".svg":
+                contentType = "application/octet-stream";
+                downloadOnly = true;
+                return true;
+            default:
+                contentType = string.Empty;
+                return false;
+        }
+    }
 }
 
 // ── DTOs ───────────────────────────────────────────────────────────────
 
-public record ProjectDto(string? Name, string? Description, string? Goals, string? Readme);
+public record ProjectDto(
+    string? Name,
+    string? Description,
+    string? Goals,
+    string? Readme,
+    string? SyncProvider = null,
+    string? SyncDirection = null,
+    bool? SyncEnabled = null,
+    int? SyncIntervalHours = null,
+    string? SyncOrganization = null,
+    string? SyncProject = null,
+    string? SyncAssigneeFilter = null,
+    string? LocalDocsRootPath = null,
+    double? TargetVelocityPointsPerDay = null,
+    bool? IncludeWeekendsInForecast = null,
+    string? RepositoryName = null,
+    string? RepositoryUrl = null);
+
+public sealed record UpdateProjectVelocityDto(
+    double? TargetVelocityPointsPerDay = null,
+    bool ClearTargetVelocity = false,
+    bool? IncludeWeekendsInForecast = null,
+    double? WorkingHoursPerDay = null,
+    string? WorkdayStartTime = null,
+    bool? ExcludeUsHolidaysInForecast = null,
+    string? Actor = null);
+
+public sealed record CreateProjectTimeOffDto(
+    string Title,
+    string StartDate,
+    string? EndDate = null,
+    double? HoursOff = null,
+    string? Actor = null);
 
 public record FeatureDto(string? Name, string? Description, int? SortOrder, int? ParentFeatureId);
 
@@ -3545,6 +5350,30 @@ public record TaskDto(
     string? Priority,
     string? Assignee,
     double? SortOrder,
+    string? Actor = null,
+    double? CompletionOrder = null,
+    bool ClearCompletionOrder = false,
+    int? ParentTaskId = null,
+    bool ClearParentTask = false,
+    int? StoryPoints = null,
+    bool ClearStoryPoints = false);
+
+public sealed record LinkTaskDocumentDto(
+    int? DocumentId = null,
+    string? Title = null,
+    string? Category = null,
+    string? Content = null,
+    string? Actor = null);
+
+public sealed record TaskLinkDto(
+    string Url,
+    string? Title = null,
+    string? Comment = null,
+    string? Actor = null);
+
+public sealed record FolderTaskMoveDto(
+    int? ParentTaskId,
+    int BeforeTaskId = 0,
     string? Actor = null);
 
 public record TaskDescriptionUpdateDto(string? ExpectedSha256, string? Description, string? Actor = null);
@@ -3765,3 +5594,7 @@ public record IdeaPromoteDto(string? Actor);
 // present-but-invalid value); null Type/Scope/ScopeKey take the documented defaults
 // (Semantic / Agent / "knowledge-graph"). Actor is recorded in the audit trail by the service.
 public record MemoryCreateDto(string Content, string? Type, string? Scope, string? ScopeKey, string? Tags, string? Source, double? Confidence, string? Actor);
+
+public record CreateProjectDocumentDto(string Title, string? Category = null, string? Content = null, bool? IsPinned = null, int? SortOrder = null, int? ParentDocumentId = null, bool? IsFolder = null);
+
+public record UpdateProjectDocumentDto(string? Title = null, string? Category = null, string? Content = null, bool? IsPinned = null, int? SortOrder = null, int? ParentDocumentId = null, bool? ClearParent = null, bool? IsFolder = null);

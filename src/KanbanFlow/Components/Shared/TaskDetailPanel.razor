@@ -1,3 +1,5 @@
+@using System.Globalization
+@using Microsoft.AspNetCore.Components.Forms
 @inject IDbContextFactory<AppDbContext> DbFactory
 @inject IJSRuntime JS
 @inject ITaskService TaskSvc
@@ -7,6 +9,14 @@
      tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="task-detail-title"
      data-testid="task-detail-panel" data-size="@(fullPage ? "full" : "half")" @ref="panelRoot"
      @onclick:stopPropagation="true">
+
+    <div class="task-detail-resize-edge"
+         role="separator"
+         aria-orientation="vertical"
+         aria-label="Resize task panel width"
+         title="Drag left or right to stretch task panel (double-click to reset)"
+         data-testid="task-detail-resize-handle"
+         @onclick:stopPropagation="true"></div>
 
     <div class="offcanvas-header task-detail-header border-bottom">
         <div class="task-detail-heading">
@@ -54,176 +64,335 @@
 
     @if (Task is not null)
     {
-        <div class="offcanvas-body">
-            <TaskRequestContext TaskId="Task.Id" />
+        var phaseFlow = BuildPhaseFlow();
+        var folderSnapshot = BuildFolderSnapshot();
+        var ancestorList = folderSnapshot?.Ancestors ?? [];
 
-            @* Show in outline *@
-            <div class="mb-3">
-                <button class="btn btn-link btn-sm p-0 text-decoration-none"
-                        @onclick="ScrollToOutline" data-testid="task-detail-show-in-outline-button">
-                    <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" class="me-1" viewBox="0 0 16 16">
-                        <path fill-rule="evenodd" d="M15 2a1 1 0 0 0-1-1H2a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1zM0 2a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H2a2 2 0 0 1-2-2zm4.5 5.5a.5.5 0 0 0 0 1h7a.5.5 0 0 0 0-1zm0-2a.5.5 0 0 0 0 1h7a.5.5 0 0 0 0-1zm0 4a.5.5 0 0 0 0 1h4a.5.5 0 0 0 0-1z"/>
-                    </svg>
-                    Show in outline
-                </button>
-            </div>
-
-            <GitHubIssueBadge Links="Task.ExternalLinks"
-                              Description="@Task.Description"
-                              CssClass="badge rounded-pill text-bg-light border text-decoration-none d-inline-flex mb-3"
-                              TestId="task-detail-github-link" />
-
-            @* Feature reassignment *@
-            <div class="mb-3">
-                <label class="form-label small text-muted mb-1" for="task-detail-feature">Feature</label>
-                <select id="task-detail-feature" class="form-select form-select-sm" value="@Task.FeatureId"
-                        @onchange="OnFeatureChanged">
-                    @if (Features is not null)
+        <div class="offcanvas-body task-detail-body">
+            @if (ancestorList.Count > 0)
+            {
+                <nav class="task-detail-breadcrumbs" aria-label="Task hierarchy breadcrumbs" data-testid="task-detail-breadcrumbs">
+                    <span class="text-muted small me-1" aria-hidden="true">📂</span>
+                    @if (phaseFlow is not null)
                     {
-                        @foreach (var f in Features.OrderBy(f => f.SortOrder))
+                        foreach (var parentFeatName in phaseFlow.ParentFeaturePath)
                         {
-                            <option value="@f.Id">@f.Name</option>
+                            <span class="text-muted small text-truncate" style="max-width: 10rem;">@parentFeatName</span>
+                            <span class="text-muted" aria-hidden="true">›</span>
                         }
+                        <span class="d-inline-flex align-items-center gap-1 fw-semibold small text-truncate" style="max-width: 12rem;" title="@phaseFlow.FeatureName">
+                            <span style="width: 8px; height: 8px; border-radius: 50%; background: @phaseFlow.PhaseColor; display: inline-block; flex-shrink: 0;" aria-hidden="true"></span>
+                            @phaseFlow.FeatureName
+                        </span>
+                        <span class="text-muted" aria-hidden="true">›</span>
                     }
-                </select>
-            </div>
-
-            @* Status *@
-            <div class="mb-3">
-                <label class="form-label small text-muted mb-1" for="task-detail-status">Status</label>
-                <select id="task-detail-status" class="form-select form-select-sm" value="@((int)Task.Status)"
-                        @key="statusSelectToken"
-                        @onchange="OnStatusChanged">
-                    @foreach (var status in Enum.GetValues<WorkStatus>())
+                    @foreach (var anc in ancestorList)
                     {
-                        <option value="@((int)status)">@GetStatusDisplayName(status)</option>
+                        <button type="button"
+                                class="btn btn-link btn-sm p-0 text-decoration-none text-truncate"
+                                style="max-width: 12rem; font-size: .78rem;"
+                                title="Open parent task @anc.Task.Name"
+                                data-testid="task-breadcrumb-@anc.Task.Id"
+                                @onclick="() => SelectTaskFromFolderAsync(anc.Task)">
+                            @anc.Task.Name
+                        </button>
+                        <span class="text-muted" aria-hidden="true">›</span>
                     }
-                </select>
+                    <span class="fw-semibold text-truncate" style="max-width: 14rem; font-size: .78rem;" aria-current="page">@Task.Name</span>
+                </nav>
+            }
 
-                @* Definition-of-Done refusal (#428). The gate lives in ITaskService, so this is the
-                   human-readable face of the exact constraint an agent hits over MCP or REST. *@
-                @if (_dodBlocked is not null)
-                {
-                    @* The announcement and the controls are deliberately SEPARATE elements: an
-                       assertive live region announces its contents, but interactive controls inside
-                       one are announced unpredictably and are not exposed as a grouped, operable
-                       unit. So role="alert" wraps only the text, and the form sits outside it. *@
-                    <div class="alert alert-warning mt-2 mb-0 py-2 px-3"
-                         data-testid="task-detail-dod-block">
-                        <div role="alert">
-                            <div class="fw-semibold small mb-1">
-                                Can&rsquo;t mark Done &mdash; @_dodBlocked.UnmetCount unfinished acceptance
-                                @(_dodBlocked.UnmetCount == 1 ? "criterion" : "criteria")
-                            </div>
-                            <ul class="small mb-2 ps-3">
-                                @foreach (var text in _dodBlocked.Unmet)
-                                {
-                                    <li>@text</li>
-                                }
-                            </ul>
-                        </div>
-                        <div class="input-group input-group-sm" role="group"
-                             aria-label="Complete this task despite unmet acceptance criteria">
-                            @* maxlength mirrors the service-side bound, so the UI cannot submit a
-                               reason the gate will reject. The catch in ApplyStatusAsync still
-                               handles it, because REST and MCP share the same gate. *@
-                            <input type="text" class="form-control" placeholder="Reason to complete anyway"
-                                   aria-label="Reason to complete anyway"
-                                   data-testid="task-detail-dod-reason"
-                                   maxlength="@MaxOverrideReasonLength"
-                                   @ref="_dodReasonInput"
-                                   @bind="_dodOverrideReason" @bind:event="oninput" />
-                            <button type="button" class="btn btn-outline-secondary"
-                                    data-testid="task-detail-dod-override"
-                                    disabled="@string.IsNullOrWhiteSpace(_dodOverrideReason)"
-                                    @onclick="OverrideDefinitionOfDone">
-                                Complete anyway
-                            </button>
-                            <button type="button" class="btn btn-outline-secondary"
-                                    data-testid="task-detail-dod-cancel"
-                                    @onclick="CancelDefinitionOfDoneOverride">
-                                Cancel
-                            </button>
-                        </div>
-                        @if (_dodValidationError is not null)
+            @* A. Compact metadata summary bar + collapsible properties/blockers panel *@
+            <section class="task-detail-details-section" data-testid="task-detail-details-section" aria-label="Task properties">
+                <div class="task-detail-summary-bar">
+                    <div class="task-detail-summary-chips">
+                        <span class="@GetStatusBadgeClass(Task.Status)" data-testid="task-detail-status-pill">@GetStatusDisplayName(Task.Status)</span>
+                        <span class="@GetPriorityBadgeClass(Task.Priority)" data-testid="task-detail-priority-pill">@Task.Priority</span>
+                        @if (!string.IsNullOrWhiteSpace(CurrentFeatureName))
                         {
-                            <div class="text-danger small mt-1" role="alert"
-                                 data-testid="task-detail-dod-validation">@_dodValidationError</div>
+                            <span class="badge text-bg-light border text-dark task-detail-feature-pill"
+                                  title="@CurrentFeatureName"
+                                  data-testid="task-detail-feature-pill">@CurrentFeatureName</span>
                         }
-                        <div class="form-text small mt-1">
-                            The reason is recorded as a Verification comment and an audit event.
-                        </div>
+                        @if (!string.IsNullOrWhiteSpace(Task.Assignee))
+                        {
+                            <span class="badge text-bg-light border text-secondary" data-testid="task-detail-assignee-pill">@Task.Assignee</span>
+                        }
+                        @{
+                            var panelPointsSummary = GetPanelTaskPointsSummary(Task);
+                        }
+                        <span class="badge text-bg-light border text-secondary"
+                              data-testid="task-detail-story-points-pill"
+                              title="@(panelPointsSummary.IsRolledUpFromChildren ? "Rolled up dynamically from child subtasks (minimum 3 pts per leaf item)" : "Story points estimate (minimum 3 pts)")">
+                            @panelPointsSummary.EffectivePoints pts@(panelPointsSummary.IsRolledUpFromChildren ? " · rollup" : "")
+                        </span>
+                        @if (Task.Dependencies.Count > 0)
+                        {
+                            <button type="button"
+                                    class="badge border-0 @(HasIncompleteBlockers ? "text-bg-danger" : "text-bg-secondary")"
+                                    data-testid="task-detail-blockers-pill"
+                                    title="Show dependency blockers"
+                                    @onclick="() => detailsExpanded = true">
+                                @(HasIncompleteBlockers ? $"Blocked ({IncompleteBlockerCount})" : $"Deps ({Task.Dependencies.Count})")
+                            </button>
+                        }
+                        <GitHubIssueBadge Links="Task.ExternalLinks"
+                                          Description="@Task.Description"
+                                          CssClass="badge rounded-pill text-bg-light border text-decoration-none d-inline-flex"
+                                          TestId="task-detail-github-link" />
                     </div>
-                }
-            </div>
-
-            @* Dependency blockers *@
-            <section class="mb-3" data-testid="task-detail-blockers-section" aria-labelledby="task-detail-blockers-heading">
-                <div class="d-flex align-items-center mb-1">
-                    <h6 id="task-detail-blockers-heading" class="form-label small text-muted mb-0">Dependency blockers</h6>
-                    @if (Task.Dependencies.Count > 0)
-                    {
-                        <span class="ms-2 badge @(HasIncompleteBlockers ? "text-bg-danger" : "text-bg-secondary") small" data-testid="task-detail-blockers-count">@Task.Dependencies.Count</span>
-                    }
+                    <div class="task-detail-summary-actions">
+                        <button type="button"
+                                class="btn btn-link btn-sm p-0 text-decoration-none task-detail-outline-link"
+                                @onclick="ScrollToOutline"
+                                title="Show in outline"
+                                aria-label="Show in outline"
+                                data-testid="task-detail-show-in-outline-button">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                                <path fill-rule="evenodd" d="M15 2a1 1 0 0 0-1-1H2a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1zM0 2a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H2a2 2 0 0 1-2-2zm4.5 5.5a.5.5 0 0 0 0 1h7a.5.5 0 0 0 0-1zm0-2a.5.5 0 0 0 0 1h7a.5.5 0 0 0 0-1zm0 4a.5.5 0 0 0 0 1h4a.5.5 0 0 0 0-1z"/>
+                            </svg>
+                            <span>Outline</span>
+                        </button>
+                        <button type="button"
+                                class="btn btn-sm btn-outline-secondary task-detail-toggle-btn @(detailsExpanded || _dodBlocked is not null ? "is-open" : "")"
+                                data-testid="task-detail-details-toggle"
+                                aria-expanded="@(detailsExpanded || _dodBlocked is not null ? "true" : "false")"
+                                aria-controls="task-detail-details-body"
+                                title="Show or hide Feature, Status, Priority, Assignee, and Blockers"
+                                @onclick="() => detailsExpanded = !detailsExpanded">
+                            <span>Details</span>
+                            <svg class="task-detail-chevron" width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                                <path fill-rule="evenodd" d="M1.646 4.646a.5.5 0 0 1 .708 0L8 10.293l5.646-5.647a.5.5 0 0 1 .708.708l-6 6a.5.5 0 0 1-.708 0l-6-6a.5.5 0 0 1 0-.708"/>
+                            </svg>
+                        </button>
+                    </div>
                 </div>
 
-                @if (Task.Dependencies.Count == 0)
+                @if (detailsExpanded || _dodBlocked is not null)
                 {
-                    <div class="text-muted small border rounded p-2" data-testid="task-detail-blockers-empty-state">
-                        No dependency blockers for this task.
-                    </div>
-                }
-                else
-                {
-                    <div class="list-group list-group-flush border rounded" data-testid="task-detail-blockers-list">
-                        @foreach (var dependency in OrderedDependencies)
-                        {
-                            var blocker = dependency.DependsOnTaskItem;
-                            var blockerName = blocker?.Name ?? $"Task #{dependency.DependsOnTaskItemId}";
-                            var blockerStatus = blocker?.Status;
-                            var blockerDone = blockerStatus == WorkStatus.Done;
+                    <div id="task-detail-details-body" class="task-detail-collapsible-panel" data-testid="task-detail-details-body">
+                        <TaskRequestContext TaskId="Task.Id" />
 
-                            <div class="list-group-item py-2 @(blockerDone ? null : "task-blocker-incomplete")" data-testid="task-detail-blocker-@dependency.DependsOnTaskItemId">
-                                <div class="d-flex flex-wrap align-items-center gap-2">
-                                    <span class="fw-medium small me-auto text-break">@blockerName</span>
-                                    <span class="@GetStatusBadgeClass(blockerStatus)" data-testid="task-detail-blocker-@dependency.DependsOnTaskItemId-status">@GetStatusDisplayName(blockerStatus)</span>
+                        <div class="task-detail-meta-grid">
+                            @* Feature reassignment *@
+                            <div class="task-detail-meta-field">
+                                <label class="form-label small text-muted mb-1" for="task-detail-feature">Feature</label>
+                                <select id="task-detail-feature" class="form-select form-select-sm" value="@Task.FeatureId"
+                                        @onchange="OnFeatureChanged">
+                                    @if (Features is not null)
+                                    {
+                                        @foreach (var f in Features.OrderBy(f => f.SortOrder))
+                                        {
+                                            <option value="@f.Id">@f.Name</option>
+                                        }
+                                    }
+                                </select>
+                            </div>
+
+                            @* Status *@
+                            <div class="task-detail-meta-field">
+                                <label class="form-label small text-muted mb-1" for="task-detail-status">Status</label>
+                                <select id="task-detail-status" class="form-select form-select-sm" value="@((int)Task.Status)"
+                                        @key="statusSelectToken"
+                                        @onchange="OnStatusChanged">
+                                    @foreach (var status in Enum.GetValues<WorkStatus>())
+                                    {
+                                        <option value="@((int)status)">@GetStatusDisplayName(status)</option>
+                                    }
+                                </select>
+                            </div>
+
+                            @* Priority *@
+                            <div class="task-detail-meta-field">
+                                <label class="form-label small text-muted mb-1" for="task-detail-priority">Priority</label>
+                                <select id="task-detail-priority" class="form-select form-select-sm" value="@((int)Task.Priority)"
+                                        @onchange="OnPriorityChanged">
+                                    @foreach (var priority in Enum.GetValues<TaskPriority>())
+                                    {
+                                        <option value="@((int)priority)">@priority</option>
+                                    }
+                                </select>
+                            </div>
+
+                            @* Assignee *@
+                            <div class="task-detail-meta-field">
+                                <label class="form-label small text-muted mb-1" for="task-detail-assignee">Assignee</label>
+                                <input id="task-detail-assignee" type="text" class="form-control form-control-sm"
+                                       placeholder="Unassigned"
+                                       value="@Task.Assignee"
+                                       @onchange="OnAssigneeChanged" />
+                            </div>
+
+                            @* Completion order (independent of board SortOrder) *@
+                            <div class="task-detail-meta-field">
+                                <label class="form-label small text-muted mb-1" for="task-detail-completion-order">Completion order</label>
+                                <input id="task-detail-completion-order" type="number" step="any" class="form-control form-control-sm"
+                                       placeholder="Auto (dep order)"
+                                       data-testid="task-detail-completion-order"
+                                       value="@(Task.CompletionOrder?.ToString("G", CultureInfo.InvariantCulture))"
+                                       @onchange="OnCompletionOrderChanged" />
+                            </div>
+
+                            @* Story points (minimum 3 per task; parent tasks auto-roll up child subtasks) *@
+                            <div class="task-detail-meta-field" style="grid-column: 1 / -1;">
+                                <div class="d-flex align-items-center justify-content-between gap-2 mb-1">
+                                    <label class="form-label small text-muted mb-0" for="task-detail-story-points">Story points (min 3)</label>
+                                    <span class="small text-muted" data-testid="task-detail-story-points-hint">
+                                        @if (panelPointsSummary.IsRolledUpFromChildren)
+                                        {
+                                            <span>Subtask rollup: <strong>@panelPointsSummary.EffectivePoints pts</strong></span>
+                                        }
+                                        else if (panelPointsSummary.UsesDefaultBaseline)
+                                        {
+                                            <span>Baseline default: 3 pts</span>
+                                        }
+                                        else
+                                        {
+                                            <span>Estimated: @panelPointsSummary.EffectivePoints pts</span>
+                                        }
+                                    </span>
+                                </div>
+                                @if (panelPointsSummary.IsRolledUpFromChildren)
+                                {
+                                    <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 border rounded px-2 py-1 bg-light"
+                                         data-testid="task-detail-story-points-rollup">
+                                        <span class="small text-secondary">
+                                            Rolled up from nested subtasks (edit leaf subtasks below so points never double-count).
+                                        </span>
+                                        <span class="badge text-bg-light border text-secondary">@panelPointsSummary.EffectivePoints pts</span>
+                                    </div>
+                                }
+                                else
+                                {
+                                    <div class="d-flex flex-wrap align-items-center gap-1">
+                                        @foreach (var fib in ProjectVelocityCalculator.FibonacciScale)
+                                        {
+                                            var isSelected = panelPointsSummary.EffectivePoints == fib;
+                                            <button type="button"
+                                                    class="btn btn-sm py-0 px-2 @(isSelected ? "btn-dark" : "btn-outline-secondary")"
+                                                    style="font-size: .72rem;"
+                                                    data-testid="task-detail-sp-btn-@fib"
+                                                    @onclick="() => SetStoryPointsAsync(fib)">
+                                                @fib
+                                            </button>
+                                        }
+                                        <input id="task-detail-story-points"
+                                               type="number"
+                                               min="3"
+                                               max="1000"
+                                               step="1"
+                                               class="form-control form-control-sm ms-1"
+                                               style="width: 84px;"
+                                               data-testid="task-detail-story-points"
+                                               value="@panelPointsSummary.EffectivePoints"
+                                               @onchange="OnStoryPointsChanged" />
+                                    </div>
+                                    @if (storyPointsErrorTaskId == Task.Id && !string.IsNullOrWhiteSpace(storyPointsError))
+                                    {
+                                        <div class="text-danger small mt-1" data-testid="task-detail-story-points-error">@storyPointsError</div>
+                                    }
+                                }
+                            </div>
+                        </div>
+
+                        @* Definition-of-Done refusal (#428). The gate lives in ITaskService, so this is the
+                           human-readable face of the exact constraint an agent hits over MCP or REST. *@
+                        @if (_dodBlocked is not null)
+                        {
+                            @* The announcement and the controls are deliberately SEPARATE elements: an
+                               assertive live region announces its contents, but interactive controls inside
+                               one are announced unpredictably and are not exposed as a grouped, operable
+                               unit. So role="alert" wraps only the text, and the form sits outside it. *@
+                            <div class="alert alert-warning mt-2 mb-2 py-2 px-3"
+                                 data-testid="task-detail-dod-block">
+                                <div role="alert">
+                                    <div class="fw-semibold small mb-1">
+                                        Can&rsquo;t mark Done &mdash; @_dodBlocked.UnmetCount unfinished acceptance
+                                        @(_dodBlocked.UnmetCount == 1 ? "criterion" : "criteria")
+                                    </div>
+                                    <ul class="small mb-2 ps-3">
+                                        @foreach (var text in _dodBlocked.Unmet)
+                                        {
+                                            <li>@text</li>
+                                        }
+                                    </ul>
+                                </div>
+                                <div class="input-group input-group-sm" role="group"
+                                     aria-label="Complete this task despite unmet acceptance criteria">
+                                    @* maxlength mirrors the service-side bound, so the UI cannot submit a
+                                       reason the gate will reject. The catch in ApplyStatusAsync still
+                                       handles it, because REST and MCP share the same gate. *@
+                                    <input type="text" class="form-control" placeholder="Reason to complete anyway"
+                                           aria-label="Reason to complete anyway"
+                                           data-testid="task-detail-dod-reason"
+                                           maxlength="@MaxOverrideReasonLength"
+                                           @ref="_dodReasonInput"
+                                           @bind="_dodOverrideReason" @bind:event="oninput" />
+                                    <button type="button" class="btn btn-outline-secondary"
+                                            data-testid="task-detail-dod-override"
+                                            disabled="@string.IsNullOrWhiteSpace(_dodOverrideReason)"
+                                            @onclick="OverrideDefinitionOfDone">
+                                        Complete anyway
+                                    </button>
+                                    <button type="button" class="btn btn-outline-secondary"
+                                            data-testid="task-detail-dod-cancel"
+                                            @onclick="CancelDefinitionOfDoneOverride">
+                                        Cancel
+                                    </button>
+                                </div>
+                                @if (_dodValidationError is not null)
+                                {
+                                    <div class="text-danger small mt-1" role="alert"
+                                         data-testid="task-detail-dod-validation">@_dodValidationError</div>
+                                }
+                                <div class="form-text small mt-1">
+                                    The reason is recorded as a Verification comment and an audit event.
                                 </div>
                             </div>
                         }
+
+                        @* Dependency blockers *@
+                        <section class="mt-2 pt-2 border-top" data-testid="task-detail-blockers-section" aria-labelledby="task-detail-blockers-heading">
+                            <div class="d-flex align-items-center mb-1">
+                                <h6 id="task-detail-blockers-heading" class="form-label small text-muted mb-0">Dependency blockers</h6>
+                                @if (Task.Dependencies.Count > 0)
+                                {
+                                    <span class="ms-2 badge @(HasIncompleteBlockers ? "text-bg-danger" : "text-bg-secondary") small" data-testid="task-detail-blockers-count">@Task.Dependencies.Count</span>
+                                }
+                            </div>
+
+                            @if (Task.Dependencies.Count == 0)
+                            {
+                                <div class="text-muted small border rounded p-2" data-testid="task-detail-blockers-empty-state">
+                                    No dependency blockers for this task.
+                                </div>
+                            }
+                            else
+                            {
+                                <div class="list-group list-group-flush border rounded" data-testid="task-detail-blockers-list">
+                                    @foreach (var dependency in OrderedDependencies)
+                                    {
+                                        var blocker = dependency.DependsOnTaskItem;
+                                        var blockerName = blocker?.Name ?? $"Task #{dependency.DependsOnTaskItemId}";
+                                        var blockerStatus = blocker?.Status;
+                                        var blockerDone = blockerStatus == WorkStatus.Done;
+
+                                        <div class="list-group-item py-2 @(blockerDone ? null : "task-blocker-incomplete")" data-testid="task-detail-blocker-@dependency.DependsOnTaskItemId">
+                                            <div class="d-flex flex-wrap align-items-center gap-2">
+                                                <span class="fw-medium small me-auto text-break">@blockerName</span>
+                                                <span class="@GetStatusBadgeClass(blockerStatus)" data-testid="task-detail-blocker-@dependency.DependsOnTaskItemId-status">@GetStatusDisplayName(blockerStatus)</span>
+                                            </div>
+                                        </div>
+                                    }
+                                </div>
+                            }
+                        </section>
                     </div>
                 }
             </section>
 
-            @* Priority *@
-            <div class="mb-3">
-                <label class="form-label small text-muted mb-1" for="task-detail-priority">Priority</label>
-                <select id="task-detail-priority" class="form-select form-select-sm" value="@((int)Task.Priority)"
-                        @onchange="OnPriorityChanged">
-                    @foreach (var priority in Enum.GetValues<TaskPriority>())
-                    {
-                        <option value="@((int)priority)">@priority</option>
-                    }
-                </select>
-            </div>
-
-            @* Assignee *@
-            <div class="mb-3">
-                <label class="form-label small text-muted mb-1" for="task-detail-assignee">Assignee</label>
-                <input id="task-detail-assignee" type="text" class="form-control form-control-sm"
-                       placeholder="Unassigned"
-                       value="@Task.Assignee"
-                       @onchange="OnAssigneeChanged" />
-            </div>
-
-            @* Description (#357). This was a bare <textarea>: the field had no READ state at all,
-               so a mirrored task showed `<!-- kanbanflow-sync -->` and `**Issue:**` as literal
-               text and its issue URL was dead. EditableMarkdown adds the missing state and is the
-               SAME component EditItemModal uses — do not fork it (#306).
-
-               The write path below is untouched: OnCommit fires on blur and calls
-               SaveDescriptionAsync exactly as @onblur did, so the ITaskService routing, the
-               unchanged-guard and the audit trail all behave as before. *@
-            <div class="mb-3">
+            @* B. Description (#357) — always immediately visible at top below the summary bar. *@
+            <div class="task-detail-description-section @(descriptionExpanded ? "is-expanded" : "")" data-testid="task-detail-description-section">
                 <EditableMarkdown ElementId="task-detail-description"
                                   TestId="task-detail-description"
                                   Label="Description"
@@ -231,273 +400,512 @@
                                   ResetToken="descriptionResetToken"
                                   @bind-Value="editingDescription"
                                   OnCommit="SaveDescriptionAsync" />
+                <div class="task-detail-desc-resize-handle"
+                     role="separator"
+                     aria-orientation="horizontal"
+                     aria-label="Resize description box height"
+                     title="Drag up or down to stretch description box (double-click to reset)"
+                     data-testid="task-detail-description-resize-handle"
+                     @onclick:stopPropagation="true">
+                    <span class="task-detail-desc-resize-grip" aria-hidden="true"></span>
+                </div>
+                @if (!string.IsNullOrWhiteSpace(editingDescription) && editingDescription.Length > 260)
+                {
+                    <button type="button"
+                            class="btn btn-link btn-sm p-0 text-decoration-none task-detail-desc-expand-btn"
+                            data-testid="task-detail-description-expand-toggle"
+                            aria-expanded="@(descriptionExpanded ? "true" : "false")"
+                            @onclick="() => descriptionExpanded = !descriptionExpanded">
+                        @(descriptionExpanded ? "Show less" : "Show full description")
+                    </button>
+                }
             </div>
 
-            @* Acceptance criteria *@
-            <section class="mb-3 pt-3 border-top" data-testid="task-acceptance-criteria-section" aria-labelledby="task-acceptance-criteria-heading">
-                <div class="d-flex align-items-center mb-2">
-                    <h6 id="task-acceptance-criteria-heading" class="form-label small text-muted mb-0">Acceptance criteria</h6>
-                    @{
-                        var completedCriteriaCount = Task.AcceptanceCriteria.Count(c => c.Completed);
-                        var totalCriteriaCount = Task.AcceptanceCriteria.Count;
-                    }
-                    @if (totalCriteriaCount > 0)
-                    {
-                        <span class="ms-2 badge bg-secondary small" data-testid="task-acceptance-criteria-count">@completedCriteriaCount/@totalCriteriaCount</span>
-                    }
-                </div>
-
-                @if (totalCriteriaCount == 0)
-                {
-                    <div class="text-muted small border rounded p-2 mb-2" data-testid="task-acceptance-criteria-empty-state">
-                        No acceptance criteria yet. Add a checklist item to define done for this task.
-                    </div>
+            @* C. Collapsible secondary sections (collapsed by default so Description + Comments fit on screen) *@
+            <div class="task-detail-disclosures">
+                @* Acceptance criteria *@
+                @{
+                    var completedCriteriaCount = Task.AcceptanceCriteria.Count(c => c.Completed);
+                    var totalCriteriaCount = Task.AcceptanceCriteria.Count;
                 }
-                else
-                {
-                    <div class="list-group list-group-flush mb-2" data-testid="task-acceptance-criteria-list">
-                        @foreach (var criterion in Task.AcceptanceCriteria.OrderBy(c => c.SortOrder).ThenBy(c => c.Id))
+                <section class="task-detail-disclosure" data-testid="task-acceptance-criteria-section" aria-labelledby="task-acceptance-criteria-heading">
+                    <button type="button"
+                            class="task-detail-disclosure-trigger"
+                            data-testid="task-acceptance-criteria-toggle"
+                            aria-expanded="@(criteriaExpanded ? "true" : "false")"
+                            aria-controls="task-acceptance-criteria-body"
+                            @onclick="() => criteriaExpanded = !criteriaExpanded">
+                        <svg class="task-detail-chevron" width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                            <path fill-rule="evenodd" d="M1.646 4.646a.5.5 0 0 1 .708 0L8 10.293l5.646-5.647a.5.5 0 0 1 .708.708l-6 6a.5.5 0 0 1-.708 0l-6-6a.5.5 0 0 1 0-.708"/>
+                        </svg>
+                        <span id="task-acceptance-criteria-heading" class="task-detail-disclosure-title">Acceptance criteria</span>
+                        @if (totalCriteriaCount > 0)
                         {
-                            <div class="list-group-item px-0 py-1 border-0 d-flex align-items-start gap-2" data-testid="@($"task-acceptance-criterion-{criterion.Id}")">
-                                <input id="@($"task-acceptance-criterion-toggle-{criterion.Id}")" class="form-check-input mt-1" type="checkbox"
-                                       checked="@criterion.Completed"
-                                       data-testid="@($"task-acceptance-criterion-toggle-{criterion.Id}")"
-                                       @onchange="() => ToggleAcceptanceCriterionAsync(criterion)" />
-                                <label class="small flex-grow-1 text-break @(criterion.Completed ? "text-decoration-line-through text-muted" : null)" for="@($"task-acceptance-criterion-toggle-{criterion.Id}")">@criterion.Text</label>
-                                <button class="btn btn-sm text-danger p-0 ms-1" title="Delete acceptance criterion"
-                                        aria-label="Delete acceptance criterion @criterion.Text"
-                                        data-testid="@($"task-acceptance-criterion-delete-{criterion.Id}")"
-                                        @onclick="() => DeleteAcceptanceCriterionAsync(criterion)">
+                            <span class="badge @(completedCriteriaCount == totalCriteriaCount ? "bg-success" : "bg-secondary") small" data-testid="task-acceptance-criteria-count">@completedCriteriaCount/@totalCriteriaCount</span>
+                        }
+                        else
+                        {
+                            <span class="small text-muted">0</span>
+                        }
+                    </button>
+
+                    @if (criteriaExpanded)
+                    {
+                        <div id="task-acceptance-criteria-body" class="task-detail-disclosure-body" data-testid="task-acceptance-criteria-body">
+                            @if (totalCriteriaCount == 0)
+                            {
+                                <div class="text-muted small border rounded p-2 mb-2" data-testid="task-acceptance-criteria-empty-state">
+                                    No acceptance criteria yet. Add a checklist item to define done for this task.
+                                </div>
+                            }
+                            else
+                            {
+                                <div class="list-group list-group-flush mb-2" data-testid="task-acceptance-criteria-list">
+                                    @foreach (var criterion in Task.AcceptanceCriteria.OrderBy(c => c.SortOrder).ThenBy(c => c.Id))
+                                    {
+                                        <div class="list-group-item px-0 py-1 border-0 d-flex align-items-start gap-2" data-testid="@($"task-acceptance-criterion-{criterion.Id}")">
+                                            <input id="@($"task-acceptance-criterion-toggle-{criterion.Id}")" class="form-check-input mt-1" type="checkbox"
+                                                   checked="@criterion.Completed"
+                                                   data-testid="@($"task-acceptance-criterion-toggle-{criterion.Id}")"
+                                                   @onchange="() => ToggleAcceptanceCriterionAsync(criterion)" />
+                                            <label class="small flex-grow-1 text-break @(criterion.Completed ? "text-decoration-line-through text-muted" : null)" for="@($"task-acceptance-criterion-toggle-{criterion.Id}")">@criterion.Text</label>
+                                            <button class="btn btn-sm text-danger p-0 ms-1" title="Delete acceptance criterion"
+                                                    aria-label="Delete acceptance criterion @criterion.Text"
+                                                    data-testid="@($"task-acceptance-criterion-delete-{criterion.Id}")"
+                                                    @onclick="() => DeleteAcceptanceCriterionAsync(criterion)">
+                                                <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                                                    <path d="M4.646 4.646a.5.5 0 0 1 .708 0L8 7.293l2.646-2.647a.5.5 0 0 1 .708.708L8.707 8l2.647 2.646a.5.5 0 0 1-.708.708L8 8.707l-2.646 2.647a.5.5 0 0 1-.708-.708L7.293 8 4.646 5.354a.5.5 0 0 1 0-.708"/>
+                                                </svg>
+                                            </button>
+                                        </div>
+                                    }
+                                </div>
+                            }
+
+                            <label class="visually-hidden" for="task-acceptance-criterion-input">Acceptance criterion text</label>
+                            <div class="input-group input-group-sm">
+                                <input id="task-acceptance-criterion-input" type="text" class="form-control" placeholder="Add acceptance criterion..."
+                                       data-testid="task-acceptance-criterion-input"
+                                       @bind="newAcceptanceCriterionText" @bind:event="oninput"
+                                       @onkeydown="HandleAcceptanceCriterionKeyDown" />
+                                <button class="btn btn-outline-secondary d-flex align-items-center gap-1" @onclick="AddAcceptanceCriterionAsync"
+                                        title="Add acceptance criterion to @Task.Name"
+                                        aria-label="Add acceptance criterion to @Task.Name" data-testid="task-acceptance-criterion-add-button"
+                                        disabled="@string.IsNullOrWhiteSpace(newAcceptanceCriterionText)">
                                     <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
-                                        <path d="M4.646 4.646a.5.5 0 0 1 .708 0L8 7.293l2.646-2.647a.5.5 0 0 1 .708.708L8.707 8l2.647 2.646a.5.5 0 0 1-.708.708L8 8.707l-2.646 2.647a.5.5 0 0 1-.708-.708L7.293 8 4.646 5.354a.5.5 0 0 1 0-.708"/>
+                                        <path fill-rule="evenodd" d="M8 2a.5.5 0 0 1 .5.5v5h5a.5.5 0 0 1 0 1h-5v5a.5.5 0 0 1-1 0v-5h-5a.5.5 0 0 1 0-1h5v-5A.5.5 0 0 1 8 2"/>
                                     </svg>
+                                    <span>Add criterion</span>
                                 </button>
                             </div>
-                        }
-                    </div>
-                }
-
-                <label class="visually-hidden" for="task-acceptance-criterion-input">Acceptance criterion text</label>
-                <div class="input-group input-group-sm">
-                    <input id="task-acceptance-criterion-input" type="text" class="form-control" placeholder="Add acceptance criterion..."
-                           data-testid="task-acceptance-criterion-input"
-                           @bind="newAcceptanceCriterionText" @bind:event="oninput"
-                           @onkeydown="HandleAcceptanceCriterionKeyDown" />
-                    <button class="btn btn-outline-secondary d-flex align-items-center gap-1" @onclick="AddAcceptanceCriterionAsync"
-                            title="Add acceptance criterion to @Task.Name"
-                            aria-label="Add acceptance criterion to @Task.Name" data-testid="task-acceptance-criterion-add-button"
-                            disabled="@string.IsNullOrWhiteSpace(newAcceptanceCriterionText)">
-                        <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
-                            <path fill-rule="evenodd" d="M8 2a.5.5 0 0 1 .5.5v5h5a.5.5 0 0 1 0 1h-5v5a.5.5 0 0 1-1 0v-5h-5a.5.5 0 0 1 0-1h5v-5A.5.5 0 0 1 8 2"/>
-                        </svg>
-                        <span>Add criterion</span>
-                    </button>
-                </div>
-            </section>
-
-            @* Subtasks (recursive) *@
-            <div class="mb-3">
-                <div class="d-flex align-items-center mb-2">
-                    <h6 id="task-detail-subtasks-heading" class="form-label small text-muted mb-0">Subtasks</h6>
-                    @{
-                        var completedCount = Task.Subtasks.Count(s => s.Completed);
-                        var totalCount = Task.Subtasks.Count;
-                        var subtaskProgressPct = totalCount > 0 ? (int)(100.0 * completedCount / totalCount) : 0;
-                    }
-                    @if (totalCount > 0)
-                    {
-                        <span class="ms-2 badge bg-secondary small">@completedCount/@totalCount</span>
-                    }
-                </div>
-
-                @if (totalCount > 0)
-                {
-                    <div class="progress mb-2" style="height: 4px;">
-                        <div class="progress-bar bg-success" role="progressbar"
-                             style="width: @(subtaskProgressPct)%"
-                             aria-label="@($"{Task.Name} subtask completion")"
-                             aria-valuemin="0"
-                             aria-valuemax="100"
-                             aria-valuenow="@subtaskProgressPct"
-                             aria-valuetext="@($"{completedCount} of {totalCount} subtasks complete")">
                         </div>
-                    </div>
-                }
-
-                <div class="list-group list-group-flush mb-2" aria-labelledby="task-detail-subtasks-heading">
-                    @{ var rootSubtasks = Task.Subtasks.Where(s => s.ParentSubtaskId == null).OrderBy(s => s.SortOrder).ToList(); }
-                    @foreach (var subtask in rootSubtasks)
-                    {
-                        @RenderSubtaskNode(subtask, 0)
                     }
-                </div>
+                </section>
 
-                @if (subtaskError is not null)
-                {
-                    <div class="alert alert-danger py-2 small d-flex justify-content-between align-items-center"
-                         data-testid="subtask-error" role="alert">
-                        <span>@subtaskError</span>
-                        <button type="button" class="btn-close" style="font-size:.6rem;"
-                                aria-label="Dismiss" @onclick="() => subtaskError = null"></button>
-                    </div>
+                @* Subtasks & Folder Hierarchy View (Always-On Phase -> Task -> Subtask Explorer + Resources) *@
+                @{
+                    var ownAttachments = folderSnapshot?.CurrentFolder.Attachments ?? attachments;
+                    var ownDocuments = folderSnapshot?.CurrentFolder.Documents ?? [];
+                    var inheritedAttachments = folderSnapshot?.InheritedAttachments ?? [];
+                    var inheritedDocuments = folderSnapshot?.InheritedDocuments ?? [];
+                    var childTotal = folderSnapshot?.CurrentFolder.TotalDescendants ?? 0;
+                    var childCompleted = folderSnapshot?.CurrentFolder.CompletedDescendants ?? 0;
+                    var completedCount = childCompleted + Task.Subtasks.Count(s => s.Completed);
+                    var totalCount = childTotal + Task.Subtasks.Count;
+                    var subtaskProgressPct = totalCount > 0 ? (int)(100.0 * completedCount / totalCount) : 0;
+                    var totalAttachmentBadge = ownAttachments.Count + inheritedAttachments.Count;
+                    var totalDocBadge = ownDocuments.Count + inheritedDocuments.Count;
+                    var phaseRootTasks = phaseFlow?.RootTasks ?? [];
+                    var phaseAccent = phaseFlow?.PhaseColor ?? KanbanFlow.Services.TaskVisuals.DefaultPhaseColor;
+                    var phaseName = phaseFlow?.FeatureName ?? CurrentFeatureName ?? "Phase";
+                    var phaseFolderIcon = KanbanFlow.Services.TaskFolderIcons.ForPhaseFolder(phaseAccent);
+                    var phaseDone = phaseFlow?.CompletedTasks ?? (Task.Status == WorkStatus.Done ? 1 : 0);
+                    var phaseTotal = phaseFlow?.TotalTasks ?? 1;
                 }
-
-                @* Add top-level subtask *@
-                <div class="input-group input-group-sm">
-                    <input type="text" class="form-control" placeholder="Add a subtask..." aria-label="New subtask text"
-                           @bind="newSubtaskText" @bind:event="oninput"
-                           @onkeydown="HandleSubtaskKeyDown" />
-                    <button class="btn btn-outline-secondary d-flex align-items-center gap-1" @onclick="AddSubtaskAsync"
-                            title="Add subtask to @Task.Name"
-                            aria-label="Add subtask to @Task.Name" data-testid="task-detail-add-subtask-button"
-                            disabled="@string.IsNullOrWhiteSpace(newSubtaskText)">
-                        <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
-                            <path fill-rule="evenodd" d="M8 2a.5.5 0 0 1 .5.5v5h5a.5.5 0 0 1 0 1h-5v5a.5.5 0 0 1-1 0v-5h-5a.5.5 0 0 1 0-1h5v-5A.5.5 0 0 1 8 2"/>
+                <section class="task-detail-disclosure" data-testid="task-subtasks-section" aria-labelledby="task-detail-subtasks-heading">
+                    <button type="button"
+                            class="task-detail-disclosure-trigger"
+                            data-testid="task-subtasks-toggle"
+                            aria-expanded="@(subtasksExpanded ? "true" : "false")"
+                            aria-controls="task-subtasks-body"
+                            @onclick="() => subtasksExpanded = !subtasksExpanded">
+                        <svg class="task-detail-chevron" width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                            <path fill-rule="evenodd" d="M1.646 4.646a.5.5 0 0 1 .708 0L8 10.293l5.646-5.647a.5.5 0 0 1 .708.708l-6 6a.5.5 0 0 1-.708 0l-6-6a.5.5 0 0 1 0-.708"/>
                         </svg>
-                        <span>Add subtask</span>
+                        <span id="task-detail-subtasks-heading" class="task-detail-disclosure-title">Subtasks &amp; Folder</span>
+                        @if (totalCount > 0)
+                        {
+                            <span class="badge @(completedCount == totalCount ? "bg-success" : "bg-secondary") small" data-testid="task-subtasks-count">@completedCount/@totalCount</span>
+                        }
+                        else
+                        {
+                            <span class="small text-muted">0</span>
+                        }
+                        @if (totalAttachmentBadge > 0)
+                        {
+                            <span class="badge text-bg-light border text-secondary small" data-testid="task-subtasks-attachments-badge" title="Attachments in this folder and parent folders">@totalAttachmentBadge file@(totalAttachmentBadge == 1 ? "" : "s")</span>
+                        }
+                        @if (totalDocBadge > 0)
+                        {
+                            <span class="badge text-bg-light border text-secondary small" data-testid="task-subtasks-docs-badge" title="Linked documentation in this folder and parent folders">@totalDocBadge doc@(totalDocBadge == 1 ? "" : "s")</span>
+                        }
+                        @if (totalCount > 0)
+                        {
+                            <span class="progress task-detail-mini-progress" aria-hidden="true">
+                                <span class="progress-bar bg-success" style="width: @(subtaskProgressPct)%"></span>
+                            </span>
+                        }
                     </button>
-                </div>
+
+                    @if (subtasksExpanded)
+                    {
+                        <div id="task-subtasks-body" class="task-detail-disclosure-body task-folder-view" data-testid="task-subtasks-body">
+                            @if (totalCount > 0)
+                            {
+                                <div class="progress" style="height: 4px;">
+                                    <div class="progress-bar bg-success" role="progressbar"
+                                         style="width: @(subtaskProgressPct)%"
+                                         aria-label="@($"{Task.Name} subtask completion")"
+                                         aria-valuemin="0"
+                                         aria-valuemax="100"
+                                         aria-valuenow="@subtaskProgressPct"
+                                         aria-valuetext="@($"{completedCount} of {totalCount} subtasks complete")">
+                                    </div>
+                                </div>
+                            }
+
+                            @if (resourceError is not null)
+                            {
+                                <div class="alert alert-danger py-2 small d-flex justify-content-between align-items-center mb-0"
+                                     data-testid="task-resource-error" role="alert">
+                                    <span>@resourceError</span>
+                                    <button type="button" class="btn-close" style="font-size:.6rem;"
+                                            aria-label="Dismiss" @onclick="() => resourceError = null"></button>
+                                </div>
+                            }
+
+                            @* 1. Inherited files, links & docs from ancestor task folders *@
+                            @if (ancestorList.Any(a => a.Attachments.Count > 0 || a.Documents.Count > 0))
+                            {
+                                <div class="task-folder-inherited" data-testid="task-folder-inherited">
+                                    <div class="small fw-semibold text-muted mb-1">Inherited from parent task folders</div>
+                                    @foreach (var anc in ancestorList.Where(a => a.Attachments.Count > 0 || a.Documents.Count > 0))
+                                    {
+                                        var ancFolderIcon = KanbanFlow.Services.TaskFolderIcons.ForTaskFolder(
+                                            isRoot: anc.Task.ParentTaskId is null, isExpanded: true, hasChildren: true, isDone: anc.Task.Status == WorkStatus.Done);
+                                        <div class="mb-2">
+                                            <div class="d-flex align-items-center gap-1 small mb-1">
+                                                @RenderExplorerIcon(ancFolderIcon)
+                                                <button type="button"
+                                                        class="btn btn-link btn-sm p-0 text-decoration-none fw-medium"
+                                                        data-testid="task-inherited-folder-@anc.Task.Id"
+                                                        @onclick="() => SelectTaskFromFolderAsync(anc.Task)">
+                                                    @anc.Task.Name
+                                                </button>
+                                            </div>
+                                            <div class="task-explorer-branch d-flex flex-column gap-1">
+                                                @foreach (var doc in anc.Documents)
+                                                {
+                                                    var docIcon = KanbanFlow.Services.TaskFolderIcons.ForDocument();
+                                                    <div class="task-explorer-file-row small" data-testid="task-inherited-doc-@doc.Id">
+                                                        @RenderExplorerIcon(docIcon)
+                                                        <span class="text-truncate flex-grow-1">@doc.Title</span>
+                                                        <span class="task-explorer-ext-pill is-doc">@docIcon.BadgeText</span>
+                                                        @if (!string.IsNullOrWhiteSpace(doc.Category))
+                                                        {
+                                                            <span class="badge text-bg-light border text-secondary">@doc.Category</span>
+                                                        }
+                                                        <button type="button"
+                                                                class="btn btn-link btn-sm p-0 text-decoration-none flex-shrink-0"
+                                                                data-testid="task-inherited-doc-open-@doc.Id"
+                                                                @onclick="() => OpenDocumentAsync(doc.Id)">
+                                                            Open doc
+                                                        </button>
+                                                    </div>
+                                                }
+                                                @foreach (var att in anc.Attachments)
+                                                {
+                                                    var attIcon = KanbanFlow.Services.TaskFolderIcons.ForAttachment(att);
+                                                    var isLink = KanbanFlow.Services.TaskResourceService.IsLinkAttachment(att);
+                                                    var url = isLink ? att.SourceUrl : $"/api/attachments/{att.Id}";
+                                                    var downloadUrl = $"/api/attachments/{att.Id}?download=true";
+                                                    <div class="task-explorer-file-row small" data-testid="task-inherited-attachment-@att.Id">
+                                                        @RenderExplorerIcon(attIcon)
+                                                        <span class="text-truncate flex-grow-1" title="@(isLink ? att.SourceUrl : att.FileName)">@att.FileName</span>
+                                                        <span class="task-explorer-ext-pill @(isLink ? "is-link" : "")">@attIcon.BadgeText</span>
+                                                        @if (isLink)
+                                                        {
+                                                            <a href="@url" target="_blank" rel="noopener noreferrer" class="link-primary text-decoration-none flex-shrink-0">Open link</a>
+                                                        }
+                                                        else
+                                                        {
+                                                            <span class="text-muted flex-shrink-0">@FormatFileSize(att.SizeBytes)</span>
+                                                            @if (KanbanFlow.Services.ExternalSync.TaskAttachmentStorage.IsSafeInlineContentType(att.ContentType))
+                                                            {
+                                                                <a href="@url" target="_blank" rel="noopener noreferrer" class="link-primary text-decoration-none flex-shrink-0">Open</a>
+                                                            }
+                                                            <a href="@downloadUrl" class="link-secondary text-decoration-none flex-shrink-0">Download</a>
+                                                        }
+                                                    </div>
+                                                }
+                                            </div>
+                                        </div>
+                                    }
+                                </div>
+                            }
+
+                            @* 2. Phase-to-Subtasks File-Explorer Tree (drop Phase header promotes nested task to top level) *@
+                            <div class="task-explorer-tree" data-testid="task-explorer-tree" @ref="folderTreeElement">
+                                <div class="task-phase-folder-header"
+                                     style="--kf-phase-accent: @phaseAccent;"
+                                     data-testid="task-folder-phase"
+                                     data-folder-root-id="0"
+                                     title="Drop a dragged subtask here to promote it to a top-level task in @phaseName">
+                                    <div class="d-flex align-items-center gap-1 small fw-semibold text-truncate" style="min-width: 0;">
+                                        @RenderExplorerIcon(phaseFolderIcon)
+                                        @if (phaseFlow is { ParentFeaturePath.Count: > 0 })
+                                        {
+                                            <span class="text-muted fw-normal text-truncate" style="max-width: 9rem;">
+                                                @string.Join(" › ", phaseFlow.ParentFeaturePath) ›
+                                            </span>
+                                        }
+                                        <span class="text-truncate" title="@phaseName">@phaseName</span>
+                                        <span class="badge text-bg-light border text-secondary flex-shrink-0"
+                                              data-testid="task-folder-phase-count"
+                                              title="Completed / total tasks in this phase tree">@phaseDone/@phaseTotal</span>
+                                    </div>
+                                    <div class="d-flex flex-wrap align-items-center gap-1 flex-shrink-0">
+                                        <button type="button"
+                                                class="btn btn-sm @(addingPhaseTask ? "btn-primary" : "btn-outline-secondary") py-0 px-2"
+                                                title="Add a top-level task in @phaseName"
+                                                data-testid="task-folder-add-phase-task"
+                                                @onclick="ToggleAddPhaseTask">
+                                            + Task
+                                        </button>
+                                        @if (AnyExpandableDescendant(phaseRootTasks))
+                                        {
+                                            var allExpanded = AreAllChildrenExpanded(phaseRootTasks);
+                                            <button type="button"
+                                                    class="btn btn-sm btn-outline-secondary py-0 px-2"
+                                                    title="@(allExpanded ? "Collapse all nested folders" : "Expand all nested folders")"
+                                                    data-testid="task-folder-expand-all"
+                                                    @onclick="() => ToggleExpandAllFolderNodes(phaseRootTasks)">
+                                                @(allExpanded ? "Collapse all" : "Expand all")
+                                            </button>
+                                        }
+                                    </div>
+                                </div>
+
+                                @if (addingPhaseTask)
+                                {
+                                    <div class="input-group input-group-sm mt-1" data-testid="task-folder-phase-add-form">
+                                        <input type="text" class="form-control" placeholder="Add top-level task to @phaseName..."
+                                               aria-label="New top-level task in @phaseName"
+                                               data-testid="task-folder-phase-add-input"
+                                               @bind="newPhaseTaskText" @bind:event="oninput"
+                                               @onkeydown="HandlePhaseTaskKeyDown" />
+                                        <button type="button" class="btn btn-primary"
+                                                data-testid="task-folder-phase-add-save"
+                                                disabled="@string.IsNullOrWhiteSpace(newPhaseTaskText)"
+                                                @onclick="SavePhaseTaskAsync">
+                                            Add Task
+                                        </button>
+                                        <button type="button" class="btn btn-outline-secondary" @onclick="CancelAddPhaseTask">Cancel</button>
+                                    </div>
+                                }
+
+                                @* 3. All Top-Level Tasks & Nested Subtasks inside the Phase *@
+                                @if (phaseRootTasks.Count > 0)
+                                {
+                                    <div class="task-explorer-branch" data-testid="task-folder-children" aria-labelledby="task-detail-subtasks-heading">
+                                        @foreach (var rootNode in phaseRootTasks)
+                                        {
+                                            @RenderPhaseTaskNode(rootNode, parentTaskId: 0, depth: 0)
+                                        }
+                                    </div>
+                                }
+                                else if (Task.Subtasks.Count == 0)
+                                {
+                                    <div class="small text-muted px-2 py-1">
+                                        Phase has no tasks yet &mdash; add tasks, subtasks, files, or links below.
+                                    </div>
+                                }
+                            </div>
+
+                            @* Legacy checklist Subtasks (until promoted) *@
+                            @if (Task.Subtasks.Count > 0)
+                            {
+                                <div class="list-group list-group-flush mb-1" data-testid="task-legacy-subtasks-list">
+                                    @{ var rootSubtasks = Task.Subtasks.Where(s => s.ParentSubtaskId == null).OrderBy(s => s.SortOrder).ToList(); }
+                                    @foreach (var subtask in rootSubtasks)
+                                    {
+                                        @RenderSubtaskNode(subtask, 0)
+                                    }
+                                </div>
+                            }
+
+                            @if (subtaskError is not null)
+                            {
+                                <div class="alert alert-danger py-2 small d-flex justify-content-between align-items-center mb-0"
+                                     data-testid="subtask-error" role="alert">
+                                    <span>@subtaskError</span>
+                                    <button type="button" class="btn-close" style="font-size:.6rem;"
+                                            aria-label="Dismiss" @onclick="() => subtaskError = null"></button>
+                                </div>
+                            }
+
+                            @* 7. Add full child subtask under current task *@
+                            <div class="input-group input-group-sm">
+                                <input type="text" class="form-control" placeholder="Add a subtask under @Task.Name..." aria-label="New subtask text"
+                                       data-testid="task-detail-add-subtask-input"
+                                       @bind="newSubtaskText" @bind:event="oninput"
+                                       @onkeydown="HandleSubtaskKeyDown" />
+                                <button class="btn btn-outline-secondary d-flex align-items-center gap-1" @onclick="AddSubtaskAsync"
+                                        title="Add full child subtask to @Task.Name"
+                                        aria-label="Add subtask to @Task.Name" data-testid="task-detail-add-subtask-button"
+                                        disabled="@string.IsNullOrWhiteSpace(newSubtaskText)">
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                                        <path fill-rule="evenodd" d="M8 2a.5.5 0 0 1 .5.5v5h5a.5.5 0 0 1 0 1h-5v5a.5.5 0 0 1-1 0v-5h-5a.5.5 0 0 1 0-1h5v-5A.5.5 0 0 1 8 2"/>
+                                    </svg>
+                                    <span>Add subtask</span>
+                                </button>
+                            </div>
+                        </div>
+                    }
+                </section>
             </div>
 
-            @* ── History: the task's COMPLETE trail (#328) ────────────────────────────────────
-               This section rendered `comments` ONLY. Every field-level change — status, priority,
-               assignment, rename, feature move, claim/release — was written to ActivityEvent by
-               TaskService and then never shown to the human. ActivityTimeline merges both records
-               into one rail and de-duplicates the comment/event PAIRS the service writes for a
-               single action (see ActivityTimelineBuilder's remarks).
-
-               It is the SAME component EditItemModal uses. Do not fork it — two copies is exactly
-               how this panel ended up rendering two different clocks (#306).
-
-               The Latest Handoff banner stays: it is a "read this first" callout, not a duplicate
-               history, and it is the one entry that must not be behind a filter chip or a fold. *@
-            <section class="mb-4 pt-3 border-top" data-testid="task-comments-section" aria-labelledby="task-comments-heading">
-                <div class="d-flex align-items-center mb-2">
-                    <h6 id="task-comments-heading" class="form-label small text-muted mb-0">History</h6>
+            @* ── D. Comments & History: collapsible disclosure panel + collapsible timeline items (#328) ── *@
+            <section class="task-detail-comments-section task-detail-disclosure mt-2" data-testid="task-comments-section" aria-labelledby="task-comments-heading">
+                <button type="button"
+                        class="task-detail-disclosure-trigger"
+                        data-testid="task-comments-toggle"
+                        aria-expanded="@(commentsExpanded ? "true" : "false")"
+                        aria-controls="task-comments-body"
+                        @onclick="() => commentsExpanded = !commentsExpanded">
+                    <svg class="task-detail-chevron" width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                        <path fill-rule="evenodd" d="M1.646 4.646a.5.5 0 0 1 .708 0L8 10.293l5.646-5.647a.5.5 0 0 1 .708.708l-6 6a.5.5 0 0 1-.708 0l-6-6a.5.5 0 0 1 0-.708"/>
+                    </svg>
+                    <span id="task-comments-heading" class="task-detail-disclosure-title">Comments &amp; History</span>
                     @if (!commentsLoading)
                     {
                         @* Counts COMMENTS, not history entries — the timeline's own chips carry the
                            per-category totals. Labelled so "12" next to "History" cannot be misread. *@
-                        <span class="ms-2 badge bg-secondary small" data-testid="task-comments-count"
+                        <span class="badge bg-secondary small" data-testid="task-comments-count"
                               title="Comments" aria-label="@($"{comments.Count} comments")">@comments.Count</span>
                     }
-                </div>
+                </button>
 
-                @if (commentsLoading)
+                @if (commentsExpanded)
                 {
-                    <div class="d-flex align-items-center small text-muted" data-testid="task-comments-loading">
-                        <div class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></div>
-                        Loading comments...
-                    </div>
-                }
-                else
-                {
-                    @* A failed COMMENT load no longer hides the audit trail: the timeline still
-                       renders the events, and the alert says which half is missing. *@
-                    @if (commentsError is not null)
-                    {
-                        <div class="alert alert-danger py-2 small" data-testid="task-comments-error">We couldn't load comments right now. Please try reopening the task.</div>
-                    }
-                    else if (comments.Count == 0)
-                    {
-                        <div class="text-muted small border rounded p-2 mb-2" data-testid="task-comments-empty-state">
-                            No comments yet. Add a note for the next human or AI agent.
-                        </div>
-                    }
-
-                    var latestHandoff = GetLatestHandoffComment();
-                    @if (latestHandoff is not null)
-                    {
-                        <div class="alert alert-warning py-2 mb-2" data-testid="latest-handoff-comment">
-                            <div class="d-flex flex-wrap align-items-center gap-2 mb-1">
-                                <span class="badge text-bg-warning" data-testid="latest-handoff-comment-badge">Latest Handoff</span>
-                                <span class="small fw-semibold">@(!string.IsNullOrWhiteSpace(latestHandoff.Author) ? latestHandoff.Author : "Anonymous")</span>
-                                <span class="small text-muted ms-auto" title="@ActivityTimelineBuilder.FormatTooltip(latestHandoff.CreatedAt)">@ActivityTimelineBuilder.FormatLocal(latestHandoff.CreatedAt)</span>
+                    <div id="task-comments-body" class="task-detail-disclosure-body" data-testid="task-comments-body">
+                        @if (commentsLoading)
+                        {
+                            <div class="d-flex align-items-center small text-muted" data-testid="task-comments-loading">
+                                <div class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></div>
+                                Loading comments...
                             </div>
-                            <div data-testid="latest-handoff-comment-text">
-                                <MarkdownContent Markdown="@latestHandoff.Text"
-                                                 CssClass="small text-break"
-                                                 EmptyText="" />
-                            </div>
-                        </div>
-                    }
-
-                    <div class="mb-2">
-                        <ActivityTimeline TaskId="Task.Id"
-                                          Comments="comments"
-                                          RefreshToken="activityRefreshToken"
-                                          CollapseAfter="10" />
-                    </div>
-                }
-
-                <div class="mt-2">
-                    <label class="form-label small text-muted mb-1" for="task-comment-input">Add comment</label>
-                    <textarea id="task-comment-input" class="form-control form-control-sm" rows="3"
-                              placeholder="Write a handoff note or update..."
-                              data-testid="task-comment-input"
-                              @bind="newCommentText"
-                              @bind:event="oninput"></textarea>
-                    <div class="d-flex justify-content-between align-items-center gap-2 mt-2">
-                        <select class="form-select form-select-sm w-auto" aria-label="Comment type" data-testid="task-comment-type-select" @bind="newCommentType">
-                            @foreach (var type in UserCommentTypes)
+                        }
+                        else
+                        {
+                            @* A failed COMMENT load no longer hides the audit trail: the timeline still
+                               renders the events, and the alert says which half is missing. *@
+                            @if (commentsError is not null)
                             {
-                                <option value="@type">@GetCommentTypeDisplayName(type)</option>
+                                <div class="alert alert-danger py-2 small" data-testid="task-comments-error">We couldn't load comments right now. Please try reopening the task.</div>
                             }
-                        </select>
-                        <button class="btn btn-sm btn-primary" data-testid="task-comment-add-button"
-                                @onclick="AddCommentAsync"
-                                disabled="@(addingComment || string.IsNullOrWhiteSpace(newCommentText))">
-                            @(addingComment ? "Adding..." : "Add Comment")
-                        </button>
+                            else if (comments.Count == 0)
+                            {
+                                <div class="text-muted small border rounded p-2 mb-2" data-testid="task-comments-empty-state">
+                                    No comments yet. Add a note for the next human or AI agent.
+                                </div>
+                            }
+
+                            var latestHandoff = GetLatestHandoffComment();
+                            @if (latestHandoff is not null)
+                            {
+                                <div class="alert alert-warning py-2 mb-2" data-testid="latest-handoff-comment">
+                                    <div class="d-flex flex-wrap align-items-center gap-2 mb-1">
+                                        <span class="badge text-bg-warning" data-testid="latest-handoff-comment-badge">Latest Handoff</span>
+                                        <span class="small fw-semibold">@(!string.IsNullOrWhiteSpace(latestHandoff.Author) ? latestHandoff.Author : "Anonymous")</span>
+                                        <span class="small text-muted ms-auto" title="@ActivityTimelineBuilder.FormatTooltip(latestHandoff.CreatedAt)">@ActivityTimelineBuilder.FormatLocal(latestHandoff.CreatedAt)</span>
+                                    </div>
+                                    <div data-testid="latest-handoff-comment-text">
+                                        <MarkdownContent Markdown="@latestHandoff.Text"
+                                                         CssClass="small text-break"
+                                                         EmptyText="" />
+                                    </div>
+                                </div>
+                            }
+
+                            <div class="mb-2">
+                                <ActivityTimeline TaskId="Task.Id"
+                                                  Comments="comments"
+                                                  RefreshToken="activityRefreshToken"
+                                                  CollapseAfter="6" />
+                            </div>
+                        }
+
+                        <div class="mt-2">
+                            <label class="form-label small text-muted mb-1" for="task-comment-input">Add comment</label>
+                            <textarea id="task-comment-input" class="form-control form-control-sm" rows="2"
+                                      placeholder="Write a handoff note or update..."
+                                      data-testid="task-comment-input"
+                                      @bind="newCommentText"
+                                      @bind:event="oninput"></textarea>
+                            <div class="d-flex justify-content-between align-items-center gap-2 mt-2">
+                                <select class="form-select form-select-sm w-auto" aria-label="Comment type" data-testid="task-comment-type-select" @bind="newCommentType">
+                                    @foreach (var type in UserCommentTypes)
+                                    {
+                                        <option value="@type">@GetCommentTypeDisplayName(type)</option>
+                                    }
+                                </select>
+                                <button class="btn btn-sm btn-primary" data-testid="task-comment-add-button"
+                                        @onclick="AddCommentAsync"
+                                        disabled="@(addingComment || string.IsNullOrWhiteSpace(newCommentText))">
+                                    @(addingComment ? "Adding..." : "Add Comment")
+                                </button>
+                            </div>
+                        </div>
                     </div>
-                </div>
+                }
             </section>
 
-            @* Timestamps — LOCAL on the face, absolute UTC in the tooltip (#306).
-               These three lines used to render raw UTC with no `.ToLocalTime()` and no tooltip,
-               while the comment rows ~35 lines above rendered local: two clocks, one panel, four
-               to five hours apart in US Eastern. The new timeline is uniformly local, so leaving
-               these would have made it three. One convention, applied to every timestamp here.
-
-               Formatting goes through the SAME tested helpers the timeline uses, not a hand-rolled
-               `:O` + `.ToLocalTime()`. EF hands these back as Kind=Unspecified (SQLite has no zone
-               type), and `"O"` on Unspecified emits NO trailing `Z` — so a tooltip labelled "UTC:"
-               was showing an instant not actually marked as UTC. That is the #306 ambiguity one
-               layer down, and it is exactly what ActivityTimelineBuilder.AsUtc normalises. *@
-            <div class="mb-4 pt-2 border-top">
-                <small class="text-muted d-block" title="@ActivityTimelineBuilder.FormatTooltip(Task.CreatedAt)">Created: @ActivityTimelineBuilder.FormatLocal(Task.CreatedAt)</small>
-                <small class="text-muted d-block" title="@ActivityTimelineBuilder.FormatTooltip(Task.UpdatedAt)">Updated: @ActivityTimelineBuilder.FormatLocal(Task.UpdatedAt)</small>
-                @if (Task.CompletedAt.HasValue)
-                {
-                    <small class="text-muted d-block" title="@ActivityTimelineBuilder.FormatTooltip(Task.CompletedAt.Value)">Completed: @ActivityTimelineBuilder.FormatLocal(Task.CompletedAt.Value)</small>
-                }
-            </div>
-
-            @* Delete task *@
-            <div class="mb-3">
-                @if (confirmingDelete)
-                {
-                    <div class="d-flex align-items-center gap-2">
-                        <span class="small text-danger">Delete this task?</span>
-                        <button class="btn btn-danger btn-sm" @onclick="ConfirmDeleteAsync" data-testid="task-detail-confirm-delete-button">Yes, delete</button>
-                        <button class="btn btn-outline-secondary btn-sm" @onclick="() => confirmingDelete = false" data-testid="task-detail-cancel-delete-button">Cancel</button>
-                    </div>
-                }
-                else
-                {
-                    <button class="btn btn-outline-danger btn-sm" @onclick="BeginDelete" data-testid="task-detail-delete-button">
-                        <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" class="me-1" viewBox="0 0 16 16">
-                            <path d="M5.5 5.5A.5.5 0 0 1 6 6v6a.5.5 0 0 1-1 0V6a.5.5 0 0 1 .5-.5m2.5 0a.5.5 0 0 1 .5.5v6a.5.5 0 0 1-1 0V6a.5.5 0 0 1 .5-.5m3 .5a.5.5 0 0 0-1 0v6a.5.5 0 0 0 1 0z"/>
-                            <path d="M14.5 3a1 1 0 0 1-1 1H13v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V4h-.5a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1H6a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1h3.5a1 1 0 0 1 1 1zM4.118 4 4 4.059V13a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V4.059L11.882 4zM2.5 3h11V2h-11z"/>
-                        </svg>
-                        Delete Task
-                    </button>
-                }
-                @if (deleteError is not null)
-                {
-                    <div class="alert alert-warning py-2 px-3 mt-2 mb-0 small" role="alert"
-                         data-testid="task-detail-delete-conflict">@deleteError</div>
-                }
+            @* E. Timestamps (local face + UTC tooltip, #306) & Delete action *@
+            <div class="task-detail-footer pt-2 mt-3 border-top">
+                <div class="task-detail-timestamps">
+                    <small class="text-muted" title="@ActivityTimelineBuilder.FormatTooltip(Task.CreatedAt)">Created: @ActivityTimelineBuilder.FormatLocal(Task.CreatedAt)</small>
+                    <small class="text-muted" title="@ActivityTimelineBuilder.FormatTooltip(Task.UpdatedAt)">Updated: @ActivityTimelineBuilder.FormatLocal(Task.UpdatedAt)</small>
+                    @if (Task.CompletedAt.HasValue)
+                    {
+                        <small class="text-muted" title="@ActivityTimelineBuilder.FormatTooltip(Task.CompletedAt.Value)">Completed: @ActivityTimelineBuilder.FormatLocal(Task.CompletedAt.Value)</small>
+                    }
+                </div>
+                <div class="task-detail-delete">
+                    @if (confirmingDelete)
+                    {
+                        <div class="d-flex align-items-center gap-2">
+                            <span class="small text-danger">Delete this task?</span>
+                            <button class="btn btn-danger btn-sm" @onclick="ConfirmDeleteAsync" data-testid="task-detail-confirm-delete-button">Yes, delete</button>
+                            <button class="btn btn-outline-secondary btn-sm" @onclick="() => confirmingDelete = false" data-testid="task-detail-cancel-delete-button">Cancel</button>
+                        </div>
+                    }
+                    else
+                    {
+                        <button class="btn btn-outline-danger btn-sm" @onclick="BeginDelete" data-testid="task-detail-delete-button">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" class="me-1" viewBox="0 0 16 16">
+                                <path d="M5.5 5.5A.5.5 0 0 1 6 6v6a.5.5 0 0 1-1 0V6a.5.5 0 0 1 .5-.5m2.5 0a.5.5 0 0 1 .5.5v6a.5.5 0 0 1-1 0V6a.5.5 0 0 1 .5-.5m3 .5a.5.5 0 0 0-1 0v6a.5.5 0 0 0 1 0z"/>
+                                <path d="M14.5 3a1 1 0 0 1-1 1H13v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V4h-.5a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1H6a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1h3.5a1 1 0 0 1 1 1zM4.118 4 4 4.059V13a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V4.059L11.882 4zM2.5 3h11V2h-11z"/>
+                            </svg>
+                            Delete Task
+                        </button>
+                    }
+                    @if (deleteError is not null)
+                    {
+                        <div class="alert alert-warning py-2 px-3 mt-2 mb-0 small" role="alert"
+                             data-testid="task-detail-delete-conflict">@deleteError</div>
+                    }
+                </div>
             </div>
         </div>
     }
@@ -510,20 +918,58 @@
 }
 
 @code {
+    [Inject] private ITaskResourceService? ResourceSvc { get; set; }
+
     [Parameter] public TaskItem? Task { get; set; }
     [Parameter] public List<Feature>? Features { get; set; }
+    [Parameter] public IReadOnlyList<TaskItem>? AllProjectTasks { get; set; }
+    [Parameter] public IReadOnlyList<ProjectDocument>? ProjectDocuments { get; set; }
+    [Parameter] public ProjectVelocitySnapshot? VelocitySnapshot { get; set; }
     [Parameter] public bool IsOpen { get; set; }
     [Parameter] public int? AddSubtaskParentId { get; set; }
+    [Parameter] public bool ExpandSubtasksOnOpen { get; set; }
     [Parameter] public EventCallback OnClose { get; set; }
     [Parameter] public EventCallback OnShowInOutline { get; set; }
+    [Parameter] public EventCallback<TaskItem> OnSelectTask { get; set; }
+    [Parameter] public EventCallback<int> OnOpenDocument { get; set; }
     [Parameter] public EventCallback OnTaskUpdated { get; set; }
     [Parameter] public EventCallback<int> OnTaskDeleted { get; set; }
 
     private ElementReference panelRoot;
+    private ElementReference folderTreeElement;
     private bool wasOpen;
     private bool fullPage;
     private DotNetObjectReference<TaskDetailPanel>? _selfRef;
     private bool _dialogInited;
+    private bool _folderDndAttached;
+    private bool _panelResizeInited;
+
+    private bool detailsExpanded;
+    private bool criteriaExpanded;
+    private bool subtasksExpanded;
+    private bool commentsExpanded = true;
+    private bool descriptionExpanded;
+    private readonly HashSet<int> expandedFolderNodeIds = [];
+    private int? lastFolderFeatureId;
+    private int? _scrolledFolderTaskId;
+    private bool addingPhaseTask;
+    private string? newPhaseTaskText;
+    private int? addingChildTaskParentId;
+    private string? newChildTaskText;
+    private int? addingLinkToTaskId;
+    private string? newLinkUrl;
+    private string? newLinkTitle;
+    private bool addingLink;
+    private bool docPickerOpen;
+    private string docPickerMode = "link";
+    private int selectedLinkDocId;
+    private string? newDocTitle;
+    private string? newDocCategory;
+    private string? newDocContent;
+    private bool uploadingAttachment;
+    private bool promotingSubtasks;
+    private string? resourceError;
+    private int childCheckboxResetToken;
 
     // Inline name editing
     private bool isEditingName;
@@ -540,6 +986,8 @@
 
     // Surfaced when a subtask delete fails (e.g. a transient DB error) instead of faulting the circuit (#204).
     private string? subtaskError;
+    private string? storyPointsError;
+    private int? storyPointsErrorTaskId;
 
     // Acceptance criteria input
     private string? newAcceptanceCriterionText;
@@ -557,6 +1005,7 @@
     private long commentLoadVersion;
     private long commentSaveVersion;
     private List<TaskComment> comments = [];
+    private List<TaskAttachment> attachments = [];
     private bool commentsLoading;
     private bool addingComment;
     private string? commentsError;
@@ -589,15 +1038,75 @@
         newAcceptanceCriterionText = null;
         addingChildSubtaskToId = AddSubtaskParentId;
         newChildSubtaskText = null;
+        if (AddSubtaskParentId.HasValue || ExpandSubtasksOnOpen)
+        {
+            subtasksExpanded = true;
+        }
 
         var taskId = IsOpen ? Task?.Id : null;
         var taskChanged = taskId != loadedCommentsTaskId;
 
         if (freshOpen || taskChanged)
         {
+            var previousExpandedSubtasks = !freshOpen && subtasksExpanded;
+            var samePhaseSwitch = !freshOpen && Task is not null && lastFolderFeatureId == Task.FeatureId;
+
+            detailsExpanded = false;
+            criteriaExpanded = false;
+            subtasksExpanded = previousExpandedSubtasks || AddSubtaskParentId.HasValue || ExpandSubtasksOnOpen;
+            commentsExpanded = true;
+            descriptionExpanded = false;
+            addingPhaseTask = false;
+            newPhaseTaskText = null;
+            addingChildTaskParentId = null;
+            newChildTaskText = null;
+            addingLinkToTaskId = null;
+            newLinkUrl = null;
+            newLinkTitle = null;
+            docPickerOpen = false;
+            resourceError = null;
+            selectedLinkDocId = 0;
+            newDocTitle = null;
+            newDocCategory = null;
+            newDocContent = null;
+
+            if (!samePhaseSwitch)
+            {
+                expandedFolderNodeIds.Clear();
+            }
+            lastFolderFeatureId = Task?.FeatureId;
+
+            if (Task is not null)
+            {
+                var initPhaseFlow = BuildPhaseFlow();
+                if (initPhaseFlow is not null)
+                {
+                    foreach (var ancId in initPhaseFlow.ActiveAncestorIds)
+                        expandedFolderNodeIds.Add(ancId);
+                }
+
+                var initSnapshot = BuildFolderSnapshot();
+                if (initSnapshot is not null)
+                {
+                    if (initSnapshot.CurrentFolder.Children.Count > 0
+                        || initSnapshot.CurrentFolder.Attachments.Count > 0
+                        || initSnapshot.CurrentFolder.Documents.Count > 0)
+                    {
+                        expandedFolderNodeIds.Add(Task.Id);
+                    }
+
+                    if (initSnapshot.CurrentFolder.TotalDescendants <= 25)
+                    {
+                        foreach (var child in initSnapshot.CurrentFolder.Children)
+                        {
+                            if (child.Children.Count > 0 || child.Attachments.Count > 0 || child.Documents.Count > 0)
+                                expandedFolderNodeIds.Add(child.Task.Id);
+                        }
+                    }
+                }
+            }
             editingDescription = Task?.Description;
             descriptionResetToken++;   // a new editing session always starts in read mode (#357)
-
         }
 
         // Deliberately OUTSIDE the block above, and keyed on instance rather than id. The panel is
@@ -610,6 +1119,17 @@
         {
             ClearDefinitionOfDoneState();
             deleteError = null;
+            if (Task?.Attachments is { Count: > 0 })
+            {
+                attachments = Task.Attachments
+                    .OrderBy(a => a.IsInline)
+                    .ThenBy(a => a.Id)
+                    .ToList();
+            }
+            else if (taskChanged)
+            {
+                attachments = [];
+            }
         }
 
         // Every panel mutation ends in OnTaskUpdated, and ProjectView re-fetches the task — so a
@@ -664,6 +1184,64 @@
             await SafeDestroyDialogAsync();
         }
 
+        var shouldHaveFolderDnd = IsOpen && subtasksExpanded && Task is not null;
+        if (shouldHaveFolderDnd)
+        {
+            _selfRef ??= DotNetObjectReference.Create(this);
+            try
+            {
+                await JS.InvokeVoidAsync("KanbanFlow.initTaskFolderDragDrop", folderTreeElement, _selfRef);
+                _folderDndAttached = true;
+                if (Task is not null && _scrolledFolderTaskId != Task.Id)
+                {
+                    _scrolledFolderTaskId = Task.Id;
+                    await JS.InvokeVoidAsync("KanbanFlow.scrollTaskFolderCurrentIntoView", folderTreeElement);
+                }
+            }
+            catch (JSDisconnectedException) { }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
+        }
+        else if (_folderDndAttached)
+        {
+            _folderDndAttached = false;
+            _scrolledFolderTaskId = null;
+            try
+            {
+                await JS.InvokeVoidAsync("KanbanFlow.destroyTaskFolderDragDrop", folderTreeElement);
+            }
+            catch (JSDisconnectedException) { }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
+        }
+        else
+        {
+            _scrolledFolderTaskId = null;
+        }
+
+        if (IsOpen && Task is not null)
+        {
+            try
+            {
+                await JS.InvokeVoidAsync("KanbanFlow.initTaskDetailResize", panelRoot);
+                _panelResizeInited = true;
+            }
+            catch (JSDisconnectedException) { }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
+        }
+        else if (_panelResizeInited)
+        {
+            _panelResizeInited = false;
+            try
+            {
+                await JS.InvokeVoidAsync("KanbanFlow.destroyTaskDetailResize", panelRoot);
+            }
+            catch (JSDisconnectedException) { }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
+        }
+
         // Re-keying the <select> after a refusal replaces the focused node, so browser focus
         // falls back to the document. Move it to the reason input instead — that is both the
         // fix for the dropped focus and the correct destination, since the reason is now the
@@ -695,9 +1273,10 @@
     [JSInvokable]
     public Task CloseFromJs() => ClosePanel();
 
-    private async Task SafeDestroyDialogAsync()
+    private async Task SafeDestroyDialogAsync(CancellationToken ct = default)
     {
-        try { await JS.InvokeVoidAsync("KanbanFlow.destroyDialog", panelRoot); }
+        try { await JS.InvokeVoidAsync("KanbanFlow.destroyDialog", ct, panelRoot); }
+        catch (OperationCanceledException) { }
         catch (JSDisconnectedException) { }
         catch (ObjectDisposedException) { }
         catch (InvalidOperationException) { }
@@ -705,8 +1284,27 @@
 
     public async ValueTask DisposeAsync()
     {
+        using var disposeCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(250));
+        if (_panelResizeInited)
+        {
+            _panelResizeInited = false;
+            try { await JS.InvokeVoidAsync("KanbanFlow.destroyTaskDetailResize", disposeCts.Token, panelRoot); }
+            catch (OperationCanceledException) { }
+            catch (JSDisconnectedException) { }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
+        }
+        if (_folderDndAttached)
+        {
+            _folderDndAttached = false;
+            try { await JS.InvokeVoidAsync("KanbanFlow.destroyTaskFolderDragDrop", disposeCts.Token, folderTreeElement); }
+            catch (OperationCanceledException) { }
+            catch (JSDisconnectedException) { }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
+        }
         if (_dialogInited)
-            await SafeDestroyDialogAsync();
+            await SafeDestroyDialogAsync(disposeCts.Token);
         _selfRef?.Dispose();
     }
 
@@ -921,6 +1519,7 @@
             _dodPendingStatus = newStatus;
             _dodPendingTaskId = requestedTaskId;
             _dodValidationError = null;
+            detailsExpanded = true;
             statusSelectToken++;   // the select is still showing Done; resync it to the real status
             _dodFocusPending = true;
         }
@@ -1006,6 +1605,108 @@
         catch (TaskNotFoundException)
         {
             await OnTaskUpdated.InvokeAsync();
+        }
+    }
+
+    private async Task OnCompletionOrderChanged(ChangeEventArgs e)
+    {
+        if (Task is null) return;
+        var raw = e.Value?.ToString()?.Trim();
+
+        TaskUpdate update;
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            if (Task.CompletionOrder is null) return;
+            update = new TaskUpdate(ClearCompletionOrder: true);
+        }
+        else if (double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed)
+                 && double.IsFinite(parsed))
+        {
+            if (Task.CompletionOrder == parsed) return;
+            update = new TaskUpdate(CompletionOrder: parsed);
+        }
+        else
+        {
+            return;
+        }
+
+        try
+        {
+            var updated = await TaskSvc.UpdateAsync(Task.Id, update, actor: "User");
+            Task.CompletionOrder = updated.CompletionOrder;
+            Task.UpdatedAt = updated.UpdatedAt;
+
+            await OnTaskUpdated.InvokeAsync();
+        }
+        catch (TaskNotFoundException)
+        {
+            await OnTaskUpdated.InvokeAsync();
+        }
+    }
+
+    private TaskPointsSummary GetPanelTaskPointsSummary(TaskItem item)
+    {
+        if (VelocitySnapshot?.ByTaskId is not null
+            && VelocitySnapshot.ByTaskId.TryGetValue(item.Id, out var summary))
+        {
+            return summary;
+        }
+
+        var effective = Math.Max(ProjectVelocityCalculator.MinStoryPoints, item.StoryPoints ?? ProjectVelocityCalculator.MinStoryPoints);
+        var earned = item.Status == WorkStatus.Done ? effective : 0;
+        return new TaskPointsSummary(
+            item.Id,
+            effective,
+            earned,
+            effective - earned,
+            item.StoryPoints,
+            IsRolledUpFromChildren: false,
+            UsesDefaultBaseline: item.StoryPoints is null);
+    }
+
+    private async Task OnStoryPointsChanged(ChangeEventArgs e)
+    {
+        var raw = e.Value?.ToString()?.Trim();
+        if (string.IsNullOrEmpty(raw))
+        {
+            await SetStoryPointsAsync(ProjectVelocityCalculator.MinStoryPoints);
+            return;
+        }
+
+        if (!int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)
+            || parsed < ProjectVelocityCalculator.MinStoryPoints
+            || parsed > ProjectVelocityCalculator.MaxStoryPoints)
+        {
+            storyPointsErrorTaskId = Task?.Id;
+            storyPointsError = $"Story points must be between {ProjectVelocityCalculator.MinStoryPoints} and {ProjectVelocityCalculator.MaxStoryPoints}.";
+            return;
+        }
+
+        await SetStoryPointsAsync(parsed);
+    }
+
+    private async Task SetStoryPointsAsync(int points)
+    {
+        if (Task is null) return;
+        storyPointsError = null;
+        storyPointsErrorTaskId = Task.Id;
+
+        var clamped = Math.Clamp(points, ProjectVelocityCalculator.MinStoryPoints, ProjectVelocityCalculator.MaxStoryPoints);
+        try
+        {
+            var updated = await TaskSvc.UpdateAsync(Task.Id, new TaskUpdate(StoryPoints: clamped), actor: "User");
+            Task.StoryPoints = updated.StoryPoints;
+            Task.UpdatedAt = updated.UpdatedAt;
+            await OnTaskUpdated.InvokeAsync();
+        }
+        catch (TaskNotFoundException)
+        {
+            await OnTaskUpdated.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            storyPointsErrorTaskId = Task.Id;
+            storyPointsError = ex.Message;
         }
     }
 
@@ -1112,6 +1813,7 @@
 
     private void ShowAddChildSubtask(int parentId)
     {
+        subtasksExpanded = true;
         addingChildSubtaskToId = parentId;
         newChildSubtaskText = null;
     }
@@ -1228,22 +1930,1030 @@
     {
         if (Task is null || string.IsNullOrWhiteSpace(newSubtaskText)) return;
 
-        var subtask = new Subtask
+        subtaskError = null;
+        try
         {
-            TaskItemId = Task.Id,
-            Text = newSubtaskText.Trim(),
-            SortOrder = Task.Subtasks.Count
-        };
+            await TaskSvc.CreateAsync(new TaskCreate(
+                FeatureId: Task.FeatureId,
+                Name: newSubtaskText.Trim(),
+                Status: WorkStatus.Todo,
+                Priority: Task.Priority,
+                Assignee: Task.Assignee,
+                ParentTaskId: Task.Id), actor: "User");
 
-        using var db = await DbFactory.CreateDbContextAsync();
-        db.Subtasks.Add(subtask);
-        await db.SaveChangesWithAuditAsync("User");
-        activityRefreshToken++;
+            expandedFolderNodeIds.Add(Task.Id);
+            newSubtaskText = null;
+            activityRefreshToken++;
+            await OnTaskUpdated.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            childCheckboxResetToken++;
+            subtaskError = ex.Message;
+        }
+    }
 
-        Task.Subtasks.Add(subtask);
-        newSubtaskText = null;
+    // ── Folder Hierarchy & Child Tasks ──
 
-        await OnTaskUpdated.InvokeAsync();
+    private TaskPhaseFolderTree? BuildPhaseFlow() =>
+        Task is null
+            ? null
+            : TaskFolderHierarchy.BuildPhaseFlow(
+                Task.Id,
+                AllProjectTasks is { Count: > 0 } ? AllProjectTasks : [Task],
+                Features,
+                ProjectDocuments);
+
+    private TaskFolderSnapshot? BuildFolderSnapshot() =>
+        Task is null ? null : TaskFolderHierarchy.Build(Task.Id, AllProjectTasks, ProjectDocuments);
+
+    private void ToggleChildFolderExpanded(int taskId)
+    {
+        if (!expandedFolderNodeIds.Remove(taskId))
+            expandedFolderNodeIds.Add(taskId);
+    }
+
+    private RenderFragment RenderPhaseTaskNode(TaskFolderNode node, int parentTaskId, int depth) => __builder =>
+    {
+        var child = node.Task;
+        var isCurrent = Task is not null && child.Id == Task.Id;
+        var childDone = child.Status == WorkStatus.Done;
+        var isExpanded = expandedFolderNodeIds.Contains(child.Id);
+        var nodeDocs = node.Documents;
+        var nodeAttachments = isCurrent && (AllProjectTasks is null || AllProjectTasks.Count == 0 || attachments.Count > node.Attachments.Count)
+            ? attachments
+            : node.Attachments;
+        var hasExpandable = node.Children.Count > 0 || nodeAttachments.Count > 0 || nodeDocs.Count > 0;
+        var folderIcon = KanbanFlow.Services.TaskFolderIcons.ForTaskFolder(
+            isRoot: depth == 0,
+            isExpanded: isExpanded,
+            hasChildren: hasExpandable,
+            isDone: childDone);
+
+        <div class="task-explorer-node" data-folder-node-id="@child.Id" data-testid="task-child-folder-@child.Id">
+            <div class="task-explorer-row @(isCurrent ? "is-current-task" : "")"
+                 draggable="true"
+                 data-folder-task-id="@child.Id"
+                 data-folder-parent-id="@parentTaskId"
+                 data-testid="@(isCurrent ? "task-folder-current" : null)"
+                 aria-current="@(isCurrent ? "true" : null)">
+                <span class="task-explorer-drag-handle"
+                      data-folder-drag-handle="@child.Id"
+                      title="Drag up/down to reorder, or drop onto another folder or Phase header"
+                      aria-hidden="true">⋮⋮</span>
+                @if (hasExpandable)
+                {
+                    <button type="button"
+                            class="btn btn-link text-reset p-0 flex-shrink-0 d-flex align-items-center justify-content-center"
+                            style="width: 14px; height: 14px;"
+                            aria-label="Expand folder @child.Name"
+                            aria-expanded="@(isExpanded ? "true" : "false")"
+                            data-testid="task-child-expand-@child.Id"
+                            @onclick="() => ToggleChildFolderExpanded(child.Id)">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" fill="currentColor" class="text-muted"
+                             viewBox="0 0 16 16" style="transition: transform 0.15s; transform: rotate(@(isExpanded ? "90" : "0")deg);">
+                            <path fill-rule="evenodd" d="M4.646 1.646a.5.5 0 0 1 .708 0l6 6a.5.5 0 0 1 0 .708l-6 6a.5.5 0 0 1-.708-.708L10.293 8 4.646 2.354a.5.5 0 0 1 0-.708"/>
+                        </svg>
+                    </button>
+                }
+                else
+                {
+                    <span style="width: 14px; display: inline-block;" class="flex-shrink-0"></span>
+                }
+
+                <input type="checkbox"
+                       @key="(child.Id, childCheckboxResetToken)"
+                       class="form-check-input mt-0 flex-shrink-0"
+                       style="cursor: pointer;"
+                       checked="@childDone"
+                       aria-label="Mark @child.Name as @(childDone ? "not done" : "done")"
+                       data-testid="task-child-toggle-@child.Id"
+                       @onchange="() => ToggleChildTaskDoneAsync(child)" />
+
+                @RenderExplorerIcon(folderIcon)
+
+                <button type="button"
+                        class="btn btn-link btn-sm p-0 text-start text-decoration-none text-reset @(isCurrent ? "fw-semibold" : "fw-medium") text-truncate flex-grow-1 @(childDone ? "text-decoration-line-through text-muted" : "")"
+                        title="@(isCurrent ? $"Currently viewing {child.Name}" : $"Open task {child.Name}")"
+                        data-testid="task-child-open-@child.Id"
+                        @onclick="() => SelectTaskFromFolderAsync(child)">
+                    @child.Name
+                </button>
+
+                @if (isCurrent)
+                {
+                    <span class="task-explorer-current-badge" data-testid="task-folder-current-badge">Current</span>
+                }
+
+                @if (node.TotalDescendants > 0)
+                {
+                    <span class="badge text-bg-light border text-secondary flex-shrink-0" title="Nested subtasks">@node.CompletedDescendants/@node.TotalDescendants</span>
+                }
+                @if (node.TotalAttachmentsInSubtree > 0)
+                {
+                    <span class="badge text-bg-light border text-secondary flex-shrink-0" title="Files &amp; links in folder">@node.TotalAttachmentsInSubtree file@(node.TotalAttachmentsInSubtree == 1 ? "" : "s")</span>
+                }
+                @if (node.TotalDocumentsInSubtree > 0)
+                {
+                    <span class="badge text-bg-light border text-secondary flex-shrink-0" title="Attached docs">@node.TotalDocumentsInSubtree doc@(node.TotalDocumentsInSubtree == 1 ? "" : "s")</span>
+                }
+                @{
+                    var nodePoints = GetPanelTaskPointsSummary(child).EffectivePoints;
+                }
+                <span class="badge text-bg-light border text-secondary flex-shrink-0" style="font-size: .64rem;" title="Story points">@nodePoints pts</span>
+                <span class="@GetStatusBadgeClass(child.Status) flex-shrink-0" style="font-size: .64rem;">@GetStatusDisplayName(child.Status)</span>
+                <span class="@GetPriorityBadgeClass(child.Priority) flex-shrink-0" style="font-size: .64rem;">@child.Priority</span>
+
+                <div class="task-explorer-row-actions">
+                    <button type="button"
+                            class="task-explorer-action-btn text-primary"
+                            title="Add nested subtask under @child.Name"
+                            aria-label="Add nested subtask under @child.Name"
+                            data-testid="task-child-add-@child.Id"
+                            @onclick="() => ShowAddChildTaskInput(child.Id)">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                            <path fill-rule="evenodd" d="M8 2a.5.5 0 0 1 .5.5v5h5a.5.5 0 0 1 0 1h-5v5a.5.5 0 0 1-1 0v-5h-5a.5.5 0 0 1 0-1h5v-5A.5.5 0 0 1 8 2"/>
+                        </svg>
+                    </button>
+                    <label class="task-explorer-action-btn mb-0"
+                           title="Upload file into @child.Name folder">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                            <path d="M4.5 3a2.5 2.5 0 0 1 5 0v9a1.5 1.5 0 0 1-3 0V5a.5.5 0 0 1 1 0v7a.5.5 0 0 0 1 0V3a1.5 1.5 0 1 0-3 0v9a2.5 2.5 0 0 0 5 0V5a.5.5 0 0 1 1 0v7a3.5 3.5 0 1 1-7 0z"/>
+                        </svg>
+                        <InputFile multiple
+                                   class="d-none"
+                                   aria-label="@($"Upload file into {child.Name}")"
+                                   data-testid="@($"task-child-upload-{child.Id}")"
+                                   OnChange="@(e => HandleAttachmentUploadForTaskAsync(e, child.Id))" />
+                    </label>
+                    <button type="button"
+                            class="task-explorer-action-btn"
+                            title="Attach web link into @child.Name folder"
+                            aria-label="Attach web link into @child.Name"
+                            data-testid="task-child-add-link-@child.Id"
+                            @onclick="() => ToggleAddLinkForm(child.Id)">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                            <path d="M6.354 5.5H4a3 3 0 0 0 0 6h3a3 3 0 0 0 2.83-4H9q-.13 0-.25.031A2 2 0 0 1 7 10.5H4a2 2 0 1 1 0-4h1.535c.218-.376.495-.714.82-1z"/>
+                            <path d="M9 5.5a3 3 0 0 0-2.83 4h1.098A2 2 0 0 1 9 6.5h3a2 2 0 1 1 0 4h-1.535a4 4 0 0 1-.82 1H12a3 3 0 1 0 0-6z"/>
+                        </svg>
+                    </button>
+                    @if (!isCurrent)
+                    {
+                        <button type="button"
+                                class="task-explorer-action-btn text-danger"
+                                title="Delete subtask @child.Name"
+                                aria-label="Delete subtask @child.Name"
+                                data-testid="task-child-delete-@child.Id"
+                                @onclick="() => DeleteChildTaskAsync(child)">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                                <path d="M4.646 4.646a.5.5 0 0 1 .708 0L8 7.293l2.646-2.647a.5.5 0 0 1 .708.708L8.707 8l2.647 2.646a.5.5 0 0 1-.708.708L8 8.707l-2.646 2.647a.5.5 0 0 1-.708-.708L7.293 8 4.646 5.354a.5.5 0 0 1 0-.708"/>
+                            </svg>
+                        </button>
+                    }
+                </div>
+            </div>
+
+            @if (isCurrent)
+            {
+                <div class="task-explorer-current-actions" data-testid="task-folder-current-actions">
+                    <label class="btn btn-outline-secondary btn-sm py-0 px-2 mb-0 task-folder-upload-label @(uploadingAttachment ? "disabled" : "")"
+                           title="Upload file attachment into @child.Name">
+                        @if (uploadingAttachment)
+                        {
+                            <span>Uploading…</span>
+                        }
+                        else
+                        {
+                            <span>+ File</span>
+                        }
+                        <InputFile multiple
+                                   class="d-none"
+                                   data-testid="task-attachment-upload-input"
+                                   OnChange="HandleAttachmentUploadAsync" />
+                    </label>
+                    <button type="button"
+                            class="btn btn-sm @(addingLinkToTaskId == child.Id ? "btn-primary" : "btn-outline-secondary") py-0 px-2"
+                            title="Attach a web link to @child.Name"
+                            data-testid="task-link-picker-toggle"
+                            @onclick="() => ToggleAddLinkForm(child.Id)">
+                        + Link
+                    </button>
+                    <button type="button"
+                            class="btn btn-sm @(docPickerOpen ? "btn-primary" : "btn-outline-secondary") py-0 px-2"
+                            data-testid="task-doc-picker-toggle"
+                            @onclick="ToggleDocPicker">
+                        + Doc
+                    </button>
+                    @if (Task is not null && Task.Subtasks.Count > 0)
+                    {
+                        <button type="button"
+                                class="btn btn-sm btn-outline-primary py-0 px-2"
+                                title="Upgrade @Task.Subtasks.Count legacy checklist item(s) to full nested tasks"
+                                data-testid="task-promote-subtasks-button"
+                                disabled="@promotingSubtasks"
+                                @onclick="PromoteLegacySubtasksAsync">
+                            @(promotingSubtasks ? "Upgrading…" : $"Upgrade {Task.Subtasks.Count} checklist items")
+                        </button>
+                    }
+                </div>
+
+                @if (docPickerOpen)
+                {
+                    var linkableDocs = GetLinkableProjectDocuments(nodeDocs);
+                    <div class="border rounded p-2 bg-light d-flex flex-column gap-2 mt-1 ms-4" data-testid="task-doc-picker-panel">
+                        <div class="d-flex gap-1">
+                            <button type="button"
+                                    class="btn btn-sm @(docPickerMode == "link" ? "btn-primary" : "btn-outline-secondary") py-0 px-2"
+                                    data-testid="task-doc-mode-link"
+                                    @onclick='() => docPickerMode = "link"'>
+                                Link existing doc
+                            </button>
+                            <button type="button"
+                                    class="btn btn-sm @(docPickerMode == "create" ? "btn-primary" : "btn-outline-secondary") py-0 px-2"
+                                    data-testid="task-doc-mode-create"
+                                    @onclick='() => docPickerMode = "create"'>
+                                Create &amp; attach new doc
+                            </button>
+                        </div>
+                        @if (docPickerMode == "link")
+                        {
+                            @if (linkableDocs.Count == 0)
+                            {
+                                <div class="small text-muted">No unlinked wiki docs yet. Switch to "Create &amp; attach new doc" to create one.</div>
+                            }
+                            else
+                            {
+                                <div class="input-group input-group-sm">
+                                    <select class="form-select" aria-label="Select project documentation page"
+                                            data-testid="task-doc-link-select"
+                                            @bind="selectedLinkDocId">
+                                        <option value="0">Choose a documentation page...</option>
+                                        @foreach (var doc in linkableDocs)
+                                        {
+                                            <option value="@doc.Id">@doc.Title@(string.IsNullOrWhiteSpace(doc.Category) ? "" : $" ({doc.Category})")</option>
+                                        }
+                                    </select>
+                                    <button type="button"
+                                            class="btn btn-primary"
+                                            data-testid="task-doc-link-button"
+                                            disabled="@(selectedLinkDocId <= 0)"
+                                            @onclick="LinkExistingDocumentAsync">
+                                        Attach
+                                    </button>
+                                </div>
+                            }
+                        }
+                        else
+                        {
+                            <div class="d-flex flex-column gap-1">
+                                <input type="text" class="form-control form-control-sm"
+                                       placeholder="Document title (required)..."
+                                       aria-label="New attached document title"
+                                       data-testid="task-doc-new-title"
+                                       @bind="newDocTitle" @bind:event="oninput" />
+                                <input type="text" class="form-control form-control-sm"
+                                       placeholder="Category (optional, e.g. Runbook, Architecture)..."
+                                       aria-label="New attached document category"
+                                       data-testid="task-doc-new-category"
+                                       @bind="newDocCategory" @bind:event="oninput" />
+                                <textarea class="form-control form-control-sm" rows="2"
+                                          placeholder="Markdown notes or content..."
+                                          aria-label="New attached document content"
+                                          data-testid="task-doc-new-content"
+                                          @bind="newDocContent" @bind:event="oninput"></textarea>
+                                <div class="d-flex justify-content-end gap-1">
+                                    <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2" @onclick="() => docPickerOpen = false">Cancel</button>
+                                    <button type="button"
+                                            class="btn btn-sm btn-primary py-0 px-2"
+                                            data-testid="task-doc-create-button"
+                                            disabled="@string.IsNullOrWhiteSpace(newDocTitle)"
+                                            @onclick="CreateAndLinkDocumentAsync">
+                                        Create &amp; Attach
+                                    </button>
+                                </div>
+                            </div>
+                        }
+                    </div>
+                }
+            }
+
+            @if (addingChildTaskParentId == child.Id)
+            {
+                <div class="input-group input-group-sm mt-1 ps-3">
+                    <input type="text" class="form-control" placeholder="Add sub-subtask..."
+                           aria-label="New child subtask name"
+                           data-testid="task-child-add-input-@child.Id"
+                           @bind="newChildTaskText" @bind:event="oninput"
+                           @onkeydown="HandleChildTaskKeyDown" />
+                    <button type="button" class="btn btn-primary"
+                            data-testid="task-child-add-save-@child.Id"
+                            disabled="@string.IsNullOrWhiteSpace(newChildTaskText)"
+                            @onclick="SaveChildTaskAsync">
+                        Add
+                    </button>
+                    <button type="button" class="btn btn-outline-secondary" @onclick="CancelAddChildTask">Cancel</button>
+                </div>
+            }
+
+            @if (addingLinkToTaskId == child.Id)
+            {
+                <div class="mt-1 ps-3">
+                    @RenderAddLinkForm(child.Id)
+                </div>
+            }
+
+            @if (isExpanded && hasExpandable)
+            {
+                <div class="task-explorer-branch mt-1" data-testid="task-child-contents-@child.Id">
+                    @foreach (var grandChild in node.Children)
+                    {
+                        @RenderPhaseTaskNode(grandChild, child.Id, depth + 1)
+                    }
+                    @if (nodeDocs.Count > 0)
+                    {
+                        <div class="d-flex flex-column gap-1" data-testid="@(isCurrent ? "task-folder-docs" : null)">
+                            @foreach (var doc in nodeDocs)
+                            {
+                                var docIcon = KanbanFlow.Services.TaskFolderIcons.ForDocument();
+                                <div class="task-explorer-file-row small" data-testid="@(isCurrent ? $"task-folder-doc-{doc.Id}" : $"task-child-doc-row-{doc.Id}")">
+                                    @RenderExplorerIcon(docIcon)
+                                    <button type="button"
+                                            class="btn btn-link btn-sm p-0 text-decoration-none text-start @(isCurrent ? "fw-medium " : "")text-truncate flex-grow-1"
+                                            data-testid="@(isCurrent ? $"task-folder-doc-open-{doc.Id}" : $"task-child-doc-open-{doc.Id}")"
+                                            @onclick="() => OpenDocumentAsync(doc.Id)">
+                                        @doc.Title
+                                    </button>
+                                    <span class="task-explorer-ext-pill is-doc">@docIcon.BadgeText</span>
+                                    @if (isCurrent && !string.IsNullOrWhiteSpace(doc.Category))
+                                    {
+                                        <span class="badge text-bg-light border text-secondary flex-shrink-0">@doc.Category</span>
+                                    }
+                                    <button type="button"
+                                            class="btn btn-link btn-sm p-0 text-decoration-none flex-shrink-0"
+                                            @onclick="() => OpenDocumentAsync(doc.Id)">
+                                        Open
+                                    </button>
+                                    <button type="button"
+                                            class="btn btn-sm text-danger p-0 ms-1 flex-shrink-0"
+                                            title="Detach @doc.Title from @child.Name"
+                                            aria-label="Detach @doc.Title"
+                                            data-testid="@(isCurrent ? $"task-folder-doc-unlink-{doc.Id}" : null)"
+                                            @onclick="() => UnlinkDocumentFromTaskAsync(child.Id, doc.Id)">
+                                        ×
+                                    </button>
+                                </div>
+                            }
+                        </div>
+                    }
+                    @if (nodeAttachments.Count > 0)
+                    {
+                        <div class="d-flex flex-column gap-1" data-testid="@(isCurrent ? "task-folder-attachments" : null)">
+                            @foreach (var att in nodeAttachments)
+                            {
+                                @RenderExplorerAttachmentItem(att, isOwnRootAttachment: isCurrent, canDelete: true)
+                            }
+                        </div>
+                    }
+                </div>
+            }
+        </div>
+    };
+
+    private RenderFragment RenderExplorerAttachmentItem(TaskAttachment att, bool isOwnRootAttachment, bool canDelete) => __builder =>
+    {
+        var attIcon = KanbanFlow.Services.TaskFolderIcons.ForAttachment(att);
+        var isLink = KanbanFlow.Services.TaskResourceService.IsLinkAttachment(att);
+        var url = isLink ? att.SourceUrl : $"/api/attachments/{att.Id}";
+        var downloadUrl = $"/api/attachments/{att.Id}?download=true";
+
+        <div data-testid="@(isOwnRootAttachment ? $"task-attachment-{att.Id}" : $"task-child-attachment-{att.Id}")">
+            <div class="task-explorer-file-row small">
+                @RenderExplorerIcon(attIcon)
+                @if (isLink)
+                {
+                    <a href="@url"
+                       target="_blank"
+                       rel="noopener noreferrer"
+                       class="link-primary text-decoration-none text-truncate flex-grow-1 fw-medium"
+                       title="@att.SourceUrl"
+                       data-testid="task-link-open-@att.Id">
+                        @att.FileName
+                    </a>
+                }
+                else
+                {
+                    <span class="text-truncate flex-grow-1 fw-medium" title="@att.FileName">@att.FileName</span>
+                }
+                <span class="task-explorer-ext-pill @(isLink ? "is-link" : "")">@attIcon.BadgeText</span>
+                @if (!isLink)
+                {
+                    <span class="text-muted flex-shrink-0">@FormatFileSize(att.SizeBytes)</span>
+                    @if (KanbanFlow.Services.ExternalSync.TaskAttachmentStorage.IsSafeInlineContentType(att.ContentType))
+                    {
+                        <a href="@url" target="_blank" rel="noopener noreferrer" class="link-primary text-decoration-none flex-shrink-0">Open</a>
+                    }
+                    <a href="@downloadUrl" class="link-secondary text-decoration-none flex-shrink-0">Download</a>
+                }
+                else
+                {
+                    <a href="@url" target="_blank" rel="noopener noreferrer" class="link-primary text-decoration-none flex-shrink-0">Open link</a>
+                }
+                @if (canDelete)
+                {
+                    <button type="button"
+                            class="btn btn-sm text-danger p-0 ms-1 flex-shrink-0"
+                            title="@(isLink ? $"Remove link {att.FileName}" : $"Delete attachment {att.FileName}")"
+                            aria-label="@(isLink ? $"Remove link {att.FileName}" : $"Delete attachment {att.FileName}")"
+                            data-testid="task-folder-attachment-delete-@att.Id"
+                            @onclick="() => DeleteAttachmentAsync(att.Id)">
+                        ×
+                    </button>
+                }
+            </div>
+            @if (!isLink && att.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
+            {
+                <a href="@url" target="_blank" rel="noopener noreferrer" class="d-inline-block">
+                    <img class="task-explorer-preview-img" src="@url" alt="@att.FileName" loading="lazy" />
+                </a>
+            }
+            else if (!isLink && att.ContentType.StartsWith("video/", StringComparison.OrdinalIgnoreCase))
+            {
+                <video class="task-attachment-video rounded mt-1 ms-4" controls preload="metadata" src="@url">
+                    <a href="@downloadUrl">@att.FileName</a>
+                </video>
+            }
+        </div>
+    };
+
+    private RenderFragment RenderAddLinkForm(int targetTaskId) => __builder =>
+    {
+        <div class="border rounded p-2 bg-light d-flex flex-column gap-1" data-testid="task-link-picker-panel">
+            <div class="input-group input-group-sm">
+                <input type="url"
+                       class="form-control"
+                       placeholder="https://example.com/resource (required)..."
+                       aria-label="Web link URL"
+                       data-testid="task-link-url-input"
+                       @bind="newLinkUrl" @bind:event="oninput"
+                       @onkeydown="e => HandleAddLinkKeyDown(e, targetTaskId)" />
+            </div>
+            <div class="input-group input-group-sm">
+                <input type="text"
+                       class="form-control"
+                       placeholder="Optional link label..."
+                       aria-label="Web link label"
+                       data-testid="task-link-title-input"
+                       @bind="newLinkTitle" @bind:event="oninput"
+                       @onkeydown="e => HandleAddLinkKeyDown(e, targetTaskId)" />
+                <button type="button"
+                        class="btn btn-primary"
+                        data-testid="task-link-save-button"
+                        disabled="@(addingLink || string.IsNullOrWhiteSpace(newLinkUrl))"
+                        @onclick="() => SaveLinkAsync(targetTaskId)">
+                    @(addingLink ? "Saving…" : "Add Link")
+                </button>
+                <button type="button"
+                        class="btn btn-outline-secondary"
+                        @onclick="CancelAddLinkForm">
+                    Cancel
+                </button>
+            </div>
+        </div>
+    };
+
+    private RenderFragment RenderExplorerIcon(KanbanFlow.Services.TaskFolderIconInfo icon) => __builder =>
+    {
+        <span class="d-inline-flex align-items-center justify-content-center flex-shrink-0"
+              style="width: 16px; height: 16px; color: @icon.ColorHex;"
+              title="@icon.Label"
+              data-explorer-icon="@icon.Kind"
+              aria-hidden="true">
+            @switch (icon.Kind)
+            {
+                case "phase-folder":
+                    <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor">
+                        <path d="M2.5 3.5a.5.5 0 0 1 0-1h11a.5.5 0 0 1 0 1zm2-2a.5.5 0 0 1 0-1h7a.5.5 0 0 1 0 1zM0 13a1.5 1.5 0 0 0 1.5 1.5h13A1.5 1.5 0 0 0 16 13V6a1.5 1.5 0 0 0-1.5-1.5h-13A1.5 1.5 0 0 0 0 6zm1.5.5A.5.5 0 0 1 1 13V6a.5.5 0 0 1 .5-.5h13a.5.5 0 0 1 .5.5v7a.5.5 0 0 1-.5.5z"/>
+                    </svg>
+                    break;
+                case "task-folder-open" or "subtask-folder-open":
+                    <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor">
+                        <path d="M1 3.5A1.5 1.5 0 0 1 2.5 2h2.764c.958 0 1.76.56 2.311 1.184C7.985 3.648 8.48 4 9 4h4.5A1.5 1.5 0 0 1 15 5.5v.64c.57.265.94.876.856 1.546l-.64 5.124A2.5 2.5 0 0 1 12.733 15H3.266a2.5 2.5 0 0 1-2.481-2.19l-.64-5.124A1.5 1.5 0 0 1 1 6.14zM2 6h12v-.5a.5.5 0 0 0-.5-.5H9c-.964 0-1.71-.629-2.174-1.154C6.374 3.334 5.82 3 5.264 3H2.5a.5.5 0 0 0-.5.5zm-.367 1a.5.5 0 0 0-.496.562l.64 5.124A1.5 1.5 0 0 0 3.266 14h9.468a1.5 1.5 0 0 0 1.489-1.314l.64-5.124A.5.5 0 0 0 14.367 7z"/>
+                    </svg>
+                    break;
+                case "task-folder" or "subtask-folder":
+                    <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor">
+                        <path d="M9.828 3h3.982a2 2 0 0 1 1.992 2.181l-.637 7A2 2 0 0 1 13.174 14H2.825a2 2 0 0 1-1.991-1.819l-.637-7a2 2 0 0 1 .342-1.31L.5 3a2 2 0 0 1 2-2h3.672a2 2 0 0 1 1.414.586l.828.828A2 2 0 0 0 9.828 3m-8.322.12q.322-.119.684-.12h5.396l-.707-.707A1 1 0 0 0 6.172 2H2.5a1 1 0 0 0-1 .981z"/>
+                    </svg>
+                    break;
+                case "subtask-leaf":
+                    <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor">
+                        <path d="M.54 3.87.5 3a2 2 0 0 1 2-2h3.672a2 2 0 0 1 1.414.586l.828.828A2 2 0 0 0 9.828 3h3.982a2 2 0 0 1 1.992 2.181l-.637 7A2 2 0 0 1 13.174 14H2.826a2 2 0 0 1-1.991-1.819l-.637-7a1.99 1.99 0 0 1 .342-1.31M2.19 4a1 1 0 0 0-.996 1.09l.637 7a1 1 0 0 0 .995.91h10.348a1 1 0 0 0 .995-.91l.637-7A1 1 0 0 0 13.81 4z"/>
+                    </svg>
+                    break;
+                case "wiki-doc":
+                    <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor">
+                        <path d="M5 4a.5.5 0 0 0 0 1h6a.5.5 0 0 0 0-1zm-.5 2.5A.5.5 0 0 1 5 6h6a.5.5 0 0 1 0 1H5a.5.5 0 0 1-.5-.5M5 8a.5.5 0 0 0 0 1h6a.5.5 0 0 0 0-1zm0 2a.5.5 0 0 0 0 1h3a.5.5 0 0 0 0-1z"/>
+                        <path d="M2 2a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2zm10-1H4a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V2a1 1 0 0 0-1-1"/>
+                    </svg>
+                    break;
+                case "link":
+                    <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor">
+                        <path d="M6.354 5.5H4a3 3 0 0 0 0 6h3a3 3 0 0 0 2.83-4H9q-.13 0-.25.031A2 2 0 0 1 7 10.5H4a2 2 0 1 1 0-4h1.535c.218-.376.495-.714.82-1z"/>
+                        <path d="M9 5.5a3 3 0 0 0-2.83 4h1.098A2 2 0 0 1 9 6.5h3a2 2 0 1 1 0 4h-1.535a4 4 0 0 1-.82 1H12a3 3 0 1 0 0-6z"/>
+                    </svg>
+                    break;
+                case "image":
+                    <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor">
+                        <path d="M6.002 5.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0"/>
+                        <path d="M1.5 2A1.5 1.5 0 0 0 0 3.5v9A1.5 1.5 0 0 0 1.5 14h13a1.5 1.5 0 0 0 1.5-1.5v-9A1.5 1.5 0 0 0 14.5 2zm13 1a.5.5 0 0 1 .5.5v6l-3.775-1.947a.5.5 0 0 0-.577.093l-3.71 3.71-2.66-1.772a.5.5 0 0 0-.63.062L1.002 12v.54L1 12.5v-9a.5.5 0 0 1 .5-.5z"/>
+                    </svg>
+                    break;
+                case "video":
+                    <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor">
+                        <path d="M8 15A7 7 0 1 1 8 1a7 7 0 0 1 0 14m0 1A8 8 0 1 0 8 0a8 8 0 0 0 0 16"/>
+                        <path d="M6.271 5.055a.5.5 0 0 1 .52.038l3.5 2.5a.5.5 0 0 1 0 .814l-3.5 2.5A.5.5 0 0 1 6 10.5v-5a.5.5 0 0 1 .271-.445"/>
+                    </svg>
+                    break;
+                case "spreadsheet":
+                    <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor">
+                        <path d="M0 2a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H2a2 2 0 0 1-2-2zm15 2h-4v3h4zm0 4h-4v3h4zm0 4h-4v3h3a1 1 0 0 0 1-1zm-5 3v-3H6v3zm-5 0v-3H1v2a1 1 0 0 0 1 1zm-4-4h4V8H1zm0-4h4V4H1zm5-3v3h4V4zm4 4H6v3h4z"/>
+                    </svg>
+                    break;
+                case "code":
+                    <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor">
+                        <path d="M14 4.5V14a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V2a2 2 0 0 1 2-2h5.5zm-3 0A1.5 1.5 0 0 1 9.5 3V1H4a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V4.5z"/>
+                        <path d="M8.646 6.646a.5.5 0 0 1 .708 0l2 2a.5.5 0 0 1 0 .708l-2 2a.5.5 0 0 1-.708-.708L10.293 9 8.646 7.354a.5.5 0 0 1 0-.708m-1.292 0a.5.5 0 0 0-.708 0l-2 2a.5.5 0 0 0 0 .708l2 2a.5.5 0 0 0 .708-.708L5.707 9l1.647-1.646a.5.5 0 0 0 0-.708"/>
+                    </svg>
+                    break;
+                case "archive":
+                    <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor">
+                        <path d="M6.5 7.5a1 1 0 0 1 1-1h1a1 1 0 0 1 1 1v.938l.4 1.599a1 1 0 0 1-.416 1.074l-.93.62a1 1 0 0 1-1.109 0l-.93-.62a1 1 0 0 1-.415-1.074l.4-1.599zm2 0h-1v.938a1 1 0 0 1-.03.243l-.4 1.598.93.62.93-.62-.4-1.598a1 1 0 0 1-.03-.243z"/>
+                        <path d="M2 2a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2zm10-1H4a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V2a1 1 0 0 0-1-1"/>
+                    </svg>
+                    break;
+                default:
+                    <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor">
+                        <path d="M14 4.5V14a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V2a2 2 0 0 1 2-2h5.5zm-3 0A1.5 1.5 0 0 1 9.5 3V1H4a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V4.5z"/>
+                    </svg>
+                    break;
+            }
+        </span>
+    };
+
+    private static bool AnyExpandableDescendant(IReadOnlyList<TaskFolderNode> nodes)
+    {
+        foreach (var node in nodes)
+        {
+            if (node.Children.Count > 0 || node.Attachments.Count > 0 || node.Documents.Count > 0)
+                return true;
+            if (AnyExpandableDescendant(node.Children))
+                return true;
+        }
+        return false;
+    }
+
+    private bool AreAllChildrenExpanded(IReadOnlyList<TaskFolderNode> nodes)
+    {
+        foreach (var node in nodes)
+        {
+            if (node.Children.Count > 0 || node.Attachments.Count > 0 || node.Documents.Count > 0)
+            {
+                if (!expandedFolderNodeIds.Contains(node.Task.Id))
+                    return false;
+            }
+            if (!AreAllChildrenExpanded(node.Children))
+                return false;
+        }
+        return true;
+    }
+
+    private void ToggleExpandAllFolderNodes(IReadOnlyList<TaskFolderNode> nodes)
+    {
+        var collapse = AreAllChildrenExpanded(nodes);
+        void Walk(IReadOnlyList<TaskFolderNode> list)
+        {
+            foreach (var n in list)
+            {
+                if (n.Children.Count > 0 || n.Attachments.Count > 0 || n.Documents.Count > 0)
+                {
+                    if (collapse)
+                        expandedFolderNodeIds.Remove(n.Task.Id);
+                    else
+                        expandedFolderNodeIds.Add(n.Task.Id);
+                }
+                Walk(n.Children);
+            }
+        }
+        Walk(nodes);
+    }
+
+    [JSInvokable]
+    public async Task OnFolderTaskMoved(int taskId, int targetParentTaskId, int beforeTaskId)
+    {
+        if (Task is null)
+            return;
+
+        subtaskError = null;
+        try
+        {
+            int? newParentId = targetParentTaskId > 0 ? targetParentTaskId : null;
+            await TaskSvc.MoveChildTaskAsync(taskId, newParentId, beforeTaskId, actor: "User");
+            if (newParentId is int pid)
+                expandedFolderNodeIds.Add(pid);
+            activityRefreshToken++;
+            await OnTaskUpdated.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            childCheckboxResetToken++;
+            subtaskError = ex.Message;
+        }
+    }
+
+    private void ToggleAddLinkForm(int targetTaskId)
+    {
+        resourceError = null;
+        if (addingLinkToTaskId == targetTaskId)
+        {
+            CancelAddLinkForm();
+            return;
+        }
+        addingLinkToTaskId = targetTaskId;
+        newLinkUrl = null;
+        newLinkTitle = null;
+        if (Task is not null && targetTaskId != Task.Id)
+            expandedFolderNodeIds.Add(targetTaskId);
+    }
+
+    private void CancelAddLinkForm()
+    {
+        addingLinkToTaskId = null;
+        newLinkUrl = null;
+        newLinkTitle = null;
+    }
+
+    private async Task HandleAddLinkKeyDown(KeyboardEventArgs e, int targetTaskId)
+    {
+        if (e.Key == "Enter" && !string.IsNullOrWhiteSpace(newLinkUrl))
+            await SaveLinkAsync(targetTaskId);
+        else if (e.Key == "Escape")
+            CancelAddLinkForm();
+    }
+
+    private async Task SaveLinkAsync(int targetTaskId)
+    {
+        if (ResourceSvc is null || string.IsNullOrWhiteSpace(newLinkUrl))
+            return;
+
+        resourceError = null;
+        addingLink = true;
+        try
+        {
+            await ResourceSvc.AddLinkAsync(targetTaskId, newLinkUrl, newLinkTitle, actor: "User");
+            expandedFolderNodeIds.Add(targetTaskId);
+            CancelAddLinkForm();
+            activityRefreshToken++;
+            await OnTaskUpdated.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            resourceError = ex.Message;
+        }
+        finally
+        {
+            addingLink = false;
+        }
+    }
+
+    private Task HandleAttachmentUploadAsync(InputFileChangeEventArgs e) =>
+        Task is null ? System.Threading.Tasks.Task.CompletedTask : HandleAttachmentUploadForTaskAsync(e, Task.Id);
+
+    private async Task HandleAttachmentUploadForTaskAsync(InputFileChangeEventArgs e, int targetTaskId)
+    {
+        if (ResourceSvc is null)
+            return;
+
+        resourceError = null;
+        uploadingAttachment = true;
+        try
+        {
+            foreach (var file in e.GetMultipleFiles(10))
+            {
+                await using var stream = file.OpenReadStream(TaskResourceService.MaxUploadBytes);
+                await ResourceSvc.UploadAttachmentAsync(targetTaskId, file.Name, file.ContentType, stream, actor: "User");
+            }
+            expandedFolderNodeIds.Add(targetTaskId);
+            activityRefreshToken++;
+            await OnTaskUpdated.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            resourceError = ex.Message;
+        }
+        finally
+        {
+            uploadingAttachment = false;
+        }
+    }
+
+    private async Task UnlinkDocumentFromTaskAsync(int targetTaskId, int docId)
+    {
+        if (ResourceSvc is null)
+            return;
+
+        resourceError = null;
+        try
+        {
+            await ResourceSvc.UnlinkDocumentAsync(targetTaskId, docId, actor: "User");
+            activityRefreshToken++;
+            await OnTaskUpdated.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            resourceError = ex.Message;
+        }
+    }
+
+    private void ToggleAddPhaseTask()
+    {
+        subtaskError = null;
+        addingPhaseTask = !addingPhaseTask;
+        newPhaseTaskText = null;
+    }
+
+    private void CancelAddPhaseTask()
+    {
+        addingPhaseTask = false;
+        newPhaseTaskText = null;
+    }
+
+    private async Task HandlePhaseTaskKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" && !string.IsNullOrWhiteSpace(newPhaseTaskText))
+            await SavePhaseTaskAsync();
+        else if (e.Key == "Escape")
+            CancelAddPhaseTask();
+    }
+
+    private async Task SavePhaseTaskAsync()
+    {
+        if (Task is null || string.IsNullOrWhiteSpace(newPhaseTaskText))
+            return;
+
+        subtaskError = null;
+        try
+        {
+            await TaskSvc.CreateAsync(new TaskCreate(
+                FeatureId: Task.FeatureId,
+                Name: newPhaseTaskText.Trim(),
+                Status: WorkStatus.Todo,
+                Priority: TaskPriority.Medium,
+                Assignee: Task.Assignee,
+                ParentTaskId: null), actor: "User");
+
+            addingPhaseTask = false;
+            newPhaseTaskText = null;
+            activityRefreshToken++;
+            await OnTaskUpdated.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            subtaskError = ex.Message;
+        }
+    }
+
+    private async Task SelectTaskFromFolderAsync(TaskItem targetTask)
+    {
+        if (Task is not null && targetTask.Id == Task.Id)
+            return;
+        if (OnSelectTask.HasDelegate)
+            await OnSelectTask.InvokeAsync(targetTask);
+    }
+
+    private async Task OpenDocumentAsync(int docId)
+    {
+        if (_dialogInited)
+        {
+            _dialogInited = false;
+            await SafeDestroyDialogAsync();
+        }
+        if (OnOpenDocument.HasDelegate)
+            await OnOpenDocument.InvokeAsync(docId);
+    }
+
+    private void ShowAddChildTaskInput(int parentTaskId)
+    {
+        subtasksExpanded = true;
+        expandedFolderNodeIds.Add(parentTaskId);
+        addingChildTaskParentId = parentTaskId;
+        newChildTaskText = null;
+    }
+
+    private void CancelAddChildTask()
+    {
+        addingChildTaskParentId = null;
+        newChildTaskText = null;
+    }
+
+    private async Task HandleChildTaskKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" && !string.IsNullOrWhiteSpace(newChildTaskText))
+            await SaveChildTaskAsync();
+        else if (e.Key == "Escape")
+            CancelAddChildTask();
+    }
+
+    private async Task SaveChildTaskAsync()
+    {
+        if (Task is null || addingChildTaskParentId is null || string.IsNullOrWhiteSpace(newChildTaskText))
+            return;
+
+        subtaskError = null;
+        try
+        {
+            var parentId = addingChildTaskParentId.Value;
+            await TaskSvc.CreateAsync(new TaskCreate(
+                FeatureId: Task.FeatureId,
+                Name: newChildTaskText.Trim(),
+                Status: WorkStatus.Todo,
+                Priority: Task.Priority,
+                Assignee: Task.Assignee,
+                ParentTaskId: parentId), actor: "User");
+
+            expandedFolderNodeIds.Add(parentId);
+            addingChildTaskParentId = null;
+            newChildTaskText = null;
+            activityRefreshToken++;
+            await OnTaskUpdated.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            childCheckboxResetToken++;
+            subtaskError = ex.Message;
+        }
+    }
+
+    private async Task ToggleChildTaskDoneAsync(TaskItem childTask)
+    {
+        subtaskError = null;
+        try
+        {
+            await TaskSvc.ToggleDoneAsync(childTask.Id, actor: "User");
+            activityRefreshToken++;
+            await OnTaskUpdated.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            childCheckboxResetToken++;
+            subtaskError = ex.Message;
+        }
+    }
+
+    private async Task DeleteChildTaskAsync(TaskItem childTask)
+    {
+        subtaskError = null;
+        try
+        {
+            await TaskSvc.DeleteAsync(childTask.Id, actor: "User");
+            expandedFolderNodeIds.Remove(childTask.Id);
+            activityRefreshToken++;
+            await OnTaskUpdated.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            childCheckboxResetToken++;
+            subtaskError = ex.Message;
+        }
+    }
+
+    private async Task DeleteAttachmentAsync(int attachmentId)
+    {
+        if (ResourceSvc is null)
+            return;
+
+        resourceError = null;
+        try
+        {
+            await ResourceSvc.DeleteAttachmentAsync(attachmentId, actor: "User");
+            activityRefreshToken++;
+            await OnTaskUpdated.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            resourceError = ex.Message;
+        }
+    }
+
+    private void ToggleDocPicker()
+    {
+        docPickerOpen = !docPickerOpen;
+        resourceError = null;
+    }
+
+    private IReadOnlyList<ProjectDocument> GetLinkableProjectDocuments(IReadOnlyList<ProjectDocument> alreadyLinked)
+    {
+        if (ProjectDocuments is null || ProjectDocuments.Count == 0)
+            return [];
+
+        var linkedIds = alreadyLinked.Select(d => d.Id).ToHashSet();
+        return ProjectDocuments
+            .Where(d => !d.IsFolder && !linkedIds.Contains(d.Id))
+            .OrderByDescending(d => d.IsPinned)
+            .ThenBy(d => d.Title, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    private async Task LinkExistingDocumentAsync()
+    {
+        if (Task is null || ResourceSvc is null || selectedLinkDocId <= 0)
+            return;
+
+        resourceError = null;
+        try
+        {
+            await ResourceSvc.LinkDocumentAsync(Task.Id, selectedLinkDocId, actor: "User");
+            expandedFolderNodeIds.Add(Task.Id);
+            selectedLinkDocId = 0;
+            docPickerOpen = false;
+            activityRefreshToken++;
+            await OnTaskUpdated.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            resourceError = ex.Message;
+        }
+    }
+
+    private async Task CreateAndLinkDocumentAsync()
+    {
+        if (Task is null || ResourceSvc is null || string.IsNullOrWhiteSpace(newDocTitle))
+            return;
+
+        resourceError = null;
+        try
+        {
+            await ResourceSvc.CreateAndLinkDocumentAsync(Task.Id, newDocTitle, newDocCategory, newDocContent, actor: "User");
+            expandedFolderNodeIds.Add(Task.Id);
+            newDocTitle = null;
+            newDocCategory = null;
+            newDocContent = null;
+            docPickerOpen = false;
+            activityRefreshToken++;
+            await OnTaskUpdated.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            resourceError = ex.Message;
+        }
+    }
+
+    private async Task UnlinkDocumentAsync(int docId)
+    {
+        if (Task is null || ResourceSvc is null)
+            return;
+
+        resourceError = null;
+        try
+        {
+            await ResourceSvc.UnlinkDocumentAsync(Task.Id, docId, actor: "User");
+            activityRefreshToken++;
+            await OnTaskUpdated.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            resourceError = ex.Message;
+        }
+    }
+
+    private async Task PromoteLegacySubtasksAsync()
+    {
+        if (Task is null)
+            return;
+
+        subtaskError = null;
+        promotingSubtasks = true;
+        try
+        {
+            var projectId = Task.Feature?.ProjectId
+                ?? Features?.FirstOrDefault(f => f.Id == Task.FeatureId)?.ProjectId
+                ?? 0;
+            if (projectId <= 0)
+                return;
+
+            await TaskSvc.PromoteSubtasksToChildTasksAsync(projectId, Task.Id, actor: "User");
+            expandedFolderNodeIds.Add(Task.Id);
+            activityRefreshToken++;
+            await OnTaskUpdated.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            childCheckboxResetToken++;
+            subtaskError = ex.Message;
+        }
+        finally
+        {
+            promotingSubtasks = false;
+        }
     }
 
     // ── Acceptance criteria ──
@@ -1324,9 +3034,17 @@
                 .ThenBy(c => c.Id)
                 .ToListAsync();
 
+            var loadedAttachments = await db.TaskAttachments
+                .Where(a => a.TaskItemId == taskId)
+                .AsNoTracking()
+                .OrderBy(a => a.IsInline)
+                .ThenBy(a => a.Id)
+                .ToListAsync();
+
             if (IsCurrentCommentLoad(taskId, loadVersion))
             {
                 comments = loadedComments;
+                attachments = loadedAttachments;
             }
         }
         catch
@@ -1462,6 +3180,15 @@
     private bool HasIncompleteBlockers => Task?.Dependencies
         .Any(d => d.DependsOnTaskItem is not null && d.DependsOnTaskItem.Status != WorkStatus.Done) == true;
 
+    private int IncompleteBlockerCount => Task?.Dependencies
+        .Count(d => d.DependsOnTaskItem is not null && d.DependsOnTaskItem.Status != WorkStatus.Done) ?? 0;
+
+    private string? CurrentFeatureName => Task?.Feature?.Name
+        ?? Features?.FirstOrDefault(f => f.Id == Task?.FeatureId)?.Name;
+
+    private static string GetPriorityBadgeClass(TaskPriority priority) =>
+        TaskVisuals.PriorityBadgeClass(priority);
+
     private static string GetStatusDisplayName(WorkStatus status) => status switch
     {
         WorkStatus.Backlog => "Backlog",
@@ -1523,4 +3250,13 @@
         .OrderByDescending(comment => comment.CreatedAt)
         .ThenByDescending(comment => comment.Id)
         .FirstOrDefault();
+
+    private static string FormatFileSize(long bytes)
+    {
+        if (bytes >= 1024L * 1024L)
+            return $"{bytes / (1024.0 * 1024.0):0.1} MB";
+        if (bytes >= 1024L)
+            return $"{bytes / 1024.0:0.0} KB";
+        return $"{bytes} B";
+    }
 }

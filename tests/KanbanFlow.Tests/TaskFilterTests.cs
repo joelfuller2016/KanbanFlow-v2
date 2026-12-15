@@ -24,16 +24,22 @@ public sealed class TaskFilterTests
         TaskPriority priority = TaskPriority.Medium,
         WorkStatus status = WorkStatus.Todo,
         string? assignee = null,
-        string? claimedBy = null) =>
+        string? claimedBy = null,
+        int featureId = 0,
+        int? parentTaskId = null,
+        List<TaskDependency>? dependencies = null) =>
         new()
         {
             Id = id,
+            FeatureId = featureId,
+            ParentTaskId = parentTaskId,
             Name = name,
             Description = description,
             Priority = priority,
             Status = status,
             Assignee = assignee,
             ClaimedBy = claimedBy,
+            Dependencies = dependencies ?? [],
         };
 
     // ── The empty filter is a pass-through, never a "match nothing" ────────────────────────────
@@ -410,5 +416,137 @@ public sealed class TaskFilterTests
         Assert.True(new TaskFilterState { ClaimedBy = "x" }.IsActive);
         Assert.True(new TaskFilterState { HideDone = true }.IsActive);
         Assert.True(new TaskFilterState { Priorities = [TaskPriority.Low] }.IsActive);
+        Assert.True(new TaskFilterState { FeatureId = 12 }.IsActive);
+        Assert.True(new TaskFilterState { Blocked = BlockedFilterMode.Ready }.IsActive);
+        Assert.True(new TaskFilterState { Blocked = BlockedFilterMode.Blocked }.IsActive);
+    }
+
+    // ── Feature hierarchy & dependency-readiness clauses ──────────────────────────────────────
+
+    [Fact]
+    public void FeatureFilter_MatchesExactFeature_AndResolvedSubtree()
+    {
+        var features = new[]
+        {
+            new Feature { Id = 1, Name = "Azure Environments", SortOrder = 1 },
+            new Feature { Id = 2, Name = "Phase 0", ParentFeatureId = 1, SortOrder = 1 },
+            new Feature { Id = 3, Name = "Sub-phase", ParentFeatureId = 2, SortOrder = 1 },
+            new Feature { Id = 4, Name = "Power BI", SortOrder = 2 },
+        };
+
+        var subtree = TaskFilter.ResolveFeatureSubtree(features, 1);
+        Assert.Equal([1, 2, 3], subtree.Order().ToArray());
+
+        var tasks = new[]
+        {
+            Task(id: 10, name: "Root task", featureId: 1),
+            Task(id: 11, name: "Child task", featureId: 2),
+            Task(id: 12, name: "Grandchild task", featureId: 3),
+            Task(id: 13, name: "Other area", featureId: 4),
+        };
+
+        var filtered = TaskFilter.Apply(tasks, new TaskFilterState { FeatureId = 1 }, subtree);
+        Assert.Equal([10, 11, 12], filtered.Select(t => t.Id).ToArray());
+
+        Assert.True(TaskFilter.Matches(tasks[1], new TaskFilterState { FeatureId = 2 }));
+        Assert.False(TaskFilter.Matches(tasks[0], new TaskFilterState { FeatureId = 2 }));
+    }
+
+    [Fact]
+    public void BuildFeatureOptions_OrdersTopDownWithChildIndentation()
+    {
+        var features = new[]
+        {
+            new Feature { Id = 20, Name = "Child B", ParentFeatureId = 10, SortOrder = 2 },
+            new Feature { Id = 10, Name = "Root Alpha", SortOrder = 1 },
+            new Feature { Id = 30, Name = "Child A", ParentFeatureId = 10, SortOrder = 1 },
+            new Feature { Id = 40, Name = "Root Beta", SortOrder = 2 },
+        };
+
+        var options = TaskFilter.BuildFeatureOptions(features);
+        Assert.Equal(new[] { 10, 30, 20, 40 }, options.Select(o => o.Id).ToArray());
+        Assert.Equal("Root Alpha", options[0].DisplayName);
+        Assert.Equal("\u2514 Child A", options[1].DisplayName);
+        Assert.Equal("\u2514 Child B", options[2].DisplayName);
+        Assert.Equal("Root Beta", options[3].DisplayName);
+    }
+
+    [Fact]
+    public void BlockedFilter_SeparatesBlockedAndReadyTasks()
+    {
+        var doneBlocker = Task(id: 98, status: WorkStatus.Done);
+        var activeBlocker = Task(id: 99, status: WorkStatus.InProgress);
+
+        var unblocked = Task(id: 1, name: "No deps");
+        var satisfiedBlocker = Task(id: 2, name: "Done dep", dependencies:
+        [
+            new TaskDependency { TaskItemId = 2, DependsOnTaskItemId = 98, DependsOnTaskItem = doneBlocker }
+        ]);
+        var blocked = Task(id: 3, name: "Active dep", dependencies:
+        [
+            new TaskDependency { TaskItemId = 3, DependsOnTaskItemId = 99, DependsOnTaskItem = activeBlocker }
+        ]);
+
+        var readyState = new TaskFilterState { Blocked = BlockedFilterMode.Ready };
+        Assert.True(TaskFilter.Matches(unblocked, readyState));
+        Assert.True(TaskFilter.Matches(satisfiedBlocker, readyState));
+        Assert.False(TaskFilter.Matches(blocked, readyState));
+
+        var blockedState = new TaskFilterState { Blocked = BlockedFilterMode.Blocked };
+        Assert.False(TaskFilter.Matches(unblocked, blockedState));
+        Assert.False(TaskFilter.Matches(satisfiedBlocker, blockedState));
+        Assert.True(TaskFilter.Matches(blocked, blockedState));
+    }
+
+    [Fact]
+    public void FeatureAndBlocked_ParticipateInEqualityAndUrlRoundTrip()
+    {
+        var basis = new TaskFilterState
+        {
+            Search = "firewall",
+            FeatureId = 42,
+            Assignee = "Alex",
+            Blocked = BlockedFilterMode.Blocked,
+            HideDone = true,
+            Priorities = [TaskPriority.High],
+        };
+
+        Assert.NotEqual(basis, basis with { FeatureId = 99 });
+        Assert.NotEqual(basis, basis with { FeatureId = null });
+        Assert.NotEqual(basis, basis with { Blocked = BlockedFilterMode.Ready });
+        Assert.Equal(basis, TaskFilterState.FromQuery(basis.ToQuery()));
+        Assert.Equal(basis.GetHashCode(), TaskFilterState.FromQuery(basis.ToQuery()).GetHashCode());
+
+        var readyQuery = new TaskFilterState { Blocked = BlockedFilterMode.Ready }.ToQuery();
+        Assert.Equal("?blocked=ready", readyQuery);
+        Assert.Equal(BlockedFilterMode.Ready, TaskFilterState.FromQuery(readyQuery).Blocked);
+
+        var invalid = TaskFilterState.FromQuery("?feature=-5&feature=abc&blocked=999&blocked=unknown");
+        Assert.Null(invalid.FeatureId);
+        Assert.Equal(BlockedFilterMode.All, invalid.Blocked);
+        Assert.False(invalid.IsActive);
+    }
+
+    [Fact]
+    public void ShowSubtasks_HidesChildTasksByDefault_ToggleRevealsAndRoundTripsUrl()
+    {
+        var topTask = Task(id: 1, name: "Milestone");
+        var childTask = Task(id: 2, name: "Nested Subtask", parentTaskId: 1);
+
+        Assert.False(TaskFilterState.Empty.ShowSubtasks);
+        Assert.True(TaskFilter.Matches(topTask, TaskFilterState.Empty));
+        Assert.False(TaskFilter.Matches(childTask, TaskFilterState.Empty));
+
+        var withSubtasks = new TaskFilterState { ShowSubtasks = true };
+        Assert.False(withSubtasks.IsActive);
+        Assert.True(TaskFilter.Matches(topTask, withSubtasks));
+        Assert.True(TaskFilter.Matches(childTask, withSubtasks));
+
+        var query = withSubtasks.ToQuery();
+        Assert.Equal("?showSubtasks=true", query);
+        var roundTripped = TaskFilterState.FromQuery(query);
+        Assert.Equal(withSubtasks, roundTripped);
+        Assert.Equal(withSubtasks.GetHashCode(), roundTripped.GetHashCode());
+        Assert.True(roundTripped.ShowSubtasks);
     }
 }

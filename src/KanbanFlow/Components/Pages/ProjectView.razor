@@ -5,6 +5,7 @@
 @inject NavigationManager Nav
 @inject IJSRuntime JS
 @inject ITaskService TaskSvc
+@inject IProjectSyncService ProjectSync
 @inject IHttpClientFactory HttpClientFactory
 @implements IAsyncDisposable
 
@@ -45,7 +46,99 @@ else if (project is null)
 }
 else
 {
-    <div class="project-shell d-flex @(outlineOpen ? "outline-open" : null)">
+    <div class="project-shell d-flex @(outlineCollapsed ? "outline-collapsed" : null) @(headerMenuOpen ? "header-menu-open" : null) @(outlineOpen ? "outline-open" : null) @(mobileHeaderMenuOpen ? "mobile-header-menu-open" : null)"
+         data-sidebar-hydrated="@(sidebarStateHydrated ? "true" : "false")">
+
+        <aside class="project-left-rail d-none d-lg-flex flex-column align-items-center border-end bg-body-tertiary py-2 gap-2"
+               aria-label="Project panels"
+               data-testid="project-left-rail">
+            <button type="button"
+                    class="project-rail-btn @(!outlineCollapsed ? "is-active" : null)"
+                    data-testid="toggle-project-outline-rail"
+                    aria-controls="project-outline"
+                    aria-expanded="@ToAriaExpanded(!outlineCollapsed)"
+                    title="@(outlineCollapsed ? "Show project outline" : "Hide project outline")"
+                    aria-label="@(outlineCollapsed ? "Show project outline" : "Hide project outline")"
+                    @onclick="ToggleDesktopOutlineAsync">
+                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                    <path fill-rule="evenodd" d="M2 2.5a.5.5 0 0 1 .5-.5h11a.5.5 0 0 1 0 1h-11a.5.5 0 0 1-.5-.5m2 3a.5.5 0 0 1 .5-.5h9a.5.5 0 0 1 0 1h-9a.5.5 0 0 1-.5-.5m2 3a.5.5 0 0 1 .5-.5h7a.5.5 0 0 1 0 1h-7a.5.5 0 0 1-.5-.5m-4 3a.5.5 0 0 1 .5-.5h11a.5.5 0 0 1 0 1h-11a.5.5 0 0 1-.5-.5"/>
+                </svg>
+                <span class="project-rail-label">Outline</span>
+            </button>
+
+            <button type="button"
+                    class="project-rail-btn @(headerMenuOpen ? "is-active" : null)"
+                    data-testid="toggle-project-header-menu-button"
+                    aria-controls="project-header-menu"
+                    aria-expanded="@ToAriaExpanded(headerMenuOpen)"
+                    title="@(headerMenuOpen ? "Hide workspace menu and filters" : "Show workspace menu and filters")"
+                    aria-label="@(headerMenuOpen ? "Hide workspace menu and filters" : "Show workspace menu and filters")"
+                    @onclick="ToggleDesktopHeaderMenuAsync">
+                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                    <path d="M1 2.5A1.5 1.5 0 0 1 2.5 1h3A1.5 1.5 0 0 1 7 2.5v3A1.5 1.5 0 0 1 5.5 7h-3A1.5 1.5 0 0 1 1 5.5zM2.5 2a.5.5 0 0 0-.5.5v3a.5.5 0 0 0 .5.5h3a.5.5 0 0 0 .5-.5v-3a.5.5 0 0 0-.5-.5zm6.5.5A1.5 1.5 0 0 1 10.5 1h3A1.5 1.5 0 0 1 15 2.5v3A1.5 1.5 0 0 1 13.5 7h-3A1.5 1.5 0 0 1 9 5.5zm1.5-.5a.5.5 0 0 0-.5.5v3a.5.5 0 0 0 .5.5h3a.5.5 0 0 0 .5-.5v-3a.5.5 0 0 0-.5-.5zM1 10.5A1.5 1.5 0 0 1 2.5 9h3A1.5 1.5 0 0 1 7 10.5v3A1.5 1.5 0 0 1 5.5 15h-3A1.5 1.5 0 0 1 1 13.5zm1.5-.5a.5.5 0 0 0-.5.5v3a.5.5 0 0 0 .5.5h3a.5.5 0 0 0 .5-.5v-3a.5.5 0 0 0-.5-.5zm6.5.5A1.5 1.5 0 0 1 10.5 9h3a1.5 1.5 0 0 1 1.5 1.5v3a1.5 1.5 0 0 1-1.5 1.5h-3A1.5 1.5 0 0 1 9 13.5zm1.5-.5a.5.5 0 0 0-.5.5v3a.5.5 0 0 0 .5.5h3a.5.5 0 0 0 .5-.5v-3a.5.5 0 0 0-.5-.5z"/>
+                </svg>
+                <span class="project-rail-label">Menu</span>
+                @if (filter.IsActive || aiPanelOpen || !string.IsNullOrWhiteSpace(syncFeedback))
+                {
+                    <span class="project-rail-dot" data-testid="header-menu-active-indicator" aria-hidden="true"></span>
+                }
+            </button>
+
+            <hr class="w-75 my-1 text-secondary" />
+
+            <button type="button"
+                    class="project-rail-btn @(activeView == "board" ? "is-active" : null)"
+                    data-testid="rail-board-tab"
+                    title="Board view"
+                    aria-label="Board view"
+                    aria-pressed="@(activeView == "board" ? "true" : "false")"
+                    @onclick='() => SwitchViewAsync("board")'>
+                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                    <path d="M0 1.5A1.5 1.5 0 0 1 1.5 0h13A1.5 1.5 0 0 1 16 1.5v13a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 0 14.5zM1.5 1a.5.5 0 0 0-.5.5v13a.5.5 0 0 0 .5.5H5V1zM6 1v14h4V1zm5 0v14h3.5a.5.5 0 0 0 .5-.5v-13a.5.5 0 0 0-.5-.5z"/>
+                </svg>
+                <span class="project-rail-label">Board</span>
+            </button>
+
+            <button type="button"
+                    class="project-rail-btn @(activeView == "timeline" ? "is-active" : null)"
+                    data-testid="rail-timeline-tab"
+                    title="Timeline, story points & velocity forecast"
+                    aria-label="Timeline and velocity"
+                    aria-pressed="@(activeView == "timeline" ? "true" : "false")"
+                    @onclick='() => SwitchViewAsync("timeline")'>
+                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                    <path d="M1 11a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1H2a1 1 0 0 1-1-1zm5-4a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1zm5-5a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1h-2a1 1 0 0 1-1-1z"/>
+                </svg>
+                <span class="project-rail-label">Timeline</span>
+            </button>
+
+            <button type="button"
+                    class="project-rail-btn @(activeView == "calendar" ? "is-active" : null)"
+                    data-testid="rail-calendar-tab"
+                    title="Project calendar, Gantt timeline, US holidays & time off"
+                    aria-label="Project schedule calendar"
+                    aria-pressed="@(activeView == "calendar" ? "true" : "false")"
+                    @onclick='() => SwitchViewAsync("calendar")'>
+                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                    <path d="M3.5 0a.5.5 0 0 1 .5.5V1h8V.5a.5.5 0 0 1 1 0V1h1a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H2a2 2 0 0 1-2-2V3a2 2 0 0 1 2-2h1V.5a.5.5 0 0 1 .5-.5M1 4v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V4z"/>
+                </svg>
+                <span class="project-rail-label">Calendar</span>
+            </button>
+
+            <button type="button"
+                    class="project-rail-btn @(activeView == "docs" ? "is-active" : null)"
+                    data-testid="rail-docs-tab"
+                    title="Documentation (@(project.Documents.Count + 1))"
+                    aria-label="Documentation (@(project.Documents.Count + 1))"
+                    aria-pressed="@(activeView == "docs" ? "true" : "false")"
+                    @onclick='() => SwitchViewAsync("docs")'>
+                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                    <path d="M5 4a.5.5 0 0 0 0 1h6a.5.5 0 0 0 0-1zm-.5 2.5A.5.5 0 0 1 5 6h6a.5.5 0 0 1 0 1H5a.5.5 0 0 1-.5-.5M5 8a.5.5 0 0 0 0 1h6a.5.5 0 0 0 0-1zm0 2a.5.5 0 0 0 0 1h3a.5.5 0 0 0 0-1z"/>
+                    <path d="M2 2a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2zm10-1H4a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V2a1 1 0 0 0-1-1"/>
+                </svg>
+                <span class="project-rail-label">Docs</span>
+            </button>
+        </aside>
 
         <ProjectOutline @key="Id" Project="project"
                         ExpandedFeatures="expandedFeatures"
@@ -53,11 +146,13 @@ else
                         OnGoHome="GoHome"
                         OnOpenEditProject="OpenEditModalForProject"
                         OnOpenAddProject="OpenAddModalForProject"
+                        OnOpenExportPlan="OpenExportPlanModal"
                         OnOpenEditFeature="OpenEditModalForFeature"
                         OnOpenAddFeature="OpenAddModalForFeature"
                         OnOpenAddTaskSubtask="OpenAddSubtaskForTask"
                         OnOpenAddSubtaskChild="OpenAddChildSubtaskFromOutline"
                         OnOpenEditTask="OpenOutlineTask"
+                        OnOpenEditTaskModal="OpenEditModalForTask"
                         OnOpenSubtask="OpenOutlineSubtask"
                         Selection="CurrentOutlineItem"
                         RevealRequest="outlineRevealRequest"
@@ -68,231 +163,476 @@ else
                         OnForward="() => NavigateOutline(1)"
                         OnToggleFeature="ToggleFeature"
                         OnToggleTask="ToggleTask"
+                        OnToggleAllPhases="ToggleAllPhases"
+                        OnToggleAllTasks="ToggleAllTasks"
+                        OnToggleAllSteps="ToggleAllSteps"
                         OnToggleTaskDone="ToggleTaskDone"
                         OnToggleOutlineSubtask="ToggleOutlineSubtask"
                         CheckboxResetToken="checkboxResetToken"
-                        OnCloseOutline="CloseOutline" />
+                        CompletionRanks="projectCompletionRanks"
+                        FeaturePhaseColors="featurePhaseColors"
+                        OrderMode="@outlineOrderMode"
+                        OnOrderModeChanged="SetOutlineOrderModeAsync"
+                        OnCloseOutline="CloseOutlineAsync" />
 
-        <button type="button"
-                class="project-outline-backdrop"
-                aria-label="Hide project outline"
-                @onclick="CloseOutline"></button>
+        @* ── Secondary Left Menu: All Header Controls, Filters, Requests, AI & Requirements ── *@
+        <aside id="project-header-menu"
+               class="project-secondary-menu border-end bg-white d-flex flex-column overflow-hidden"
+               aria-label="Project header and controls"
+               data-testid="project-header-menu">
+            <div class="project-secondary-menu-header d-flex align-items-center gap-2 bg-light">
+                <h2 class="h6 mb-0 fw-semibold me-auto text-truncate">Workspace &amp; Menu</h2>
+                <button type="button"
+                        class="btn btn-sm btn-outline-secondary icon-btn"
+                        @onclick="CloseHeaderMenuAsync"
+                        title="Collapse workspace menu"
+                        aria-label="Hide workspace menu"
+                        data-testid="close-project-header-menu-button">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                        <path fill-rule="evenodd" d="M8.354 1.646a.5.5 0 0 1 0 .708L2.707 8l5.647 5.646a.5.5 0 0 1-.708.708l-6-6a.5.5 0 0 1 0-.708l6-6a.5.5 0 0 1 .708 0"/>
+                        <path fill-rule="evenodd" d="M12.354 1.646a.5.5 0 0 1 0 .708L6.707 8l5.647 5.646a.5.5 0 0 1-.708.708l-6-6a.5.5 0 0 1 0-.708l6-6a.5.5 0 0 1 .708 0"/>
+                    </svg>
+                </button>
+            </div>
 
-        @* ── Right Panel: AI Action Bar + Kanban Board ── *@
-        <div class="project-main flex-grow-1 d-flex flex-column overflow-hidden" style="min-width: 0;">
-            <RequestWorkspace ProjectId="Id" RequestId="WorkflowRequestId" OnChanged="LoadProject" />
-            <div class="border-bottom bg-white px-3 py-2">
-                <a class="btn btn-sm btn-outline-secondary mb-2" href="@($"/ideas/workspace/project/{project.Id}?view=plan")" data-testid="project-workspace-link">Open idea workspace and shared plan ↗</a>
-                <div class="d-lg-none mb-3">
-                    <button class="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-2"
-                            @onclick="ToggleOutline"
-                            aria-expanded="@outlineOpen"
-                            aria-controls="project-outline"
-                            data-testid="toggle-project-outline-button"
-                            style="min-height: 44px; padding: .5rem .75rem;">
-                        @if (!outlineOpen) {
-                            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
-                                <path fill-rule="evenodd" d="M1 3h14v1H1V3zm0 4h14v1H1V7zm0 4h14v1H1v-1z"/>
-                            </svg>
-                            <span>Project outline</span>
-                        } else {
-                            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
-                                <path d="M2.146 2.854a.5.5 0 1 1 .708-.708L8 7.293l5.146-5.147a.5.5 0 0 1 .708.708L8.707 8l5.147 5.146a.5.5 0 0 1-.708.708L8 8.707l-5.146 5.147a.5.5 0 0 1-.708-.708L7.293 8z"/>
-                            </svg>
-                            <span>Close outline</span>
-                        }
-                    </button>
-                </div>
-                <div class="d-flex flex-wrap align-items-center gap-2">
-                    <div class="me-auto">
-                        <div class="text-uppercase text-primary fw-bold small">AI tools</div>
-                        <div class="text-muted small">Optional agent helpers for context and next-work planning.</div>
+            <div class="project-secondary-menu-body">
+                <section class="p-3 border-bottom d-flex flex-column gap-2" aria-label="Workspace navigation and settings">
+                    <div class="btn-group btn-group-sm w-100" role="group" aria-label="Project workspace view">
+                        <button type="button"
+                                class="btn @(activeView == "board" ? "btn-primary" : "btn-outline-secondary")"
+                                data-testid="project-view-board-tab"
+                                @onclick='() => SwitchViewAsync("board")'>
+                            Board
+                        </button>
+                        <button type="button"
+                                class="btn @(activeView == "timeline" ? "btn-primary" : "btn-outline-secondary")"
+                                data-testid="project-view-timeline-tab"
+                                @onclick='() => SwitchViewAsync("timeline")'>
+                            Timeline
+                        </button>
+                        <button type="button"
+                                class="btn @(activeView == "calendar" ? "btn-primary" : "btn-outline-secondary")"
+                                data-testid="project-view-calendar-tab"
+                                @onclick='() => SwitchViewAsync("calendar")'>
+                            Calendar
+                        </button>
+                        <button type="button"
+                                class="btn @(activeView == "docs" ? "btn-primary" : "btn-outline-secondary") d-inline-flex align-items-center justify-content-center gap-1"
+                                data-testid="project-view-docs-tab"
+                                @onclick='() => SwitchViewAsync("docs")'>
+                            <span>Docs</span>
+                            <span class="badge @(activeView == "docs" ? "text-bg-light text-primary" : "text-bg-secondary")">@(project.Documents.Count + 1)</span>
+                        </button>
                     </div>
-                    <button class="btn btn-sm btn-outline-primary" data-testid="ai-tools-toggle" aria-expanded="@ToAriaExpanded(aiControlsExpanded)" aria-controls="ai-tools-controls" @onclick="ToggleAiControls">
-                        @(aiControlsExpanded ? "Hide AI tools" : "Show AI tools")
+                    <a class="btn btn-sm btn-outline-secondary w-100 text-start" href="@($"/ideas/workspace/project/{project.Id}?view=plan")" data-testid="project-workspace-link">Open idea workspace and shared plan ↗</a>
+                    <button type="button"
+                            class="btn btn-sm btn-outline-secondary w-100 text-start"
+                            data-testid="project-settings-button"
+                            @onclick="OpenEditModalForProject">
+                        Project Settings
                     </button>
-                </div>
-
-                @* Keep #ai-tools-controls in the DOM at all times so the toggle button's
-                   `aria-controls="ai-tools-controls"` always refers to a real element. Toggle
-                   visibility by swapping `d-flex` ↔ `d-none`. Inline `display:none` would lose
-                   to `.d-flex { display: flex !important }` here — `!important` from a class
-                   beats a plain inline rule, so we have to use Bootstrap's own `d-none`
-                   (which is also `!important`) and rely on the cascade order. *@
-                <div id="ai-tools-controls" class="@(aiControlsExpanded ? "d-flex flex-wrap align-items-center gap-2 mt-2 pt-2 border-top" : "d-none")">
-                    <span class="text-muted small me-auto">Inspect project context, choose next work, or prepare future AI actions.</span>
-                    <button class="btn btn-sm btn-outline-primary" data-testid="ai-project-context-button" @onclick="ShowProjectContextAsync">
-                        Project Context
-                    </button>
-                    <button class="btn btn-sm btn-outline-primary" data-testid="ai-next-tasks-button" @onclick="ShowNextTasksAsync">
-                        Next Tasks
-                    </button>
-                    <button class="btn btn-sm btn-outline-secondary" data-testid="ai-generate-tasks-button" disabled title="Coming soon: create tasks from project context">
-                        Generate Tasks
-                    </button>
-                    <button class="btn btn-sm btn-outline-secondary" data-testid="ai-assign-button" disabled title="Coming soon: claim and assign selected work to an AI agent">
-                        Assign to AI
-                    </button>
-                </div>
-
-                @if (aiPanelOpen)
-                {
-                    <div class="card mt-3 shadow-sm" data-testid="ai-action-panel">
-                        <div class="card-header d-flex align-items-center py-2">
-                            <strong>@aiPanelTitle</strong>
-                            <button class="btn-close ms-auto" aria-label="Close AI panel" title="Close" @onclick="CloseAiPanel"></button>
+                    @if (project.SyncProvider != ProjectSyncProvider.None)
+                    {
+                        <div class="d-flex flex-wrap align-items-center gap-2 pt-1">
+                            <span class="badge text-bg-light border text-dark text-wrap text-start" data-testid="project-sync-status">
+                                @FormatSyncStatus(project)
+                            </span>
+                            <button type="button"
+                                    class="btn btn-sm btn-outline-primary"
+                                    data-testid="project-sync-now-button"
+                                    disabled="@syncingNow"
+                                    @onclick="SyncProjectNowAsync">
+                                @(syncingNow ? "Syncing…" : "Sync now")
+                            </button>
                         </div>
-                        <div class="card-body">
-                            @if (aiLoading)
+                    }
+                    @if (!string.IsNullOrWhiteSpace(syncFeedback))
+                    {
+                        <div class="alert @(syncFeedbackError ? "alert-warning" : "alert-info") py-1 px-2 small mb-0 d-flex align-items-center justify-content-between"
+                             role="status"
+                             data-testid="project-sync-feedback">
+                            <span>@syncFeedback</span>
+                            <button type="button" class="btn-close btn-close-sm ms-2" aria-label="Dismiss sync status" @onclick="() => syncFeedback = null"></button>
+                        </div>
+                    }
+                </section>
+
+                @if (activeView == "board")
+                {
+                    <details class="border-bottom bg-white" open data-testid="header-menu-filters-section">
+                        <summary class="px-3 py-2 fw-semibold small d-flex align-items-center gap-2">
+                            <span>Board Filters</span>
+                            @if (filter.IsActive)
                             {
-                                <div class="d-flex align-items-center text-muted">
-                                    <div class="spinner-border spinner-border-sm me-2" role="status"></div>
-                                    Loading AI project data...
-                                </div>
+                                <span class="badge text-bg-primary ms-auto">@filteredTasks.Count/@allTasks.Count</span>
                             }
-                            else if (aiPanelError is not null)
+                            else
                             {
-                                <div class="alert alert-danger mb-0">@aiPanelError</div>
+                                <span class="text-muted fw-normal ms-auto">@allTasks.Count tasks</span>
                             }
-                            else if (aiContext is not null)
-                            {
-                                <div class="row g-3">
-                                    <div class="col-md-4">
-                                        <div class="border rounded p-3 h-100">
-                                            <div class="text-muted small">Project</div>
-                                            <div class="fw-semibold">@aiContext.Project.Name</div>
-                                            <MarkdownContent Markdown="@aiContext.Project.Description"
-                                                             CssClass="small mb-0 text-muted"
-                                                             EmptyText="No description yet." />
-                                        </div>
-                                    </div>
-                                    <div class="col-md-8">
-                                        <div class="row g-2">
-                                            <div class="col-6 col-lg-3"><div class="border rounded p-2 text-center"><div class="fw-bold">@aiContext.Summary.FeatureCount</div><div class="small text-muted">Features</div></div></div>
-                                            <div class="col-6 col-lg-3"><div class="border rounded p-2 text-center"><div class="fw-bold">@aiContext.Summary.TaskCount</div><div class="small text-muted">Tasks</div></div></div>
-                                            <div class="col-6 col-lg-3"><div class="border rounded p-2 text-center"><div class="fw-bold">@aiContext.Summary.RequirementCount</div><div class="small text-muted">Requirements</div></div></div>
-                                            <div class="col-6 col-lg-3"><div class="border rounded p-2 text-center"><div class="fw-bold">@CountOpenAiTasks()</div><div class="small text-muted">Open Tasks</div></div></div>
-                                        </div>
-                                    </div>
+                        </summary>
+                        <BoardFilterBar CompactVertical="true"
+                                        Filter="filter"
+                                        Features="featureFilterOptions"
+                                        Assignees="assigneeFilterOptions"
+                                        TextResetToken="filterTextResetToken"
+                                        MatchCount="filteredTasks.Count"
+                                        TotalCount="@(filter.ShowSubtasks ? allTasks.Count : topLevelTaskCount)"
+                                        OnSearchChanged="OnSearchChanged"
+                                        OnFeatureChanged="OnFeatureChanged"
+                                        OnAssigneeChanged="OnAssigneeChanged"
+                                        OnClaimedByChanged="OnClaimedByChanged"
+                                        OnBlockedChanged="OnBlockedChanged"
+                                        OnPriorityToggled="OnPriorityToggled"
+                                        OnHideDoneChanged="OnHideDoneChanged"
+                                        OnShowSubtasksChanged="OnShowSubtasksChanged"
+                                        OnClear="ClearFilters" />
+                    </details>
+                }
+
+                <RequestWorkspace ProjectId="Id" RequestId="WorkflowRequestId" OnChanged="LoadProject" />
+
+                @if (activeView == "board")
+                {
+                    <section class="border-bottom bg-white px-3 py-2" aria-label="AI tools">
+                        <div class="d-flex align-items-center gap-2">
+                            <div class="me-auto">
+                                <div class="text-uppercase text-primary fw-bold small">AI tools</div>
+                                <div class="text-muted small">Context &amp; next-work planning.</div>
+                            </div>
+                            <button class="btn btn-sm btn-outline-primary" data-testid="ai-tools-toggle" aria-expanded="@ToAriaExpanded(aiControlsExpanded)" aria-controls="ai-tools-controls" @onclick="ToggleAiControls">
+                                @(aiControlsExpanded ? "Hide AI tools" : "Show AI tools")
+                            </button>
+                        </div>
+
+                        @* Keep #ai-tools-controls in the DOM at all times so the toggle button's
+                           `aria-controls="ai-tools-controls"` always refers to a real element. *@
+                        <div id="ai-tools-controls" class="@(aiControlsExpanded ? "d-flex flex-wrap align-items-center gap-2 mt-2 pt-2 border-top" : "d-none")">
+                            <button class="btn btn-sm btn-outline-primary" data-testid="ai-project-context-button" @onclick="ShowProjectContextAsync">
+                                Project Context
+                            </button>
+                            <button class="btn btn-sm btn-outline-primary" data-testid="ai-next-tasks-button" @onclick="ShowNextTasksAsync">
+                                Next Tasks
+                            </button>
+                            <button class="btn btn-sm btn-outline-secondary" data-testid="ai-generate-tasks-button" disabled title="Coming soon: create tasks from project context">
+                                Generate Tasks
+                            </button>
+                            <button class="btn btn-sm btn-outline-secondary" data-testid="ai-assign-button" disabled title="Coming soon: claim and assign selected work to an AI agent">
+                                Assign to AI
+                            </button>
+                        </div>
+
+                        @if (aiPanelOpen)
+                        {
+                            <div class="card mt-2 shadow-sm" data-testid="ai-action-panel">
+                                <div class="card-header d-flex align-items-center py-2">
+                                    <strong>@aiPanelTitle</strong>
+                                    <button class="btn-close ms-auto" aria-label="Close AI panel" title="Close" @onclick="CloseAiPanel"></button>
                                 </div>
-                                <div class="mt-3">
-                                    <h6 class="mb-2">Current task snapshot</h6>
-                                    <div class="list-group list-group-flush border rounded">
-                                        @foreach (var task in aiContext.Tasks.Take(6))
-                                        {
-                                            <div class="list-group-item d-flex align-items-center gap-2">
-                                                <span class="@GetPriorityBadgeClass(ParsePriority(task.Priority))">@task.Priority</span>
-                                                <span class="fw-medium">@task.Name</span>
-                                                <span class="text-muted small">@task.Status</span>
-                                                @if (!string.IsNullOrWhiteSpace(task.ClaimedBy))
-                                                {
-                                                    <span class="badge text-bg-info ms-auto">Claimed by @task.ClaimedBy</span>
-                                                }
-                                            </div>
-                                        }
-                                    </div>
-                                </div>
-                            }
-                            else if (aiNextTasks.Count > 0)
-                            {
-                                <div class="list-group" data-testid="ai-next-tasks-list">
-                                    @foreach (var recommendation in aiNextTasks)
+                                <div class="card-body p-2">
+                                    @if (aiLoading)
                                     {
-                                        <div class="list-group-item">
-                                            <div class="d-flex align-items-center gap-2">
-                                                <span class="badge text-bg-primary">#@recommendation.Rank</span>
-                                                <strong>@recommendation.Name</strong>
-                                                <span class="@GetPriorityBadgeClass(ParsePriority(recommendation.Priority))">@recommendation.Priority</span>
-                                                <span class="text-muted small">@recommendation.Status</span>
-                                            </div>
-                                            <div class="small text-muted mt-1">@recommendation.Reason</div>
-                                            <div class="small mt-1">Feature: @recommendation.FeatureName</div>
+                                        <div class="d-flex align-items-center text-muted small">
+                                            <div class="spinner-border spinner-border-sm me-2" role="status"></div>
+                                            Loading AI project data...
                                         </div>
                                     }
+                                    else if (aiPanelError is not null)
+                                    {
+                                        <div class="alert alert-danger mb-0 small">@aiPanelError</div>
+                                    }
+                                    else if (aiContext is not null)
+                                    {
+                                        <div class="row g-2">
+                                            <div class="col-12">
+                                                <div class="border rounded p-2">
+                                                    <div class="text-muted small">Project</div>
+                                                    <div class="fw-semibold small">@aiContext.Project.Name</div>
+                                                    <MarkdownContent Markdown="@aiContext.Project.Description"
+                                                                     CssClass="small mb-0 text-muted"
+                                                                     EmptyText="No description yet." />
+                                                </div>
+                                            </div>
+                                            <div class="col-6"><div class="border rounded p-2 text-center"><div class="fw-bold">@aiContext.Summary.FeatureCount</div><div class="small text-muted">Features</div></div></div>
+                                            <div class="col-6"><div class="border rounded p-2 text-center"><div class="fw-bold">@aiContext.Summary.TaskCount</div><div class="small text-muted">Tasks</div></div></div>
+                                            <div class="col-6"><div class="border rounded p-2 text-center"><div class="fw-bold">@aiContext.Summary.RequirementCount</div><div class="small text-muted">Requirements</div></div></div>
+                                            <div class="col-6"><div class="border rounded p-2 text-center"><div class="fw-bold">@CountOpenAiTasks()</div><div class="small text-muted">Open Tasks</div></div></div>
+                                        </div>
+                                        <div class="mt-2">
+                                            <h6 class="small fw-semibold mb-1">Current task snapshot</h6>
+                                            <div class="list-group list-group-flush border rounded">
+                                                @foreach (var task in aiContext.Tasks.Take(6))
+                                                {
+                                                    <div class="list-group-item d-flex flex-wrap align-items-center gap-1 p-2 small">
+                                                        <span class="@GetPriorityBadgeClass(ParsePriority(task.Priority))">@task.Priority</span>
+                                                        <span class="fw-medium">@task.Name</span>
+                                                        <span class="text-muted">@task.Status</span>
+                                                        @if (!string.IsNullOrWhiteSpace(task.ClaimedBy))
+                                                        {
+                                                            <span class="badge text-bg-info ms-auto">Claimed by @task.ClaimedBy</span>
+                                                        }
+                                                    </div>
+                                                }
+                                            </div>
+                                        </div>
+                                    }
+                                    else if (aiNextTasks.Count > 0)
+                                    {
+                                        <div class="list-group" data-testid="ai-next-tasks-list">
+                                            @foreach (var recommendation in aiNextTasks)
+                                            {
+                                                <div class="list-group-item p-2">
+                                                    <div class="d-flex flex-wrap align-items-center gap-1 small">
+                                                        <span class="badge text-bg-primary">#@recommendation.Rank</span>
+                                                        <strong>@recommendation.Name</strong>
+                                                        <span class="@GetPriorityBadgeClass(ParsePriority(recommendation.Priority))">@recommendation.Priority</span>
+                                                        <span class="text-muted">@recommendation.Status</span>
+                                                    </div>
+                                                    <div class="small text-muted mt-1">@recommendation.Reason</div>
+                                                    <div class="small mt-1">Feature: @recommendation.FeatureName</div>
+                                                </div>
+                                            }
+                                        </div>
+                                    }
+                                    else
+                                    {
+                                        <p class="text-muted mb-0 small">No AI data to display yet.</p>
+                                    }
+                                </div>
+                            </div>
+                        }
+                    </section>
+
+                    <section class="requirements-panel border-bottom bg-light px-3 py-2" data-testid="requirements-panel" aria-labelledby="requirements-heading">
+                        <div class="d-flex flex-wrap align-items-center gap-2">
+                            <div class="me-auto">
+                                <h2 id="requirements-heading" class="h6 mb-0">Requirements</h2>
+                                <div class="text-muted small">@GetRequirementsSummaryText()</div>
+                            </div>
+                            <span class="badge text-bg-secondary" data-testid="requirements-count">@GetOrderedRequirements().Count</span>
+                            <button class="btn btn-sm btn-outline-secondary" data-testid="requirements-toggle" aria-expanded="@ToAriaExpanded(requirementsExpanded)" aria-controls="requirements-content" @onclick="ToggleRequirements">
+                                @(requirementsExpanded ? "Hide requirements" : "Show requirements")
+                            </button>
+                        </div>
+
+                        <div id="requirements-content" style="@(requirementsExpanded ? null : "display:none;")">
+                            @if (GetOrderedRequirements().Count == 0)
+                            {
+                                <div class="text-muted small border rounded bg-white p-3 mt-2" data-testid="requirements-empty-state">
+                                    <div class="fw-semibold text-body mb-1">No requirements captured yet.</div>
+                                    <div>
+                                        Requirements describe the project rules, constraints, and must-have outcomes that keep the board aligned.
+                                        They are shown here for people reviewing the project and included in the context AI agents use.
+                                    </div>
+                                    <div class="mt-2">
+                                        Requirement editing is API-only for now; any requirements added by your team or automation will appear here.
+                                    </div>
                                 </div>
                             }
                             else
                             {
-                                <p class="text-muted mb-0">No AI data to display yet.</p>
+                                <div class="requirements-list d-flex flex-column gap-2 mt-2">
+                                    @foreach (var requirement in GetOrderedRequirements())
+                                    {
+                                        <article class="requirement-row border rounded bg-white p-2" data-testid="@($"requirement-row-{requirement.Id}")">
+                                            <div class="d-flex flex-wrap align-items-start gap-2">
+                                                <div class="fw-semibold me-auto">@requirement.Text</div>
+                                                <span class="@GetRequirementPriorityBadgeClass(requirement.Priority)" data-testid="@($"requirement-priority-{requirement.Id}")">@requirement.Priority</span>
+                                                <span class="@GetRequirementStatusBadgeClass(requirement.Status)" data-testid="@($"requirement-status-{requirement.Id}")">@GetRequirementStatusDisplayName(requirement.Status)</span>
+                                            </div>
+
+                                            @if (!string.IsNullOrWhiteSpace(requirement.Description))
+                                            {
+                                                <MarkdownContent Markdown="@requirement.Description"
+                                                                 CssClass="small text-muted mb-1 mt-1" />
+                                            }
+
+                                            @if (requirement.Feature is not null || requirement.TaskItem is not null)
+                                            {
+                                                <div class="small text-muted mt-1">
+                                                    @if (requirement.Feature is not null)
+                                                    {
+                                                        <span>Feature: @requirement.Feature.Name</span>
+                                                    }
+                                                    @if (requirement.Feature is not null && requirement.TaskItem is not null)
+                                                    {
+                                                        <span>&nbsp;&middot;&nbsp;</span>
+                                                    }
+                                                    @if (requirement.TaskItem is not null)
+                                                    {
+                                                        <span>Task: @requirement.TaskItem.Name</span>
+                                                    }
+                                                </div>
+                                            }
+                                        </article>
+                                    }
+                                </div>
                             }
                         </div>
-                    </div>
+                    </section>
                 }
             </div>
+        </aside>
 
-            <section class="requirements-panel border-bottom bg-light px-3 py-2" data-testid="requirements-panel" aria-labelledby="requirements-heading">
-                <div class="d-flex flex-wrap align-items-center gap-2">
-                    <div class="me-auto">
-                        <h2 id="requirements-heading" class="h6 mb-0">Requirements</h2>
-                        <div class="text-muted small">@GetRequirementsSummaryText()</div>
-                    </div>
-                    <span class="badge text-bg-secondary" data-testid="requirements-count">@GetOrderedRequirements().Count</span>
-                    <button class="btn btn-sm btn-outline-secondary" data-testid="requirements-toggle" aria-expanded="@ToAriaExpanded(requirementsExpanded)" aria-controls="requirements-content" @onclick="ToggleRequirements">
-                        @(requirementsExpanded ? "Hide requirements" : "Show requirements")
+        <button type="button"
+                class="project-outline-backdrop"
+                aria-label="Hide open panel"
+                @onclick="CloseMobileDrawers"></button>
+
+        @* ── Right Panel: Full-Viewport Kanban Board or Docs ── *@
+        <div class="project-main flex-grow-1 d-flex flex-column overflow-hidden" style="min-width: 0;">
+            <div class="d-flex d-lg-none align-items-center gap-2 border-bottom bg-white px-2 py-1">
+                <button class="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1"
+                        @onclick="ToggleMobileOutline"
+                        aria-expanded="@ToAriaExpanded(outlineOpen)"
+                        aria-controls="project-outline"
+                        data-testid="toggle-project-outline-button">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                        <path fill-rule="evenodd" d="M1 3h14v1H1V3zm0 4h14v1H1V7zm0 4h14v1H1v-1z"/>
+                    </svg>
+                    <span>@(outlineOpen ? "Close outline" : "Outline")</span>
+                </button>
+                <button class="btn btn-sm @(filter.IsActive ? "btn-outline-primary" : "btn-outline-secondary") d-inline-flex align-items-center gap-1"
+                        @onclick="ToggleMobileHeaderMenu"
+                        aria-expanded="@ToAriaExpanded(mobileHeaderMenuOpen)"
+                        aria-controls="project-header-menu"
+                        data-testid="mobile-toggle-project-header-menu-button">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                        <path d="M1 2.5A1.5 1.5 0 0 1 2.5 1h3A1.5 1.5 0 0 1 7 2.5v3A1.5 1.5 0 0 1 5.5 7h-3A1.5 1.5 0 0 1 1 5.5zm8 0A1.5 1.5 0 0 1 10.5 1h3A1.5 1.5 0 0 1 15 2.5v3A1.5 1.5 0 0 1 13.5 7h-3A1.5 1.5 0 0 1 9 5.5zm-8 8A1.5 1.5 0 0 1 2.5 9h3A1.5 1.5 0 0 1 7 10.5v3A1.5 1.5 0 0 1 5.5 15h-3A1.5 1.5 0 0 1 1 13.5zm8 0A1.5 1.5 0 0 1 10.5 9h3a1.5 1.5 0 0 1 1.5 1.5v3a1.5 1.5 0 0 1-1.5 1.5h-3A1.5 1.5 0 0 1 9 13.5z"/>
+                    </svg>
+                    <span>@(mobileHeaderMenuOpen ? "Close menu" : "Menu & Filters")</span>
+                    @if (filter.IsActive)
+                    {
+                        <span class="badge text-bg-primary">@filteredTasks.Count</span>
+                    }
+                </button>
+            </div>
+
+            @{
+                var repoDisplay = ProjectRepositoryHelper.ResolveDisplay(
+                    project.RepositoryName,
+                    project.RepositoryUrl,
+                    project.SyncProvider,
+                    project.SyncOrganization,
+                    project.SyncProject);
+            }
+            @if (repoDisplay is not null)
+            {
+                <div class="project-repo-banner" data-testid="project-repo-banner" aria-label="Project repository">
+                    <span class="project-repo-label">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                            <path d="M2 2.5A2.5 2.5 0 0 1 4.5 0h8.75a.75.75 0 0 1 .75.75v12.5a.75.75 0 0 1-.75.75h-2.5a.75.75 0 0 1 0-1.5h1.75v-2h-8a1 1 0 0 0-.714 1.7.75.75 0 1 1-1.072 1.05A2.495 2.495 0 0 1 2 11.5zm10.5-1h-8a1 1 0 0 0-1 1v6.708A2.486 2.486 0 0 1 4.5 9h8z"/>
+                        </svg>
+                        <span>Repo</span>
+                    </span>
+                    @if (!string.IsNullOrWhiteSpace(repoDisplay.Name))
+                    {
+                        <span class="project-repo-name" data-testid="project-repo-name" title="@repoDisplay.Name">@repoDisplay.Name</span>
+                    }
+                    @if (!string.IsNullOrWhiteSpace(repoDisplay.Url))
+                    {
+                        @if (!string.IsNullOrWhiteSpace(repoDisplay.Name))
+                        {
+                            <span class="project-velocity-divider" aria-hidden="true">|</span>
+                        }
+                        <a class="project-repo-url"
+                           data-testid="project-repo-url"
+                           href="@repoDisplay.Url"
+                           target="_blank"
+                           rel="noopener noreferrer"
+                           title="@repoDisplay.Url">
+                            @repoDisplay.Url <span aria-hidden="true">↗</span>
+                        </a>
+                    }
+                    <button type="button"
+                            class="btn btn-sm btn-link text-secondary p-0 ms-auto text-decoration-none"
+                            style="font-size: .74rem;"
+                            data-testid="project-repo-edit-button"
+                            title="Edit project repository settings"
+                            @onclick="OpenEditModalForProject">
+                        Edit repo
                     </button>
                 </div>
+            }
 
-                @* Toggle visibility via inline `display:none;` rather than the `hidden`
-                   attribute. The `hidden` attribute resolves to `display: none` from the UA
-                   stylesheet, which loses to any element with a stronger rule (e.g. utility
-                   classes that set `display: flex`). Inline style sits at the same specificity
-                   level as those utility classes and `display:none` reliably wins for the
-                   wrapper. Element stays in the DOM so `aria-controls` stays valid. *@
-                <div id="requirements-content" style="@(requirementsExpanded ? null : "display:none;")">
-                    @if (GetOrderedRequirements().Count == 0)
-                    {
-                        <div class="text-muted small border rounded bg-white p-3 mt-2" data-testid="requirements-empty-state">
-                            <div class="fw-semibold text-body mb-1">No requirements captured yet.</div>
-                            <div>
-                                Requirements describe the project rules, constraints, and must-have outcomes that keep the board aligned.
-                                They are shown here for people reviewing the project and included in the context AI agents use.
-                            </div>
-                            <div class="mt-2">
-                                Requirement editing is API-only for now; any requirements added by your team or automation will appear here.
-                            </div>
-                        </div>
-                    }
-                    else
-                    {
-                        <div class="requirements-list d-flex flex-column gap-2 mt-2">
-                            @foreach (var requirement in GetOrderedRequirements())
+            @if (projectVelocity is not null)
+            {
+                <div class="project-velocity-banner" data-testid="project-velocity-banner" aria-label="Project story points and velocity summary">
+                    <div class="project-velocity-stat">
+                        <span class="project-velocity-stat-label">Story Points</span>
+                        <span class="project-velocity-stat-value" data-testid="top-velocity-points">
+                            @projectVelocity.CompletedPoints / @projectVelocity.TotalPoints pts
+                            <span class="text-muted fw-normal">(@projectVelocity.PercentPointsComplete.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture)%)</span>
+                        </span>
+                    </div>
+                    <span class="project-velocity-divider" aria-hidden="true"></span>
+                    <div class="project-velocity-stat">
+                        <span class="project-velocity-stat-label">Remaining</span>
+                        <span class="project-velocity-stat-value text-primary" data-testid="top-velocity-remaining">@projectVelocity.RemainingPoints pts</span>
+                    </div>
+                    <span class="project-velocity-divider" aria-hidden="true"></span>
+                    <div class="project-velocity-stat">
+                        <span class="project-velocity-stat-label">Velocity</span>
+                        <span class="project-velocity-stat-value text-success" data-testid="top-velocity-pace">
+                            @projectVelocity.EffectivePointsPerDay.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) pts/day
+                        </span>
+                        <span class="badge text-bg-light border text-secondary" style="font-size: .64rem;">@projectVelocity.VelocitySource · @(projectVelocity.WorkingHoursPerDay.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture))h/d</span>
+                        @if (projectVelocity.MeasuredPointsPerDay is > 0 and var mPace && !string.Equals(projectVelocity.VelocitySource, "Measured", StringComparison.Ordinal))
+                        {
+                            <span class="small text-muted">(measured @mPace.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)/d)</span>
+                        }
+                    </div>
+                    <span class="project-velocity-divider" aria-hidden="true"></span>
+                    <div class="project-velocity-stat">
+                        <span class="project-velocity-stat-label">Timeline</span>
+                        <span class="project-velocity-stat-value" data-testid="top-velocity-finish">
+                            @if (projectVelocity.RemainingPoints == 0)
                             {
-                                <article class="requirement-row border rounded bg-white p-2" data-testid="@($"requirement-row-{requirement.Id}")">
-                                    <div class="d-flex flex-wrap align-items-start gap-2">
-                                        <div class="fw-semibold me-auto">@requirement.Text</div>
-                                        <span class="@GetRequirementPriorityBadgeClass(requirement.Priority)" data-testid="@($"requirement-priority-{requirement.Id}")">@requirement.Priority</span>
-                                        <span class="@GetRequirementStatusBadgeClass(requirement.Status)" data-testid="@($"requirement-status-{requirement.Id}")">@GetRequirementStatusDisplayName(requirement.Status)</span>
-                                    </div>
-
-                                    @if (!string.IsNullOrWhiteSpace(requirement.Description))
-                                    {
-                                        <MarkdownContent Markdown="@requirement.Description"
-                                                         CssClass="small text-muted mb-1 mt-1" />
-                                    }
-
-                                    @if (requirement.Feature is not null || requirement.TaskItem is not null)
-                                    {
-                                        <div class="small text-muted mt-1">
-                                            @if (requirement.Feature is not null)
-                                            {
-                                                <span>Feature: @requirement.Feature.Name</span>
-                                            }
-                                            @if (requirement.Feature is not null && requirement.TaskItem is not null)
-                                            {
-                                                <span>&nbsp;&middot;&nbsp;</span>
-                                            }
-                                            @if (requirement.TaskItem is not null)
-                                            {
-                                                <span>Task: @requirement.TaskItem.Name</span>
-                                            }
-                                        </div>
-                                    }
-                                </article>
+                                <span>Complete</span>
                             }
-                        </div>
-                    }
+                            else
+                            {
+                                <span>@projectVelocity.EstimatedWorkdaysRemaining workdays → @(projectVelocity.ProjectedCompletionDate?.ToString("MMM d, yyyy", System.Globalization.CultureInfo.InvariantCulture) ?? "TBD")</span>
+                            }
+                        </span>
+                    </div>
+                    <div class="ms-auto d-flex align-items-center gap-2">
+                        @if (activeView != "calendar")
+                        {
+                            <button type="button"
+                                    class="btn btn-sm btn-outline-secondary py-0 px-2"
+                                    style="font-size: .74rem;"
+                                    data-testid="top-velocity-open-calendar"
+                                    @onclick='() => SwitchViewAsync("calendar")'>
+                                Calendar →
+                            </button>
+                        }
+                        @if (activeView != "timeline")
+                        {
+                            <button type="button"
+                                    class="btn btn-sm btn-outline-primary py-0 px-2"
+                                    style="font-size: .74rem;"
+                                    data-testid="top-velocity-open-tab"
+                                    @onclick='() => SwitchViewAsync("timeline")'>
+                                Timeline &amp; Velocity →
+                            </button>
+                        }
+                        else
+                        {
+                            <button type="button"
+                                    class="btn btn-sm btn-outline-secondary py-0 px-2"
+                                    style="font-size: .74rem;"
+                                    data-testid="top-velocity-open-board"
+                                    @onclick='() => SwitchViewAsync("board")'>
+                                ← Back to Board
+                            </button>
+                        }
+                    </div>
                 </div>
-            </section>
+            }
+
+            @if (activeView == "board")
+            {
             @if (moveError is not null)
             {
                 <div class="alert alert-danger alert-dismissible fade show m-2" role="alert"
@@ -302,18 +642,6 @@ else
                             aria-label="Dismiss error"></button>
                 </div>
             }
-            @* #112 — the filter bar. It owns NO state: it renders `filter` and reports changes, and
-               this page holds the state, narrows the list, and syncs the URL. *@
-            <BoardFilterBar Filter="filter"
-                            TextResetToken="filterTextResetToken"
-                            MatchCount="filteredTasks.Count"
-                            TotalCount="allTasks.Count"
-                            OnSearchChanged="OnSearchChanged"
-                            OnAssigneeChanged="OnAssigneeChanged"
-                            OnClaimedByChanged="OnClaimedByChanged"
-                            OnPriorityToggled="OnPriorityToggled"
-                            OnHideDoneChanged="OnHideDoneChanged"
-                            OnClear="ClearFilters" />
             @* The board is generic over <TItem, TStatus>. Pass the type arguments EXPLICITLY at
                every call site: with inferred type arguments Razor closes an EventCallback<T>
                handler before T is known and it degrades to object (CS1503). What a task *is* now
@@ -329,7 +657,65 @@ else
                          IdOf="t => t.Id"
                          OrderColumnBy="OrderTasksInColumn"
                          DisplayName="GetStatusDisplayName"
-                         Guidance="Drag cards between columns. Click a card for details.">
+                         Guidance="Drag cards between columns, drag column headers to reorder, or drag column edges to resize. Click a card for details.">
+                <HeaderExtra>
+                    <div class="btn-group btn-group-sm" role="group" aria-label="Board column ordering">
+                        <button type="button"
+                                class="btn @(boardOrderMode == "board" ? "btn-primary" : "btn-outline-secondary") py-0 px-2"
+                                @onclick='() => SetBoardOrderModeAsync("board")'
+                                title="Order board columns by SortOrder"
+                                data-testid="board-order-board">
+                            Board
+                        </button>
+                        <button type="button"
+                                class="btn @(boardOrderMode == "completion" ? "btn-primary" : "btn-outline-secondary") py-0 px-2"
+                                @onclick='() => SetBoardOrderModeAsync("completion")'
+                                title="Order board columns by dependency-aware completion order"
+                                data-testid="board-order-completion">
+                            Order
+                        </button>
+                    </div>
+                    <button type="button"
+                            class="btn btn-sm @(filter.ShowSubtasks ? "btn-primary" : "btn-outline-secondary") py-0 px-2"
+                            aria-pressed="@(filter.ShowSubtasks ? "true" : "false")"
+                            title="@(filter.ShowSubtasks ? "Hide nested subtasks from the Kanban board" : "Show nested subtasks on the Kanban board")"
+                            data-testid="board-toggle-subtasks"
+                            @onclick="() => OnShowSubtasksChanged(!filter.ShowSubtasks)">
+                        @(childTaskCount > 0 ? $"Subtasks ({childTaskCount})" : "Show subtasks")
+                    </button>
+                    @if (filter.IsActive)
+                    {
+                        <button type="button"
+                                class="btn btn-sm btn-outline-primary py-0 px-2"
+                                data-testid="board-header-open-filters"
+                                @onclick="OpenHeaderMenuAsync">
+                            Filters: @filteredTasks.Count/@(filter.ShowSubtasks ? allTasks.Count : topLevelTaskCount)
+                        </button>
+                        <button type="button"
+                                class="btn btn-sm btn-outline-secondary py-0 px-2"
+                                data-testid="board-header-clear-filters"
+                                @onclick="ClearFilters">
+                            Clear
+                        </button>
+                    }
+                    else
+                    {
+                        <span class="text-muted small">
+                            @if (filter.ShowSubtasks)
+                            {
+                                @($"{allTasks.Count} tasks")
+                            }
+                            else if (childTaskCount > 0)
+                            {
+                                @($"{topLevelTaskCount} tasks (+{childTaskCount} subtasks)")
+                            }
+                            else
+                            {
+                                @($"{allTasks.Count} tasks")
+                            }
+                        </span>
+                    }
+                </HeaderExtra>
                 <CardTemplate Context="task">
                     @* The key carries checkboxResetToken as well as the id. The card's done
                        checkbox renders `checked="@IsDone"` with @onchange, so when a refused
@@ -337,7 +723,15 @@ else
                        user's own click stands — a checked box on a task that is not Done.
                        Bumping the token in ToggleTaskDone's catch rebuilds the card against the
                        real state. Same technique as statusSelectToken in TaskDetailPanel. *@
-                    <KanbanCard @key="(task.Id, checkboxResetToken)" Task="task" OnToggleTaskDone="ToggleTaskDone" OnOpenTaskDetail="OpenTaskDetail" />
+                    <KanbanCard @key="(task.Id, checkboxResetToken)"
+                                Task="task"
+                                CompletionRank="@(projectCompletionRanks.TryGetValue(task.Id, out var completionRank) ? completionRank : null)"
+                                ShowCompletionRank="@(projectCompletionRanks.ContainsKey(task.Id))"
+                                EffectiveStoryPoints="@(projectVelocity?.ByTaskId.TryGetValue(task.Id, out var spSummary) == true ? spSummary.EffectivePoints : Math.Max(ProjectVelocityCalculator.MinStoryPoints, task.StoryPoints ?? ProjectVelocityCalculator.MinStoryPoints))"
+                                PhaseColor="@(featurePhaseColors.TryGetValue(task.FeatureId, out var phaseColor) ? phaseColor : TaskVisuals.DefaultPhaseColor)"
+                                ParentTaskName="@(task.ParentTaskId is int pid && parentTaskNameById.TryGetValue(pid, out var pName) ? pName : null)"
+                                OnToggleTaskDone="ToggleTaskDone"
+                                OnOpenTaskDetail="OpenTaskDetail" />
                 </CardTemplate>
                 <ColumnHeaderActions Context="status">
                     <button class="btn btn-sm btn-outline-secondary py-0 px-2 ms-auto d-flex align-items-center gap-1" style="line-height: 1;"
@@ -381,6 +775,35 @@ else
                     }
                 </ColumnEmptyTemplate>
             </KanbanBoard>
+            }
+            else if (activeView == "timeline")
+            {
+                <ProjectTimelineView Project="project"
+                                     Features="project.Features.ToList()"
+                                     AllTasks="allTasks"
+                                     VelocitySnapshot="projectVelocity"
+                                     OnSelectTask="OpenTaskDetail"
+                                     OnTaskStoryPointsChanged="HandleTimelineStoryPointsChangedAsync"
+                                     OnSaveVelocitySettings="HandleSaveVelocitySettingsAsync" />
+            }
+            else if (activeView == "calendar")
+            {
+                <ProjectCalendarView Project="project"
+                                     Features="project.Features.ToList()"
+                                     AllTasks="allTasks"
+                                     VelocitySnapshot="projectVelocity"
+                                     OnSelectTask="OpenTaskDetail"
+                                     OnSaveScheduleSettings="HandleSaveScheduleSettingsAsync"
+                                     OnAddTimeOff="HandleAddTimeOffAsync"
+                                     OnDeleteTimeOff="HandleDeleteTimeOffAsync" />
+            }
+            else
+            {
+                <ProjectDocsWiki Project="project"
+                                 SelectedDocumentId="selectedDocId"
+                                 SelectedDocumentIdChanged="OnSelectedDocumentChanged"
+                                 OnProjectChanged="LoadProject" />
+            }
         </div>
     </div>
 }
@@ -388,10 +811,16 @@ else
 <KanbanFlow.Components.Shared.TaskDetailPanel
     Task="selectedTask"
     Features="project?.Features?.ToList()"
+    AllProjectTasks="allTasks"
+    ProjectDocuments="project?.Documents?.ToList()"
+    VelocitySnapshot="projectVelocity"
     IsOpen="detailPanelOpen"
     AddSubtaskParentId="detailPanelAddSubtaskParentId"
-                     OnClose="OnDetailClose"
-                     OnShowInOutline="ShowInOutline"
+    ExpandSubtasksOnOpen="detailPanelExpandSubtasks"
+    OnClose="OnDetailClose"
+    OnShowInOutline="ShowInOutline"
+    OnSelectTask="SelectTaskFromDetailPanel"
+    OnOpenDocument="OpenDocumentFromTaskAsync"
     OnTaskUpdated="OnTaskUpdated"
     OnTaskDeleted="OnTaskDeleted" />
 
@@ -407,11 +836,24 @@ else
     InitialDescription="@editModalDescription"
     InitialGoals="@editModalGoals"
     InitialReadme="@editModalReadme"
+    InitialRepositoryName="@editModalRepositoryName"
+    InitialRepositoryUrl="@editModalRepositoryUrl"
+    InitialSyncProvider="editModalSyncProvider"
+    InitialSyncDirection="editModalSyncDirection"
+    InitialSyncEnabled="editModalSyncEnabled"
+    InitialSyncIntervalHours="editModalSyncIntervalHours"
+    InitialSyncOrganization="@editModalSyncOrganization"
+    InitialSyncProject="@editModalSyncProject"
+    InitialSyncAssigneeFilter="@editModalSyncAssigneeFilter"
+    InitialLastSyncedAtUtc="editModalLastSyncedAtUtc"
+    InitialLastSyncSummary="@editModalLastSyncSummary"
+    InitialLastSyncError="@editModalLastSyncError"
     InitialParentFeatureId="editModalParentFeatureId"
     InitialFeatureId="editModalTaskFeatureId"
     InitialStatus="editModalStatus"
     InitialPriority="editModalPriority"
     InitialAssignee="@editModalAssignee"
+    InitialCompletionOrder="editModalCompletionOrder"
     InitialExternalLinks="editModalExternalLinks"
     OnClose="OnEditModalClose"
     OnSaved="OnEditSaved" />
@@ -426,8 +868,16 @@ else
     OnClose="OnAddModalClose"
     OnItemCreated="OnItemCreated" />
 
+<KanbanFlow.Components.Shared.ExportPlanModal
+    IsOpen="exportPlanModalOpen"
+    Project="project"
+    DefaultOrderMode="@outlineOrderMode"
+    OnClose="CloseExportPlanModal" />
+
 @code {
     [SupplyParameterFromQuery(Name = "request")] public Guid? WorkflowRequestId { get; set; }
+    [SupplyParameterFromQuery(Name = "view")] public string? InitialView { get; set; }
+    [SupplyParameterFromQuery(Name = "doc")] public int? InitialDocId { get; set; }
     [Parameter]
     public int Id { get; set; }
 
@@ -446,6 +896,11 @@ else
     /// </summary>
     private bool deepLinkApplied;
     private int? observedDeepLinkTaskId;
+    private string activeView = "board";
+    private ProjectVelocitySnapshot? projectVelocity;
+    private int? selectedDocId;
+    private string? observedViewParam;
+    private int? observedDocParam;
 
     private Project? project;
     private List<TaskItem> allTasks = [];
@@ -459,6 +914,8 @@ else
     // it, and none of them are filtered by the board's filter bar.
     private TaskFilterState filter = TaskFilterState.Empty;
     private List<TaskItem> filteredTasks = [];
+    private List<FeatureFilterOption> featureFilterOptions = [];
+    private List<string> assigneeFilterOptions = [];
     // Debounces only the URL write, never the board (see UpdateFilter for why the order matters).
     // 250ms matches Ideas.razor's existing DebouncedReload, so the two filter surfaces feel the same.
     private static readonly TimeSpan UrlSyncDebounce = TimeSpan.FromMilliseconds(250);
@@ -491,15 +948,101 @@ else
     private int? detailPanelAddSubtaskParentId;
     private int? pendingDetailFocusReturnTaskId;
     private bool outlineOpen;
+    private bool outlineCollapsed;
+    private bool headerMenuOpen;
+    private bool mobileHeaderMenuOpen;
+    private bool sidebarStateLoaded;
+    private bool sidebarStateHydrated;
+    private bool sidebarStateTouchedByUser;
+    private bool orderModesLoaded;
+    private bool exportPlanModalOpen;
+    private string outlineOrderMode = "completion";
+    private string boardOrderMode = "board";
+    private Dictionary<int, int> projectCompletionRanks = [];
+    private Dictionary<int, string> featurePhaseColors = [];
+    private Dictionary<int, string> parentTaskNameById = [];
+    private HashSet<int> parentTaskIds = [];
+    private int topLevelTaskCount;
+    private int childTaskCount;
+    private bool detailPanelExpandSubtasks;
     private ElementReference outlineRevealNotice;
 
-    private void ToggleOutline()
+    private async Task ToggleDesktopOutlineAsync()
     {
+        var projectId = Id;
+        var actionGen = ++outlineActionGeneration;
+        sidebarStateTouchedByUser = true;
+        outlineCollapsed = !outlineCollapsed;
+        if (outlineCollapsed) outlineOpen = false;
+        await PersistSidebarStateAsync();
+        if (_cts.IsCancellationRequested || Id != projectId || outlineActionGeneration != actionGen || outlineCollapsed) return;
+        if (CurrentOutlineItem is { } item) RevealOutlineItem(item);
+    }
+
+    private async Task ToggleDesktopHeaderMenuAsync()
+    {
+        sidebarStateTouchedByUser = true;
+        headerMenuOpen = !headerMenuOpen;
+        if (!headerMenuOpen) mobileHeaderMenuOpen = false;
+        await PersistSidebarStateAsync();
+    }
+
+    private async Task OpenHeaderMenuAsync()
+    {
+        sidebarStateTouchedByUser = true;
+        headerMenuOpen = true;
+        mobileHeaderMenuOpen = true;
+        await PersistSidebarStateAsync();
+    }
+
+    private async Task CloseHeaderMenuAsync()
+    {
+        sidebarStateTouchedByUser = true;
+        headerMenuOpen = false;
+        mobileHeaderMenuOpen = false;
+        await PersistSidebarStateAsync();
+    }
+
+    private void ToggleMobileOutline()
+    {
+        outlineActionGeneration++;
+        mobileHeaderMenuOpen = false;
         outlineOpen = !outlineOpen;
         if (outlineOpen && CurrentOutlineItem is { } item) RevealOutlineItem(item);
     }
 
-    private void CloseOutline() => outlineOpen = false;
+    private void ToggleMobileHeaderMenu()
+    {
+        outlineOpen = false;
+        mobileHeaderMenuOpen = !mobileHeaderMenuOpen;
+    }
+
+    private void CloseMobileDrawers()
+    {
+        outlineOpen = false;
+        mobileHeaderMenuOpen = false;
+    }
+
+    private async Task CloseOutlineAsync()
+    {
+        outlineActionGeneration++;
+        sidebarStateTouchedByUser = true;
+        outlineCollapsed = true;
+        outlineOpen = false;
+        await PersistSidebarStateAsync();
+    }
+
+    private async Task PersistSidebarStateAsync()
+    {
+        if (!hasRenderedInteractively) return;
+        try
+        {
+            await JS.InvokeVoidAsync("KanbanFlow.setProjectSidebarState", outlineCollapsed, headerMenuOpen);
+        }
+        catch (JSDisconnectedException) { }
+        catch (ObjectDisposedException) { }
+        catch (InvalidOperationException) { }
+    }
 
     private void OpenTaskDetail(TaskItem task) => OpenTaskDetail(task, null, forceTaskExpansion: false);
 
@@ -512,6 +1055,7 @@ else
             ? new(OutlineItemKind.Subtask, subtaskId) : new(OutlineItemKind.Task, task.Id));
         selectedTask = task;
         detailPanelAddSubtaskParentId = addSubtaskParentId;
+        detailPanelExpandSubtasks = forceTaskExpansion || addSubtaskParentId.HasValue;
         detailPanelOpen = true;
 
         if (forceTaskExpansion)
@@ -522,6 +1066,45 @@ else
         StateHasChanged();
     }
 
+    private void SelectTaskFromDetailPanel(TaskItem targetTask)
+    {
+        var resolved = allTasks.FirstOrDefault(t => t.Id == targetTask.Id) ?? targetTask;
+        outlineActionGeneration++;
+        outlineRevealUnavailable = false;
+        outlineRevealFocusPending = false;
+        SelectOutlineItem(new(OutlineItemKind.Task, resolved.Id));
+        selectedTask = resolved;
+        detailPanelAddSubtaskParentId = null;
+        detailPanelExpandSubtasks = true;
+        detailPanelOpen = true;
+        StateHasChanged();
+    }
+
+    private async Task OpenDocumentFromTaskAsync(int docId)
+    {
+        outlineActionGeneration++;
+        detailPanelOpen = false;
+        selectedTask = null;
+        detailPanelAddSubtaskParentId = null;
+        detailPanelExpandSubtasks = false;
+        selectedDocId = docId;
+        activeView = "docs";
+        observedDocParam = docId;
+        observedViewParam = "docs";
+
+        if (hasRenderedInteractively)
+        {
+            var nextUri = Nav.GetUriWithQueryParameters(new Dictionary<string, object?>
+            {
+                ["view"] = "docs",
+                ["doc"] = docId
+            });
+            Nav.NavigateTo(nextUri, replace: false);
+        }
+
+        await LoadProject();
+    }
+
     private Task OnDetailClose() => OnDetailClose(returnFocus: true);
 
     private async Task OnDetailClose(bool returnFocus)
@@ -530,6 +1113,7 @@ else
         detailPanelOpen = false;
         selectedTask = null;
         detailPanelAddSubtaskParentId = null;
+        detailPanelExpandSubtasks = false;
         await LoadProject();
     }
 
@@ -573,11 +1157,27 @@ else
     private string? editModalDescription;
     private string? editModalGoals;
     private string? editModalReadme;
+    private string? editModalRepositoryName;
+    private string? editModalRepositoryUrl;
+    private ProjectSyncProvider editModalSyncProvider;
+    private ProjectSyncDirection editModalSyncDirection;
+    private bool editModalSyncEnabled;
+    private int editModalSyncIntervalHours = 24;
+    private string? editModalSyncOrganization;
+    private string? editModalSyncProject;
+    private string? editModalSyncAssigneeFilter;
+    private DateTime? editModalLastSyncedAtUtc;
+    private string? editModalLastSyncSummary;
+    private string? editModalLastSyncError;
+    private bool syncingNow;
+    private string? syncFeedback;
+    private bool syncFeedbackError;
     private int? editModalParentFeatureId;
     private int? editModalTaskFeatureId;
     private int? editModalStatus;
     private int? editModalPriority;
     private string? editModalAssignee;
+    private double? editModalCompletionOrder;
     private IReadOnlyList<ExternalWorkItemLink> editModalExternalLinks = [];
 
     // AI action bar state
@@ -612,6 +1212,7 @@ else
         // in-page popstate this component would ignore — at which point subscribe to
         // Nav.LocationChanged, re-parse, and unsubscribe in DisposeAsync. (CodeRabbit, PR #362.)
         filter = TaskFilterState.FromUri(Nav.Uri);
+        if (filter.IsActive || WorkflowRequestId.HasValue) headerMenuOpen = true;
         loadedProjectId = Id;
         await LoadProject();
     }
@@ -632,21 +1233,41 @@ else
             expandedTasks.Clear();
             outlineExpansionInitialized = false;
             outlineOpen = false;
+            mobileHeaderMenuOpen = false;
+            if (filter.IsActive || WorkflowRequestId.HasValue) headerMenuOpen = true;
             detailPanelOpen = editModalOpen = addModalOpen = false;
             selectedTask = null;
             pendingDetailFocusReturnTaskId = detailPanelAddSubtaskParentId = null;
             project = null;
             allTasks = [];
+            featureFilterOptions = [];
+            assigneeFilterOptions = [];
             notFound = false;
             loadError = null;
             moveError = null;
             CloseAiPanel();
             requirementsExpanded = false;
+            syncingNow = false;
+            syncFeedback = null;
+            syncFeedbackError = false;
             deepLinkApplied = false;
+            activeView = ResolveView(InitialView, InitialDocId);
+            selectedDocId = InitialDocId;
+            observedViewParam = InitialView;
+            observedDocParam = InitialDocId;
             sortablesInitialized = false;
             dotNetRef?.Dispose();
             dotNetRef = null;
             await LoadProject();
+        }
+
+        if (!string.Equals(observedViewParam, InitialView, StringComparison.Ordinal) || observedDocParam != InitialDocId)
+        {
+            observedViewParam = InitialView;
+            observedDocParam = InitialDocId;
+            activeView = ResolveView(InitialView, InitialDocId);
+            if (activeView == "docs")
+                selectedDocId = InitialDocId;
         }
 
         if (observedDeepLinkTaskId != DeepLinkTaskId)
@@ -677,23 +1298,84 @@ else
     {
         hasRenderedInteractively = true;
 
-        if (project is not null && !sortablesInitialized)
+        if (project is not null && !sidebarStateLoaded)
         {
-            sortablesInitialized = true;
-            dotNetRef = DotNetObjectReference.Create(this);
+            sidebarStateLoaded = true;
             try
             {
-                // Small delay to ensure DOM is fully rendered before SortableJS init
-                await Task.Delay(100);
-                await JS.InvokeVoidAsync("KanbanFlow.initBoardDragDrop", dotNetRef);
-                await JS.InvokeVoidAsync("KanbanFlow.initLeftNavDragDrop", dotNetRef);
+                var saved = await JS.InvokeAsync<SidebarStateDto?>("KanbanFlow.getProjectSidebarState", _cts.Token);
+                if (saved is not null && !sidebarStateTouchedByUser)
+                {
+                    var nextHeaderOpen = saved.HeaderMenuOpen || filter.IsActive || WorkflowRequestId.HasValue;
+                    outlineCollapsed = saved.OutlineCollapsed;
+                    headerMenuOpen = nextHeaderOpen;
+                }
             }
+            catch (OperationCanceledException) { }
+            catch (JSDisconnectedException) { }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
+            if (!_cts.IsCancellationRequested)
+            {
+                sidebarStateHydrated = true;
+                StateHasChanged();
+            }
+        }
+
+        if (project is not null && !orderModesLoaded)
+        {
+            orderModesLoaded = true;
+            try
+            {
+                var modes = await JS.InvokeAsync<ProjectOrderModesDto?>("KanbanFlow.getProjectOrderModes", _cts.Token);
+                if (modes is not null)
+                {
+                    var nextOutline = modes.OutlineOrderMode == "board" ? "board" : "completion";
+                    var nextBoard = modes.BoardOrderMode == "completion" ? "completion" : "board";
+                    if (nextOutline != outlineOrderMode || nextBoard != boardOrderMode)
+                    {
+                        outlineOrderMode = nextOutline;
+                        boardOrderMode = nextBoard;
+                        StateHasChanged();
+                    }
+                }
+            }
+            catch (OperationCanceledException) { }
             catch (JSDisconnectedException) { }
             catch (ObjectDisposedException) { }
             catch (InvalidOperationException) { }
         }
 
         if (project is not null)
+        {
+            try
+            {
+                await JS.InvokeVoidAsync("KanbanFlow.initProjectOutlineAccessibility", _cts.Token);
+            }
+            catch (OperationCanceledException) { }
+            catch (JSDisconnectedException) { }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
+        }
+
+        if (project is not null && activeView == "board" && !sortablesInitialized)
+        {
+            sortablesInitialized = true;
+            dotNetRef = DotNetObjectReference.Create(this);
+            try
+            {
+                // Small delay to ensure DOM is fully rendered before SortableJS init
+                await Task.Delay(100, _cts.Token);
+                await JS.InvokeVoidAsync("KanbanFlow.initBoardDragDrop", _cts.Token, dotNetRef);
+                await JS.InvokeVoidAsync("KanbanFlow.initLeftNavDragDrop", _cts.Token, dotNetRef);
+            }
+            catch (OperationCanceledException) { }
+            catch (JSDisconnectedException) { }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
+        }
+
+        if (project is not null && activeView == "board")
         {
             if (outlineSortablesRefreshPending)
             {
@@ -702,8 +1384,9 @@ else
             }
             try
             {
-                await JS.InvokeVoidAsync("KanbanFlow.initProjectOutlineAccessibility");
+                await JS.InvokeVoidAsync("KanbanFlow.initBoardColumnLayout", _cts.Token);
             }
+            catch (OperationCanceledException) { }
             catch (JSDisconnectedException) { }
             catch (ObjectDisposedException) { }
             catch (InvalidOperationException) { }
@@ -714,8 +1397,9 @@ else
             pendingDetailFocusReturnTaskId = null;
             try
             {
-                await JS.InvokeVoidAsync("KanbanFlow.focusTaskCard", taskId);
+                await JS.InvokeVoidAsync("KanbanFlow.focusTaskCard", _cts.Token, taskId);
             }
+            catch (OperationCanceledException) { }
             catch (JSDisconnectedException) { }
             catch (ObjectDisposedException) { }
             catch (InvalidOperationException) { }
@@ -843,6 +1527,13 @@ else
                         .ThenInclude(t => t.ExternalLinks)
                 .Include(p => p.Features)
                     .ThenInclude(f => f.Tasks)
+                        .ThenInclude(t => t.Attachments)
+                .Include(p => p.Features)
+                    .ThenInclude(f => f.Tasks)
+                        .ThenInclude(t => t.DocumentLinks)
+                            .ThenInclude(l => l.ProjectDocument)
+                .Include(p => p.Features)
+                    .ThenInclude(f => f.Tasks)
                         .ThenInclude(t => t.Dependencies)
                             .ThenInclude(d => d.DependsOnTaskItem)
                 .Include(p => p.Features)
@@ -851,6 +1542,8 @@ else
                     .ThenInclude(r => r.Feature)
                 .Include(p => p.Requirements)
                     .ThenInclude(r => r.TaskItem)
+                .Include(p => p.Documents)
+                .Include(p => p.TimeOffEntries)
                 .AsSplitQuery()
                 .FirstOrDefaultAsync(p => p.Id == projectId, _cts.Token);
 
@@ -860,6 +1553,8 @@ else
             {
                 project = null;
                 allTasks = [];
+                featureFilterOptions = [];
+                assigneeFilterOptions = [];
                 notFound = true;
                 return;
             }
@@ -868,6 +1563,23 @@ else
             notFound = false;
             historyRefreshToken++;
             allTasks = project.Features.SelectMany(f => f.Tasks).ToList();
+            parentTaskNameById = allTasks.ToDictionary(t => t.Id, t => t.Name);
+            parentTaskIds = allTasks.Where(t => t.ParentTaskId.HasValue).Select(t => t.ParentTaskId!.Value).ToHashSet();
+            topLevelTaskCount = allTasks.Count(t => t.ParentTaskId is null);
+            childTaskCount = allTasks.Count - topLevelTaskCount;
+            projectCompletionRanks = TaskCompletionOrdering.ComputeRanks(allTasks);
+            featurePhaseColors = TaskVisuals.BuildFeaturePhaseColors(project.Features);
+            projectVelocity = ProjectVelocityCalculator.Calculate(project, project.Features.ToList(), allTasks, timeOffEntries: project.TimeOffEntries);
+            if (filter.FeatureId is int staleFeatureId && !project.Features.Any(f => f.Id == staleFeatureId))
+                filter = filter with { FeatureId = null };
+            featureFilterOptions = TaskFilter.BuildFeatureOptions(project.Features);
+            assigneeFilterOptions = allTasks
+                .Select(t => t.Assignee?.Trim())
+                .Where(a => !string.IsNullOrWhiteSpace(a))
+                .Select(a => a!)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(a => a, StringComparer.OrdinalIgnoreCase)
+                .ToList();
             // Re-narrow after EVERY reload. A drag, a done-toggle, an edit and a delete all end in
             // LoadProject, and each of them can change whether a task still matches the filter.
             ApplyFilter();
@@ -906,7 +1618,7 @@ else
             expandedFeatures.Add(f.Id);
         }
 
-        foreach (var t in allTasks.Where(t => t.Subtasks.Count > 0))
+        foreach (var t in allTasks.Where(t => t.Subtasks.Count > 0 || parentTaskIds.Contains(t.Id)))
         {
             expandedTasks.Add(t.Id);
         }
@@ -917,6 +1629,134 @@ else
     private void GoHome()
     {
         Nav.NavigateTo("/");
+    }
+
+    private static string ResolveView(string? view, int? docId)
+    {
+        if (docId.HasValue || string.Equals(view, "docs", StringComparison.OrdinalIgnoreCase))
+            return "docs";
+        if (string.Equals(view, "timeline", StringComparison.OrdinalIgnoreCase))
+            return "timeline";
+        if (string.Equals(view, "calendar", StringComparison.OrdinalIgnoreCase))
+            return "calendar";
+        return "board";
+    }
+
+    private void SwitchViewAsync(string targetView)
+    {
+        var next = ResolveView(targetView, null);
+        if (string.Equals(activeView, next, StringComparison.Ordinal))
+            return;
+
+        activeView = next;
+        if (next == "board")
+        {
+            sortablesInitialized = false;
+            outlineSortablesRefreshPending = true;
+        }
+
+        if (hasRenderedInteractively)
+        {
+            var nextUri = next switch
+            {
+                "docs" => Nav.GetUriWithQueryParameters(new Dictionary<string, object?> { ["view"] = "docs" }),
+                "timeline" => Nav.GetUriWithQueryParameters(new Dictionary<string, object?> { ["view"] = "timeline", ["doc"] = null }),
+                "calendar" => Nav.GetUriWithQueryParameters(new Dictionary<string, object?> { ["view"] = "calendar", ["doc"] = null }),
+                _ => Nav.GetUriWithQueryParameters(new Dictionary<string, object?> { ["view"] = null, ["doc"] = null })
+            };
+            Nav.NavigateTo(nextUri, replace: true);
+        }
+    }
+
+    private async Task HandleTimelineStoryPointsChangedAsync((int TaskId, int StoryPoints) args)
+    {
+        var clamped = Math.Clamp(args.StoryPoints, ProjectVelocityCalculator.MinStoryPoints, ProjectVelocityCalculator.MaxStoryPoints);
+        await TaskSvc.UpdateAsync(args.TaskId, new TaskUpdate(StoryPoints: clamped), actor: "User");
+        await LoadProject();
+    }
+
+    private async Task HandleSaveVelocitySettingsAsync((double? TargetVelocity, bool IncludeWeekends) args)
+    {
+        if (project is null) return;
+
+        using var db = await DbFactory.CreateDbContextAsync(_cts.Token);
+        var entity = await db.Projects.FirstOrDefaultAsync(p => p.Id == project.Id, _cts.Token);
+        if (entity is null) return;
+
+        entity.TargetVelocityPointsPerDay = args.TargetVelocity is double tv && double.IsFinite(tv) && tv > 0
+            ? Math.Round(Math.Clamp(tv, 0.25, 500.0), 2)
+            : null;
+        entity.IncludeWeekendsInForecast = args.IncludeWeekends;
+        await db.SaveChangesWithAuditAsync("User", _cts.Token);
+        await LoadProject();
+    }
+
+    private async Task HandleSaveScheduleSettingsAsync((double WorkingHoursPerDay, string WorkdayStartTime, bool ExcludeUsHolidays, bool IncludeWeekends) args)
+    {
+        if (project is null) return;
+
+        using var db = await DbFactory.CreateDbContextAsync(_cts.Token);
+        var entity = await db.Projects.FirstOrDefaultAsync(p => p.Id == project.Id, _cts.Token);
+        if (entity is null) return;
+
+        entity.WorkingHoursPerDay = Math.Round(Math.Clamp(args.WorkingHoursPerDay, ProjectVelocityCalculator.MinWorkingHoursPerDay, ProjectVelocityCalculator.MaxWorkingHoursPerDay), 2);
+        entity.WorkdayStartTime = ProjectVelocityCalculator.NormalizeWorkdayStartTime(args.WorkdayStartTime);
+        entity.ExcludeUsHolidaysInForecast = args.ExcludeUsHolidays;
+        entity.IncludeWeekendsInForecast = args.IncludeWeekends;
+        entity.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesWithAuditAsync("User", _cts.Token);
+        await LoadProject();
+    }
+
+    private async Task HandleAddTimeOffAsync((string Title, DateOnly StartDate, DateOnly EndDate, double? HoursOff) args)
+    {
+        if (project is null) return;
+
+        using var db = await DbFactory.CreateDbContextAsync(_cts.Token);
+        var entry = new ProjectTimeOff
+        {
+            ProjectId = project.Id,
+            Title = string.IsNullOrWhiteSpace(args.Title) ? "Personal Time Off" : args.Title.Trim(),
+            StartDate = args.StartDate,
+            EndDate = args.EndDate < args.StartDate ? args.StartDate : args.EndDate,
+            HoursOff = args.HoursOff is double ho ? Math.Round(Math.Clamp(ho, 0.5, 16.0), 2) : null,
+            CreatedAt = DateTime.UtcNow,
+            UpdatedAt = DateTime.UtcNow
+        };
+        db.ProjectTimeOffEntries.Add(entry);
+        await db.SaveChangesWithAuditAsync("User", _cts.Token);
+        await LoadProject();
+    }
+
+    private async Task HandleDeleteTimeOffAsync(int entryId)
+    {
+        if (project is null) return;
+
+        using var db = await DbFactory.CreateDbContextAsync(_cts.Token);
+        var entry = await db.ProjectTimeOffEntries.FirstOrDefaultAsync(e => e.Id == entryId && e.ProjectId == project.Id, _cts.Token);
+        if (entry is null) return;
+
+        db.ProjectTimeOffEntries.Remove(entry);
+        await db.SaveChangesWithAuditAsync("User", _cts.Token);
+        await LoadProject();
+    }
+
+    private void OnSelectedDocumentChanged(int? docId)
+    {
+        selectedDocId = docId;
+        observedDocParam = docId;
+        observedViewParam = "docs";
+
+        if (hasRenderedInteractively)
+        {
+            var nextUri = Nav.GetUriWithQueryParameters(new Dictionary<string, object?>
+            {
+                ["view"] = "docs",
+                ["doc"] = docId
+            });
+            if (!string.Equals(Nav.Uri, nextUri, StringComparison.Ordinal))
+                Nav.NavigateTo(nextUri, replace: false);
+        }
     }
 
     private async Task ToggleOutlineSubtask(Subtask subtask)
@@ -949,6 +1789,30 @@ else
         if (!expandedTasks.Remove(taskId))
         {
             expandedTasks.Add(taskId);
+        }
+    }
+
+    private void ToggleAllPhases()
+    {
+        if (OutlineHierarchy.ToggleAllPhases(project, expandedFeatures, expandedTasks))
+        {
+            outlineSortablesRefreshPending = true;
+        }
+    }
+
+    private void ToggleAllTasks()
+    {
+        if (OutlineHierarchy.ToggleAllTasks(project, expandedFeatures, expandedTasks))
+        {
+            outlineSortablesRefreshPending = true;
+        }
+    }
+
+    private void ToggleAllSteps()
+    {
+        if (OutlineHierarchy.ToggleAllSteps(project, expandedFeatures, expandedTasks))
+        {
+            outlineSortablesRefreshPending = true;
         }
     }
 
@@ -1041,7 +1905,65 @@ else
         editModalDescription = project.Description;
         editModalGoals = project.Goals;
         editModalReadme = project.Readme;
+        editModalRepositoryName = project.RepositoryName;
+        editModalRepositoryUrl = project.RepositoryUrl;
+        editModalSyncProvider = project.SyncProvider;
+        editModalSyncDirection = project.SyncDirection;
+        editModalSyncEnabled = project.SyncEnabled;
+        editModalSyncIntervalHours = project.SyncIntervalHours > 0 ? project.SyncIntervalHours : 24;
+        editModalSyncOrganization = project.SyncOrganization;
+        editModalSyncProject = project.SyncProject;
+        editModalSyncAssigneeFilter = project.SyncAssigneeFilter;
+        editModalLastSyncedAtUtc = project.LastSyncedAtUtc;
+        editModalLastSyncSummary = project.LastSyncSummary;
+        editModalLastSyncError = project.LastSyncError;
         editModalOpen = true;
+    }
+
+    private async Task SyncProjectNowAsync()
+    {
+        if (project is null || syncingNow) return;
+        syncingNow = true;
+        syncFeedback = null;
+        syncFeedbackError = false;
+
+        try
+        {
+            var result = await ProjectSync.SyncProjectAsync(project.Id, "User", _cts.Token);
+            syncFeedback = result.Summary;
+            syncFeedbackError = !result.Succeeded;
+            await LoadProject();
+            await ReinitializeSortables();
+        }
+        catch (Exception ex)
+        {
+            syncFeedback = $"Sync failed: {ex.Message}";
+            syncFeedbackError = true;
+        }
+        finally
+        {
+            syncingNow = false;
+        }
+    }
+
+    private static string FormatSyncStatus(Project p)
+    {
+        var providerLabel = p.SyncProvider switch
+        {
+            ProjectSyncProvider.AzureDevOps => "Azure DevOps",
+            ProjectSyncProvider.GitHub => "GitHub",
+            _ => "Local only"
+        };
+        var modeLabel = p.SyncDirection == ProjectSyncDirection.TwoWay
+            ? "Two-way (pull only)"
+            : "Local pull only";
+        var scheduleLabel = p.SyncEnabled
+            ? (p.SyncIntervalHours == 24 ? "Daily" : $"Every {p.SyncIntervalHours}h")
+            : "Manual";
+        var lastLabel = p.LastSyncedAtUtc.HasValue
+            ? $"Last: {p.LastSyncedAtUtc.Value.ToLocalTime():MMM d HH:mm}"
+            : "Not synced yet";
+        return $"{providerLabel} · {modeLabel} · {scheduleLabel} · {lastLabel}";
     }
 
     private void OpenEditModalForFeature(Feature feature)
@@ -1069,6 +1991,7 @@ else
         editModalStatus = (int)task.Status;
         editModalPriority = (int)task.Priority;
         editModalAssignee = task.Assignee;
+        editModalCompletionOrder = task.CompletionOrder;
         editModalOpen = true;
     }
 
@@ -1078,6 +2001,9 @@ else
         StateHasChanged();
         await Task.CompletedTask;
     }
+
+    private void OpenExportPlanModal() => exportPlanModalOpen = true;
+    private Task CloseExportPlanModal() { exportPlanModalOpen = false; return Task.CompletedTask; }
 
     private async Task OnEditSaved()
     {
@@ -1091,7 +2017,13 @@ else
     /// <c>filteredTasks</c>; every filter mutation goes through <see cref="UpdateFilter"/>, which
     /// calls this. Never call it from a render-path property (see the field comment).
     /// </summary>
-    private void ApplyFilter() => filteredTasks = TaskFilter.Apply(allTasks, filter);
+    private void ApplyFilter()
+    {
+        IReadOnlySet<int>? allowedFeatures = filter.FeatureId is int selectedFeatureId && project is not null
+            ? TaskFilter.ResolveFeatureSubtree(project.Features, selectedFeatureId)
+            : null;
+        filteredTasks = TaskFilter.Apply(allTasks, filter, allowedFeatures);
+    }
 
     /// <summary>
     /// The single mutation point: swap the state, re-narrow NOW, and push the new state to the URL
@@ -1178,11 +2110,17 @@ else
 
     private void OnSearchChanged(string? value) => UpdateFilter(filter with { Search = value });
 
+    private void OnFeatureChanged(int? featureId) => UpdateFilter(filter with { FeatureId = featureId });
+
     private void OnAssigneeChanged(string? value) => UpdateFilter(filter with { Assignee = value });
 
     private void OnClaimedByChanged(string? value) => UpdateFilter(filter with { ClaimedBy = value });
 
+    private void OnBlockedChanged(BlockedFilterMode mode) => UpdateFilter(filter with { Blocked = mode });
+
     private void OnHideDoneChanged(bool value) => UpdateFilter(filter with { HideDone = value });
+
+    private void OnShowSubtasksChanged(bool value) => UpdateFilter(filter with { ShowSubtasks = value });
 
     private void OnPriorityToggled((TaskPriority Priority, bool Selected) change)
     {
@@ -1248,8 +2186,16 @@ else
         moveError = null;
         try
         {
-            await TaskSvc.MoveInOutlineAsync(
-                taskId, newFeatureId, beforeTaskId, actor: "User", _cts.Token);
+            if (outlineOrderMode == "completion")
+            {
+                await TaskSvc.MoveInOutlineByCompletionOrderAsync(
+                    taskId, newFeatureId, beforeTaskId, actor: "User", _cts.Token);
+            }
+            else
+            {
+                await TaskSvc.MoveInOutlineAsync(
+                    taskId, newFeatureId, beforeTaskId, actor: "User", _cts.Token);
+            }
             await LoadProject();
             await ReinitializeSortables();
         }
@@ -1261,6 +2207,36 @@ else
             await LoadProject();
             await ReinitializeSortables();
         }
+    }
+
+    private async Task SetOutlineOrderModeAsync(string mode)
+    {
+        var normalized = mode == "board" ? "board" : "completion";
+        if (outlineOrderMode == normalized) return;
+        outlineOrderMode = normalized;
+        await PersistOrderModesAsync();
+        await ReinitializeSortables();
+    }
+
+    private async Task SetBoardOrderModeAsync(string mode)
+    {
+        var normalized = mode == "completion" ? "completion" : "board";
+        if (boardOrderMode == normalized) return;
+        boardOrderMode = normalized;
+        await PersistOrderModesAsync();
+        await ReinitializeSortables();
+    }
+
+    private async Task PersistOrderModesAsync()
+    {
+        if (!hasRenderedInteractively) return;
+        try
+        {
+            await JS.InvokeVoidAsync("KanbanFlow.setProjectOrderModes", outlineOrderMode, boardOrderMode);
+        }
+        catch (JSDisconnectedException) { }
+        catch (ObjectDisposedException) { }
+        catch (InvalidOperationException) { }
     }
 
     private async Task ReinitializeSortables()
@@ -1296,10 +2272,13 @@ else
         {
             if (hasRenderedInteractively)
             {
-                await JS.InvokeVoidAsync("KanbanFlow.destroySortables");
-                await JS.InvokeVoidAsync("KanbanFlow.destroyProjectOutlineAccessibility");
+                using var disposeCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(250));
+                await JS.InvokeVoidAsync("KanbanFlow.destroySortables", disposeCts.Token);
+                await JS.InvokeVoidAsync("KanbanFlow.destroyProjectOutlineAccessibility", disposeCts.Token);
+                await JS.InvokeVoidAsync("KanbanFlow.destroyBoardColumnLayout", disposeCts.Token);
             }
         }
+        catch (OperationCanceledException) { }
         catch (JSDisconnectedException) { }
         catch (ObjectDisposedException) { }
         catch (InvalidOperationException) { }
@@ -1316,8 +2295,10 @@ else
     // "Todo column renders its cards in SortOrder sequence" E2E guard exists for exactly that.
     // TaskOrdering expands normal cross-feature integral ties by Id while preserving the former
     // SortOrder/Id order, then fractional drag ranks can sit between those stable identities (#307).
-    private static IEnumerable<TaskItem> OrderTasksInColumn(IEnumerable<TaskItem> tasks) =>
-        TaskOrdering.Order(tasks);
+    private IEnumerable<TaskItem> OrderTasksInColumn(IEnumerable<TaskItem> tasks) =>
+        boardOrderMode == "completion"
+            ? TaskCompletionOrdering.OrderTasks(tasks, projectCompletionRanks)
+            : TaskOrdering.Order(tasks);
 
     private static string GetStatusDisplayName(WorkStatus status) => status switch
     {
@@ -1339,23 +2320,11 @@ else
         _ => "#6c757d"
     };
 
-    private static string GetPriorityBadgeClass(TaskPriority priority) => priority switch
-    {
-        TaskPriority.Low => "badge bg-secondary",
-        TaskPriority.Medium => "badge bg-warning text-dark",
-        TaskPriority.High => "badge bg-danger",
-        TaskPriority.Critical => "badge bg-danger fw-bold",
-        _ => "badge bg-secondary"
-    };
+    private static string GetPriorityBadgeClass(TaskPriority priority) =>
+        TaskVisuals.PriorityBadgeClass(priority);
 
-    private static string GetPriorityTextClass(TaskPriority priority) => priority switch
-    {
-        TaskPriority.Low => "text-secondary",
-        TaskPriority.Medium => "text-warning",
-        TaskPriority.High => "text-danger",
-        TaskPriority.Critical => "text-danger fw-bold",
-        _ => "text-secondary"
-    };
+    private static string GetPriorityTextClass(TaskPriority priority) =>
+        TaskVisuals.PriorityTextClass(priority);
 
     // #305: Enum.TryParse alone accepts any in-range numeric string, so "99" parsed to
     // (TaskPriority)99 and the `: TaskPriority.Low` fallback below was unreachable for numeric
@@ -1400,6 +2369,18 @@ else
         RequirementStatus.InProgress => "In Progress",
         _ => status.ToString()
     };
+
+    private sealed class SidebarStateDto
+    {
+        public bool OutlineCollapsed { get; set; }
+        public bool HeaderMenuOpen { get; set; }
+    }
+
+    private sealed class ProjectOrderModesDto
+    {
+        public string? OutlineOrderMode { get; set; }
+        public string? BoardOrderMode { get; set; }
+    }
 
     private sealed class AiProjectContext
     {

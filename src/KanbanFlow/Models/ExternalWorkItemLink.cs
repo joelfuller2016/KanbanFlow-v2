@@ -26,7 +26,8 @@ public sealed class ExternalWorkItemLink
 // ON-DISK CONTRACT: persisted as a raw ordinal int. Append only; never reorder/remove.
 public enum ExternalProvider
 {
-    GitHub = 0
+    GitHub = 0,
+    AzureDevOps = 1
 }
 
 // ON-DISK CONTRACT: persisted as a raw ordinal int. Append only; never reorder/remove.

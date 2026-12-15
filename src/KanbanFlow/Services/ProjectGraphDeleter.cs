@@ -45,6 +45,7 @@ internal static class ProjectGraphDeleter
             .ToListAsync(ct).ConfigureAwait(false);
         db.Requirements.RemoveRange(requirements);
         db.ProjectRepositories.RemoveRange(await db.ProjectRepositories.Where(r => r.ProjectId == projectId).ToListAsync(ct).ConfigureAwait(false));
+        await DeleteProjectDocumentsLeafFirstAsync(db, projectId, ct).ConfigureAwait(false);
         foreach (var request in await db.WorkRequests.Where(r => r.ProjectId == projectId).ToListAsync(ct).ConfigureAwait(false))
             request.ProjectId = null;
         foreach (var idea in await db.Ideas.Where(i => i.PromotedProjectId == projectId).ToListAsync(ct).ConfigureAwait(false))
@@ -110,7 +111,13 @@ internal static class ProjectGraphDeleter
             await DeleteAcceptanceCriteriaForTasksAsync(db, taskIds, ct).ConfigureAwait(false);
 
             await DeleteTaskLinksAsync(db, taskIds, ct).ConfigureAwait(false);
-            db.Tasks.RemoveRange(tasks);
+
+            var taskParentById = tasks.ToDictionary(t => t.Id, t => t.ParentTaskId);
+            var taskDepthCache = new Dictionary<int, int>(tasks.Count);
+            var orderedTasks = tasks
+                .OrderByDescending(t => GetNodeDepth(t.Id, taskParentById, taskDepthCache, new HashSet<int>()))
+                .ToList();
+            db.Tasks.RemoveRange(orderedTasks);
         }
 
         foreach (var request in await db.WorkRequests.Where(r => r.FeatureId != null && featureIds.Contains(r.FeatureId.Value)).ToListAsync(ct).ConfigureAwait(false))
@@ -191,6 +198,8 @@ internal static class ProjectGraphDeleter
         db.ExternalWorkItemLinks.RemoveRange(await db.ExternalWorkItemLinks
             .Where(link => taskIds.Contains(link.TaskId)).ToListAsync(ct).ConfigureAwait(false));
         db.TaskComments.RemoveRange(await db.TaskComments.Where(c => taskIds.Contains(c.TaskItemId)).ToListAsync(ct).ConfigureAwait(false));
+        db.TaskAttachments.RemoveRange(await db.TaskAttachments.Where(a => taskIds.Contains(a.TaskItemId)).ToListAsync(ct).ConfigureAwait(false));
+        db.TaskDocumentLinks.RemoveRange(await db.TaskDocumentLinks.Where(l => taskIds.Contains(l.TaskItemId)).ToListAsync(ct).ConfigureAwait(false));
         db.TaskDependencies.RemoveRange(await db.TaskDependencies
             .Where(d => taskIds.Contains(d.TaskItemId) || taskIds.Contains(d.DependsOnTaskItemId)).ToListAsync(ct).ConfigureAwait(false));
         foreach (var requirement in await db.Requirements.Where(r => r.TaskItemId != null && taskIds.Contains(r.TaskItemId.Value)).ToListAsync(ct).ConfigureAwait(false))
@@ -299,6 +308,213 @@ internal static class ProjectGraphDeleter
             depth = 0;
         else
             depth = GetFeatureDepth(parentId.Value, parentById, depthCache, visiting) + 1;
+
+        depthCache[id] = depth;
+        return depth;
+    }
+
+    /// <summary>Validates that <paramref name="parentDocumentId"/> belongs to <paramref name="projectId"/> and introduces no cycle.</summary>
+    public static async Task<string?> ValidateParentDocumentAsync(
+        AppDbContext db,
+        int projectId,
+        int? docId,
+        int? parentDocumentId,
+        CancellationToken ct = default)
+    {
+        if (parentDocumentId is not int targetParentId)
+            return null;
+
+        if (docId.HasValue && targetParentId == docId.Value)
+            return "A documentation item cannot be its own parent.";
+
+        var projectDocs = await db.ProjectDocuments
+            .AsNoTracking()
+            .Where(d => d.ProjectId == projectId)
+            .Select(d => new { d.Id, d.ParentDocumentId })
+            .ToListAsync(ct).ConfigureAwait(false);
+
+        var parentById = projectDocs.ToDictionary(d => d.Id, d => d.ParentDocumentId);
+        if (!parentById.ContainsKey(targetParentId))
+            return $"Parent documentation item {targetParentId} does not exist in project {projectId}.";
+
+        if (docId is int movingId)
+        {
+            var visited = new HashSet<int>();
+            int? cursor = targetParentId;
+            while (cursor is int currId && visited.Add(currId))
+            {
+                if (currId == movingId)
+                    return "Cannot move a folder or page under one of its own descendants.";
+
+                cursor = parentById.TryGetValue(currId, out var up) ? up : null;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>Removes all documentation folders/pages in <paramref name="projectId"/> deepest-leaf-first.</summary>
+    public static async Task DeleteProjectDocumentsLeafFirstAsync(AppDbContext db, int projectId, CancellationToken ct = default)
+    {
+        var docs = await db.ProjectDocuments
+            .Where(d => d.ProjectId == projectId)
+            .ToListAsync(ct).ConfigureAwait(false);
+        if (docs.Count == 0)
+            return;
+
+        var docIds = docs.Select(d => d.Id).ToList();
+        db.TaskDocumentLinks.RemoveRange(await db.TaskDocumentLinks
+            .Where(l => docIds.Contains(l.ProjectDocumentId))
+            .ToListAsync(ct).ConfigureAwait(false));
+
+        var parentById = docs.ToDictionary(d => d.Id, d => d.ParentDocumentId);
+        var depthCache = new Dictionary<int, int>(docs.Count);
+        var ordered = docs
+            .OrderByDescending(d => GetNodeDepth(d.Id, parentById, depthCache, new HashSet<int>()))
+            .ToList();
+
+        db.ProjectDocuments.RemoveRange(ordered);
+    }
+
+    /// <summary>Collects <paramref name="rootDocId"/> and all nested sub-folders/sub-pages inside <paramref name="projectId"/> and removes them leaf-first.</summary>
+    public static async Task<int> DeleteProjectDocumentSubtreeAsync(AppDbContext db, int projectId, int rootDocId, CancellationToken ct = default)
+    {
+        var docs = await db.ProjectDocuments
+            .Where(d => d.ProjectId == projectId)
+            .ToListAsync(ct).ConfigureAwait(false);
+
+        if (docs.All(d => d.Id != rootDocId))
+            return 0;
+
+        var subtreeIds = new HashSet<int>();
+        void Collect(int id)
+        {
+            if (!subtreeIds.Add(id)) return;
+            foreach (var child in docs.Where(d => d.ParentDocumentId == id))
+                Collect(child.Id);
+        }
+        Collect(rootDocId);
+
+        db.TaskDocumentLinks.RemoveRange(await db.TaskDocumentLinks
+            .Where(l => subtreeIds.Contains(l.ProjectDocumentId))
+            .ToListAsync(ct).ConfigureAwait(false));
+
+        var parentById = docs.ToDictionary(d => d.Id, d => d.ParentDocumentId);
+        var depthCache = new Dictionary<int, int>(docs.Count);
+        var ordered = docs
+            .Where(d => subtreeIds.Contains(d.Id))
+            .OrderByDescending(d => GetNodeDepth(d.Id, parentById, depthCache, new HashSet<int>()))
+            .ToList();
+
+        db.ProjectDocuments.RemoveRange(ordered);
+        return ordered.Count;
+    }
+
+    /// <summary>Validates that <paramref name="parentTaskId"/> belongs to <paramref name="projectId"/> and introduces no cycle.</summary>
+    public static async Task<string?> ValidateParentTaskAsync(
+        AppDbContext db,
+        int projectId,
+        int? taskId,
+        int? parentTaskId,
+        CancellationToken ct = default)
+    {
+        if (parentTaskId is not int targetParentId)
+            return null;
+
+        if (targetParentId <= 0)
+            return "Parent task id must be a positive integer.";
+
+        if (taskId.HasValue && targetParentId == taskId.Value)
+            return "A task cannot be its own parent.";
+
+        var projectTasks = await db.Tasks
+            .AsNoTracking()
+            .Where(t => t.Feature.ProjectId == projectId)
+            .Select(t => new { t.Id, t.ParentTaskId })
+            .ToListAsync(ct).ConfigureAwait(false);
+
+        var parentById = projectTasks.ToDictionary(t => t.Id, t => t.ParentTaskId);
+        if (!parentById.ContainsKey(targetParentId))
+            return $"Parent task {targetParentId} does not exist in project {projectId}.";
+
+        if (taskId is int movingId)
+        {
+            var visited = new HashSet<int>();
+            int? cursor = targetParentId;
+            while (cursor is int currId && visited.Add(currId))
+            {
+                if (currId == movingId)
+                    return "Cannot move a task under one of its own descendants.";
+
+                cursor = parentById.TryGetValue(currId, out var up) ? up : null;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Collects <paramref name="rootTaskId"/> and all nested descendant <see cref="TaskItem"/>s
+    /// within the owning project, ordered deepest-leaf-first so <c>OnDelete(Restrict)</c> on
+    /// <see cref="TaskItem.ParentTask"/> is satisfied cleanly.
+    /// </summary>
+    public static async Task<List<TaskItem>> CollectTaskSubtreeAsync(
+        AppDbContext db,
+        int rootTaskId,
+        CancellationToken ct = default)
+    {
+        var root = await db.Tasks
+            .Include(t => t.Feature)
+            .FirstOrDefaultAsync(t => t.Id == rootTaskId, ct).ConfigureAwait(false);
+        if (root?.Feature is null)
+            return [];
+
+        var projectId = root.Feature.ProjectId;
+        var projectTasks = await db.Tasks
+            .Where(t => t.Feature.ProjectId == projectId)
+            .ToListAsync(ct).ConfigureAwait(false);
+
+        var childrenByParent = projectTasks
+            .Where(t => t.ParentTaskId.HasValue)
+            .GroupBy(t => t.ParentTaskId!.Value)
+            .ToDictionary(g => g.Key, g => g.ToList());
+
+        var subtreeIds = new HashSet<int>();
+        var stack = new Stack<int>();
+        stack.Push(rootTaskId);
+        while (stack.Count > 0)
+        {
+            var currentId = stack.Pop();
+            if (!subtreeIds.Add(currentId))
+                continue;
+
+            if (childrenByParent.TryGetValue(currentId, out var children))
+            {
+                foreach (var child in children)
+                    stack.Push(child.Id);
+            }
+        }
+
+        var parentById = projectTasks.ToDictionary(t => t.Id, t => t.ParentTaskId);
+        var depthCache = new Dictionary<int, int>(projectTasks.Count);
+
+        return projectTasks
+            .Where(t => subtreeIds.Contains(t.Id))
+            .OrderByDescending(t => GetNodeDepth(t.Id, parentById, depthCache, new HashSet<int>()))
+            .ToList();
+    }
+
+    private static int GetNodeDepth(int id, Dictionary<int, int?> parentById, Dictionary<int, int> depthCache, HashSet<int> visiting)
+    {
+        if (depthCache.TryGetValue(id, out var cached))
+            return cached;
+        if (!visiting.Add(id))
+            return 0;
+
+        var parentId = parentById[id];
+        int depth = parentId is null || !parentById.ContainsKey(parentId.Value)
+            ? 0
+            : GetNodeDepth(parentId.Value, parentById, depthCache, visiting) + 1;
 
         depthCache[id] = depth;
         return depth;
