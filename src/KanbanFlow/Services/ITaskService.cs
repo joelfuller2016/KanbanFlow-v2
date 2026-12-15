@@ -130,6 +130,10 @@ public interface ITaskService
     /// <exception cref="ValidationException">Name is empty/too long or an enum value is undefined.</exception>
     Task<TaskItem> UpdateAsync(int taskId, TaskUpdate dto, string? actor, CancellationToken ct = default);
 
+    /// <summary>Updates only the description if its current UTF-8 SHA-256 matches the expected value.</summary>
+    Task<bool> UpdateDescriptionIfCurrentAsync(int taskId, string? expectedSha256, string? description, string? actor,
+        CancellationToken ct = default);
+
     /// <summary>
     /// Delete a task and cascade-clean its children. Subtasks are removed leaf-first
     /// to satisfy the self-referential <c>Subtask.ChildSubtasks</c> Restrict FK;
@@ -185,7 +189,7 @@ public interface ITaskService
     /// <summary>
     /// Release a task previously claimed by <paramref name="actor"/>. Clears
     /// <see cref="TaskItem.ClaimedBy"/>/<see cref="TaskItem.ClaimedAt"/> and emits a
-    /// <c>TaskReleased</c> activity event.
+    /// <c>TaskReleased</c> activity event. An already unclaimed task is returned without a write.
     /// </summary>
     /// <param name="taskId">Target task id.</param>
     /// <param name="actor">Releasing actor; required (non-blank).</param>
@@ -194,6 +198,7 @@ public interface ITaskService
     /// <exception cref="ValidationException">Actor is blank (API maps to 422).</exception>
     /// <exception cref="TaskNotFoundException">The task does not exist.</exception>
     /// <exception cref="TaskClaimConflictException">The task is claimed by a different actor (API maps to 409).</exception>
+    /// <exception cref="TaskClaimStateChangedException">The authorized release did not apply or claim data is incomplete (API maps to 409).</exception>
     Task<TaskItem> ReleaseAsync(int taskId, string actor, CancellationToken ct = default);
 
     /// <summary>
