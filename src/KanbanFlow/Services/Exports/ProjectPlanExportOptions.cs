@@ -35,7 +35,14 @@ public sealed record ProjectPlanExportCapabilities(
     int MainDiagramNodes,
     int DbMigrationNodes,
     bool PdfAvailable,
-    string? PdfEngine);
+    string? PdfEngine,
+    string? SystemMapSourceKind = null,
+    string? SystemMapSourceDisplay = null,
+    string? SystemMapError = null,
+    string? ConfiguredStudioUrl = null,
+    string? ConfiguredSlug = null,
+    string? ConfiguredSourcePath = null,
+    string? DefaultStudioUrl = null);
 
 public sealed record ProjectPlanExportResult(
     string FileNameBase,

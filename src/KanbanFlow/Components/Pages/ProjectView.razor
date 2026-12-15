@@ -839,6 +839,9 @@ else
     InitialReadme="@editModalReadme"
     InitialRepositoryName="@editModalRepositoryName"
     InitialRepositoryUrl="@editModalRepositoryUrl"
+    InitialSystemMapStudioUrl="@editModalSystemMapStudioUrl"
+    InitialSystemMapSlug="@editModalSystemMapSlug"
+    InitialSystemMapSourcePath="@editModalSystemMapSourcePath"
     InitialSyncProvider="editModalSyncProvider"
     InitialSyncDirection="editModalSyncDirection"
     InitialSyncEnabled="editModalSyncEnabled"
@@ -873,7 +876,8 @@ else
     IsOpen="exportPlanModalOpen"
     Project="project"
     DefaultOrderMode="@outlineOrderMode"
-    OnClose="CloseExportPlanModal" />
+    OnClose="CloseExportPlanModal"
+    OnProjectUpdated="OnEditSaved" />
 
 @code {
     [SupplyParameterFromQuery(Name = "request")] public Guid? WorkflowRequestId { get; set; }
@@ -1161,6 +1165,9 @@ else
     private string? editModalReadme;
     private string? editModalRepositoryName;
     private string? editModalRepositoryUrl;
+    private string? editModalSystemMapStudioUrl;
+    private string? editModalSystemMapSlug;
+    private string? editModalSystemMapSourcePath;
     private ProjectSyncProvider editModalSyncProvider;
     private ProjectSyncDirection editModalSyncDirection;
     private bool editModalSyncEnabled;
@@ -1910,6 +1917,9 @@ else
         editModalReadme = project.Readme;
         editModalRepositoryName = project.RepositoryName;
         editModalRepositoryUrl = project.RepositoryUrl;
+        editModalSystemMapStudioUrl = project.SystemMapStudioUrl;
+        editModalSystemMapSlug = project.SystemMapSlug;
+        editModalSystemMapSourcePath = project.SystemMapSourcePath;
         editModalSyncProvider = project.SyncProvider;
         editModalSyncDirection = project.SyncDirection;
         editModalSyncEnabled = project.SyncEnabled;

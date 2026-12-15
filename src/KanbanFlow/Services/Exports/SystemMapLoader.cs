@@ -1,16 +1,25 @@
+using System.Net;
+using System.Text;
 using System.Text.Json;
 using KanbanFlow.Services.ExternalSync;
+using Microsoft.Extensions.Configuration;
 
 namespace KanbanFlow.Services.Exports;
 
 /// <summary>
-/// Safely locates and parses <c>interactive-system-map/data/*-map-data.js</c> or
-/// <c>data/system-map-data.js</c> (from managed uploaded doc assets first, falling back to
-/// <c>LocalDocsRootPath</c>) as pure JSON without executing JavaScript.
+/// Safely locates, fetches, and parses System Map data from System Map Studio, a custom
+/// server file/directory or remote HTTP/HTTPS URL, uploaded project doc assets, or a project's
+/// linked <c>LocalDocsRootPath</c>, without executing JavaScript.
 /// </summary>
-public sealed class SystemMapLoader(ProjectDocAssetStorage? managedAssetStorage = null)
+public sealed class SystemMapLoader(
+    ProjectDocAssetStorage? managedAssetStorage = null,
+    IHttpClientFactory? httpClientFactory = null,
+    IConfiguration? configuration = null)
 {
+    private const int MaxRedirects = 3;
     private readonly ProjectDocAssetStorage? _managedAssetStorage = managedAssetStorage;
+    private readonly IHttpClientFactory? _httpClientFactory = httpClientFactory;
+    private readonly IConfiguration? _configuration = configuration;
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
@@ -24,6 +33,11 @@ public sealed class SystemMapLoader(ProjectDocAssetStorage? managedAssetStorage 
         "system-map-data.js",
         "map-data.js"
     ];
+
+    public string? DefaultStudioUrl
+        => SystemMapSourceHelper.ResolveEffectiveStudioUrl(null, _configuration);
+
+    internal IConfiguration? Configuration => _configuration;
 
     public string? ResolveMapDataPath(string? localDocsRootPath)
     {
@@ -47,26 +61,53 @@ public sealed class SystemMapLoader(ProjectDocAssetStorage? managedAssetStorage 
     }
 
     public string? ResolveMapDataPath(int projectId, string? localDocsRootPath)
-    {
-        if (_managedAssetStorage is not null && projectId > 0)
-        {
-            var managedRoot = _managedAssetStorage.GetProjectDocsRoot(projectId);
-            if (Directory.Exists(managedRoot))
-            {
-                var managedDirs = new[]
-                {
-                    Path.Combine(managedRoot, "interactive-system-map", "data"),
-                    Path.Combine(managedRoot, "data"),
-                    managedRoot
-                };
+        => ResolveManagedAssetPath(projectId) ?? ResolveMapDataPath(localDocsRootPath);
 
-                var found = FindMapDataFileInDirectories(managedDirs, includeJson: true);
-                if (found is not null)
-                    return found;
-            }
+    public string? ResolveManagedAssetPath(int projectId)
+    {
+        if (_managedAssetStorage is null || projectId <= 0)
+            return null;
+
+        var managedRoot = _managedAssetStorage.GetProjectDocsRoot(projectId);
+        if (!Directory.Exists(managedRoot))
+            return null;
+
+        var managedDirs = new[]
+        {
+            Path.Combine(managedRoot, "interactive-system-map", "data"),
+            Path.Combine(managedRoot, "data"),
+            managedRoot
+        };
+
+        return FindMapDataFileInDirectories(managedDirs, includeJson: true);
+    }
+
+    public string? ResolveCustomLocalPath(string? sourcePath)
+    {
+        if (string.IsNullOrWhiteSpace(sourcePath))
+            return null;
+
+        var trimmed = sourcePath.Trim();
+        if (File.Exists(trimmed))
+        {
+            var ext = Path.GetExtension(trimmed);
+            return string.Equals(ext, ".js", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(ext, ".json", StringComparison.OrdinalIgnoreCase)
+                ? Path.GetFullPath(trimmed)
+                : null;
         }
 
-        return ResolveMapDataPath(localDocsRootPath);
+        if (!Directory.Exists(trimmed))
+            return null;
+
+        var dirs = new[]
+        {
+            Path.Combine(trimmed, "interactive-system-map", "data"),
+            Path.Combine(trimmed, "data"),
+            trimmed
+        };
+
+        return FindMapDataFileInDirectories(dirs, includeJson: true);
     }
 
     private static string? FindMapDataFileInDirectories(IEnumerable<string> dataDirectories, bool includeJson)
@@ -106,13 +147,16 @@ public sealed class SystemMapLoader(ProjectDocAssetStorage? managedAssetStorage 
         return null;
     }
 
-    public Task<SystemMapData?> LoadFromProjectRootAsync(string? localDocsRootPath, CancellationToken ct = default) =>
-        LoadFromProjectRootAsync(projectId: 0, localDocsRootPath, ct);
+    public Task<SystemMapData?> LoadFromProjectRootAsync(string? localDocsRootPath, CancellationToken ct = default)
+        => LoadFromProjectRootAsync(projectId: 0, localDocsRootPath, ct);
 
-    public async Task<SystemMapData?> LoadFromProjectRootAsync(int projectId, string? localDocsRootPath, CancellationToken ct = default)
+    public Task<SystemMapData?> LoadFromProjectRootAsync(int projectId, string? localDocsRootPath, CancellationToken ct = default)
+        => LoadAsync(new SystemMapSourceConfig(projectId, null, null, null, localDocsRootPath), ct);
+
+    public async Task<SystemMapData?> LoadAsync(SystemMapSourceConfig source, CancellationToken ct = default)
     {
-        var path = ResolveMapDataPath(projectId, localDocsRootPath);
-        return path is null ? null : await LoadAsync(path, ct);
+        var (data, _) = await LoadResolvedAsync(source, ct);
+        return data;
     }
 
     public async Task<SystemMapData> LoadAsync(string filePath, CancellationToken ct = default)
@@ -126,31 +170,398 @@ public sealed class SystemMapLoader(ProjectDocAssetStorage? managedAssetStorage 
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(rawContent);
         var json = ExtractJsonObject(rawContent);
-        var parsed = JsonSerializer.Deserialize<SystemMapData>(json, JsonOptions);
-        return parsed ?? throw new InvalidOperationException(
-            $"Failed to parse system map data{(string.IsNullOrWhiteSpace(sourceLabel) ? "" : $" from '{sourceLabel}'")}.");
+        var parsed = JsonSerializer.Deserialize<SystemMapData>(json, JsonOptions)
+            ?? throw new InvalidOperationException(
+                $"Failed to parse system map data{(string.IsNullOrWhiteSpace(sourceLabel) ? "" : $" from '{sourceLabel}'")}.");
+
+        HydrateExecutiveMetadata(parsed);
+        return parsed;
     }
 
-    public Task<SystemMapAvailability> InspectAvailabilityAsync(string? localDocsRootPath, CancellationToken ct = default) =>
-        InspectAvailabilityAsync(projectId: 0, localDocsRootPath, ct);
+    public Task<SystemMapAvailability> InspectAvailabilityAsync(string? localDocsRootPath, CancellationToken ct = default)
+        => InspectAvailabilityAsync(projectId: 0, localDocsRootPath, ct);
 
-    public async Task<SystemMapAvailability> InspectAvailabilityAsync(int projectId, string? localDocsRootPath, CancellationToken ct = default)
+    public Task<SystemMapAvailability> InspectAvailabilityAsync(int projectId, string? localDocsRootPath, CancellationToken ct = default)
+        => InspectAvailabilityAsync(new SystemMapSourceConfig(projectId, null, null, null, localDocsRootPath), ct);
+
+    public async Task<SystemMapAvailability> InspectAvailabilityAsync(SystemMapSourceConfig source, CancellationToken ct = default)
     {
-        var path = ResolveMapDataPath(projectId, localDocsRootPath);
-        if (path is null)
-            return new SystemMapAvailability(false, null, 0, 0);
+        var (_, availability) = await LoadResolvedAsync(source, ct);
+        return availability;
+    }
+
+    public async Task<StudioDiscoveryResult> DiscoverStudioSystemsAsync(string? studioUrlOverride, CancellationToken ct = default)
+    {
+        string? baseUrl;
+        if (!string.IsNullOrWhiteSpace(studioUrlOverride))
+        {
+            if (!SystemMapSourceHelper.TryNormalizeStudioUrl(studioUrlOverride, out baseUrl, out var urlError))
+                return new StudioDiscoveryResult(false, null, [], urlError);
+        }
+        else
+        {
+            baseUrl = SystemMapSourceHelper.ResolveEffectiveStudioUrl(null, _configuration);
+        }
+
+        if (string.IsNullOrWhiteSpace(baseUrl))
+            return new StudioDiscoveryResult(false, null, [], "System Map Studio URL is not configured.");
 
         try
         {
-            var data = await LoadAsync(path, ct);
-            var mainCount = data.Views.TryGetValue("envsql", out var mainView) ? mainView.Nodes.Count : 0;
-            var migCount = data.Views.TryGetValue("dbmigration", out var migView) ? migView.Nodes.Count : 0;
-            return new SystemMapAvailability(mainCount > 0 || migCount > 0, path, mainCount, migCount);
+            var listUri = SystemMapSourceHelper.BuildStudioSystemsListUri(baseUrl);
+            var raw = await FetchRemoteTextAsync(listUri, ct);
+            var rawList = JsonSerializer.Deserialize<List<StudioSystemOption>>(raw, JsonOptions) ?? [];
+            var sorted = rawList
+                .Where(s => !string.IsNullOrWhiteSpace(s.Slug))
+                .OrderBy(s => string.IsNullOrWhiteSpace(s.Title) ? s.Slug : s.Title, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(s => s.Slug, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            return new StudioDiscoveryResult(true, baseUrl, sorted, null);
         }
-        catch
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
-            return new SystemMapAvailability(false, path, 0, 0);
+            return new StudioDiscoveryResult(false, baseUrl, [], ex.Message);
         }
+    }
+
+    public async Task<(SystemMapData? Data, SystemMapAvailability Availability)> LoadResolvedAsync(
+        SystemMapSourceConfig source,
+        CancellationToken ct = default)
+    {
+        string? studioError = null;
+        string? customError = null;
+
+        // 1. Live System Map Studio bundle when a slug (and Studio URL) are configured
+        if (!string.IsNullOrWhiteSpace(source.Slug))
+        {
+            var slug = source.Slug.Trim();
+            var studioBaseUrl = SystemMapSourceHelper.ResolveEffectiveStudioUrl(source.StudioUrl, _configuration);
+            if (string.IsNullOrWhiteSpace(studioBaseUrl))
+            {
+                studioError = "System Map Studio URL is not configured for this slug.";
+            }
+            else
+            {
+                var bundleUri = SystemMapSourceHelper.BuildStudioBundleUri(studioBaseUrl, slug);
+                try
+                {
+                    var raw = await FetchRemoteTextAsync(bundleUri, ct);
+                    var data = ParseContent(raw, bundleUri.ToString());
+                    var (mainCount, migCount) = CountRelevantNodes(data);
+                    if (mainCount > 0 || migCount > 0)
+                    {
+                        return (data, new SystemMapAvailability(
+                            true,
+                            bundleUri.ToString(),
+                            mainCount,
+                            migCount,
+                            SourceKind: "studio",
+                            SourceDisplay: $"System Map Studio ({slug})",
+                            DiagnosticError: null));
+                    }
+
+                    studioError = $"System '{slug}' in System Map Studio ({studioBaseUrl}) does not contain any 'envsql' or 'dbmigration' nodes.";
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+                {
+                    studioError = $"Could not load system '{slug}' from System Map Studio ({studioBaseUrl}): {ex.Message}";
+                }
+            }
+        }
+
+        // 2. Custom server path or direct HTTP/HTTPS URL
+        if (!string.IsNullOrWhiteSpace(source.SourcePath))
+        {
+            var configuredSource = source.SourcePath.Trim();
+            if (SystemMapSourceHelper.IsHttpUrl(configuredSource))
+            {
+                if (!Uri.TryCreate(configuredSource, UriKind.Absolute, out var remoteUri)
+                    || !SystemMapSourceHelper.IsAllowedRemoteUri(remoteUri))
+                {
+                    customError = "Custom system map URL must be a valid http or https URL without embedded credentials.";
+                }
+                else
+                {
+                    try
+                    {
+                        var raw = await FetchRemoteTextAsync(remoteUri, ct);
+                        var data = ParseContent(raw, remoteUri.ToString());
+                        var (mainCount, migCount) = CountRelevantNodes(data);
+                        if (mainCount > 0 || migCount > 0)
+                        {
+                            return (data, new SystemMapAvailability(
+                                true,
+                                remoteUri.ToString(),
+                                mainCount,
+                                migCount,
+                                SourceKind: "url",
+                                SourceDisplay: $"Remote URL ({remoteUri.Host})",
+                                DiagnosticError: CombineFallbackDiagnostic(studioError)));
+                        }
+
+                        customError = $"Remote map URL '{remoteUri}' does not contain any 'envsql' or 'dbmigration' nodes.";
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+                    {
+                        customError = $"Could not load system map from '{remoteUri}': {ex.Message}";
+                    }
+                }
+            }
+            else
+            {
+                var localCustomPath = ResolveCustomLocalPath(configuredSource);
+                if (localCustomPath is null)
+                {
+                    customError = $"No system map data file found at custom path '{configuredSource}'.";
+                }
+                else
+                {
+                    var loaded = await TryLoadLocalFileAsync(
+                        localCustomPath,
+                        sourceKind: "path",
+                        sourceDisplay: $"Custom path ({Path.GetFileName(localCustomPath)})",
+                        fallbackDiagnostic: CombineFallbackDiagnostic(studioError),
+                        ct);
+                    if (loaded.Data is not null)
+                        return loaded;
+
+                    customError = loaded.Availability.DiagnosticError
+                        ?? $"Failed to parse system map data at '{localCustomPath}'.";
+                }
+            }
+        }
+
+        // 3. Uploaded per-project doc asset
+        var managedPath = ResolveManagedAssetPath(source.ProjectId);
+        if (managedPath is not null)
+        {
+            var docsRoot = _managedAssetStorage!.GetProjectDocsRoot(source.ProjectId);
+            var relative = Path.GetRelativePath(docsRoot, managedPath).Replace('\\', '/');
+            var loaded = await TryLoadLocalFileAsync(
+                managedPath,
+                sourceKind: "upload",
+                sourceDisplay: $"Uploaded file ({relative})",
+                fallbackDiagnostic: CombineFallbackDiagnostic(studioError, customError),
+                ct);
+            if (loaded.Data is not null)
+                return loaded;
+        }
+
+        // 4. Linked project LocalDocsRootPath
+        var localDocsPath = ResolveMapDataPath(source.LocalDocsRootPath);
+        if (localDocsPath is not null)
+        {
+            var loaded = await TryLoadLocalFileAsync(
+                localDocsPath,
+                sourceKind: "docs-root",
+                sourceDisplay: $"Linked docs folder ({Path.GetFileName(localDocsPath)})",
+                fallbackDiagnostic: CombineFallbackDiagnostic(studioError, customError),
+                ct);
+            if (loaded.Data is not null)
+                return loaded;
+        }
+
+        return (null, new SystemMapAvailability(
+            false,
+            null,
+            0,
+            0,
+            DiagnosticError: studioError ?? customError));
+    }
+
+    private async Task<(SystemMapData? Data, SystemMapAvailability Availability)> TryLoadLocalFileAsync(
+        string filePath,
+        string sourceKind,
+        string sourceDisplay,
+        string? fallbackDiagnostic,
+        CancellationToken ct)
+    {
+        try
+        {
+            var data = await LoadAsync(filePath, ct);
+            var (mainCount, migCount) = CountRelevantNodes(data);
+            if (mainCount > 0 || migCount > 0)
+            {
+                return (data, new SystemMapAvailability(
+                    true,
+                    filePath,
+                    mainCount,
+                    migCount,
+                    SourceKind: sourceKind,
+                    SourceDisplay: sourceDisplay,
+                    DiagnosticError: fallbackDiagnostic));
+            }
+
+            return (null, new SystemMapAvailability(
+                false,
+                filePath,
+                0,
+                0,
+                DiagnosticError: $"System map file '{Path.GetFileName(filePath)}' does not contain any 'envsql' or 'dbmigration' nodes."));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            return (null, new SystemMapAvailability(
+                false,
+                filePath,
+                0,
+                0,
+                DiagnosticError: $"Failed to parse system map data from '{Path.GetFileName(filePath)}': {ex.Message}"));
+        }
+    }
+
+    private async Task<string> FetchRemoteTextAsync(Uri initialUri, CancellationToken ct)
+    {
+        if (!SystemMapSourceHelper.IsAllowedRemoteUri(initialUri))
+            throw new InvalidOperationException("Remote system map URL must use http or https without credentials.");
+
+        var client = _httpClientFactory?.CreateClient(SystemMapSourceHelper.StudioHttpClientName)
+            ?? throw new InvalidOperationException("HTTP client is unavailable for remote system map loading.");
+
+        var currentUri = initialUri;
+        for (var attempt = 0; attempt <= MaxRedirects; attempt++)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, currentUri);
+            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+
+            if (IsRedirectStatusCode(response.StatusCode))
+            {
+                if (attempt == MaxRedirects)
+                    throw new InvalidOperationException("Too many HTTP redirects while fetching system map data.");
+
+                var location = response.Headers.Location
+                    ?? throw new InvalidOperationException("HTTP redirect response omitted a Location header.");
+                if (!Uri.TryCreate(currentUri, location, out var nextUri)
+                    || !SystemMapSourceHelper.IsAllowedRemoteUri(nextUri))
+                {
+                    throw new InvalidOperationException("Redirect target must be a valid http or https URL without credentials.");
+                }
+
+                currentUri = nextUri;
+                continue;
+            }
+
+            if (!response.IsSuccessStatusCode)
+                throw new HttpRequestException($"HTTP {(int)response.StatusCode} ({response.ReasonPhrase})");
+
+            if (response.Content.Headers.ContentLength is long contentLength
+                && contentLength > SystemMapSourceHelper.MaxRemoteBytes)
+            {
+                throw new InvalidOperationException(
+                    $"Remote system map payload exceeds the {SystemMapSourceHelper.MaxRemoteBytes / (1024 * 1024)} MB limit.");
+            }
+
+            await using var stream = await response.Content.ReadAsStreamAsync(ct);
+            using var buffer = new MemoryStream();
+            var chunk = new byte[81920];
+            long totalBytes = 0;
+            while (true)
+            {
+                var read = await stream.ReadAsync(chunk, ct);
+                if (read == 0)
+                    break;
+
+                totalBytes += read;
+                if (totalBytes > SystemMapSourceHelper.MaxRemoteBytes)
+                {
+                    throw new InvalidOperationException(
+                        $"Remote system map payload exceeds the {SystemMapSourceHelper.MaxRemoteBytes / (1024 * 1024)} MB limit.");
+                }
+
+                await buffer.WriteAsync(chunk.AsMemory(0, read), ct);
+            }
+
+            buffer.Position = 0;
+            using var reader = new StreamReader(buffer, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+            return await reader.ReadToEndAsync(ct);
+        }
+
+        throw new InvalidOperationException("Too many HTTP redirects while fetching system map data.");
+    }
+
+    private static bool IsRedirectStatusCode(HttpStatusCode statusCode)
+        => statusCode is HttpStatusCode.MovedPermanently
+            or HttpStatusCode.Found
+            or HttpStatusCode.SeeOther
+            or HttpStatusCode.TemporaryRedirect
+            or HttpStatusCode.PermanentRedirect;
+
+    private static (int MainCount, int MigCount) CountRelevantNodes(SystemMapData data)
+    {
+        var mainCount = data.Views.TryGetValue("envsql", out var mainView) ? mainView.Nodes.Count : 0;
+        var migCount = data.Views.TryGetValue("dbmigration", out var migView) ? migView.Nodes.Count : 0;
+        return (mainCount, migCount);
+    }
+
+    private static string? CombineFallbackDiagnostic(string? studioError, string? customError = null)
+    {
+        var parts = new List<string>();
+        if (!string.IsNullOrWhiteSpace(studioError))
+            parts.Add(studioError);
+        if (!string.IsNullOrWhiteSpace(customError))
+            parts.Add(customError);
+        return parts.Count == 0
+            ? null
+            : $"{string.Join(" ", parts)} Using fallback source instead.";
+    }
+
+    private static void HydrateExecutiveMetadata(SystemMapData data)
+    {
+        foreach (var view in data.Views.Values)
+        {
+            for (var i = 0; i < view.Zones.Count; i++)
+            {
+                var z = view.Zones[i];
+                if (z.Extra is not { ValueKind: JsonValueKind.Object } extra)
+                    continue;
+
+                var execTitle = z.ExecutiveTitle ?? TryGetExtraString(extra, "executiveTitle");
+                var execSub = z.ExecutiveSub ?? TryGetExtraString(extra, "executiveSub");
+                if (!ReferenceEquals(execTitle, z.ExecutiveTitle) || !ReferenceEquals(execSub, z.ExecutiveSub))
+                    view.Zones[i] = z with { ExecutiveTitle = execTitle, ExecutiveSub = execSub };
+            }
+
+            for (var i = 0; i < view.Nodes.Count; i++)
+            {
+                var n = view.Nodes[i];
+                if (n.Extra is not { ValueKind: JsonValueKind.Object } extra)
+                    continue;
+
+                var execTitle = n.ExecutiveTitle ?? TryGetExtraString(extra, "executiveTitle");
+                var execSub = n.ExecutiveSub ?? TryGetExtraString(extra, "executiveSub");
+                var execRole = n.ExecutiveRole ?? TryGetExtraString(extra, "executiveRole");
+                var execSummary = n.ExecutiveSummary ?? TryGetExtraString(extra, "executiveSummary");
+                if (!ReferenceEquals(execTitle, n.ExecutiveTitle)
+                    || !ReferenceEquals(execSub, n.ExecutiveSub)
+                    || !ReferenceEquals(execRole, n.ExecutiveRole)
+                    || !ReferenceEquals(execSummary, n.ExecutiveSummary))
+                {
+                    view.Nodes[i] = n with
+                    {
+                        ExecutiveTitle = execTitle,
+                        ExecutiveSub = execSub,
+                        ExecutiveRole = execRole,
+                        ExecutiveSummary = execSummary
+                    };
+                }
+            }
+        }
+    }
+
+    private static string? TryGetExtraString(JsonElement extra, string propertyName)
+    {
+        foreach (var prop in extra.EnumerateObject())
+        {
+            if (!string.Equals(prop.Name, propertyName, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            return prop.Value.ValueKind == JsonValueKind.String
+                ? prop.Value.GetString()
+                : null;
+        }
+
+        return null;
     }
 
     internal static string ExtractJsonObject(string scriptContent)

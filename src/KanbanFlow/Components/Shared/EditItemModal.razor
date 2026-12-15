@@ -1,7 +1,9 @@
 @using System.Globalization
+@using KanbanFlow.Services.Exports
 @using Microsoft.EntityFrameworkCore
 @inject IDbContextFactory<AppDbContext> DbFactory
 @inject ITaskService TaskService
+@inject SystemMapLoader MapLoader
 @inject IJSRuntime JS
 @implements IAsyncDisposable
 
@@ -132,6 +134,82 @@
                         <textarea id="edit-item-readme" class="form-control form-control-sm" rows="8"
                                   placeholder="Project documentation (markdown)..."
                                   @bind="editReadme" style="font-family: monospace; font-size: 0.85rem;"></textarea>
+                    </div>
+
+                    <div class="card border bg-light-subtle mb-3" data-testid="project-system-map-settings">
+                        <div class="card-header py-2 d-flex align-items-center justify-content-between">
+                            <span class="small fw-semibold">System Map Integration</span>
+                            <span class="badge text-bg-secondary">Studio / Path / Upload</span>
+                        </div>
+                        <div class="card-body py-2">
+                            <div class="row g-2 mb-2">
+                                <div class="col-12 col-md-7">
+                                    <label class="form-label small text-muted mb-1" for="edit-project-sysmap-studio-url">System Map Studio URL</label>
+                                    <input id="edit-project-sysmap-studio-url"
+                                           type="url"
+                                           class="form-control form-control-sm"
+                                           data-testid="edit-project-sysmap-studio-url"
+                                           placeholder="@(MapLoader.DefaultStudioUrl ?? "http://127.0.0.1:5130 or https://systemmap.heystack.studio")"
+                                           @bind="editSystemMapStudioUrl" />
+                                </div>
+                                <div class="col-12 col-md-5">
+                                    <label class="form-label small text-muted mb-1" for="edit-project-sysmap-slug">System Slug</label>
+                                    <div class="input-group input-group-sm">
+                                        <input id="edit-project-sysmap-slug"
+                                               type="text"
+                                               class="form-control form-control-sm"
+                                               data-testid="edit-project-sysmap-slug"
+                                               placeholder="e.g., sbe"
+                                               @bind="editSystemMapSlug" />
+                                        <button type="button"
+                                                class="btn btn-outline-secondary"
+                                                disabled="@discoveringStudio"
+                                                data-testid="edit-project-sysmap-discover"
+                                                @onclick="DiscoverStudioSystemsAsync">
+                                            @(discoveringStudio ? "Loading…" : "Load Systems")
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+
+                            @if (!string.IsNullOrWhiteSpace(studioDiscoveryError))
+                            {
+                                <div class="alert alert-warning py-1 px-2 small mb-2" role="alert" data-testid="edit-project-sysmap-discover-error">
+                                    @studioDiscoveryError
+                                </div>
+                            }
+
+                            @if (discoveredStudioSystems.Count > 0)
+                            {
+                                <div class="mb-2">
+                                    <label class="form-label small text-muted mb-1" for="edit-project-sysmap-slug-select">Discovered Studio Systems</label>
+                                    <select id="edit-project-sysmap-slug-select"
+                                            class="form-select form-select-sm"
+                                            data-testid="edit-project-sysmap-slug-select"
+                                            value="@(editSystemMapSlug ?? string.Empty)"
+                                            @onchange="OnStudioSystemSelected">
+                                        <option value="">-- Choose a discovered system --</option>
+                                        @foreach (var sys in discoveredStudioSystems)
+                                        {
+                                            <option value="@sys.Slug">@sys.Title (@sys.Slug · @sys.NodeCount nodes)</option>
+                                        }
+                                    </select>
+                                </div>
+                            }
+
+                            <div>
+                                <label class="form-label small text-muted mb-1" for="edit-project-sysmap-source-path">Custom Map File/Folder Path or URL</label>
+                                <input id="edit-project-sysmap-source-path"
+                                       type="text"
+                                       class="form-control form-control-sm"
+                                       data-testid="edit-project-sysmap-source-path"
+                                       placeholder="C:\path\to\interactive-system-map or https://.../sbe-map-data.js"
+                                       @bind="editSystemMapSourcePath" />
+                                <div class="form-text small">
+                                    Resolution priority during report export: System Map Studio (URL + slug) &rarr; Custom path/URL &rarr; Uploaded map asset &rarr; Linked docs folder.
+                                </div>
+                            </div>
+                        </div>
                     </div>
 
                     <div class="card border bg-light-subtle mb-3" data-testid="project-sync-settings">
@@ -454,6 +532,9 @@
     [Parameter] public string? InitialReadme { get; set; }
     [Parameter] public string? InitialRepositoryName { get; set; }
     [Parameter] public string? InitialRepositoryUrl { get; set; }
+    [Parameter] public string? InitialSystemMapStudioUrl { get; set; }
+    [Parameter] public string? InitialSystemMapSlug { get; set; }
+    [Parameter] public string? InitialSystemMapSourcePath { get; set; }
     [Parameter] public ProjectSyncProvider InitialSyncProvider { get; set; } = ProjectSyncProvider.None;
     [Parameter] public ProjectSyncDirection InitialSyncDirection { get; set; } = ProjectSyncDirection.LocalOnly;
     [Parameter] public bool InitialSyncEnabled { get; set; }
@@ -482,6 +563,12 @@
     private string? editReadme;
     private string? editRepositoryName;
     private string? editRepositoryUrl;
+    private string? editSystemMapStudioUrl;
+    private string? editSystemMapSlug;
+    private string? editSystemMapSourcePath;
+    private List<StudioSystemOption> discoveredStudioSystems = [];
+    private bool discoveringStudio;
+    private string? studioDiscoveryError;
     private ProjectSyncProvider editSyncProvider;
     private ProjectSyncDirection editSyncDirection;
     private bool editSyncEnabled;
@@ -544,6 +631,12 @@
             editReadme = InitialReadme;
             editRepositoryName = InitialRepositoryName;
             editRepositoryUrl = InitialRepositoryUrl;
+            editSystemMapStudioUrl = InitialSystemMapStudioUrl;
+            editSystemMapSlug = InitialSystemMapSlug;
+            editSystemMapSourcePath = InitialSystemMapSourcePath;
+            discoveredStudioSystems = [];
+            discoveringStudio = false;
+            studioDiscoveryError = null;
             editSyncProvider = InitialSyncProvider;
             editSyncDirection = InitialSyncDirection;
             editSyncEnabled = InitialSyncEnabled;
@@ -747,6 +840,19 @@
                         errorMessage = repoUrlErr;
                         return;
                     }
+                    if (!SystemMapSourceHelper.TryValidateProjectMapConfig(
+                        editSystemMapStudioUrl,
+                        editSystemMapSlug,
+                        editSystemMapSourcePath,
+                        MapLoader.Configuration,
+                        out var normalizedStudioUrl,
+                        out var normalizedMapSlug,
+                        out var normalizedMapSourcePath,
+                        out var sysMapErr))
+                    {
+                        errorMessage = sysMapErr;
+                        return;
+                    }
 
                     project.Name = editName.Trim();
                     project.Description = string.IsNullOrWhiteSpace(editDescription) ? null : editDescription.Trim();
@@ -754,6 +860,9 @@
                     project.Readme = string.IsNullOrWhiteSpace(editReadme) ? null : editReadme.Trim();
                     project.RepositoryName = normalizedRepoName;
                     project.RepositoryUrl = normalizedRepoUrl;
+                    project.SystemMapStudioUrl = normalizedStudioUrl;
+                    project.SystemMapSlug = normalizedMapSlug;
+                    project.SystemMapSourcePath = normalizedMapSourcePath;
                     project.SyncProvider = editSyncProvider;
                     project.SyncDirection = editSyncDirection;
                     project.SyncEnabled = editSyncProvider != ProjectSyncProvider.None && editSyncEnabled;
@@ -834,6 +943,40 @@
         {
             errorMessage = ex.Message;
         }
+    }
+
+    private async Task DiscoverStudioSystemsAsync()
+    {
+        discoveringStudio = true;
+        studioDiscoveryError = null;
+        try
+        {
+            var result = await MapLoader.DiscoverStudioSystemsAsync(editSystemMapStudioUrl);
+            if (result.Available)
+            {
+                discoveredStudioSystems = result.Systems.ToList();
+                if (!string.IsNullOrWhiteSpace(result.StudioUrl) && string.IsNullOrWhiteSpace(editSystemMapStudioUrl))
+                    editSystemMapStudioUrl = result.StudioUrl;
+                if (discoveredStudioSystems.Count == 0)
+                    studioDiscoveryError = "Connected to System Map Studio, but no systems were found.";
+            }
+            else
+            {
+                discoveredStudioSystems = [];
+                studioDiscoveryError = result.Error ?? "Could not reach System Map Studio.";
+            }
+        }
+        finally
+        {
+            discoveringStudio = false;
+        }
+    }
+
+    private void OnStudioSystemSelected(ChangeEventArgs e)
+    {
+        var selected = e.Value?.ToString();
+        if (!string.IsNullOrWhiteSpace(selected))
+            editSystemMapSlug = selected.Trim();
     }
 
     private static string GetStatusDisplayName(WorkStatus status) => status switch

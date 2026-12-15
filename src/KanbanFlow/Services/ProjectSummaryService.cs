@@ -48,6 +48,9 @@ public sealed record ProjectListSummary
     public string? Goals { get; init; }
     public string? Readme { get; init; }
     public string? LocalDocsRootPath { get; init; }
+    public string? SystemMapStudioUrl { get; init; }
+    public string? SystemMapSlug { get; init; }
+    public string? SystemMapSourcePath { get; init; }
     public required DateTime CreatedAt { get; init; }
     public required DateTime UpdatedAt { get; init; }
 
@@ -146,6 +149,9 @@ public static class ProjectSummaryService
                 p.Goals,
                 p.Readme,
                 p.LocalDocsRootPath,
+                p.SystemMapStudioUrl,
+                p.SystemMapSlug,
+                p.SystemMapSourcePath,
                 p.RepositoryName,
                 p.RepositoryUrl,
                 p.CreatedAt,
@@ -301,6 +307,9 @@ public static class ProjectSummaryService
                 Goals = p.Goals,
                 Readme = p.Readme,
                 LocalDocsRootPath = p.LocalDocsRootPath,
+                SystemMapStudioUrl = p.SystemMapStudioUrl,
+                SystemMapSlug = p.SystemMapSlug,
+                SystemMapSourcePath = p.SystemMapSourcePath,
                 CreatedAt = p.CreatedAt,
                 UpdatedAt = p.UpdatedAt,
                 FeatureCount = p.FeatureCount,

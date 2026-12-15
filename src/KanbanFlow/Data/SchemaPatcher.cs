@@ -663,6 +663,9 @@ public static class SchemaPatcher
         AddColumnIfMissing(connection, transaction, "Projects", "LocalDocsRootPath", "TEXT NULL");
         AddColumnIfMissing(connection, transaction, "Projects", "RepositoryName", "TEXT NULL");
         AddColumnIfMissing(connection, transaction, "Projects", "RepositoryUrl", "TEXT NULL");
+        AddColumnIfMissing(connection, transaction, "Projects", "SystemMapStudioUrl", "TEXT NULL");
+        AddColumnIfMissing(connection, transaction, "Projects", "SystemMapSlug", "TEXT NULL");
+        AddColumnIfMissing(connection, transaction, "Projects", "SystemMapSourcePath", "TEXT NULL");
 
         transaction.Commit();
     }

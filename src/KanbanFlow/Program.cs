@@ -98,8 +98,16 @@ builder.Services.AddScoped<IMemorySearch, MemorySearch>();
 // time of the first request that happens to resolve the singleton lazily.
 builder.Services.AddSingleton<IAppStartupInfo>(new AppStartupInfo());
 
-// In-process test runner (Settings panel + /api/admin/run-tests endpoint)
+// In-process test runner (Settings panel + /api/admin/run-tests endpoint) & System Map Studio client
 builder.Services.AddHttpClient();
+builder.Services.AddHttpClient(KanbanFlow.Services.Exports.SystemMapSourceHelper.StudioHttpClientName, client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(10);
+    client.DefaultRequestHeaders.UserAgent.ParseAdd("KanbanFlow/2.0");
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
+{
+    AllowAutoRedirect = false
+});
 builder.Services.AddScoped<ITestRunnerService, TestRunnerService>();
 
 // Markdown rendering (R-4.2: server-rendered, sanitized)

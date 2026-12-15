@@ -382,7 +382,7 @@ const tools = [
 
   {
     name: "create_project",
-    description: "Create a new project. Optional fields populate first-class documentation surfaces (description, goals, readme markdown) and repository metadata (repositoryName, repositoryUrl).",
+    description: "Create a new project. Optional fields populate first-class documentation surfaces (description, goals, readme markdown), repository metadata (repositoryName, repositoryUrl), and System Map integration (systemMapStudioUrl, systemMapSlug, systemMapSourcePath).",
     inputSchema: {
       type: "object",
       properties: {
@@ -391,14 +391,17 @@ const tools = [
         goals: { type: "string", description: "Optional high-level goals (markdown)." },
         readme: { type: "string", description: "Optional living README for the project (markdown). Primary documentation surface for agents." },
         repositoryName: { type: "string", description: "Optional short source repository name (e.g., owner/repo, ≤200 chars)." },
-        repositoryUrl: { type: "string", description: "Optional clickable http/https URL of the source repository (≤2048 chars)." }
+        repositoryUrl: { type: "string", description: "Optional clickable http/https URL of the source repository (≤2048 chars)." },
+        systemMapStudioUrl: { type: "string", description: "Optional System Map Studio base URL (e.g., http://127.0.0.1:5130 or https://systemmap.heystack.studio)." },
+        systemMapSlug: { type: "string", description: "Optional System Map Studio system slug (e.g., sbe) for live export diagrams." },
+        systemMapSourcePath: { type: "string", description: "Optional custom server file/directory path or direct http/https URL to a *-map-data.js/.json file." }
       },
       required: ["name"]
     }
   },
   {
     name: "update_project",
-    description: "Update project name, repository metadata, and living documentation. For description/goals/readme/repositoryName/repositoryUrl: omit or null to preserve, empty/whitespace to clear, non-empty text to replace.",
+    description: "Update project name, repository metadata, System Map configuration, and living documentation. For optional fields: omit or null to preserve, empty/whitespace to clear, non-empty text to replace.",
     inputSchema: {
       type: "object",
       properties: {
@@ -410,7 +413,10 @@ const tools = [
         goals: { type: ["string", "null"], description: "Markdown goals: omit or null to preserve, empty/whitespace to clear, non-empty text to replace." },
         readme: { type: ["string", "null"], description: "Markdown README: omit or null to preserve, empty/whitespace to clear, non-empty text to replace." },
         repositoryName: { type: ["string", "null"], description: "Short source repository name: omit or null to preserve, empty/whitespace to clear, non-empty text to replace." },
-        repositoryUrl: { type: ["string", "null"], description: "Source repository URL (http/https): omit or null to preserve, empty/whitespace to clear, non-empty text to replace." }
+        repositoryUrl: { type: ["string", "null"], description: "Source repository URL (http/https): omit or null to preserve, empty/whitespace to clear, non-empty text to replace." },
+        systemMapStudioUrl: { type: ["string", "null"], description: "System Map Studio base URL: omit or null to preserve, empty/whitespace to clear, non-empty text to replace." },
+        systemMapSlug: { type: ["string", "null"], description: "System Map Studio system slug: omit or null to preserve, empty/whitespace to clear, non-empty text to replace." },
+        systemMapSourcePath: { type: ["string", "null"], description: "Custom map file/folder path or http/https URL: omit or null to preserve, empty/whitespace to clear, non-empty text to replace." }
       },
       required: ["projectId", "name"]
     }
@@ -1656,7 +1662,10 @@ async function callTool(toolName, args) {
           goals: optionalNonEmptyString(args, "goals"),
           readme: optionalNonEmptyString(args, "readme"),
           repositoryName: optionalNonEmptyString(args, "repositoryName"),
-          repositoryUrl: optionalNonEmptyString(args, "repositoryUrl")
+          repositoryUrl: optionalNonEmptyString(args, "repositoryUrl"),
+          systemMapStudioUrl: optionalNonEmptyString(args, "systemMapStudioUrl"),
+          systemMapSlug: optionalNonEmptyString(args, "systemMapSlug"),
+          systemMapSourcePath: optionalNonEmptyString(args, "systemMapSourcePath")
         }
       });
     case "update_project":
@@ -1670,7 +1679,10 @@ async function callTool(toolName, args) {
           goals: optionalString(args, "goals"),
           readme: optionalString(args, "readme"),
           repositoryName: optionalString(args, "repositoryName"),
-          repositoryUrl: optionalString(args, "repositoryUrl")
+          repositoryUrl: optionalString(args, "repositoryUrl"),
+          systemMapStudioUrl: optionalString(args, "systemMapStudioUrl"),
+          systemMapSlug: optionalString(args, "systemMapSlug"),
+          systemMapSourcePath: optionalString(args, "systemMapSourcePath")
         }
       });
     case "create_feature":

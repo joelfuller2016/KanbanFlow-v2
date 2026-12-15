@@ -20,13 +20,27 @@ public sealed class ProjectPlanExportService(
         var project = await db.Projects
             .AsNoTracking()
             .Where(p => p.Id == projectId)
-            .Select(p => new { p.Id, p.Name, p.LocalDocsRootPath })
+            .Select(p => new
+            {
+                p.Id,
+                p.Name,
+                p.LocalDocsRootPath,
+                p.SystemMapStudioUrl,
+                p.SystemMapSlug,
+                p.SystemMapSourcePath
+            })
             .FirstOrDefaultAsync(ct);
 
         if (project is null)
             return null;
 
-        var mapInfo = await mapLoader.InspectAvailabilityAsync(project.Id, project.LocalDocsRootPath, ct);
+        var sourceConfig = new SystemMapSourceConfig(
+            project.Id,
+            project.SystemMapStudioUrl,
+            project.SystemMapSlug,
+            project.SystemMapSourcePath,
+            project.LocalDocsRootPath);
+        var mapInfo = await mapLoader.InspectAvailabilityAsync(sourceConfig, ct);
         var (pdfAvailable, pdfEngine) = pdfRenderer.DetectBrowserEngine();
 
         return new ProjectPlanExportCapabilities(
@@ -36,7 +50,14 @@ public sealed class ProjectPlanExportService(
             MainDiagramNodes: mapInfo.MainDiagramNodes,
             DbMigrationNodes: mapInfo.DbMigrationNodes,
             PdfAvailable: pdfAvailable,
-            PdfEngine: pdfEngine);
+            PdfEngine: pdfEngine,
+            SystemMapSourceKind: mapInfo.SourceKind,
+            SystemMapSourceDisplay: mapInfo.SourceDisplay,
+            SystemMapError: mapInfo.DiagnosticError,
+            ConfiguredStudioUrl: project.SystemMapStudioUrl,
+            ConfiguredSlug: project.SystemMapSlug,
+            ConfiguredSourcePath: project.SystemMapSourcePath,
+            DefaultStudioUrl: mapLoader.DefaultStudioUrl);
     }
 
     public async Task<ProjectPlanExportResult?> ExportAsync(
@@ -70,7 +91,13 @@ public sealed class ProjectPlanExportService(
         SystemMapData? mapData = null;
         if (options.IncludeSystemMapping)
         {
-            mapData = await mapLoader.LoadFromProjectRootAsync(project.Id, project.LocalDocsRootPath, ct);
+            var sourceConfig = new SystemMapSourceConfig(
+                project.Id,
+                project.SystemMapStudioUrl,
+                project.SystemMapSlug,
+                project.SystemMapSourcePath,
+                project.LocalDocsRootPath);
+            mapData = await mapLoader.LoadAsync(sourceConfig, ct);
         }
 
         var htmlOptions = generatePdf ? options with { PrintMode = true } : options;
