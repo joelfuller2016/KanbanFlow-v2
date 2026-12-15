@@ -17,6 +17,9 @@ public sealed class SystemMapLoader(
     IConfiguration? configuration = null)
 {
     private const int MaxRedirects = 3;
+    private const string HtmlResponseErrorMessage =
+        "Received an HTML page instead of System Map JSON (the URL may require Cloudflare Access or SSO sign-in). "
+        + "If System Map Studio runs on the same machine/server, use its local URL such as http://127.0.0.1:5130.";
     private readonly ProjectDocAssetStorage? _managedAssetStorage = managedAssetStorage;
     private readonly IHttpClientFactory? _httpClientFactory = httpClientFactory;
     private readonly IConfiguration? _configuration = configuration;
@@ -89,25 +92,61 @@ public sealed class SystemMapLoader(
 
         var trimmed = sourcePath.Trim();
         if (File.Exists(trimmed))
-        {
-            var ext = Path.GetExtension(trimmed);
-            return string.Equals(ext, ".js", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(ext, ".json", StringComparison.OrdinalIgnoreCase)
-                ? Path.GetFullPath(trimmed)
-                : null;
-        }
+            return TryValidateLocalCandidate(trimmed, containerRootDir: null, out var realFile) ? realFile : null;
 
         if (!Directory.Exists(trimmed))
             return null;
 
+        if (!ProjectDocAssetStorage.TryResolveRealPath(trimmed, out var realDir))
+            return null;
+
         var dirs = new[]
         {
-            Path.Combine(trimmed, "interactive-system-map", "data"),
-            Path.Combine(trimmed, "data"),
-            trimmed
+            Path.Combine(realDir, "interactive-system-map", "data"),
+            Path.Combine(realDir, "data"),
+            realDir
         };
 
-        return FindMapDataFileInDirectories(dirs, includeJson: true);
+        var candidate = FindMapDataFileInDirectories(dirs, includeJson: true);
+        if (candidate is null)
+            return null;
+
+        return TryValidateLocalCandidate(candidate, containerRootDir: realDir, out var realCandidate)
+            ? realCandidate
+            : null;
+    }
+
+    private bool TryValidateLocalCandidate(string candidatePath, string? containerRootDir, out string resolvedRealPath)
+    {
+        resolvedRealPath = string.Empty;
+        if (!ProjectDocAssetStorage.TryResolveRealPath(candidatePath, out var realPath)
+            || !File.Exists(realPath))
+        {
+            return false;
+        }
+
+        var ext = Path.GetExtension(realPath);
+        if (!string.Equals(ext, ".js", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(ext, ".json", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (!string.IsNullOrWhiteSpace(containerRootDir)
+            && !ProjectDocAssetStorage.IsWithinDirectory(realPath, containerRootDir, allowEqual: false))
+        {
+            return false;
+        }
+
+        var (hasAllowedRootConfig, allowedRoots) = SystemMapSourceHelper.GetConfiguredAllowedDocsRoots(_configuration);
+        if (hasAllowedRootConfig
+            && !allowedRoots.Any(r => ProjectDocAssetStorage.IsWithinDirectory(realPath, r, allowEqual: true)))
+        {
+            return false;
+        }
+
+        resolvedRealPath = realPath;
+        return true;
     }
 
     private static string? FindMapDataFileInDirectories(IEnumerable<string> dataDirectories, bool includeJson)
@@ -268,6 +307,10 @@ public sealed class SystemMapLoader(
                     studioError = $"Could not load system '{slug}' from System Map Studio ({studioBaseUrl}): {ex.Message}";
                 }
             }
+        }
+        else if (!string.IsNullOrWhiteSpace(source.StudioUrl))
+        {
+            studioError = "System Map Studio URL is configured, but no System Slug is selected. Click 'Browse Systems' to choose a system (for example, sbe-public-website).";
         }
 
         // 2. Custom server path or direct HTTP/HTTPS URL
@@ -445,6 +488,13 @@ public sealed class SystemMapLoader(
             if (!response.IsSuccessStatusCode)
                 throw new HttpRequestException($"HTTP {(int)response.StatusCode} ({response.ReasonPhrase})");
 
+            var mediaType = response.Content.Headers.ContentType?.MediaType;
+            if (string.Equals(mediaType, "text/html", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(mediaType, "application/xhtml+xml", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException(HtmlResponseErrorMessage);
+            }
+
             if (response.Content.Headers.ContentLength is long contentLength
                 && contentLength > SystemMapSourceHelper.MaxRemoteBytes)
             {
@@ -474,7 +524,15 @@ public sealed class SystemMapLoader(
 
             buffer.Position = 0;
             using var reader = new StreamReader(buffer, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
-            return await reader.ReadToEndAsync(ct);
+            var text = await reader.ReadToEndAsync(ct);
+            var trimmedStart = text.AsSpan().TrimStart();
+            if (trimmedStart.StartsWith("<!doctype", StringComparison.OrdinalIgnoreCase)
+                || trimmedStart.StartsWith("<html", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException(HtmlResponseErrorMessage);
+            }
+
+            return text;
         }
 
         throw new InvalidOperationException("Too many HTTP redirects while fetching system map data.");

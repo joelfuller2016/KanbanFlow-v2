@@ -847,6 +847,53 @@ public sealed class ProjectPlanExportTests
     }
 
     [Fact]
+    public async Task SystemMapLoader_RejectsHtmlWall_SurfacesMissingSlug_AndEnforcesReadTimeAllowedRoots()
+    {
+        using var allowedFixture = new TempMapFixture();
+        using var outsideFixture = new TempMapFixture();
+        var allowedConfig = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["KANBANFLOW_ALLOWED_DOCS_ROOTS"] = allowedFixture.RootPath
+            })
+            .Build();
+
+        const string accessHtml = "<!DOCTYPE html><html><head><title>Sign in</title><style>:root{--a:1;}</style></head><body>Cloudflare Access</body></html>";
+        var handler = new StubHttpHandler(req =>
+        {
+            var resp = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(accessHtml, Encoding.UTF8, "text/html")
+            };
+            return resp;
+        });
+
+        var loader = new SystemMapLoader(null, new StubHttpClientFactory(handler), allowedConfig);
+
+        // 1. HTML / SSO login wall produces actionable hint during discovery and bundle fetch
+        var discovery = await loader.DiscoverStudioSystemsAsync("https://systemmap.heystack.studio");
+        Assert.False(discovery.Available);
+        Assert.Contains("HTML page", discovery.Error!, StringComparison.Ordinal);
+        Assert.Contains("127.0.0.1:5130", discovery.Error!, StringComparison.Ordinal);
+
+        var wallBundle = await loader.InspectAvailabilityAsync(
+            new SystemMapSourceConfig(0, "https://systemmap.heystack.studio", "sbe-public-website", null, null));
+        Assert.False(wallBundle.Available);
+        Assert.Contains("HTML page", wallBundle.DiagnosticError!, StringComparison.Ordinal);
+
+        // 2. Studio URL set without slug explains that a System Slug is needed
+        var missingSlug = await loader.InspectAvailabilityAsync(
+            new SystemMapSourceConfig(0, "http://127.0.0.1:5130", null, null, null));
+        Assert.False(missingSlug.Available);
+        Assert.Contains("System Slug", missingSlug.DiagnosticError!, StringComparison.Ordinal);
+
+        // 3. Read-time path resolution enforces KANBANFLOW_ALLOWED_DOCS_ROOTS
+        Assert.Equal(Path.GetFullPath(allowedFixture.MapFilePath), loader.ResolveCustomLocalPath(allowedFixture.MapFilePath));
+        Assert.Null(loader.ResolveCustomLocalPath(outsideFixture.MapFilePath));
+        Assert.Null(loader.ResolveCustomLocalPath(outsideFixture.RootPath));
+    }
+
+    [Fact]
     public async Task ProjectSystemMapMetadata_SchemaPatcher_RestApi_AndMcp_RoundTripAndPartiallyUpdate()
     {
         using var conn = new SqliteConnection("Data Source=:memory:");

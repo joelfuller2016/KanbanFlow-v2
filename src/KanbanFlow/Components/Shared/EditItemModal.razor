@@ -149,7 +149,7 @@
                                            type="url"
                                            class="form-control form-control-sm"
                                            data-testid="edit-project-sysmap-studio-url"
-                                           placeholder="@(MapLoader.DefaultStudioUrl ?? "http://127.0.0.1:5130 or https://systemmap.heystack.studio")"
+                                           placeholder="@(MapLoader.DefaultStudioUrl ?? "http://127.0.0.1:5130")"
                                            @bind="editSystemMapStudioUrl" />
                                 </div>
                                 <div class="col-12 col-md-5">
@@ -159,7 +159,7 @@
                                                type="text"
                                                class="form-control form-control-sm"
                                                data-testid="edit-project-sysmap-slug"
-                                               placeholder="e.g., sbe"
+                                               placeholder="e.g., sbe-public-website"
                                                @bind="editSystemMapSlug" />
                                         <button type="button"
                                                 class="btn btn-outline-secondary"
@@ -170,6 +170,9 @@
                                         </button>
                                     </div>
                                 </div>
+                            </div>
+                            <div class="form-text small mb-2">
+                                Use <code>http://127.0.0.1:5130</code> when System Map Studio runs on the same machine/server (avoids Cloudflare Access/SSO sign-in walls).
                             </div>
 
                             @if (!string.IsNullOrWhiteSpace(studioDiscoveryError))
