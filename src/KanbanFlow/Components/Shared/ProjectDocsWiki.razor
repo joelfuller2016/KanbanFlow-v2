@@ -2,6 +2,7 @@
 @using KanbanFlow.Services
 @inject IDbContextFactory<AppDbContext> DbFactory
 @inject IJSRuntime JS
+@inject IServiceProvider Services
 
 <div class="project-wiki-shell" data-testid="project-docs-wiki">
     <aside class="project-wiki-sidebar border-end bg-light" data-testid="wiki-sidebar" aria-label="Documentation pages">
@@ -524,6 +525,90 @@
                                       @bind-Value="editingReadme"
                                       OnCommit="SaveOverviewAsync" />
                 </div>
+
+                @if (ManagedAssetStorage is not null)
+                {
+                    <section class="card mt-4" data-testid="wiki-assets-section" aria-label="Uploaded documentation assets">
+                        <div class="card-header d-flex flex-wrap align-items-center justify-content-between gap-2">
+                            <div>
+                                <h2 class="h6 mb-0">Uploaded Documentation Assets (@managedAssets.Count)</h2>
+                                <small class="text-muted">Upload diagrams, PDFs, HTML maps, or data files directly to this project for offline/cloud viewing.</small>
+                            </div>
+                        </div>
+                        <div class="card-body d-flex flex-column gap-3">
+                            <div class="row g-2 align-items-end">
+                                <div class="col-md-6">
+                                    <label class="form-label small fw-semibold mb-1" for="wiki-asset-folder-input">Subfolder (optional)</label>
+                                    <input id="wiki-asset-folder-input"
+                                           type="text"
+                                           class="form-control form-control-sm"
+                                           placeholder="e.g., Documentation/architecture or data"
+                                           data-testid="wiki-asset-folder-input"
+                                           @bind="assetFolderInput"
+                                           @bind:event="oninput" />
+                                </div>
+                                <div class="col-md-6 d-flex align-items-center gap-2">
+                                    <InputFile id="wiki-asset-upload-input"
+                                               class="visually-hidden"
+                                               disabled="@(saving || uploadingAsset)"
+                                               data-testid="wiki-asset-upload-input"
+                                               OnChange="OnUploadAssetAsync" />
+                                    <label class="btn btn-sm btn-primary mb-0 @(saving || uploadingAsset ? "disabled" : "")"
+                                           for="wiki-asset-upload-input"
+                                           data-testid="wiki-asset-upload-button">
+                                        @(uploadingAsset ? "Uploading…" : "Upload Asset")
+                                    </label>
+                                    <span class="small text-muted">Max 25 MB per file</span>
+                                </div>
+                            </div>
+
+                            @if (managedAssets.Count == 0)
+                            {
+                                <div class="text-muted small" data-testid="wiki-assets-empty">
+                                    No uploaded assets yet. Uploaded files are served from <code>/api/projects/@Project.Id/docs/assets/...</code> without requiring a local repository folder.
+                                </div>
+                            }
+                            else
+                            {
+                                <div class="list-group list-group-flush border rounded" data-testid="wiki-assets-list">
+                                    @for (var i = 0; i < managedAssets.Count; i++)
+                                    {
+                                        var idx = i;
+                                        var asset = managedAssets[i];
+                                        var assetUrl = ProjectDocAssetStorage.BuildAssetUrl(Project.Id, asset.RelativePath);
+                                        var markdownSnippet = asset.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase)
+                                            ? $"![{Path.GetFileName(asset.RelativePath)}]({assetUrl})"
+                                            : $"[{Path.GetFileName(asset.RelativePath)}]({assetUrl})";
+                                        <div class="list-group-item d-flex flex-wrap align-items-center justify-content-between gap-2 py-2"
+                                             data-testid="@($"wiki-asset-row-{idx}")">
+                                            <div class="min-w-0 flex-grow-1">
+                                                <div class="d-flex flex-wrap align-items-center gap-2">
+                                                    <a href="@assetUrl"
+                                                       target="_blank"
+                                                       rel="noopener noreferrer"
+                                                       class="fw-medium text-truncate"
+                                                       data-testid="@($"wiki-asset-link-{idx}")">@asset.RelativePath</a>
+                                                    <span class="badge text-bg-light border text-muted">@FormatAssetSize(asset.SizeBytes)</span>
+                                                </div>
+                                                <div class="small text-muted text-truncate">
+                                                    Markdown: <code>@markdownSnippet</code>
+                                                </div>
+                                            </div>
+                                            <button type="button"
+                                                    class="btn btn-sm btn-outline-danger flex-shrink-0"
+                                                    disabled="@(saving || uploadingAsset)"
+                                                    aria-label="@($"Delete asset {asset.RelativePath}")"
+                                                    data-testid="@($"wiki-asset-delete-{idx}")"
+                                                    @onclick="() => DeleteAssetAsync(asset.RelativePath)">
+                                                Delete
+                                            </button>
+                                        </div>
+                                    }
+                                </div>
+                            }
+                        </div>
+                    </section>
+                }
             </article>
         }
     </section>
@@ -593,6 +678,14 @@
     private string? linkNotes;
     private string? linkError;
 
+    // Managed project doc assets state
+    private string? assetFolderInput;
+    private bool uploadingAsset;
+    private IReadOnlyList<ProjectDocAssetInfo> managedAssets = [];
+
+    private ProjectDocAssetStorage? ManagedAssetStorage =>
+        Services.GetService(typeof(ProjectDocAssetStorage)) as ProjectDocAssetStorage;
+
     private ProjectDocument? SelectedDocument =>
         SelectedDocumentId is int id ? Project.Documents.FirstOrDefault(d => d.Id == id) : null;
 
@@ -644,6 +737,7 @@
             statusMessage = null;
             statusIsError = false;
             expandedFolderIds.Clear();
+            RefreshManagedAssets();
         }
 
         if (!syncedOverview)
@@ -1450,6 +1544,101 @@
             saving = false;
         }
     }
+
+    private void RefreshManagedAssets()
+    {
+        managedAssets = ManagedAssetStorage is null ? [] : ManagedAssetStorage.ListAssets(Project.Id);
+    }
+
+    private async Task OnUploadAssetAsync(InputFileChangeEventArgs e)
+    {
+        if (ManagedAssetStorage is null)
+            return;
+
+        ClearStatus();
+        uploadingAsset = true;
+        try
+        {
+            var file = e.File;
+            var fileName = Path.GetFileName(file.Name?.Trim() ?? string.Empty);
+            var folder = (assetFolderInput ?? string.Empty).Trim().Replace('\\', '/').Trim('/');
+            var relPath = string.IsNullOrEmpty(folder) ? fileName : $"{folder}/{fileName}";
+
+            await using var stream = file.OpenReadStream(ProjectDocAssetStorage.MaxUploadBytes);
+            var saved = await ManagedAssetStorage.SaveAsync(Project.Id, relPath, stream);
+
+            await using var db = await DbFactory.CreateDbContextAsync();
+            db.ActivityEvents.Add(new ActivityEvent
+            {
+                ProjectId = Project.Id,
+                EntityType = "Project",
+                EntityId = Project.Id,
+                Actor = ActorName,
+                EventType = "ProjectDocAssetUploaded",
+                AfterJson = System.Text.Json.JsonSerializer.Serialize(new { saved.RelativePath, saved.SizeBytes, saved.ContentType }),
+                Message = $"Uploaded project doc asset '{saved.RelativePath}'"
+            });
+            await db.SaveChangesWithAuditAsync(ActorName);
+
+            RefreshManagedAssets();
+            SetStatus($"Uploaded documentation asset \"{saved.RelativePath}\".", isError: false);
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"Unable to upload documentation asset: {ex.Message}", isError: true);
+        }
+        finally
+        {
+            uploadingAsset = false;
+        }
+    }
+
+    private async Task DeleteAssetAsync(string relativePath)
+    {
+        if (ManagedAssetStorage is null)
+            return;
+
+        ClearStatus();
+        uploadingAsset = true;
+        try
+        {
+            if (!ManagedAssetStorage.DeleteAsset(Project.Id, relativePath))
+            {
+                SetStatus($"Documentation asset \"{relativePath}\" was not found.", isError: true);
+                RefreshManagedAssets();
+                return;
+            }
+
+            await using var db = await DbFactory.CreateDbContextAsync();
+            db.ActivityEvents.Add(new ActivityEvent
+            {
+                ProjectId = Project.Id,
+                EntityType = "Project",
+                EntityId = Project.Id,
+                Actor = ActorName,
+                EventType = "ProjectDocAssetDeleted",
+                AfterJson = System.Text.Json.JsonSerializer.Serialize(new { RelativePath = relativePath }),
+                Message = $"Deleted project doc asset '{relativePath}'"
+            });
+            await db.SaveChangesWithAuditAsync(ActorName);
+
+            RefreshManagedAssets();
+            SetStatus($"Deleted documentation asset \"{relativePath}\".", isError: false);
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"Unable to delete documentation asset: {ex.Message}", isError: true);
+        }
+        finally
+        {
+            uploadingAsset = false;
+        }
+    }
+
+    private static string FormatAssetSize(long bytes) =>
+        bytes < 1024 ? $"{bytes} B"
+        : bytes < 1024 * 1024 ? $"{bytes / 1024.0:F1} KB"
+        : $"{bytes / (1024.0 * 1024.0):F2} MB";
 
     private static bool IsAllowedLinkUrl(string url) =>
         !string.IsNullOrWhiteSpace(url)

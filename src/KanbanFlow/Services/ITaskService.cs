@@ -277,7 +277,8 @@ public sealed record TaskCreate(
     double? SortOrder = null,
     double? CompletionOrder = null,
     int? ParentTaskId = null,
-    int? StoryPoints = null);
+    int? StoryPoints = null,
+    DateTime? CompletedAt = null);
 
 /// <summary>
 /// Update payload for <see cref="ITaskService.UpdateAsync"/>. Optional fields are
@@ -296,4 +297,5 @@ public sealed record TaskUpdate(
     int? ParentTaskId = null,
     bool ClearParentTask = false,
     int? StoryPoints = null,
-    bool ClearStoryPoints = false);
+    bool ClearStoryPoints = false,
+    DateTime? CompletedAt = null);

@@ -62,6 +62,11 @@ public sealed class TaskService(
         task.CompletedAt
     };
 
+    private static DateTime NormalizeCompletedAt(DateTime dt) =>
+        dt.Kind == DateTimeKind.Unspecified
+            ? DateTime.SpecifyKind(dt, DateTimeKind.Utc)
+            : dt.ToUniversalTime();
+
     /// <summary>
     /// Definition-of-Done gate. Returns the unmet acceptance criteria when the caller supplied a
     /// valid override (so the caller can audit it); returns empty when the transition is clean;
@@ -1123,7 +1128,7 @@ public sealed class TaskService(
             throw new InvalidOperationException($"Task {taskId} has no feature; cannot resolve project for audit.");
 
         // No-op: caller passed nothing to change (SortOrder / CompletionOrder included — #190).
-        if (dto.Name is null && dto.Description is null && dto.Status is null && dto.Priority is null && dto.Assignee is null && dto.SortOrder is null && dto.CompletionOrder is null && !dto.ClearCompletionOrder && dto.ParentTaskId is null && !dto.ClearParentTask && dto.StoryPoints is null && !dto.ClearStoryPoints)
+        if (dto.Name is null && dto.Description is null && dto.Status is null && dto.Priority is null && dto.Assignee is null && dto.SortOrder is null && dto.CompletionOrder is null && !dto.ClearCompletionOrder && dto.ParentTaskId is null && !dto.ClearParentTask && dto.StoryPoints is null && !dto.ClearStoryPoints && dto.CompletedAt is null)
             return task;
 
         // Validate up-front so we never do half a mutation. Service is the trust boundary
@@ -1147,6 +1152,10 @@ public sealed class TaskService(
             throw new ValidationException("ParentTaskId must be a non-negative task id.");
         if (dto.StoryPoints is < ProjectVelocityCalculator.MinStoryPoints or > ProjectVelocityCalculator.MaxStoryPoints)
             throw new ValidationException($"StoryPoints must be between {ProjectVelocityCalculator.MinStoryPoints} and {ProjectVelocityCalculator.MaxStoryPoints}.");
+
+        var effectiveStatus = dto.Status ?? task.Status;
+        if (dto.CompletedAt.HasValue && effectiveStatus != WorkStatus.Done)
+            throw new ValidationException("CompletedAt can only be set when task status is Done.");
 
         int? resolvedParentFeatureId = null;
         if (!dto.ClearParentTask && dto.ParentTaskId is > 0 && dto.ParentTaskId != task.ParentTaskId)
@@ -1198,13 +1207,24 @@ public sealed class TaskService(
             await GateDoneTransitionAsync(db, taskId, oldStatus, newStatus, overrideReason: null, ct);
 
             task.Status = newStatus;
-            // Mirror ChangeStatusAsync's CompletedAt invariant so audit history stays consistent.
+            // Mirror ChangeStatusAsync's CompletedAt invariant unless caller supplied an explicit CompletedAt for Done.
             if (newStatus == WorkStatus.Done && oldStatus != WorkStatus.Done)
-                task.CompletedAt = DateTime.UtcNow;
+                task.CompletedAt = dto.CompletedAt.HasValue ? NormalizeCompletedAt(dto.CompletedAt.Value) : DateTime.UtcNow;
             else if (newStatus != WorkStatus.Done)
                 task.CompletedAt = null;
+            else if (dto.CompletedAt.HasValue)
+                task.CompletedAt = NormalizeCompletedAt(dto.CompletedAt.Value);
             changedFields.Add("Status");
             statusChanged = true;
+        }
+        else if (dto.CompletedAt.HasValue)
+        {
+            var normalizedCompletedAt = NormalizeCompletedAt(dto.CompletedAt.Value);
+            if (task.CompletedAt != normalizedCompletedAt)
+            {
+                task.CompletedAt = normalizedCompletedAt;
+                changedFields.Add("CompletedAt");
+            }
         }
 
         if (dto.Priority is not null && dto.Priority.Value != task.Priority)
@@ -1393,7 +1413,9 @@ public sealed class TaskService(
             SortOrder = dto.SortOrder ?? AllocateAppendSortOrder(maxSort),
             CompletionOrder = dto.CompletionOrder,
             StoryPoints = dto.StoryPoints ?? ProjectVelocityCalculator.MinStoryPoints,
-            CompletedAt = status == WorkStatus.Done ? DateTime.UtcNow : null
+            CompletedAt = status == WorkStatus.Done
+                ? (dto.CompletedAt.HasValue ? NormalizeCompletedAt(dto.CompletedAt.Value) : DateTime.UtcNow)
+                : null
         };
 
         // Atomic create + audit: the first save assigns task.Id (needed by the comment +
@@ -1443,6 +1465,10 @@ public sealed class TaskService(
             throw new ValidationException("ParentTaskId must be a positive task id.");
         if (dto.StoryPoints is < ProjectVelocityCalculator.MinStoryPoints or > ProjectVelocityCalculator.MaxStoryPoints)
             throw new ValidationException($"StoryPoints must be between {ProjectVelocityCalculator.MinStoryPoints} and {ProjectVelocityCalculator.MaxStoryPoints}.");
+
+        var effectiveStatus = dto.Status ?? WorkStatus.Backlog;
+        if (dto.CompletedAt.HasValue && effectiveStatus != WorkStatus.Done)
+            throw new ValidationException("CompletedAt can only be set when task status is Done.");
     }
 
     public async Task DeleteAsync(int taskId, string? actor, CancellationToken ct = default)

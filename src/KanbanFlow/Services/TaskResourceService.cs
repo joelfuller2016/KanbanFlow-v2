@@ -17,6 +17,14 @@ public interface ITaskResourceService
         Stream content,
         string? comment = null,
         string? actor = null,
+        bool isInline = false,
+        CancellationToken ct = default);
+
+    Task<TaskAttachment?> UpdateAttachmentAsync(
+        int attachmentId,
+        bool? isInline = null,
+        string? comment = null,
+        string? actor = null,
         CancellationToken ct = default);
 
     Task<bool> DeleteAttachmentAsync(
@@ -74,6 +82,7 @@ public sealed class TaskResourceService(
         Stream content,
         string? comment = null,
         string? actor = null,
+        bool isInline = false,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(content);
@@ -132,7 +141,7 @@ public sealed class TaskResourceService(
             ContentType = resolvedContentType,
             SizeBytes = sizeBytes,
             RelativePath = relativePath,
-            IsInline = false,
+            IsInline = isInline,
             Comment = string.IsNullOrWhiteSpace(comment) ? null : comment.Trim(),
             CreatedAt = DateTime.UtcNow
         };
@@ -148,6 +157,43 @@ public sealed class TaskResourceService(
             attachmentStorage.DeleteFileIfExists(relativePath);
             throw;
         }
+    }
+
+    public async Task<TaskAttachment?> UpdateAttachmentAsync(
+        int attachmentId,
+        bool? isInline = null,
+        string? comment = null,
+        string? actor = null,
+        CancellationToken ct = default)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+        var att = await db.TaskAttachments
+            .FirstOrDefaultAsync(a => a.Id == attachmentId, ct)
+            .ConfigureAwait(false);
+        if (att is null)
+            return null;
+
+        var changed = false;
+        if (isInline.HasValue && att.IsInline != isInline.Value)
+        {
+            att.IsInline = isInline.Value;
+            changed = true;
+        }
+
+        if (comment is not null)
+        {
+            var nextComment = string.IsNullOrWhiteSpace(comment) ? null : comment.Trim();
+            if (!string.Equals(att.Comment, nextComment, StringComparison.Ordinal))
+            {
+                att.Comment = nextComment;
+                changed = true;
+            }
+        }
+
+        if (changed)
+            await db.SaveChangesWithAuditAsync(NormalizeActor(actor), ct).ConfigureAwait(false);
+
+        return att;
     }
 
     public async Task<bool> DeleteAttachmentAsync(int attachmentId, string? actor = null, CancellationToken ct = default)

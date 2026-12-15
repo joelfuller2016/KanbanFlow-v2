@@ -3,6 +3,7 @@ using KanbanFlow.Data;
 using KanbanFlow.Models;
 using KanbanFlow.Services;
 using KanbanFlow.Services.Exports;
+using KanbanFlow.Services.ExternalSync;
 
 namespace KanbanFlow.Tests;
 
@@ -462,6 +463,90 @@ public sealed class ProjectPlanExportTests
         var pdfResult = await svc.ExportAsync(projectId, new ProjectPlanExportOptions(), generatePdf: true);
         Assert.NotNull(pdfResult?.PdfBytes);
         Assert.True(stubPdf.CalledWithPrintMode);
+    }
+
+    [Fact]
+    public async Task SystemMapLoader_And_ExportService_LoadFromManagedDocAssets_WhenLocalDocsRootIsNull()
+    {
+        using var factory = new SqliteTestFactory();
+        using var fixture = new TempMapFixture();
+        var storageRoot = Path.Combine(Path.GetTempPath(), $"kanbanflow-export-managed-{Guid.NewGuid():N}");
+        var storage = new ProjectDocAssetStorage(storageRoot);
+        int projectId;
+
+        try
+        {
+            await using (var db = factory.CreateDbContext())
+            {
+                var project = new Project
+                {
+                    Name = "Managed Map Export Test",
+                    Description = "No LocalDocsRootPath configured",
+                    LocalDocsRootPath = null
+                };
+                db.Projects.Add(project);
+                await db.SaveChangesAsync();
+                projectId = project.Id;
+
+                var feature = new Feature { ProjectId = projectId, Name = "Phase 1", SortOrder = 1 };
+                db.Features.Add(feature);
+                await db.SaveChangesAsync();
+
+                db.Tasks.Add(new TaskItem
+                {
+                    FeatureId = feature.Id,
+                    Name = "Task One",
+                    Status = WorkStatus.Todo,
+                    Priority = TaskPriority.High,
+                    SortOrder = 1
+                });
+                await db.SaveChangesAsync();
+            }
+
+            var svc = new ProjectPlanExportService(
+                factory,
+                new SystemMapLoader(storage),
+                new ProjectPlanReportBuilder(new MarkdownRenderer()),
+                new StubPdfRenderer());
+
+            var beforeCaps = await svc.GetCapabilitiesAsync(projectId);
+            Assert.NotNull(beforeCaps);
+            Assert.False(beforeCaps!.HasSystemMap);
+            Assert.Equal(0, beforeCaps.MainDiagramNodes);
+            Assert.Equal(0, beforeCaps.DbMigrationNodes);
+
+            await using (var mapStream = File.OpenRead(fixture.MapFilePath))
+            {
+                await storage.SaveAsync(projectId, "data/sample-map-data.js", mapStream);
+            }
+
+            var afterCaps = await svc.GetCapabilitiesAsync(projectId);
+            Assert.NotNull(afterCaps);
+            Assert.True(afterCaps!.HasSystemMap);
+            Assert.True(afterCaps.MainDiagramNodes > 0);
+            Assert.True(afterCaps.DbMigrationNodes > 0);
+
+            var export = await svc.ExportAsync(
+                projectId,
+                new ProjectPlanExportOptions
+                {
+                    DetailLevel = "full",
+                    IncludeSystemMapping = true,
+                    IncludeMainDiagram = true,
+                    IncludeDbMigrationDiagram = true,
+                    IncludeDiagramLegends = true
+                },
+                generatePdf: false);
+            Assert.NotNull(export);
+            Assert.Contains("<svg", export!.HtmlContent, StringComparison.Ordinal);
+            Assert.Contains("webapp-app-dev", export.HtmlContent, StringComparison.Ordinal);
+            Assert.Contains("db-cms-dev", export.HtmlContent, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(storageRoot))
+                Directory.Delete(storageRoot, recursive: true);
+        }
     }
 
     private sealed class StubPdfRenderer : IHeadlessPdfRenderer

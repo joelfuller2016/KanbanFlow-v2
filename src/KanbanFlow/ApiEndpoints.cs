@@ -909,26 +909,27 @@ public static class ApiEndpoints
 
             var comment = form["comment"].FirstOrDefault();
             var actor = form["actor"].FirstOrDefault();
+            var isInline = false;
+            var rawIsInline = form["isInline"].FirstOrDefault();
+            if (!string.IsNullOrWhiteSpace(rawIsInline))
+            {
+                var trimmedInline = rawIsInline.Trim();
+                if (string.Equals(trimmedInline, "1", StringComparison.Ordinal))
+                    isInline = true;
+                else if (string.Equals(trimmedInline, "0", StringComparison.Ordinal))
+                    isInline = false;
+                else if (bool.TryParse(trimmedInline, out var parsedInline))
+                    isInline = parsedInline;
+                else
+                    return Results.UnprocessableEntity(new { message = "isInline must be true or false." });
+            }
 
             try
             {
                 await using var stream = file.OpenReadStream();
                 var saved = await resourceSvc.UploadAttachmentAsync(
-                    taskId, file.FileName, file.ContentType, stream, comment, actor, ct);
-                return Results.Created($"/api/attachments/{saved.Id}", new
-                {
-                    saved.Id,
-                    saved.TaskItemId,
-                    saved.ExternalAttachmentId,
-                    saved.FileName,
-                    saved.ContentType,
-                    saved.SizeBytes,
-                    saved.IsInline,
-                    saved.Comment,
-                    saved.CreatedAt,
-                    Url = $"/api/attachments/{saved.Id}",
-                    DownloadUrl = $"/api/attachments/{saved.Id}?download=true"
-                });
+                    taskId, file.FileName, file.ContentType, stream, comment, actor, isInline, ct);
+                return Results.Created($"/api/attachments/{saved.Id}", MapTaskAttachmentResponse(saved));
             }
             catch (Services.TaskNotFoundException)
             {
@@ -951,6 +952,19 @@ public static class ApiEndpoints
             return deleted
                 ? Results.NoContent()
                 : Results.NotFound(new { message = $"Attachment {id} not found." });
+        });
+
+        // PATCH /api/attachments/{id} — update attachment metadata (e.g. IsInline / Comment)
+        app.MapPatch("/api/attachments/{id:int}", async (
+            int id,
+            UpdateAttachmentDto dto,
+            [Microsoft.AspNetCore.Mvc.FromServices] Services.ITaskResourceService resourceSvc,
+            CancellationToken ct) =>
+        {
+            var updated = await resourceSvc.UpdateAttachmentAsync(id, dto.IsInline, dto.Comment, dto.Actor, ct);
+            return updated is null
+                ? Results.NotFound(new { message = $"Attachment {id} not found." })
+                : Results.Ok(MapTaskAttachmentResponse(updated));
         });
 
         // GET /api/tasks/{taskId}/documents — list wiki docs linked directly to this task
@@ -1352,7 +1366,181 @@ public static class ApiEndpoints
             return Results.NoContent();
         });
 
-        // GET /api/projects/{projectId}/docs/assets/{*relativePath} — serve safe local docs assets under LocalDocsRootPath
+        // GET /api/projects/{projectId}/docs/assets — list uploaded managed documentation assets for a project
+        app.MapGet("/api/projects/{projectId:int}/docs/assets", async (
+            int projectId,
+            HttpContext http,
+            AppDbContext db,
+            CancellationToken ct) =>
+        {
+            var projectExists = await db.Projects.AsNoTracking().AnyAsync(p => p.Id == projectId, ct);
+            if (!projectExists)
+                return Results.NotFound(new { message = $"Project {projectId} not found." });
+
+            var managedAssets = http.RequestServices.GetService<Services.ExternalSync.ProjectDocAssetStorage>();
+            var assets = managedAssets is null ? [] : managedAssets.ListAssets(projectId);
+            return Results.Ok(new
+            {
+                ProjectId = projectId,
+                Items = assets.Select(a => MapProjectDocAssetResponse(projectId, a))
+            });
+        });
+
+        // POST /api/projects/{projectId}/docs/assets — upload a managed documentation asset (multipart form-data)
+        app.MapPost("/api/projects/{projectId:int}/docs/assets", async (
+            int projectId,
+            HttpRequest httpRequest,
+            AppDbContext db,
+            CancellationToken ct) =>
+        {
+            var projectExists = await db.Projects.AsNoTracking().AnyAsync(p => p.Id == projectId, ct);
+            if (!projectExists)
+                return Results.NotFound(new { message = $"Project {projectId} not found." });
+
+            var managedAssets = httpRequest.HttpContext.RequestServices.GetService<Services.ExternalSync.ProjectDocAssetStorage>();
+            if (managedAssets is null)
+                return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+
+            if (!httpRequest.HasFormContentType)
+                return Results.UnprocessableEntity(new { message = "Multipart form-data with a 'file' field is required." });
+
+            IFormCollection form;
+            try
+            {
+                form = await httpRequest.ReadFormAsync(ct);
+            }
+            catch (Exception ex) when (ex is InvalidDataException or BadHttpRequestException or IOException && !ct.IsCancellationRequested)
+            {
+                return Results.BadRequest(new { message = "Malformed multipart form upload." });
+            }
+
+            var file = form.Files.GetFile("file") ?? form.Files.FirstOrDefault();
+            if (file is null || file.Length <= 0)
+                return Results.UnprocessableEntity(new { message = "A non-empty file upload is required." });
+
+            var rawRelPath = form["relativePath"].FirstOrDefault();
+            var targetRelPath = string.IsNullOrWhiteSpace(rawRelPath)
+                ? Path.GetFileName(file.FileName?.Trim() ?? string.Empty)
+                : rawRelPath.Trim();
+
+            var actor = NormalizeDocAssetActor(
+                form["actor"].FirstOrDefault() ?? httpRequest.Headers["X-KanbanFlow-Actor"].FirstOrDefault());
+
+            try
+            {
+                await using var stream = file.OpenReadStream();
+                var saved = await managedAssets.SaveAsync(projectId, targetRelPath, stream, ct);
+                await RecordDocAssetAuditAsync(
+                    db, projectId, actor, "ProjectDocAssetUploaded",
+                    new { saved.RelativePath, saved.SizeBytes, saved.ContentType },
+                    $"Uploaded project doc asset '{saved.RelativePath}'", ct);
+
+                var payload = MapProjectDocAssetResponse(projectId, saved);
+                return Results.Created(Services.ExternalSync.ProjectDocAssetStorage.BuildAssetUrl(projectId, saved.RelativePath), payload);
+            }
+            catch (Services.ValidationException ex)
+            {
+                return Results.UnprocessableEntity(new { message = ex.Message });
+            }
+        }).DisableAntiforgery();
+
+        // PUT /api/projects/{projectId}/docs/assets/{*relativePath} — upload or overwrite a managed asset at a fixed relative path
+        app.MapPut("/api/projects/{projectId:int}/docs/assets/{*relativePath}", async (
+            int projectId,
+            string? relativePath,
+            HttpRequest httpRequest,
+            AppDbContext db,
+            CancellationToken ct) =>
+        {
+            if (!Services.ExternalSync.ProjectDocAssetStorage.TryNormalizeRelativePath(relativePath, out var normalizedRel, out var pathError))
+                return Results.BadRequest(new { message = pathError });
+
+            var projectExists = await db.Projects.AsNoTracking().AnyAsync(p => p.Id == projectId, ct);
+            if (!projectExists)
+                return Results.NotFound(new { message = $"Project {projectId} not found." });
+
+            var managedAssets = httpRequest.HttpContext.RequestServices.GetService<Services.ExternalSync.ProjectDocAssetStorage>();
+            if (managedAssets is null)
+                return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+
+            string? actorHeader = httpRequest.Headers["X-KanbanFlow-Actor"].FirstOrDefault();
+            try
+            {
+                Services.ExternalSync.ProjectDocAssetInfo saved;
+                string actor;
+
+                if (httpRequest.HasFormContentType)
+                {
+                    IFormCollection form;
+                    try
+                    {
+                        form = await httpRequest.ReadFormAsync(ct);
+                    }
+                    catch (Exception ex) when (ex is InvalidDataException or BadHttpRequestException or IOException && !ct.IsCancellationRequested)
+                    {
+                        return Results.BadRequest(new { message = "Malformed multipart form upload." });
+                    }
+
+                    var file = form.Files.GetFile("file") ?? form.Files.FirstOrDefault();
+                    if (file is null || file.Length <= 0)
+                        return Results.UnprocessableEntity(new { message = "A non-empty file upload is required." });
+
+                    actor = NormalizeDocAssetActor(form["actor"].FirstOrDefault() ?? actorHeader);
+                    await using var stream = file.OpenReadStream();
+                    saved = await managedAssets.SaveAsync(projectId, normalizedRel, stream, ct);
+                }
+                else
+                {
+                    actor = NormalizeDocAssetActor(actorHeader);
+                    saved = await managedAssets.SaveAsync(projectId, normalizedRel, httpRequest.Body, ct);
+                }
+
+                await RecordDocAssetAuditAsync(
+                    db, projectId, actor, "ProjectDocAssetUploaded",
+                    new { saved.RelativePath, saved.SizeBytes, saved.ContentType },
+                    $"Uploaded project doc asset '{saved.RelativePath}'", ct);
+
+                return Results.Ok(MapProjectDocAssetResponse(projectId, saved));
+            }
+            catch (Services.ValidationException ex)
+            {
+                return Results.UnprocessableEntity(new { message = ex.Message });
+            }
+        }).DisableAntiforgery();
+
+        // DELETE /api/projects/{projectId}/docs/assets/{*relativePath} — delete a managed documentation asset
+        app.MapDelete("/api/projects/{projectId:int}/docs/assets/{*relativePath}", async (
+            int projectId,
+            string? relativePath,
+            string? actor,
+            HttpContext http,
+            AppDbContext db,
+            CancellationToken ct) =>
+        {
+            if (!Services.ExternalSync.ProjectDocAssetStorage.TryNormalizeRelativePath(relativePath, out var normalizedRel, out var pathError))
+                return Results.BadRequest(new { message = pathError });
+
+            var projectExists = await db.Projects.AsNoTracking().AnyAsync(p => p.Id == projectId, ct);
+            if (!projectExists)
+                return Results.NotFound(new { message = $"Project {projectId} not found." });
+
+            var managedAssets = http.RequestServices.GetService<Services.ExternalSync.ProjectDocAssetStorage>();
+            if (managedAssets is null)
+                return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+
+            if (!managedAssets.DeleteAsset(projectId, normalizedRel))
+                return Results.NotFound(new { message = "Asset file not found." });
+
+            var resolvedActor = NormalizeDocAssetActor(actor ?? http.Request.Headers["X-KanbanFlow-Actor"].FirstOrDefault());
+            await RecordDocAssetAuditAsync(
+                db, projectId, resolvedActor, "ProjectDocAssetDeleted",
+                new { RelativePath = normalizedRel },
+                $"Deleted project doc asset '{normalizedRel}'", ct);
+
+            return Results.NoContent();
+        });
+
+        // GET /api/projects/{projectId}/docs/assets/{*relativePath} — serve managed docs assets first, falling back to LocalDocsRootPath
         app.MapGet("/api/projects/{projectId:int}/docs/assets/{*relativePath}", async (
             int projectId,
             string? relativePath,
@@ -1361,24 +1549,14 @@ public static class ApiEndpoints
             AppDbContext db,
             CancellationToken ct) =>
         {
-            if (string.IsNullOrWhiteSpace(relativePath)
-                || relativePath.Contains('\0')
-                || relativePath.Contains(':')
-                || relativePath.StartsWith('/')
-                || relativePath.StartsWith('\\'))
-            {
-                return Results.BadRequest(new { message = "Invalid asset path." });
-            }
+            if (!Services.ExternalSync.ProjectDocAssetStorage.TryNormalizeRelativePath(relativePath, out var normalizedRel, out var pathError))
+                return Results.BadRequest(new { message = pathError });
 
-            var rawSegments = relativePath.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries);
-            if (rawSegments.Length == 0 || rawSegments.Any(seg =>
+            var managedAssets = http.RequestServices.GetService<Services.ExternalSync.ProjectDocAssetStorage>();
+            if (managedAssets is not null
+                && managedAssets.TryResolveExistingFile(projectId, normalizedRel, out var managedFullPath, out var managedContentType, out var managedDownloadOnly))
             {
-                if (seg is "." or "..") return true;
-                var unescaped = Uri.UnescapeDataString(seg);
-                return unescaped is "." or ".." || unescaped.Contains('/') || unescaped.Contains('\\') || unescaped.Contains('\0');
-            }))
-            {
-                return Results.BadRequest(new { message = "Invalid asset path." });
+                return BuildWikiAssetFileResult(http, managedFullPath, managedContentType, managedDownloadOnly);
             }
 
             var docsRoot = await db.Projects
@@ -1390,65 +1568,54 @@ public static class ApiEndpoints
             if (string.IsNullOrWhiteSpace(docsRoot) || !Directory.Exists(docsRoot))
                 return Results.NotFound(new { message = "Local documentation assets root is not configured for this project." });
 
-            if (!TryResolveRealPath(docsRoot, out var realDocsRoot))
+            if (!Services.ExternalSync.ProjectDocAssetStorage.TryResolveRealPath(docsRoot, out var realDocsRoot))
                 return Results.NotFound(new { message = "Local documentation assets root could not be resolved." });
 
             var (hasAllowedRootConfig, allowedRoots) = GetConfiguredAllowedDocsRoots(config);
-            if (hasAllowedRootConfig && !allowedRoots.Any(r => IsWithinDirectory(realDocsRoot, r)))
+            if (hasAllowedRootConfig && !allowedRoots.Any(r => Services.ExternalSync.ProjectDocAssetStorage.IsWithinDirectory(realDocsRoot, r, allowEqual: true)))
                 return Results.NotFound(new { message = "Local documentation assets root is outside allowed directories." });
 
             var rootWithSep = Path.GetFullPath(docsRoot)
                 .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
                 + Path.DirectorySeparatorChar;
 
-            var normalizedRelative = relativePath.Replace('/', Path.DirectorySeparatorChar);
+            var osRelative = normalizedRel.Replace('/', Path.DirectorySeparatorChar);
             string fullPath;
             try
             {
-                fullPath = Path.GetFullPath(Path.Combine(rootWithSep, normalizedRelative));
+                fullPath = Path.GetFullPath(Path.Combine(rootWithSep, osRelative));
             }
             catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
             {
                 return Results.BadRequest(new { message = "Invalid asset path." });
             }
 
-            if (!IsWithinDirectory(fullPath, Path.GetFullPath(docsRoot).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
+            if (!Services.ExternalSync.ProjectDocAssetStorage.IsWithinDirectory(fullPath, docsRoot)
                 || !File.Exists(fullPath))
                 return Results.NotFound(new { message = "Asset file not found." });
 
-            if (!TryResolveRealPath(fullPath, out var realFilePath)
+            if (!Services.ExternalSync.ProjectDocAssetStorage.TryResolveRealPath(fullPath, out var realFilePath)
                 || string.Equals(realFilePath, realDocsRoot, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)
-                || !IsWithinDirectory(realFilePath, realDocsRoot)
+                || !Services.ExternalSync.ProjectDocAssetStorage.IsWithinDirectory(realFilePath, realDocsRoot)
                 || !File.Exists(realFilePath))
                 return Results.NotFound(new { message = "Asset file not found." });
 
-            if (!TryResolveWikiAssetContentType(realFilePath, out var contentType, out var downloadOnly))
+            if (!Services.ExternalSync.ProjectDocAssetStorage.TryResolveAllowedContentType(realFilePath, out var contentType, out var downloadOnly))
                 return Results.NotFound(new { message = "Asset file type is not permitted." });
 
-            http.Response.Headers.CacheControl = "private, max-age=60";
-            http.Response.Headers["X-Content-Type-Options"] = "nosniff";
-            if (contentType.StartsWith("text/html", StringComparison.OrdinalIgnoreCase))
-            {
-                http.Response.Headers["Content-Security-Policy"] =
-                    "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'";
-            }
-
-            return Results.File(
-                realFilePath,
-                contentType: contentType,
-                fileDownloadName: downloadOnly ? Path.GetFileName(realFilePath) : null,
-                enableRangeProcessing: true);
+            return BuildWikiAssetFileResult(http, realFilePath, contentType, downloadOnly);
         });
 
         // DELETE /api/projects/{id} — FK-safe, audited cascade delete.
         // Routes through ITaskService.DeleteProjectAsync so the leaf-first child cleanup
         // and the ProjectDeleted audit event are produced identically for REST and the
         // Blazor UI (#155). Mirrors the task-delete endpoint's exception mapping.
-        app.MapDelete("/api/projects/{id:int}", async (int id, Services.ITaskService taskSvc, CancellationToken ct) =>
+        app.MapDelete("/api/projects/{id:int}", async (int id, HttpContext http, Services.ITaskService taskSvc, CancellationToken ct) =>
         {
             try
             {
                 await taskSvc.DeleteProjectAsync(id, actor: null, ct);
+                http.RequestServices.GetService<Services.ExternalSync.ProjectDocAssetStorage>()?.DeleteProjectDirectoryIfExists(id);
                 return Results.NoContent();
             }
             catch (Services.ProjectNotFoundException)
@@ -2834,7 +3001,8 @@ public static class ApiEndpoints
                     SortOrder: dto.SortOrder,
                     CompletionOrder: dto.CompletionOrder,
                     ParentTaskId: dto.ParentTaskId,
-                    StoryPoints: dto.StoryPoints);
+                    StoryPoints: dto.StoryPoints,
+                    CompletedAt: dto.CompletedAt);
                 var task = await taskSvc.CreateAsync(create, dto.Actor, ct);
 
                 return Results.Created($"/api/tasks/{task.Id}", new
@@ -3049,7 +3217,8 @@ public static class ApiEndpoints
                     ParentTaskId: dto.ParentTaskId,
                     ClearParentTask: dto.ClearParentTask,
                     StoryPoints: dto.StoryPoints,
-                    ClearStoryPoints: dto.ClearStoryPoints);
+                    ClearStoryPoints: dto.ClearStoryPoints,
+                    CompletedAt: dto.CompletedAt);
                 var task = await taskSvc.UpdateAsync(id, update, dto.Actor, ct);
 
                 return Results.Ok(new
@@ -5100,7 +5269,7 @@ public static class ApiEndpoints
             return false;
         }
 
-        if (!TryResolveRealPath(fullPath, out var realPath))
+        if (!Services.ExternalSync.ProjectDocAssetStorage.TryResolveRealPath(fullPath, out var realPath))
         {
             error = "LocalDocsRootPath could not be resolved.";
             return false;
@@ -5114,7 +5283,7 @@ public static class ApiEndpoints
         }
 
         var (hasAllowedRootConfig, allowedRoots) = GetConfiguredAllowedDocsRoots(config);
-        if (hasAllowedRootConfig && !allowedRoots.Any(r => IsWithinDirectory(realPath, r)))
+        if (hasAllowedRootConfig && !allowedRoots.Any(r => Services.ExternalSync.ProjectDocAssetStorage.IsWithinDirectory(realPath, r, allowEqual: true)))
         {
             error = "LocalDocsRootPath must be inside a configured allowed root directory.";
             return false;
@@ -5149,159 +5318,88 @@ public static class ApiEndpoints
         var resolved = new List<string>();
         foreach (var entry in rawEntries)
         {
-            if (Directory.Exists(entry) && TryResolveRealPath(entry, out var realEntry))
+            if (Directory.Exists(entry) && Services.ExternalSync.ProjectDocAssetStorage.TryResolveRealPath(entry, out var realEntry))
                 resolved.Add(realEntry);
         }
 
         return (true, resolved);
     }
 
-    private static bool IsWithinDirectory(string candidatePath, string rootPath)
+    private static IResult BuildWikiAssetFileResult(
+        HttpContext http,
+        string realFilePath,
+        string contentType,
+        bool downloadOnly)
     {
-        var comparison = OperatingSystem.IsWindows()
-            ? StringComparison.OrdinalIgnoreCase
-            : StringComparison.Ordinal;
+        http.Response.Headers.CacheControl = "private, max-age=60";
+        http.Response.Headers["X-Content-Type-Options"] = "nosniff";
+        if (contentType.StartsWith("text/html", StringComparison.OrdinalIgnoreCase))
+        {
+            http.Response.Headers["Content-Security-Policy"] =
+                "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'";
+        }
 
-        var normalizedCandidate = candidatePath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        var normalizedRoot = rootPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-
-        if (string.Equals(normalizedCandidate, normalizedRoot, comparison))
-            return true;
-
-        var rootPrefix = normalizedRoot + Path.DirectorySeparatorChar;
-        return normalizedCandidate.StartsWith(rootPrefix, comparison);
+        return Results.File(
+            realFilePath,
+            contentType: contentType,
+            fileDownloadName: downloadOnly ? Path.GetFileName(realFilePath) : null,
+            enableRangeProcessing: true);
     }
 
-    private static bool TryResolveRealPath(string path, out string realPath)
+    private static object MapTaskAttachmentResponse(TaskAttachment a)
     {
-        realPath = string.Empty;
-        try
+        var isLink = Services.TaskResourceService.IsLinkAttachment(a);
+        return new
         {
-            var fullPath = Path.GetFullPath(path);
-            var root = Path.GetPathRoot(fullPath);
-            if (string.IsNullOrEmpty(root))
-                return false;
-
-            var remainder = fullPath[root.Length..];
-            var segments = remainder.Split(
-                [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
-                StringSplitOptions.RemoveEmptyEntries);
-
-            var current = root;
-            foreach (var segment in segments)
-            {
-                current = Path.Combine(current, segment);
-                if (Directory.Exists(current))
-                {
-                    var target = new DirectoryInfo(current).ResolveLinkTarget(returnFinalTarget: true);
-                    if (target is not null)
-                        current = Path.GetFullPath(target.FullName);
-                }
-                else if (File.Exists(current))
-                {
-                    var target = new FileInfo(current).ResolveLinkTarget(returnFinalTarget: true);
-                    if (target is not null)
-                        current = Path.GetFullPath(target.FullName);
-                }
-            }
-
-            var currentRoot = Path.GetPathRoot(current);
-            if (!string.IsNullOrEmpty(currentRoot) && !string.Equals(current, currentRoot, StringComparison.OrdinalIgnoreCase))
-                current = current.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-
-            realPath = current;
-            return true;
-        }
-        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException or IOException or UnauthorizedAccessException)
-        {
-            return false;
-        }
+            a.Id,
+            a.TaskItemId,
+            a.ExternalAttachmentId,
+            a.FileName,
+            a.ContentType,
+            a.SizeBytes,
+            a.SourceUrl,
+            IsLink = isLink,
+            a.IsInline,
+            a.Comment,
+            a.CreatedAt,
+            Url = isLink ? a.SourceUrl : $"/api/attachments/{a.Id}",
+            DownloadUrl = isLink ? null : $"/api/attachments/{a.Id}?download=true"
+        };
     }
 
-    private static bool TryResolveWikiAssetContentType(string fullPath, out string contentType, out bool downloadOnly)
+    private static object MapProjectDocAssetResponse(int projectId, Services.ExternalSync.ProjectDocAssetInfo info) => new
     {
-        downloadOnly = false;
-        var extension = Path.GetExtension(fullPath);
-        if (string.IsNullOrEmpty(extension))
-        {
-            var fileName = Path.GetFileName(fullPath);
-            if (string.Equals(fileName, "SHA256SUMS", StringComparison.OrdinalIgnoreCase))
-            {
-                contentType = "text/plain; charset=utf-8";
-                return true;
-            }
-            contentType = string.Empty;
-            return false;
-        }
+        ProjectId = projectId,
+        info.RelativePath,
+        info.SizeBytes,
+        info.ContentType,
+        info.UpdatedAtUtc,
+        Url = Services.ExternalSync.ProjectDocAssetStorage.BuildAssetUrl(projectId, info.RelativePath)
+    };
 
-        switch (extension.ToLowerInvariant())
+    private static string NormalizeDocAssetActor(string? actor) =>
+        string.IsNullOrWhiteSpace(actor) ? "api" : actor.Trim();
+
+    private static async Task RecordDocAssetAuditAsync(
+        AppDbContext db,
+        int projectId,
+        string actor,
+        string eventType,
+        object afterPayload,
+        string message,
+        CancellationToken ct)
+    {
+        db.ActivityEvents.Add(new ActivityEvent
         {
-            case ".png":
-                contentType = "image/png";
-                return true;
-            case ".jpg":
-            case ".jpeg":
-                contentType = "image/jpeg";
-                return true;
-            case ".gif":
-                contentType = "image/gif";
-                return true;
-            case ".webp":
-                contentType = "image/webp";
-                return true;
-            case ".pdf":
-                contentType = "application/pdf";
-                return true;
-            case ".html":
-            case ".htm":
-                contentType = "text/html; charset=utf-8";
-                return true;
-            case ".json":
-                contentType = "application/json; charset=utf-8";
-                return true;
-            case ".txt":
-            case ".md":
-            case ".tsv":
-            case ".csv":
-            case ".jsonl":
-            case ".log":
-            case ".ps1":
-            case ".cs":
-            case ".cshtml":
-            case ".sql":
-            case ".yml":
-            case ".yaml":
-            case ".xml":
-            case ".js":
-            case ".css":
-            case ".rpt":
-            case ".rdl":
-                contentType = "text/plain; charset=utf-8";
-                return true;
-            case ".eml":
-                contentType = "message/rfc822";
-                downloadOnly = true;
-                return true;
-            case ".docx":
-                contentType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-                downloadOnly = true;
-                return true;
-            case ".xlsx":
-                contentType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
-                downloadOnly = true;
-                return true;
-            case ".pptx":
-                contentType = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
-                downloadOnly = true;
-                return true;
-            case ".svg":
-                contentType = "application/octet-stream";
-                downloadOnly = true;
-                return true;
-            default:
-                contentType = string.Empty;
-                return false;
-        }
+            ProjectId = projectId,
+            EntityType = "Project",
+            EntityId = projectId,
+            Actor = actor,
+            EventType = eventType,
+            AfterJson = System.Text.Json.JsonSerializer.Serialize(afterPayload),
+            Message = message
+        });
+        await db.SaveChangesWithAuditAsync(actor, ct);
     }
 }
 
@@ -5356,7 +5454,13 @@ public record TaskDto(
     int? ParentTaskId = null,
     bool ClearParentTask = false,
     int? StoryPoints = null,
-    bool ClearStoryPoints = false);
+    bool ClearStoryPoints = false,
+    DateTime? CompletedAt = null);
+
+public sealed record UpdateAttachmentDto(
+    bool? IsInline = null,
+    string? Comment = null,
+    string? Actor = null);
 
 public sealed record LinkTaskDocumentDto(
     int? DocumentId = null,

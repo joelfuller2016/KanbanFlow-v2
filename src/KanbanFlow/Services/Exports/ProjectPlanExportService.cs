@@ -26,7 +26,7 @@ public sealed class ProjectPlanExportService(
         if (project is null)
             return null;
 
-        var mapInfo = await mapLoader.InspectAvailabilityAsync(project.LocalDocsRootPath, ct);
+        var mapInfo = await mapLoader.InspectAvailabilityAsync(project.Id, project.LocalDocsRootPath, ct);
         var (pdfAvailable, pdfEngine) = pdfRenderer.DetectBrowserEngine();
 
         return new ProjectPlanExportCapabilities(
@@ -70,7 +70,7 @@ public sealed class ProjectPlanExportService(
         SystemMapData? mapData = null;
         if (options.IncludeSystemMapping)
         {
-            mapData = await mapLoader.LoadFromProjectRootAsync(project.LocalDocsRootPath, ct);
+            mapData = await mapLoader.LoadFromProjectRootAsync(project.Id, project.LocalDocsRootPath, ct);
         }
 
         var htmlOptions = generatePdf ? options with { PrintMode = true } : options;

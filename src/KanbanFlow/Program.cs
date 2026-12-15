@@ -68,10 +68,11 @@ builder.Services.AddScoped<IExternalWorkItemService, ExternalWorkItemService>();
 // External issue/board synchronization (pull-only daily/manual sync; local-only tasks never pushed).
 var syncBackgroundEnabled = builder.Configuration.GetValue<bool?>("Sync:BackgroundEnabled") ?? true;
 builder.Services.AddSingleton(new ProjectSyncOptions(EnableBackgroundSchedule: syncBackgroundEnabled));
-builder.Services.AddSingleton(new TaskAttachmentStorage(
-    Path.Combine(
-        Path.GetDirectoryName(dbResolution.Path) is { Length: > 0 } dbDir ? dbDir : AppContext.BaseDirectory,
-        "attachments")));
+var attachmentsRoot = Path.Combine(
+    Path.GetDirectoryName(dbResolution.Path) is { Length: > 0 } dbDir ? dbDir : AppContext.BaseDirectory,
+    "attachments");
+builder.Services.AddSingleton(new TaskAttachmentStorage(attachmentsRoot));
+builder.Services.AddSingleton(new ProjectDocAssetStorage(attachmentsRoot));
 builder.Services.AddScoped<ITaskResourceService, TaskResourceService>();
 builder.Services.AddScoped<IExternalTrackerClient, AzureDevOpsTrackerClient>();
 builder.Services.AddScoped<IExternalTrackerClient, GitHubTrackerClient>();
