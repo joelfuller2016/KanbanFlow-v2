@@ -133,7 +133,7 @@ const tools = [
   },
   {
     name: "claim_task",
-    description: "Claim a task for an AI/human actor. Returns a conflict if another actor already owns the claim.",
+    description: "Claim a task for an AI or human actor, or renew your own claim. Another actor's fresh claim conflicts; after the configured TTL, takeover is audited as TaskClaimStolen.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1789,8 +1789,8 @@ function optionalCommentType(args) {
 
 function auditHeaderActor(actor) {
   const value = typeof actor === "string" ? actor.trim() : "";
-  // Fetch headers are ByteStrings and reject controls. Keep the full authored actor in JSON.
-  return value && !/[\x00-\x1f\x7f-\x9f\u0100-\uffff]/.test(value) ? value : "mcp-agent";
+  // Kestrel expects printable ASCII in this header. Keep the full authored actor in JSON.
+  return value && /^[\x20-\x7e]+$/.test(value) ? value : "mcp-agent";
 }
 
 async function restJson(path, options = {}) {
