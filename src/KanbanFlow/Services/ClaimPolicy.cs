@@ -193,6 +193,33 @@ public static class ClaimPolicy
     }
 
     /// <summary>
+    /// Returns <c>true</c> when a claim has a non-blank holder AND is not stale at <paramref name="now"/>.
+    /// </summary>
+    public static bool IsActiveClaim(string? claimedBy, DateTime? claimedAt, DateTime now, TimeSpan ttl) =>
+        !string.IsNullOrWhiteSpace(claimedBy) && !IsStale(claimedBy, claimedAt, now, ttl);
+
+    /// <summary>
+    /// Resolves who is currently actively working on a task: the active claimant when the claim lease
+    /// is fresh, else the assigned owner when the task is <see cref="WorkStatus.InProgress"/>, else <c>null</c>.
+    /// </summary>
+    public static string? ResolveActiveWorker(
+        Models.WorkStatus status,
+        string? assignee,
+        string? claimedBy,
+        DateTime? claimedAt,
+        DateTime now,
+        TimeSpan ttl)
+    {
+        if (IsActiveClaim(claimedBy, claimedAt, now, ttl))
+            return claimedBy!.Trim();
+
+        if (status == Models.WorkStatus.InProgress && !string.IsNullOrWhiteSpace(assignee))
+            return assignee.Trim();
+
+        return null;
+    }
+
+    /// <summary>
     /// The instant before which a claim is considered stale — the cutoff for a
     /// <c>WHERE ClaimedAt &lt; @cutoff</c> predicate in a conditional update.
     /// </summary>

@@ -60,6 +60,7 @@ builder.Services.AddScoped<ITaskService>(sp =>
     var ttlSetting = sp.GetRequiredService<ClaimTtlSetting>();
     return new TaskService(factory, ttlSetting.Value);
 });
+builder.Services.AddScoped<ITaskQueryService, TaskQueryService>();
 // Dependency graph mutations (#414): cycle validation and insertion share one transaction.
 builder.Services.AddScoped<ITaskDependencyService, TaskDependencyService>();
 // Durable GitHub issue identity + resumable outbound-create journal (#336). GitHub I/O remains in

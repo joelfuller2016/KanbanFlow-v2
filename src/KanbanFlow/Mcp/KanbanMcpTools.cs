@@ -362,7 +362,7 @@ public static class KanbanMcpTools
             .ThenBy(t => t.Id)
             .Select(t => new TaskNode(
                 t.Id, t.FeatureId, t.Name, t.Status.ToString(), t.Priority.ToString(),
-                t.Assignee, t.ClaimedBy, t.ExecutiveSummary))
+                t.Assignee, t.ClaimedBy, t.ExecutiveSummary, t.ClaimedAt))
             .ToList();
 
         var scopeKey = projectId.ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -639,7 +639,139 @@ public static class KanbanMcpTools
             task.CompletionOrder,
             task.ParentTaskId,
             task.StoryPoints,
-            task.ExecutiveSummary);
+            task.ExecutiveSummary,
+            task.ClaimedAt);
+    }
+
+    [McpServerTool(Name = "query_tasks")]
+    [Description("Query and filter tasks across ALL projects or scoped project(s)/feature(s). Filter by assignee, claimedBy, worker (matches assignee OR active claim), status(es), priority(ies), blocked state, unassigned/claimed/activeWork flags, externalNumber/provider/repo (for Fleet), or free-text q. Returns matching items plus status/priority/worker summary counts.")]
+    public static async Task<TaskQueryResult> QueryTasks(
+        ITaskQueryService queryService,
+        [Description("Optional single project id to scope the query. Omit to query across all projects.")] int? projectId = null,
+        [Description("Optional comma-separated project ids (e.g. '7,11') to scope across multiple projects.")] string? projectIds = null,
+        [Description("Optional feature id filter (includes nested sub-features by default).")] int? featureId = null,
+        [Description("Include nested child features when featureId is set (default true).")] bool includeSubfeatures = true,
+        [Description("Optional parent task id to list nested child subtasks under that task.")] int? parentTaskId = null,
+        [Description("Include nested subtasks (default true). Set false for top-level board tasks only.")] bool includeSubtasks = true,
+        [Description("Optional filter over Assignee (case-insensitive substring unless exactMatch=true; pass 'unassigned' for unassigned tasks).")] string? assignee = null,
+        [Description("Optional filter over active ClaimedBy holder (case-insensitive).")] string? claimedBy = null,
+        [Description("Optional filter matching EITHER Assignee OR active ClaimedBy (case-insensitive). Ideal for finding everything assigned to or worked by one person/AI session.")] string? worker = null,
+        [Description("Set true for case-insensitive exact match on assignee/claimedBy/worker instead of substring match.")] bool exactMatch = false,
+        [Description("True to return only unassigned tasks; false to return only assigned tasks.")] bool? unassignedOnly = null,
+        [Description("True to return only tasks with an active claim (or any claim when includeStaleClaims=true); false for unclaimed.")] bool? claimedOnly = null,
+        [Description("True to return only tasks being actively worked (fresh claim OR InProgress status).")] bool? activeWorkOnly = null,
+        [Description("Include expired/stale claims when evaluating claimedBy/worker/claimedOnly (default false).")] bool includeStaleClaims = false,
+        [Description("Optional status or comma-separated statuses: Backlog, Todo, InProgress, Review, Done.")] string? status = null,
+        [Description("Set true to exclude Done tasks.")] bool excludeDone = false,
+        [Description("Optional priority or comma-separated priorities: Low, Medium, High, Critical.")] string? priority = null,
+        [Description("True for dependency-blocked tasks only; false for ready/unblocked tasks only.")] bool? isBlocked = null,
+        [Description("True for tasks linked to an external GitHub/Azure work item; false for unlinked local tasks.")] bool? hasExternalLink = null,
+        [Description("Optional external provider filter (e.g. 'GitHub', 'AzureDevOps').")] string? externalProvider = null,
+        [Description("Optional external GitHub/Azure issue or PR number to match (for Fleet card joins).")] int? externalNumber = null,
+        [Description("Optional external repo filter ('owner/repo' or 'repo').")] string? externalRepo = null,
+        [Description("Optional free-text search across task name, executiveSummary, description, feature, project, assignee, and claimedBy.")] string? q = null,
+        [Description("Set true to include full markdown description on each result (default false to keep payloads compact).")] bool includeDescription = false,
+        [Description("Optional sort field: updatedAt (default), createdAt, priority, status, completionOrder, sortOrder, name, id, claimedAt.")] string? sortBy = null,
+        [Description("Optional sort direction: asc or desc.")] string? sortDir = null,
+        [Description("Maximum tasks to return (default 100, clamped 1-500).")] int limit = 100,
+        [Description("Offset for paging (default 0).")] int offset = 0,
+        CancellationToken cancellationToken = default)
+    {
+        List<int>? parsedProjectIds = null;
+        if (!string.IsNullOrWhiteSpace(projectIds))
+        {
+            parsedProjectIds = [];
+            foreach (var token in projectIds.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (!int.TryParse(token, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var parsed) || parsed <= 0)
+                    throw new McpException($"Invalid projectIds entry '{token}'. Expected positive integers.");
+                if (!parsedProjectIds.Contains(parsed))
+                    parsedProjectIds.Add(parsed);
+            }
+        }
+
+        List<WorkStatus>? parsedStatuses = null;
+        if (!string.IsNullOrWhiteSpace(status))
+        {
+            parsedStatuses = [];
+            foreach (var token in status.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (!Enum.TryParse<WorkStatus>(token, ignoreCase: true, out var parsed) || !Enum.IsDefined(parsed))
+                    throw new McpException($"Invalid status '{token}'. Valid values: {string.Join(", ", Enum.GetNames<WorkStatus>())}.");
+                if (!parsedStatuses.Contains(parsed))
+                    parsedStatuses.Add(parsed);
+            }
+        }
+
+        List<TaskPriority>? parsedPriorities = null;
+        if (!string.IsNullOrWhiteSpace(priority))
+        {
+            parsedPriorities = [];
+            foreach (var token in priority.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (!Enum.TryParse<TaskPriority>(token, ignoreCase: true, out var parsed) || !Enum.IsDefined(parsed))
+                    throw new McpException($"Invalid priority '{token}'. Valid values: {string.Join(", ", Enum.GetNames<TaskPriority>())}.");
+                if (!parsedPriorities.Contains(parsed))
+                    parsedPriorities.Add(parsed);
+            }
+        }
+
+        try
+        {
+            var filter = new TaskQueryFilter(
+                ProjectId: projectId,
+                ProjectIds: parsedProjectIds,
+                FeatureId: featureId,
+                IncludeSubfeatures: includeSubfeatures,
+                ParentTaskId: parentTaskId,
+                IncludeSubtasks: includeSubtasks,
+                Assignee: string.IsNullOrWhiteSpace(assignee) ? null : assignee.Trim(),
+                ClaimedBy: string.IsNullOrWhiteSpace(claimedBy) ? null : claimedBy.Trim(),
+                Worker: string.IsNullOrWhiteSpace(worker) ? null : worker.Trim(),
+                ExactMatch: exactMatch,
+                UnassignedOnly: unassignedOnly,
+                ClaimedOnly: claimedOnly,
+                ActiveWorkOnly: activeWorkOnly,
+                IncludeStaleClaims: includeStaleClaims,
+                Statuses: parsedStatuses,
+                ExcludeDone: excludeDone,
+                Priorities: parsedPriorities,
+                IsBlocked: isBlocked,
+                HasExternalLink: hasExternalLink,
+                ExternalProvider: string.IsNullOrWhiteSpace(externalProvider) ? null : externalProvider.Trim(),
+                ExternalNumber: externalNumber,
+                ExternalRepo: string.IsNullOrWhiteSpace(externalRepo) ? null : externalRepo.Trim(),
+                Query: string.IsNullOrWhiteSpace(q) ? null : q.Trim(),
+                IncludeDescription: includeDescription,
+                SortBy: sortBy,
+                SortDir: sortDir,
+                Limit: limit,
+                Offset: offset);
+
+            return await queryService.QueryTasksAsync(filter, cancellationToken);
+        }
+        catch (ValidationException ex)
+        {
+            throw new McpException(ex.Message);
+        }
+    }
+
+    [McpServerTool(Name = "get_active_work")]
+    [Description("Get a Fleet-ready snapshot of who (person or AI session) is actively working on or assigned to tasks across all projects or one project, grouped by worker with status counts, unclaimed InProgress tasks, and stale claims.")]
+    public static async Task<ActiveWorkSnapshot> GetActiveWork(
+        ITaskQueryService queryService,
+        [Description("Optional project id to scope to one project; omit for all projects.")] int? projectId = null,
+        [Description("Optional worker/assignee filter.")] string? worker = null,
+        [Description("Set true for case-insensitive exact worker match (default false = substring).")] bool exactMatch = false,
+        [Description("Set true to include Done tasks in worker status counts and assigned lists (default false).")] bool includeDone = false,
+        CancellationToken cancellationToken = default)
+    {
+        if (projectId is <= 0)
+            throw new McpException("projectId must be a positive integer.");
+
+        return await queryService.GetActiveWorkAsync(
+            new ActiveWorkFilter(projectId, string.IsNullOrWhiteSpace(worker) ? null : worker.Trim(), exactMatch, includeDone),
+            cancellationToken);
     }
 
     /// <summary>
@@ -885,20 +1017,73 @@ public static class KanbanMcpTools
         }
     }
 
-    [McpServerTool(Name = "claim_task")]
-    [Description("Claim a task for an actor through the audit-aware service layer (no HTTP hop). Audit behavior: a new claim writes TaskClaimed; a fresh same-actor renewal writes a TaskClaimHeartbeat event; an expired same-actor renewal writes TaskClaimRenewed; takeover of a stale claim writes TaskClaimStolen. Claim before starting work so other agents skip it. Re-claiming by the same actor RENEWS the claim: call it periodically during long work to keep the lease alive, or the claim expires at the TTL and another agent may take the task over.")]
-    public static async Task<TaskClaimResult> ClaimTask(
+    [McpServerTool(Name = "assign_task")]
+    [Description("Assign or unassign a task through the audit-aware service layer, optionally claiming it (claim=true) and moving Backlog/Todo tasks to InProgress (startWork=true) atomically so AI agents, humans, and Fleet know who owns and is working on the task.")]
+    public static async Task<TaskAssignmentResult> AssignTask(
         ITaskService taskService,
-        [Description("The task id to claim.")] int taskId,
-        [Description("Actor claiming the task (required, non-empty).")] string actor,
+        ClaimTtlSetting claimTtlSetting,
+        [Description("The task id to assign or unassign.")] int taskId,
+        [Description("Person or AI session name to assign, or empty/null to clear Assignee.")] string? assignee = null,
+        [Description("Optional actor label recorded in the audit trail (default 'mcp-agent').")] string? actor = null,
+        [Description("When true, also claim/renew an active worker lease on this task in the same transaction.")] bool claim = false,
+        [Description("When true, move Backlog or Todo tasks to InProgress in the same transaction.")] bool startWork = false,
         CancellationToken cancellationToken = default)
     {
         try
         {
-            var claimed = await taskService.ClaimAsync(taskId, actor, cancellationToken);
+            var updated = await taskService.AssignAsync(
+                taskId, assignee, NormalizeActor(actor), claim, startWork, cancellationToken);
+            var now = DateTime.UtcNow;
+            var isClaimActive = ClaimPolicy.IsActiveClaim(
+                updated.ClaimedBy, updated.ClaimedAt, now, claimTtlSetting.Value);
+            var activeWorker = ClaimPolicy.ResolveActiveWorker(
+                updated.Status, updated.Assignee, updated.ClaimedBy, updated.ClaimedAt, now, claimTtlSetting.Value);
+            var msg = string.IsNullOrWhiteSpace(updated.Assignee)
+                ? "Task unassigned."
+                : $"Task assigned to {updated.Assignee}{(claim ? $" and claimed by {updated.ClaimedBy}" : string.Empty)}.";
+            return new TaskAssignmentResult(
+                updated.Id,
+                updated.Name,
+                updated.Status.ToString(),
+                updated.Assignee,
+                updated.ClaimedBy,
+                updated.ClaimedAt,
+                isClaimActive,
+                activeWorker,
+                msg);
+        }
+        catch (TaskNotFoundException)
+        {
+            throw new McpException($"Task {taskId} not found.");
+        }
+        catch (TaskClaimConflictException ex)
+        {
+            throw new McpException(
+                $"Task {taskId} has a fresh claim held by {ex.ClaimedBy}. Retry claim_task once the claim has passed its configured TTL.");
+        }
+        catch (ValidationException ex)
+        {
+            throw new McpException(ex.Message);
+        }
+    }
+
+    [McpServerTool(Name = "claim_task")]
+    [Description("Claim a task for an actor through the audit-aware service layer (no HTTP hop). Automatically assigns unassigned tasks to the claiming actor (preserving an existing assignee unless assignToActor=true). Audit behavior: a new claim writes TaskClaimed; a fresh same-actor renewal writes a TaskClaimHeartbeat event; an expired same-actor renewal writes TaskClaimRenewed; takeover of a stale claim writes TaskClaimStolen. Claim before starting work so other agents skip it. Re-claiming by the same actor RENEWS the claim: call it periodically during long work to keep the lease alive, or the claim expires at the TTL and another agent may take the task over.")]
+    public static async Task<TaskClaimResult> ClaimTask(
+        ITaskService taskService,
+        [Description("The task id to claim.")] int taskId,
+        [Description("Actor claiming the task (required, non-empty).")] string actor,
+        [Description("Optional. By default (null) claims also assign unassigned tasks while preserving an existing assignee. Set true to overwrite Assignee with actor, or false to leave Assignee untouched.")] bool? assignToActor = null,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var claimed = await taskService.ClaimAsync(taskId, actor, cancellationToken, assignToActor);
             return new TaskClaimResult(
                 claimed.Id, claimed.Name, claimed.ClaimedBy, claimed.ClaimedAt,
-                $"Task claimed by {claimed.ClaimedBy}; claim lease is active.");
+                $"Task claimed by {claimed.ClaimedBy}; claim lease is active.",
+                claimed.Assignee,
+                !string.IsNullOrWhiteSpace(claimed.ClaimedBy));
         }
         catch (TaskNotFoundException)
         {
@@ -929,7 +1114,9 @@ public static class KanbanMcpTools
                 taskId, string.IsNullOrWhiteSpace(actor) ? DefaultActor : actor.Trim(), cancellationToken);
             return new TaskClaimResult(
                 released.Id, released.Name, released.ClaimedBy, released.ClaimedAt,
-                "Task is unclaimed.");
+                "Task is unclaimed.",
+                released.Assignee,
+                false);
         }
         catch (TaskNotFoundException)
         {
@@ -1818,7 +2005,7 @@ public static class KanbanMcpTools
 public sealed record ProjectSummary(int Id, string Name, string? Description, string? Goals, int FeatureCount, int TaskCount, string? RepositoryName = null, string? RepositoryUrl = null, string? SystemMapStudioUrl = null, string? SystemMapSlug = null, string? SystemMapSourcePath = null, string? Company = null);
 public sealed record ProjectUpdateResult(int Id, string Name, string? Company, string? Description, string? Goals, string? RepositoryName, string? RepositoryUrl, double? TargetVelocityPointsPerDay, bool IncludeWeekendsInForecast, bool ExcludeUsHolidaysInForecast, string Message);
 public sealed record FeatureNode(int Id, int? ParentFeatureId, string Name, string? Description);
-public sealed record TaskNode(int Id, int FeatureId, string Name, string Status, string Priority, string? Assignee, string? ClaimedBy, string? ExecutiveSummary = null);
+public sealed record TaskNode(int Id, int FeatureId, string Name, string Status, string Priority, string? Assignee, string? ClaimedBy, string? ExecutiveSummary = null, DateTime? ClaimedAt = null);
 /// <summary>Project records and one memory page; use MemoryNextCursor to retrieve remaining current memory.</summary>
 public sealed record ProjectContext(int Id, string Name, string? Description, string? Goals, string? Readme, IReadOnlyList<FeatureNode> Features, IReadOnlyList<TaskNode> Tasks)
 {
@@ -1841,7 +2028,7 @@ public sealed record ProjectDocDeleteResult(int Id, bool Deleted, string Message
 /// <summary>A complete current memory version with its stable reference and source metadata.</summary>
 public sealed record ProjectMemoryContext(int Id, string Reference, string Type, string Content, string? Source, DateTime ValidFrom);
 public sealed record ChecklistItem(int Id, string Text, bool Completed);
-public sealed record TaskDetail(int Id, int FeatureId, string Name, string? Description, string Status, string Priority, string? Assignee, string? ClaimedBy, IReadOnlyList<ChecklistItem> AcceptanceCriteria, IReadOnlyList<ChecklistItem> Subtasks, IReadOnlyList<int> DependsOnTaskIds, IReadOnlyList<TaskCommentDetail>? Comments = null, double? CompletionOrder = null, int? ParentTaskId = null, int? StoryPoints = null, string? ExecutiveSummary = null);
+public sealed record TaskDetail(int Id, int FeatureId, string Name, string? Description, string Status, string Priority, string? Assignee, string? ClaimedBy, IReadOnlyList<ChecklistItem> AcceptanceCriteria, IReadOnlyList<ChecklistItem> Subtasks, IReadOnlyList<int> DependsOnTaskIds, IReadOnlyList<TaskCommentDetail>? Comments = null, double? CompletionOrder = null, int? ParentTaskId = null, int? StoryPoints = null, string? ExecutiveSummary = null, DateTime? ClaimedAt = null);
 public sealed record TaskCommentDetail(int Id, string Text, string? Author, string Type, DateTime CreatedAt);
 public sealed record NextTask(int Id, string Name, string Status, string Priority, string? ClaimedBy, string Reason);
 public sealed record TaskStatusResult(int Id, string Name, string Status, string Message);
@@ -1849,7 +2036,8 @@ public sealed record TaskDetailResult(int Id, int FeatureId, string Name, string
 public sealed record TaskDeleteResult(int Id, bool Deleted, string Message);
 public sealed record AcceptanceCriterionResult(int Id, int TaskItemId, string Text, bool Completed, int SortOrder, string Message);
 public sealed record TaskCommentResult(int Id, int TaskItemId, string Text, string? Author, string Type, DateTime CreatedAt);
-public sealed record TaskClaimResult(int Id, string Name, string? ClaimedBy, DateTime? ClaimedAt, string Message);
+public sealed record TaskClaimResult(int Id, string Name, string? ClaimedBy, DateTime? ClaimedAt, string Message, string? Assignee = null, bool IsClaimActive = true);
+public sealed record TaskAssignmentResult(int Id, string Name, string Status, string? Assignee, string? ClaimedBy, DateTime? ClaimedAt, bool IsClaimActive, string? ActiveWorker, string Message);
 
 // ── Idea inbox DTOs (#180 Phase 3) — IdeaResult mirrors the REST MapIdea field set ──
 public sealed record IdeaResult(int Id, string Title, string? Body, string? Plan, string Status, string? Tags, string? Priority, int? PromotedProjectId, DateTime CreatedAt, DateTime UpdatedAt, int WorkflowVersion);

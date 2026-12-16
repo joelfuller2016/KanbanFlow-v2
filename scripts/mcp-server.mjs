@@ -59,6 +59,7 @@ const SERVER_INSTRUCTIONS = `KanbanFlow is a shared human + AI visual project bo
 1. STARTUP ORIENTATION (READ FIRST)
 - Call \`list_projects\` first to discover projects, counts, and IDs.
 - Call \`get_project_context(projectId)\` before planning or making board edits: it loads project docs summary, ordered features, tasks, and current project memory nodes (paginate \`memoryNextCursor\` if \`memoryTruncated\` is true).
+- Query & Fleet coordination: use \`query_tasks(...)\` to filter tasks across ALL projects or one project by \`assignee\`, \`claimedBy\`, \`worker\`, \`status\`, \`priority\`, \`externalNumber\`, \`isBlocked\`, or \`q\`, and use \`get_active_work(projectId?, worker?)\` to see who (person or AI session) is actively working on or assigned to every task.
 - Use \`get_next_tasks\`, \`list_project_docs\`, \`list_workspaces\`, \`list_requests\`, and \`list_ideas\` for deeper domain views.
 - Built-in Documentation Section: call \`get_kanbanflow_guide(topic?)\` for \`app\`, \`planning\`, \`tasks\`, \`rules\`, \`board\`, \`wiki\`, \`sync\`, \`workspaces\`, \`workflows\`, \`ideas\`, or \`memory\`, OR read MCP resources \`kanbanflow://docs/app\`, \`kanbanflow://docs/tasks\`, \`kanbanflow://docs/planning\`, \`kanbanflow://guide\`, and \`kanbanflow://guide/{topic}\`.
 
@@ -78,7 +79,7 @@ const SERVER_INSTRUCTIONS = `KanbanFlow is a shared human + AI visual project bo
 - Ordering separation: \`completionOrder\` sequences the Outline \`Order\` mode, card \`#step\` badges, and Executive Plan Exports independently of Kanban column \`sortOrder\`.
 - File-Explorer subtasks (\`parentTaskId\`): nested child tasks stay hidden off main board columns unless \`Subtasks\` (\`?showSubtasks=true\`) is toggled, support 3-zone drag-and-drop reorder/nesting (\`PATCH /api/tasks/{id}/move-in-folder\`), and inherit parent attachments (\`<= 25 MB\`), validated \`http\`/\`https\` links (\`/api/tasks/{id}/links\`), and linked Wiki docs downward.
 - Definition-of-Done gate: tasks with incomplete acceptance criteria cannot transition to \`Done\` without checking them off (\`list_acceptance_criteria\` -> \`mark_acceptance_criterion_done\`) or passing an explicit \`overrideReason\` (\`update_task_status\`).
-- Coordinate work with \`claim_task\` / \`release_task\`, log updates with \`add_task_comment\`, attach GitHub issues atomically with \`project_github_issue\`, and inspect history via \`list_project_activity\` / \`list_task_activity\`.
+- Coordinate active work with \`assign_task\` (\`claim: true, startWork: true\` atomically assigns, claims, and moves to \`InProgress\`), \`claim_task\` (automatically assigns unassigned tasks while preserving existing assignees unless \`assignToActor: true\`), and \`release_task\`; log updates with \`add_task_comment\`, attach GitHub issues atomically with \`project_github_issue\`, and inspect history via \`list_project_activity\` / \`list_task_activity\`.
 
 4. PROJECT WIKI DOCUMENTATION (HIERARCHY, OUTLINE FORMAT & ASSETS)
 - Manage wiki nodes via \`list_project_docs\`, \`get_project_doc\`, \`create_project_doc\`, \`update_project_doc\`, and \`delete_project_doc\`.
@@ -145,7 +146,7 @@ const GUIDE_SECTIONS = {
   - Assign Fibonacci estimates (\`3, 5, 8, 13, 21\`, or \`3..1000\`) to leaf tasks/subtasks (unset leaves default to \`3\` pts). Parent tasks roll up child subtasks automatically without double counting.
 - **File-Explorer Folder Resources, Ordering, Claims & Comments**
   - Upload files via \`POST /api/tasks/{id}/attachments\` (\`<= 25 MB\`), attach validated \`http\`/\`https\` links via \`POST /api/tasks/{id}/links\`, and link Wiki pages via \`POST /api/tasks/{id}/documents\`; attach shared items on the parent folder so descendants inherit automatically via \`GET /api/tasks/{id}/folder\`.
-  - Keep \`Assignee\` as durable owner, use \`claim_task\`/\`release_task\` for active worker locks, set \`completionOrder\` for roadmap sequence vs. \`sortOrder\` for board/folder order, and log updates with \`Note\`, \`Decision\`, \`Question\`, \`Blocked\`, \`Handoff\`, or \`Verification\` comments.`,
+  - Keep \`Assignee\` as durable owner and use \`assign_task(..., claim: true, startWork: true)\` / \`claim_task\` / \`release_task\` when actively working on a task (claiming an unassigned task automatically assigns the actor without overwriting existing assignees unless \`assignToActor: true\`); query status across workers via \`query_tasks\` or \`get_active_work\`, set \`completionOrder\` for roadmap sequence vs. \`sortOrder\` for board/folder order, and log updates with \`Note\`, \`Decision\`, \`Question\`, \`Blocked\`, \`Handoff\`, or \`Verification\` comments.`,
 
   rules: `## Core Operating Rules & Conventions
 - **Human Attribution (\`actor\`)**
@@ -159,16 +160,18 @@ const GUIDE_SECTIONS = {
   - IdeaStatus: \`New\`, \`Triaging\`, \`Promoted\`, \`Archived\`, \`Rejected\``,
 
   board: `## Board, Tasks, File-Explorer Subtasks, Acceptance Criteria & Activity
-- **Orientation & Ranking**
+- **Orientation, Cross-Project Filtering & Fleet Workload**
   - \`list_projects\`, \`get_project\`, \`get_project_context(projectId)\`, \`get_project_board(projectId)\`, \`get_next_tasks(projectId, limit?)\` (clamped 1..50).
+  - \`query_tasks(...)\` (\`GET /api/tasks\`) -> cross-project or scoped task filter across \`projectId\`/\`projectIds\`, \`featureId\`, \`assignee\`, \`claimedBy\`, \`worker\`, \`status\`, \`priority\`, \`unassignedOnly\`, \`claimedOnly\`, \`activeWorkOnly\`, \`isBlocked\`, \`externalNumber\`/\`externalProvider\`/\`externalRepo\`, and free-text \`q\`, with status/priority/worker summary counts.
+  - \`get_active_work(projectId?, worker?, exactMatch?, includeDone?)\` (\`GET /api/tasks/active-work\` & \`GET /api/projects/{id}/active-work\`) -> Fleet-ready active-worker summary grouped by worker with status breakdowns, \`unclaimedInProgress\`, and \`staleClaims\`.
 - **Task & Folder Hierarchy Mutations**
   - \`create_feature\`, \`create_task\` (supports \`completionOrder\`, \`parentTaskId\`, \`storyPoints\`, \`executiveSummary\`), \`update_task\` (supports \`executiveSummary\`, \`clearExecutiveSummary\`, \`storyPoints\`, \`clearStoryPoints\`), \`reassign_task\`, \`delete_task\`, \`create_subtask\`, \`create_dependency\`, \`project_github_issue\`.
   - Velocity & Schedule REST endpoints: \`GET /api/projects/{id}/velocity\`, \`PATCH /api/projects/{id}/velocity\`, and \`GET\`/\`POST\`/\`DELETE /api/projects/{id}/time-off\`.
   - REST Folder & Tree operations: \`POST /api/tasks/{id}/child-tasks\`, \`PATCH /api/tasks/{id}/move-in-folder\`, \`POST /api/tasks/{id}/links\`, \`/api/tasks/{id}/attachments\`, \`/api/tasks/{id}/documents\`, \`/api/tasks/{id}/folder\`, and \`POST /api/projects/{id}/promote-subtasks\`.
 - **Definition of Done & Acceptance Criteria**
   - \`list_acceptance_criteria\`, \`create_acceptance_criterion\` (<= 1000 chars), \`update_acceptance_criterion\`, \`mark_acceptance_criterion_done\`. Tasks with open criteria require completion or an explicit \`overrideReason\` in \`update_task_status\`.
-- **Claims, Comments & Activity**
-  - \`claim_task\`, \`release_task\`, \`add_task_comment\`, \`list_project_activity\`, \`list_task_activity\`.`,
+- **Assignments, Claims, Comments & Activity**
+  - \`assign_task(taskId, assignee?, actor?, claim?, startWork?)\`, \`claim_task(taskId, actor, assignToActor?)\`, \`release_task(taskId, actor?)\`, \`add_task_comment\`, \`list_project_activity\`, \`list_task_activity\`.`,
 
   wiki: `## Project Wiki Documentation & Visual Assets
 - **Wiki Tools**
@@ -259,13 +262,86 @@ const tools = [
   },
   {
     name: "list_project_tasks",
-    description: "List all tasks in a project as a flat ordered list.",
+    description: "List tasks in a project as a flat ordered list, optionally filtered by assignee, claimedBy, worker, status, priority, or search query.",
     inputSchema: {
       type: "object",
       properties: {
-        projectId: { type: "integer", minimum: 1, description: "Project id to inspect." }
+        projectId: { type: "integer", minimum: 1, description: "Project id to inspect." },
+        assignee: { type: "string", description: "Optional Assignee filter." },
+        claimedBy: { type: "string", description: "Optional active ClaimedBy filter." },
+        worker: { type: "string", description: "Optional filter matching Assignee OR active ClaimedBy." },
+        status: { type: "string", description: "Optional status or comma-separated statuses." },
+        priority: { type: "string", description: "Optional priority or comma-separated priorities." },
+        q: { type: "string", description: "Optional search text." },
+        excludeDone: { type: "boolean", description: "Exclude Done tasks." },
+        includeSubtasks: { type: "boolean", description: "Include nested subtasks (default true)." }
       },
       required: ["projectId"]
+    }
+  },
+  {
+    name: "query_tasks",
+    description: "Query and filter tasks across ALL projects or scoped project(s)/feature(s). Filter by assignee, claimedBy, worker (matches assignee OR active claim), status(es), priority(ies), blocked state, unassigned/claimed/activeWork flags, externalNumber/provider/repo (for Fleet), or free-text q. Returns matching items plus status/priority/worker summary counts.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "integer", minimum: 1, description: "Optional single project id." },
+        projectIds: { type: "string", description: "Optional comma-separated project ids (e.g. '7,11')." },
+        featureId: { type: "integer", minimum: 1, description: "Optional feature id filter." },
+        includeSubfeatures: { type: "boolean", description: "Include nested sub-features when featureId is set (default true)." },
+        parentTaskId: { type: "integer", minimum: 1, description: "Optional parent task id." },
+        includeSubtasks: { type: "boolean", description: "Include nested subtasks (default true)." },
+        assignee: { type: "string", description: "Filter by Assignee (or 'unassigned')." },
+        claimedBy: { type: "string", description: "Filter by active ClaimedBy holder." },
+        worker: { type: "string", description: "Filter matching EITHER Assignee OR active ClaimedBy." },
+        exactMatch: { type: "boolean", description: "Exact case-insensitive match for assignee/claimedBy/worker." },
+        unassignedOnly: { type: "boolean", description: "True for unassigned only; false for assigned only." },
+        claimedOnly: { type: "boolean", description: "True for active-claimed only; false for unclaimed." },
+        activeWorkOnly: { type: "boolean", description: "True for tasks with active claim OR InProgress status." },
+        includeStaleClaims: { type: "boolean", description: "Include expired claims when evaluating claim filters." },
+        status: { type: "string", description: "Optional status or comma-separated statuses: Backlog, Todo, InProgress, Review, Done." },
+        excludeDone: { type: "boolean", description: "Exclude Done tasks." },
+        priority: { type: "string", description: "Optional priority or comma-separated priorities: Low, Medium, High, Critical." },
+        isBlocked: { type: "boolean", description: "True for blocked tasks only; false for ready tasks." },
+        hasExternalLink: { type: "boolean", description: "True for tasks linked to GitHub/Azure; false for local only." },
+        externalProvider: { type: "string", description: "Optional external provider filter (GitHub, AzureDevOps)." },
+        externalNumber: { type: "integer", minimum: 1, description: "Optional external issue or PR number." },
+        externalRepo: { type: "string", description: "Optional external repo filter (owner/repo or repo)." },
+        q: { type: "string", description: "Optional free-text search across name, summary, description, feature, project, assignee, claimedBy." },
+        includeDescription: { type: "boolean", description: "Include full markdown description on returned items." },
+        sortBy: { type: "string", description: "Sort field: updatedAt, createdAt, priority, status, completionOrder, sortOrder, name, id, claimedAt." },
+        sortDir: { type: "string", enum: ["asc", "desc"], description: "Sort direction." },
+        limit: { type: "integer", description: "Max items to return (clamped 1-500, default 100)." },
+        offset: { type: "integer", minimum: 0, description: "Pagination offset (default 0)." }
+      }
+    }
+  },
+  {
+    name: "get_active_work",
+    description: "Get a Fleet-ready snapshot of who (person or AI session) is actively working on or assigned to tasks across all projects or one project, grouped by worker with status counts, unclaimed InProgress tasks, and stale claims.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "integer", minimum: 1, description: "Optional project id to scope to one project." },
+        worker: { type: "string", description: "Optional worker/assignee filter." },
+        exactMatch: { type: "boolean", description: "Exact case-insensitive worker match (default false)." },
+        includeDone: { type: "boolean", description: "Include Done tasks in worker status counts and assigned lists (default false)." }
+      }
+    }
+  },
+  {
+    name: "assign_task",
+    description: "Assign or unassign a task atomically, optionally claiming it (claim=true) and moving Backlog/Todo tasks to InProgress (startWork=true) so AI agents, humans, and Fleet know who owns and is working on the task.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        taskId: { type: "integer", minimum: 1, description: "Task id to assign or unassign." },
+        assignee: { type: ["string", "null"], description: "Person or AI session name, or empty/null to clear Assignee." },
+        actor: { type: "string", description: "Optional actor label recorded in the audit trail (default 'mcp-agent')." },
+        claim: { type: "boolean", description: "Also claim/renew an active worker lease on this task atomically." },
+        startWork: { type: "boolean", description: "Move Backlog or Todo tasks to InProgress atomically." }
+      },
+      required: ["taskId"]
     }
   },
   {
@@ -315,12 +391,13 @@ const tools = [
   },
   {
     name: "claim_task",
-    description: "Claim a task for an AI or human actor, or renew your own claim. Another actor's fresh claim conflicts; after the configured TTL, takeover is audited as TaskClaimStolen.",
+    description: "Claim a task for an AI or human actor, or renew your own claim. Automatically assigns unassigned tasks to the claiming actor (preserving an existing assignee unless assignToActor=true). Another actor's fresh claim conflicts; after the configured TTL, takeover is audited as TaskClaimStolen.",
     inputSchema: {
       type: "object",
       properties: {
         taskId: { type: "integer", description: "Task id to claim." },
-        actor: { type: "string", description: "Actor claiming the task." }
+        actor: { type: "string", description: "Actor claiming the task." },
+        assignToActor: { type: ["boolean", "null"], description: "Optional. Null assigns only when unassigned; true overwrites Assignee with actor; false leaves Assignee untouched." }
       },
       required: ["taskId", "actor"]
     }
@@ -1610,8 +1687,86 @@ async function callTool(toolName, args) {
     }
     case "get_project":
       return restJson(`/api/projects/${requiredInt(args, "projectId", { min: 1 })}`);
-    case "list_project_tasks":
-      return restJson(`/api/projects/${requiredInt(args, "projectId", { min: 1 })}/tasks`);
+    case "list_project_tasks": {
+      const projectId = requiredInt(args, "projectId", { min: 1 });
+      const qp = new URLSearchParams();
+      for (const key of ["assignee", "claimedBy", "worker", "status", "priority", "q"]) {
+        const val = optionalNonEmptyString(args, key);
+        if (val !== undefined) qp.set(key, val);
+      }
+      const excludeDone = optionalBool(args, "excludeDone");
+      if (excludeDone !== undefined) qp.set("excludeDone", String(excludeDone));
+      const includeSubtasks = optionalBool(args, "includeSubtasks");
+      if (includeSubtasks !== undefined) qp.set("includeSubtasks", String(includeSubtasks));
+      const qs = qp.toString();
+      return restJson(`/api/projects/${projectId}/tasks${qs ? `?${qs}` : ""}`);
+    }
+    case "query_tasks": {
+      const qp = new URLSearchParams();
+      const projectId = optionalInt(args, "projectId", { min: 1 });
+      if (projectId !== undefined) qp.set("projectId", String(projectId));
+      const featureId = optionalInt(args, "featureId", { min: 1 });
+      if (featureId !== undefined) qp.set("featureId", String(featureId));
+      const parentTaskId = optionalInt(args, "parentTaskId", { min: 1 });
+      if (parentTaskId !== undefined) qp.set("parentTaskId", String(parentTaskId));
+      const externalNumber = optionalInt(args, "externalNumber", { min: 1 });
+      if (externalNumber !== undefined) qp.set("externalNumber", String(externalNumber));
+      for (const key of [
+        "projectIds", "assignee", "claimedBy", "worker", "status",
+        "priority", "externalProvider", "externalRepo", "q", "sortBy"
+      ]) {
+        const val = optionalNonEmptyString(args, key);
+        if (val !== undefined) qp.set(key, val);
+      }
+      if (args.sortDir !== undefined && args.sortDir !== null) {
+        assertEnum(args, "sortDir", ["asc", "desc"]);
+        qp.set("sortDir", args.sortDir);
+      }
+      for (const key of [
+        "includeSubfeatures", "includeSubtasks", "exactMatch", "unassignedOnly",
+        "claimedOnly", "activeWorkOnly", "includeStaleClaims", "excludeDone",
+        "isBlocked", "hasExternalLink", "includeDescription"
+      ]) {
+        const flag = optionalBool(args, key);
+        if (flag !== undefined) qp.set(key, String(flag));
+      }
+      const limit = optionalClampedInt(args, "limit", { min: 1, max: 500 });
+      if (limit !== undefined) qp.set("limit", String(limit));
+      const offset = optionalInt(args, "offset", { min: 0 });
+      if (offset !== undefined) qp.set("offset", String(offset));
+      const qs = qp.toString();
+      return restJson(`/api/tasks${qs ? `?${qs}` : ""}`);
+    }
+    case "get_active_work": {
+      const projectId = optionalInt(args, "projectId", { min: 1 });
+      const qp = new URLSearchParams();
+      const worker = optionalNonEmptyString(args, "worker");
+      if (worker !== undefined) qp.set("worker", worker);
+      const exactMatch = optionalBool(args, "exactMatch");
+      if (exactMatch !== undefined) qp.set("exactMatch", String(exactMatch));
+      const includeDone = optionalBool(args, "includeDone");
+      if (includeDone !== undefined) qp.set("includeDone", String(includeDone));
+      const qs = qp.toString();
+      const basePath = projectId !== undefined
+        ? `/api/projects/${projectId}/active-work`
+        : "/api/tasks/active-work";
+      return restJson(`${basePath}${qs ? `?${qs}` : ""}`);
+    }
+    case "assign_task": {
+      const taskId = requiredInt(args, "taskId", { min: 1 });
+      const claim = optionalBool(args, "claim") ?? false;
+      const startWork = optionalBool(args, "startWork") ?? false;
+      const assignee = optionalString(args, "assignee");
+      return restJson(`/api/tasks/${taskId}/assignee`, {
+        method: "PATCH",
+        body: {
+          assignee: assignee ?? null,
+          actor: optionalString(args, "actor")?.trim() || "mcp-agent",
+          claim,
+          startWork
+        }
+      });
+    }
     case "get_task": {
       const taskId = requiredInt(args, "taskId", { min: 1 });
       const task = await restJson(`/api/tasks/${taskId}`);
@@ -1630,11 +1785,16 @@ async function callTool(toolName, args) {
       const query = limit === undefined ? "" : `?limit=${encodeURIComponent(limit)}`;
       return restJson(`/api/projects/${projectId}/next-tasks${query}`);
     }
-    case "claim_task":
+    case "claim_task": {
+      const assignToActor = optionalBool(args, "assignToActor");
       return restJson(`/api/tasks/${requiredInt(args, "taskId")}/claim`, {
         method: "POST",
-        body: { actor: requiredString(args, "actor") }
+        body: {
+          actor: requiredString(args, "actor"),
+          ...(assignToActor !== undefined ? { assignToActor } : {})
+        }
       });
+    }
     case "release_task":
       return restJson(`/api/tasks/${requiredInt(args, "taskId")}/release`, {
         method: "POST",

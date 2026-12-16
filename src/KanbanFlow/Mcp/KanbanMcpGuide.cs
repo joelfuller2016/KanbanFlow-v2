@@ -25,6 +25,7 @@ public static class KanbanMcpGuide
         1. STARTUP ORIENTATION (READ FIRST)
         - Call `list_projects` first to discover projects, counts, and IDs.
         - Call `get_project_context(projectId)` before planning or making board edits: it loads project docs summary, ordered features, tasks, and the first 200 current memory nodes (loop `memoryCursor: memoryNextCursor` while `memoryTruncated` is true).
+        - Query & Fleet coordination: use `query_tasks(...)` to filter tasks across ALL projects or one project by `assignee`, `claimedBy`, `worker`, `status`, `priority`, `externalNumber`, `isBlocked`, or `q`, and use `get_active_work(projectId?, worker?)` to see who (person or AI session) is actively working on or assigned to every task.
         - Use `get_next_tasks(projectId, actor?, limit?)`, `list_project_docs(projectId)`, `list_workspaces`, `list_requests`, and `list_ideas` for deeper domain views.
         - Built-in Documentation Section: call `get_kanbanflow_guide(topic?)` for `app`, `planning`, `tasks`, `rules`, `board`, `wiki`, `sync`, `workspaces`, `workflows`, `ideas`, or `memory`, OR read MCP resources `kanbanflow://docs/app`, `kanbanflow://docs/tasks`, `kanbanflow://docs/planning`, `kanbanflow://guide`, and `kanbanflow://guide/{topic}`.
 
@@ -44,7 +45,7 @@ public static class KanbanMcpGuide
         - Ordering separation: `completionOrder` sequences the Outline `Order` mode, card `#step` badges, and Executive Plan Exports independently of Kanban column `sortOrder`.
         - File-Explorer subtasks (`parentTaskId`): nested child tasks stay hidden off main board columns unless `Subtasks` (`?showSubtasks=true`) is toggled, support 3-zone drag-and-drop reorder/nesting (`PATCH /api/tasks/{id}/move-in-folder`), and inherit parent attachments (`<= 25 MB`), validated `http`/`https` links (`/api/tasks/{id}/links`), and linked Wiki docs downward.
         - Definition-of-Done gate: tasks with incomplete acceptance criteria cannot transition to `Done` without checking them off (`list_acceptance_criteria` -> `mark_acceptance_criterion_done`) or supplying an explicit `overrideReason` (`update_task_status`).
-        - Claiming & audit: coordinate concurrent work with `claim_task` / `release_task`, log progress or blockers with `add_task_comment`, attach GitHub issues atomically with `project_github_issue`, and inspect retained history (including deleted items) via `list_project_activity` / `list_task_activity`.
+        - Claiming, assignment & audit: coordinate active work with `assign_task` (supports `claim: true, startWork: true` to atomically assign, claim, and move to `InProgress`), `claim_task` (automatically assigns unassigned tasks while preserving existing assignees unless `assignToActor: true`), and `release_task`; log progress or blockers with `add_task_comment`, attach GitHub issues atomically with `project_github_issue`, and inspect retained history (including deleted items) via `list_project_activity` / `list_task_activity`.
 
         4. PROJECT WIKI DOCUMENTATION (HIERARCHY, OUTLINE FORMAT & ASSETS)
         - Manage wiki nodes via `list_project_docs`, `get_project_doc`, `create_project_doc`, `update_project_doc`, and `delete_project_doc`.
@@ -118,7 +119,7 @@ public static class KanbanMcpGuide
                 - **File-Explorer Folder Resources, Ordering, Claims & Comments**
                   - Upload files via `POST /api/tasks/{id}/attachments` (`<= 25 MB`), attach validated `http`/`https` links via `POST /api/tasks/{id}/links`, and link Wiki pages via `POST /api/tasks/{id}/documents`; attach shared items on the parent folder so descendants inherit automatically via `GET /api/tasks/{id}/folder`.
                   - **Story Points & Velocity Estimation (`storyPoints`, min `3`)**: Assign developer Fibonacci estimates (`3, 5, 8, 13, 21`, or `3..1000`) to leaf tasks and leaf subtasks; unset leaf tasks baseline at `3` pts. When child subtasks exist, parents roll up children dynamically without double-counting. Pass `storyPoints` (or `clearStoryPoints: true` on `update_task`) so the Timeline velocity graphs and exports stay accurate.
-                  - Keep `Assignee` as durable owner, use `claim_task`/`release_task` for active worker locks, set `completionOrder` for roadmap sequence vs. `sortOrder` for board/folder order, and log updates with `Note`, `Decision`, `Question`, `Blocked`, `Handoff`, or `Verification` comments.
+                  - Keep `Assignee` as durable owner and use `assign_task(..., claim: true, startWork: true)` / `claim_task` / `release_task` when actively working on a task (claiming an unassigned task automatically assigns the actor without overwriting existing assignees unless `assignToActor: true`); query status across workers via `query_tasks` or `get_active_work`, set `completionOrder` for roadmap sequence vs. `sortOrder` for board/folder order, and log updates with `Note`, `Decision`, `Question`, `Blocked`, `Handoff`, or `Verification` comments.
                 """,
 
             ["rules"] = """
@@ -139,9 +140,11 @@ public static class KanbanMcpGuide
 
             ["board"] = """
                 ## Board, Tasks, File-Explorer Subtasks, Acceptance Criteria & Activity
-                - **Orientation & Ranking**
+                - **Orientation, Cross-Project Filtering & Fleet Workload**
                   - `list_projects` -> lists projects with feature/task counts.
                   - `get_project_context(projectId, memoryCursor?)` -> loads project README/goals, ordered docs summary, features, tasks, and up to 200 current memory nodes per page (`memoryTruncated` / `memoryNextCursor`).
+                  - `query_tasks(...)` (`GET /api/tasks`) -> cross-project or scoped task filter across `projectId`/`projectIds`, `featureId`, `assignee`, `claimedBy`, `worker`, `status`, `priority`, `unassignedOnly`, `claimedOnly`, `activeWorkOnly`, `isBlocked`, `externalNumber`/`externalProvider`/`externalRepo`, and free-text `q`, with status/priority/worker summary counts.
+                  - `get_active_work(projectId?, worker?, exactMatch?, includeDone?)` (`GET /api/tasks/active-work` & `GET /api/projects/{id}/active-work`) -> Fleet-ready active-worker summary grouped by worker with status breakdowns, `unclaimedInProgress`, and `staleClaims`.
                   - `get_next_tasks(projectId, actor?, limit?)` -> recommends `1..50` open unblocked tasks ranked for pickup (excludes Done and dependency-blocked tasks).
                 - **Task & Folder Hierarchy Lifecycle**
                   - `get_task(taskId)` -> returns full description, `executiveSummary`, status, priority, assignee, claim state, acceptance criteria, subtasks, dependencies, comments, `completionOrder`, and `parentTaskId`.
@@ -154,8 +157,9 @@ public static class KanbanMcpGuide
                   - `create_acceptance_criterion(taskId, text, sortOrder?)` -> text <= 1000 chars, rank >= 0.
                   - `update_acceptance_criterion(taskId, criterionId, ...)` & `mark_acceptance_criterion_done(taskId, criterionId, completed?)`.
                   - `update_task_status(taskId, status, actor?, overrideReason?)` enforces completion of all acceptance criteria before moving to `Done` unless an audited `overrideReason` is provided.
-                - **Claims, Comments & Retained Activity**
-                  - `claim_task(taskId, actor)` / `release_task(taskId, actor)` -> time-bounded exclusive worker lease.
+                - **Assignments, Claims, Comments & Retained Activity**
+                  - `assign_task(taskId, assignee?, actor?, claim?, startWork?)` (`PATCH /api/tasks/{id}/assignee`) -> assigns/unassigns a worker and optionally claims + starts `InProgress` work atomically.
+                  - `claim_task(taskId, actor, assignToActor?)` / `release_task(taskId, actor)` -> time-bounded exclusive worker lease that also assigns unassigned tasks by default (preserving pre-existing assignees unless `assignToActor: true`).
                   - `add_task_comment(taskId, text, type?, author?, actor?)` -> posts an attributed comment (`Note` by default).
                   - `list_project_activity(projectId)` / `list_task_activity(taskId)` -> reads retained audit events (including deleted items).
                 """,

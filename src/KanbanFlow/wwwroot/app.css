@@ -2316,6 +2316,18 @@ body.kanban-resizing-columns * {
     border: 1px solid #cbd5e1;
 }
 
+.board-card-claimed-active {
+    background-color: #dbeafe;
+    color: #1e3a8a;
+    border: 1px solid #93c5fd;
+}
+
+.board-card-claimed-stale {
+    background-color: #fef3c7;
+    color: #78350f;
+    border: 1px solid #fcd34d;
+}
+
 /* `overflow` deliberately stays `hidden`. Setting it `visible` to "show everything" un-does the
    flex-item minimum-size zeroing that CSS Sizing 3 grants only to scroll containers: `min-width`
    reverts to `auto` = min-content = the longest unbreakable token, so a title holding something like

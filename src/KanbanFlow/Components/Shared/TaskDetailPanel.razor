@@ -118,6 +118,13 @@
                         {
                             <span class="badge text-bg-light border text-secondary" data-testid="task-detail-assignee-pill">@Task.Assignee</span>
                         }
+                        @if (!string.IsNullOrWhiteSpace(Task.ClaimedBy))
+                        {
+                            var summaryClaimStale = ClaimPolicy.IsStale(Task.ClaimedBy, Task.ClaimedAt, DateTime.UtcNow, ClaimTtl);
+                            <span class="badge border @(summaryClaimStale ? "board-card-claimed-stale" : "board-card-claimed-active")"
+                                  title="@(summaryClaimStale ? $"Stale claim by {Task.ClaimedBy} (expired TTL)" : $"Actively claimed by {Task.ClaimedBy}")"
+                                  data-testid="task-detail-claimed-pill">@(summaryClaimStale ? "Stale claim:" : "Working:") @Task.ClaimedBy</span>
+                        }
                         @{
                             var panelPointsSummary = GetPanelTaskPointsSummary(Task);
                         }
@@ -219,8 +226,75 @@
                                 <label class="form-label small text-muted mb-1" for="task-detail-assignee">Assignee</label>
                                 <input id="task-detail-assignee" type="text" class="form-control form-control-sm"
                                        placeholder="Unassigned"
+                                       list="task-detail-worker-options"
                                        value="@Task.Assignee"
                                        @onchange="OnAssigneeChanged" />
+                                <datalist id="task-detail-worker-options">
+                                    @foreach (var workerOption in KnownWorkers)
+                                    {
+                                        <option value="@workerOption" />
+                                    }
+                                </datalist>
+                            </div>
+
+                            @* Active Worker / Claim *@
+                            <div class="task-detail-meta-field" style="grid-column: 1 / -1;" data-testid="task-detail-claim-section">
+                                @{
+                                    var panelClaimStale = !string.IsNullOrWhiteSpace(Task.ClaimedBy)
+                                        && ClaimPolicy.IsStale(Task.ClaimedBy, Task.ClaimedAt, DateTime.UtcNow, ClaimTtl);
+                                }
+                                <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-1">
+                                    <label class="form-label small text-muted mb-0" for="task-detail-worker-input">Active worker / claim</label>
+                                    @if (!string.IsNullOrWhiteSpace(Task.ClaimedBy))
+                                    {
+                                        <span class="badge border @(panelClaimStale ? "board-card-claimed-stale" : "board-card-claimed-active")"
+                                              data-testid="task-detail-claim-status">
+                                            @(panelClaimStale ? $"Stale claim: {Task.ClaimedBy}" : $"Working: {Task.ClaimedBy}")
+                                        </span>
+                                    }
+                                    else
+                                    {
+                                        <span class="badge text-bg-light border text-secondary" data-testid="task-detail-claim-status">Unclaimed</span>
+                                    }
+                                </div>
+                                <div class="d-flex flex-wrap align-items-center gap-1">
+                                    <input id="task-detail-worker-input"
+                                           data-testid="task-detail-worker-input"
+                                           type="text"
+                                           class="form-control form-control-sm flex-grow-1"
+                                           style="min-width: 11rem;"
+                                           list="task-detail-worker-options"
+                                           placeholder="Person or AI agent (e.g. Joel Fuller, claude-opus)"
+                                           @bind="workerInput" />
+                                    <button type="button"
+                                            class="btn btn-sm btn-primary"
+                                            disabled="@claimActionBusy"
+                                            data-testid="task-detail-start-work-button"
+                                            @onclick="AssignAndStartWorkAsync">
+                                        Assign &amp; Start Work
+                                    </button>
+                                    <button type="button"
+                                            class="btn btn-sm btn-outline-primary"
+                                            disabled="@claimActionBusy"
+                                            data-testid="task-detail-claim-button"
+                                            @onclick="ClaimFromPanelAsync">
+                                        Claim
+                                    </button>
+                                    @if (!string.IsNullOrWhiteSpace(Task.ClaimedBy))
+                                    {
+                                        <button type="button"
+                                                class="btn btn-sm btn-outline-secondary"
+                                                disabled="@claimActionBusy"
+                                                data-testid="task-detail-release-button"
+                                                @onclick="ReleaseFromPanelAsync">
+                                            Release
+                                        </button>
+                                    }
+                                </div>
+                                @if (!string.IsNullOrWhiteSpace(claimError))
+                                {
+                                    <div class="text-danger small mt-1" role="alert" data-testid="task-detail-claim-error">@claimError</div>
+                                }
                             </div>
 
                             @* Completion order (independent of board SortOrder) *@
@@ -946,6 +1020,8 @@
     [Parameter] public IReadOnlyList<TaskItem>? AllProjectTasks { get; set; }
     [Parameter] public IReadOnlyList<ProjectDocument>? ProjectDocuments { get; set; }
     [Parameter] public ProjectVelocitySnapshot? VelocitySnapshot { get; set; }
+    [Parameter] public TimeSpan ClaimTtl { get; set; } = ClaimPolicy.DefaultTtl;
+    [Parameter] public IReadOnlyList<string> KnownWorkers { get; set; } = [];
     [Parameter] public bool IsOpen { get; set; }
     [Parameter] public int? AddSubtaskParentId { get; set; }
     [Parameter] public bool ExpandSubtasksOnOpen { get; set; }
@@ -1011,6 +1087,10 @@
     private string? subtaskError;
     private string? storyPointsError;
     private int? storyPointsErrorTaskId;
+    private string? workerInput;
+    private string? lastSyncedClaimHolder;
+    private string? claimError;
+    private bool claimActionBusy;
 
     // Acceptance criteria input
     private string? newAcceptanceCriterionText;
@@ -1144,6 +1224,12 @@
         {
             ClearDefinitionOfDoneState();
             deleteError = null;
+            claimError = null;
+            if (freshOpen || taskChanged || !string.Equals(lastSyncedClaimHolder, Task?.ClaimedBy, StringComparison.Ordinal))
+            {
+                workerInput = Task?.ClaimedBy ?? Task?.Assignee ?? string.Empty;
+                lastSyncedClaimHolder = Task?.ClaimedBy;
+            }
             if (Task?.Attachments is { Count: > 0 })
             {
                 attachments = Task.Attachments
@@ -1630,6 +1716,136 @@
         catch (TaskNotFoundException)
         {
             await OnTaskUpdated.InvokeAsync();
+        }
+    }
+
+    // ── Active worker / claim actions ──
+
+    private async Task AssignAndStartWorkAsync()
+    {
+        if (Task is null) return;
+        var worker = workerInput?.Trim();
+        if (string.IsNullOrWhiteSpace(worker))
+        {
+            claimError = "Enter a person or AI worker name before assigning and starting work.";
+            return;
+        }
+
+        claimActionBusy = true;
+        claimError = null;
+        try
+        {
+            var updated = await TaskSvc.AssignAsync(
+                Task.Id,
+                assignee: worker,
+                actor: worker,
+                claim: true,
+                startWork: true);
+            Task.Assignee = updated.Assignee;
+            Task.ClaimedBy = updated.ClaimedBy;
+            Task.ClaimedAt = updated.ClaimedAt;
+            Task.Status = updated.Status;
+            Task.CompletedAt = updated.CompletedAt;
+            Task.UpdatedAt = updated.UpdatedAt;
+            workerInput = updated.ClaimedBy ?? updated.Assignee ?? worker;
+            lastSyncedClaimHolder = updated.ClaimedBy;
+            statusSelectToken++;
+
+            await OnTaskUpdated.InvokeAsync();
+        }
+        catch (TaskClaimConflictException ex)
+        {
+            claimError = $"Task is actively claimed by {ex.ClaimedBy}; release or wait for claim TTL expiry.";
+        }
+        catch (ValidationException ex)
+        {
+            claimError = ex.Message;
+        }
+        catch (TaskNotFoundException)
+        {
+            await OnTaskUpdated.InvokeAsync();
+        }
+        finally
+        {
+            claimActionBusy = false;
+        }
+    }
+
+    private async Task ClaimFromPanelAsync()
+    {
+        if (Task is null) return;
+        var worker = workerInput?.Trim();
+        if (string.IsNullOrWhiteSpace(worker))
+        {
+            claimError = "Enter a person or AI worker name before claiming this task.";
+            return;
+        }
+
+        claimActionBusy = true;
+        claimError = null;
+        try
+        {
+            var claimed = await TaskSvc.ClaimAsync(Task.Id, worker);
+            Task.Assignee = claimed.Assignee;
+            Task.ClaimedBy = claimed.ClaimedBy;
+            Task.ClaimedAt = claimed.ClaimedAt;
+            Task.UpdatedAt = claimed.UpdatedAt;
+            workerInput = claimed.ClaimedBy ?? claimed.Assignee ?? worker;
+            lastSyncedClaimHolder = claimed.ClaimedBy;
+
+            await OnTaskUpdated.InvokeAsync();
+        }
+        catch (TaskClaimConflictException ex)
+        {
+            claimError = $"Task is actively claimed by {ex.ClaimedBy}; release or wait for claim TTL expiry.";
+        }
+        catch (ValidationException ex)
+        {
+            claimError = ex.Message;
+        }
+        catch (TaskNotFoundException)
+        {
+            await OnTaskUpdated.InvokeAsync();
+        }
+        finally
+        {
+            claimActionBusy = false;
+        }
+    }
+
+    private async Task ReleaseFromPanelAsync()
+    {
+        if (Task is null || string.IsNullOrWhiteSpace(Task.ClaimedBy)) return;
+
+        claimActionBusy = true;
+        claimError = null;
+        try
+        {
+            var released = await TaskSvc.ReleaseAsync(Task.Id, Task.ClaimedBy);
+            Task.ClaimedBy = released.ClaimedBy;
+            Task.ClaimedAt = released.ClaimedAt;
+            Task.UpdatedAt = released.UpdatedAt;
+            workerInput = Task.Assignee ?? string.Empty;
+            lastSyncedClaimHolder = null;
+
+            await OnTaskUpdated.InvokeAsync();
+        }
+        catch (TaskClaimConflictException ex)
+        {
+            claimError = $"Task is claimed by {ex.ClaimedBy}; only that actor can release it.";
+        }
+        catch (TaskClaimStateChangedException ex)
+        {
+            claimError = ex.Message;
+            await OnTaskUpdated.InvokeAsync();
+        }
+        catch (TaskNotFoundException)
+        {
+            await OnTaskUpdated.InvokeAsync();
+        }
+        finally
+        {
+            claimActionBusy = false;
         }
     }
 

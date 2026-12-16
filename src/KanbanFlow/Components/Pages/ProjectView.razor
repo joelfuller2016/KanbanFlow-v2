@@ -5,6 +5,7 @@
 @inject NavigationManager Nav
 @inject IJSRuntime JS
 @inject ITaskService TaskSvc
+@inject ClaimTtlSetting ClaimTtlSetting
 @inject IProjectSyncService ProjectSync
 @inject IHttpClientFactory HttpClientFactory
 @implements IAsyncDisposable
@@ -275,6 +276,7 @@ else
                                         Filter="filter"
                                         Features="featureFilterOptions"
                                         Assignees="assigneeFilterOptions"
+                                        Claimants="workerFilterOptions"
                                         TextResetToken="filterTextResetToken"
                                         MatchCount="filteredTasks.Count"
                                         TotalCount="@(filter.ShowSubtasks ? allTasks.Count : topLevelTaskCount)"
@@ -314,11 +316,11 @@ else
                             <button class="btn btn-sm btn-outline-primary" data-testid="ai-next-tasks-button" @onclick="ShowNextTasksAsync">
                                 Next Tasks
                             </button>
+                            <button class="btn btn-sm btn-outline-primary" data-testid="ai-active-work-button" @onclick="ShowActiveWorkAsync">
+                                Active Work
+                            </button>
                             <button class="btn btn-sm btn-outline-secondary" data-testid="ai-generate-tasks-button" disabled title="Coming soon: create tasks from project context">
                                 Generate Tasks
-                            </button>
-                            <button class="btn btn-sm btn-outline-secondary" data-testid="ai-assign-button" disabled title="Coming soon: claim and assign selected work to an AI agent">
-                                Assign to AI
                             </button>
                         </div>
 
@@ -390,6 +392,78 @@ else
                                                     </div>
                                                     <div class="small text-muted mt-1">@recommendation.Reason</div>
                                                     <div class="small mt-1">Feature: @recommendation.FeatureName</div>
+                                                </div>
+                                            }
+                                        </div>
+                                    }
+                                    else if (aiActiveWork is not null)
+                                    {
+                                        <div class="d-flex flex-column gap-2" data-testid="ai-active-work-panel">
+                                            <div class="d-flex flex-wrap gap-2 small">
+                                                <span class="badge text-bg-light border text-dark">@aiActiveWork.Totals.WorkerCount workers</span>
+                                                <span class="badge board-card-claimed-active">@aiActiveWork.Totals.ActiveClaimCount active claims</span>
+                                                <span class="badge text-bg-light border text-dark">@aiActiveWork.Totals.InProgressCount in progress</span>
+                                                @if (aiActiveWork.Totals.UnclaimedInProgressCount > 0)
+                                                {
+                                                    <span class="badge text-bg-warning text-dark">@aiActiveWork.Totals.UnclaimedInProgressCount unclaimed in progress</span>
+                                                }
+                                                @if (aiActiveWork.Totals.StaleClaimCount > 0)
+                                                {
+                                                    <span class="badge board-card-claimed-stale">@aiActiveWork.Totals.StaleClaimCount stale claims</span>
+                                                }
+                                            </div>
+                                            @if (aiActiveWork.Workers.Count == 0)
+                                            {
+                                                <p class="text-muted mb-0 small">No assigned or claimed open tasks in this project yet.</p>
+                                            }
+                                            else
+                                            {
+                                                <div class="list-group">
+                                                    @foreach (var worker in aiActiveWork.Workers)
+                                                    {
+                                                        <div class="list-group-item p-2" data-testid="ai-active-worker-card">
+                                                            <div class="d-flex flex-wrap align-items-center gap-1 small">
+                                                                <strong>@worker.Worker</strong>
+                                                                <span class="badge board-card-claimed-active">@worker.ActiveClaimCount active</span>
+                                                                <span class="badge text-bg-light border text-secondary">@worker.InProgressCount InProgress</span>
+                                                                <span class="badge text-bg-light border text-secondary">@worker.AssignedOpenCount assigned open</span>
+                                                            </div>
+                                                            @if (worker.ActiveTasks.Count > 0)
+                                                            {
+                                                                <div class="mt-1 d-flex flex-column gap-1">
+                                                                    @foreach (var activeItem in worker.ActiveTasks)
+                                                                    {
+                                                                        <button type="button"
+                                                                                class="btn btn-link btn-sm p-0 text-start text-decoration-none d-flex align-items-center gap-1"
+                                                                                @onclick="() => OpenTaskById(activeItem.Id)">
+                                                                            <span class="badge text-bg-light border text-secondary">@activeItem.Status</span>
+                                                                            <span class="text-truncate">@activeItem.Name</span>
+                                                                        </button>
+                                                                    }
+                                                                </div>
+                                                            }
+                                                        </div>
+                                                    }
+                                                </div>
+                                            }
+                                            @if (aiActiveWork.UnclaimedInProgress.Count > 0)
+                                            {
+                                                <div class="border rounded p-2 bg-light small">
+                                                    <div class="fw-semibold mb-1">In Progress without an active claim</div>
+                                                    @foreach (var item in aiActiveWork.UnclaimedInProgress)
+                                                    {
+                                                        <div>
+                                                            <button type="button"
+                                                                    class="btn btn-link btn-sm p-0 text-start text-decoration-none"
+                                                                    @onclick="() => OpenTaskById(item.Id)">
+                                                                @item.Name
+                                                            </button>
+                                                            @if (!string.IsNullOrWhiteSpace(item.Assignee))
+                                                            {
+                                                                <span class="text-muted">(@item.Assignee)</span>
+                                                            }
+                                                        </div>
+                                                    }
                                                 </div>
                                             }
                                         </div>
@@ -741,6 +815,7 @@ else
                                 EffectiveStoryPoints="@(projectVelocity?.ByTaskId.TryGetValue(task.Id, out var spSummary) == true ? spSummary.EffectivePoints : Math.Max(ProjectVelocityCalculator.MinStoryPoints, task.StoryPoints ?? ProjectVelocityCalculator.MinStoryPoints))"
                                 PhaseColor="@(featurePhaseColors.TryGetValue(task.FeatureId, out var phaseColor) ? phaseColor : TaskVisuals.DefaultPhaseColor)"
                                 ParentTaskName="@(task.ParentTaskId is int pid && parentTaskNameById.TryGetValue(pid, out var pName) ? pName : null)"
+                                ClaimTtl="ClaimTtlSetting.Value"
                                 OnToggleTaskDone="ToggleTaskDone"
                                 OnOpenTaskDetail="OpenTaskDetail" />
                 </CardTemplate>
@@ -825,6 +900,8 @@ else
     AllProjectTasks="allTasks"
     ProjectDocuments="project?.Documents?.ToList()"
     VelocitySnapshot="projectVelocity"
+    ClaimTtl="ClaimTtlSetting.Value"
+    KnownWorkers="workerFilterOptions"
     IsOpen="detailPanelOpen"
     AddSubtaskParentId="detailPanelAddSubtaskParentId"
     ExpandSubtasksOnOpen="detailPanelExpandSubtasks"
@@ -933,6 +1010,7 @@ else
     private List<TaskItem> filteredTasks = [];
     private List<FeatureFilterOption> featureFilterOptions = [];
     private List<string> assigneeFilterOptions = [];
+    private List<string> workerFilterOptions = [];
     // Debounces only the URL write, never the board (see UpdateFilter for why the order matters).
     // 250ms matches Ideas.razor's existing DebouncedReload, so the two filter surfaces feel the same.
     private static readonly TimeSpan UrlSyncDebounce = TimeSpan.FromMilliseconds(250);
@@ -1210,6 +1288,7 @@ else
     private string? aiPanelError;
     private AiProjectContext? aiContext;
     private List<AiTaskRecommendation> aiNextTasks = [];
+    private ActiveWorkSnapshot? aiActiveWork;
     private CancellationTokenSource? aiLoadCancellation;
     private int aiLoadGeneration;
 
@@ -1264,6 +1343,7 @@ else
             allTasks = [];
             featureFilterOptions = [];
             assigneeFilterOptions = [];
+            workerFilterOptions = [];
             notFound = false;
             loadError = null;
             moveError = null;
@@ -1466,6 +1546,22 @@ else
             response => aiNextTasks = response?.Recommendations ?? []);
     }
 
+    private async Task ShowActiveWorkAsync()
+    {
+        await LoadAiPanelAsync("Active Work",
+            (client, projectId, ct) => client.GetFromJsonAsync<ActiveWorkSnapshot>(Nav.ToAbsoluteUri($"/api/projects/{projectId}/active-work"), ct),
+            snapshot => aiActiveWork = snapshot);
+    }
+
+    private void OpenTaskById(int taskId)
+    {
+        var target = allTasks.FirstOrDefault(t => t.Id == taskId);
+        if (target is not null)
+        {
+            OpenTaskDetail(target);
+        }
+    }
+
     private async Task LoadAiPanelAsync<T>(string title, Func<HttpClient, int, CancellationToken, Task<T>> load, Action<T> apply)
     {
         if (_cts.IsCancellationRequested) return;
@@ -1483,6 +1579,7 @@ else
         aiPanelError = null;
         aiContext = null;
         aiNextTasks = [];
+        aiActiveWork = null;
 
         try
         {
@@ -1524,6 +1621,7 @@ else
         aiPanelError = null;
         aiContext = null;
         aiNextTasks = [];
+        aiActiveWork = null;
     }
 
     private int CountOpenAiTasks() => aiContext?.Tasks.Count(t => t.Status != "Done") ?? 0;
@@ -1577,6 +1675,7 @@ else
                 allTasks = [];
                 featureFilterOptions = [];
                 assigneeFilterOptions = [];
+                workerFilterOptions = [];
                 notFound = true;
                 return;
             }
@@ -1601,6 +1700,13 @@ else
                 .Select(a => a!)
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .OrderBy(a => a, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            workerFilterOptions = allTasks
+                .SelectMany(t => new[] { t.Assignee?.Trim(), t.ClaimedBy?.Trim() })
+                .Where(w => !string.IsNullOrWhiteSpace(w))
+                .Select(w => w!)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(w => w, StringComparer.OrdinalIgnoreCase)
                 .ToList();
             // Re-narrow after EVERY reload. A drag, a done-toggle, an edit and a delete all end in
             // LoadProject, and each of them can change whether a task still matches the filter.
