@@ -51,6 +51,10 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+- 2026-12-16 01:23Z — **Scheduled PR monitor run (routine `pr-monitor-automerge-kanbanflow`).**
+  - **Open PRs:** None. `gh api repos/joelfuller2016/KanbanFlow-v2/pulls?state=open` returned `[]`.
+  - **Build gate:** Down — `builds.dotnet.microsoft.com` blocked by network policy in this remote environment; .NET 10.0 SDK could not be installed. No merges were possible even if PRs existed.
+  - **Action taken:** No merges, no comment work (no PRs). Master remains at `89734ba` from 2026-12-15.
 - 2026-12-15 13:35Z — **Completed full wave merge (`#614`–`#638`), closed superseded PRs (`#608`, `#636`, `#613`), and verified `master` (`89734ba`).**
   - **Merged into `master` (20 PRs across Waves 1–4):** `#614` (`275fc56`), `#637` (`3ad92c7`), `#634` (`f7fcab7`), `#618` (`39b60d6`), `#627` (`207317f`), `#626` (`ba8c5d6`), `#623` (`961c059`), `#620` (`cb624fd`), `#615` (`9a52e28`), `#621` (`03a79ac`), `#617` (`6eea155`), `#622` (`3d51f24`), `#629` (`89ca3db`), `#625` (`546e7a4`), `#619` (`32147d7`), `#624` (`a74bd86`), `#630` (`2f6ac51`), `#616` (`17af5bc`), `#628` (`d566410`), and `#638` (`89734ba`, `feat: workspace readability, hierarchy folder, velocity/calendar tabs, wiki docs & export (#638)`).
   - **Closed superseded/incompatible PRs (3 PRs):** `#608` (superseded by `#614`), `#636` (superseded by `#637`), and Draft `#613` (superseded by `#638`). Zero open PRs remain.
