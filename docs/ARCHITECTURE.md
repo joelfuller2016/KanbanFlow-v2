@@ -35,7 +35,7 @@ disagrees with the code, the code wins — re-derive it with the commands below.
 
 ## Runtime shape & network topology
 
-One project, one assembly, one SQLite file — exposed locally on loopback `http://127.0.0.1:5123` (kept alive by the Windows scheduled task) and optionally fronted remotely by Cloudflare Access at `https://kanbanflow.heystack.studio`.
+One project, one assembly, one SQLite file — **hosted live on Heystack** at `https://kanbanflow.heystack.studio` (running on TDesk behind Cloudflare Access, paired with `https://systemmap.heystack.studio`). Local loopback instances (`http://127.0.0.1:5123` or ephemeral E2E ports like `:5298`) are reserved strictly for local development and automated verification testing (`scripts/verify.ps1`, `scripts/ui-e2e.mjs`).
 
 ```mermaid
 flowchart LR
@@ -45,9 +45,9 @@ flowchart LR
         A["AI Agents<br/>Claude · Antigravity · Codex"]
     end
 
-    subgraph EDGE["Edge & Local Host"]
-        CF["Cloudflare Access Edge<br/>kanbanflow.heystack.studio (HTTPS 443)"]
-        HOST["Loopback Kestrel Host<br/>127.0.0.1:5123 (Task Scheduler)"]
+    subgraph EDGE["Heystack Production & Local Testing"]
+        CF["Heystack Cloudflare Access (Live)<br/>kanbanflow.heystack.studio (HTTPS 443 · TDesk)"]
+        HOST["TDesk / Local Test Kestrel Host<br/>Live on TDesk · Local :5123 / :5298 Testing Only"]
     end
 
     subgraph SURFACES["App Surfaces (.NET 10 + Node Bridge)"]
@@ -67,8 +67,8 @@ flowchart LR
 
     subgraph DATA["Persistence & Peer Systems"]
         EF["EF Core 10 AppDbContext<br/>DbPathResolver + SchemaPatcher"]
-        SQLITE[("SQLite kanbanflow.db<br/>+ attachments + seed")]
-        SMS["System Map Studio<br/>:5130 / systemmap.heystack.studio"]
+        SQLITE[("SQLite kanbanflow.db<br/>TDesk Live DB · Isolated Temp DBs for Tests")]
+        SMS["System Map Studio (Heystack)<br/>systemmap.heystack.studio · :5130 TDesk Loopback"]
         GH["GitHub Issues &amp; PRs API"]
         ADO["Azure DevOps Work Items v7.1"]
         ZR["ZeroRouter Local AI (optional)<br/>localhost:5256/v1"]
@@ -609,7 +609,9 @@ restate this table, because a session that never opens this file still has to ge
 
 ---
 
-## Running it locally
+## Running it locally (Development & Testing)
+
+Heystack (`https://kanbanflow.heystack.studio` and `https://systemmap.heystack.studio`) holds all authoritative project boards and system maps. Local loopback launches (`scripts/start-kanbanflow.ps1`, `scripts/verify.ps1`, `scripts/ui-e2e.mjs`) are for isolated development and verification testing against disposable databases and ports so live user data stays untouched.
 
 ### The database lives outside the repo
 
