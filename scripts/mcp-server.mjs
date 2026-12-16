@@ -238,10 +238,12 @@ const tools = [
   ...workflowTools,
   {
     name: "list_projects",
-    description: "List all projects with feature and task counts.",
+    description: "List all projects with feature and task counts. Optionally filter by company name (case-insensitive).",
     inputSchema: {
       type: "object",
-      properties: {}
+      properties: {
+        company: { type: "string", description: "Optional company name filter (case-insensitive)." }
+      }
     }
   },
   {
@@ -382,11 +384,12 @@ const tools = [
 
   {
     name: "create_project",
-    description: "Create a new project. Optional fields populate first-class documentation surfaces (description, goals, readme markdown), repository metadata (repositoryName, repositoryUrl), and System Map integration (systemMapStudioUrl, systemMapSlug, systemMapSourcePath).",
+    description: "Create a new project. Optional fields populate company grouping (company), first-class documentation surfaces (description, goals, readme markdown), repository metadata (repositoryName, repositoryUrl), and System Map integration (systemMapStudioUrl, systemMapSlug, systemMapSourcePath).",
     inputSchema: {
       type: "object",
       properties: {
         name: { type: "string", description: "Project name (required, ≤200 chars)." },
+        company: { type: "string", description: "Optional company or organization name for portfolio grouping (≤120 chars)." },
         description: { type: "string", description: "Optional short description (markdown)." },
         goals: { type: "string", description: "Optional high-level goals (markdown)." },
         readme: { type: "string", description: "Optional living README for the project (markdown). Primary documentation surface for agents." },
@@ -401,12 +404,13 @@ const tools = [
   },
   {
     name: "update_project",
-    description: "Update project name, repository metadata, System Map configuration, and living documentation. For optional fields: omit or null to preserve, empty/whitespace to clear, non-empty text to replace.",
+    description: "Update project name, company, repository metadata, System Map configuration, and living documentation. For optional fields: omit or null to preserve, empty/whitespace to clear, non-empty text to replace.",
     inputSchema: {
       type: "object",
       properties: {
         projectId: { type: "integer", minimum: 1, description: "Project id to update." },
         name: { type: "string", description: "New name (required by API; must be non-empty)." },
+        company: { type: ["string", "null"], description: "Company or organization name (≤120 chars): omit or null to preserve, empty/whitespace to clear, non-empty text to replace." },
         executiveSummary: { type: ["string", "null"], maxLength: 1000, description: "Short non-technical summary (<= 1000 chars) for Executive Project Plans: omit or null to preserve, empty/whitespace to clear, non-empty text to replace." },
         clearExecutiveSummary: { type: "boolean", description: "Set true to clear executiveSummary back to unset." },
         description: { type: ["string", "null"], description: "Markdown description: omit or null to preserve, empty/whitespace to clear, non-empty text to replace." },
@@ -1594,8 +1598,11 @@ async function callTool(toolName, args) {
     case "get_task_workflow":
     case "workflow_command":
       return nativeMcpToolCall(toolName, args);
-    case "list_projects":
-      return restJson("/api/projects");
+    case "list_projects": {
+      const company = optionalNonEmptyString(args, "company");
+      const query = company === undefined ? "" : `?company=${encodeURIComponent(company)}`;
+      return restJson(`/api/projects${query}`);
+    }
     case "get_project":
       return restJson(`/api/projects/${requiredInt(args, "projectId", { min: 1 })}`);
     case "list_project_tasks":
@@ -1658,6 +1665,7 @@ async function callTool(toolName, args) {
         method: "POST",
         body: {
           name: requiredString(args, "name"),
+          company: optionalNonEmptyString(args, "company"),
           description: optionalNonEmptyString(args, "description"),
           goals: optionalNonEmptyString(args, "goals"),
           readme: optionalNonEmptyString(args, "readme"),
@@ -1673,6 +1681,7 @@ async function callTool(toolName, args) {
         method: "PUT",
         body: {
           name: requiredString(args, "name"),
+          company: optionalString(args, "company"),
           executiveSummary: optionalString(args, "executiveSummary"),
           clearExecutiveSummary: args.clearExecutiveSummary === true ? true : undefined,
           description: optionalString(args, "description"),

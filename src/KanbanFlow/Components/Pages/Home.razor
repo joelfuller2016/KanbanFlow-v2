@@ -6,13 +6,14 @@
 @inject NavigationManager Nav
 @inject ITaskService TaskSvc
 @inject ClaimTtlSetting ClaimTtlSetting
+@inject IJSRuntime JS
 
 <PageTitle>KanbanFlow</PageTitle>
 
-<div class="d-flex justify-content-between align-items-center mb-4">
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
     <h1 class="mb-0">Projects</h1>
     <button class="btn btn-primary" @onclick="OpenCreateModal">
-        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" class="bi bi-plus-lg me-1" viewBox="0 0 16 16">
+        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" class="bi bi-plus-lg me-1" viewBox="0 0 16 16" aria-hidden="true">
             <path fill-rule="evenodd" d="M8 2a.5.5 0 0 1 .5.5v5h5a.5.5 0 0 1 0 1h-5v5a.5.5 0 0 1-1 0v-5h-5a.5.5 0 0 1 0-1h5v-5A.5.5 0 0 1 8 2"/>
         </svg>
         New Project
@@ -31,7 +32,7 @@ else if (projects.Count == 0)
 {
     <div class="text-center py-5">
         <div class="text-muted mb-3">
-            <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" fill="currentColor" class="bi bi-kanban" viewBox="0 0 16 16">
+            <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" fill="currentColor" class="bi bi-kanban" viewBox="0 0 16 16" aria-hidden="true">
                 <path d="M13.5 1a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1zm-11-1a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V2a2 2 0 0 0-2-2zM6.5 3a.5.5 0 0 0-.5.5v3a.5.5 0 0 0 .5.5h1a.5.5 0 0 0 .5-.5v-3a.5.5 0 0 0-.5-.5zM11 3a.5.5 0 0 0-.5.5v7a.5.5 0 0 0 .5.5h1a.5.5 0 0 0 .5-.5v-7a.5.5 0 0 0-.5-.5zM3.5 3a.5.5 0 0 0-.5.5v5a.5.5 0 0 0 .5.5h1a.5.5 0 0 0 .5-.5v-5A.5.5 0 0 0 4.5 3z"/>
             </svg>
         </div>
@@ -42,156 +43,159 @@ else if (projects.Count == 0)
 }
 else
 {
-    @* The grid is `auto-fit`, not a fixed 3-up row: with 20 projects it packs the canvas into as
-       many ~19rem columns as fit, and with 1 project the empty tracks collapse so the single card
-       widens (capped by `.project-card`'s max-width) instead of sitting in an ocean. #281 AC 6. *@
-    <div class="project-grid" data-testid="project-grid">
-        @foreach (var p in projects)
+    <datalist id="kf-company-suggestions">
+        @foreach (var companyName in companySuggestions)
         {
-            <div class="card project-card shadow-sm" @key="p.Id"
-                 data-testid="project-card" data-project-id="@p.Id">
-                <div class="card-body d-flex flex-column">
-                    <div class="d-flex justify-content-between align-items-start mb-2">
-                        <h5 class="card-title mb-0">@p.Name</h5>
-                        <div class="dropdown">
-                            <button class="btn btn-sm btn-link text-muted p-0" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Open project actions for @p.Name">
-                                <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" fill="currentColor" class="bi bi-three-dots-vertical" viewBox="0 0 16 16">
-                                    <path d="M9.5 13a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0m0-5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0m0-5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0"/>
-                                </svg>
-                            </button>
-                            <ul class="dropdown-menu dropdown-menu-end">
-                                <li><button class="dropdown-item" @onclick="() => OpenEditModal(p)">Edit</button></li>
-                                <li><hr class="dropdown-divider" /></li>
-                                <li><button class="dropdown-item text-danger" @onclick="() => OpenDeleteModal(p)">Delete</button></li>
-                            </ul>
-                        </div>
-                    </div>
-                    @if (!string.IsNullOrWhiteSpace(p.Description))
-                    {
-                        <MarkdownContent Markdown="@p.Description"
-                                         CssClass="card-text text-muted small project-card-description" />
-                    }
-                    @if (p.RepositoryDisplay is not null)
-                    {
-                        <div class="small text-truncate mb-2" data-testid="project-card-repo">
-                            @if (!string.IsNullOrWhiteSpace(p.RepositoryDisplay.Url))
-                            {
-                                <a class="link-primary text-decoration-none"
-                                   data-testid="project-card-repo-link"
-                                   href="@p.RepositoryDisplay.Url"
-                                   target="_blank"
-                                   rel="noopener noreferrer"
-                                   title="@p.RepositoryDisplay.Url">
-                                    @(p.RepositoryDisplay.Name ?? p.RepositoryDisplay.Url) <span aria-hidden="true">↗</span>
-                                </a>
-                            }
-                            else
-                            {
-                                <span class="text-muted" data-testid="project-card-repo-name">@p.RepositoryDisplay.Name</span>
-                            }
-                        </div>
-                    }
-                    @* Everything below flows from the TOP; only the Open button is pinned to the
-                       bottom (`mt-auto` on the button itself). Wrapping the whole block in an
-                       `mt-auto` div — which is what this used to be, back when the block was two
-                       badges — pushes a sparse card's content into the middle of a row sized by
-                       its busiest sibling, leaving a dead gap under the title. *@
-                        @* ── Progress (AC 1) — server-computed, never derived here ──
-                           Rendered only when the project HAS tasks: a 0/0 bar is placeholder
-                           noise on a project nobody has filled in yet (AC 5). *@
-                        @if (p.Progress.Total > 0)
-                        {
-                            <div class="kf-card-progress" data-testid="project-progress">
-                                <div class="kf-card-progress-head">
-                                    <span class="text-muted">Progress</span>
-                                    <span class="kf-card-progress-count" data-testid="project-progress-count">
-                                        @p.Progress.Completed/@p.Progress.Total done
-                                    </span>
-                                </div>
-                                <div class="progress kf-card-progress-bar"
-                                     role="progressbar"
-                                     aria-label="@p.ProgressAriaLabel"
-                                     aria-valuenow="@p.ProgressPercentValue"
-                                     aria-valuemin="0"
-                                     aria-valuemax="100"
-                                     title="@p.ProgressAriaLabel">
-                                    <div class="progress-bar" style="width:@p.ProgressBarWidth"></div>
-                                </div>
-                                @if (p.ProgressBreakdown is not null)
-                                {
-                                    <div class="kf-card-breakdown" data-testid="project-progress-breakdown">
-                                        @p.ProgressBreakdown
-                                    </div>
-                                }
-                            </div>
-                        }
+            <option value="@companyName"></option>
+        }
+    </datalist>
 
-                        @* ── What's next (AC 2) — the TaskRanking engine's #1 pick, linked
-                              straight to the task on the project page. *@
-                        @if (p.NextTask is not null)
-                        {
-                            <a class="kf-next-task" href="@p.NextTaskHref"
-                               data-testid="project-next-task"
-                               data-task-id="@p.NextTask.Id"
-                               title="@p.NextTask.Reason">
-                                <span class="kf-next-task-label">Next</span>
-                                <span class="kf-next-task-name">@p.NextTask.Name</span>
-                                <span class="kf-next-task-prio" data-priority="@p.NextTask.Priority">@p.NextTask.Priority</span>
-                            </a>
-                        }
+    <div class="kf-home-toolbar mb-3"
+         data-testid="home-toolbar"
+         data-portfolio-hydrated="@(portfolioStateHydrated ? "true" : "false")">
+        <div class="kf-home-toolbar-row">
+            <div class="input-group input-group-sm kf-home-search-group">
+                <span class="input-group-text" aria-hidden="true">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" fill="currentColor" viewBox="0 0 16 16">
+                        <path d="M11.742 10.344a6.5 6.5 0 1 0-1.397 1.398h-.001q.044.06.098.115l3.85 3.85a1 1 0 0 0 1.415-1.414l-3.85-3.85a1 1 0 0 0-.115-.1zM12 6.5a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0"/>
+                    </svg>
+                </span>
+                <input type="search"
+                       class="form-control"
+                       aria-label="Search projects"
+                       placeholder="Search projects, companies, repos..."
+                       data-testid="home-project-search"
+                       @bind="searchQuery"
+                       @bind:event="oninput"
+                       @bind:after="RecomputePortfolioView" />
+                @if (!string.IsNullOrWhiteSpace(searchQuery))
+                {
+                    <button type="button"
+                            class="btn btn-outline-secondary"
+                            aria-label="Clear project search"
+                            data-testid="home-project-search-clear"
+                            @onclick="ClearSearch">
+                        ×
+                    </button>
+                }
+            </div>
 
-                        @* ── Recency (AC 3) + agent state (AC 4). The whole row disappears when
-                              there is nothing true to say about the project (AC 5). *@
-                        @if (p.HasMeta)
-                        {
-                            <div class="kf-card-meta">
-                                @if (p.ActivityRelative is not null)
-                                {
-                                    @* The dotted underline + `cursor: help` advertise "there is more here", so the
-                                       more has to be reachable by more than a mouse. `title` fires on hover only,
-                                       and `datetime` is machine-readable but unannounced, so the absolute instant
-                                       is ALSO carried as visually-hidden text: screen readers read it in document
-                                       order with no dependence on how `<time>` maps to an ARIA role (it maps to
-                                       `generic`, where `aria-label` is not guaranteed to be exposed at all).
-                                       `tabindex="0"` puts the same information in the keyboard's reach, and
-                                       `.kf-card-when:focus-visible` in app.css makes that stop visible. *@
-                                    <time class="kf-card-when"
-                                          data-testid="project-last-activity"
-                                          datetime="@p.ActivityMachine"
-                                          tabindex="0"
-                                          title="@p.ActivityTooltip">@p.ActivityRelative<span class="visually-hidden"> — @p.ActivityTooltip</span></time>
-                                }
-                                @foreach (var claim in p.VisibleClaims)
-                                {
-                                    <span class="kf-claim-chip" data-testid="project-claim" @key="claim.Actor">
-                                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="11" height="11" fill="currentColor" aria-hidden="true">
-                                            <path d="M8 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6m0 1c-3.1 0-6 1.6-6 3.6V15h12v-2.4C14 10.6 11.1 9 8 9"/>
-                                        </svg>
-                                        <span class="kf-claim-actor">@claim.Actor</span>
-                                        @if (claim.TaskCount > 1)
-                                        {
-                                            <span class="kf-claim-count">@claim.TaskCount</span>
-                                        }
-                                    </span>
-                                }
-                                @if (p.HiddenClaimLabel is not null)
-                                {
-                                    <span class="kf-claim-chip kf-claim-more" data-testid="project-claim-more">@p.HiddenClaimLabel</span>
-                                }
-                            </div>
-                        }
+            <div class="btn-group btn-group-sm" role="group" aria-label="Project layout mode">
+                <button type="button"
+                        class="btn @(groupByCompany ? "btn-primary" : "btn-outline-secondary")"
+                        data-testid="home-group-toggle"
+                        aria-pressed="@(groupByCompany ? "true" : "false")"
+                        disabled="@(!hasAnyCompany)"
+                        title="@(hasAnyCompany ? "Toggle grouping by company" : "Assign a company to any project to group by company")"
+                        @onclick="ToggleGroupByCompanyAsync">
+                    @(groupByCompany ? "Grouped by company" : "All projects")
+                </button>
+            </div>
+        </div>
 
-                        <div class="d-flex gap-2 my-3">
-                            <span class="badge bg-primary">@p.FeatureCount features</span>
-                            <span class="badge bg-secondary">@p.TaskCount tasks</span>
-                        </div>
-                        <button class="btn btn-outline-primary btn-sm w-100 mt-auto" @onclick="() => NavigateToProject(p.Id)">
-                            Open
-                        </button>
-                </div>
+        @if (hasAnyCompany)
+        {
+            <div class="kf-company-filter-bar" role="region" aria-label="Filter by company" data-testid="company-filter-bar">
+                <button type="button"
+                        class="kf-company-pill @(selectedCompany is null ? "is-active" : null)"
+                        data-testid="company-filter-pill"
+                        data-company="__all__"
+                        aria-pressed="@(selectedCompany is null ? "true" : "false")"
+                        @onclick="() => SelectCompanyFilter(null)">
+                    <span>All</span>
+                    <span class="kf-company-pill-count">@projects.Count</span>
+                </button>
+                @foreach (var filterOption in companyFilterOptions)
+                {
+                    var isSelected = selectedCompany is not null
+                        && selectedCompany.Length > 0
+                        && string.Equals(selectedCompany, filterOption.Label, StringComparison.OrdinalIgnoreCase);
+                    <button type="button"
+                            class="kf-company-pill @(isSelected ? "is-active" : null)"
+                            data-testid="company-filter-pill"
+                            data-company="@filterOption.Label"
+                            aria-pressed="@(isSelected ? "true" : "false")"
+                            @onclick="() => SelectCompanyFilter(filterOption.Label)">
+                        <span>@filterOption.Label</span>
+                        <span class="kf-company-pill-count">@filterOption.Count</span>
+                    </button>
+                }
+                @if (unassignedCount > 0)
+                {
+                    var isUnassignedSelected = selectedCompany == string.Empty;
+                    <button type="button"
+                            class="kf-company-pill @(isUnassignedSelected ? "is-active" : null)"
+                            data-testid="company-filter-pill"
+                            data-company="__unassigned__"
+                            aria-pressed="@(isUnassignedSelected ? "true" : "false")"
+                            @onclick="() => SelectCompanyFilter(string.Empty)">
+                        <span>@ProjectCompanyHelper.UnassignedLabel</span>
+                        <span class="kf-company-pill-count">@unassignedCount</span>
+                    </button>
+                }
             </div>
         }
     </div>
+
+    @if (filteredProjects.Count == 0)
+    {
+        <div class="text-center py-5 border rounded bg-body-tertiary" data-testid="home-filter-empty">
+            <h5 class="text-muted mb-2">No matching projects</h5>
+            <p class="text-muted small mb-3">Try adjusting your search or company filter.</p>
+            <button type="button" class="btn btn-sm btn-outline-primary" data-testid="home-clear-filters" @onclick="ClearAllFilters">
+                Clear filters
+            </button>
+        </div>
+    }
+    else if (showGroupedSections)
+    {
+        <div class="kf-company-sections" data-testid="company-sections">
+            @foreach (var group in companyGroups)
+            {
+                var isCollapsed = IsGroupCollapsed(group.Key);
+                <section class="kf-company-section" @key="group.Key"
+                         data-testid="company-section"
+                         data-company="@group.Key">
+                    <div class="kf-company-section-head">
+                        <button type="button"
+                                class="kf-company-section-toggle"
+                                data-testid="company-section-toggle"
+                                aria-expanded="@(!isCollapsed ? "true" : "false")"
+                                @onclick="() => ToggleCompanySectionAsync(group.Key)">
+                            <span class="kf-company-chevron" aria-hidden="true">@(isCollapsed ? "▸" : "▾")</span>
+                            <h2 class="kf-company-title mb-0">@group.Label</h2>
+                            <span class="badge text-bg-secondary kf-company-count">@group.ProjectCount</span>
+                            @if (group.TotalTasks > 0)
+                            {
+                                <span class="kf-company-tasks-meta">@group.CompletedTasks/@group.TotalTasks done</span>
+                            }
+                        </button>
+                    </div>
+                    @if (!isCollapsed)
+                    {
+                        <div class="project-grid" data-testid="project-grid">
+                            @foreach (var p in group.Items)
+                            {
+                                @RenderProjectCard(p, showCompanyPill: false)
+                            }
+                        </div>
+                    }
+                </section>
+            }
+        </div>
+    }
+    else
+    {
+        @* Uniform grid: `auto-fill` keeps every card the same column width regardless of how
+           many projects are visible, while `align-items: stretch` + fixed card height keeps
+           headers, bodies, and Open-button footers aligned across every row. *@
+        <div class="project-grid" data-testid="project-grid">
+            @foreach (var p in filteredProjects)
+            {
+                @RenderProjectCard(p, showCompanyPill: true)
+            }
+        </div>
+    }
 }
 
 @* ── Create / Edit Project Modal ── *@
@@ -213,6 +217,16 @@ else
                         <div class="mb-3">
                             <label class="form-label" for="project-name">Name <span class="text-danger">*</span></label>
                             <InputText id="project-name" @bind-Value="editingProject.Name" class="form-control" placeholder="Project name" autofocus />
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label" for="project-company">Company</label>
+                            <InputText id="project-company"
+                                       @bind-Value="editingProject.Company"
+                                       class="form-control form-control-sm"
+                                       list="kf-company-suggestions"
+                                       maxlength="@ProjectCompanyHelper.MaxLength"
+                                       data-testid="project-modal-company"
+                                       placeholder="Company or organization (optional)" />
                         </div>
                         <div class="mb-3">
                             <label class="form-label" for="project-description">Description</label>
@@ -283,17 +297,303 @@ else
 }
 
 @code {
+    private RenderFragment RenderProjectCard(HomeProjectCard p, bool showCompanyPill) =>
+        @<div class="card project-card shadow-sm" @key="p.Id"
+              data-testid="project-card"
+              data-project-id="@p.Id"
+              data-company="@(p.Company ?? string.Empty)">
+            <div class="card-body kf-project-card-body">
+                <div class="kf-project-card-header">
+                    <h5 class="card-title mb-0 kf-project-card-title" title="@p.Name">@p.Name</h5>
+                    <div class="kf-project-card-actions">
+                        <button type="button"
+                                class="btn btn-sm p-1 kf-card-icon-btn kf-card-config-btn @(configuringProjectId == p.Id ? "is-active" : null)"
+                                data-testid="project-card-config-toggle"
+                                aria-label="Configure @p.Name"
+                                aria-expanded="@(configuringProjectId == p.Id ? "true" : "false")"
+                                title="Quick configure"
+                                @onclick="() => ToggleQuickConfig(p)">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                                <path d="M9.405 1.05c-.413-1.4-2.397-1.4-2.81 0l-.1.34a1.464 1.464 0 0 1-2.105.872l-.31-.17c-1.283-.698-2.686.705-1.987 1.987l.169.311c.446.82.023 1.841-.872 2.105l-.34.1c-1.4.413-1.4 2.397 0 2.81l.34.1a1.464 1.464 0 0 1 .872 2.105l-.17.31c-.698 1.283.705 2.686 1.987 1.987l.311-.169a1.464 1.464 0 0 1 2.105.872l.1.34c.413 1.4 2.397 1.4 2.81 0l.1-.34a1.464 1.464 0 0 1 2.105-.872l.31.17c1.283.698 2.686-.705 1.987-1.987l-.169-.311a1.464 1.464 0 0 1 .872-2.105l.34-.1c1.4-.413 1.4-2.397 0-2.81l-.34-.1a1.464 1.464 0 0 1-.872-2.105l.17-.31c.698-1.283-.705-2.686-1.987-1.987l-.311.169a1.464 1.464 0 0 1-2.105-.872zM8 10.93a2.929 2.929 0 1 1 0-5.86 2.929 2.929 0 0 1 0 5.858z"/>
+                            </svg>
+                        </button>
+                        <div class="dropdown">
+                            <button type="button" class="btn btn-sm p-1 kf-card-icon-btn" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Open project actions for @p.Name" data-testid="project-card-menu-toggle">
+                                <svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" fill="currentColor" class="bi bi-three-dots-vertical" viewBox="0 0 16 16" aria-hidden="true">
+                                    <path d="M9.5 13a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0m0-5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0m0-5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0"/>
+                                </svg>
+                            </button>
+                            <ul class="dropdown-menu dropdown-menu-end" data-testid="project-card-menu">
+                                <li><button type="button" class="dropdown-item" @onclick="() => OpenEditModal(p)">Edit</button></li>
+                                <li><hr class="dropdown-divider" /></li>
+                                <li><button type="button" class="dropdown-item text-danger" @onclick="() => OpenDeleteModal(p)">Delete</button></li>
+                            </ul>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="kf-project-card-middle">
+                    @if (showCompanyPill && !string.IsNullOrWhiteSpace(p.Company))
+                    {
+                        <div>
+                            <span class="badge text-bg-secondary kf-card-company-pill" data-testid="project-card-company">@p.Company</span>
+                        </div>
+                    }
+                    @if (!string.IsNullOrWhiteSpace(p.Description))
+                    {
+                        <MarkdownContent Markdown="@p.Description"
+                                         CssClass="card-text text-muted small project-card-description" />
+                    }
+                    @if (p.RepositoryDisplay is not null)
+                    {
+                        <div class="small text-truncate" data-testid="project-card-repo">
+                            @if (!string.IsNullOrWhiteSpace(p.RepositoryDisplay.Url))
+                            {
+                                <a class="link-primary text-decoration-none"
+                                   data-testid="project-card-repo-link"
+                                   href="@p.RepositoryDisplay.Url"
+                                   target="_blank"
+                                   rel="noopener noreferrer"
+                                   title="@p.RepositoryDisplay.Url">
+                                    @(p.RepositoryDisplay.Name ?? p.RepositoryDisplay.Url) <span aria-hidden="true">↗</span>
+                                </a>
+                            }
+                            else
+                            {
+                                <span class="text-muted" data-testid="project-card-repo-name">@p.RepositoryDisplay.Name</span>
+                            }
+                        </div>
+                    }
+
+                    @* Progress (AC 1) — server-computed, never derived here.
+                       Rendered only when the project HAS tasks (AC 5). *@
+                    @if (p.Progress.Total > 0)
+                    {
+                        <div class="kf-card-progress" data-testid="project-progress">
+                            <div class="kf-card-progress-head">
+                                <span class="text-muted">Progress</span>
+                                <span class="kf-card-progress-count" data-testid="project-progress-count">
+                                    @p.Progress.Completed/@p.Progress.Total done
+                                </span>
+                            </div>
+                            <div class="progress kf-card-progress-bar"
+                                 role="progressbar"
+                                 aria-label="@p.ProgressAriaLabel"
+                                 aria-valuenow="@p.ProgressPercentValue"
+                                 aria-valuemin="0"
+                                 aria-valuemax="100"
+                                 title="@p.ProgressAriaLabel">
+                                <div class="progress-bar" style="width:@p.ProgressBarWidth"></div>
+                            </div>
+                            @if (p.ProgressBreakdown is not null)
+                            {
+                                <div class="kf-card-breakdown" data-testid="project-progress-breakdown">
+                                    @p.ProgressBreakdown
+                                </div>
+                            }
+                        </div>
+                    }
+
+                    @* What's next (AC 2) — the TaskRanking engine's #1 pick *@
+                    @if (p.NextTask is not null)
+                    {
+                        <a class="kf-next-task" href="@p.NextTaskHref"
+                           data-testid="project-next-task"
+                           data-task-id="@p.NextTask.Id"
+                           title="@p.NextTask.Reason">
+                            <span class="kf-next-task-label">Next</span>
+                            <span class="kf-next-task-name">@p.NextTask.Name</span>
+                            <span class="kf-next-task-prio" data-priority="@p.NextTask.Priority">@p.NextTask.Priority</span>
+                        </a>
+                    }
+
+                    @* Recency (AC 3) + agent state (AC 4); hidden when untouched (AC 5). *@
+                    @if (p.HasMeta)
+                    {
+                        <div class="kf-card-meta">
+                            @if (p.ActivityRelative is not null)
+                            {
+                                <time class="kf-card-when"
+                                      data-testid="project-last-activity"
+                                      datetime="@p.ActivityMachine"
+                                      tabindex="0"
+                                      title="@p.ActivityTooltip">@p.ActivityRelative<span class="visually-hidden"> — @p.ActivityTooltip</span></time>
+                            }
+                            @foreach (var claim in p.VisibleClaims)
+                            {
+                                <span class="kf-claim-chip" data-testid="project-claim" @key="claim.Actor">
+                                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="11" height="11" fill="currentColor" aria-hidden="true">
+                                        <path d="M8 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6m0 1c-3.1 0-6 1.6-6 3.6V15h12v-2.4C14 10.6 11.1 9 8 9"/>
+                                    </svg>
+                                    <span class="kf-claim-actor">@claim.Actor</span>
+                                    @if (claim.TaskCount > 1)
+                                    {
+                                        <span class="kf-claim-count">@claim.TaskCount</span>
+                                    }
+                                </span>
+                            }
+                            @if (p.HiddenClaimLabel is not null)
+                            {
+                                <span class="kf-claim-chip kf-claim-more" data-testid="project-claim-more">@p.HiddenClaimLabel</span>
+                            }
+                        </div>
+                    }
+                </div>
+
+                <div class="kf-project-card-footer mt-auto">
+                    <div class="d-flex gap-2">
+                        <span class="badge bg-primary">@p.FeatureCount features</span>
+                        <span class="badge bg-secondary">@p.TaskCount tasks</span>
+                    </div>
+                    <button type="button" class="btn btn-outline-primary btn-sm w-100" @onclick="() => NavigateToProject(p.Id)">
+                        Open
+                    </button>
+                </div>
+            </div>
+
+            @if (configuringProjectId == p.Id)
+            {
+                <div class="kf-card-config-overlay"
+                     role="region"
+                     aria-label="Quick configure @p.Name"
+                     data-testid="project-card-config"
+                     @onkeydown="HandleQuickConfigKeyDown">
+                    <div class="kf-card-config-head">
+                        <span class="fw-semibold small text-truncate">Configure: @p.Name</span>
+                        <button type="button"
+                                class="btn-close kf-card-config-close"
+                                aria-label="Close quick configuration"
+                                data-testid="card-config-close"
+                                @onclick="CloseQuickConfig"></button>
+                    </div>
+
+                    @if (quickConfigError is not null)
+                    {
+                        <div class="alert alert-danger py-1 px-2 small mb-2" role="alert" data-testid="card-config-error">
+                            @quickConfigError
+                        </div>
+                    }
+
+                    <div class="kf-card-config-fields">
+                        <div>
+                            <label class="form-label kf-card-config-label" for="@($"card-config-company-{p.Id}")">Company</label>
+                            <input id="@($"card-config-company-{p.Id}")"
+                                   type="text"
+                                   class="form-control form-control-sm"
+                                   list="kf-company-suggestions"
+                                   maxlength="@ProjectCompanyHelper.MaxLength"
+                                   placeholder="Company or organization"
+                                   data-testid="card-config-company"
+                                   @ref="quickConfigFirstInput"
+                                   @bind="quickConfig.Company" />
+                        </div>
+
+                        <div class="row g-2">
+                            <div class="col-5">
+                                <label class="form-label kf-card-config-label" for="@($"card-config-repo-name-{p.Id}")">Repository</label>
+                                <input id="@($"card-config-repo-name-{p.Id}")"
+                                       type="text"
+                                       class="form-control form-control-sm"
+                                       placeholder="owner/repo"
+                                       data-testid="card-config-repo-name"
+                                       @bind="quickConfig.RepositoryName" />
+                            </div>
+                            <div class="col-7">
+                                <label class="form-label kf-card-config-label" for="@($"card-config-repo-url-{p.Id}")">Repository URL</label>
+                                <input id="@($"card-config-repo-url-{p.Id}")"
+                                       type="url"
+                                       class="form-control form-control-sm"
+                                       placeholder="https://github.com/..."
+                                       data-testid="card-config-repo-url"
+                                       @bind="quickConfig.RepositoryUrl" />
+                            </div>
+                        </div>
+
+                        <div class="row g-2 align-items-end">
+                            <div class="col-5">
+                                <label class="form-label kf-card-config-label" for="@($"card-config-velocity-{p.Id}")">Velocity (SP/d)</label>
+                                <input id="@($"card-config-velocity-{p.Id}")"
+                                       type="text"
+                                       inputmode="decimal"
+                                       class="form-control form-control-sm"
+                                       placeholder="Auto"
+                                       data-testid="card-config-velocity"
+                                       @bind="quickConfig.TargetVelocityInput" />
+                            </div>
+                            <div class="col-7 d-flex flex-column gap-1 pb-1">
+                                <div class="form-check form-switch mb-0">
+                                    <input id="@($"card-config-weekends-{p.Id}")"
+                                           type="checkbox"
+                                           class="form-check-input"
+                                           data-testid="card-config-weekends"
+                                           @bind="quickConfig.IncludeWeekendsInForecast" />
+                                    <label class="form-check-label small" for="@($"card-config-weekends-{p.Id}")">Weekends</label>
+                                </div>
+                                <div class="form-check form-switch mb-0">
+                                    <input id="@($"card-config-holidays-{p.Id}")"
+                                           type="checkbox"
+                                           class="form-check-input"
+                                           data-testid="card-config-holidays"
+                                           @bind="quickConfig.ExcludeUsHolidaysInForecast" />
+                                    <label class="form-check-label small" for="@($"card-config-holidays-{p.Id}")">Exclude US holidays</label>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="kf-card-config-actions mt-auto pt-2">
+                        <button type="button"
+                                class="btn btn-primary btn-sm"
+                                disabled="@isQuickSaving"
+                                data-testid="card-config-save"
+                                @onclick="SaveQuickConfig">
+                            @(isQuickSaving ? "Saving…" : "Save")
+                        </button>
+                        <button type="button"
+                                class="btn btn-outline-secondary btn-sm"
+                                disabled="@isQuickSaving"
+                                data-testid="card-config-cancel"
+                                @onclick="CloseQuickConfig">
+                            Cancel
+                        </button>
+                        <button type="button"
+                                class="btn btn-link btn-sm ms-auto px-1 text-decoration-none"
+                                disabled="@isQuickSaving"
+                                data-testid="card-config-more"
+                                @onclick="() => OpenMoreFromQuickConfig(p)">
+                            More…
+                        </button>
+                    </div>
+                </div>
+            }
+        </div>;
+
     // ── Project list data ──
     private List<HomeProjectCard>? projects;
+    private List<HomeProjectCard> filteredProjects = [];
+    private List<HomeCompanySection> companyGroups = [];
+    private List<CompanyFilterOption> companyFilterOptions = [];
+    private List<string> companySuggestions = [];
+    private bool hasAnyCompany;
+    private int unassignedCount;
+    private bool showGroupedSections;
 
-    /// <summary>
-    /// Bounds every read this page starts to the page's own lifetime. <c>LoadProjects</c> runs on
-    /// init and again after every save and delete, and the summary it awaits reads every task and
-    /// every open task in the instance — so without this a navigation away leaves those queries
-    /// running to completion and their continuation resuming against a disposed component. Same
-    /// field, same disposal shape as <c>ProjectView.razor</c>.
-    /// </summary>
+    // ── Portfolio filter & grouping state ──
+    private string searchQuery = string.Empty;
+    private string? selectedCompany;
+    private bool groupByCompany = true;
+    private HashSet<string> collapsedCompanies = new(StringComparer.OrdinalIgnoreCase);
+    private bool portfolioStateHydrated;
+
     private readonly CancellationTokenSource cts = new();
+
+    // ── Inline quick-config state ──
+    private int? configuringProjectId;
+    private QuickConfigModel quickConfig = new();
+    private bool isQuickSaving;
+    private string? quickConfigError;
+    private ElementReference quickConfigFirstInput;
+    private bool shouldFocusQuickConfig;
 
     // ── Edit modal state ──
     private bool showEditModal;
@@ -318,6 +618,19 @@ else
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        if (firstRender)
+        {
+            await HydratePortfolioStateAsync();
+        }
+
+        if (shouldFocusQuickConfig && configuringProjectId.HasValue)
+        {
+            shouldFocusQuickConfig = false;
+            try { await quickConfigFirstInput.FocusAsync(preventScroll: true); }
+            catch (JSDisconnectedException) { }
+            catch (InvalidOperationException) { }
+        }
+
         if (shouldFocusProjectModal && showEditModal)
         {
             shouldFocusProjectModal = false;
@@ -331,48 +644,175 @@ else
         }
     }
 
-    /// <summary>
-    /// Reads the list from the SERVER-SIDE summary (#281) and resolves every derived value ONCE,
-    /// here, into <see cref="HomeProjectCard"/>.
-    ///
-    /// Two rules are load-bearing and easy to undo by accident:
-    ///
-    ///   1. NOTHING is recomputed from the entity graph. The page used to run
-    ///      `p.Features.SelectMany(f => f.Tasks).Count()`, which meant Home's idea of a project's
-    ///      size was a second implementation of the API's — untested against it and free to drift.
-    ///      Progress, the next task and the claim state all come from ProjectSummaryService, which
-    ///      GET /api/projects also calls.
-    ///   2. NOTHING derived is computed in the render path. A `private string X => …` on the view
-    ///      model would re-run on every render of every card — including formatting and string
-    ///      concatenation — so every value the markup reads is a plain resolved property.
-    /// </summary>
+    private async Task HydratePortfolioStateAsync()
+    {
+        try
+        {
+            var saved = await JS.InvokeAsync<HomePortfolioStateDto>("KanbanFlow.getHomePortfolioState");
+            if (saved is not null)
+            {
+                groupByCompany = saved.GroupByCompany;
+                collapsedCompanies = new HashSet<string>(
+                    saved.CollapsedCompanies ?? [],
+                    StringComparer.OrdinalIgnoreCase);
+                RecomputePortfolioView();
+            }
+        }
+        catch (JSDisconnectedException) { }
+        catch (InvalidOperationException) { }
+        catch (TaskCanceledException) { }
+        finally
+        {
+            portfolioStateHydrated = true;
+            StateHasChanged();
+        }
+    }
+
+    private async Task PersistPortfolioStateAsync()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync(
+                "KanbanFlow.setHomePortfolioState",
+                groupByCompany,
+                collapsedCompanies.ToArray());
+        }
+        catch (JSDisconnectedException) { }
+        catch (InvalidOperationException) { }
+        catch (TaskCanceledException) { }
+    }
+
     private async Task LoadProjects()
     {
-        // OperationCanceledException is swallowed HERE rather than at the call sites: SaveProject
-        // and ConfirmDelete both end in `await LoadProjects()` inside a `catch (Exception)` that
-        // renders the message to the user, so letting a cancelled navigation escape would paint
-        // "Failed to save" over a save that actually succeeded.
         try
         {
             await using var db = await DbFactory.CreateDbContextAsync(cts.Token);
             var summaries = await ProjectSummaryService.LoadAsync(db, actor: null, cts.Token, ClaimTtlSetting.Value);
-
-            // One "now" for the whole page: read per card, two cards rendered in the same pass could
-            // disagree about what "2m ago" means.
             var nowUtc = DateTime.UtcNow;
 
             projects = summaries
-                // Ordering is presentation and stays here — most-recently-touched first, exactly as
-                // this page has always shown it. ProjectSummaryService deliberately does not order, so
-                // that GET /api/projects keeps the order its consumers already see.
                 .OrderByDescending(s => s.UpdatedAt)
                 .Select(s => ToCard(s, nowUtc))
                 .ToList();
+
+            RecomputePortfolioView();
         }
         catch (OperationCanceledException)
         {
-            // Component disposed during load — expected, and the list is left exactly as it was.
+            // Component disposed during load — leave current view intact.
         }
+    }
+
+    private void RecomputePortfolioView()
+    {
+        if (projects is null)
+        {
+            filteredProjects = [];
+            companyGroups = [];
+            companyFilterOptions = [];
+            companySuggestions = [];
+            hasAnyCompany = false;
+            unassignedCount = 0;
+            showGroupedSections = false;
+            return;
+        }
+
+        var allGroups = ProjectCompanyHelper.GroupByCompany(projects, static p => p.Company);
+        companyFilterOptions = allGroups
+            .Where(static g => !g.IsUnassigned)
+            .Select(static g => new CompanyFilterOption(g.Label, g.Items.Count))
+            .ToList();
+        companySuggestions = companyFilterOptions.Select(static c => c.Label).ToList();
+        unassignedCount = allGroups.FirstOrDefault(static g => g.IsUnassigned)?.Items.Count ?? 0;
+        hasAnyCompany = companyFilterOptions.Count > 0;
+
+        if (selectedCompany is not null)
+        {
+            if (selectedCompany.Length == 0 && unassignedCount == 0)
+                selectedCompany = null;
+            else if (selectedCompany.Length > 0 && !companyFilterOptions.Any(c => string.Equals(c.Label, selectedCompany, StringComparison.OrdinalIgnoreCase)))
+                selectedCompany = null;
+        }
+
+        IEnumerable<HomeProjectCard> query = projects;
+        if (selectedCompany is not null)
+        {
+            if (selectedCompany.Length == 0)
+            {
+                query = query.Where(static p => string.IsNullOrWhiteSpace(p.Company));
+            }
+            else
+            {
+                query = query.Where(p => string.Equals(p.Company?.Trim(), selectedCompany, StringComparison.OrdinalIgnoreCase));
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(searchQuery))
+        {
+            var term = searchQuery.Trim();
+            query = query.Where(p =>
+                p.Name.Contains(term, StringComparison.OrdinalIgnoreCase)
+                || (!string.IsNullOrWhiteSpace(p.Company) && p.Company.Contains(term, StringComparison.OrdinalIgnoreCase))
+                || (!string.IsNullOrWhiteSpace(p.Description) && p.Description.Contains(term, StringComparison.OrdinalIgnoreCase))
+                || (!string.IsNullOrWhiteSpace(p.RepositoryDisplay?.Name) && p.RepositoryDisplay.Name.Contains(term, StringComparison.OrdinalIgnoreCase)));
+        }
+
+        filteredProjects = query.ToList();
+
+        showGroupedSections = groupByCompany && hasAnyCompany && selectedCompany is null;
+        if (showGroupedSections)
+        {
+            companyGroups = ProjectCompanyHelper.GroupByCompany(filteredProjects, static p => p.Company)
+                .Select(static g => new HomeCompanySection(
+                    g.Key,
+                    g.Label,
+                    g.IsUnassigned,
+                    g.Items,
+                    g.Items.Count,
+                    g.Items.Sum(static item => item.Progress.Completed),
+                    g.Items.Sum(static item => item.Progress.Total)))
+                .ToList();
+        }
+        else
+        {
+            companyGroups = [];
+        }
+    }
+
+    private void SelectCompanyFilter(string? company)
+    {
+        selectedCompany = company;
+        RecomputePortfolioView();
+    }
+
+    private void ClearSearch()
+    {
+        searchQuery = string.Empty;
+        RecomputePortfolioView();
+    }
+
+    private void ClearAllFilters()
+    {
+        searchQuery = string.Empty;
+        selectedCompany = null;
+        RecomputePortfolioView();
+    }
+
+    private async Task ToggleGroupByCompanyAsync()
+    {
+        groupByCompany = !groupByCompany;
+        RecomputePortfolioView();
+        await PersistPortfolioStateAsync();
+    }
+
+    private bool IsGroupCollapsed(string companyKey) =>
+        collapsedCompanies.Contains(companyKey);
+
+    private async Task ToggleCompanySectionAsync(string companyKey)
+    {
+        if (!collapsedCompanies.Add(companyKey))
+            collapsedCompanies.Remove(companyKey);
+        await PersistPortfolioStateAsync();
     }
 
     public void Dispose()
@@ -389,24 +829,24 @@ else
         var visibleClaims = s.ActiveClaims.Take(MaxVisibleClaims).ToList();
         var hiddenClaims = s.ActiveClaims.Count - visibleClaims.Count;
 
-        // In-progress / blocked only appear when they are non-zero: "0 blocked" is the kind of
-        // zero-state noise AC 5 rules out.
         var breakdown = new List<string>(2);
         if (s.Progress.InProgress > 0) breakdown.Add($"{s.Progress.InProgress} in progress");
         if (s.Progress.Blocked > 0) breakdown.Add($"{s.Progress.Blocked} blocked");
 
-        // InvariantCulture is NOT cosmetic here. PercentComplete is a double, and under a culture
-        // whose decimal separator is a comma `33.3` formats as "33,3" — which makes the inline
-        // style `width:33,3%` invalid, so the bar silently renders at zero width. The same value
-        // is what the API serialises, so the bar and the JSON agree digit for digit.
         var percent = s.Progress.PercentComplete.ToString(CultureInfo.InvariantCulture);
 
         return new HomeProjectCard
         {
             Id = s.Id,
             Name = s.Name,
+            Company = s.Company,
             Description = s.Description,
+            ExplicitRepositoryName = s.RepositoryName,
+            ExplicitRepositoryUrl = s.RepositoryUrl,
             RepositoryDisplay = ProjectRepositoryHelper.ResolveDisplay(s.RepositoryName, s.RepositoryUrl),
+            TargetVelocityPointsPerDay = s.TargetVelocityPointsPerDay,
+            IncludeWeekendsInForecast = s.IncludeWeekendsInForecast,
+            ExcludeUsHolidaysInForecast = s.ExcludeUsHolidaysInForecast,
             FeatureCount = s.FeatureCount,
             TaskCount = s.TaskCount,
             Progress = s.Progress,
@@ -416,10 +856,6 @@ else
             ProgressBreakdown = breakdown.Count > 0 ? string.Join(" · ", breakdown) : null,
             NextTask = s.NextTask,
             NextTaskHref = s.NextTask is null ? "" : $"/project/{s.Id}?task={s.NextTask.Id}",
-            // ONE clock (#306): the same formatters the activity timeline uses — local on the
-            // face, absolute + round-trip UTC on hover, relative computed UTC-to-UTC. Writing
-            // `.ToLocalTime()` here instead would be a fourth clock in a codebase that just
-            // finished closing three.
             ActivityRelative = s.LastActivityAt is DateTime at
                 ? ActivityTimelineBuilder.Relative(at, nowUtc) : null,
             ActivityTooltip = s.LastActivityAt is DateTime at2
@@ -437,10 +873,158 @@ else
         Nav.NavigateTo($"/project/{id}");
     }
 
+    // ── Inline Quick Configuration ──
+
+    private void ToggleQuickConfig(HomeProjectCard p)
+    {
+        if (configuringProjectId == p.Id)
+        {
+            CloseQuickConfig();
+            return;
+        }
+
+        configuringProjectId = p.Id;
+        quickConfig = new QuickConfigModel
+        {
+            ProjectId = p.Id,
+            Company = p.Company,
+            RepositoryName = p.ExplicitRepositoryName,
+            RepositoryUrl = p.ExplicitRepositoryUrl,
+            TargetVelocityInput = p.TargetVelocityPointsPerDay?.ToString("0.##", CultureInfo.InvariantCulture),
+            IncludeWeekendsInForecast = p.IncludeWeekendsInForecast,
+            ExcludeUsHolidaysInForecast = p.ExcludeUsHolidaysInForecast
+        };
+        quickConfigError = null;
+        shouldFocusQuickConfig = true;
+    }
+
+    private void CloseQuickConfig()
+    {
+        configuringProjectId = null;
+        quickConfigError = null;
+        isQuickSaving = false;
+    }
+
+    private void HandleQuickConfigKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape" && !isQuickSaving)
+            CloseQuickConfig();
+    }
+
+    private void OpenMoreFromQuickConfig(HomeProjectCard p)
+    {
+        CloseQuickConfig();
+        OpenEditModal(p);
+    }
+
+    private async Task SaveQuickConfig()
+    {
+        if (configuringProjectId is not int projectId || isQuickSaving)
+            return;
+
+        isQuickSaving = true;
+        quickConfigError = null;
+
+        try
+        {
+            if (!ProjectCompanyHelper.TryNormalize(quickConfig.Company, out var normalizedCompany, out var companyErr))
+            {
+                quickConfigError = companyErr;
+                return;
+            }
+            if (!ProjectRepositoryHelper.TryNormalizeName(quickConfig.RepositoryName, out var normalizedRepoName, out var repoNameErr))
+            {
+                quickConfigError = repoNameErr;
+                return;
+            }
+            if (!ProjectRepositoryHelper.TryNormalizeUrl(quickConfig.RepositoryUrl, out var normalizedRepoUrl, out var repoUrlErr))
+            {
+                quickConfigError = repoUrlErr;
+                return;
+            }
+
+            double? normalizedVelocity = null;
+            if (!string.IsNullOrWhiteSpace(quickConfig.TargetVelocityInput))
+            {
+                if (!double.TryParse(quickConfig.TargetVelocityInput.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var parsedVelocity)
+                    || !double.IsFinite(parsedVelocity)
+                    || parsedVelocity <= 0
+                    || parsedVelocity > 500)
+                {
+                    quickConfigError = "Velocity must be a number between 0 (exclusive) and 500.";
+                    return;
+                }
+                normalizedVelocity = Math.Round(parsedVelocity, 2, MidpointRounding.AwayFromZero);
+            }
+
+            await using var db = await DbFactory.CreateDbContextAsync(cts.Token);
+            var project = await db.Projects.FindAsync([projectId], cts.Token);
+            if (project is null)
+            {
+                quickConfigError = "Project was not found.";
+                return;
+            }
+
+            var changed = false;
+            if (!string.Equals(project.Company, normalizedCompany, StringComparison.Ordinal))
+            {
+                project.Company = normalizedCompany;
+                changed = true;
+            }
+            if (!string.Equals(project.RepositoryName, normalizedRepoName, StringComparison.Ordinal))
+            {
+                project.RepositoryName = normalizedRepoName;
+                changed = true;
+            }
+            if (!string.Equals(project.RepositoryUrl, normalizedRepoUrl, StringComparison.Ordinal))
+            {
+                project.RepositoryUrl = normalizedRepoUrl;
+                changed = true;
+            }
+            if (project.TargetVelocityPointsPerDay != normalizedVelocity)
+            {
+                project.TargetVelocityPointsPerDay = normalizedVelocity;
+                changed = true;
+            }
+            if (project.IncludeWeekendsInForecast != quickConfig.IncludeWeekendsInForecast)
+            {
+                project.IncludeWeekendsInForecast = quickConfig.IncludeWeekendsInForecast;
+                changed = true;
+            }
+            if (project.ExcludeUsHolidaysInForecast != quickConfig.ExcludeUsHolidaysInForecast)
+            {
+                project.ExcludeUsHolidaysInForecast = quickConfig.ExcludeUsHolidaysInForecast;
+                changed = true;
+            }
+
+            if (changed)
+            {
+                project.UpdatedAt = DateTime.UtcNow;
+                await db.SaveChangesWithAuditAsync("User", cts.Token);
+            }
+
+            CloseQuickConfig();
+            await LoadProjects();
+        }
+        catch (OperationCanceledException)
+        {
+            // Component disposed mid-save.
+        }
+        catch (Exception ex)
+        {
+            quickConfigError = $"Failed to save: {ex.Message}";
+        }
+        finally
+        {
+            isQuickSaving = false;
+        }
+    }
+
     // ── Create / Edit ──
 
     private void OpenCreateModal()
     {
+        CloseQuickConfig();
         editingProject = new ProjectFormModel();
         saveError = null;
         showEditModal = true;
@@ -449,17 +1033,11 @@ else
 
     private void OpenEditModal(HomeProjectCard p)
     {
+        CloseQuickConfig();
         editingProject = new ProjectFormModel { Id = p.Id };
-        // Load full project data for editing
         _ = LoadProjectForEdit(p.Id);
     }
 
-    /// <summary>
-    /// Started fire-and-forget from <see cref="OpenEditModal"/>, so it outlives its caller and is
-    /// the read MOST able to resume against a disposed component — hence the same token and the
-    /// same swallow as <see cref="LoadProjects"/>. Without them the <c>StateHasChanged</c> below
-    /// throws into a task nobody observes.
-    /// </summary>
     private async Task LoadProjectForEdit(int id)
     {
         try
@@ -473,6 +1051,7 @@ else
                 {
                     Id = project.Id,
                     Name = project.Name,
+                    Company = project.Company,
                     Description = project.Description,
                     Goals = project.Goals,
                     RepositoryName = project.RepositoryName,
@@ -486,7 +1065,7 @@ else
         }
         catch (OperationCanceledException)
         {
-            // Component disposed while the edit form was loading — nothing to show it in.
+            // Component disposed while the edit form was loading.
         }
     }
 
@@ -509,6 +1088,11 @@ else
 
         try
         {
+            if (!ProjectCompanyHelper.TryNormalize(editingProject.Company, out var normalizedCompany, out var companyErr))
+            {
+                saveError = companyErr;
+                return;
+            }
             if (!ProjectRepositoryHelper.TryNormalizeName(editingProject.RepositoryName, out var normalizedRepoName, out var repoNameErr))
             {
                 saveError = repoNameErr;
@@ -520,16 +1104,19 @@ else
                 return;
             }
 
+            var normalizedDescription = string.IsNullOrWhiteSpace(editingProject.Description) ? null : editingProject.Description.Trim();
+            var normalizedGoals = string.IsNullOrWhiteSpace(editingProject.Goals) ? null : editingProject.Goals.Trim();
+
             using var db = await DbFactory.CreateDbContextAsync();
 
             if (editingProject.Id == 0)
             {
-                // Create
                 var project = new Project
                 {
                     Name = editingProject.Name.Trim(),
-                    Description = editingProject.Description?.Trim(),
-                    Goals = editingProject.Goals?.Trim(),
+                    Company = normalizedCompany,
+                    Description = normalizedDescription,
+                    Goals = normalizedGoals,
                     RepositoryName = normalizedRepoName,
                     RepositoryUrl = normalizedRepoUrl
                 };
@@ -538,13 +1125,13 @@ else
             }
             else
             {
-                // Update
                 var project = await db.Projects.FindAsync(editingProject.Id);
                 if (project is not null)
                 {
                     project.Name = editingProject.Name.Trim();
-                    project.Description = editingProject.Description?.Trim();
-                    project.Goals = editingProject.Goals?.Trim();
+                    project.Company = normalizedCompany;
+                    project.Description = normalizedDescription;
+                    project.Goals = normalizedGoals;
                     project.RepositoryName = normalizedRepoName;
                     project.RepositoryUrl = normalizedRepoUrl;
                     project.UpdatedAt = DateTime.UtcNow;
@@ -569,6 +1156,7 @@ else
 
     private void OpenDeleteModal(HomeProjectCard p)
     {
+        CloseQuickConfig();
         deletingProject = p;
         deleteError = null;
         showDeleteModal = true;
@@ -598,15 +1186,12 @@ else
         }
         catch (ProjectNotFoundException)
         {
-            // Project already removed (e.g. deleted in another tab) — just refresh the list.
             showDeleteModal = false;
             deletingProject = null;
             await LoadProjects();
         }
         catch (ExternalWorkItemConflictException ex)
         {
-            // This is actionable, durable state rather than a transient delete failure. Keep the
-            // modal open and tell the operator which write operation must be reconciled first.
             deleteError = ex.Message;
         }
         catch (Exception)
@@ -621,56 +1206,68 @@ else
 
     // ── View models ──
 
-    /// <summary>
-    /// One project card, FULLY RESOLVED. Every member is a plain value assigned in
-    /// <see cref="ToCard"/> — deliberately no <c>=&gt;</c> computed members, because those re-run
-    /// on every render of every card, and this list can be 20 cards deep.
-    /// </summary>
+    private sealed record CompanyFilterOption(string Label, int Count);
+
+    private sealed record HomeCompanySection(
+        string Key,
+        string Label,
+        bool IsUnassigned,
+        IReadOnlyList<HomeProjectCard> Items,
+        int ProjectCount,
+        int CompletedTasks,
+        int TotalTasks);
+
+    private sealed class HomePortfolioStateDto
+    {
+        public bool GroupByCompany { get; set; } = true;
+        public string[]? CollapsedCompanies { get; set; }
+    }
+
     private sealed class HomeProjectCard
     {
         public required int Id { get; init; }
         public required string Name { get; init; }
+        public string? Company { get; init; }
         public string? Description { get; init; }
+        public string? ExplicitRepositoryName { get; init; }
+        public string? ExplicitRepositoryUrl { get; init; }
         public ProjectRepositoryDisplay? RepositoryDisplay { get; init; }
+        public double? TargetVelocityPointsPerDay { get; init; }
+        public bool IncludeWeekendsInForecast { get; init; }
+        public bool ExcludeUsHolidaysInForecast { get; init; }
         public required int FeatureCount { get; init; }
         public required int TaskCount { get; init; }
-
-        /// <summary>The server's #125 progress object, verbatim. Never recomputed here.</summary>
         public required ProjectProgress Progress { get; init; }
-
-        /// <summary>e.g. <c>"25%"</c> — an inline CSS width, so invariant-formatted.</summary>
         public required string ProgressBarWidth { get; init; }
         public required string ProgressPercentValue { get; init; }
         public required string ProgressAriaLabel { get; init; }
-
-        /// <summary>e.g. <c>"2 in progress · 1 blocked"</c>; null when both counters are zero.</summary>
         public string? ProgressBreakdown { get; init; }
-
         public NextTaskSummary? NextTask { get; init; }
-
-        /// <summary>Deep link that opens the task on the project page; "" when there is no next task.</summary>
         public required string NextTaskHref { get; init; }
-
         public string? ActivityRelative { get; init; }
         public string? ActivityTooltip { get; init; }
         public string? ActivityMachine { get; init; }
-
         public IReadOnlyList<ActiveClaim> VisibleClaims { get; init; } = [];
-
-        /// <summary>e.g. <c>"+2 more"</c>; null when every claim is already shown.</summary>
         public string? HiddenClaimLabel { get; init; }
-
-        /// <summary>
-        /// Whether the recency/claims row has anything true to say. False on a project nobody has
-        /// touched, which is what keeps an untouched card calm instead of full of "unknown" chips.
-        /// </summary>
         public required bool HasMeta { get; init; }
     }
 
-    private class ProjectFormModel
+    private sealed class QuickConfigModel
+    {
+        public int ProjectId { get; set; }
+        public string? Company { get; set; }
+        public string? RepositoryName { get; set; }
+        public string? RepositoryUrl { get; set; }
+        public string? TargetVelocityInput { get; set; }
+        public bool IncludeWeekendsInForecast { get; set; }
+        public bool ExcludeUsHolidaysInForecast { get; set; } = true;
+    }
+
+    private sealed class ProjectFormModel
     {
         public int Id { get; set; }
         public string? Name { get; set; }
+        public string? Company { get; set; }
         public string? Description { get; set; }
         public string? Goals { get; set; }
         public string? RepositoryName { get; set; }

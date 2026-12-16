@@ -37,7 +37,7 @@ public static class ApiEndpoints
     {
         // GET /api/projects — list all with feature/task counts, progress, next task,
         // last activity and active claims
-        app.MapGet("/api/projects", async (AppDbContext db, Services.ClaimTtlSetting claimTtlSetting, CancellationToken ct) =>
+        app.MapGet("/api/projects", async (string? company, AppDbContext db, Services.ClaimTtlSetting claimTtlSetting, CancellationToken ct) =>
         {
             // #281: the summary is built by Services/ProjectSummaryService, which the Home page
             // also calls — so the list endpoint and the list PAGE cannot report different counts,
@@ -46,6 +46,13 @@ public static class ApiEndpoints
             // deriving anything itself. The nine keys this endpoint already returned are unchanged
             // in name, type and order; everything new is appended.
             var summaries = await Services.ProjectSummaryService.LoadAsync(db, actor: null, ct, claimTtlSetting.Value);
+            if (!string.IsNullOrWhiteSpace(company))
+            {
+                var target = company.Trim();
+                summaries = summaries
+                    .Where(s => string.Equals(s.Company?.Trim(), target, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+            }
             return Results.Ok(summaries);
         });
 
@@ -67,6 +74,7 @@ public static class ApiEndpoints
                     p.SystemMapStudioUrl,
                     p.SystemMapSlug,
                     p.SystemMapSourcePath,
+                    p.Company,
                     p.RepositoryName,
                     p.RepositoryUrl,
                     p.SyncProvider,
@@ -81,6 +89,7 @@ public static class ApiEndpoints
                     p.LastSyncError,
                     p.TargetVelocityPointsPerDay,
                     p.IncludeWeekendsInForecast,
+                    p.ExcludeUsHolidaysInForecast,
                     p.CreatedAt,
                     p.UpdatedAt,
                     Features = p.Features.OrderBy(f => f.SortOrder).Select(f => new
@@ -137,6 +146,7 @@ public static class ApiEndpoints
                 project.SystemMapStudioUrl,
                 project.SystemMapSlug,
                 project.SystemMapSourcePath,
+                project.Company,
                 project.RepositoryName,
                 project.RepositoryUrl,
                 SyncProvider = project.SyncProvider.ToString(),
@@ -151,6 +161,7 @@ public static class ApiEndpoints
                 project.LastSyncError,
                 project.TargetVelocityPointsPerDay,
                 project.IncludeWeekendsInForecast,
+                project.ExcludeUsHolidaysInForecast,
                 project.CreatedAt,
                 project.UpdatedAt,
                 Progress = progress.Project,
@@ -379,10 +390,12 @@ public static class ApiEndpoints
                     project.SystemMapStudioUrl,
                     project.SystemMapSlug,
                     project.SystemMapSourcePath,
+                    project.Company,
                     project.RepositoryName,
                     project.RepositoryUrl,
                     project.TargetVelocityPointsPerDay,
                     project.IncludeWeekendsInForecast,
+                    project.ExcludeUsHolidaysInForecast,
                     project.CreatedAt,
                     project.UpdatedAt
                 },
@@ -582,6 +595,9 @@ public static class ApiEndpoints
                 return Results.UnprocessableEntity(new { message = sysMapErr });
             }
 
+            if (!ProjectCompanyHelper.TryNormalize(dto.Company, out var resolvedCompany, out var companyErr))
+                return Results.UnprocessableEntity(new { message = companyErr });
+
             if (!ProjectRepositoryHelper.TryNormalizeName(dto.RepositoryName, out var resolvedRepoName, out var repoNameErr))
                 return Results.UnprocessableEntity(new { message = repoNameErr });
 
@@ -607,6 +623,7 @@ public static class ApiEndpoints
                 SystemMapStudioUrl = resolvedStudioUrl,
                 SystemMapSlug = resolvedMapSlug,
                 SystemMapSourcePath = resolvedMapSourcePath,
+                Company = resolvedCompany,
                 RepositoryName = resolvedRepoName,
                 RepositoryUrl = resolvedRepoUrl,
                 SyncProvider = resolvedProvider,
@@ -617,7 +634,8 @@ public static class ApiEndpoints
                 SyncProject = resolvedSyncProject,
                 SyncAssigneeFilter = NormalizeOptionalString(dto.SyncAssigneeFilter),
                 TargetVelocityPointsPerDay = dto.TargetVelocityPointsPerDay,
-                IncludeWeekendsInForecast = dto.IncludeWeekendsInForecast ?? false
+                IncludeWeekendsInForecast = dto.IncludeWeekendsInForecast ?? false,
+                ExcludeUsHolidaysInForecast = dto.ExcludeUsHolidaysInForecast ?? true
             };
 
             db.Projects.Add(project);
@@ -634,6 +652,7 @@ public static class ApiEndpoints
                 project.SystemMapStudioUrl,
                 project.SystemMapSlug,
                 project.SystemMapSourcePath,
+                project.Company,
                 project.RepositoryName,
                 project.RepositoryUrl,
                 SyncProvider = project.SyncProvider.ToString(),
@@ -648,6 +667,7 @@ public static class ApiEndpoints
                 project.LastSyncError,
                 project.TargetVelocityPointsPerDay,
                 project.IncludeWeekendsInForecast,
+                project.ExcludeUsHolidaysInForecast,
                 project.CreatedAt,
                 project.UpdatedAt
             });
@@ -690,6 +710,9 @@ public static class ApiEndpoints
             {
                 return Results.UnprocessableEntity(new { message = sysMapErr });
             }
+
+            if (!ProjectCompanyHelper.TryNormalize(dto.Company, out var resolvedCompany, out var companyErr))
+                return Results.UnprocessableEntity(new { message = companyErr });
 
             if (!ProjectRepositoryHelper.TryNormalizeName(dto.RepositoryName, out var resolvedRepoName, out var repoNameErr))
                 return Results.UnprocessableEntity(new { message = repoNameErr });
@@ -751,6 +774,12 @@ public static class ApiEndpoints
                 project.SystemMapSourcePath = resolvedMapSourcePath;
                 changed = true;
             }
+            if (dto.Company is not null
+                && !string.Equals(project.Company, resolvedCompany, StringComparison.Ordinal))
+            {
+                project.Company = resolvedCompany;
+                changed = true;
+            }
             if (dto.RepositoryName is not null
                 && !string.Equals(project.RepositoryName, resolvedRepoName, StringComparison.Ordinal))
             {
@@ -784,6 +813,11 @@ public static class ApiEndpoints
                 project.IncludeWeekendsInForecast = nextWk;
                 changed = true;
             }
+            if (dto.ExcludeUsHolidaysInForecast is bool nextExHol && project.ExcludeUsHolidaysInForecast != nextExHol)
+            {
+                project.ExcludeUsHolidaysInForecast = nextExHol;
+                changed = true;
+            }
             if (changed) project.UpdatedAt = DateTime.UtcNow;
 
             await db.SaveChangesWithAuditAsync(ct: ct);
@@ -799,6 +833,7 @@ public static class ApiEndpoints
                 project.SystemMapStudioUrl,
                 project.SystemMapSlug,
                 project.SystemMapSourcePath,
+                project.Company,
                 project.RepositoryName,
                 project.RepositoryUrl,
                 SyncProvider = project.SyncProvider.ToString(),
@@ -813,6 +848,7 @@ public static class ApiEndpoints
                 project.LastSyncError,
                 project.TargetVelocityPointsPerDay,
                 project.IncludeWeekendsInForecast,
+                project.ExcludeUsHolidaysInForecast,
                 project.CreatedAt,
                 project.UpdatedAt
             });
@@ -5491,7 +5527,9 @@ public record ProjectDto(
     string? RepositoryUrl = null,
     string? SystemMapStudioUrl = null,
     string? SystemMapSlug = null,
-    string? SystemMapSourcePath = null);
+    string? SystemMapSourcePath = null,
+    string? Company = null,
+    bool? ExcludeUsHolidaysInForecast = null);
 
 public sealed record UpdateProjectVelocityDto(
     double? TargetVelocityPointsPerDay = null,

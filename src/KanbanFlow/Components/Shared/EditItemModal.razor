@@ -101,6 +101,24 @@
                 @* Project-only fields *@
                 @if (EditMode == EditItemType.Project)
                 {
+                    <div class="mb-3">
+                        <label class="form-label small text-muted mb-1" for="edit-project-company">Company</label>
+                        <input id="edit-project-company"
+                               type="text"
+                               class="form-control form-control-sm"
+                               list="edit-project-company-suggestions"
+                               maxlength="@ProjectCompanyHelper.MaxLength"
+                               data-testid="edit-project-company"
+                               placeholder="Company or organization (optional)"
+                               @bind="editCompany" />
+                        <datalist id="edit-project-company-suggestions">
+                            @foreach (var companyOption in companySuggestions)
+                            {
+                                <option value="@companyOption"></option>
+                            }
+                        </datalist>
+                    </div>
+
                     <div class="row g-2 mb-3">
                         <div class="col-12 col-md-5">
                             <label class="form-label small text-muted mb-1" for="edit-project-repo-name">Repository</label>
@@ -533,6 +551,7 @@
     [Parameter] public string? InitialDescription { get; set; }
     [Parameter] public string? InitialGoals { get; set; }
     [Parameter] public string? InitialReadme { get; set; }
+    [Parameter] public string? InitialCompany { get; set; }
     [Parameter] public string? InitialRepositoryName { get; set; }
     [Parameter] public string? InitialRepositoryUrl { get; set; }
     [Parameter] public string? InitialSystemMapStudioUrl { get; set; }
@@ -564,6 +583,8 @@
     private string? editDescription;
     private string? editGoals;
     private string? editReadme;
+    private string? editCompany;
+    private List<string> companySuggestions = [];
     private string? editRepositoryName;
     private string? editRepositoryUrl;
     private string? editSystemMapStudioUrl;
@@ -632,6 +653,8 @@
             editDescription = InitialDescription;
             editGoals = InitialGoals;
             editReadme = InitialReadme;
+            editCompany = InitialCompany;
+            companySuggestions = [];
             editRepositoryName = InitialRepositoryName;
             editRepositoryUrl = InitialRepositoryUrl;
             editSystemMapStudioUrl = InitialSystemMapStudioUrl;
@@ -667,6 +690,10 @@
             if (EditMode == EditItemType.Task && EditTaskId.HasValue)
             {
                 _ = LoadTaskDetails();
+            }
+            else if (EditMode == EditItemType.Project)
+            {
+                _ = LoadCompanySuggestionsAsync();
             }
         }
 
@@ -722,6 +749,25 @@
             .OrderBy(c => c.CreatedAt)
             .ToListAsync();
         StateHasChanged();
+    }
+
+    private async Task LoadCompanySuggestionsAsync()
+    {
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var rawCompanies = await db.Projects
+                .AsNoTracking()
+                .Where(p => p.Company != null && p.Company != "")
+                .Select(p => p.Company)
+                .ToListAsync();
+            companySuggestions = ProjectCompanyHelper.DistinctCompanies(rawCompanies).ToList();
+            StateHasChanged();
+        }
+        catch
+        {
+            // Autocomplete suggestions are advisory only; ignore transient read failures.
+        }
     }
 
     private async Task ToggleSubtaskInModal(Subtask subtask)
@@ -833,6 +879,11 @@
                         }
                     }
 
+                    if (!ProjectCompanyHelper.TryNormalize(editCompany, out var normalizedCompany, out var companyErr))
+                    {
+                        errorMessage = companyErr;
+                        return;
+                    }
                     if (!ProjectRepositoryHelper.TryNormalizeName(editRepositoryName, out var normalizedRepoName, out var repoNameErr))
                     {
                         errorMessage = repoNameErr;
@@ -861,6 +912,7 @@
                     project.Description = string.IsNullOrWhiteSpace(editDescription) ? null : editDescription.Trim();
                     project.Goals = string.IsNullOrWhiteSpace(editGoals) ? null : editGoals.Trim();
                     project.Readme = string.IsNullOrWhiteSpace(editReadme) ? null : editReadme.Trim();
+                    project.Company = normalizedCompany;
                     project.RepositoryName = normalizedRepoName;
                     project.RepositoryUrl = normalizedRepoUrl;
                     project.SystemMapStudioUrl = normalizedStudioUrl;

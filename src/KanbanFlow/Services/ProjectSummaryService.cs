@@ -87,6 +87,18 @@ public sealed record ProjectListSummary
 
     /// <summary>Optional clickable HTTP/HTTPS URL of the project's source repository.</summary>
     public string? RepositoryUrl { get; init; }
+
+    /// <summary>Optional company or organization name for portfolio grouping.</summary>
+    public string? Company { get; init; }
+
+    /// <summary>Optional planned team velocity in Story Points completed per workday.</summary>
+    public double? TargetVelocityPointsPerDay { get; init; }
+
+    /// <summary>When true, timeline forecasts count weekends (7-day weeks).</summary>
+    public bool IncludeWeekendsInForecast { get; init; }
+
+    /// <summary>When true, observed US Federal Holidays are excluded from forecast capacity.</summary>
+    public bool ExcludeUsHolidaysInForecast { get; init; } = true;
 }
 
 /// <summary>
@@ -152,8 +164,12 @@ public static class ProjectSummaryService
                 p.SystemMapStudioUrl,
                 p.SystemMapSlug,
                 p.SystemMapSourcePath,
+                p.Company,
                 p.RepositoryName,
                 p.RepositoryUrl,
+                p.TargetVelocityPointsPerDay,
+                p.IncludeWeekendsInForecast,
+                p.ExcludeUsHolidaysInForecast,
                 p.CreatedAt,
                 p.UpdatedAt,
                 FeatureCount = p.Features.Count,
@@ -320,8 +336,12 @@ public static class ProjectSummaryService
                     ? lastAt
                     : null,
                 ActiveClaims = activeClaims,
+                Company = p.Company,
                 RepositoryName = p.RepositoryName,
-                RepositoryUrl = p.RepositoryUrl
+                RepositoryUrl = p.RepositoryUrl,
+                TargetVelocityPointsPerDay = p.TargetVelocityPointsPerDay,
+                IncludeWeekendsInForecast = p.IncludeWeekendsInForecast,
+                ExcludeUsHolidaysInForecast = p.ExcludeUsHolidaysInForecast
             });
         }
 
