@@ -104,9 +104,9 @@
             }
             @if (!string.IsNullOrWhiteSpace(Task.ClaimedBy))
             {
-                <span class="badge rounded-pill board-card-claimed text-truncate"
-                      title="Claimed by @Task.ClaimedBy"
-                      data-testid="board-card-@Task.Id-claimed">Claimed: @Task.ClaimedBy</span>
+                <span class="badge rounded-pill board-card-claimed @(IsClaimStale ? "board-card-claimed-stale" : "board-card-claimed-active") text-truncate"
+                      title="@(IsClaimStale ? $"Stale claim by {Task.ClaimedBy} (can be taken over)" : $"Actively claimed by {Task.ClaimedBy}")"
+                      data-testid="board-card-@Task.Id-claimed">@(IsClaimStale ? "Stale:" : "Working:") @Task.ClaimedBy</span>
             }
         </div>
     </div>
@@ -119,11 +119,14 @@
     [Parameter] public int? EffectiveStoryPoints { get; set; }
     [Parameter] public string? PhaseColor { get; set; }
     [Parameter] public string? ParentTaskName { get; set; }
+    [Parameter] public TimeSpan ClaimTtl { get; set; } = ClaimPolicy.DefaultTtl;
     [Parameter] public EventCallback<TaskItem> OnToggleTaskDone { get; set; }
     [Parameter] public EventCallback<TaskItem> OnOpenTaskDetail { get; set; }
 
     private string ResolvedPhaseColor => string.IsNullOrWhiteSpace(PhaseColor) ? TaskVisuals.DefaultPhaseColor : PhaseColor;
     private bool IsDone => Task.Status == WorkStatus.Done;
+    private bool IsClaimStale => !string.IsNullOrWhiteSpace(Task.ClaimedBy)
+        && ClaimPolicy.IsStale(Task.ClaimedBy, Task.ClaimedAt, DateTime.UtcNow, ClaimTtl);
     private IReadOnlyList<TaskDependency> IncompleteBlockers => Task.Dependencies
         .Where(d => d.DependsOnTaskItem is not null && d.DependsOnTaskItem.Status != WorkStatus.Done)
         .ToList();

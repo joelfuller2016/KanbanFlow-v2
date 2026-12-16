@@ -2754,22 +2754,149 @@ public static class ApiEndpoints
             return Results.Ok(tasks.Select(MapTaskSummary));
         });
 
-        // GET /api/projects/{projectId}/tasks — list ALL tasks in project (flat)
-        app.MapGet("/api/projects/{projectId:int}/tasks", async (int projectId, AppDbContext db) =>
+        // GET /api/tasks — cross-project and per-project filterable task query with rollups (for UI, AI, & Fleet)
+        app.MapGet("/api/tasks", async (
+            HttpContext http,
+            CancellationToken ct) =>
         {
-            var projectExists = await db.Projects.AnyAsync(p => p.Id == projectId);
+            if (!TryParseTaskQueryFilter(http.Request.Query, fixedProjectId: null, out var filter, out var errorMessage))
+                return Results.UnprocessableEntity(new { message = errorMessage });
+
+            var querySvc = ResolveTaskQueryService(http.RequestServices);
+            try
+            {
+                var result = await querySvc.QueryTasksAsync(filter!, ct);
+                return Results.Ok(result);
+            }
+            catch (Services.ValidationException ex)
+            {
+                return Results.UnprocessableEntity(new { message = ex.Message });
+            }
+        });
+
+        // GET /api/tasks/active-work — Fleet-friendly cross-project summary of active workers & assigned tasks
+        app.MapGet("/api/tasks/active-work", async (
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            if (!TryParseActiveWorkFilter(http.Request.Query, projectId: null, out var filter, out var errorMessage))
+                return Results.UnprocessableEntity(new { message = errorMessage });
+
+            var querySvc = ResolveTaskQueryService(http.RequestServices);
+            return Results.Ok(await querySvc.GetActiveWorkAsync(filter!, ct));
+        });
+
+        // GET /api/projects/{projectId}/active-work — per-project active workers & assigned tasks by status
+        app.MapGet("/api/projects/{projectId:int}/active-work", async (
+            int projectId,
+            HttpContext http,
+            AppDbContext db,
+            CancellationToken ct) =>
+        {
+            var projectExists = await db.Projects.AsNoTracking().AnyAsync(p => p.Id == projectId, ct);
             if (!projectExists)
                 return Results.NotFound(new { message = $"Project {projectId} not found." });
 
-            var tasks = await db.Tasks
+            if (!TryParseActiveWorkFilter(http.Request.Query, projectId, out var filter, out var errorMessage))
+                return Results.UnprocessableEntity(new { message = errorMessage });
+
+            var querySvc = ResolveTaskQueryService(http.RequestServices);
+            return Results.Ok(await querySvc.GetActiveWorkAsync(filter!, ct));
+        });
+
+        // GET /api/projects/{projectId}/tasks — list tasks in project (flat), with optional filters
+        app.MapGet("/api/projects/{projectId:int}/tasks", async (
+            int projectId,
+            HttpContext http,
+            AppDbContext db,
+            CancellationToken ct) =>
+        {
+            var projectExists = await db.Projects.AnyAsync(p => p.Id == projectId, ct);
+            if (!projectExists)
+                return Results.NotFound(new { message = $"Project {projectId} not found." });
+
+            if (!TryParseTaskQueryFilter(http.Request.Query, fixedProjectId: projectId, out var filter, out var errorMessage))
+                return Results.UnprocessableEntity(new { message = errorMessage });
+
+            var hasOptionalFilters =
+                filter!.FeatureId.HasValue
+                || filter.ParentTaskId.HasValue
+                || !filter.IncludeSubtasks
+                || !string.IsNullOrWhiteSpace(filter.Assignee)
+                || !string.IsNullOrWhiteSpace(filter.ClaimedBy)
+                || !string.IsNullOrWhiteSpace(filter.Worker)
+                || filter.UnassignedOnly.HasValue
+                || filter.ClaimedOnly.HasValue
+                || filter.ActiveWorkOnly.HasValue
+                || filter.Statuses is { Count: > 0 }
+                || filter.ExcludeDone
+                || filter.Priorities is { Count: > 0 }
+                || filter.IsBlocked.HasValue
+                || filter.HasExternalLink.HasValue
+                || !string.IsNullOrWhiteSpace(filter.ExternalProvider)
+                || filter.ExternalNumber.HasValue
+                || !string.IsNullOrWhiteSpace(filter.ExternalRepo)
+                || !string.IsNullOrWhiteSpace(filter.Query);
+
+            IQueryable<TaskItem> query = db.Tasks
                 .Where(t => t.Feature.ProjectId == projectId)
                 .Include(t => t.Feature)
                 .Include(t => t.Subtasks)
                 .Include(t => t.AcceptanceCriteria)
+                .Include(t => t.Dependencies)
+                    .ThenInclude(d => d.DependsOnTaskItem)
                 .Include(t => t.ExternalLinks)
                 .AsSplitQuery() // #157: avoid the tasks x subtasks x criteria cartesian blow-up
-                .AsNoTracking()
-                .ToListAsync();
+                .AsNoTracking();
+
+            if (hasOptionalFilters)
+            {
+                if (filter.FeatureId is int requestedFeatureId)
+                {
+                    if (filter.IncludeSubfeatures)
+                    {
+                        var projectFeatures = await db.Features.AsNoTracking()
+                            .Where(f => f.ProjectId == projectId)
+                            .ToListAsync(ct);
+                        var allowed = projectFeatures.Any(f => f.Id == requestedFeatureId)
+                            ? TaskFilter.ResolveFeatureSubtree(projectFeatures, requestedFeatureId)
+                            : [];
+                        query = query.Where(t => allowed.Contains(t.FeatureId));
+                    }
+                    else
+                    {
+                        query = query.Where(t => t.FeatureId == requestedFeatureId);
+                    }
+                }
+
+                if (filter.ParentTaskId is int parentId)
+                    query = query.Where(t => t.ParentTaskId == parentId);
+                else if (!filter.IncludeSubtasks)
+                    query = query.Where(t => t.ParentTaskId == null);
+
+                if (filter.ExcludeDone)
+                    query = query.Where(t => t.Status != WorkStatus.Done);
+                if (filter.Statuses is { Count: > 0 } statuses)
+                    query = query.Where(t => statuses.Contains(t.Status));
+                if (filter.Priorities is { Count: > 0 } priorities)
+                    query = query.Where(t => priorities.Contains(t.Priority));
+            }
+
+            var tasks = await query.ToListAsync(ct);
+            var now = DateTime.UtcNow;
+            var claimTtl = http.RequestServices.GetService<Services.ClaimTtlSetting>()?.Value ?? Services.ClaimPolicy.DefaultTtl;
+
+            if (hasOptionalFilters)
+            {
+                tasks = tasks
+                    .Where(t =>
+                    {
+                        var projected = Services.TaskQueryService.ProjectTask(t, now, claimTtl, includeDescription: false);
+                        return Services.TaskQueryService.MatchesPostFilters(projected, filter!, t.Description);
+                    })
+                    .ToList();
+            }
+
             tasks = tasks
                 .OrderBy(t => t.Feature.SortOrder)
                 .ThenBy(t => t.Feature.Id)
@@ -2778,31 +2905,43 @@ public static class ApiEndpoints
                 .ThenBy(t => t.Id)
                 .ToList();
 
-            return Results.Ok(tasks.Select(t => new
+            return Results.Ok(tasks.Select(t =>
             {
-                t.Id,
-                t.FeatureId,
-                t.ParentTaskId,
-                FeatureName = t.Feature.Name,
-                t.Name,
-                t.ExecutiveSummary,
-                t.Description,
-                Status = t.Status.ToString(),
-                Priority = t.Priority.ToString(),
-                t.Assignee,
-                t.ClaimedBy,
-                t.ClaimedAt,
-                t.SortOrder,
-                t.CompletionOrder,
-                t.StoryPoints,
-                t.CreatedAt,
-                t.UpdatedAt,
-                t.CompletedAt,
-                SubtaskCount = t.Subtasks.Count,
-                SubtaskDoneCount = t.Subtasks.Count(s => s.Completed),
-                AcceptanceCriteriaCount = t.AcceptanceCriteria.Count,
-                AcceptanceCriteriaDoneCount = t.AcceptanceCriteria.Count(c => c.Completed),
-                ExternalLinks = MapExternalWorkItemLinks(t.ExternalLinks)
+                var isClaimStale = !string.IsNullOrWhiteSpace(t.ClaimedBy)
+                    && Services.ClaimPolicy.IsStale(t.ClaimedBy, t.ClaimedAt, now, claimTtl);
+                var isClaimActive = !string.IsNullOrWhiteSpace(t.ClaimedBy) && !isClaimStale;
+                var activeWorker = Services.ClaimPolicy.ResolveActiveWorker(
+                    t.Status, t.Assignee, t.ClaimedBy, t.ClaimedAt, now, claimTtl);
+
+                return new
+                {
+                    t.Id,
+                    t.FeatureId,
+                    t.ParentTaskId,
+                    FeatureName = t.Feature.Name,
+                    t.Name,
+                    t.ExecutiveSummary,
+                    t.Description,
+                    Status = t.Status.ToString(),
+                    Priority = t.Priority.ToString(),
+                    t.Assignee,
+                    t.ClaimedBy,
+                    t.ClaimedAt,
+                    IsClaimActive = isClaimActive,
+                    IsClaimStale = isClaimStale,
+                    ActiveWorker = activeWorker,
+                    t.SortOrder,
+                    t.CompletionOrder,
+                    t.StoryPoints,
+                    t.CreatedAt,
+                    t.UpdatedAt,
+                    t.CompletedAt,
+                    SubtaskCount = t.Subtasks.Count,
+                    SubtaskDoneCount = t.Subtasks.Count(s => s.Completed),
+                    AcceptanceCriteriaCount = t.AcceptanceCriteria.Count,
+                    AcceptanceCriteriaDoneCount = t.AcceptanceCriteria.Count(c => c.Completed),
+                    ExternalLinks = MapExternalWorkItemLinks(t.ExternalLinks)
+                };
             }));
         });
 
@@ -3443,20 +3582,27 @@ public static class ApiEndpoints
             }
         });
 
-        // POST /api/tasks/{id}/claim — lightweight task claim for AI agents.
+        // POST /api/tasks/{id}/claim — lightweight task claim for AI agents and humans.
         // Routes through ITaskService.ClaimAsync so the TaskClaimed audit event is
-        // emitted uniformly with UI-driven claims (#88). Conflict body shape is
-        // preserved here from the exception's claimant fields.
-        app.MapPost("/api/tasks/{id:int}/claim", async (int id, ClaimDto dto, Services.ITaskService taskSvc, CancellationToken ct) =>
+        // emitted uniformly with UI-driven claims (#88).
+        app.MapPost("/api/tasks/{id:int}/claim", async (
+            int id,
+            ClaimDto dto,
+            HttpContext http,
+            Services.ITaskService taskSvc,
+            CancellationToken ct) =>
         {
             var actor = dto.Actor?.Trim();
             if (string.IsNullOrWhiteSpace(actor))
                 return Results.UnprocessableEntity(new { message = "Actor is required." });
 
+            var claimTtl = http.RequestServices.GetService<Services.ClaimTtlSetting>()?.Value
+                ?? Services.ClaimPolicy.DefaultTtl;
+
             try
             {
-                var claimedTask = await taskSvc.ClaimAsync(id, actor, ct);
-                return Results.Ok(MapTaskClaimState(claimedTask));
+                var claimedTask = await taskSvc.ClaimAsync(id, actor, ct, dto.AssignToActor);
+                return Results.Ok(MapTaskClaimState(claimedTask, claimTtl));
             }
             catch (Services.TaskNotFoundException)
             {
@@ -3473,21 +3619,61 @@ public static class ApiEndpoints
             }
         });
 
+        // PATCH /api/tasks/{id}/assignee — assign/unassign a worker, optionally claiming and/or starting work atomically.
+        app.MapPatch("/api/tasks/{id:int}/assignee", async (
+            int id,
+            AssignTaskDto dto,
+            HttpContext http,
+            Services.ITaskService taskSvc,
+            CancellationToken ct) =>
+        {
+            var claimTtl = http.RequestServices.GetService<Services.ClaimTtlSetting>()?.Value
+                ?? Services.ClaimPolicy.DefaultTtl;
+
+            try
+            {
+                var updated = await taskSvc.AssignAsync(
+                    id, dto.Assignee, dto.Actor, dto.Claim, dto.StartWork, ct);
+                return Results.Ok(MapTaskAssignmentState(updated, claimTtl));
+            }
+            catch (Services.TaskNotFoundException)
+            {
+                return Results.NotFound(new { message = $"Task {id} not found." });
+            }
+            catch (Services.ValidationException ex)
+            {
+                return Results.UnprocessableEntity(new { message = ex.Message });
+            }
+            catch (Services.TaskClaimConflictException ex)
+            {
+                return Results.Conflict(new
+                {
+                    message = $"Task {id} is already claimed by {ex.ClaimedBy}.",
+                    ex.ClaimedBy,
+                    ex.ClaimedAt
+                });
+            }
+        });
+
         // POST /api/tasks/{id}/release — release a task claimed by the same actor.
-        // Routes through ITaskService.ReleaseAsync so the TaskReleased audit event is
-        // emitted uniformly with UI-driven releases (#88). The release-specific conflict
-        // message ("only that actor can release it") is reconstructed here so the
-        // response stays byte-identical to the previous inline handler.
-        app.MapPost("/api/tasks/{id:int}/release", async (int id, ClaimDto dto, Services.ITaskService taskSvc, CancellationToken ct) =>
+        app.MapPost("/api/tasks/{id:int}/release", async (
+            int id,
+            ClaimDto dto,
+            HttpContext http,
+            Services.ITaskService taskSvc,
+            CancellationToken ct) =>
         {
             var actor = dto.Actor?.Trim();
             if (string.IsNullOrWhiteSpace(actor))
                 return Results.UnprocessableEntity(new { message = "Actor is required." });
 
+            var claimTtl = http.RequestServices.GetService<Services.ClaimTtlSetting>()?.Value
+                ?? Services.ClaimPolicy.DefaultTtl;
+
             try
             {
                 var releasedTask = await taskSvc.ReleaseAsync(id, actor, ct);
-                return Results.Ok(MapTaskClaimState(releasedTask));
+                return Results.Ok(MapTaskClaimState(releasedTask, claimTtl));
             }
             catch (Services.TaskNotFoundException)
             {
@@ -5305,14 +5491,281 @@ public static class ApiEndpoints
         return false;
     }
 
-    private static object MapTaskClaimState(TaskItem task) => new
+    private static Services.ITaskQueryService ResolveTaskQueryService(IServiceProvider services) =>
+        services.GetService<Services.ITaskQueryService>()
+        ?? new Services.TaskQueryService(
+            services.GetRequiredService<IDbContextFactory<AppDbContext>>(),
+            services.GetService<Services.ClaimTtlSetting>());
+
+    private static object MapTaskClaimState(TaskItem task, TimeSpan claimTtl)
     {
-        task.Id,
-        task.Name,
-        task.ClaimedBy,
-        task.ClaimedAt,
-        task.UpdatedAt
-    };
+        var now = DateTime.UtcNow;
+        var isClaimStale = !string.IsNullOrWhiteSpace(task.ClaimedBy)
+            && Services.ClaimPolicy.IsStale(task.ClaimedBy, task.ClaimedAt, now, claimTtl);
+        var isClaimActive = !string.IsNullOrWhiteSpace(task.ClaimedBy) && !isClaimStale;
+        var activeWorker = Services.ClaimPolicy.ResolveActiveWorker(
+            task.Status, task.Assignee, task.ClaimedBy, task.ClaimedAt, now, claimTtl);
+
+        return new
+        {
+            task.Id,
+            task.Name,
+            task.Assignee,
+            task.ClaimedBy,
+            task.ClaimedAt,
+            IsClaimActive = isClaimActive,
+            IsClaimStale = isClaimStale,
+            ActiveWorker = activeWorker,
+            task.UpdatedAt
+        };
+    }
+
+    private static object MapTaskAssignmentState(TaskItem task, TimeSpan claimTtl)
+    {
+        var now = DateTime.UtcNow;
+        var isClaimStale = !string.IsNullOrWhiteSpace(task.ClaimedBy)
+            && Services.ClaimPolicy.IsStale(task.ClaimedBy, task.ClaimedAt, now, claimTtl);
+        var isClaimActive = !string.IsNullOrWhiteSpace(task.ClaimedBy) && !isClaimStale;
+        var activeWorker = Services.ClaimPolicy.ResolveActiveWorker(
+            task.Status, task.Assignee, task.ClaimedBy, task.ClaimedAt, now, claimTtl);
+
+        return new
+        {
+            task.Id,
+            task.Name,
+            Status = task.Status.ToString(),
+            task.Assignee,
+            task.ClaimedBy,
+            task.ClaimedAt,
+            IsClaimActive = isClaimActive,
+            IsClaimStale = isClaimStale,
+            ActiveWorker = activeWorker,
+            task.UpdatedAt
+        };
+    }
+
+    private static bool TryParseTaskQueryFilter(
+        IQueryCollection query,
+        int? fixedProjectId,
+        out Services.TaskQueryFilter? filter,
+        out string? errorMessage)
+    {
+        filter = null;
+        errorMessage = null;
+
+        if (!TryParseOptionalInt(query, "projectId", out var parsedProjectId, out errorMessage))
+            return false;
+        if (parsedProjectId is <= 0)
+        {
+            errorMessage = "projectId must be a positive integer.";
+            return false;
+        }
+
+        List<int>? projectIds = null;
+        if (query.TryGetValue("projectIds", out var projectIdsRaw))
+        {
+            projectIds = [];
+            foreach (var token in projectIdsRaw
+                         .SelectMany(v => (v ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)))
+            {
+                if (!int.TryParse(token, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var parsedId) || parsedId <= 0)
+                {
+                    errorMessage = $"Invalid projectIds entry '{token}'. Expected positive integers.";
+                    return false;
+                }
+                if (!projectIds.Contains(parsedId))
+                    projectIds.Add(parsedId);
+            }
+        }
+
+        if (!TryParseOptionalInt(query, "featureId", out var featureId, out errorMessage)
+            || !TryParseOptionalInt(query, "parentTaskId", out var parentTaskId, out errorMessage)
+            || !TryParseOptionalInt(query, "externalNumber", out var externalNumber, out errorMessage)
+            || !TryParseOptionalInt(query, "limit", out var limit, out errorMessage)
+            || !TryParseOptionalInt(query, "offset", out var offset, out errorMessage))
+            return false;
+
+        if (offset is < 0)
+        {
+            errorMessage = "offset must be 0 or greater.";
+            return false;
+        }
+
+        if (!TryParseOptionalBool(query, "includeSubfeatures", out var includeSubfeatures, out errorMessage)
+            || !TryParseOptionalBool(query, "includeSubtasks", out var includeSubtasks, out errorMessage)
+            || !TryParseOptionalBool(query, "exactMatch", out var exactMatch, out errorMessage)
+            || !TryParseOptionalBool(query, "unassignedOnly", out var unassignedOnly, out errorMessage)
+            || !TryParseOptionalBool(query, "claimedOnly", out var claimedOnly, out errorMessage)
+            || !TryParseOptionalBool(query, "activeWorkOnly", out var activeWorkOnly, out errorMessage)
+            || !TryParseOptionalBool(query, "includeStaleClaims", out var includeStaleClaims, out errorMessage)
+            || !TryParseOptionalBool(query, "excludeDone", out var excludeDone, out errorMessage)
+            || !TryParseOptionalBool(query, "isBlocked", out var isBlocked, out errorMessage)
+            || !TryParseOptionalBool(query, "hasExternalLink", out var hasExternalLink, out errorMessage)
+            || !TryParseOptionalBool(query, "includeDescription", out var includeDescription, out errorMessage))
+            return false;
+
+        if (!TryParseEnumList<WorkStatus>(query, "status", out var statuses, out errorMessage))
+            return false;
+        if (!TryParseEnumList<TaskPriority>(query, "priority", out var priorities, out errorMessage))
+            return false;
+
+        if (!TryParseOptionalUtcDateTime(query, "updatedSinceUtc", out var updatedSinceUtc, out errorMessage)
+            || !TryParseOptionalUtcDateTime(query, "updatedBeforeUtc", out var updatedBeforeUtc, out errorMessage))
+            return false;
+
+        filter = new Services.TaskQueryFilter(
+            ProjectId: fixedProjectId ?? parsedProjectId,
+            ProjectIds: fixedProjectId.HasValue ? null : projectIds,
+            FeatureId: featureId,
+            IncludeSubfeatures: includeSubfeatures ?? true,
+            ParentTaskId: parentTaskId,
+            IncludeSubtasks: includeSubtasks ?? true,
+            Assignee: NormalizeOptionalString(query["assignee"].FirstOrDefault()),
+            ClaimedBy: NormalizeOptionalString(query["claimedBy"].FirstOrDefault()),
+            Worker: NormalizeOptionalString(query["worker"].FirstOrDefault()),
+            ExactMatch: exactMatch ?? false,
+            UnassignedOnly: unassignedOnly,
+            ClaimedOnly: claimedOnly,
+            ActiveWorkOnly: activeWorkOnly,
+            IncludeStaleClaims: includeStaleClaims ?? false,
+            Statuses: statuses,
+            ExcludeDone: excludeDone ?? false,
+            Priorities: priorities,
+            IsBlocked: isBlocked,
+            HasExternalLink: hasExternalLink,
+            ExternalProvider: NormalizeOptionalString(query["externalProvider"].FirstOrDefault()),
+            ExternalNumber: externalNumber,
+            ExternalRepo: NormalizeOptionalString(query["externalRepo"].FirstOrDefault()),
+            Query: NormalizeOptionalString(query["q"].FirstOrDefault()),
+            UpdatedSinceUtc: updatedSinceUtc,
+            UpdatedBeforeUtc: updatedBeforeUtc,
+            IncludeDescription: includeDescription ?? false,
+            SortBy: NormalizeOptionalString(query["sortBy"].FirstOrDefault()),
+            SortDir: NormalizeOptionalString(query["sortDir"].FirstOrDefault()),
+            Limit: limit ?? Services.TaskQueryService.DefaultLimit,
+            Offset: offset ?? 0);
+
+        return true;
+    }
+
+    private static bool TryParseActiveWorkFilter(
+        IQueryCollection query,
+        int? projectId,
+        out Services.ActiveWorkFilter? filter,
+        out string? errorMessage)
+    {
+        filter = null;
+        if (!TryParseOptionalBool(query, "exactMatch", out var exactMatch, out errorMessage)
+            || !TryParseOptionalBool(query, "includeDone", out var includeDone, out errorMessage))
+            return false;
+
+        int? resolvedProjectId = projectId;
+        if (!resolvedProjectId.HasValue)
+        {
+            if (!TryParseOptionalInt(query, "projectId", out resolvedProjectId, out errorMessage))
+                return false;
+            if (resolvedProjectId is <= 0)
+            {
+                errorMessage = "projectId must be a positive integer.";
+                return false;
+            }
+        }
+
+        filter = new Services.ActiveWorkFilter(
+            ProjectId: resolvedProjectId,
+            Worker: NormalizeOptionalString(query["worker"].FirstOrDefault()),
+            ExactMatch: exactMatch ?? false,
+            IncludeDone: includeDone ?? false);
+        return true;
+    }
+
+    private static bool TryParseOptionalInt(IQueryCollection query, string key, out int? value, out string? errorMessage)
+    {
+        value = null;
+        errorMessage = null;
+        var raw = query[key].FirstOrDefault();
+        if (string.IsNullOrWhiteSpace(raw))
+            return true;
+
+        if (!int.TryParse(raw.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var parsed))
+        {
+            errorMessage = $"Invalid integer for '{key}': '{raw}'.";
+            return false;
+        }
+
+        value = parsed;
+        return true;
+    }
+
+    private static bool TryParseOptionalBool(IQueryCollection query, string key, out bool? value, out string? errorMessage)
+    {
+        value = null;
+        errorMessage = null;
+        var raw = query[key].FirstOrDefault();
+        if (string.IsNullOrWhiteSpace(raw))
+            return true;
+
+        if (!bool.TryParse(raw.Trim(), out var parsed))
+        {
+            errorMessage = $"Invalid boolean for '{key}': '{raw}'. Valid values: true, false.";
+            return false;
+        }
+
+        value = parsed;
+        return true;
+    }
+
+    private static bool TryParseOptionalUtcDateTime(IQueryCollection query, string key, out DateTime? value, out string? errorMessage)
+    {
+        value = null;
+        errorMessage = null;
+        var raw = query[key].FirstOrDefault();
+        if (string.IsNullOrWhiteSpace(raw))
+            return true;
+
+        if (!DateTimeOffset.TryParse(
+                raw.Trim(),
+                System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal,
+                out var parsed))
+        {
+            errorMessage = $"Invalid ISO-8601 timestamp for '{key}': '{raw}'.";
+            return false;
+        }
+
+        value = parsed.UtcDateTime;
+        return true;
+    }
+
+    private static bool TryParseEnumList<TEnum>(
+        IQueryCollection query,
+        string key,
+        out List<TEnum>? values,
+        out string? errorMessage)
+        where TEnum : struct, Enum
+    {
+        values = null;
+        errorMessage = null;
+        if (!query.TryGetValue(key, out var rawValues))
+            return true;
+
+        var parsedList = new List<TEnum>();
+        foreach (var token in rawValues
+                     .SelectMany(v => (v ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)))
+        {
+            if (!Enum.TryParse<TEnum>(token, ignoreCase: true, out var parsed) || !Enum.IsDefined(parsed))
+            {
+                errorMessage = $"Invalid {key} '{token}'. Valid values: {string.Join(", ", Enum.GetNames<TEnum>())}.";
+                return false;
+            }
+            if (!parsedList.Contains(parsed))
+                parsedList.Add(parsed);
+        }
+
+        if (parsedList.Count > 0)
+            values = parsedList;
+        return true;
+    }
 
     private static async Task<TaskClaimState?> GetTaskClaimStateOrDefaultAsync(AppDbContext db, int id)
     {
@@ -5765,7 +6218,13 @@ public sealed record ExternalWriteOperationResponse(
 /// </param>
 public record StatusDto(string? Status, string? Actor = null, string? OverrideReason = null);
 
-public record ClaimDto(string? Actor);
+public record ClaimDto(string? Actor, bool? AssignToActor = null);
+
+public sealed record AssignTaskDto(
+    string? Assignee,
+    string? Actor = null,
+    bool Claim = false,
+    bool StartWork = false);
 
 public record ReassignDto(int FeatureId, string? Actor = null);
 

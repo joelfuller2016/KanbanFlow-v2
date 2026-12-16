@@ -199,6 +199,7 @@ public sealed class McpServerInstructionsTests
         builder.Services.AddDbContextFactory<AppDbContext>(options => options.UseSqlite(factory.ConnectionString));
         builder.Services.AddSingleton(new ClaimTtlSetting(ClaimPolicy.DefaultTtl));
         builder.Services.AddScoped<ITaskService, TaskService>();
+        builder.Services.AddScoped<ITaskQueryService, TaskQueryService>();
         builder.Services.AddScoped<ITaskDependencyService, TaskDependencyService>();
         builder.Services.AddScoped<IIdeaService, IdeaService>();
         builder.Services.AddScoped<IMemoryService, MemoryService>();

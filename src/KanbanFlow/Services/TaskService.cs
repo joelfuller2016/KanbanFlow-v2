@@ -1786,8 +1786,10 @@ public sealed class TaskService(
     /// <summary>
     /// Claims <paramref name="taskId"/> for <paramref name="actor"/>, taking over stale claims
     /// and throwing <see cref="TaskClaimConflictException"/> for fresh claims held by someone else (#429).
+    /// Also assigns <see cref="TaskItem.Assignee"/> atomically when unassigned (or when
+    /// <paramref name="assignToActor"/> is <c>true</c>).
     /// </summary>
-    public async Task<TaskItem> ClaimAsync(int taskId, string actor, CancellationToken ct = default)
+    public async Task<TaskItem> ClaimAsync(int taskId, string actor, CancellationToken ct = default, bool? assignToActor = null)
     {
         // The REST endpoint maps a blank actor to 422; surface it as a ValidationException.
         if (string.IsNullOrWhiteSpace(actor))
@@ -1834,25 +1836,17 @@ public sealed class TaskService(
         }
 
         // Same-actor re-claim IS the heartbeat (#443). It must refresh ClaimedAt on BOTH the fresh
-        // and the stale path. #429/#435 turned ClaimedAt into a lease expiry but left this early
-        // return in place from when it was decorative -- so the holder was the one party that could
-        // not move it. A live agent calling claim_task every 5 minutes had every one of those calls
-        // land here and return without a write, and lost its task at exactly the TTL anyway.
-        //
-        // Renewing ONLY a stale claim (as #443's ACs literally read) does not fix that: a heartbeat
-        // inside the TTL is by definition not stale, so it takes the no-op branch and ClaimedAt
-        // never moves. That reading satisfies AC2 while defeating AC4. This implements AC2's own
-        // parenthetical instead: the fresh renewal leaves UpdatedAt unchanged. U-13 now records its saved lease timestamp in the audit.
+        // and the stale path.
         if (ClaimPolicy.IsSameActor(task.ClaimedBy, trimmedActor))
         {
             var renewedFromStale = existingClaimIsStale;
             var beforeRenew = TaskActivitySnapshot(task);
             var heldBy = task.ClaimedBy;   // captured for the EF Core closure
+            var shouldAssignSameActor =
+                (assignToActor == true && !string.Equals(task.Assignee, trimmedActor, StringComparison.Ordinal))
+                || (assignToActor is null && renewedFromStale && string.IsNullOrWhiteSpace(task.Assignee));
+            var targetSameActorAssignee = shouldAssignSameActor ? trimmedActor : task.Assignee;
 
-            // Guarded by the holder, so a concurrent release or steal matches zero rows and falls
-            // through to the same reconcile the claim path uses, rather than faking success.
-            // Two ExecuteUpdateAsync calls rather than one ternary: the setter is an expression
-            // tree EF must translate, so the branch has to sit in C#, not inside it.
             int renewed;
             if (renewedFromStale)
             {
@@ -1860,7 +1854,17 @@ public sealed class TaskService(
                     .Where(t => t.Id == taskId && t.ClaimedBy == heldBy)
                     .ExecuteUpdateAsync(s => s
                         .SetProperty(t => t.ClaimedAt, now)
-                        .SetProperty(t => t.UpdatedAt, now), ct);
+                        .SetProperty(t => t.UpdatedAt, now)
+                        .SetProperty(t => t.Assignee, targetSameActorAssignee), ct);
+            }
+            else if (shouldAssignSameActor)
+            {
+                renewed = await db.Tasks
+                    .Where(t => t.Id == taskId && t.ClaimedBy == heldBy)
+                    .ExecuteUpdateAsync(s => s
+                        .SetProperty(t => t.ClaimedAt, now)
+                        .SetProperty(t => t.UpdatedAt, now)
+                        .SetProperty(t => t.Assignee, targetSameActorAssignee), ct);
             }
             else
             {
@@ -1876,7 +1880,7 @@ public sealed class TaskService(
             {
                 var current = await db.Tasks.AsNoTracking()
                     .Where(t => t.Id == taskId)
-                    .Select(t => new { t.ClaimedBy, t.ClaimedAt, t.UpdatedAt })
+                    .Select(t => new { t.ClaimedBy, t.ClaimedAt, t.UpdatedAt, t.Assignee })
                     .FirstOrDefaultAsync(ct)
                     ?? throw new TaskNotFoundException(taskId);
                 if (!string.IsNullOrWhiteSpace(current.ClaimedBy)
@@ -1885,6 +1889,7 @@ public sealed class TaskService(
                 task.ClaimedBy = current.ClaimedBy;
                 task.ClaimedAt = current.ClaimedAt;
                 task.UpdatedAt = current.UpdatedAt;
+                task.Assignee = current.Assignee;
                 if (!string.IsNullOrWhiteSpace(current.ClaimedBy))
                 {
                     await tx.CommitAsync(ct);
@@ -1894,6 +1899,7 @@ public sealed class TaskService(
             else
             {
                 task.ClaimedAt = now;
+                task.Assignee = targetSameActorAssignee;
                 if (renewedFromStale)
                 {
                     // Recovering an already-expired claim IS worth a timeline row: it explains why the
@@ -1906,18 +1912,17 @@ public sealed class TaskService(
                         + $"({ClaimPolicy.DescribeClaimAge(now, previousClaimedAt, _claimTtl)})");
                     await db.SaveChangesWithAuditAsync(trimmedActor, ct);
                 }
-
                 else
                 {
+                    if (shouldAssignSameActor)
+                        task.UpdatedAt = now;
                     AddActivityEvent(db, task.Feature.ProjectId, "Task", task.Id, trimmedActor,
                         "TaskClaimHeartbeat", beforeRenew, TaskActivitySnapshot(task),
                         $"Task '{task.Name}' claim heartbeat by {trimmedActor}");
                     await db.SaveChangesWithAuditAsync(trimmedActor, ct);
                 }
 
-                // MUST commit. The early return this replaced left the BEGIN IMMEDIATE transaction to
-                // roll back on dispose -- harmless only because nothing was written. Now that this path
-                // writes, a missing commit would silently discard every single heartbeat.
+                // MUST commit.
                 await tx.CommitAsync(ct);
                 return task;
             }
@@ -1925,27 +1930,13 @@ public sealed class TaskService(
 
         var before = TaskActivitySnapshot(task);
 
-        // Race-safe claim (R4): a conditional UPDATE that only fires while the row is still
-        // unclaimed. Under concurrent claimers (multiple agents), exactly one UPDATE matches
-        // (rows == 1); the loser sees rows == 0 and is reconciled below. This closes the
-        // load-check-write gap without a rowversion column (schema uses EnsureCreated, not migrations).
-        // The predicate is widened for the steal case (#429) but stays a SINGLE conditional
-        // UPDATE, so two actors racing to take over the same expired claim still cannot both win:
-        // exactly one matches while the row is unclaimed-or-expired, and the loser reconciles
-        // below. Widening it into a load-then-write would reopen the gap this closes.
-        //
-        // Whitespace holders: ClaimPolicy.IsStale treats a whitespace ClaimedBy as unclaimed
-        // (same as null), so ranking and the pre-check above let blank holders through. The
-        // UPDATE predicate must match the exact pre-read value rather than only NULL so that
-        // a legacy row with ClaimedBy=" " can be claimed without failing the race guard.
+        // Race-safe claim (R4) with atomic assignee sync when unassigned (or assignToActor=true).
         var isUnclaimedHolder = string.IsNullOrWhiteSpace(task.ClaimedBy);
         var capturedClaimedBy = task.ClaimedBy;   // captured for EF Core closure
         var staleCutoff = ClaimPolicy.StaleCutoff(now, _claimTtl);
-        // Mirrors ClaimPolicy.IsStale's future-timestamp arm. Without it the C# pre-check would
-        // call a skewed claim stale while this predicate matched zero rows, so the takeover would
-        // fall through to the reconcile path and report a conflict the pre-check had already
-        // cleared. The two notions of "stale" must agree. (codex, PR #435.)
         var skewHorizon = now + ClaimPolicy.MaxClockSkew;
+        var shouldAssign = assignToActor == true || (assignToActor is null && string.IsNullOrWhiteSpace(task.Assignee));
+        var targetAssignee = shouldAssign ? trimmedActor : task.Assignee;
         var claimed = await db.Tasks
             .Where(t => t.Id == taskId
                         && ((isUnclaimedHolder && t.ClaimedBy == capturedClaimedBy)
@@ -1955,7 +1946,8 @@ public sealed class TaskService(
             .ExecuteUpdateAsync(s => s
                 .SetProperty(t => t.ClaimedBy, trimmedActor)
                 .SetProperty(t => t.ClaimedAt, now)
-                .SetProperty(t => t.UpdatedAt, now), ct);
+                .SetProperty(t => t.UpdatedAt, now)
+                .SetProperty(t => t.Assignee, targetAssignee), ct);
 
         if (claimed == 0)
         {
@@ -1963,7 +1955,7 @@ public sealed class TaskService(
             // current owner: same actor ⇒ idempotent success, otherwise a genuine 409 conflict.
             var current = await db.Tasks.AsNoTracking()
                 .Where(t => t.Id == taskId)
-                .Select(t => new { t.ClaimedBy, t.ClaimedAt, t.UpdatedAt })
+                .Select(t => new { t.ClaimedBy, t.ClaimedAt, t.UpdatedAt, t.Assignee })
                 .FirstOrDefaultAsync(ct)
                 ?? throw new TaskNotFoundException(taskId);
             if (ClaimPolicy.IsSameActor(current.ClaimedBy, trimmedActor))
@@ -1972,6 +1964,7 @@ public sealed class TaskService(
                 task.ClaimedBy = current.ClaimedBy;
                 task.ClaimedAt = current.ClaimedAt;
                 task.UpdatedAt = current.UpdatedAt;
+                task.Assignee = current.Assignee;
                 return task;
             }
             throw new TaskClaimConflictException(taskId, current.ClaimedBy!, current.ClaimedAt);
@@ -1982,6 +1975,7 @@ public sealed class TaskService(
         task.ClaimedBy = trimmedActor;
         task.ClaimedAt = now;
         task.UpdatedAt = now;
+        task.Assignee = targetAssignee;
 
         // A steal is audited as its OWN event type, not a plain TaskClaimed. Someone reading the
         // timeline needs to see that a claim was taken from a named holder, and how old it was —
@@ -2004,6 +1998,153 @@ public sealed class TaskService(
         }
 
         await db.SaveChangesWithAuditAsync(actor, ct);
+        await tx.CommitAsync(ct);
+        return task;
+    }
+
+    /// <inheritdoc />
+    public async Task<TaskItem> AssignAsync(
+        int taskId,
+        string? assignee,
+        string? actor,
+        bool claim = false,
+        bool startWork = false,
+        CancellationToken ct = default)
+    {
+        var trimmedAssignee = string.IsNullOrWhiteSpace(assignee) ? null : assignee.Trim();
+        if (trimmedAssignee is not null && trimmedAssignee.Length > 200)
+            throw new ValidationException("Assignee must be 200 characters or fewer.");
+
+        var trimmedActor = string.IsNullOrWhiteSpace(actor) ? null : actor.Trim();
+        var claimActor = claim ? trimmedAssignee ?? trimmedActor : null;
+        if (claim && string.IsNullOrWhiteSpace(claimActor))
+            throw new ValidationException("An assignee or actor is required when claiming a task.");
+
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+
+        var task = await db.Tasks
+            .Include(t => t.Feature)
+            .FirstOrDefaultAsync(t => t.Id == taskId, ct)
+            ?? throw new TaskNotFoundException(taskId);
+        if (task.Feature is null)
+            throw new InvalidOperationException($"Task {taskId} has no feature; cannot resolve project for audit.");
+
+        var now = _clock();
+        string? claimEventType = null;
+        string? claimMessage = null;
+        bool isFreshHeartbeatOnly = false;
+
+        if (claim)
+        {
+            var previousHolder = task.ClaimedBy;
+            var previousClaimedAt = task.ClaimedAt;
+            var existingClaimIsStale = ClaimPolicy.IsStale(previousHolder, previousClaimedAt, now, _claimTtl);
+
+            if (!string.IsNullOrWhiteSpace(previousHolder)
+                && !ClaimPolicy.IsSameActor(previousHolder, claimActor)
+                && !existingClaimIsStale)
+            {
+                throw new TaskClaimConflictException(taskId, previousHolder, previousClaimedAt);
+            }
+
+            if (ClaimPolicy.IsSameActor(previousHolder, claimActor))
+            {
+                if (existingClaimIsStale)
+                {
+                    claimEventType = "TaskClaimRenewed";
+                    claimMessage = $"Task '{task.Name}' claim renewed by {claimActor} ({ClaimPolicy.DescribeClaimAge(now, previousClaimedAt, _claimTtl)})";
+                }
+                else
+                {
+                    claimEventType = "TaskClaimHeartbeat";
+                    claimMessage = $"Task '{task.Name}' claim heartbeat by {claimActor}";
+                    isFreshHeartbeatOnly = true;
+                }
+            }
+            else if (existingClaimIsStale && !string.IsNullOrWhiteSpace(previousHolder))
+            {
+                claimEventType = "TaskClaimStolen";
+                claimMessage = $"Task '{task.Name}' claim taken over by {claimActor} from {previousHolder} ({ClaimPolicy.DescribeClaimAge(now, previousClaimedAt, _claimTtl)})";
+            }
+            else
+            {
+                claimEventType = "TaskClaimed";
+                claimMessage = $"Task '{task.Name}' claimed by {claimActor}";
+            }
+        }
+
+        var before = TaskActivitySnapshot(task);
+        var auditActor = trimmedActor ?? claimActor;
+        var commentAuthor = auditActor ?? "System";
+
+        var assigneeChanged = !string.Equals(task.Assignee, trimmedAssignee, StringComparison.Ordinal);
+        if (assigneeChanged)
+            task.Assignee = trimmedAssignee;
+
+        var oldStatus = task.Status;
+        var statusChanged = startWork && (oldStatus is WorkStatus.Backlog or WorkStatus.Todo);
+        if (statusChanged)
+        {
+            task.Status = WorkStatus.InProgress;
+            task.CompletedAt = null;
+        }
+
+        if (claim)
+        {
+            task.ClaimedBy = claimActor;
+            task.ClaimedAt = now;
+        }
+
+        if (!assigneeChanged && !statusChanged && !claim)
+            return task;
+
+        if (assigneeChanged || statusChanged || !isFreshHeartbeatOnly)
+            task.UpdatedAt = now;
+
+        var after = TaskActivitySnapshot(task);
+
+        if (assigneeChanged)
+        {
+            var assigneeText = trimmedAssignee is null ? "Unassigned" : $"Assigned to {trimmedAssignee}";
+            db.TaskComments.Add(new TaskComment
+            {
+                TaskItemId = task.Id,
+                Text = assigneeText,
+                Author = commentAuthor,
+                Type = CommentType.AssigneeChange,
+                CreatedAt = now
+            });
+            AddActivityEvent(
+                db, task.Feature.ProjectId, "Task", task.Id, auditActor,
+                "TaskUpdated", before, after,
+                $"Task '{task.Name}' {(trimmedAssignee is null ? "unassigned" : $"assigned to {trimmedAssignee}")}");
+        }
+
+        if (statusChanged)
+        {
+            db.TaskComments.Add(new TaskComment
+            {
+                TaskItemId = task.Id,
+                Text = $"Status changed from {oldStatus} to {WorkStatus.InProgress}",
+                Author = commentAuthor,
+                Type = CommentType.StatusChange,
+                CreatedAt = now
+            });
+            AddActivityEvent(
+                db, task.Feature.ProjectId, "Task", task.Id, auditActor,
+                "TaskStatusChanged", before, after,
+                $"Task '{task.Name}' status changed from {oldStatus} to {WorkStatus.InProgress}");
+        }
+
+        if (claim && claimEventType is not null)
+        {
+            AddActivityEvent(
+                db, task.Feature.ProjectId, "Task", task.Id, claimActor,
+                claimEventType, before, after, claimMessage);
+        }
+
+        await db.SaveChangesWithAuditAsync(auditActor, ct);
         await tx.CommitAsync(ct);
         return task;
     }

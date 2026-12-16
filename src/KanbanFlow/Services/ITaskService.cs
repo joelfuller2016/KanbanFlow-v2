@@ -203,11 +203,39 @@ public interface ITaskService
     /// <param name="taskId">Target task id.</param>
     /// <param name="actor">Claiming actor; required (non-blank).</param>
     /// <param name="ct">Cancellation token.</param>
+    /// <param name="assignToActor">
+    /// Controls assignee synchronization on claim: <c>null</c> (default) assigns <paramref name="actor"/>
+    /// when the task is unassigned while preserving any pre-existing assignee; <c>true</c> always sets
+    /// <see cref="TaskItem.Assignee"/> to <paramref name="actor"/>; <c>false</c> leaves
+    /// <see cref="TaskItem.Assignee"/> untouched.
+    /// </param>
     /// <returns>The updated task entity.</returns>
     /// <exception cref="ValidationException">Actor is blank (API maps to 422).</exception>
     /// <exception cref="TaskNotFoundException">The task does not exist.</exception>
     /// <exception cref="TaskClaimConflictException">The task is already claimed by a different actor (API maps to 409).</exception>
-    Task<TaskItem> ClaimAsync(int taskId, string actor, CancellationToken ct = default);
+    Task<TaskItem> ClaimAsync(int taskId, string actor, CancellationToken ct = default, bool? assignToActor = null);
+
+    /// <summary>
+    /// Assign or unassign a task atomically, optionally claiming it for the assignee/actor and
+    /// transitioning <c>Backlog</c>/<c>Todo</c> tasks to <see cref="WorkStatus.InProgress"/>.
+    /// </summary>
+    /// <param name="taskId">Target task id.</param>
+    /// <param name="assignee">Person or AI session name, or null/whitespace to unassign.</param>
+    /// <param name="actor">Audit actor label (optional; defaults to "System" on comments).</param>
+    /// <param name="claim">When true, acquires/renews an active worker claim in the same transaction.</param>
+    /// <param name="startWork">When true, moves Backlog/Todo tasks to <see cref="WorkStatus.InProgress"/>.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>The updated task entity.</returns>
+    /// <exception cref="ValidationException">Assignee exceeds 200 chars or claim requested without a worker/actor.</exception>
+    /// <exception cref="TaskNotFoundException">The task does not exist.</exception>
+    /// <exception cref="TaskClaimConflictException">Cannot claim because another actor holds a fresh claim.</exception>
+    Task<TaskItem> AssignAsync(
+        int taskId,
+        string? assignee,
+        string? actor,
+        bool claim = false,
+        bool startWork = false,
+        CancellationToken ct = default);
 
     /// <summary>
     /// Release a task previously claimed by <paramref name="actor"/>. Clears

@@ -305,6 +305,7 @@ public sealed class ProjectOutlineCancellationTests
             .AddScoped<IWorkspaceService>(sp => sp.GetRequiredService<WorkspaceService>())
             .AddSingleton<NavigationManager>(new TestNavigationManager())
             .AddSingleton<IJSRuntime>(jsRuntime ?? new NoopJsRuntime())
+            .AddSingleton(new ClaimTtlSetting(ClaimPolicy.DefaultTtl))
             .AddSingleton<ITaskService>(_ => new TaskService(sqlFactory))
             .AddSingleton(_ => new TaskAttachmentStorage(Path.Combine(Path.GetTempPath(), "kf-outline-cancel-tests")))
             .AddSingleton<ITaskResourceService>(sp => new TaskResourceService(sqlFactory, sp.GetRequiredService<TaskAttachmentStorage>()))
