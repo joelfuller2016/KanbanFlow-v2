@@ -18,11 +18,11 @@ disagrees with the code, the code wins — re-derive it with the commands below.
 - [Request workflows](request-workflow.md) — integrated idea/brief/plan/task/result graph, shared services and MCP contracts
 - [Idea and project workspaces](idea-workspaces.md) — persistent canvas, shared project plans, delivery and transport contracts
 
-- [Runtime shape](#runtime-shape)
+- [Runtime shape & network topology](#runtime-shape--network-topology)
 - [Entity model](#entity-model)
 - [The write path & audit boundary](#the-write-path--audit-boundary)
 - [REST surface](#rest-surface)
-- [MCP surface (60 native / 79 wrapper)](#mcp-surface-60-native--79-wrapper)
+- [MCP surface (72 native / 89 wrapper)](#mcp-surface-72-native--89-wrapper)
 - [Who owns what](#who-owns-what)
 - [Running it locally](#running-it-locally)
   - [Keeping it running: the scheduled task](#keeping-it-running-the-scheduled-task)
@@ -33,27 +33,91 @@ disagrees with the code, the code wins — re-derive it with the commands below.
 
 ---
 
-## Runtime shape
+## Runtime shape & network topology
 
-One project, one assembly, one SQLite file. The simplicity is deliberate — there is no
-service mesh, no message bus, no container, and no build pipeline to reason about.
+One project, one assembly, one SQLite file — exposed locally on loopback `http://127.0.0.1:5123` (kept alive by the Windows scheduled task) and optionally fronted remotely by Cloudflare Access at `https://kanbanflow.heystack.studio`.
 
 ```mermaid
-flowchart TD
-    H["Human"] -->|"kanban, outline, ideas, workspaces, memory"| UI["Blazor Server<br/>Components/ (60 .razor, 8 routes)"]
-    A["AI agent"] -->|"JSON-RPC over stdio"| NODE["Node MCP wrapper<br/>scripts/mcp-server.mjs (79 tools)"]
-    A -->|"JSON-RPC over HTTP"| NATIVE["Native in-process MCP<br/>POST /mcp (60 tools)"]
-    A -->|"HTTP / JSON"| REST["REST minimal API<br/>Legacy, workflow and workspace endpoint groups<br/>(106 operations)"]
-    NODE -->|"HTTP"| REST
+flowchart LR
+    subgraph CLIENTS["Clients & Orchestrators"]
+        H["Human Browser"]
+        FL["Fleet Ops Dashboard"]
+        A["AI Agents<br/>Claude · Antigravity · Codex"]
+    end
 
+    subgraph EDGE["Edge & Local Host"]
+        CF["Cloudflare Access Edge<br/>kanbanflow.heystack.studio (HTTPS 443)"]
+        HOST["Loopback Kestrel Host<br/>127.0.0.1:5123 (Task Scheduler)"]
+    end
+
+    subgraph SURFACES["App Surfaces (.NET 10 + Node Bridge)"]
+        UI["Blazor Server UI<br/>64 .razor · 8 @page routes"]
+        REST["REST Minimal API<br/>144 ops (139 app + 5 admin)<br/>/openapi/v1.json"]
+        NATIVE["Native Streamable HTTP<br/>POST /mcp · 72 tools · 5 resources"]
+        NODE["Node Stdio MCP Wrapper<br/>scripts/mcp-server.mjs (89 tools)"]
+    end
+
+    subgraph SERVICES["Core Domain Services"]
+        TSVC["ITaskService + ClaimPolicy<br/>24h TTL · Assign/Claim · DoD Gate"]
+        QSVC["TaskQueryService<br/>Fleet query_tasks &amp; active-work"]
+        ESVC["ProjectPlanExportService<br/>+ SystemMapLoader + PDF"]
+        SSVC["ProjectSyncService + Hosted<br/>GitHub &amp; ADO Inbound Pull"]
+        WSVC["Idea / Workspace / Workflow<br/>+ Hybrid Memory (FTS5 + RRF)"]
+    end
+
+    subgraph DATA["Persistence & Peer Systems"]
+        EF["EF Core 10 AppDbContext<br/>DbPathResolver + SchemaPatcher"]
+        SQLITE[("SQLite kanbanflow.db<br/>+ attachments + seed")]
+        SMS["System Map Studio<br/>:5130 / systemmap.heystack.studio"]
+        GH["GitHub Issues &amp; PRs API"]
+        ADO["Azure DevOps Work Items v7.1"]
+        ZR["ZeroRouter Local AI (optional)<br/>localhost:5256/v1"]
+    end
+
+    H -->|"HTTPS + CF SSO"| CF
+    H -->|"HTTP :5123"| HOST
+    FL -->|"HTTPS + CF Service Token"| CF
+    FL -->|"GET /api/tasks &amp; active-work"| HOST
+    A -->|"HTTPS + CF Token -> /mcp"| CF
+    A -->|"JSON-RPC stdio"| NODE
+    A -->|"HTTP :5123 REST &amp; /mcp"| HOST
+    CF -->|"Cloudflare Tunnel"| HOST
+
+    HOST --> UI
+    HOST --> REST
+    HOST --> NATIVE
+    NODE -->|"HTTP /api/*"| REST
+    NODE -->|"HTTP POST /mcp (memory + workflows)"| NATIVE
+
+    UI --> TSVC
+    UI --> WSVC
+    UI --> ESVC
     UI --> EF
-    UI --> SVC
-    REST --> EF
-    REST --> SVC
-    NATIVE --> SVC["Shared task/idea, workflow<br/>and idea-workspace services"]
 
-    SVC -->|"mutation + ActivityEvent<br/>atomic save or transaction"| EF["AppDbContext (EF Core 10)"]
-    EF --> SQLITE[("SQLite - single file")]
+    REST --> TSVC
+    REST --> QSVC
+    REST --> ESVC
+    REST --> SSVC
+    REST --> WSVC
+    REST --> EF
+
+    NATIVE --> TSVC
+    NATIVE --> QSVC
+    NATIVE --> SSVC
+    NATIVE --> WSVC
+    NATIVE --> EF
+
+    TSVC -->|"mutation + ActivityEvent"| EF
+    QSVC --> EF
+    ESVC --> EF
+    SSVC --> EF
+    WSVC --> EF
+    EF --> SQLITE
+
+    ESVC -->|"GET /api/systems &amp; bundle"| SMS
+    SSVC -->|"read-only REST + portfolio-sync.mjs"| GH
+    SSVC -->|"read-only WIQL + 200-batch"| ADO
+    WSVC -.->|"fail-soft chat &amp; embeddings"| ZR
 ```
 
 Note the two arrows into `AppDbContext` that bypass `ITaskService`. Those are real, not a
@@ -61,9 +125,9 @@ drawing shortcut — see [The write path & audit boundary](#the-write-path--audi
 
 Verify the shape yourself:
 
-```bash
-grep -rn '@page' src/KanbanFlow/Components/ | sed -E 's/.*@page/@page/' | sort -u
-grep -n 'MapMcp' src/KanbanFlow/Program.cs
+```powershell
+(Get-ChildItem src/KanbanFlow/Components -Recurse -Filter '*.razor').Count
+node scripts/workspace-surface-inventory.mjs http://127.0.0.1:5123
 ```
 
 ---
@@ -72,26 +136,35 @@ grep -n 'MapMcp' src/KanbanFlow/Program.cs
 
 ```mermaid
 flowchart TD
-    P["Project<br/><small>name · description · goals · readme (markdown)</small>"]
-    P --> R["Requirement<br/><small>P0 / P1 / P2 · links a Feature or Task</small>"]
-    P --> PD["ProjectDocument<br/><small>nested Wiki folders & markdown pages (ParentDocumentId · IsFolder)</small>"]
+    P["Project<br/>Company · SystemMap* · Sync* · Velocity/Workday · Markdown docs"]
+    P --> PTO["ProjectTimeOff<br/>StartDate · EndDate · HoursOff"]
+    P --> R["Requirement<br/>P0 / P1 / P2 · Feature or Task link"]
+    P --> PD["ProjectDocument<br/>nested Wiki folders &amp; pages (ParentDocumentId · IsFolder)"]
     P --> F["Feature"]
-    F -->|"recursive: sub-features"| F
-    F --> T["TaskItem<br/><small>status · priority · SortOrder · CompletionOrder · markdown description</small>"]
+    F -->|"recursive: ParentFeatureId"| F
+    T["TaskItem<br/>ExecutiveSummary · StoryPoints · SortOrder · CompletionOrder<br/>Assignee · ClaimedBy · ClaimedAt"]
+    F --> T
     T -->|"recursive: ParentTaskId (File-Explorer subtasks)"| T
-    T --> TA["TaskAttachment<br/><small>local files (25 MB) & validated http/https links (text/uri-list)</small>"]
-    T --> TDL["TaskDocumentLink<br/><small>inherited downward across subtask folders</small>"]
+    T --> TA["TaskAttachment<br/>local files (25 MB) &amp; validated http/https links"]
+    T --> TDL["TaskDocumentLink<br/>inherited downward across subtask folders"]
     TDL --> PD
-    T --> AC["AcceptanceCriterion<br/><small>checklist item (DoD gate)</small>"]
-    T --> S["Subtask (legacy)<br/><small>promotable to TaskItem</small>"]
-    S -->|"recursive: sub-subtasks"| S
-    T --> C["TaskComment<br/><small>Note · Decision · Question · Blocked · Handoff · Verification (+ system types)</small>"]
-    T --> D["TaskDependency<br/><small>DAG · cycle-protected</small>"]
-    P -. "task & idea changes" .-> AE[["ActivityEvent<br/><small>append-only · survives entity deletion</small>"]]
-    I["Idea<br/><small>pre-project inbox · promote to Project</small>"] -. "promote" .-> P
+    T --> AC["AcceptanceCriterion<br/>checklist item (DoD gate)"]
+    T --> S["Subtask (legacy)<br/>promotable to TaskItem"]
+    S -->|"recursive: ParentSubtaskId"| S
+    T --> C["TaskComment<br/>Note · Decision · Question · Blocked · Handoff · Verification (+ system)"]
+    T --> D["TaskDependency<br/>DAG · cycle-protected"]
+    T --> EXT["ExternalWorkItemLink &amp; ExternalWriteOperation<br/>GitHub / Azure DevOps identity &amp; push lease"]
+    P -. "task, claim &amp; idea changes" .-> AE[["ActivityEvent<br/>append-only · survives entity deletion"]]
+    I["Idea<br/>pre-project inbox · promote to Project"] -. "promote" .-> P
+    I --> WR["WorkRequest<br/>BriefRevision · PlanVersion · PlannedTask · TaskEvidence · RequestResult"]
+    WR --> T
+    I -. "canvas state" .-> WS["IdeaWorkspaceState &amp; Receipt<br/>Components · Placements · Connectors · PlanRevisions · Publications"]
+    P -. "linked workspace" .-> WS
     I -. "every change" .-> AE
-    MN["MemoryNode / MemoryRelation / Observation<br/><small>knowledge graph · FTS + vector recall</small>"]
+    MN["MemoryNode / Observation / MemoryRelation<br/>bi-temporal graph · FTS5 + cosine vector recall"]
 ```
+
+*(Note: Project Plan exports currently use `ProjectPlanExportOptions` / `ProjectPlanExportService` + `Project.SystemMapStudioUrl` / `SystemMapSlug` / `SystemMapSourcePath`; there is no `ProjectExportTemplate` table in `AppDbContext`.)*
 
 Feature trees, recursive `TaskItem.ParentTaskId` subtask trees, wiki `ProjectDocument` folder trees, and the dependency graph are all cycle-protected (validated via `ProjectGraphDeleter` / cycle checks and removed leaf-first on deletion). Every text field is documentation an agent can retrieve, summarise, or rewrite. **`TaskFolderHierarchy`** resolves ancestor resources downward so subtasks inherit parent attachments, web links, and linked Wiki documents without copying rows; **`TaskFolderIcons`** classifies root task folders, subtask folders, leaf subtasks, wiki pages, links, and attachment filetypes consistently.
 
@@ -129,13 +202,13 @@ typed `TaskComment`) in a single `SaveChanges`.
 flowchart TD
     UI["Blazor UI"] --> SVC
     RST["REST endpoint"] --> SVC
-    MCP["MCP tool"] --> SVC["ITaskService.&lt;Mutate&gt;Async(actor)"]
-    SVC --> V{"validate<br/>enums · project boundary · claim owner"}
+    MCP["MCP tool (native / stdio)"] --> SVC["ITaskService / IIdeaService / IIdeaWorkspaceService / WorkspaceService"]
+    SVC --> V{"validate<br/>enums · project boundary · ClaimPolicy (24h TTL) · DoD"}
     V -- invalid --> E["422 / 409 / 404<br/>{ message }"]
     V -- ok --> M["apply mutation"]
     M --> EV["ActivityEvent<br/>before/after snapshot + message"]
-    M --> CM["typed TaskComment<br/>StatusChange · Created · …"]
-    EV --> SAVE[("SaveChanges - one transaction")]
+    M --> CM["typed TaskComment<br/>StatusChange · Created · Claimed · ..."]
+    EV --> SAVE[("SaveChanges - single transaction")]
     CM --> SAVE
 ```
 
@@ -173,8 +246,7 @@ grep -rln 'ITaskService\|IIdeaService' src/KanbanFlow/Components/
 
 The five additive workflow routes are documented with complete typed payloads in [the request workflow reference](request-workflow.md#mcp-and-rest-reference) and [workflows.http](../src/KanbanFlow/Requests/workflows.http). The original routes below remain available.
 
-The route groups below describe the earlier base checkpoint. The current workspace-inclusive
-surface measured on November 26, 2026 has 101 application operations and five admin operations, for a total of 106.
+The route groups below describe the earlier base checkpoint. Measured on the current `feat/kf-22-assignments-active-work-query` build (`node scripts/workspace-surface-inventory.mjs`), OpenAPI exposes **139** application operations and **5** admin operations (**144 total**, alongside `/openapi.json` redirect and `POST /mcp`).
 Use an explicit disposable instance to reproduce the OpenAPI and both MCP counts:
 
 ```powershell
@@ -187,15 +259,17 @@ actual native and stdio `tools/list`, without calling a data-writing tool.
 
 | Current feature family | Routes and complete contracts |
 |---|---|
+| Fleet Query, Assignment & Claims | `/api/tasks` (`GET` cross-project/per-project filterable query with `?q=`, `assignee`, `claimedBy`, `worker`, `status`, `priority`, `projectId`, `featureId`, `blocked`, `unassigned`/`claimed`/`activeWork`, external refs), `/api/tasks/active-work`, `/api/projects/{id}/active-work`, `/api/tasks/{id}/assignee` (`PATCH`), `/api/tasks/{id}/claim` (`assignToActor`). |
+| Projects, Company & Schedule | `/api/projects` (`GET` `?company=`, `POST` with `company`, `repository*`, `systemMap*`), `/api/projects/{id}` (`PUT`), `/api/projects/{id}/velocity` (`GET`/`PATCH`), `/api/projects/{id}/time-off` (`GET`/`POST`/`DELETE`). |
 | Task-as-Folder, Links & Subtasks | `/api/tasks/{id}/child-tasks`, `/api/tasks/{id}/move-in-folder` (`PATCH` 3-zone DnD / reparent), `/api/projects/{id}/promote-subtasks`, `/api/tasks/{id}/promote-subtasks`, `/api/tasks/{id}/attachments`, `/api/tasks/{id}/links` (`POST` http/https web link), `/api/attachments/{id}` (`GET` / `DELETE`, redirects on links), `/api/tasks/{id}/documents`, `/api/tasks/{id}/folder` (inherited ancestor tree). |
 | Project Docs Wiki & Assets | `/api/projects/{id}/docs`, `/api/projects/{id}/docs/{docId}`, `/api/projects/{id}/docs/assets/{*relativePath}` (safe static docs/images under `LocalDocsRootPath`). |
-| Executive Plan Export & Sync | `/api/projects/{id}/export-plan` (`format=html\|download-html\|pdf`, `order=completion\|board`, `detail=executive\|full`, diagram toggles), `/api/projects/{id}/export-plan/capabilities`, `/api/projects/{id}/sync`. |
+| Executive Plan Export & Sync | `/api/projects/{id}/export-plan` (`format=html\|download-html\|pdf`, `order=completion\|board`, `detail=executive\|full`, diagram toggles, System Map Studio integration), `/api/projects/{id}/export-plan/capabilities`, `/api/system-map-studio/systems`, `/api/projects/{id}/sync`. |
 | Request workflows | Five operations under `/api/workflows`: request list/context, idea/task context and commands. See the [workflow reference](request-workflow.md#mcp-and-rest-reference) and executable [HTTP examples](../src/KanbanFlow/Requests/workflows.http). |
 | Idea and project workspaces | `/api/workspaces` and `/api/workspace-capabilities`: catalog, full context/detail, changes, creation, canvas commands, plans and publication. See the [public surface](idea-workspaces.md#public-surface) and [write contracts](idea-workspaces.md#creation-and-write-surfaces). |
 
 The route tables below retain the earlier base inventory. They are not an exhaustive list
-of the 106 current operations. Use OpenAPI and the feature references above for that list.
-The earlier single-file static counts were:
+of the 144 current operations. Use OpenAPI and the feature references above for that list.
+For reference, `ApiEndpoints.cs` now defines 109 `.Map*` routes alongside `IdeaWorkspaceEndpoints*.cs` (25 ops across direct maps and `MapMethods`), `WorkflowEndpoints.cs` (5), and `AdminEndpoints.cs` (5):
 
 ```bash
 grep -cE '\.Map(Get|Post|Put|Patch|Delete)\(' src/KanbanFlow/ApiEndpoints.cs    # 67
@@ -420,19 +494,15 @@ Plus `GET /openapi.json` in `Program.cs`, which 302s to `/openapi/v1.json`.
 
 ---
 
-## MCP surface (60 native / 79 wrapper)
+## MCP surface (72 native / 89 wrapper)
 
-The combined source exposes 60 native and 79 wrapper tools, measured from both running transports on November 1, 2026. The earlier workflow-only source declared 36 native and 54 wrapper tools. September 6 transport discovery verified the earlier 33-native/54-wrapper surface. Both expose `list_requests`, `get_request_context`, `get_task_workflow` and `workflow_command`; native additionally gained `update_task`, and `get_task` now includes comments. See the [workflow contract](request-workflow.md#mcp-and-rest-reference). The original inventory below describes the earlier surface.
+The current build exposes **72 native `[McpServerTool]` tools** (plus **5 `[McpServerResource]` URI templates** under `kanbanflow://`) via `POST /mcp` across `src/KanbanFlow/Mcp/`, and **89 Node stdio wrapper tools** in `scripts/mcp-server.mjs` (measured live via `workspace-surface-inventory.mjs`). Both expose `query_tasks`, `get_active_work`, `assign_task`, `create_project`, `update_project`, `list_requests`, `get_request_context`, `get_task_workflow`, `workflow_command`, and the 24 Idea/Project Workspace tools. See the [workflow contract](request-workflow.md#mcp-and-rest-reference) and [workspace guide](idea-workspaces.md).
 
-These group tables describe the earlier base surface. The workspace-inclusive totals are
-60 native and 79 wrapper tools; reproduce them with the read-only inventory command above.
-
-Two MCP servers ship, and they are **not** at parity. Tracked in
-[#231](https://github.com/joelfuller2016/KanbanFlow-v2/issues/231).
+Two MCP servers ship, and while major gaps have closed, leaf-entity parity gaps remain (tracked in [#231](https://github.com/joelfuller2016/KanbanFlow-v2/issues/231)):
 
 ```bash
-# Single legacy class only; workspace tools live in additional classes.
-grep -c '\[McpServerTool(' src/KanbanFlow/Mcp/KanbanMcpTools.cs
+# Count native [McpServerTool] declarations across all classes in src/KanbanFlow/Mcp/:
+grep -rc '\[McpServerTool(' src/KanbanFlow/Mcp/
 ```
 
 ```bash
@@ -462,12 +532,9 @@ At this baseline, the wrapper included the native inventory **plus**: `get_proje
 the three dependency tools, and `list_project_activity` /
 `list_task_activity`.
 
-### The parity gap that bites
+### Remaining native vs wrapper differences
 
-The native server has no dedicated `create_project` tool. It now supports project creation
-through `workflow_command` with `operation:"create_project"` and the required actor/key;
-see the [workflow contract](request-workflow.md#mcp-and-rest-reference).
-`scripts/portfolio-sync.mjs` continues to use REST (`POST /api/projects`).
+Since the baseline above, native `/mcp` has gained `create_project`, `update_project`, the four acceptance-criteria tools (`McpAcceptanceCriteriaToolsTests`), `query_tasks`, `get_active_work`, `assign_task`, and all 24 Idea/Project Workspace tools. `update_project` / `update_feature` / subtasks / dependencies / requirements still differ in places (`#231`): `scripts/portfolio-sync.mjs` uses REST (`POST /api/projects`).
 
 **Closed in #438:** the native server also had no acceptance-criteria tools, which stopped being
 cosmetic the moment #428 gated `Done` on unmet criteria. An agent on `/mcp` could be refused the
@@ -482,7 +549,7 @@ surface alone with **no** `TaskDoneOverridden` event.
 | Tool | Why |
 |---|---|
 | `list_requirements` / `get_requirement` / `create_requirement` / `update_requirement` / `assign_requirement` / `delete_requirement` | Requirements are the last entity with no MCP CRUD at all |
-| `search_project` | Blocked on the search endpoint (R-1.5, not implemented) |
+| `search_project` (project-wide description/comment/requirement search) | Cross-project & per-project task search is now served by `GET /api/tasks` + MCP `query_tasks`; requirements/comments full-text search remains unimplemented (`R-1.5`) |
 
 ### Built-in MCP Documentation Section (Native + Wrapper Parity)
 
@@ -836,8 +903,8 @@ verification are in the [request workflow](request-workflow.md) and
 
 | # | Requirement | Status |
 |---|---|---|
-| R-2.1 | Full REST CRUD for every entity. | ⚠️ 106 operations. `TaskComment` supports create, list, and delete. `ActivityEvent` is read-only by design (append-only, R-7.3). |
-| R-2.2 | Every REST capability has at least one MCP tool. | ❌ native 60, wrapper 79 — neither covers requirements (#231) |
+| R-2.1 | Full REST CRUD for every entity. | ⚠️ 144 operations (139 app + 5 admin). `TaskComment` supports create, list, and delete. `ActivityEvent` is read-only by design (append-only, R-7.3). |
+| R-2.2 | Every REST capability has at least one MCP tool. | ⚠️ native 72, wrapper 89 — leaf entities (subtasks, dependencies, requirements #231) remain partial |
 | R-2.3 | UI mutations go through the same service layer as REST. | ✅ #88 closed; components call `ITaskService`/`IIdeaService` |
 | R-2.4 | All entity mutations produce an `ActivityEvent`. | ❌ tasks + ideas only (#149) |
 | R-2.5 | Project-boundary integrity across features, tasks, requirements. | ✅ #82 and #83 both closed — `CrossProjectReassignmentException` (`TaskService.cs:166`) plus 422 on cross-project requirement links |
@@ -859,7 +926,7 @@ verification are in the [request workflow](request-workflow.md) and
 
 | # | Requirement | Status |
 |---|---|---|
-| R-4.1 | `name`, `description`, `goals`, `readme` are first-class project doc fields. | ✅ schema; ⚠️ no *native* MCP tool updates them (wrapper's `update_project` does) |
+| R-4.1 | `name`, `description`, `goals`, `readme` are first-class project doc fields. | ✅ schema; both native (`/mcp` `create_project` / `update_project`) and stdio wrapper update them |
 | R-4.2 | Markdown rendered server-side via Markdig with HTML sanitisation. | ✅ `MarkdownRenderer` / `<MarkdownContent>` |
 | R-4.3 | Typed comments: `Note`, `Decision`, `Question`, `Blocked`, `Handoff`, `Verification` + system types. | ✅ `AllowedUserCommentTypes` enforces the user/system split |
 | R-4.4 | Acceptance criteria are first-class checklist items. | ✅ |
@@ -904,9 +971,9 @@ Ranked by how much they hurt an agent consuming this system.
 | Gap | Issue | Effect on agents |
 |---|---|---|
 | Audit covers only tasks + ideas | [#149](https://github.com/joelfuller2016/KanbanFlow-v2/issues/149) | A feature rename or a deleted acceptance criterion leaves no trace; agents reading history see a partial past |
-| Native/wrapper MCP divergence | [#231](https://github.com/joelfuller2016/KanbanFlow-v2/issues/231) | The same agent gets a different tool set depending on transport; `/mcp` cannot create a project |
+| Native/wrapper MCP divergence | [#231](https://github.com/joelfuller2016/KanbanFlow-v2/issues/231) | Partially narrowed (`create_project`, `update_project`, `query_tasks`, `get_active_work`, `assign_task`, acceptance criteria, and workspaces now exist on both); subtasks, dependencies, and `reassign_task` remain wrapper-only |
 | REST edge re-declares service-layer policy | [#302](https://github.com/joelfuller2016/KanbanFlow-v2/issues/302) | Comment-type policy, dead `isBlocked` fields, and actor/author collapse differ between surfaces |
-| No repo link *column* on `Project` | [#237](https://github.com/joelfuller2016/KanbanFlow-v2/issues/237) | Largely mitigated: the immutable `<!-- github-node: R_… -->` marker is the primary identity key, so a linked project survives a rename and transfer. The mutable `<!-- github: owner/repo -->` marker is refreshed display/compatibility metadata. Case-insensitive short-name matching remains an upgrade-only fallback, and a name-only link still detaches on rename until `onboard` stamps both markers (safe to re-run). A real column would remove marker parsing, not restore a lost capability |
+| Repo link metadata & compatibility markers on `Project` | [#237](https://github.com/joelfuller2016/KanbanFlow-v2/issues/237) | Mitigated: `Project` now exposes explicit `RepositoryName` & `RepositoryUrl` columns (`KF-17`), while GitHub sync retains the immutable `<!-- github-node: R_… -->` marker as its primary identity key and `<!-- github: owner/repo -->` as compatibility metadata |
 | Unbounded list endpoints | R-1.4 | A several-hundred-task board returns everything, every time |
 | No search endpoint | R-1.5 | Agents must pull whole-project context to find anything |
 | Anonymous response shapes | R-5.2 | The OpenAPI document under-describes responses |
