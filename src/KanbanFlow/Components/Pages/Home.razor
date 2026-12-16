@@ -302,7 +302,9 @@ else
               data-testid="project-card"
               data-project-id="@p.Id"
               data-company="@(p.Company ?? string.Empty)">
-            <div class="card-body kf-project-card-body">
+            <div class="card-body kf-project-card-body"
+                 inert="@(configuringProjectId == p.Id)"
+                 aria-hidden="@(configuringProjectId == p.Id ? "true" : null)">
                 <div class="kf-project-card-header">
                     <h5 class="card-title mb-0 kf-project-card-title" title="@p.Name">@p.Name</h5>
                     <div class="kf-project-card-actions">
@@ -454,7 +456,8 @@ else
             @if (configuringProjectId == p.Id)
             {
                 <div class="kf-card-config-overlay"
-                     role="region"
+                     role="dialog"
+                     aria-modal="true"
                      aria-label="Quick configure @p.Name"
                      data-testid="project-card-config"
                      @onkeydown="HandleQuickConfigKeyDown">
@@ -464,7 +467,7 @@ else
                                 class="btn-close kf-card-config-close"
                                 aria-label="Close quick configuration"
                                 data-testid="card-config-close"
-                                @onclick="CloseQuickConfig"></button>
+                                @onclick="() => CloseQuickConfig(restoreFocus: true)"></button>
                     </div>
 
                     @if (quickConfigError is not null)
@@ -553,7 +556,7 @@ else
                                 class="btn btn-outline-secondary btn-sm"
                                 disabled="@isQuickSaving"
                                 data-testid="card-config-cancel"
-                                @onclick="CloseQuickConfig">
+                                @onclick="() => CloseQuickConfig(restoreFocus: true)">
                             Cancel
                         </button>
                         <button type="button"
@@ -590,10 +593,12 @@ else
     // ── Inline quick-config state ──
     private int? configuringProjectId;
     private QuickConfigModel quickConfig = new();
+    private QuickConfigModel? initialQuickConfig;
     private bool isQuickSaving;
     private string? quickConfigError;
     private ElementReference quickConfigFirstInput;
     private bool shouldFocusQuickConfig;
+    private int? restoreConfigFocusProjectId;
 
     // ── Edit modal state ──
     private bool showEditModal;
@@ -629,6 +634,15 @@ else
             try { await quickConfigFirstInput.FocusAsync(preventScroll: true); }
             catch (JSDisconnectedException) { }
             catch (InvalidOperationException) { }
+        }
+
+        if (restoreConfigFocusProjectId is int focusProjectId && !configuringProjectId.HasValue)
+        {
+            restoreConfigFocusProjectId = null;
+            try { await JS.InvokeVoidAsync("KanbanFlow.focusProjectCardConfigButton", focusProjectId); }
+            catch (JSDisconnectedException) { }
+            catch (InvalidOperationException) { }
+            catch (TaskCanceledException) { }
         }
 
         if (shouldFocusProjectModal && showEditModal)
@@ -879,10 +893,11 @@ else
     {
         if (configuringProjectId == p.Id)
         {
-            CloseQuickConfig();
+            CloseQuickConfig(restoreFocus: true);
             return;
         }
 
+        var initialVelocity = p.TargetVelocityPointsPerDay?.ToString("G", CultureInfo.InvariantCulture);
         configuringProjectId = p.Id;
         quickConfig = new QuickConfigModel
         {
@@ -890,7 +905,17 @@ else
             Company = p.Company,
             RepositoryName = p.ExplicitRepositoryName,
             RepositoryUrl = p.ExplicitRepositoryUrl,
-            TargetVelocityInput = p.TargetVelocityPointsPerDay?.ToString("0.##", CultureInfo.InvariantCulture),
+            TargetVelocityInput = initialVelocity,
+            IncludeWeekendsInForecast = p.IncludeWeekendsInForecast,
+            ExcludeUsHolidaysInForecast = p.ExcludeUsHolidaysInForecast
+        };
+        initialQuickConfig = new QuickConfigModel
+        {
+            ProjectId = p.Id,
+            Company = p.Company,
+            RepositoryName = p.ExplicitRepositoryName,
+            RepositoryUrl = p.ExplicitRepositoryUrl,
+            TargetVelocityInput = initialVelocity,
             IncludeWeekendsInForecast = p.IncludeWeekendsInForecast,
             ExcludeUsHolidaysInForecast = p.ExcludeUsHolidaysInForecast
         };
@@ -898,23 +923,35 @@ else
         shouldFocusQuickConfig = true;
     }
 
-    private void CloseQuickConfig()
+    private void CloseQuickConfig(bool restoreFocus = false)
     {
+        var previousId = configuringProjectId;
         configuringProjectId = null;
+        initialQuickConfig = null;
         quickConfigError = null;
         isQuickSaving = false;
+        if (restoreFocus && previousId is int id)
+            restoreConfigFocusProjectId = id;
     }
 
     private void HandleQuickConfigKeyDown(KeyboardEventArgs e)
     {
         if (e.Key == "Escape" && !isQuickSaving)
-            CloseQuickConfig();
+            CloseQuickConfig(restoreFocus: true);
     }
 
     private void OpenMoreFromQuickConfig(HomeProjectCard p)
     {
+        var draft = new QuickConfigModel
+        {
+            ProjectId = p.Id,
+            Company = quickConfig.Company,
+            RepositoryName = quickConfig.RepositoryName,
+            RepositoryUrl = quickConfig.RepositoryUrl
+        };
         CloseQuickConfig();
-        OpenEditModal(p);
+        editingProject = new ProjectFormModel { Id = p.Id };
+        _ = LoadProjectForEdit(p.Id, draft);
     }
 
     private async Task SaveQuickConfig()
@@ -927,24 +964,35 @@ else
 
         try
         {
-            if (!ProjectCompanyHelper.TryNormalize(quickConfig.Company, out var normalizedCompany, out var companyErr))
+            var initial = initialQuickConfig ?? new QuickConfigModel { ProjectId = projectId };
+
+            var companyEdited = !string.Equals(quickConfig.Company?.Trim(), initial.Company?.Trim(), StringComparison.Ordinal);
+            string? normalizedCompany = null;
+            if (companyEdited && !ProjectCompanyHelper.TryNormalize(quickConfig.Company, out normalizedCompany, out var companyErr))
             {
                 quickConfigError = companyErr;
                 return;
             }
-            if (!ProjectRepositoryHelper.TryNormalizeName(quickConfig.RepositoryName, out var normalizedRepoName, out var repoNameErr))
+
+            var repoNameEdited = !string.Equals(quickConfig.RepositoryName?.Trim(), initial.RepositoryName?.Trim(), StringComparison.Ordinal);
+            string? normalizedRepoName = null;
+            if (repoNameEdited && !ProjectRepositoryHelper.TryNormalizeName(quickConfig.RepositoryName, out normalizedRepoName, out var repoNameErr))
             {
                 quickConfigError = repoNameErr;
                 return;
             }
-            if (!ProjectRepositoryHelper.TryNormalizeUrl(quickConfig.RepositoryUrl, out var normalizedRepoUrl, out var repoUrlErr))
+
+            var repoUrlEdited = !string.Equals(quickConfig.RepositoryUrl?.Trim(), initial.RepositoryUrl?.Trim(), StringComparison.Ordinal);
+            string? normalizedRepoUrl = null;
+            if (repoUrlEdited && !ProjectRepositoryHelper.TryNormalizeUrl(quickConfig.RepositoryUrl, out normalizedRepoUrl, out var repoUrlErr))
             {
                 quickConfigError = repoUrlErr;
                 return;
             }
 
+            var velocityEdited = !string.Equals(quickConfig.TargetVelocityInput?.Trim(), initial.TargetVelocityInput?.Trim(), StringComparison.Ordinal);
             double? normalizedVelocity = null;
-            if (!string.IsNullOrWhiteSpace(quickConfig.TargetVelocityInput))
+            if (velocityEdited && !string.IsNullOrWhiteSpace(quickConfig.TargetVelocityInput))
             {
                 if (!double.TryParse(quickConfig.TargetVelocityInput.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var parsedVelocity)
                     || !double.IsFinite(parsedVelocity)
@@ -954,8 +1002,17 @@ else
                     quickConfigError = "Velocity must be a number between 0 (exclusive) and 500.";
                     return;
                 }
-                normalizedVelocity = Math.Round(parsedVelocity, 2, MidpointRounding.AwayFromZero);
+                var roundedVelocity = Math.Round(parsedVelocity, 2, MidpointRounding.AwayFromZero);
+                if (roundedVelocity <= 0)
+                {
+                    quickConfigError = "Velocity must round to at least 0.01 SP/day.";
+                    return;
+                }
+                normalizedVelocity = roundedVelocity;
             }
+
+            var weekendsEdited = quickConfig.IncludeWeekendsInForecast != initial.IncludeWeekendsInForecast;
+            var holidaysEdited = quickConfig.ExcludeUsHolidaysInForecast != initial.ExcludeUsHolidaysInForecast;
 
             await using var db = await DbFactory.CreateDbContextAsync(cts.Token);
             var project = await db.Projects.FindAsync([projectId], cts.Token);
@@ -966,32 +1023,32 @@ else
             }
 
             var changed = false;
-            if (!string.Equals(project.Company, normalizedCompany, StringComparison.Ordinal))
+            if (companyEdited && !string.Equals(project.Company, normalizedCompany, StringComparison.Ordinal))
             {
                 project.Company = normalizedCompany;
                 changed = true;
             }
-            if (!string.Equals(project.RepositoryName, normalizedRepoName, StringComparison.Ordinal))
+            if (repoNameEdited && !string.Equals(project.RepositoryName, normalizedRepoName, StringComparison.Ordinal))
             {
                 project.RepositoryName = normalizedRepoName;
                 changed = true;
             }
-            if (!string.Equals(project.RepositoryUrl, normalizedRepoUrl, StringComparison.Ordinal))
+            if (repoUrlEdited && !string.Equals(project.RepositoryUrl, normalizedRepoUrl, StringComparison.Ordinal))
             {
                 project.RepositoryUrl = normalizedRepoUrl;
                 changed = true;
             }
-            if (project.TargetVelocityPointsPerDay != normalizedVelocity)
+            if (velocityEdited && project.TargetVelocityPointsPerDay != normalizedVelocity)
             {
                 project.TargetVelocityPointsPerDay = normalizedVelocity;
                 changed = true;
             }
-            if (project.IncludeWeekendsInForecast != quickConfig.IncludeWeekendsInForecast)
+            if (weekendsEdited && project.IncludeWeekendsInForecast != quickConfig.IncludeWeekendsInForecast)
             {
                 project.IncludeWeekendsInForecast = quickConfig.IncludeWeekendsInForecast;
                 changed = true;
             }
-            if (project.ExcludeUsHolidaysInForecast != quickConfig.ExcludeUsHolidaysInForecast)
+            if (holidaysEdited && project.ExcludeUsHolidaysInForecast != quickConfig.ExcludeUsHolidaysInForecast)
             {
                 project.ExcludeUsHolidaysInForecast = quickConfig.ExcludeUsHolidaysInForecast;
                 changed = true;
@@ -1038,7 +1095,7 @@ else
         _ = LoadProjectForEdit(p.Id);
     }
 
-    private async Task LoadProjectForEdit(int id)
+    private async Task LoadProjectForEdit(int id, QuickConfigModel? quickDraft = null)
     {
         try
         {
@@ -1051,11 +1108,11 @@ else
                 {
                     Id = project.Id,
                     Name = project.Name,
-                    Company = project.Company,
+                    Company = quickDraft is not null ? quickDraft.Company : project.Company,
                     Description = project.Description,
                     Goals = project.Goals,
-                    RepositoryName = project.RepositoryName,
-                    RepositoryUrl = project.RepositoryUrl
+                    RepositoryName = quickDraft is not null ? quickDraft.RepositoryName : project.RepositoryName,
+                    RepositoryUrl = quickDraft is not null ? quickDraft.RepositoryUrl : project.RepositoryUrl
                 };
                 saveError = null;
                 showEditModal = true;

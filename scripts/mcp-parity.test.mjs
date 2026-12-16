@@ -18,7 +18,7 @@ async function withTransport(status, response, check) {
   const api = createServer(async (req, res) => {
     let raw = "";
     for await (const chunk of req) raw += chunk;
-    requests.push({ method: req.method, url: req.url, body: raw.length ? JSON.parse(raw) : undefined });
+    requests.push({ method: req.method, url: req.url, headers: req.headers, body: raw.length ? JSON.parse(raw) : undefined });
     res.writeHead(status, { "Content-Type": "application/json" });
     res.end(response === undefined ? undefined : JSON.stringify(response));
   });
@@ -570,6 +570,29 @@ test("stdio list_projects, create_project, and update_project forward company", 
       assert.equal(requests[3].method, "PUT");
       assert.equal(requests[3].url, "/api/projects/12");
       assert.equal(requests[3].body.company, " ");
+      await callTool(rpc, "update_project", {
+        projectId: 12,
+        company: "BrewTopia",
+        targetVelocityPointsPerDay: 14.5,
+        includeWeekendsInForecast: true,
+        excludeUsHolidaysInForecast: false,
+        actor: "Joel Fuller"
+      });
+      assert.equal(requests[4].method, "PUT");
+      assert.equal(requests[4].url, "/api/projects/12");
+      assert.equal(requests[4].headers["x-kanbanflow-actor"], "Joel Fuller");
+      assert.equal(requests[4].body.name, undefined);
+      assert.equal(requests[4].body.company, "BrewTopia");
+      assert.equal(requests[4].body.targetVelocityPointsPerDay, 14.5);
+      assert.equal(requests[4].body.includeWeekendsInForecast, true);
+      assert.equal(requests[4].body.excludeUsHolidaysInForecast, false);
+
+      await callTool(rpc, "update_project", {
+        projectId: 12,
+        clearTargetVelocity: true
+      });
+      assert.equal(requests[5].body.clearTargetVelocity, true);
+      assert.equal(requests[5].body.targetVelocityPointsPerDay, undefined);
     }
   );
 });

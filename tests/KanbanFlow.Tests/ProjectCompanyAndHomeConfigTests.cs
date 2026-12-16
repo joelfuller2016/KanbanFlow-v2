@@ -283,6 +283,52 @@ public sealed class ProjectCompanyAndHomeConfigTests
             clearTargetVelocity: true,
             actor: "Joel Fuller");
         Assert.Null(mcpClearedVel.TargetVelocityPointsPerDay);
+
+        // Velocity values that round to zero (0.004) are rejected on both REST and MCP
+        await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() =>
+            KanbanMcpTools.UpdateProject(factory, sbeId, targetVelocityPointsPerDay: 0.004, actor: "Joel Fuller"));
+
+        using (var zeroRoundPut = await client.PutAsJsonAsync($"/api/projects/{sbeId}", new
+        {
+            targetVelocityPointsPerDay = 0.004
+        }))
+        {
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, zeroRoundPut.StatusCode);
+        }
+
+        // PUT omitting Name preserves existing project Name while updating Company
+        using (var nameOmittedPut = await client.PutAsJsonAsync($"/api/projects/{sbeId}", new
+        {
+            company = "SBE"
+        }))
+        {
+            Assert.Equal(HttpStatusCode.OK, nameOmittedPut.StatusCode);
+            var updated = await nameOmittedPut.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal("SBE Modernization v2", updated.GetProperty("name").GetString());
+            Assert.Equal("SBE", updated.GetProperty("company").GetString());
+        }
+
+        // Native MCP CreateProject supports company and preserves Markdown indentation
+        var createdNative = await KanbanMcpTools.CreateProject(
+            factory,
+            name: "Native Company Project",
+            company: "Heystack",
+            description: "  * Indented Markdown list",
+            goals: "    Indented code or nested goal",
+            actor: "Joel Fuller");
+        Assert.Equal("Heystack", createdNative.Company);
+        Assert.Equal("  * Indented Markdown list", createdNative.Description);
+        Assert.Equal("    Indented code or nested goal", createdNative.Goals);
+
+        // Native MCP UpdateProject preserves leading Markdown indentation too
+        var updatedNative = await KanbanMcpTools.UpdateProject(
+            factory,
+            createdNative.Id,
+            description: "  * Updated indented line",
+            goals: "    Updated nested goal",
+            actor: "Joel Fuller");
+        Assert.Equal("  * Updated indented line", updatedNative.Description);
+        Assert.Equal("    Updated nested goal", updatedNative.Goals);
     }
 
     private static async Task<WebApplication> StartMinimalApiAsync(SqliteFileTestFactory factory)

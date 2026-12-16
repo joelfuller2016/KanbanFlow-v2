@@ -36,6 +36,13 @@ window.KanbanFlow = {
         } catch (_) { }
     },
 
+    focusProjectCardConfigButton: function (projectId) {
+        try {
+            var btn = document.querySelector('[data-testid="project-card"][data-project-id="' + Number(projectId) + '"] [data-testid="project-card-config-toggle"]');
+            if (btn && typeof btn.focus === 'function') btn.focus();
+        } catch (_) { }
+    },
+
     getProjectOrderModes: function () {
         try {
             var raw = window.localStorage.getItem(this._orderModesStorageKey);

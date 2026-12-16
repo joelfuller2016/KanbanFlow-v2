@@ -576,8 +576,15 @@ public static class ApiEndpoints
             if (dto.SyncIntervalHours is < 1 or > 168)
                 return Results.UnprocessableEntity(new { message = "SyncIntervalHours must be between 1 and 168." });
 
-            if (dto.TargetVelocityPointsPerDay is { } postTv && (!double.IsFinite(postTv) || postTv <= 0 || postTv > 500))
-                return Results.UnprocessableEntity(new { message = "TargetVelocityPointsPerDay must be a finite positive number <= 500." });
+            double? resolvedPostTv = null;
+            if (dto.TargetVelocityPointsPerDay is { } postTv)
+            {
+                if (!double.IsFinite(postTv) || postTv <= 0 || postTv > 500)
+                    return Results.UnprocessableEntity(new { message = "TargetVelocityPointsPerDay must be a finite positive number <= 500." });
+                resolvedPostTv = Math.Round(postTv, 2, MidpointRounding.AwayFromZero);
+                if (resolvedPostTv <= 0)
+                    return Results.UnprocessableEntity(new { message = "TargetVelocityPointsPerDay must round to at least 0.01 SP/day." });
+            }
 
             if (!TryNormalizeLocalDocsRootPath(dto.LocalDocsRootPath, config, out var resolvedDocsRoot, out var docsRootErr))
                 return Results.UnprocessableEntity(new { message = docsRootErr });
@@ -633,7 +640,7 @@ public static class ApiEndpoints
                 SyncOrganization = resolvedOrg,
                 SyncProject = resolvedSyncProject,
                 SyncAssigneeFilter = NormalizeOptionalString(dto.SyncAssigneeFilter),
-                TargetVelocityPointsPerDay = dto.TargetVelocityPointsPerDay,
+                TargetVelocityPointsPerDay = resolvedPostTv,
                 IncludeWeekendsInForecast = dto.IncludeWeekendsInForecast ?? false,
                 ExcludeUsHolidaysInForecast = dto.ExcludeUsHolidaysInForecast ?? true
             };
@@ -680,8 +687,8 @@ public static class ApiEndpoints
             if (project is null)
                 return Results.NotFound(new { message = $"Project {id} not found." });
 
-            if (string.IsNullOrWhiteSpace(dto.Name))
-                return Results.UnprocessableEntity(new { message = "Name is required." });
+            if (dto.Name is not null && string.IsNullOrWhiteSpace(dto.Name))
+                return Results.UnprocessableEntity(new { message = "Name cannot be blank." });
 
             if (!TryParseSyncProvider(dto.SyncProvider, out var parsedProvider, out var syncErr)
                 || !TryParseSyncDirection(dto.SyncDirection, out var parsedDirection, out syncErr))
@@ -692,8 +699,15 @@ public static class ApiEndpoints
             if (dto.SyncIntervalHours is < 1 or > 168)
                 return Results.UnprocessableEntity(new { message = "SyncIntervalHours must be between 1 and 168." });
 
-            if (dto.TargetVelocityPointsPerDay is { } putTv && (!double.IsFinite(putTv) || putTv <= 0 || putTv > 500))
-                return Results.UnprocessableEntity(new { message = "TargetVelocityPointsPerDay must be a finite positive number <= 500." });
+            double? resolvedPutTv = null;
+            if (!dto.ClearTargetVelocity && dto.TargetVelocityPointsPerDay is { } putTv)
+            {
+                if (!double.IsFinite(putTv) || putTv <= 0 || putTv > 500)
+                    return Results.UnprocessableEntity(new { message = "TargetVelocityPointsPerDay must be a finite positive number <= 500." });
+                resolvedPutTv = Math.Round(putTv, 2, MidpointRounding.AwayFromZero);
+                if (resolvedPutTv <= 0)
+                    return Results.UnprocessableEntity(new { message = "TargetVelocityPointsPerDay must round to at least 0.01 SP/day." });
+            }
 
             if (!TryNormalizeLocalDocsRootPath(dto.LocalDocsRootPath, config, out var resolvedDocsRoot, out var docsRootErr))
                 return Results.UnprocessableEntity(new { message = docsRootErr });
@@ -733,8 +747,11 @@ public static class ApiEndpoints
             // column to null. UpdatedAt is bumped only when something actually changed (no-op PUTs don't
             // churn state). Mirrors TaskService.UpdateAsync's per-field guards.
             var changed = false;
-            var trimmedName = dto.Name.Trim();
-            if (!string.Equals(project.Name, trimmedName, StringComparison.Ordinal)) { project.Name = trimmedName; changed = true; }
+            if (dto.Name is not null)
+            {
+                var trimmedName = dto.Name.Trim();
+                if (!string.Equals(project.Name, trimmedName, StringComparison.Ordinal)) { project.Name = trimmedName; changed = true; }
+            }
             if (dto.Description is not null)
             {
                 var next = string.IsNullOrWhiteSpace(dto.Description) ? null : dto.Description.Trim();
@@ -803,7 +820,15 @@ public static class ApiEndpoints
                 var nextAssigneeFilter = NormalizeOptionalString(dto.SyncAssigneeFilter);
                 if (!string.Equals(project.SyncAssigneeFilter, nextAssigneeFilter, StringComparison.Ordinal)) { project.SyncAssigneeFilter = nextAssigneeFilter; changed = true; }
             }
-            if (dto.TargetVelocityPointsPerDay is { } nextTv && project.TargetVelocityPointsPerDay != nextTv)
+            if (dto.ClearTargetVelocity)
+            {
+                if (project.TargetVelocityPointsPerDay is not null)
+                {
+                    project.TargetVelocityPointsPerDay = null;
+                    changed = true;
+                }
+            }
+            else if (resolvedPutTv is { } nextTv && project.TargetVelocityPointsPerDay != nextTv)
             {
                 project.TargetVelocityPointsPerDay = nextTv;
                 changed = true;
@@ -5529,7 +5554,8 @@ public record ProjectDto(
     string? SystemMapSlug = null,
     string? SystemMapSourcePath = null,
     string? Company = null,
-    bool? ExcludeUsHolidaysInForecast = null);
+    bool? ExcludeUsHolidaysInForecast = null,
+    bool ClearTargetVelocity = false);
 
 public sealed record UpdateProjectVelocityDto(
     double? TargetVelocityPointsPerDay = null,

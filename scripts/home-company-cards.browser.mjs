@@ -2,11 +2,25 @@
 import assert from "node:assert/strict";
 import { spawn, execSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function getFreePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.on("error", reject);
+    srv.listen(0, "127.0.0.1", () => {
+      const addr = srv.address();
+      const port = typeof addr === "object" && addr ? addr.port : 0;
+      srv.close((err) => (err ? reject(err) : resolve(port)));
+    });
+  });
+}
 
 async function defaultClickUntil(opener, expected, attempts = 6) {
   for (let i = 0; i < attempts; i++) {
@@ -259,7 +273,15 @@ export async function verifyHomeCompanyCards(page, api, clickUntil = defaultClic
 
     await saveShot("home-quick-config.png");
 
-    // Validation error keeps overlay open
+    // Underlying card body is inert while quick-config dialog is open
+    assert.equal(await brewCCard.locator(".kf-project-card-body").getAttribute("inert"), "", "Card body should be inert behind quick-config overlay");
+
+    // Validation errors keep overlay open (invalid URL + tiny velocity rounding to 0)
+    await cfgOverlay.getByTestId("card-config-velocity").fill("0.004");
+    await cfgOverlay.getByTestId("card-config-save").click();
+    await cfgOverlay.getByTestId("card-config-error").waitFor({ state: "visible" });
+    await cfgOverlay.getByTestId("card-config-velocity").fill("");
+
     await cfgOverlay.getByTestId("card-config-repo-url").fill("javascript:alert(1)");
     await cfgOverlay.getByTestId("card-config-save").click();
     await cfgOverlay.getByTestId("card-config-error").waitFor({ state: "visible" });
@@ -289,10 +311,40 @@ export async function verifyHomeCompanyCards(page, api, clickUntil = defaultClic
     const heystackCard = page.locator(`[data-testid="company-section"][data-company="Heystack"] [data-testid="project-card"][data-project-id="${brewC.id}"]`);
     await heystackCard.waitFor({ state: "visible" });
 
-    // Escape cancels open quick-config cleanly
-    await clickUntil(() => heystackCard.getByTestId("project-card-config-toggle").click(), heystackCard.getByTestId("project-card-config"));
+    // Partial save integrity: concurrent REST change to RepositoryName is NOT overwritten by a Company-only save
+    const heystackOverlay = heystackCard.getByTestId("project-card-config");
+    await clickUntil(() => heystackCard.getByTestId("project-card-config-toggle").click(), heystackOverlay);
+    await api("PUT", `/api/projects/${brewC.id}`, { repositoryName: "joelfuller2016/brew-c-concurrent" });
+    await heystackOverlay.getByTestId("card-config-company").fill("Heystack Labs");
+    await heystackOverlay.getByTestId("card-config-save").click();
+    await heystackOverlay.waitFor({ state: "detached" });
+    const afterConcurrent = await api("GET", `/api/projects/${brewC.id}`);
+    assert.equal(afterConcurrent.company, "Heystack Labs");
+    assert.equal(afterConcurrent.repositoryName, "joelfuller2016/brew-c-concurrent", "Company-only save overwrote concurrent repositoryName");
+    await api("PUT", `/api/projects/${brewC.id}`, { company: "Heystack", repositoryName: "joelfuller2016/brew-c" });
+    await page.reload();
+    await waitForHomeHydrated();
+
+    // More... carries unsaved quick-config draft into full Edit modal
+    const reHeystackCard = page.locator(`[data-testid="company-section"][data-company="Heystack"] [data-testid="project-card"][data-project-id="${brewC.id}"]`);
+    await reHeystackCard.waitFor({ state: "visible" });
+    await clickUntil(() => reHeystackCard.getByTestId("project-card-config-toggle").click(), reHeystackCard.getByTestId("project-card-config"));
+    await reHeystackCard.getByTestId("card-config-company").fill("Draft Carried Forward");
+    await reHeystackCard.getByTestId("card-config-more").click();
+    await page.getByTestId("project-modal-company").waitFor({ state: "visible" });
+    assert.equal(await page.getByTestId("project-modal-company").inputValue(), "Draft Carried Forward");
+    await page.getByRole("button", { name: "Close project dialog" }).click();
+    await page.getByTestId("project-modal-company").waitFor({ state: "detached" });
+
+    // Escape cancels open quick-config cleanly and restores focus to the card's gear button
+    await clickUntil(() => reHeystackCard.getByTestId("project-card-config-toggle").click(), reHeystackCard.getByTestId("project-card-config"));
     await page.keyboard.press("Escape");
-    await heystackCard.getByTestId("project-card-config").waitFor({ state: "detached" });
+    await reHeystackCard.getByTestId("project-card-config").waitFor({ state: "detached" });
+    const focusedToggle = await page.evaluate((id) => {
+      const card = document.querySelector(`[data-testid="project-card"][data-project-id="${id}"] [data-testid="project-card-config-toggle"]`);
+      return document.activeElement === card;
+    }, brewC.id);
+    assert.equal(focusedToggle, true, "Escape should restore focus to the project card gear toggle");
 
     // Verify ProjectView shows project-header-company badge
     await page.goto(`${origin}/project/${brewA.id}`);
@@ -349,25 +401,44 @@ async function runStandalone() {
   const dll = path.join(repoRoot, "src", "KanbanFlow", "bin", "Debug", "net10.0", "KanbanFlow.dll");
   assert.ok(existsSync(dll), `Build KanbanFlow first (${dll} missing)`);
 
-  const port = Number(process.env.HOME_CARDS_E2E_PORT || 5199);
+  const port = process.env.HOME_CARDS_E2E_PORT ? Number(process.env.HOME_CARDS_E2E_PORT) : await getFreePort();
   const baseUrl = `http://127.0.0.1:${port}`;
   const tempDir = mkdtempSync(path.join(os.tmpdir(), "kf-homecards-"));
   const dbPath = path.join(tempDir, "homecards.db");
 
+  let earlyExit = null;
+  let stderrTail = "";
   const proc = spawn("dotnet", [dll, "--urls", baseUrl], {
     env: { ...process.env, KANBANFLOW_DB_PATH: dbPath, ASPNETCORE_ENVIRONMENT: "Development" },
     stdio: ["ignore", "ignore", "pipe"],
   });
+  proc.stderr?.on("data", (d) => { stderrTail = (stderrTail + d.toString()).slice(-800); });
+  proc.on("exit", (code, signal) => { earlyExit = `App exited early (code=${code}, signal=${signal})${stderrTail ? `\n${stderrTail}` : ""}`; });
 
   try {
     const deadline = Date.now() + 60_000;
+    let healthy = false;
     while (Date.now() < deadline) {
+      if (earlyExit) throw new Error(earlyExit);
       try {
         const res = await fetch(`${baseUrl}/api/admin/health`, { signal: AbortSignal.timeout(3000) });
-        if (res.ok) break;
-      } catch { /* wait */ }
+        if (res.ok) {
+          const health = await res.json();
+          const reportedDb = health?.db?.path;
+          if (reportedDb && path.resolve(reportedDb) !== path.resolve(dbPath)) {
+            throw new Error(`Refusing to run against wrong database on port ${port}: expected ${dbPath}, got ${reportedDb}`);
+          }
+          if (reportedDb && (health?.status === "ok" || health?.status === "degraded")) {
+            healthy = true;
+            break;
+          }
+        }
+      } catch (e) {
+        if (String(e?.message || "").startsWith("Refusing to run")) throw e;
+      }
       await sleep(250);
     }
+    assert.ok(healthy, `Standalone KanbanFlow did not become healthy on ${baseUrl} within 60s`);
 
     const api = async (method, p, body) => {
       const res = await fetch(`${baseUrl}${p}`, {

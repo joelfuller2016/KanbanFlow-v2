@@ -114,6 +114,62 @@ public static class KanbanMcpTools
             .ToList();
     }
 
+    [McpServerTool(Name = "create_project")]
+    [Description("Create a new project with optional company grouping, living documentation (description, goals, readme), and repository metadata.")]
+    public static async Task<ProjectSummary> CreateProject(
+        IDbContextFactory<AppDbContext> dbFactory,
+        [Description("Project name (required, non-blank).")] string name,
+        [Description("Optional company or organization name for portfolio grouping (<= 120 chars).")] string? company = null,
+        [Description("Optional markdown description.")] string? description = null,
+        [Description("Optional markdown goals.")] string? goals = null,
+        [Description("Optional living markdown README.")] string? readme = null,
+        [Description("Optional repository display name (e.g., owner/repo).")] string? repositoryName = null,
+        [Description("Optional repository URL (http/https).")] string? repositoryUrl = null,
+        [Description("Optional actor label recorded in the audit trail (default 'mcp-agent').")] string? actor = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            throw new McpException("Project name is required.");
+
+        if (!ProjectCompanyHelper.TryNormalize(company, out var normalizedCompany, out var companyErr))
+            throw new McpException(companyErr!);
+
+        if (!ProjectRepositoryHelper.TryNormalizeName(repositoryName, out var normalizedRepoName, out var repoNameErr))
+            throw new McpException(repoNameErr!);
+
+        if (!ProjectRepositoryHelper.TryNormalizeUrl(repositoryUrl, out var normalizedRepoUrl, out var repoUrlErr))
+            throw new McpException(repoUrlErr!);
+
+        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
+        var project = new Project
+        {
+            Name = name.Trim(),
+            Company = normalizedCompany,
+            Description = string.IsNullOrWhiteSpace(description) ? null : description,
+            Goals = string.IsNullOrWhiteSpace(goals) ? null : goals,
+            Readme = string.IsNullOrWhiteSpace(readme) ? null : readme,
+            RepositoryName = normalizedRepoName,
+            RepositoryUrl = normalizedRepoUrl
+        };
+
+        db.Projects.Add(project);
+        await db.SaveChangesWithAuditAsync(NormalizeActor(actor), cancellationToken);
+
+        return new ProjectSummary(
+            project.Id,
+            project.Name,
+            project.Description,
+            project.Goals,
+            FeatureCount: 0,
+            TaskCount: 0,
+            project.RepositoryName,
+            project.RepositoryUrl,
+            project.SystemMapStudioUrl,
+            project.SystemMapSlug,
+            project.SystemMapSourcePath,
+            project.Company);
+    }
+
     [McpServerTool(Name = "update_project")]
     [Description("Update project metadata (name, company, description, goals, repository, and forecast velocity/schedule settings). Omit or pass null to preserve existing values; pass empty/whitespace to clear optional text fields.")]
     public static async Task<ProjectUpdateResult> UpdateProject(
@@ -144,8 +200,15 @@ public static class KanbanMcpTools
         if (!ProjectRepositoryHelper.TryNormalizeUrl(repositoryUrl, out var normalizedRepoUrl, out var repoUrlErr))
             throw new McpException(repoUrlErr!);
 
-        if (!clearTargetVelocity && targetVelocityPointsPerDay is { } tv && (!double.IsFinite(tv) || tv <= 0 || tv > 500))
-            throw new McpException("targetVelocityPointsPerDay must be a finite positive number <= 500.");
+        double? validatedTargetVelocity = null;
+        if (!clearTargetVelocity && targetVelocityPointsPerDay is { } tv)
+        {
+            if (!double.IsFinite(tv) || tv <= 0 || tv > 500)
+                throw new McpException("targetVelocityPointsPerDay must be a finite positive number <= 500.");
+            validatedTargetVelocity = Math.Round(tv, 2, MidpointRounding.AwayFromZero);
+            if (validatedTargetVelocity <= 0)
+                throw new McpException("targetVelocityPointsPerDay must round to at least 0.01.");
+        }
 
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
         var project = await db.Projects.FindAsync([projectId], cancellationToken)
@@ -168,7 +231,7 @@ public static class KanbanMcpTools
         }
         if (description is not null)
         {
-            var nextDesc = string.IsNullOrWhiteSpace(description) ? null : description.Trim();
+            var nextDesc = string.IsNullOrWhiteSpace(description) ? null : description;
             if (!string.Equals(project.Description, nextDesc, StringComparison.Ordinal))
             {
                 project.Description = nextDesc;
@@ -177,7 +240,7 @@ public static class KanbanMcpTools
         }
         if (goals is not null)
         {
-            var nextGoals = string.IsNullOrWhiteSpace(goals) ? null : goals.Trim();
+            var nextGoals = string.IsNullOrWhiteSpace(goals) ? null : goals;
             if (!string.Equals(project.Goals, nextGoals, StringComparison.Ordinal))
             {
                 project.Goals = nextGoals;
@@ -202,14 +265,10 @@ public static class KanbanMcpTools
                 changed = true;
             }
         }
-        else if (targetVelocityPointsPerDay is { } nextTv)
+        else if (validatedTargetVelocity is { } rounded && project.TargetVelocityPointsPerDay != rounded)
         {
-            var rounded = Math.Round(nextTv, 2, MidpointRounding.AwayFromZero);
-            if (project.TargetVelocityPointsPerDay != rounded)
-            {
-                project.TargetVelocityPointsPerDay = rounded;
-                changed = true;
-            }
+            project.TargetVelocityPointsPerDay = rounded;
+            changed = true;
         }
         if (includeWeekendsInForecast is bool nextWk && project.IncludeWeekendsInForecast != nextWk)
         {
@@ -223,9 +282,10 @@ public static class KanbanMcpTools
         }
 
         if (changed)
+        {
             project.UpdatedAt = DateTime.UtcNow;
-
-        await db.SaveChangesWithAuditAsync(NormalizeActor(actor), cancellationToken);
+            await db.SaveChangesWithAuditAsync(NormalizeActor(actor), cancellationToken);
+        }
 
         return new ProjectUpdateResult(
             project.Id,

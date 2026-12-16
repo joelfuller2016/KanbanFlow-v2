@@ -521,7 +521,7 @@ else
                 <div class="project-repo-banner" data-testid="project-repo-banner" aria-label="Project repository and organization">
                     @if (!string.IsNullOrWhiteSpace(project.Company))
                     {
-                        <span class="badge text-bg-secondary" data-testid="project-header-company" title="Company">@project.Company</span>
+                        <span class="badge text-bg-secondary kf-project-header-company" data-testid="project-header-company" title="@project.Company">@project.Company</span>
                         @if (repoDisplay is not null)
                         {
                             <span class="project-velocity-divider" aria-hidden="true">|</span>
