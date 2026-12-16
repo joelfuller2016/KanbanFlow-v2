@@ -661,6 +661,7 @@ public static class SchemaPatcher
         AddColumnIfMissing(connection, transaction, "Projects", "LastSyncSummary", "TEXT NULL");
         AddColumnIfMissing(connection, transaction, "Projects", "LastSyncError", "TEXT NULL");
         AddColumnIfMissing(connection, transaction, "Projects", "LocalDocsRootPath", "TEXT NULL");
+        AddColumnIfMissing(connection, transaction, "Projects", "Company", "TEXT NULL");
         AddColumnIfMissing(connection, transaction, "Projects", "RepositoryName", "TEXT NULL");
         AddColumnIfMissing(connection, transaction, "Projects", "RepositoryUrl", "TEXT NULL");
         AddColumnIfMissing(connection, transaction, "Projects", "SystemMapStudioUrl", "TEXT NULL");

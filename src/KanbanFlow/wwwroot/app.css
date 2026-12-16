@@ -544,32 +544,295 @@ h1:focus {
    for why the chip's ink must not flip when the rest of the card does.
    ═══════════════════════════════════════════════════════════════════════════════════════════ */
 
-/* `auto-fit`, not `auto-fill`, and the difference IS the fix for AC 6. Both create as many
-   ~19rem tracks as fit the canvas; `auto-fill` then KEEPS the empty ones, so a lone project would
-   still render a narrow card marooned in a 1320px container. `auto-fit` collapses the empty
-   tracks, so 1 project widens to `.project-card`'s max-width and 20 projects pack four abreast.
-   `min(100%, 19rem)` keeps the track from overflowing a viewport narrower than 19rem. */
+/* Uniform portfolio grid: `auto-fill` keeps every card the exact same column width even in a
+   1-card company section, and `align-items: stretch` paired with `--kf-project-card-height` gives
+   every card on the page uniform dimensions and aligned headers/footers. `min(100%, 20rem)` keeps
+   narrow mobile viewports single-column with zero horizontal overflow. */
+.kf-home-toolbar {
+    display: flex;
+    flex-direction: column;
+    gap: .625rem;
+}
+
+.kf-home-toolbar-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: .75rem;
+}
+
+.kf-home-search-group {
+    flex: 1 1 18rem;
+    max-width: 28rem;
+}
+
+.kf-company-filter-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .375rem;
+}
+
+.kf-company-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: .375rem;
+    max-width: 100%;
+    padding: .25rem .625rem;
+    font-size: .8125rem;
+    font-weight: 500;
+    line-height: 1.25;
+    overflow-wrap: anywhere;
+    text-align: left;
+    border: 1px solid var(--bs-border-color);
+    border-radius: 999px;
+    background-color: var(--bs-body-bg);
+    color: var(--bs-body-color);
+    transition: border-color .12s ease-in-out, background-color .12s ease-in-out, color .12s ease-in-out;
+}
+
+.kf-company-pill:hover,
+.kf-company-pill:focus-visible {
+    border-color: var(--bs-primary);
+    background-color: var(--bs-tertiary-bg);
+}
+
+.kf-company-pill.is-active {
+    background-color: var(--bs-primary);
+    border-color: var(--bs-primary);
+    color: var(--bs-white);
+}
+
+.kf-company-pill-count {
+    font-size: .75rem;
+    opacity: .85;
+    font-variant-numeric: tabular-nums;
+}
+
+.kf-company-sections {
+    display: flex;
+    flex-direction: column;
+    gap: 1.5rem;
+}
+
+.kf-company-section-head {
+    margin-bottom: .75rem;
+    padding-bottom: .375rem;
+    border-bottom: 1px solid var(--bs-border-color);
+}
+
+.kf-company-section-toggle {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .5rem;
+    width: 100%;
+    padding: .125rem .25rem;
+    border: 0;
+    border-radius: .25rem;
+    background: transparent;
+    color: var(--bs-body-color);
+    text-align: left;
+}
+
+.kf-company-section-toggle:hover {
+    color: var(--bs-primary);
+}
+
+.kf-company-section-toggle:focus-visible {
+    outline: 2px solid var(--bs-primary);
+    outline-offset: 2px;
+}
+
+.kf-company-chevron {
+    font-size: .875rem;
+    color: var(--bs-secondary-color);
+    width: .75rem;
+    text-align: center;
+}
+
+.kf-company-title {
+    font-size: 1.0625rem;
+    font-weight: 600;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.kf-project-header-company {
+    max-width: min(100%, 16rem);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    vertical-align: middle;
+}
+
+.kf-company-count {
+    font-variant-numeric: tabular-nums;
+}
+
+.kf-company-tasks-meta {
+    margin-left: auto;
+    font-size: .8125rem;
+    color: var(--bs-secondary-color);
+    font-variant-numeric: tabular-nums;
+}
+
 .project-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr));
     gap: 1.25rem;
-    align-items: start;
+    align-items: stretch;
 }
 
 .project-card {
-    /* The cap is what stops the collapsed single-card case from stretching to a 1300px card that
-       is all whitespace and no information. */
-    max-width: 34rem;
     width: 100%;
-    /* NO `height: 100%`. With it, a card with nothing to say is stretched to the height of the
-       busiest card in its row and renders as a tall empty box — the exact "does not earn its
-       space" complaint, reintroduced one row down. Paired with the grid's `align-items: start`,
-       every card is exactly as tall as what it actually knows. */
+    max-width: none;
+    height: var(--kf-project-card-height, 24rem);
+    position: relative;
+    display: flex;
+    flex-direction: column;
+}
+
+/* Keep active dropdown menus and quick-config overlays above later grid cards without clipping
+   the menu against `.project-card` bounds. */
+.project-card:has(.dropdown-menu.show),
+.project-card:has(.kf-card-config-overlay) {
+    z-index: 15;
+}
+
+.kf-project-card-body {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+    gap: .5rem;
+}
+
+.kf-project-card-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: .5rem;
+    flex: 0 0 auto;
+    position: relative;
+    z-index: 2;
+}
+
+.kf-project-card-title {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+    line-height: 1.25;
+    min-height: 2.5em;
+    font-size: 1.0625rem;
+}
+
+.kf-project-card-actions {
+    display: flex;
+    align-items: center;
+    gap: .125rem;
+    flex: 0 0 auto;
+}
+
+.kf-card-icon-btn {
+    border: 0;
+    background: transparent;
+    color: var(--bs-secondary-color);
+    line-height: 1;
+    border-radius: .25rem;
+}
+
+.kf-card-icon-btn:hover,
+.kf-card-icon-btn:focus-visible {
+    color: var(--bs-body-color);
+    background-color: var(--bs-tertiary-bg);
+}
+
+.kf-card-config-btn.is-active {
+    color: var(--bs-primary);
+}
+
+.kf-project-card-middle {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    gap: .4rem;
+    padding: 2px 4px;
+    margin: 0 -4px;
+}
+
+.kf-card-company-pill {
+    font-weight: 500;
+    font-size: .72rem;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    vertical-align: middle;
+}
+
+.kf-project-card-footer {
+    flex: 0 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: .5rem;
+    padding-top: .5rem;
+    border-top: 1px solid var(--bs-border-color-translucent);
+}
+
+.kf-card-config-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 10;
+    border-radius: inherit;
+    background-color: var(--bs-card-bg);
+    color: var(--bs-body-color);
+    padding: .75rem .875rem;
+    display: flex;
+    flex-direction: column;
+    gap: .5rem;
+    overflow-y: auto;
+}
+
+.kf-card-config-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .5rem;
+    padding-bottom: .375rem;
+    border-bottom: 1px solid var(--bs-border-color);
+}
+
+.kf-card-config-close {
+    font-size: .75rem;
+}
+
+.kf-card-config-fields {
+    display: flex;
+    flex-direction: column;
+    gap: .5rem;
+}
+
+.kf-card-config-label {
+    font-size: .72rem;
+    color: var(--bs-secondary-color);
+    margin-bottom: .15rem;
+}
+
+.kf-card-config-actions {
+    display: flex;
+    align-items: center;
+    gap: .375rem;
+    border-top: 1px solid var(--bs-border-color-translucent);
 }
 
 /* -- progress -- */
 .kf-card-progress {
-    margin-bottom: .75rem;
+    margin-bottom: 0;
 }
 
 .kf-card-progress-head {

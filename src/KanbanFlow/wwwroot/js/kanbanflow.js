@@ -9,6 +9,39 @@ window.KanbanFlow = {
     _orderModesStorageKey: 'kanbanflow.projectOrderModes.v1',
     _taskPanelWidthStorageKey: 'kanbanflow.taskPanelWidthPx.v1',
     _taskDescHeightStorageKey: 'kanbanflow.taskDescHeightPx.v1',
+    _homePortfolioStorageKey: 'kanbanflow.homePortfolioState.v1',
+
+    getHomePortfolioState: function () {
+        try {
+            var raw = window.localStorage.getItem(this._homePortfolioStorageKey);
+            if (!raw) return { groupByCompany: true, collapsedCompanies: [] };
+            var parsed = JSON.parse(raw);
+            return {
+                groupByCompany: parsed && typeof parsed.groupByCompany === 'boolean' ? parsed.groupByCompany : true,
+                collapsedCompanies: Array.isArray(parsed && parsed.collapsedCompanies)
+                    ? parsed.collapsedCompanies.filter(function (x) { return typeof x === 'string'; })
+                    : []
+            };
+        } catch (_) {
+            return { groupByCompany: true, collapsedCompanies: [] };
+        }
+    },
+
+    setHomePortfolioState: function (groupByCompany, collapsedCompanies) {
+        try {
+            window.localStorage.setItem(this._homePortfolioStorageKey, JSON.stringify({
+                groupByCompany: Boolean(groupByCompany),
+                collapsedCompanies: Array.isArray(collapsedCompanies) ? collapsedCompanies : []
+            }));
+        } catch (_) { }
+    },
+
+    focusProjectCardConfigButton: function (projectId) {
+        try {
+            var btn = document.querySelector('[data-testid="project-card"][data-project-id="' + Number(projectId) + '"] [data-testid="project-card-config-toggle"]');
+            if (btn && typeof btn.focus === 'function') btn.focus();
+        } catch (_) { }
+    },
 
     getProjectOrderModes: function () {
         try {

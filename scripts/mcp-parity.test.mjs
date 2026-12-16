@@ -18,7 +18,7 @@ async function withTransport(status, response, check) {
   const api = createServer(async (req, res) => {
     let raw = "";
     for await (const chunk of req) raw += chunk;
-    requests.push({ method: req.method, url: req.url, body: raw.length ? JSON.parse(raw) : undefined });
+    requests.push({ method: req.method, url: req.url, headers: req.headers, body: raw.length ? JSON.parse(raw) : undefined });
     res.writeHead(status, { "Content-Type": "application/json" });
     res.end(response === undefined ? undefined : JSON.stringify(response));
   });
@@ -534,4 +534,65 @@ test("stdio docs guide mentions executiveSummary", async () => {
     const readDocsTasks = await rpc("resources/read", { uri: "kanbanflow://docs/tasks" });
     assert.ok(readDocsTasks.result.contents[0].text.includes("executiveSummary"));
   });
+});
+
+test("stdio list_projects, create_project, and update_project forward company", async () => {
+  await withTransport(
+    200,
+    { id: 12, name: "Company Demo", company: "BrewTopia" },
+    async (rpc, requests) => {
+      await callTool(rpc, "list_projects", { company: "BrewTopia" });
+      assert.equal(requests[0].method, "GET");
+      assert.equal(requests[0].url, "/api/projects?company=BrewTopia");
+
+      await callTool(rpc, "create_project", {
+        name: "Company Demo",
+        company: "BrewTopia"
+      });
+      assert.equal(requests[1].method, "POST");
+      assert.equal(requests[1].url, "/api/projects");
+      assert.equal(requests[1].body.company, "BrewTopia");
+
+      await callTool(rpc, "update_project", {
+        projectId: 12,
+        name: "Company Demo",
+        company: "Heystack"
+      });
+      assert.equal(requests[2].method, "PUT");
+      assert.equal(requests[2].url, "/api/projects/12");
+      assert.equal(requests[2].body.company, "Heystack");
+
+      await callTool(rpc, "update_project", {
+        projectId: 12,
+        name: "Company Demo",
+        company: " "
+      });
+      assert.equal(requests[3].method, "PUT");
+      assert.equal(requests[3].url, "/api/projects/12");
+      assert.equal(requests[3].body.company, " ");
+      await callTool(rpc, "update_project", {
+        projectId: 12,
+        company: "BrewTopia",
+        targetVelocityPointsPerDay: 14.5,
+        includeWeekendsInForecast: true,
+        excludeUsHolidaysInForecast: false,
+        actor: "Joel Fuller"
+      });
+      assert.equal(requests[4].method, "PUT");
+      assert.equal(requests[4].url, "/api/projects/12");
+      assert.equal(requests[4].headers["x-kanbanflow-actor"], "Joel Fuller");
+      assert.equal(requests[4].body.name, undefined);
+      assert.equal(requests[4].body.company, "BrewTopia");
+      assert.equal(requests[4].body.targetVelocityPointsPerDay, 14.5);
+      assert.equal(requests[4].body.includeWeekendsInForecast, true);
+      assert.equal(requests[4].body.excludeUsHolidaysInForecast, false);
+
+      await callTool(rpc, "update_project", {
+        projectId: 12,
+        clearTargetVelocity: true
+      });
+      assert.equal(requests[5].body.clearTargetVelocity, true);
+      assert.equal(requests[5].body.targetVelocityPointsPerDay, undefined);
+    }
+  );
 });

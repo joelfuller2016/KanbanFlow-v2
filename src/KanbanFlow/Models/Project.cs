@@ -4,6 +4,8 @@ public class Project
 {
     public int Id { get; set; }
     public required string Name { get; set; }
+    /// <summary>Optional company or organization name used to group projects on the portfolio page.</summary>
+    public string? Company { get; set; }
     public string? Description { get; set; }
     public string? Goals { get; set; }
     public string? Readme { get; set; }

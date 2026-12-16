@@ -20,6 +20,7 @@ import { verifyWorkspaceFeatures } from "./kf-workspace-features.browser.mjs";
 import { verifyManagedDocAssetsAndExportMap } from "./managed-doc-assets.browser.mjs";
 import { verifyIdeaPriorityCanBeCleared } from "./idea-clear-priority.browser.mjs";
 import { verifyTaskExecutiveSummary } from "./task-executive-summary.browser.mjs";
+import { verifyHomeCompanyCards } from "./home-company-cards.browser.mjs";
 import { spawn, spawnSync, execSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
@@ -1017,6 +1018,8 @@ async function main() {
       () => verifyManagedDocAssetsAndExportMap(page, api, clickUntil));
     await test("Short non-technical ExecutiveSummary edits in panel/modal and exports cleanly (#641)",
       () => verifyTaskExecutiveSummary(page, api, clickUntil));
+    await test("Home organizes projects by company, enforces uniform card sizing, and saves inline quick configuration (#688 #689 #690)",
+      () => verifyHomeCompanyCards(page, api, clickUntil));
 
     // ── Scenario A: create a project through the Home "New Project" modal ──
     const modalProjectName = `E2E Modal ${stamp}`;

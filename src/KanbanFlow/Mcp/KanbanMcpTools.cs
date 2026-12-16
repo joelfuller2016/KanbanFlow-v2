@@ -62,9 +62,10 @@ public static class KanbanMcpTools
     }
 
     [McpServerTool(Name = "list_projects")]
-    [Description("List all projects with id, name, description, goals, and counts of features and tasks. Start here to discover which project to work in.")]
+    [Description("List all projects with id, name, company, description, goals, and counts of features and tasks. Optionally filter by company name (case-insensitive). Start here to discover which project to work in.")]
     public static async Task<IReadOnlyList<ProjectSummary>> ListProjects(
         IDbContextFactory<AppDbContext> dbFactory,
+        [Description("Optional company name filter (case-insensitive).")] string? company = null,
         CancellationToken cancellationToken = default)
     {
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
@@ -72,6 +73,15 @@ public static class KanbanMcpTools
         var projects = await db.Projects.AsNoTracking()
             .OrderBy(p => p.Id)
             .ToListAsync(cancellationToken);
+
+        if (!string.IsNullOrWhiteSpace(company))
+        {
+            var targetCompany = company.Trim();
+            projects = projects
+                .Where(p => string.Equals(p.Company?.Trim(), targetCompany, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+        }
+
         var projectIds = projects.Select(p => p.Id).ToList();
 
         // Scope the count aggregations to the projects we just loaded rather than
@@ -99,8 +109,196 @@ public static class KanbanMcpTools
                 p.RepositoryUrl,
                 p.SystemMapStudioUrl,
                 p.SystemMapSlug,
-                p.SystemMapSourcePath))
+                p.SystemMapSourcePath,
+                p.Company))
             .ToList();
+    }
+
+    [McpServerTool(Name = "create_project")]
+    [Description("Create a new project with optional company grouping, living documentation (description, goals, readme), and repository metadata.")]
+    public static async Task<ProjectSummary> CreateProject(
+        IDbContextFactory<AppDbContext> dbFactory,
+        [Description("Project name (required, non-blank).")] string name,
+        [Description("Optional company or organization name for portfolio grouping (<= 120 chars).")] string? company = null,
+        [Description("Optional markdown description.")] string? description = null,
+        [Description("Optional markdown goals.")] string? goals = null,
+        [Description("Optional living markdown README.")] string? readme = null,
+        [Description("Optional repository display name (e.g., owner/repo).")] string? repositoryName = null,
+        [Description("Optional repository URL (http/https).")] string? repositoryUrl = null,
+        [Description("Optional actor label recorded in the audit trail (default 'mcp-agent').")] string? actor = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            throw new McpException("Project name is required.");
+
+        if (!ProjectCompanyHelper.TryNormalize(company, out var normalizedCompany, out var companyErr))
+            throw new McpException(companyErr!);
+
+        if (!ProjectRepositoryHelper.TryNormalizeName(repositoryName, out var normalizedRepoName, out var repoNameErr))
+            throw new McpException(repoNameErr!);
+
+        if (!ProjectRepositoryHelper.TryNormalizeUrl(repositoryUrl, out var normalizedRepoUrl, out var repoUrlErr))
+            throw new McpException(repoUrlErr!);
+
+        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
+        var project = new Project
+        {
+            Name = name.Trim(),
+            Company = normalizedCompany,
+            Description = string.IsNullOrWhiteSpace(description) ? null : description,
+            Goals = string.IsNullOrWhiteSpace(goals) ? null : goals,
+            Readme = string.IsNullOrWhiteSpace(readme) ? null : readme,
+            RepositoryName = normalizedRepoName,
+            RepositoryUrl = normalizedRepoUrl
+        };
+
+        db.Projects.Add(project);
+        await db.SaveChangesWithAuditAsync(NormalizeActor(actor), cancellationToken);
+
+        return new ProjectSummary(
+            project.Id,
+            project.Name,
+            project.Description,
+            project.Goals,
+            FeatureCount: 0,
+            TaskCount: 0,
+            project.RepositoryName,
+            project.RepositoryUrl,
+            project.SystemMapStudioUrl,
+            project.SystemMapSlug,
+            project.SystemMapSourcePath,
+            project.Company);
+    }
+
+    [McpServerTool(Name = "update_project")]
+    [Description("Update project metadata (name, company, description, goals, repository, and forecast velocity/schedule settings). Omit or pass null to preserve existing values; pass empty/whitespace to clear optional text fields.")]
+    public static async Task<ProjectUpdateResult> UpdateProject(
+        IDbContextFactory<AppDbContext> dbFactory,
+        [Description("The project id (from list_projects).")] int projectId,
+        [Description("Optional new project name (must be non-blank if provided).")] string? name = null,
+        [Description("Optional company name (<= 120 chars): omit or null to preserve, empty/whitespace to clear.")] string? company = null,
+        [Description("Optional markdown description: omit or null to preserve, empty/whitespace to clear.")] string? description = null,
+        [Description("Optional markdown goals: omit or null to preserve, empty/whitespace to clear.")] string? goals = null,
+        [Description("Optional repository display name (e.g., owner/repo): omit or null to preserve, empty/whitespace to clear.")] string? repositoryName = null,
+        [Description("Optional repository URL (http/https): omit or null to preserve, empty/whitespace to clear.")] string? repositoryUrl = null,
+        [Description("Optional planned velocity in Story Points per workday (> 0 and <= 500).")] double? targetVelocityPointsPerDay = null,
+        [Description("Set true to clear targetVelocityPointsPerDay back to automatic measured velocity.")] bool clearTargetVelocity = false,
+        [Description("Optional flag to count weekends (7-day weeks) in timeline forecasts.")] bool? includeWeekendsInForecast = null,
+        [Description("Optional flag to exclude US Federal Holidays from timeline forecasts.")] bool? excludeUsHolidaysInForecast = null,
+        [Description("Optional actor label recorded in the audit trail (default 'mcp-agent').")] string? actor = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (name is not null && string.IsNullOrWhiteSpace(name))
+            throw new McpException("Project name cannot be blank.");
+
+        if (!ProjectCompanyHelper.TryNormalize(company, out var normalizedCompany, out var companyErr))
+            throw new McpException(companyErr!);
+
+        if (!ProjectRepositoryHelper.TryNormalizeName(repositoryName, out var normalizedRepoName, out var repoNameErr))
+            throw new McpException(repoNameErr!);
+
+        if (!ProjectRepositoryHelper.TryNormalizeUrl(repositoryUrl, out var normalizedRepoUrl, out var repoUrlErr))
+            throw new McpException(repoUrlErr!);
+
+        double? validatedTargetVelocity = null;
+        if (!clearTargetVelocity && targetVelocityPointsPerDay is { } tv)
+        {
+            if (!double.IsFinite(tv) || tv <= 0 || tv > 500)
+                throw new McpException("targetVelocityPointsPerDay must be a finite positive number <= 500.");
+            validatedTargetVelocity = Math.Round(tv, 2, MidpointRounding.AwayFromZero);
+            if (validatedTargetVelocity <= 0)
+                throw new McpException("targetVelocityPointsPerDay must round to at least 0.01.");
+        }
+
+        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
+        var project = await db.Projects.FindAsync([projectId], cancellationToken)
+            ?? throw new McpException($"Project {projectId} not found. Call list_projects to see valid ids.");
+
+        var changed = false;
+        if (name is not null)
+        {
+            var trimmedName = name.Trim();
+            if (!string.Equals(project.Name, trimmedName, StringComparison.Ordinal))
+            {
+                project.Name = trimmedName;
+                changed = true;
+            }
+        }
+        if (company is not null && !string.Equals(project.Company, normalizedCompany, StringComparison.Ordinal))
+        {
+            project.Company = normalizedCompany;
+            changed = true;
+        }
+        if (description is not null)
+        {
+            var nextDesc = string.IsNullOrWhiteSpace(description) ? null : description;
+            if (!string.Equals(project.Description, nextDesc, StringComparison.Ordinal))
+            {
+                project.Description = nextDesc;
+                changed = true;
+            }
+        }
+        if (goals is not null)
+        {
+            var nextGoals = string.IsNullOrWhiteSpace(goals) ? null : goals;
+            if (!string.Equals(project.Goals, nextGoals, StringComparison.Ordinal))
+            {
+                project.Goals = nextGoals;
+                changed = true;
+            }
+        }
+        if (repositoryName is not null && !string.Equals(project.RepositoryName, normalizedRepoName, StringComparison.Ordinal))
+        {
+            project.RepositoryName = normalizedRepoName;
+            changed = true;
+        }
+        if (repositoryUrl is not null && !string.Equals(project.RepositoryUrl, normalizedRepoUrl, StringComparison.Ordinal))
+        {
+            project.RepositoryUrl = normalizedRepoUrl;
+            changed = true;
+        }
+        if (clearTargetVelocity)
+        {
+            if (project.TargetVelocityPointsPerDay is not null)
+            {
+                project.TargetVelocityPointsPerDay = null;
+                changed = true;
+            }
+        }
+        else if (validatedTargetVelocity is { } rounded && project.TargetVelocityPointsPerDay != rounded)
+        {
+            project.TargetVelocityPointsPerDay = rounded;
+            changed = true;
+        }
+        if (includeWeekendsInForecast is bool nextWk && project.IncludeWeekendsInForecast != nextWk)
+        {
+            project.IncludeWeekendsInForecast = nextWk;
+            changed = true;
+        }
+        if (excludeUsHolidaysInForecast is bool nextHol && project.ExcludeUsHolidaysInForecast != nextHol)
+        {
+            project.ExcludeUsHolidaysInForecast = nextHol;
+            changed = true;
+        }
+
+        if (changed)
+        {
+            project.UpdatedAt = DateTime.UtcNow;
+            await db.SaveChangesWithAuditAsync(NormalizeActor(actor), cancellationToken);
+        }
+
+        return new ProjectUpdateResult(
+            project.Id,
+            project.Name,
+            project.Company,
+            project.Description,
+            project.Goals,
+            project.RepositoryName,
+            project.RepositoryUrl,
+            project.TargetVelocityPointsPerDay,
+            project.IncludeWeekendsInForecast,
+            project.ExcludeUsHolidaysInForecast,
+            "Project updated");
     }
 
     [McpServerTool(Name = "sync_project")]
@@ -199,6 +397,7 @@ public static class KanbanMcpTools
             project.Id, project.Name, project.Description, project.Goals, project.Readme,
             features, tasks)
         {
+            Company = project.Company,
             RepositoryName = project.RepositoryName,
             RepositoryUrl = project.RepositoryUrl,
             SystemMapStudioUrl = project.SystemMapStudioUrl,
@@ -1616,7 +1815,8 @@ public static class KanbanMcpTools
 }
 
 // ── Response DTOs (records → serialised to JSON by the MCP SDK) ────────────────────
-public sealed record ProjectSummary(int Id, string Name, string? Description, string? Goals, int FeatureCount, int TaskCount, string? RepositoryName = null, string? RepositoryUrl = null, string? SystemMapStudioUrl = null, string? SystemMapSlug = null, string? SystemMapSourcePath = null);
+public sealed record ProjectSummary(int Id, string Name, string? Description, string? Goals, int FeatureCount, int TaskCount, string? RepositoryName = null, string? RepositoryUrl = null, string? SystemMapStudioUrl = null, string? SystemMapSlug = null, string? SystemMapSourcePath = null, string? Company = null);
+public sealed record ProjectUpdateResult(int Id, string Name, string? Company, string? Description, string? Goals, string? RepositoryName, string? RepositoryUrl, double? TargetVelocityPointsPerDay, bool IncludeWeekendsInForecast, bool ExcludeUsHolidaysInForecast, string Message);
 public sealed record FeatureNode(int Id, int? ParentFeatureId, string Name, string? Description);
 public sealed record TaskNode(int Id, int FeatureId, string Name, string Status, string Priority, string? Assignee, string? ClaimedBy, string? ExecutiveSummary = null);
 /// <summary>Project records and one memory page; use MemoryNextCursor to retrieve remaining current memory.</summary>
@@ -1624,6 +1824,7 @@ public sealed record ProjectContext(int Id, string Name, string? Description, st
 {
     public string Authority => "KanbanFlow";
     public string Reference => $"Project:{Id}";
+    public string? Company { get; init; }
     public string? RepositoryName { get; init; }
     public string? RepositoryUrl { get; init; }
     public string? SystemMapStudioUrl { get; init; }
