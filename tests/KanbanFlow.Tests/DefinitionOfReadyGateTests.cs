@@ -1,0 +1,548 @@
+using KanbanFlow.Data;
+using KanbanFlow.Models;
+using KanbanFlow.Models.Workflows;
+using KanbanFlow.Services;
+using KanbanFlow.Services.ExternalSync;
+using KanbanFlow.Services.Workflows;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
+
+namespace KanbanFlow.Tests;
+
+public sealed class DefinitionOfReadyGateTests
+{
+    private static async Task<(int ProjectId, int FeatureId, int TaskId)> SeedTaskAsync(
+        SqliteTestFactory f,
+        ReadinessPolicy policy,
+        WorkStatus status = WorkStatus.Todo,
+        string? impact = null,
+        string? plan = null,
+        int? storyPoints = null,
+        int criteriaCount = 0)
+    {
+        await using var db = await f.CreateDbContextAsync();
+        var project = new Project { Name = "Readiness Project", ReadinessPolicy = policy };
+        var feature = new Feature { Name = "Feature 1", Project = project };
+        var now = DateTime.UtcNow;
+        var task = new TaskItem
+        {
+            Name = "Task 1",
+            Feature = feature,
+            Status = status,
+            Impact = impact,
+            Plan = plan,
+            PlanUpdatedAt = plan is not null ? now : null,
+            StoryPoints = storyPoints
+        };
+        for (var i = 0; i < criteriaCount; i++)
+        {
+            task.AcceptanceCriteria.Add(new AcceptanceCriterion
+            {
+                Text = $"AC-{i + 1} check",
+                SortOrder = i,
+                CreatedAt = now,
+                UpdatedAt = now
+            });
+        }
+        db.Add(task);
+        await db.SaveChangesAsync();
+        return (project.Id, feature.Id, task.Id);
+    }
+
+    private static async Task AssertNoStartSideEffectsAsync(SqliteTestFactory f, int taskId)
+    {
+        await using var db = await f.CreateDbContextAsync();
+        Assert.Empty(await db.TaskComments
+            .Where(c => c.TaskItemId == taskId
+                        && (c.Type == CommentType.StatusChange || c.Type == CommentType.Verification))
+            .ToListAsync());
+        Assert.Empty(await db.ActivityEvents
+            .Where(e => e.EntityType == "Task" && e.EntityId == taskId
+                        && (e.EventType == "TaskStatusChanged" || e.EventType == "TaskStartOverridden"))
+            .ToListAsync());
+    }
+
+    [Fact]
+    public async Task SchemaPatcher_EnsureReadinessSchema_IsIdempotent_AndDefaultsLegacyProjectsToOff()
+    {
+        await using var conn = new SqliteConnection("Data Source=:memory:");
+        await conn.OpenAsync();
+        await using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = """
+                CREATE TABLE Projects (
+                    Id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+                    Name TEXT NOT NULL,
+                    CreatedAt TEXT NOT NULL,
+                    UpdatedAt TEXT NOT NULL
+                );
+                CREATE TABLE Tasks (
+                    Id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+                    FeatureId INTEGER NOT NULL,
+                    Name TEXT NOT NULL,
+                    Status INTEGER NOT NULL,
+                    Priority INTEGER NOT NULL,
+                    SortOrder REAL NOT NULL,
+                    CreatedAt TEXT NOT NULL,
+                    UpdatedAt TEXT NOT NULL
+                );
+                CREATE TABLE AcceptanceCriteria (
+                    Id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+                    TaskItemId INTEGER NOT NULL,
+                    Text TEXT NOT NULL,
+                    Completed INTEGER NOT NULL,
+                    SortOrder INTEGER NOT NULL,
+                    CreatedAt TEXT NOT NULL,
+                    UpdatedAt TEXT NOT NULL
+                );
+                INSERT INTO Projects (Name, CreatedAt, UpdatedAt)
+                VALUES ('Legacy Board', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+                """;
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        SchemaPatcher.EnsureReadinessSchema(conn);
+        SchemaPatcher.EnsureReadinessSchema(conn);
+
+        await using var check = conn.CreateCommand();
+        check.CommandText = "SELECT ReadinessPolicy FROM Projects WHERE Name = 'Legacy Board'";
+        var policy = Convert.ToInt32(await check.ExecuteScalarAsync());
+        Assert.Equal((int)ReadinessPolicy.Off, policy);
+
+        // Fresh C# Project defaults to Warn.
+        Assert.Equal(ReadinessPolicy.Warn, new Project { Name = "New" }.ReadinessPolicy);
+    }
+
+    [Fact]
+    public async Task AllEntryPoints_RefuseStartUnderEnforce_WithZeroSideEffects()
+    {
+        using var f = new SqliteTestFactory();
+        var (projectId, featureId, taskId) = await SeedTaskAsync(f, ReadinessPolicy.Enforce, WorkStatus.Todo);
+        var svc = new TaskService(f);
+
+        // 1. ChangeStatusAsync
+        var ex1 = await Assert.ThrowsAsync<DefinitionOfReadyNotMetException>(
+            () => svc.ChangeStatusAsync(taskId, WorkStatus.InProgress, "alice"));
+        Assert.Equal(taskId, ex1.TaskId);
+        Assert.Equal(ReadinessPolicy.Enforce, ex1.Policy);
+        Assert.Equal(["impact", "plan", "effort", "acceptance_criteria"], ex1.Missing);
+
+        // 2. MoveOnBoardAsync
+        await Assert.ThrowsAsync<DefinitionOfReadyNotMetException>(
+            () => svc.MoveOnBoardAsync(taskId, WorkStatus.InProgress, projectId, 0, "alice"));
+
+        // 3. UpdateAsync
+        await Assert.ThrowsAsync<DefinitionOfReadyNotMetException>(
+            () => svc.UpdateAsync(taskId, new TaskUpdate(Status: WorkStatus.InProgress), "alice"));
+
+        // 4. AssignAsync with startWork: true
+        await Assert.ThrowsAsync<DefinitionOfReadyNotMetException>(
+            () => svc.AssignAsync(taskId, "alice", "alice", claim: true, startWork: true));
+
+        // 5. CreateAsync directly into InProgress
+        await Assert.ThrowsAsync<DefinitionOfReadyNotMetException>(
+            () => svc.CreateAsync(new TaskCreate(featureId, "Immediate start", Status: WorkStatus.InProgress), "alice"));
+
+        await using (var db = await f.CreateDbContextAsync())
+        {
+            var reloaded = await db.Tasks.AsNoTracking().SingleAsync(t => t.Id == taskId);
+            Assert.Equal(WorkStatus.Todo, reloaded.Status);
+            Assert.Null(reloaded.Assignee);
+            Assert.Null(reloaded.ClaimedBy);
+            Assert.Single(await db.Tasks.Where(t => t.FeatureId == featureId).ToListAsync());
+        }
+        await AssertNoStartSideEffectsAsync(f, taskId);
+    }
+
+    [Fact]
+    public async Task WorkspaceService_SetTaskStateAsync_RefusesAndAcceptsOverride()
+    {
+        using var wf = new WorkflowSqliteTestFactory();
+        var request = await wf.PublishedAsync(WorkflowSqliteTestFactory.Draft("Workflow Task"));
+        var item = Assert.Single(request.WorkItems);
+
+        await using (var db = wf.CreateDbContext())
+        {
+            var proj = await db.Projects.SingleAsync(p => p.Id == request.ProjectId);
+            proj.ReadinessPolicy = ReadinessPolicy.Enforce;
+            await db.SaveChangesAsync();
+        }
+
+        // Refused without overrideReason -> zero mutation, zero receipt.
+        await Assert.ThrowsAsync<DefinitionOfReadyNotMetException>(
+            () => wf.Service.SetTaskStateAsync(request.Id, request.Version, item.Id, WorkStatus.InProgress, "ai-agent", "start-refused"));
+        await using (var db = wf.CreateDbContext())
+        {
+            Assert.Equal(WorkStatus.Todo, (await db.Tasks.AsNoTracking().SingleAsync(t => t.Id == item.TaskItemId)).Status);
+            Assert.False(await db.WorkflowReceipts.AnyAsync(r => r.Key == "start-refused"));
+        }
+
+        // Succeeds via WorkflowCommandInput.OverrideReason -> audited override + status change.
+        var result = await wf.Service.ExecuteAsync(new WorkflowCommandInput
+        {
+            Operation = "set_task_state",
+            Actor = "ai-agent",
+            Key = "start-override",
+            RequestId = request.Id,
+            ExpectedVersion = request.Version,
+            ItemId = item.Id,
+            Status = WorkStatus.InProgress,
+            OverrideReason = "Urgent production hotfix"
+        }, new WorkflowOptions());
+
+        Assert.Equal(request.Version + 1, result.Version);
+        await using (var db = wf.CreateDbContext())
+        {
+            Assert.Equal(WorkStatus.InProgress, (await db.Tasks.AsNoTracking().SingleAsync(t => t.Id == item.TaskItemId)).Status);
+            var ev = await db.ActivityEvents.SingleAsync(e => e.EntityType == "Task" && e.EntityId == item.TaskItemId && e.EventType == "TaskStartOverridden");
+            Assert.Equal("ai-agent", ev.Actor);
+            var comment = await db.TaskComments.SingleAsync(c => c.TaskItemId == item.TaskItemId && c.Type == CommentType.Verification);
+            Assert.Contains("[Readiness Override]", comment.Text);
+            Assert.Contains("Urgent production hotfix", comment.Text);
+        }
+    }
+
+    [Fact]
+    public async Task StartOverride_ValidatesReason_AndWritesVerificationAndTaskStartOverridden()
+    {
+        using var f = new SqliteTestFactory();
+        var (projectId, _, taskId) = await SeedTaskAsync(f, ReadinessPolicy.Enforce, WorkStatus.Backlog);
+        var svc = new TaskService(f);
+
+        // Whitespace is refused.
+        await Assert.ThrowsAsync<DefinitionOfReadyNotMetException>(
+            () => svc.ChangeStatusAsync(taskId, WorkStatus.InProgress, "alice", "   "));
+
+        // Over-length > 1000 throws ValidationException.
+        await Assert.ThrowsAsync<ValidationException>(
+            () => svc.ChangeStatusAsync(taskId, WorkStatus.InProgress, "alice", new string('x', 1001)));
+
+        await AssertNoStartSideEffectsAsync(f, taskId);
+
+        // Valid override via AssignAsync(startWork: true)
+        var updated = await svc.AssignAsync(taskId, "alice", "alice", claim: true, startWork: true, "Emergency incident");
+        Assert.Equal(WorkStatus.InProgress, updated.Status);
+
+        await using var db = await f.CreateDbContextAsync();
+        var comment = await db.TaskComments.SingleAsync(c => c.TaskItemId == taskId && c.Type == CommentType.Verification);
+        Assert.Contains("[Readiness Override] Started work despite unmet readiness (impact, plan, effort, acceptance_criteria): Emergency incident", comment.Text);
+
+        var ev = await db.ActivityEvents.SingleAsync(e => e.EntityType == "Task" && e.EntityId == taskId && e.EventType == "TaskStartOverridden");
+        Assert.Equal(projectId, ev.ProjectId);
+        Assert.Equal("alice", ev.Actor);
+
+        // Clean MoveOnBoardAsync with overrideReason on ready task must NOT write TaskStartOverridden.
+        var (readyProjectId, _, readyId) = await SeedTaskAsync(f, ReadinessPolicy.Enforce, WorkStatus.Todo, "Why", "How", 3, 1);
+        await svc.MoveOnBoardAsync(readyId, WorkStatus.InProgress, readyProjectId, 0, "alice", "unneeded reason");
+        Assert.Empty(await db.ActivityEvents.Where(e => e.EntityId == readyId && e.EventType == "TaskStartOverridden").ToListAsync());
+    }
+
+    [Fact]
+    public async Task GateBoundaries_AllowOffWarnAndRework_AndAllowInlineReadyUpdate()
+    {
+        using var f = new SqliteTestFactory();
+        var svc = new TaskService(f);
+
+        var (_, _, warnId) = await SeedTaskAsync(f, ReadinessPolicy.Warn, WorkStatus.Todo);
+        await svc.ChangeStatusAsync(warnId, WorkStatus.InProgress, "alice");
+        await using (var db = await f.CreateDbContextAsync())
+            Assert.Equal(WorkStatus.InProgress, (await db.Tasks.FindAsync(warnId))!.Status);
+
+        // Rework (Review -> InProgress, Done -> InProgress) is NOT blocked under Enforce.
+        var (_, _, reviewId) = await SeedTaskAsync(f, ReadinessPolicy.Enforce, WorkStatus.Review);
+        await svc.ChangeStatusAsync(reviewId, WorkStatus.InProgress, "alice");
+        var (_, _, doneId) = await SeedTaskAsync(f, ReadinessPolicy.Enforce, WorkStatus.Done);
+        await svc.ChangeStatusAsync(doneId, WorkStatus.InProgress, "alice");
+
+        // Supplying missing fields alongside Status = InProgress in UpdateAsync succeeds atomically.
+        var (_, _, inlineId) = await SeedTaskAsync(f, ReadinessPolicy.Enforce, WorkStatus.Todo, criteriaCount: 1);
+        await svc.UpdateAsync(inlineId, new TaskUpdate(
+            Status: WorkStatus.InProgress,
+            Impact: "Reduces manual toil",
+            Plan: "1. Build\n2. Verify AC-1",
+            StoryPoints: 5), "alice");
+
+        await using var verifyDb = await f.CreateDbContextAsync();
+        var reloaded = await verifyDb.Tasks.AsNoTracking().SingleAsync(t => t.Id == inlineId);
+        Assert.Equal(WorkStatus.InProgress, reloaded.Status);
+        Assert.Equal("Reduces manual toil", reloaded.Impact);
+        Assert.NotNull(reloaded.PlanUpdatedAt);
+    }
+
+    [Fact]
+    public async Task EnforceWithApproval_ApprovePlan_AndInvalidationRules()
+    {
+        using var f = new SqliteTestFactory();
+        var (_, _, taskId) = await SeedTaskAsync(
+            f, ReadinessPolicy.EnforceWithApproval, WorkStatus.Todo,
+            impact: "Improves onboarding", plan: null, storyPoints: 5, criteriaCount: 1);
+        var svc = new TaskService(f);
+
+        // Cannot approve an empty plan -> ValidationException (422).
+        await Assert.ThrowsAsync<ValidationException>(() => svc.ApprovePlanAsync(taskId, "Joel Fuller"));
+
+        // Save plan -> still blocked until approved.
+        await svc.UpdateAsync(taskId, new TaskUpdate(Plan: "Step 1: Implement\nStep 2: Verify AC-1"), "alice");
+        var unapprovedEx = await Assert.ThrowsAsync<DefinitionOfReadyNotMetException>(
+            () => svc.ChangeStatusAsync(taskId, WorkStatus.InProgress, "alice"));
+        Assert.Equal(["plan_approval"], unapprovedEx.Missing);
+
+        // Approve plan -> emits TaskPlanApproved with EntityType = "Task".
+        var approved = await svc.ApprovePlanAsync(taskId, "Joel Fuller");
+        Assert.Equal("Joel Fuller", approved.PlanApprovedBy);
+        Assert.NotNull(approved.PlanApprovedAt);
+        await using (var db = await f.CreateDbContextAsync())
+        {
+            var ev = await db.ActivityEvents.SingleAsync(e => e.EntityId == taskId && e.EventType == "TaskPlanApproved");
+            Assert.Equal("Task", ev.EntityType);
+            Assert.Equal("Joel Fuller", ev.Actor);
+        }
+
+        // Toggling AC Completed alone does NOT invalidate approval.
+        int acId;
+        await using (var db = await f.CreateDbContextAsync())
+            acId = await db.AcceptanceCriteria.Where(c => c.TaskItemId == taskId).Select(c => c.Id).SingleAsync();
+        await svc.UpdateAcceptanceCriterionAsync(taskId, acId, completed: true, actor: "alice");
+        await using (var db = await f.CreateDbContextAsync())
+            Assert.NotNull((await db.Tasks.AsNoTracking().SingleAsync(t => t.Id == taskId)).PlanApprovedAt);
+
+        // No-op AC update produces zero UpdatedAt bump, zero ActivityEvent, and preserves approval.
+        DateTime beforeNoOpUpdatedAt;
+        int auditCountBefore;
+        await using (var db = await f.CreateDbContextAsync())
+        {
+            beforeNoOpUpdatedAt = (await db.AcceptanceCriteria.AsNoTracking().SingleAsync(c => c.Id == acId)).UpdatedAt;
+            auditCountBefore = await db.ActivityEvents.CountAsync();
+        }
+        await svc.UpdateAcceptanceCriterionAsync(taskId, acId, completed: true, actor: "alice");
+        await using (var db = await f.CreateDbContextAsync())
+        {
+            Assert.Equal(beforeNoOpUpdatedAt, (await db.AcceptanceCriteria.AsNoTracking().SingleAsync(c => c.Id == acId)).UpdatedAt);
+            Assert.Equal(auditCountBefore, await db.ActivityEvents.CountAsync());
+        }
+
+        // Structural AC edit (PlanReference) invalidates approval!
+        await svc.UpdateAcceptanceCriterionAsync(taskId, acId, planReference: "Step 2", actor: "alice");
+        await using (var db = await f.CreateDbContextAsync())
+            Assert.Null((await db.Tasks.AsNoTracking().SingleAsync(t => t.Id == taskId)).PlanApprovedAt);
+
+        // Re-approve, then start succeeds!
+        await svc.ApprovePlanAsync(taskId, "Joel Fuller");
+        var started = await svc.ChangeStatusAsync(taskId, WorkStatus.InProgress, "alice");
+        Assert.Equal(WorkStatus.InProgress, started.Status);
+    }
+
+    [Fact]
+    public async Task AcceptanceCriterion_And_OptimisticPatch_Validations()
+    {
+        using var f = new SqliteTestFactory();
+        var (_, _, taskId) = await SeedTaskAsync(f, ReadinessPolicy.Warn, impact: "Initial impact", plan: "Initial plan");
+        var svc = new TaskService(f);
+
+        await Assert.ThrowsAsync<ValidationException>(() => svc.AddAcceptanceCriterionAsync(taskId, "   "));
+        await Assert.ThrowsAsync<ValidationException>(() => svc.AddAcceptanceCriterionAsync(taskId, new string('a', 1001)));
+        await Assert.ThrowsAsync<ValidationException>(() => svc.AddAcceptanceCriterionAsync(taskId, "Valid", planReference: new string('p', 65)));
+
+        var ac = await svc.AddAcceptanceCriterionAsync(taskId, "Valid AC", planReference: "Step 1");
+        Assert.Equal("Step 1", ac.PlanReference);
+
+        await Assert.ThrowsAsync<ValidationException>(() => svc.UpdateAcceptanceCriterionAsync(taskId, ac.Id, text: ""));
+        await Assert.ThrowsAsync<ValidationException>(() => svc.UpdateAcceptanceCriterionAsync(taskId, ac.Id, planReference: new string('p', 65)));
+        await Assert.ThrowsAsync<ValidationException>(() => svc.UpdateAsync(taskId, new TaskUpdate(Impact: new string('i', 2001)), "alice"));
+
+        await svc.UpdateAcceptanceCriterionAsync(taskId, ac.Id, clearPlanReference: true);
+        await using (var db = await f.CreateDbContextAsync())
+            Assert.Null((await db.AcceptanceCriteria.AsNoTracking().SingleAsync(c => c.Id == ac.Id)).PlanReference);
+
+        await svc.DeleteAcceptanceCriterionAsync(taskId, ac.Id);
+        await using (var db = await f.CreateDbContextAsync())
+            Assert.Empty(await db.AcceptanceCriteria.Where(c => c.TaskItemId == taskId).ToListAsync());
+
+        // Optimistic PATCH helpers
+        var wrongHash = new string('0', 64);
+        Assert.False(await svc.UpdateImpactIfCurrentAsync(taskId, wrongHash, "New impact", "alice"));
+        Assert.False(await svc.UpdatePlanIfCurrentAsync(taskId, wrongHash, "New plan", "alice"));
+
+        var impactHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData("Initial impact"u8));
+        var planHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData("Initial plan"u8));
+        Assert.True(await svc.UpdateImpactIfCurrentAsync(taskId, impactHash, "Updated impact", "alice"));
+        Assert.True(await svc.UpdatePlanIfCurrentAsync(taskId, planHash, "Updated plan", "alice"));
+    }
+
+    [Fact]
+    public async Task TaskQueryService_FiltersByReadyEstimatedAndPlanApproved()
+    {
+        using var f = new SqliteTestFactory();
+        var (projectId, _, readyId) = await SeedTaskAsync(
+            f, ReadinessPolicy.EnforceWithApproval, WorkStatus.Todo,
+            impact: "Why", plan: "How", storyPoints: 5, criteriaCount: 1);
+        var svc = new TaskService(f);
+        await svc.ApprovePlanAsync(readyId, "Joel Fuller");
+
+        await using (var db = await f.CreateDbContextAsync())
+        {
+            var featureId = await db.Features.Where(fe => fe.ProjectId == projectId).Select(fe => fe.Id).SingleAsync();
+            db.Tasks.Add(new TaskItem { FeatureId = featureId, Name = "Unready task", Status = WorkStatus.Todo });
+            await db.SaveChangesAsync();
+        }
+
+        var querySvc = new TaskQueryService(f);
+        var all = await querySvc.QueryTasksAsync(new TaskQueryFilter(ProjectId: projectId));
+        Assert.Equal(2, all.Total);
+        Assert.Equal(1, all.Summary.UnreadyCount);
+        Assert.Equal(1, all.Summary.UnestimatedCount);
+
+        var onlyReady = await querySvc.QueryTasksAsync(new TaskQueryFilter(ProjectId: projectId, Ready: true));
+        Assert.Equal(readyId, Assert.Single(onlyReady.Items).Id);
+
+        var onlyUnestimated = await querySvc.QueryTasksAsync(new TaskQueryFilter(ProjectId: projectId, Estimated: false));
+        Assert.Equal("Unready task", Assert.Single(onlyUnestimated.Items).Name);
+
+        var onlyApproved = await querySvc.QueryTasksAsync(new TaskQueryFilter(ProjectId: projectId, PlanApproved: true));
+        Assert.Equal(readyId, Assert.Single(onlyApproved.Items).Id);
+    }
+
+    [Fact]
+    public async Task ProjectSyncService_PreservesBoardOwnedReadinessFields_AndPullsInProgressCleanly()
+    {
+        using var f = new SqliteTestFactory();
+        int projectId, taskId;
+        var approvedAt = new DateTime(2026, 12, 16, 10, 0, 0, DateTimeKind.Utc);
+
+        await using (var db = await f.CreateDbContextAsync())
+        {
+            var project = new Project
+            {
+                Name = "Synced Board",
+                ReadinessPolicy = ReadinessPolicy.EnforceWithApproval,
+                SyncProvider = ProjectSyncProvider.GitHub,
+                SyncOrganization = "joelfuller2016",
+                SyncProject = "sample-repo"
+            };
+            var feature = new Feature { Name = "Synced", Project = project };
+            var task = new TaskItem
+            {
+                Feature = feature,
+                Name = "Old title",
+                Impact = "Board-authored impact",
+                Plan = "Board-authored plan",
+                PlanUpdatedAt = approvedAt.AddMinutes(-5),
+                PlanApprovedBy = "Joel Fuller",
+                PlanApprovedAt = approvedAt,
+                StoryPoints = 8,
+                Status = WorkStatus.Todo
+            };
+            task.AcceptanceCriteria.Add(new AcceptanceCriterion { Text = "Board AC", PlanReference = "Step 1", SortOrder = 0 });
+            task.ExternalLinks.Add(new ExternalWorkItemLink
+            {
+                Provider = ExternalProvider.GitHub,
+                State = ExternalLinkState.Active,
+                RepositoryExternalId = "repo-1",
+                RepositoryOwner = "joelfuller2016",
+                RepositoryName = "sample-repo",
+                ExternalNumber = 42,
+                ExternalNodeId = "node-42"
+            });
+            db.Add(task);
+            await db.SaveChangesAsync();
+            projectId = project.Id;
+            taskId = task.Id;
+        }
+
+        var fakeClient = new FakeTrackerClient(ProjectSyncProvider.GitHub,
+        [
+            new RemoteWorkItem(
+                Provider: ExternalProvider.GitHub,
+                ExternalNumber: 42,
+                ExternalNodeId: "node-42",
+                RepositoryExternalId: "repo-1",
+                RepositoryOwner: "joelfuller2016",
+                RepositoryName: "sample-repo",
+                Title: "Updated remote title",
+                Description: "Updated remote description",
+                WorkItemType: "Issue",
+                RemoteState: "open",
+                MappedStatus: WorkStatus.InProgress,
+                MappedPriority: TaskPriority.High,
+                Assignee: "remote-dev",
+                AreaPath: null,
+                IterationPath: null,
+                Tags: null,
+                WebUrl: "https://github.com/joelfuller2016/sample-repo/issues/42",
+                ChangedAtUtc: null,
+                MatchesQuery: true),
+            new RemoteWorkItem(
+                Provider: ExternalProvider.GitHub,
+                ExternalNumber: 99,
+                ExternalNodeId: "node-99",
+                RepositoryExternalId: "repo-1",
+                RepositoryOwner: "joelfuller2016",
+                RepositoryName: "sample-repo",
+                Title: "Brand new InProgress issue",
+                Description: "Remote started already",
+                WorkItemType: "Issue",
+                RemoteState: "open",
+                MappedStatus: WorkStatus.InProgress,
+                MappedPriority: TaskPriority.Medium,
+                Assignee: null,
+                AreaPath: null,
+                IterationPath: null,
+                Tags: null,
+                WebUrl: "https://github.com/joelfuller2016/sample-repo/issues/99",
+                ChangedAtUtc: null,
+                MatchesQuery: true)
+        ]);
+
+        var tempAttach = Path.Combine(Path.GetTempPath(), $"kf-sync-test-{Guid.NewGuid():N}");
+        try
+        {
+            var syncSvc = new ProjectSyncService(
+                f,
+                [fakeClient],
+                new TaskAttachmentStorage(tempAttach),
+                new FakeTimeProvider(new DateTimeOffset(2026, 12, 17, 15, 0, 0, TimeSpan.Zero)),
+                NullLogger<ProjectSyncService>.Instance);
+
+            var syncResult = await syncSvc.SyncProjectAsync(projectId);
+            Assert.True(syncResult.Succeeded, syncResult.Error);
+            Assert.Equal(1, syncResult.Created);
+            Assert.Equal(1, syncResult.Updated);
+
+            await using var verifyDb = await f.CreateDbContextAsync();
+            var proj = await verifyDb.Projects.AsNoTracking().SingleAsync(p => p.Id == projectId);
+            Assert.Equal(ReadinessPolicy.EnforceWithApproval, proj.ReadinessPolicy);
+
+            var updated = await verifyDb.Tasks.Include(t => t.AcceptanceCriteria).AsNoTracking().SingleAsync(t => t.Id == taskId);
+            Assert.Equal("Updated remote title", updated.Name);
+            Assert.Equal(WorkStatus.InProgress, updated.Status);
+            Assert.Equal("Board-authored impact", updated.Impact);
+            Assert.Equal("Board-authored plan", updated.Plan);
+            Assert.Equal("Joel Fuller", updated.PlanApprovedBy);
+            Assert.Equal(approvedAt, updated.PlanApprovedAt);
+            Assert.Equal(8, updated.StoryPoints);
+            Assert.Equal("Board AC", Assert.Single(updated.AcceptanceCriteria).Text);
+
+            var newlyPulled = await verifyDb.Tasks.AsNoTracking().SingleAsync(t => t.Name == "Brand new InProgress issue");
+            Assert.Equal(WorkStatus.InProgress, newlyPulled.Status);
+            Assert.Null(newlyPulled.StoryPoints);
+        }
+        finally
+        {
+            if (Directory.Exists(tempAttach))
+                Directory.Delete(tempAttach, recursive: true);
+        }
+    }
+
+    private sealed class FakeTrackerClient(ProjectSyncProvider provider, IReadOnlyList<RemoteWorkItem> items) : IExternalTrackerClient
+    {
+        public ProjectSyncProvider Provider { get; } = provider;
+
+        public Task<IReadOnlyList<RemoteWorkItem>> FetchWorkItemsAsync(Project project, IReadOnlyCollection<int> existingNumbers, CancellationToken ct = default)
+            => Task.FromResult(items);
+
+        public Task<DownloadedAttachmentContent?> DownloadAttachmentAsync(Project project, RemoteAttachmentRef attachment, CancellationToken ct = default)
+            => Task.FromResult<DownloadedAttachmentContent?>(null);
+    }
+}

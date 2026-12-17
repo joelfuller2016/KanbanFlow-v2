@@ -128,8 +128,20 @@
                             <label class="form-check-label small" for="exp-plain">Plain-English milestone descriptions</label>
                         </div>
                         <div class="form-check">
+                            <input class="form-check-input" type="checkbox" id="exp-impact" @bind="includeImpact" disabled="@(!includeTaskTable)" data-testid="export-opt-impact" />
+                            <label class="form-check-label small" for="exp-impact">Impact &amp; value statements</label>
+                        </div>
+                        <div class="form-check">
+                            <input class="form-check-input" type="checkbox" id="exp-readiness" @bind="includeReadinessSummary" disabled="@(!includeTaskTable)" data-testid="export-opt-readiness" />
+                            <label class="form-check-label small" for="exp-readiness">Readiness summary</label>
+                        </div>
+                        <div class="form-check">
                             <input class="form-check-input" type="checkbox" id="exp-desc" @bind="includeDescriptions" disabled="@(!includeTaskTable)" data-testid="export-opt-descriptions" />
                             <label class="form-check-label small" for="exp-desc">Technical details &amp; workflows</label>
+                        </div>
+                        <div class="form-check">
+                            <input class="form-check-input" type="checkbox" id="exp-plans" @bind="includeImplementationPlans" disabled="@(!includeTaskTable)" data-testid="export-opt-plans" />
+                            <label class="form-check-label small" for="exp-plans">Implementation plans</label>
                         </div>
                         <div class="form-check">
                             <input class="form-check-input" type="checkbox" id="exp-subs" @bind="includeSubtasks" disabled="@(!includeTaskTable)" data-testid="export-opt-subtasks" />
@@ -426,16 +438,19 @@
     private bool includeBlockersAndNext = true;
     private bool includeTaskTable = true;
     private bool includePlainSummaries = true;
+    private bool includeImpact = true;
     private bool includeDescriptions;
+    private bool includeImplementationPlans;
     private bool includeSubtasks;
     private bool includeAcceptanceCriteria;
+    private bool includeReadinessSummary = true;
     private bool includeSystemMapping;
     private bool includeMainDiagram = true;
     private bool includeDbMigrationDiagram = true;
     private bool includeDiagramLegends = true;
 
     private bool HasSystemMap => capabilities?.HasSystemMap == true;
-    private bool IsFullPreset => includeDescriptions || includeSubtasks || includeAcceptanceCriteria;
+    private bool IsFullPreset => includeDescriptions || includeImplementationPlans || includeSubtasks || includeAcceptanceCriteria;
 
     protected override async Task OnParametersSetAsync()
     {
@@ -477,9 +492,12 @@
         includeBlockersAndNext = true;
         includeTaskTable = true;
         includePlainSummaries = true;
+        includeImpact = true;
         includeDescriptions = false;
+        includeImplementationPlans = false;
         includeSubtasks = false;
         includeAcceptanceCriteria = false;
+        includeReadinessSummary = true;
     }
 
     private void ApplyFullDetailPreset()
@@ -489,9 +507,12 @@
         includeBlockersAndNext = true;
         includeTaskTable = true;
         includePlainSummaries = true;
+        includeImpact = true;
         includeDescriptions = true;
+        includeImplementationPlans = true;
         includeSubtasks = true;
         includeAcceptanceCriteria = true;
+        includeReadinessSummary = true;
     }
 
     private string BuildExportUrl(string format)
@@ -510,9 +531,12 @@
             $"blockers={BoolParam(includeBlockersAndNext)}",
             $"tasks={BoolParam(includeTaskTable)}",
             $"plainSummaries={BoolParam(includePlainSummaries)}",
+            $"impact={BoolParam(includeImpact)}",
             $"descriptions={BoolParam(includeDescriptions)}",
+            $"plans={BoolParam(includeImplementationPlans)}",
             $"subtasks={BoolParam(includeSubtasks)}",
             $"criteria={BoolParam(includeAcceptanceCriteria)}",
+            $"readinessSummary={BoolParam(includeReadinessSummary)}",
             $"systemMap={BoolParam(includeSystemMapping && HasSystemMap)}",
             $"mainDiagram={BoolParam(includeMainDiagram)}",
             $"dbMigration={BoolParam(includeDbMigrationDiagram)}",

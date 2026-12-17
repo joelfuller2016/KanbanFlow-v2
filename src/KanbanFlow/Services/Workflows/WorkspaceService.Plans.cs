@@ -95,11 +95,32 @@ public sealed partial class WorkspaceService
                 }
 
                 // Compare the previously published specification with the revised draft. Board dependencies can change independently.
-                Guid[] previousDependencies = item is null ? [] : JsonSerializer.Deserialize<TaskDraft>(item.SpecificationJson)!.Dependencies;
+                TaskDraft? previousDraft = item is null ? null : JsonSerializer.Deserialize<TaskDraft>(item.SpecificationJson);
+                Guid[] previousDependencies = previousDraft is null ? [] : previousDraft.Dependencies;
+                var seedPlan = !string.IsNullOrWhiteSpace(draft.Plan)
+                    ? draft.Plan
+                    : (!string.IsNullOrWhiteSpace(draft.FileReferences) ? $"### Files & Scope\n{draft.FileReferences.Trim()}" : null);
+                var previousSeedPlan = previousDraft is null
+                    ? null
+                    : (!string.IsNullOrWhiteSpace(previousDraft.Plan)
+                        ? previousDraft.Plan
+                        : (!string.IsNullOrWhiteSpace(previousDraft.FileReferences) ? $"### Files & Scope\n{previousDraft.FileReferences.Trim()}" : null));
+
                 if (item is null)
                 {
                     var task = await TaskService.CreateInContextAsync(db,
-                        new TaskCreate(feature.Id, draft.Title, draft.Description, WorkStatus.Todo, draft.Priority, draft.Assignee, index), actor, ct);
+                        new TaskCreate(
+                            feature.Id,
+                            draft.Title,
+                            draft.Description,
+                            WorkStatus.Todo,
+                            draft.Priority,
+                            draft.Assignee,
+                            index,
+                            StoryPoints: draft.StoryPoints,
+                            Impact: draft.Impact,
+                            Plan: seedPlan),
+                        actor, ct);
                     item = new PlannedTask { RequestId = id, DraftId = draft.Id, Task = task, Plan = plan, SpecificationHash = hash, SpecificationJson = JsonSerializer.Serialize(draft) };
                     request.WorkItems.Add(item);
                 }
@@ -113,7 +134,22 @@ public sealed partial class WorkspaceService
                 item.SpecificationHash = hash;
                 item.SpecificationJson = JsonSerializer.Serialize(draft);
                 await TaskService.UpdateInContextAsync(db, item.Task.Id,
-                    new TaskUpdate(draft.Title, draft.Description, WorkStatus.Todo, draft.Priority, draft.Assignee, index), actor, ct);
+                    new TaskUpdate(
+                        draft.Title,
+                        draft.Description,
+                        WorkStatus.Todo,
+                        draft.Priority,
+                        draft.Assignee,
+                        index,
+                        StoryPoints: draft.StoryPoints,
+                        ClearStoryPoints: previousDraft?.StoryPoints is not null && draft.StoryPoints is null,
+                        Impact: draft.Impact,
+                        ClearImpact: previousDraft?.Impact is not null && draft.Impact is null,
+                        Plan: seedPlan,
+                        ClearPlan: previousSeedPlan is not null && seedPlan is null),
+                    actor, ct);
+                item.Task.PlanApprovedBy = null;
+                item.Task.PlanApprovedAt = null;
                 item.Task.AcceptanceCriteria.AddRange(draft.Acceptance.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
                     .Select((text, order) => new AcceptanceCriterion { Text = text, SortOrder = order, CreatedAt = Now, UpdatedAt = Now }));
                 changed.Add((item, previousDependencies.Except(draft.Dependencies).ToArray(),
@@ -173,6 +209,16 @@ public sealed partial class WorkspaceService
             Required(draft.Acceptance, "Task acceptance checks", 10000);
             Bounded(draft.FileReferences, "File references", 10000);
             Bounded(draft.Assignee, "Assignee", 200);
+            if (draft.Impact is not null)
+            {
+                Bounded(draft.Impact.Trim(), "Task impact", TaskService.MaxImpactLength);
+                if (draft.Impact.Contains('\0'))
+                    throw Invalid($"Task impact must contain at most {TaskService.MaxImpactLength} characters and no null bytes.");
+            }
+            if (draft.Plan is not null && draft.Plan.Contains('\0'))
+                throw Invalid("Task plan must not contain null bytes.");
+            if (draft.StoryPoints is not null && (draft.StoryPoints < ProjectVelocityCalculator.MinStoryPoints || draft.StoryPoints > ProjectVelocityCalculator.MaxStoryPoints))
+                throw Invalid($"StoryPoints must be between {ProjectVelocityCalculator.MinStoryPoints} and {ProjectVelocityCalculator.MaxStoryPoints}.");
             if (!Enum.IsDefined(draft.Priority)) throw Invalid("Select a valid priority.");
             RepositoryPaths.ValidateReferences(draft.FileReferences);
             if (draft.FileReferences.Length > 0 && draft.RepositoryId is null) throw Invalid("Select a repository for file references.");

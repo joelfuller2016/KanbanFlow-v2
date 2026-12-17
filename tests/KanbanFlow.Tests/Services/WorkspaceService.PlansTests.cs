@@ -661,4 +661,67 @@ public sealed partial class WorkspaceServiceTests
         Assert.Empty(await verify.Tasks.ToListAsync());
         Assert.False(await verify.WorkflowReceipts.AnyAsync(r => r.Key == "stale-repository-publish"));
     }
+
+    [Fact]
+    public async Task SaveAndPublishPlan_SeedsImpactPlanAndStoryPoints_ValidatesBounds_AndClearsApprovalOnRepublish()
+    {
+        using var f = new WorkflowSqliteTestFactory();
+        var request = await f.BriefedAsync();
+        var repoPath = Path.Combine(f.ScratchDirectory, "repo");
+        Directory.CreateDirectory(Path.Combine(repoPath, ".git"));
+        var repoId = await f.Service.RegisterRepositoryAsync(request.ProjectId!.Value, "Repo", repoPath, f.ScratchDirectory, Actor, "repo");
+
+        // Validation rejects Impact > 2000 and StoryPoints < 3 or > 1000
+        await RejectAsync("invalid", () => f.Service.SavePlanAsync(request.Id, request.Version,
+            [Draft("Over-impact") with { Impact = new string('x', 2001) }], Actor, "bad-impact"));
+        await RejectAsync("invalid", () => f.Service.SavePlanAsync(request.Id, request.Version,
+            [Draft("Under-sp") with { StoryPoints = 2 }], Actor, "bad-sp-low"));
+        await RejectAsync("invalid", () => f.Service.SavePlanAsync(request.Id, request.Version,
+            [Draft("Over-sp") with { StoryPoints = 1001 }], Actor, "bad-sp-high"));
+
+        var explicitDraft = Draft("Explicit Plan") with
+        {
+            Impact = "Cuts deployment risk",
+            Plan = "1. Add readiness gate (AC-1)\n2. Run tests",
+            StoryPoints = 8
+        };
+        var fileRefFallbackDraft = Draft("FileRefs Fallback") with
+        {
+            RepositoryId = repoId,
+            FileReferences = "src/Gate.cs\ntests/GateTests.cs"
+        };
+
+        await f.Service.SavePlanAsync(request.Id, request.Version, [explicitDraft, fileRefFallbackDraft], Actor, "save-readiness");
+        request = await f.LoadAsync(request.Id);
+        await f.Service.PublishPlanAsync(request.Id, request.Version, request.Plans.Single().Id, Actor, "pub-readiness");
+        request = await f.LoadAsync(request.Id);
+
+        var explicitTask = request.WorkItems.Single(w => w.DraftId == explicitDraft.Id).Task;
+        var fallbackTask = request.WorkItems.Single(w => w.DraftId == fileRefFallbackDraft.Id).Task;
+        Assert.Equal("Cuts deployment risk", explicitTask.Impact);
+        Assert.Equal("1. Add readiness gate (AC-1)\n2. Run tests", explicitTask.Plan);
+        Assert.NotNull(explicitTask.PlanUpdatedAt);
+        Assert.Equal(8, explicitTask.StoryPoints);
+
+        Assert.Null(fallbackTask.Impact);
+        Assert.Equal("### Files & Scope\nsrc/Gate.cs\ntests/GateTests.cs", fallbackTask.Plan);
+        Assert.Null(fallbackTask.StoryPoints);
+
+        // Approve the published task's plan, then re-publish a changed specification -> approval is cleared.
+        var taskSvc = new TaskService(f);
+        await taskSvc.ApprovePlanAsync(explicitTask.Id, "Joel Fuller");
+        request = await f.LoadAsync(request.Id);
+        Assert.NotNull(request.WorkItems.Single(w => w.DraftId == explicitDraft.Id).Task.PlanApprovedAt);
+
+        await f.Service.SavePlanAsync(request.Id, request.Version,
+            [explicitDraft with { Acceptance = "Updated AC-1 check" }, fileRefFallbackDraft],
+            Actor, "resave-readiness", expectedTaskStates: await f.ReadTaskTokensAsync(request.Id));
+        request = await f.LoadAsync(request.Id);
+        await f.Service.PublishPlanAsync(request.Id, request.Version, request.Plans.MaxBy(p => p.Number)!.Id, Actor, "repub-readiness");
+
+        var afterRepublish = (await f.LoadAsync(request.Id)).WorkItems.Single(w => w.DraftId == explicitDraft.Id).Task;
+        Assert.Null(afterRepublish.PlanApprovedBy);
+        Assert.Null(afterRepublish.PlanApprovedAt);
+        Assert.Equal("Updated AC-1 check", Assert.Single(afterRepublish.AcceptanceCriteria).Text);
+    }
 }

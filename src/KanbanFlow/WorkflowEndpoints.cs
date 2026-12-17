@@ -33,6 +33,7 @@ public static class WorkflowEndpoints
             catch (WorkflowException ex) { return Problem(ex.Code == "not_found" ? 404 : ex.Code == "conflict" ? 409 : 422, ex.Message); }
             catch (ValidationException ex) { return Problem(422, ex.Message); }
             catch (DefinitionOfDoneNotMetException ex) { return Problem(422, ex.Message); }
+            catch (DefinitionOfReadyNotMetException ex) { return Problem(422, ex.Message); }
             catch (ProjectNotFoundException ex) { return Problem(404, ex.Message); }
             catch (IdeaNotFoundException ex) { return Problem(404, ex.Message); }
         }).WithName("ExecuteWorkflowCommand").Produces<WorkflowCommandResult>().ProducesProblem(404).ProducesProblem(409).ProducesProblem(422)

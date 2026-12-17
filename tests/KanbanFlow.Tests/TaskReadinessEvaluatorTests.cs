@@ -1,0 +1,284 @@
+using KanbanFlow.Models;
+using KanbanFlow.Services;
+using Microsoft.EntityFrameworkCore;
+
+namespace KanbanFlow.Tests;
+
+public sealed class TaskReadinessEvaluatorTests
+{
+    [Fact]
+    public async Task CreateAsync_OmittedStoryPoints_PersistsNull_WhileVelocityUsesBaseline3()
+    {
+        using var f = new SqliteTestFactory();
+        int projectId, featureId;
+        await using (var db = await f.CreateDbContextAsync())
+        {
+            var project = new Project { Name = "Effort Visibility" };
+            var feature = new Feature { Name = "Phase 1", Project = project };
+            db.Add(feature);
+            await db.SaveChangesAsync();
+            projectId = project.Id;
+            featureId = feature.Id;
+        }
+
+        var svc = new TaskService(f);
+        var unestimated = await svc.CreateAsync(new TaskCreate(featureId, "Unestimated leaf"), "tester");
+        var sized = await svc.CreateAsync(new TaskCreate(featureId, "Sized leaf", StoryPoints: 5), "tester");
+
+        Assert.Null(unestimated.StoryPoints);
+        Assert.Equal(5, sized.StoryPoints);
+
+        await using var verifyDb = await f.CreateDbContextAsync();
+        var reloaded = await verifyDb.Tasks.AsNoTracking().SingleAsync(t => t.Id == unestimated.Id);
+        Assert.Null(reloaded.StoryPoints);
+
+        var loadedProject = await verifyDb.Projects
+            .Include(p => p.Features).ThenInclude(fe => fe.Tasks)
+            .AsNoTracking()
+            .SingleAsync(p => p.Id == projectId);
+        var velocity = ProjectVelocityCalculator.Calculate(loadedProject, loadedProject.Features, null, new DateOnly(2026, 12, 17));
+        Assert.Equal(8, velocity.TotalPoints); // 3 (baseline) + 5 (explicit)
+        Assert.True(velocity.ByTaskId[unestimated.Id].UsesDefaultBaseline);
+        Assert.False(velocity.ByTaskId[sized.Id].UsesDefaultBaseline);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2)]
+    [InlineData(1001)]
+    public async Task CreateAndUpdate_InvalidStoryPoints_ThrowsValidationException(int badPoints)
+    {
+        using var f = new SqliteTestFactory();
+        int featureId;
+        await using (var db = await f.CreateDbContextAsync())
+        {
+            var project = new Project { Name = "Validation" };
+            var feature = new Feature { Name = "F", Project = project };
+            db.Add(feature);
+            await db.SaveChangesAsync();
+            featureId = feature.Id;
+        }
+
+        var svc = new TaskService(f);
+        await Assert.ThrowsAsync<ValidationException>(
+            () => svc.CreateAsync(new TaskCreate(featureId, "Bad", StoryPoints: badPoints), "tester"));
+
+        var valid = await svc.CreateAsync(new TaskCreate(featureId, "Good", StoryPoints: 3), "tester");
+        await Assert.ThrowsAsync<ValidationException>(
+            () => svc.UpdateAsync(valid.Id, new TaskUpdate(StoryPoints: badPoints), "tester"));
+    }
+
+    [Fact]
+    public void LeafTask_RequiresOwnStoryPoints_AndAllFourChecks()
+    {
+        var task = new TaskItem
+        {
+            Id = 1,
+            FeatureId = 1,
+            Name = "Leaf",
+            Impact = "Cuts latency by 40% for API callers.",
+            Plan = "1. Add cache (AC-1)",
+            StoryPoints = null,
+            AcceptanceCriteria =
+            [
+                new AcceptanceCriterion { Id = 10, TaskItemId = 1, Text = "P95 < 100ms", SortOrder = 0 }
+            ]
+        };
+
+        var unestimated = TaskReadinessEvaluator.Evaluate(task, ReadinessPolicy.Enforce);
+        Assert.False(unestimated.IsReady);
+        Assert.Equal(["effort"], unestimated.Missing);
+        Assert.Equal(1, unestimated.UnmetCount);
+
+        task.StoryPoints = 3;
+        var ready = TaskReadinessEvaluator.Evaluate(task, ReadinessPolicy.Enforce);
+        Assert.True(ready.IsReady);
+        Assert.Empty(ready.Missing);
+        Assert.Equal(0, ready.UnmetCount);
+    }
+
+    [Fact]
+    public void ParentTask_EffortPasses_WhenOwnPointsSet_OrAllChildrenEstimated()
+    {
+        var parent = new TaskItem
+        {
+            Id = 1,
+            FeatureId = 1,
+            Name = "Parent",
+            Impact = "Why",
+            Plan = "How",
+            StoryPoints = null,
+            AcceptanceCriteria = [new AcceptanceCriterion { Id = 1, TaskItemId = 1, Text = "Done", SortOrder = 0 }]
+        };
+        var child1 = new TaskItem { Id = 2, FeatureId = 1, ParentTaskId = 1, Name = "C1", StoryPoints = 3 };
+        var child2 = new TaskItem { Id = 3, FeatureId = 1, ParentTaskId = 1, Name = "C2", StoryPoints = null };
+        var graph = new[] { parent, child1, child2 };
+
+        var partialChildren = TaskReadinessEvaluator.Evaluate(parent, ReadinessPolicy.Enforce, graph);
+        Assert.False(partialChildren.IsReady);
+        Assert.Contains("effort", partialChildren.Missing);
+
+        child2.StoryPoints = 5;
+        var allChildrenSized = TaskReadinessEvaluator.Evaluate(parent, ReadinessPolicy.Enforce, graph);
+        Assert.True(allChildrenSized.IsReady);
+        Assert.Empty(allChildrenSized.Missing);
+
+        child2.StoryPoints = null;
+        parent.StoryPoints = 8;
+        var explicitParentPoints = TaskReadinessEvaluator.Evaluate(parent, ReadinessPolicy.Enforce, graph);
+        Assert.True(explicitParentPoints.IsReady);
+    }
+
+    [Fact]
+    public void Subtask_InheritsImpactPlanAndApproval_RequiresOwnEffortAndCriteria()
+    {
+        var now = new DateTime(2026, 12, 17, 12, 0, 0, DateTimeKind.Utc);
+        var parent = new TaskItem
+        {
+            Id = 10,
+            FeatureId = 1,
+            Name = "Parent",
+            Impact = "Parent impact",
+            Plan = "Parent plan",
+            PlanUpdatedAt = now.AddMinutes(-10),
+            PlanApprovedBy = "Joel Fuller",
+            PlanApprovedAt = now,
+            StoryPoints = 8,
+            AcceptanceCriteria = [new AcceptanceCriterion { Id = 1, TaskItemId = 10, Text = "Parent AC", SortOrder = 0 }]
+        };
+        var subtaskMissingOwn = new TaskItem
+        {
+            Id = 11,
+            FeatureId = 1,
+            ParentTaskId = 10,
+            Name = "Subtask",
+            Impact = null,
+            Plan = null,
+            StoryPoints = null
+        };
+
+        var result = TaskReadinessEvaluator.Evaluate(subtaskMissingOwn, ReadinessPolicy.EnforceWithApproval, [parent, subtaskMissingOwn]);
+        Assert.False(result.IsReady);
+        Assert.Equal(["effort", "acceptance_criteria"], result.Missing);
+        Assert.True(result.IsApproved);
+        Assert.False(result.NeedsApproval);
+        Assert.True(result.Checks.Single(c => c.Key == "impact").InheritedFromParent);
+        Assert.True(result.Checks.Single(c => c.Key == "plan").InheritedFromParent);
+        Assert.True(result.Checks.Single(c => c.Key == "plan_approval").InheritedFromParent);
+
+        subtaskMissingOwn.StoryPoints = 3;
+        subtaskMissingOwn.AcceptanceCriteria.Add(new AcceptanceCriterion { Id = 2, TaskItemId = 11, Text = "Own AC", SortOrder = 0 });
+        var ready = TaskReadinessEvaluator.Evaluate(subtaskMissingOwn, ReadinessPolicy.EnforceWithApproval, [parent, subtaskMissingOwn]);
+        Assert.True(ready.IsReady);
+        Assert.Empty(ready.Missing);
+    }
+
+    [Fact]
+    public void CorruptParentCycle_TerminatesSafelyWithoutStackOverflow()
+    {
+        var a = new TaskItem { Id = 100, FeatureId = 1, ParentTaskId = 101, Name = "A" };
+        var b = new TaskItem { Id = 101, FeatureId = 1, ParentTaskId = 100, Name = "B" };
+
+        var resA = TaskReadinessEvaluator.Evaluate(a, ReadinessPolicy.Enforce, [a, b]);
+        Assert.False(resA.IsReady);
+        Assert.Equal(4, resA.UnmetCount);
+    }
+
+    [Fact]
+    public void NumberCriteria_AndParsePlanCriterionRefs_HandleOrderingAndInvalidCodes()
+    {
+        var criteria = new[]
+        {
+            new AcceptanceCriterion { Id = 20, Text = "Second", SortOrder = 2 },
+            new AcceptanceCriterion { Id = 10, Text = "First", SortOrder = 1 },
+            new AcceptanceCriterion { Id = 15, Text = "Tie-break lower id", SortOrder = 2 }
+        };
+
+        var numbered = TaskReadinessEvaluator.NumberCriteria(criteria);
+        Assert.Equal(["AC-1", "AC-2", "AC-3"], numbered.Select(n => n.Code).ToArray());
+        Assert.Equal([10, 15, 20], numbered.Select(n => n.Criterion.Id).ToArray());
+
+        var (refs, invalid) = TaskReadinessEvaluator.ParsePlanCriterionRefs(
+            "Step 1 covers ac-1 and AC-2; Step 2 breaks AC-0 and AC-9.", criteria.Length);
+        Assert.Equal(["AC-1", "AC-2", "AC-0", "AC-9"], refs);
+        Assert.Equal(["AC-0", "AC-9"], invalid);
+    }
+
+    [Fact]
+    public void EvaluatePlanDrift_FlagsStaleCompletedCriteria_AndVerificationBeforePlanUpdate_WithoutFalsePositives()
+    {
+        var t0 = new DateTime(2026, 12, 17, 10, 0, 0, DateTimeKind.Utc);
+        var ac1 = new AcceptanceCriterion { Id = 1, TaskItemId = 1, Text = "AC one", Completed = false, SortOrder = 0, CreatedAt = t0, UpdatedAt = t0 };
+        var ac2 = new AcceptanceCriterion { Id = 2, TaskItemId = 1, Text = "AC two", Completed = false, SortOrder = 1, CreatedAt = t0, UpdatedAt = t0 };
+        var task = new TaskItem
+        {
+            Id = 1,
+            FeatureId = 1,
+            Name = "Drift test",
+            Impact = "High",
+            Plan = "Cover AC-1 and AC-2",
+            PlanUpdatedAt = t0.AddMinutes(5),
+            StoryPoints = 3,
+            AcceptanceCriteria = [ac1, ac2]
+        };
+
+        // Initial authoring with uncompleted criteria must NOT report false-positive drift.
+        var initial = TaskReadinessEvaluator.Evaluate(task, ReadinessPolicy.Warn);
+        Assert.False(initial.PlanDrift.IsStale);
+        Assert.Empty(initial.PlanDrift.StaleCompletedCriterionIds);
+        Assert.False(initial.PlanDrift.VerificationBeforePlanUpdate);
+        Assert.Empty(initial.PlanDrift.InvalidCriterionRefs);
+
+        // Complete AC-1, log a verification comment, then edit ac2 later, then update Plan after both.
+        ac1.Completed = true;
+        ac1.UpdatedAt = t0.AddMinutes(10);
+        task.Comments.Add(new TaskComment { Id = 9, TaskItemId = 1, Type = CommentType.Verification, Text = "Verified", CreatedAt = t0.AddMinutes(12) });
+        ac2.UpdatedAt = t0.AddMinutes(30); // Later unrelated edit on AC-2 must NOT hide stale AC-1!
+        task.Plan = "Revised plan covering AC-1, AC-2, and AC-5";
+        task.PlanUpdatedAt = t0.AddMinutes(20);
+
+        var drifted = TaskReadinessEvaluator.Evaluate(task, ReadinessPolicy.Warn);
+        Assert.True(drifted.PlanDrift.IsStale);
+        Assert.Equal([1], drifted.PlanDrift.StaleCompletedCriterionIds);
+        Assert.True(drifted.PlanDrift.VerificationBeforePlanUpdate);
+        Assert.Equal(["AC-5"], drifted.PlanDrift.InvalidCriterionRefs);
+    }
+
+    [Fact]
+    public void EnforceWithApproval_ChecksPlanApprovedAtAgainstPlanUpdatedAt()
+    {
+        var t0 = new DateTime(2026, 12, 17, 10, 0, 0, DateTimeKind.Utc);
+        var task = new TaskItem
+        {
+            Id = 1,
+            FeatureId = 1,
+            Name = "Approval test",
+            Impact = "High",
+            Plan = "Step 1",
+            PlanUpdatedAt = t0,
+            StoryPoints = 5,
+            AcceptanceCriteria = [new AcceptanceCriterion { Id = 1, TaskItemId = 1, Text = "Works", SortOrder = 0 }]
+        };
+
+        var unapproved = TaskReadinessEvaluator.Evaluate(task, ReadinessPolicy.EnforceWithApproval);
+        Assert.False(unapproved.IsReady);
+        Assert.False(unapproved.IsApproved);
+        Assert.True(unapproved.NeedsApproval);
+        Assert.Equal(["plan_approval"], unapproved.Missing);
+
+        task.PlanApprovedBy = "Reviewer";
+        task.PlanApprovedAt = t0.AddMinutes(1);
+        var approved = TaskReadinessEvaluator.Evaluate(task, ReadinessPolicy.EnforceWithApproval);
+        Assert.True(approved.IsReady);
+        Assert.True(approved.IsApproved);
+        Assert.False(approved.NeedsApproval);
+        Assert.Empty(approved.Missing);
+
+        task.PlanUpdatedAt = t0.AddMinutes(2);
+        var staleApproval = TaskReadinessEvaluator.Evaluate(task, ReadinessPolicy.EnforceWithApproval);
+        Assert.False(staleApproval.IsReady);
+        Assert.False(staleApproval.IsApproved);
+        Assert.True(staleApproval.NeedsApproval);
+        Assert.Equal(["plan_approval"], staleApproval.Missing);
+    }
+}

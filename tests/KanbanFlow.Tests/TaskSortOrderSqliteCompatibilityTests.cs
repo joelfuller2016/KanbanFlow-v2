@@ -112,6 +112,7 @@ public sealed class TaskSortOrderSqliteCompatibilityTests
             Description TEXT NULL,
             Goals TEXT NULL,
             Readme TEXT NULL,
+            ReadinessPolicy INTEGER NOT NULL DEFAULT 0,
             CreatedAt TEXT NOT NULL,
             UpdatedAt TEXT NOT NULL
         );
@@ -134,6 +135,11 @@ public sealed class TaskSortOrderSqliteCompatibilityTests
             Name TEXT NOT NULL,
             ExecutiveSummary TEXT NULL,
             Description TEXT NULL,
+            Impact TEXT NULL,
+            Plan TEXT NULL,
+            PlanUpdatedAt TEXT NULL,
+            PlanApprovedBy TEXT NULL,
+            PlanApprovedAt TEXT NULL,
             Status INTEGER NOT NULL,
             Priority INTEGER NOT NULL,
             Assignee TEXT NULL,
