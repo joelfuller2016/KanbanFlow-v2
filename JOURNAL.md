@@ -51,6 +51,15 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+- 2026-12-17 17:23Z — **Scheduled PR monitor run (routine `pr-monitor-automerge-kanbanflow`).**
+  - **Open PRs:** #652 (KF-34: Add Impact, Effort visibility, Plan-to-Criteria linkage & Definition-of-Ready gate); `mergeable_state: blocked` — not merge-ready.
+  - **Build gate:** Down — .NET 10.0 SDK unavailable (network policy blocks dotnet-install.sh). No merges possible.
+  - **Phase 1 (merge-ready):** Skipped — PR not ready (blocked) and build gate down.
+  - **Phase 2 (comment work):** 3 unresolved threads from `chatgpt-codex-connector[bot]` on PR #652:
+    - **P1 fixed** (`RequestPlanEditor.razor`): `EditableTask` lacked `Impact`, `StoryPoints`, `Plan`; `LoadSaved()` and `Save()` silently dropped them. Added the three fields; committed `83a1f57`; pushed to `feat/kf-34-impact-plan-readiness`; thread resolved.
+    - **P2a deferred** (`WorkspaceService.TaskSnapshot.StateHash`): Plan not included in evidence hash. Real issue, but requires a new V3 hash prefix to avoid invalidating live evidence — scoped beyond this PR. Replied with reasoning; thread resolved.
+    - **P2b deferred** (`TaskService.ApprovePlanAsync` TOCTOU): Approval doesn't check for concurrent plan edits. Real issue, but requires signature changes across service/REST/MCP/UI — scoped beyond this PR. Replied with reasoning; thread resolved.
+  - **Master:** at `1869b7a` (up-to-date with origin).
 - 2026-12-17 16:23Z — **Scheduled PR monitor run (routine `pr-monitor-automerge-kanbanflow`).**
   - **Open PRs:** None. `gh api repos/joelfuller2016/KanbanFlow-v2/pulls?state=open` returned `[]`.
   - **Build gate:** Down — `builds.dotnet.microsoft.com` blocked by network policy (HTTP 403); .NET 10.0 SDK could not be installed. No merges possible even if PRs existed.
