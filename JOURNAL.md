@@ -51,6 +51,12 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+- 2026-12-18 06:23Z — **Scheduled PR monitor run (routine `pr-monitor-automerge-kanbanflow`).**
+  - **Open PRs:** #652 (KF-34: Add Impact, Effort visibility, Plan-to-Criteria linkage & Definition-of-Ready gate); isDraft=false, mergeable=MERGEABLE; reviewDecision=null; head `83a1f57`.
+  - **Build gate:** Down — `builds.dotnet.microsoft.com` blocked by network policy (HTTP 403); .NET 10.0 SDK unavailable. No merges possible.
+  - **Phase 1 (merge-ready):** Skipped — build gate down.
+  - **Phase 2 (comment work):** No action needed — all 3 threads from previous run remain resolved; no new bot reviews since `2026-12-17T17:13Z`; `coderabbit` check run: skipped.
+  - **Master:** at `4f6b590` (up-to-date with origin).
 - 2026-12-17 17:23Z — **Scheduled PR monitor run (routine `pr-monitor-automerge-kanbanflow`).**
   - **Open PRs:** #652 (KF-34: Add Impact, Effort visibility, Plan-to-Criteria linkage & Definition-of-Ready gate); `mergeable_state: blocked` — not merge-ready.
   - **Build gate:** Down — .NET 10.0 SDK unavailable (network policy blocks dotnet-install.sh). No merges possible.
