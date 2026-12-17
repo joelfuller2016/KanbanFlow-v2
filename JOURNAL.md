@@ -51,6 +51,10 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+- 2026-12-17 03:23Z — **Scheduled PR monitor run (routine `pr-monitor-automerge-kanbanflow`).**
+  - **Open PRs:** None. `gh api repos/joelfuller2016/KanbanFlow-v2/pulls?state=open` returned `[]`.
+  - **Build gate:** Down — `builds.dotnet.microsoft.com` blocked by network policy (HTTP 403); .NET 10.0 SDK could not be installed. No merges possible even if PRs existed.
+  - **Action taken:** No merges, no comment work (no PRs). Master at `7f1db53` (up-to-date with origin).
 - 2026-12-17 02:23Z — **Scheduled PR monitor run (routine `pr-monitor-automerge-kanbanflow`).**
   - **Open PRs:** None. `gh api repos/joelfuller2016/KanbanFlow-v2/pulls?state=open` returned `[]`.
   - **Build gate:** Down — .NET 10.0 SDK not found in PATH; installation blocked by network policy. No merges possible even if PRs existed.
