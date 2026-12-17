@@ -51,6 +51,13 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+- 2026-12-17 20:23Z — **Scheduled PR monitor run (routine `pr-monitor-automerge-kanbanflow`).**
+  - **Open PRs:** #652 (KF-34: Add Impact, Effort visibility, Plan-to-Criteria linkage & Definition-of-Ready gate); isDraft=false, mergeable=unknown, reviewDecision=null; head `83a1f573`.
+  - **Build gate:** Down — `builds.dotnet.microsoft.com` blocked by network policy (HTTP 403); .NET 10.0 SDK unavailable. No merges possible.
+  - **Phase 1 (merge-ready):** Skipped — build gate down and mergeable=unknown.
+  - **Phase 2 (comment work):** No action needed — all 3 threads still resolved (no new bot reviews since `2026-12-17T17:13Z`); CodeRabbit check run: skipped.
+  - **Note:** Previous sessions wrote journal commits to detached HEAD (never pushed); fast-forwarded master from `be2a095` to `cbcf695` (24 journal commits) before this entry.
+  - **Master:** fast-forwarded to `cbcf695`; pushed to origin.
 - 2026-12-17 19:23Z — **Scheduled PR monitor run (routine `pr-monitor-automerge-kanbanflow`).**
   - **Open PRs:** #652 (KF-34: Add Impact, Effort visibility, Plan-to-Criteria linkage & Definition-of-Ready gate); isDraft=false, mergeable=null (undetermined), reviewDecision=null; head `83a1f57`.
   - **Build gate:** Down — `builds.dotnet.microsoft.com` blocked by network policy (HTTP 403); .NET 10.0 SDK unavailable. No merges possible.
