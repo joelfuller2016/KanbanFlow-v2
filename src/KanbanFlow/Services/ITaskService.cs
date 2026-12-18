@@ -307,7 +307,9 @@ public sealed record TaskCreate(
     int? ParentTaskId = null,
     int? StoryPoints = null,
     DateTime? CompletedAt = null,
-    string? ExecutiveSummary = null);
+    string? ExecutiveSummary = null,
+    string? SystemMapViewSlug = null,
+    string? SystemMapNodeId = null);
 
 /// <summary>
 /// Update payload for <see cref="ITaskService.UpdateAsync"/>. Optional fields are
@@ -329,4 +331,7 @@ public sealed record TaskUpdate(
     bool ClearStoryPoints = false,
     DateTime? CompletedAt = null,
     string? ExecutiveSummary = null,
-    bool ClearExecutiveSummary = false);
+    bool ClearExecutiveSummary = false,
+    string? SystemMapViewSlug = null,
+    string? SystemMapNodeId = null,
+    bool ClearSystemMapLink = false);

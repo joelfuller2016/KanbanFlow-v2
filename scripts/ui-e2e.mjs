@@ -22,6 +22,7 @@ import { verifyIdeaPriorityCanBeCleared } from "./idea-clear-priority.browser.mj
 import { verifyTaskExecutiveSummary } from "./task-executive-summary.browser.mjs";
 import { verifyHomeCompanyCards } from "./home-company-cards.browser.mjs";
 import { verifyTaskAssignmentAndActiveWork } from "./task-assignments-active-work.browser.mjs";
+import { verifySystemMapNavigationAndLinking } from "./system-map-nav.browser.mjs";
 import { spawn, spawnSync, execSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
@@ -1023,6 +1024,8 @@ async function main() {
       () => verifyHomeCompanyCards(page, api, clickUntil));
     await test("Task assignment, active claim badges, Active Work panel, and Fleet query API/MCP (KF-22)",
       () => verifyTaskAssignmentAndActiveWork(page, api, clickUntil, nativeMcpTool));
+    await test("Left-nav System Map integration, task-to-node linking, card jump badge, and embed postMessage (KF-36)",
+      () => verifySystemMapNavigationAndLinking(page, api, clickUntil));
 
     // ── Scenario A: create a project through the Home "New Project" modal ──
     const modalProjectName = `E2E Modal ${stamp}`;

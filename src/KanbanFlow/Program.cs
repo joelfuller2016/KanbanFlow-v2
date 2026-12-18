@@ -238,6 +238,7 @@ using (var scope = app.Services.CreateScope())
     SchemaPatcher.EnsureEstimationAndVelocitySchema(db);
     SchemaPatcher.EnsureCalendarScheduleSchema(db);
     SchemaPatcher.EnsureTaskExecutiveSummaryColumn(db);
+    SchemaPatcher.EnsureTaskSystemMapColumns(db);
     IdeaWorkspaceSchema.EnsureTables(db);
     SeedData.Initialize(db);
 }

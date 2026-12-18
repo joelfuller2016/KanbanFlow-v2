@@ -59,6 +59,21 @@
                               TestId="@($"board-card-{Task.Id}-github-link")" />
         </div>
 
+        @if (!string.IsNullOrWhiteSpace(Task.SystemMapNodeId))
+        {
+            <div class="d-flex flex-wrap align-items-center gap-1 mt-1 board-card-sysmap-row">
+                <button type="button"
+                        class="badge rounded-pill border board-card-sysmap-badge text-truncate"
+                        data-testid="board-card-@Task.Id-system-map"
+                        title="@($"Open System Map node: {(string.IsNullOrWhiteSpace(Task.SystemMapViewSlug) ? Task.SystemMapNodeId : $"{Task.SystemMapViewSlug}/{Task.SystemMapNodeId}")}")"
+                        @onclick="OpenSystemMapNodeAsync"
+                        @onclick:stopPropagation="true"
+                        @onkeydown:stopPropagation="true">
+                    Map: @Task.SystemMapNodeId
+                </button>
+            </div>
+        }
+
         @* -- The reveal (hover / focus-within) -------------------------------------------------
            Hover or keyboard focus exposes the full title and a body preview. Direct child of
            `.card-body` so `.board-card:hover > .card-body > .board-card-reveal` stays exact. *@
@@ -122,6 +137,7 @@
     [Parameter] public TimeSpan ClaimTtl { get; set; } = ClaimPolicy.DefaultTtl;
     [Parameter] public EventCallback<TaskItem> OnToggleTaskDone { get; set; }
     [Parameter] public EventCallback<TaskItem> OnOpenTaskDetail { get; set; }
+    [Parameter] public EventCallback<(string? ViewSlug, string? NodeId)> OnOpenSystemMapNode { get; set; }
 
     private string ResolvedPhaseColor => string.IsNullOrWhiteSpace(PhaseColor) ? TaskVisuals.DefaultPhaseColor : PhaseColor;
     private bool IsDone => Task.Status == WorkStatus.Done;
@@ -148,5 +164,12 @@
         parsedOnce = true;
         Excerpt = MirroredDescription.Excerpt(Task.Description);
         HasReveal = !string.IsNullOrWhiteSpace(Excerpt);
+    }
+
+    private System.Threading.Tasks.Task OpenSystemMapNodeAsync()
+    {
+        if (string.IsNullOrWhiteSpace(Task.SystemMapNodeId))
+            return System.Threading.Tasks.Task.CompletedTask;
+        return OnOpenSystemMapNode.InvokeAsync((Task.SystemMapViewSlug, Task.SystemMapNodeId));
     }
 }

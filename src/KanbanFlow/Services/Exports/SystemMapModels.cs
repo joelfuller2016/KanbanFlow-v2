@@ -17,6 +17,15 @@ public sealed record SystemMapData
     [JsonPropertyName("nodeH")]
     public double NodeH { get; init; } = 66;
 
+    [JsonPropertyName("title")]
+    public string? Title { get; init; }
+
+    [JsonPropertyName("defaultViewSlug")]
+    public string? DefaultViewSlug { get; init; }
+
+    [JsonPropertyName("viewOrder")]
+    public List<SystemMapView> ViewOrder { get; init; } = [];
+
     [JsonPropertyName("views")]
     public Dictionary<string, SystemMapView> Views { get; init; } = new(StringComparer.OrdinalIgnoreCase);
 }
@@ -34,6 +43,12 @@ public sealed record SystemMapView
 {
     [JsonPropertyName("id")]
     public string Id { get; init; } = string.Empty;
+
+    [JsonPropertyName("title")]
+    public string? Title { get; init; }
+
+    [JsonPropertyName("tabLabel")]
+    public string? TabLabel { get; init; }
 
     [JsonPropertyName("edgeFlow")]
     public string? EdgeFlow { get; init; }

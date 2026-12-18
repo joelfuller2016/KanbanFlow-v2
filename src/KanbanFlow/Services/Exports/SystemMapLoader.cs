@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using KanbanFlow.Models;
 using KanbanFlow.Services.ExternalSync;
 using Microsoft.Extensions.Configuration;
 
@@ -262,6 +263,92 @@ public sealed class SystemMapLoader(
         {
             return new StudioDiscoveryResult(false, baseUrl, [], ex.Message);
         }
+    }
+
+    public async Task<StudioCatalogResult> LoadNodeCatalogAsync(Project project, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+
+        var slug = string.IsNullOrWhiteSpace(project.SystemMapSlug) ? null : project.SystemMapSlug.Trim();
+        var studioBaseUrl = SystemMapSourceHelper.ResolveEffectiveStudioUrl(project.SystemMapStudioUrl, _configuration);
+        SystemMapData? data = null;
+        string? loadError = null;
+
+        if (!string.IsNullOrWhiteSpace(slug) && !string.IsNullOrWhiteSpace(studioBaseUrl))
+        {
+            var bundleUri = SystemMapSourceHelper.BuildStudioBundleUri(studioBaseUrl, slug);
+            try
+            {
+                var raw = await FetchRemoteTextAsync(bundleUri, ct);
+                data = JsonSerializer.Deserialize<SystemMapData>(raw, JsonOptions);
+                if (data is null)
+                    loadError = "System Map Studio returned an empty bundle.";
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                loadError = $"Could not load system '{slug}' from System Map Studio ({studioBaseUrl}): {ex.Message}";
+            }
+        }
+        else if (!string.IsNullOrWhiteSpace(project.SystemMapSourcePath) || !string.IsNullOrWhiteSpace(project.LocalDocsRootPath))
+        {
+            var config = new SystemMapSourceConfig(
+                project.Id,
+                project.SystemMapStudioUrl,
+                project.SystemMapSlug,
+                project.SystemMapSourcePath,
+                project.LocalDocsRootPath);
+            var (resolvedData, availability) = await LoadResolvedAsync(config, ct);
+            data = resolvedData;
+            if (data is null)
+                loadError = availability.DiagnosticError ?? "System map data is unavailable.";
+        }
+        else
+        {
+            return new StudioCatalogResult(false, slug, null, null, [], "System Map is not configured for this project.");
+        }
+
+        if (data is null)
+            return new StudioCatalogResult(false, slug, null, null, [], loadError ?? "Unable to load System Map catalog.");
+
+        var orderedViews = data.ViewOrder.Count > 0
+            ? data.ViewOrder
+            : data.Views.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase).Select(kv =>
+                string.IsNullOrWhiteSpace(kv.Value.Id) ? kv.Value with { Id = kv.Key } : kv.Value).ToList();
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var options = new List<StudioNodeOption>();
+        foreach (var view in orderedViews)
+        {
+            var viewSlug = string.IsNullOrWhiteSpace(view.Id) ? "overview" : view.Id.Trim();
+            var viewTitle = !string.IsNullOrWhiteSpace(view.TabLabel)
+                ? view.TabLabel.Trim()
+                : (!string.IsNullOrWhiteSpace(view.Title) ? view.Title.Trim() : viewSlug);
+
+            foreach (var node in view.Nodes)
+            {
+                if (string.IsNullOrWhiteSpace(node.Id))
+                    continue;
+                var key = $"{viewSlug}\u001f{node.Id}";
+                if (!seen.Add(key))
+                    continue;
+
+                options.Add(new StudioNodeOption(
+                    viewSlug,
+                    viewTitle,
+                    node.Id,
+                    string.IsNullOrWhiteSpace(node.Title) ? node.Id : node.Title,
+                    node.Sub ?? string.Empty,
+                    node.Zone ?? string.Empty,
+                    node.Type ?? string.Empty,
+                    node.Status ?? string.Empty));
+            }
+        }
+
+        var defaultView = !string.IsNullOrWhiteSpace(data.DefaultViewSlug)
+            ? data.DefaultViewSlug
+            : orderedViews.FirstOrDefault()?.Id;
+
+        return new StudioCatalogResult(true, slug, data.Title, defaultView, options, null);
     }
 
     public async Task<(SystemMapData? Data, SystemMapAvailability Availability)> LoadResolvedAsync(

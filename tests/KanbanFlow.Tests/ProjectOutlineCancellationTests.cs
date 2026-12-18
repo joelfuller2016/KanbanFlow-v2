@@ -11,6 +11,7 @@ using KanbanFlow.Services.Workflows;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.HtmlRendering.Infrastructure;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.JSInterop;
@@ -312,6 +313,7 @@ public sealed class ProjectOutlineCancellationTests
             .AddSingleton<IProjectSyncService>(new DummyProjectSyncService())
             .AddSingleton<IHttpClientFactory>(new DummyHttpClientFactory())
             .AddSingleton<IMarkdownRenderer, MarkdownRenderer>()
+            .AddSingleton<IConfiguration>(new ConfigurationBuilder().Build())
             .AddSingleton<SystemMapLoader>()
             .AddSingleton<ProjectPlanReportBuilder>()
             .AddSingleton<IHeadlessPdfRenderer, HeadlessBrowserPdfRenderer>()
