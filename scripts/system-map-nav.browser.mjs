@@ -222,7 +222,7 @@ export async function verifySystemMapNavigationAndLinking(page, api, clickUntil)
 
     const initialSrc = await page.getByTestId("project-system-map-iframe").getAttribute("src");
     assert.ok(initialSrc?.startsWith(`${mockStudio.url}/?embed=1`), `Unexpected embed src: ${initialSrc}`);
-    assert.ok(initialSrc?.includes("#sys=demo-sys"), `Expected #sys=demo-sys in iframe src: ${initialSrc}`);
+    assert.ok(initialSrc?.includes("#/demo-sys"), `Expected #/demo-sys in iframe src: ${initialSrc}`);
 
     // 2. Switch back to Board, link task to overview / api-svc in TaskDetailPanel, reload and verify persistence
     await clickUntil(
@@ -262,7 +262,7 @@ export async function verifySystemMapNavigationAndLinking(page, api, clickUntil)
 
     const focusedSrc = await page.getByTestId("project-system-map-iframe").getAttribute("src");
     assert.ok(
-      focusedSrc?.includes("#sys=demo-sys&view=overview&node=api-svc"),
+      focusedSrc?.includes("#/demo-sys/overview?node=api-svc"),
       `Expected focused hash in iframe src, got: ${focusedSrc}`,
     );
 

@@ -371,14 +371,19 @@ public static partial class SystemMapSourceHelper
     public static Uri BuildStudioSystemsListUri(string studioBaseUrl)
         => new($"{studioBaseUrl.TrimEnd('/')}/api/systems", UriKind.Absolute);
 
+    private static string BuildStudioHashFragment(string slug, string? viewSlug, string? nodeId)
+    {
+        var hash = $"/{Uri.EscapeDataString(slug.Trim())}";
+        if (!string.IsNullOrWhiteSpace(viewSlug))
+            hash += $"/{Uri.EscapeDataString(viewSlug.Trim())}";
+        if (!string.IsNullOrWhiteSpace(nodeId))
+            hash += $"?node={Uri.EscapeDataString(nodeId.Trim())}";
+        return hash;
+    }
+
     public static Uri BuildStudioOpenUri(string studioBaseUrl, string slug, string? viewSlug = null, string? nodeId = null)
     {
-        var hash = $"sys={Uri.EscapeDataString(slug.Trim())}";
-        if (!string.IsNullOrWhiteSpace(viewSlug))
-            hash += $"&view={Uri.EscapeDataString(viewSlug.Trim())}";
-        if (!string.IsNullOrWhiteSpace(nodeId))
-            hash += $"&node={Uri.EscapeDataString(nodeId.Trim())}";
-
+        var hash = BuildStudioHashFragment(slug, viewSlug, nodeId);
         return new Uri($"{studioBaseUrl.TrimEnd('/')}/#{hash}", UriKind.Absolute);
     }
 
@@ -396,12 +401,7 @@ public static partial class SystemMapSourceHelper
         if (!string.IsNullOrWhiteSpace(kanbanOrigin))
             queryParams.Add($"kfOrigin={Uri.EscapeDataString(kanbanOrigin.Trim())}");
 
-        var hash = $"sys={Uri.EscapeDataString(slug.Trim())}";
-        if (!string.IsNullOrWhiteSpace(viewSlug))
-            hash += $"&view={Uri.EscapeDataString(viewSlug.Trim())}";
-        if (!string.IsNullOrWhiteSpace(nodeId))
-            hash += $"&node={Uri.EscapeDataString(nodeId.Trim())}";
-
+        var hash = BuildStudioHashFragment(slug, viewSlug, nodeId);
         return new Uri($"{studioBaseUrl.TrimEnd('/')}/?{string.Join("&", queryParams)}#{hash}", UriKind.Absolute);
     }
 

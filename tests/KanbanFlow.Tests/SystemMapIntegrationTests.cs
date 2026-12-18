@@ -80,7 +80,7 @@ public sealed class SystemMapIntegrationTests
         Assert.Equal("http://127.0.0.1:5131", SystemMapSourceHelper.ResolveBrowserStudioUrl("http://127.0.0.1:5131/", config));
 
         var openUri = SystemMapSourceHelper.BuildStudioOpenUri("http://127.0.0.1:5131/", "demo-sys", "overview", "api-svc");
-        Assert.Equal("http://127.0.0.1:5131/#sys=demo-sys&view=overview&node=api-svc", openUri.ToString());
+        Assert.Equal("http://127.0.0.1:5131/#/demo-sys/overview?node=api-svc", openUri.ToString());
 
         var embedUri = SystemMapSourceHelper.BuildStudioEmbedUri(
             "http://127.0.0.1:5131",
@@ -90,7 +90,7 @@ public sealed class SystemMapIntegrationTests
             kanbanProjectId: 7,
             kanbanOrigin: "http://127.0.0.1:5124");
         Assert.Equal(
-            "http://127.0.0.1:5131/?embed=1&kfProject=7&kfOrigin=http%3A%2F%2F127.0.0.1%3A5124#sys=demo-sys&view=overview&node=api-svc",
+            "http://127.0.0.1:5131/?embed=1&kfProject=7&kfOrigin=http%3A%2F%2F127.0.0.1%3A5124#/demo-sys/overview?node=api-svc",
             embedUri.ToString());
     }
 
