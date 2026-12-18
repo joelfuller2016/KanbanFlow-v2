@@ -131,6 +131,10 @@ public static class SystemMapSvgRenderer
     {
         ArgumentNullException.ThrowIfNull(data);
         if (!data.Views.TryGetValue(viewKey, out var view))
+        {
+            view = data.ViewOrder.FirstOrDefault(v => string.Equals(v.Id, viewKey, StringComparison.OrdinalIgnoreCase));
+        }
+        if (view is null)
             return null;
 
         var nodeW = data.NodeW > 0 ? data.NodeW : 244;

@@ -319,6 +319,159 @@ public sealed class SystemMapIntegrationTests
         Assert.Equal("Overview", catalog.Nodes[0].ViewTitle);
     }
 
+    [Fact]
+    public async Task ExportPipeline_SupportsGenericStudioDiagrams_WithoutEnvsqlOrDbMigration()
+    {
+        using var factory = new SqliteTestFactory();
+        int projectId;
+        await using (var db = factory.CreateDbContext())
+        {
+            var project = new Project
+            {
+                Name = "KanbanFlow Architecture Preview",
+                RepositoryName = "joelfuller2016/KanbanFlow-v2",
+                RepositoryUrl = "https://github.com/joelfuller2016/KanbanFlow-v2",
+                SystemMapSlug = "kanbanflow-v2"
+            };
+            db.Projects.Add(project);
+            await db.SaveChangesAsync();
+            projectId = project.Id;
+
+            var feature = new Feature { ProjectId = projectId, Name = "Architecture" };
+            db.Features.Add(feature);
+            await db.SaveChangesAsync();
+
+            db.Tasks.Add(new TaskItem
+            {
+                FeatureId = feature.Id,
+                Name = "Verify generic diagram export",
+                Status = WorkStatus.Review,
+                Priority = TaskPriority.High,
+                SystemMapViewSlug = "network-topology",
+                SystemMapNodeId = "blazor-server-ui",
+                SortOrder = 100
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
+        builder.Logging.ClearProviders();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        await using var stubApp = builder.Build();
+        stubApp.MapGet("/api/systems/{slug}/bundle", (string slug) => new
+        {
+            slug,
+            title = "KanbanFlow-v2 Platform Architecture & Network",
+            defaultViewSlug = "network-topology",
+            nodeW = 244,
+            nodeH = 66,
+            viewOrder = new object[]
+            {
+                new
+                {
+                    id = "network-topology",
+                    title = "Network & Runtime Topology",
+                    tabLabel = "Network Topology",
+                    viewKind = "graph",
+                    hintText = "Inspect runtime surfaces and local daemons.",
+                    worldW = 900,
+                    worldH = 400,
+                    zones = new[] { new { id = "app", x = 10, y = 10, w = 320, h = 180, accent = "#10b981", title = "App Surfaces", sub = "Blazor & API" } },
+                    nodes = new[] { new { id = "blazor-server-ui", zone = "app", x = 24, y = 50, title = "Blazor Server UI", sub = "SignalR", type = "Frontend", status = "Live", summary = "Interactive Blazor UI." } },
+                    edges = Array.Empty<object>()
+                },
+                new
+                {
+                    id = "entity-model",
+                    title = "SQLite & EF Core 10 Entity Model",
+                    tabLabel = "Entity Model",
+                    viewKind = "graph",
+                    hintText = "Inspect SQLite tables and FKs.",
+                    worldW = 900,
+                    worldH = 400,
+                    zones = new[] { new { id = "db", x = 10, y = 10, w = 320, h = 180, accent = "#a855f7", title = "Core Tables", sub = "SQLite" } },
+                    nodes = new[] { new { id = "tbl-tasks", zone = "db", x = 24, y = 50, title = "Tasks (TaskItem)", sub = "SQLite table", type = "Table", status = "Live", summary = "Primary work items." } },
+                    edges = Array.Empty<object>()
+                },
+                new
+                {
+                    id = "service-directory",
+                    title = "Host & Endpoint Service Directory",
+                    tabLabel = "Service Directory",
+                    viewKind = "directory",
+                    hintText = "Directory view",
+                    worldW = 900,
+                    worldH = 400,
+                    zones = Array.Empty<object>(),
+                    nodes = Array.Empty<object>(),
+                    edges = Array.Empty<object>()
+                }
+            }
+        });
+        await stubApp.StartAsync();
+
+        var studioUrl = stubApp.Urls.Single();
+        await using (var db = factory.CreateDbContext())
+        {
+            var project = await db.Projects.FindAsync(projectId);
+            project!.SystemMapStudioUrl = studioUrl;
+            await db.SaveChangesAsync();
+        }
+
+        var loader = new SystemMapLoader(httpClientFactory: new StubHttpClientFactory());
+        var (_, availability) = await loader.LoadResolvedAsync(new SystemMapSourceConfig(projectId, studioUrl, "kanbanflow-v2", null, null));
+        Assert.True(availability.Available);
+        Assert.Null(availability.DiagnosticError);
+        Assert.Equal("network-topology", availability.MainDiagramViewKey);
+        Assert.Equal("Network & Runtime Topology", availability.MainDiagramTitle);
+        Assert.Equal("entity-model", availability.SecondaryDiagramViewKey);
+        Assert.Equal("SQLite & EF Core 10 Entity Model", availability.SecondaryDiagramTitle);
+
+        var exportService = new ProjectPlanExportService(
+            factory,
+            loader,
+            new ProjectPlanReportBuilder(new MarkdownRenderer()),
+            new NoopPdfRenderer());
+
+        var caps = await exportService.GetCapabilitiesAsync(projectId);
+        Assert.NotNull(caps);
+        Assert.True(caps!.HasSystemMap);
+        Assert.Null(caps.SystemMapError);
+        Assert.Equal(1, caps.MainDiagramNodes);
+        Assert.Equal(1, caps.DbMigrationNodes);
+        Assert.Equal("Network & Runtime Topology", caps.MainDiagramTitle);
+        Assert.Equal("SQLite & EF Core 10 Entity Model", caps.SecondaryDiagramTitle);
+
+        var exportResult = await exportService.ExportAsync(
+            projectId,
+            new ProjectPlanExportOptions
+            {
+                DetailLevel = "executive",
+                IncludeSystemMapping = true,
+                IncludeMainDiagram = true,
+                IncludeDbMigrationDiagram = true,
+                IncludeDiagramLegends = true
+            },
+            generatePdf: false);
+
+        Assert.NotNull(exportResult);
+        Assert.Contains("Network &amp; Runtime Topology", exportResult!.HtmlContent, StringComparison.Ordinal);
+        Assert.Contains("SQLite &amp; EF Core 10 Entity Model", exportResult.HtmlContent, StringComparison.Ordinal);
+        Assert.Contains("data-testid=\"report-diagram-network-topology\"", exportResult.HtmlContent, StringComparison.Ordinal);
+        Assert.Contains("data-testid=\"report-diagram-entity-model\"", exportResult.HtmlContent, StringComparison.Ordinal);
+        Assert.Contains("data-testid=\"legend-network-topology-1\"", exportResult.HtmlContent, StringComparison.Ordinal);
+        Assert.Contains("data-testid=\"legend-entity-model-1\"", exportResult.HtmlContent, StringComparison.Ordinal);
+        Assert.DoesNotContain("service-directory", exportResult.HtmlContent, StringComparison.Ordinal);
+    }
+
+    private sealed class NoopPdfRenderer : IHeadlessPdfRenderer
+    {
+        public (bool Available, string? EngineName) DetectBrowserEngine() => (false, null);
+
+        public Task<byte[]> RenderHtmlToPdfAsync(string htmlContent, CancellationToken ct = default)
+            => throw new NotSupportedException();
+    }
+
     private static int SeedFeature(SqliteTestFactory factory)
     {
         using var db = factory.CreateDbContext();

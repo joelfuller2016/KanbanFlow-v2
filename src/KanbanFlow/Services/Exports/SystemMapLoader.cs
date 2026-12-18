@@ -374,20 +374,18 @@ public sealed class SystemMapLoader(
                 {
                     var raw = await FetchRemoteTextAsync(bundleUri, ct);
                     var data = ParseContent(raw, bundleUri.ToString());
-                    var (mainCount, migCount) = CountRelevantNodes(data);
-                    if (mainCount > 0 || migCount > 0)
+                    if (TryBuildAvailability(
+                        data,
+                        bundleUri.ToString(),
+                        sourceKind: "studio",
+                        sourceDisplay: $"System Map Studio ({slug})",
+                        fallbackDiagnostic: null,
+                        out var studioAvail))
                     {
-                        return (data, new SystemMapAvailability(
-                            true,
-                            bundleUri.ToString(),
-                            mainCount,
-                            migCount,
-                            SourceKind: "studio",
-                            SourceDisplay: $"System Map Studio ({slug})",
-                            DiagnosticError: null));
+                        return (data, studioAvail);
                     }
 
-                    studioError = $"System '{slug}' in System Map Studio ({studioBaseUrl}) does not contain any 'envsql' or 'dbmigration' nodes.";
+                    studioError = $"System '{slug}' in System Map Studio ({studioBaseUrl}) does not contain any diagram views with nodes.";
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
                 {
@@ -417,20 +415,18 @@ public sealed class SystemMapLoader(
                     {
                         var raw = await FetchRemoteTextAsync(remoteUri, ct);
                         var data = ParseContent(raw, remoteUri.ToString());
-                        var (mainCount, migCount) = CountRelevantNodes(data);
-                        if (mainCount > 0 || migCount > 0)
+                        if (TryBuildAvailability(
+                            data,
+                            remoteUri.ToString(),
+                            sourceKind: "url",
+                            sourceDisplay: $"Remote URL ({remoteUri.Host})",
+                            fallbackDiagnostic: CombineFallbackDiagnostic(studioError),
+                            out var urlAvail))
                         {
-                            return (data, new SystemMapAvailability(
-                                true,
-                                remoteUri.ToString(),
-                                mainCount,
-                                migCount,
-                                SourceKind: "url",
-                                SourceDisplay: $"Remote URL ({remoteUri.Host})",
-                                DiagnosticError: CombineFallbackDiagnostic(studioError)));
+                            return (data, urlAvail);
                         }
 
-                        customError = $"Remote map URL '{remoteUri}' does not contain any 'envsql' or 'dbmigration' nodes.";
+                        customError = $"Remote map URL '{remoteUri}' does not contain any diagram views with nodes.";
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
                     {
@@ -510,17 +506,15 @@ public sealed class SystemMapLoader(
         try
         {
             var data = await LoadAsync(filePath, ct);
-            var (mainCount, migCount) = CountRelevantNodes(data);
-            if (mainCount > 0 || migCount > 0)
+            if (TryBuildAvailability(
+                data,
+                filePath,
+                sourceKind: sourceKind,
+                sourceDisplay: sourceDisplay,
+                fallbackDiagnostic: fallbackDiagnostic,
+                out var fileAvail))
             {
-                return (data, new SystemMapAvailability(
-                    true,
-                    filePath,
-                    mainCount,
-                    migCount,
-                    SourceKind: sourceKind,
-                    SourceDisplay: sourceDisplay,
-                    DiagnosticError: fallbackDiagnostic));
+                return (data, fileAvail);
             }
 
             return (null, new SystemMapAvailability(
@@ -528,7 +522,7 @@ public sealed class SystemMapLoader(
                 filePath,
                 0,
                 0,
-                DiagnosticError: $"System map file '{Path.GetFileName(filePath)}' does not contain any 'envsql' or 'dbmigration' nodes."));
+                DiagnosticError: $"System map file '{Path.GetFileName(filePath)}' does not contain any diagram views with nodes."));
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
@@ -632,11 +626,130 @@ public sealed class SystemMapLoader(
             or HttpStatusCode.TemporaryRedirect
             or HttpStatusCode.PermanentRedirect;
 
-    private static (int MainCount, int MigCount) CountRelevantNodes(SystemMapData data)
+    public static SystemMapExportViewSelection ResolveExportViews(SystemMapData data)
     {
-        var mainCount = data.Views.TryGetValue("envsql", out var mainView) ? mainView.Nodes.Count : 0;
-        var migCount = data.Views.TryGetValue("dbmigration", out var migView) ? migView.Nodes.Count : 0;
-        return (mainCount, migCount);
+        ArgumentNullException.ThrowIfNull(data);
+
+        var candidates = new List<(string Key, SystemMapView View, string Title, string? Hint)>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void TryAddCandidate(string? rawKey, SystemMapView? fallbackView)
+        {
+            var key = string.IsNullOrWhiteSpace(rawKey) ? fallbackView?.Id?.Trim() : rawKey.Trim();
+            if (string.IsNullOrWhiteSpace(key) || !seen.Add(key))
+                return;
+
+            SystemMapView? canonical = null;
+            if (data.Views.TryGetValue(key, out var fromDict))
+                canonical = fromDict;
+
+            var resolved = canonical is { Nodes.Count: > 0 }
+                ? canonical
+                : (fallbackView ?? canonical);
+            if (resolved is null)
+                return;
+
+            if (string.Equals(resolved.ViewKind, "directory", StringComparison.OrdinalIgnoreCase)
+                || resolved.Nodes.Count == 0)
+            {
+                return;
+            }
+
+            var displayTitle = !string.IsNullOrWhiteSpace(resolved.Title)
+                ? resolved.Title.Trim()
+                : (!string.IsNullOrWhiteSpace(fallbackView?.Title)
+                    ? fallbackView.Title.Trim()
+                    : (!string.IsNullOrWhiteSpace(resolved.TabLabel)
+                        ? resolved.TabLabel.Trim()
+                        : (!string.IsNullOrWhiteSpace(fallbackView?.TabLabel)
+                            ? fallbackView.TabLabel.Trim()
+                            : key)));
+            var hint = !string.IsNullOrWhiteSpace(resolved.HintText)
+                ? resolved.HintText.Trim()
+                : (!string.IsNullOrWhiteSpace(fallbackView?.HintText) ? fallbackView.HintText.Trim() : null);
+
+            candidates.Add((key, resolved, displayTitle, hint));
+        }
+
+        foreach (var ordered in data.ViewOrder)
+            TryAddCandidate(ordered.Id, ordered);
+
+        foreach (var kv in data.Views.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase))
+            TryAddCandidate(kv.Key, kv.Value);
+
+        if (candidates.Count == 0)
+            return new SystemMapExportViewSelection(null, null, null, 0, null, null, null, 0);
+
+        int mainIdx = candidates.FindIndex(c => string.Equals(c.Key, "envsql", StringComparison.OrdinalIgnoreCase));
+        if (mainIdx < 0 && !string.IsNullOrWhiteSpace(data.DefaultViewSlug))
+        {
+            var def = data.DefaultViewSlug.Trim();
+            mainIdx = candidates.FindIndex(c => string.Equals(c.Key, def, StringComparison.OrdinalIgnoreCase));
+        }
+        if (mainIdx < 0)
+            mainIdx = 0;
+
+        var primary = candidates[mainIdx];
+
+        int secIdx = candidates.FindIndex(c =>
+            string.Equals(c.Key, "dbmigration", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(c.Key, primary.Key, StringComparison.OrdinalIgnoreCase));
+        if (secIdx < 0)
+            secIdx = candidates.FindIndex(c => !string.Equals(c.Key, primary.Key, StringComparison.OrdinalIgnoreCase));
+
+        if (secIdx >= 0)
+        {
+            var secondary = candidates[secIdx];
+            return new SystemMapExportViewSelection(
+                primary.Key,
+                primary.Title,
+                primary.Hint,
+                primary.View.Nodes.Count,
+                secondary.Key,
+                secondary.Title,
+                secondary.Hint,
+                secondary.View.Nodes.Count);
+        }
+
+        return new SystemMapExportViewSelection(
+            primary.Key,
+            primary.Title,
+            primary.Hint,
+            primary.View.Nodes.Count,
+            null,
+            null,
+            null,
+            0);
+    }
+
+    private static bool TryBuildAvailability(
+        SystemMapData data,
+        string resolvedPath,
+        string sourceKind,
+        string sourceDisplay,
+        string? fallbackDiagnostic,
+        out SystemMapAvailability availability)
+    {
+        var selection = ResolveExportViews(data);
+        if (selection.MainNodeCount == 0 && selection.SecondaryNodeCount == 0)
+        {
+            availability = new SystemMapAvailability(false, resolvedPath, 0, 0);
+            return false;
+        }
+
+        availability = new SystemMapAvailability(
+            true,
+            resolvedPath,
+            selection.MainNodeCount,
+            selection.SecondaryNodeCount,
+            SourceKind: sourceKind,
+            SourceDisplay: sourceDisplay,
+            DiagnosticError: fallbackDiagnostic,
+            MainDiagramViewKey: selection.MainViewKey,
+            MainDiagramTitle: selection.MainViewTitle,
+            SecondaryDiagramViewKey: selection.SecondaryViewKey,
+            SecondaryDiagramTitle: selection.SecondaryViewTitle);
+        return true;
     }
 
     private static string? CombineFallbackDiagnostic(string? studioError, string? customError = null)
