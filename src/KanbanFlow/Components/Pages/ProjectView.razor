@@ -922,6 +922,7 @@ else
                                     ProjectTasks="allTasks"
                                     InitialViewSlug="@activeMapView"
                                     InitialNodeId="@activeMapNode"
+                                    FocusRequestId="@mapFocusRequestId"
                                     OnOpenTask="HandleOpenTaskByIdAsync"
                                     OnConfigureProject="OpenEditModalForProject"
                                     OnQuickLinkSystem="HandleQuickLinkSystemAsync" />
@@ -1044,6 +1045,9 @@ else
     private int? observedDocParam;
     private string? activeMapView;
     private string? activeMapNode;
+    // Bumped on every explicit "open on map" jump so the map re-applies the target even when
+    // it matches the previous InitialViewSlug/InitialNodeId (the user may have focused another node since).
+    private int mapFocusRequestId;
     private string? observedMapViewParam;
     private string? observedMapNodeParam;
 
@@ -1874,6 +1878,7 @@ else
     {
         activeMapView = string.IsNullOrWhiteSpace(target.ViewSlug) ? null : target.ViewSlug.Trim();
         activeMapNode = string.IsNullOrWhiteSpace(target.NodeId) ? null : target.NodeId.Trim();
+        mapFocusRequestId++;
         detailPanelOpen = false;
         selectedTask = null;
         activeView = "system-map";

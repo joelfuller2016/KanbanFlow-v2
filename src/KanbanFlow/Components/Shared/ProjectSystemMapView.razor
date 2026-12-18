@@ -192,6 +192,8 @@
     [Parameter] public IReadOnlyList<TaskItem> ProjectTasks { get; set; } = [];
     [Parameter] public string? InitialViewSlug { get; set; }
     [Parameter] public string? InitialNodeId { get; set; }
+    /// <summary>Navigation-request token: a change re-applies InitialViewSlug/InitialNodeId even when they are unchanged.</summary>
+    [Parameter] public int FocusRequestId { get; set; }
     [Parameter] public EventCallback<int> OnOpenTask { get; set; }
     [Parameter] public EventCallback OnConfigureProject { get; set; }
     [Parameter] public EventCallback<(string StudioUrl, string Slug)> OnQuickLinkSystem { get; set; }
@@ -206,6 +208,7 @@
     private string? activeNodeId;
     private string? observedInitialView;
     private string? observedInitialNode;
+    private int observedFocusRequestId;
     private int observedProjectId;
 
     private string? discoverUrlInput;
@@ -246,10 +249,12 @@
         }
 
         if (!string.Equals(observedInitialView, InitialViewSlug, StringComparison.Ordinal)
-            || !string.Equals(observedInitialNode, InitialNodeId, StringComparison.Ordinal))
+            || !string.Equals(observedInitialNode, InitialNodeId, StringComparison.Ordinal)
+            || observedFocusRequestId != FocusRequestId)
         {
             observedInitialView = InitialViewSlug;
             observedInitialNode = InitialNodeId;
+            observedFocusRequestId = FocusRequestId;
             activeViewSlug = string.IsNullOrWhiteSpace(InitialViewSlug) ? null : InitialViewSlug.Trim();
             activeNodeId = string.IsNullOrWhiteSpace(InitialNodeId) ? null : InitialNodeId.Trim();
         }

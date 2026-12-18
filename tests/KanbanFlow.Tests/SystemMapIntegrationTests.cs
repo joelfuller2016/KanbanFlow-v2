@@ -482,6 +482,32 @@ public sealed class SystemMapIntegrationTests
     }
 
     [Fact]
+    public void RenderView_UsesPopulatedOrderedView_WhenDictionaryEntryIsEmptyMetadata()
+    {
+        var data = SystemMapLoader.ParseContent("""
+            {
+              "viewOrder": [{
+                "id": "envsql", "title": "Architecture", "worldW": 800, "worldH": 400,
+                "zones": [{ "id": "z1", "title": "Core", "sub": "", "x": 10, "y": 10, "w": 300, "h": 150, "accent": "#2563eb" }],
+                "nodes": [{ "id": "api-node", "zone": "z1", "x": 20, "y": 40, "title": "Orders API", "sub": "Core", "type": "Service", "status": "Live" }],
+                "edges": []
+              }],
+              "views": { "envsql": { "id": "envsql", "title": "Architecture", "nodes": [] } }
+            }
+            """);
+
+        var selection = SystemMapLoader.ResolveExportViews(data);
+        Assert.Equal("envsql", selection.MainViewKey);
+        Assert.Equal(1, selection.MainNodeCount);
+
+        var diagram = SystemMapSvgRenderer.RenderView(data, "envsql", "Main Diagram", "Architecture");
+        Assert.NotNull(diagram);
+        Assert.Equal(selection.MainNodeCount, diagram.NodeCount);
+        var entry = Assert.Single(Assert.Single(diagram.LegendZones).Entries);
+        Assert.Equal("Orders API", entry.Title);
+    }
+
+    [Fact]
     public async Task LoadNodeCatalogAsync_ResolvesViewsDictionaryAndManagedUploadFallback()
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
