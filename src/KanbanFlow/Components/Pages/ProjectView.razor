@@ -1928,7 +1928,7 @@ else
         entity.SystemMapStudioUrl = normalizedUrl;
         entity.SystemMapSlug = normalizedSlug;
         entity.UpdatedAt = DateTime.UtcNow;
-        await db.SaveChangesAsync(_cts.Token);
+        await db.SaveChangesWithAuditAsync("User", _cts.Token);
         await LoadProject();
     }
 

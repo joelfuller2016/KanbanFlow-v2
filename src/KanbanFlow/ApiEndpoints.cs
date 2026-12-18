@@ -3067,7 +3067,7 @@ public static class ApiEndpoints
             {
                 query = query.Where(t =>
                     t.SystemMapNodeId != null
-                    && (trimmedView == null || t.SystemMapViewSlug == trimmedView));
+                    && (trimmedView == null || t.SystemMapViewSlug == trimmedView || t.SystemMapViewSlug == null));
             }
 
             var rows = await query

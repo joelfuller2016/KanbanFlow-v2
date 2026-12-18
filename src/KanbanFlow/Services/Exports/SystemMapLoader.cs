@@ -289,40 +289,74 @@ public sealed class SystemMapLoader(
                 loadError = $"Could not load system '{slug}' from System Map Studio ({studioBaseUrl}): {ex.Message}";
             }
         }
-        else if (!string.IsNullOrWhiteSpace(project.SystemMapSourcePath) || !string.IsNullOrWhiteSpace(project.LocalDocsRootPath))
+
+        if (data is null)
         {
-            var config = new SystemMapSourceConfig(
-                project.Id,
-                project.SystemMapStudioUrl,
-                project.SystemMapSlug,
-                project.SystemMapSourcePath,
-                project.LocalDocsRootPath);
-            var (resolvedData, availability) = await LoadResolvedAsync(config, ct);
-            data = resolvedData;
-            if (data is null)
-                loadError = availability.DiagnosticError ?? "System map data is unavailable.";
-        }
-        else
-        {
-            return new StudioCatalogResult(false, slug, null, null, [], "System Map is not configured for this project.");
+            var hasManagedAsset = ResolveManagedAssetPath(project.Id) is not null;
+            if (!string.IsNullOrWhiteSpace(project.SystemMapSourcePath)
+                || !string.IsNullOrWhiteSpace(project.LocalDocsRootPath)
+                || hasManagedAsset)
+            {
+                var config = new SystemMapSourceConfig(
+                    project.Id,
+                    null,
+                    null,
+                    project.SystemMapSourcePath,
+                    project.LocalDocsRootPath);
+                var (resolvedData, availability) = await LoadResolvedAsync(config, ct);
+                if (resolvedData is not null)
+                {
+                    data = resolvedData;
+                    loadError = null;
+                }
+                else
+                {
+                    loadError ??= availability.DiagnosticError ?? "System map data is unavailable.";
+                }
+            }
+            else if (string.IsNullOrWhiteSpace(loadError))
+            {
+                return new StudioCatalogResult(false, slug, null, null, [], "System Map is not configured for this project.");
+            }
         }
 
         if (data is null)
             return new StudioCatalogResult(false, slug, null, null, [], loadError ?? "Unable to load System Map catalog.");
 
-        var orderedViews = data.ViewOrder.Count > 0
-            ? data.ViewOrder
-            : data.Views.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase).Select(kv =>
-                string.IsNullOrWhiteSpace(kv.Value.Id) ? kv.Value with { Id = kv.Key } : kv.Value).ToList();
+        var orderedViews = new List<(string Slug, SystemMapView View, string? FallbackTitle, string? FallbackTabLabel)>();
+        var seenViews = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var ordered in data.ViewOrder)
+        {
+            var vKey = string.IsNullOrWhiteSpace(ordered.Id) ? null : ordered.Id.Trim();
+            if (string.IsNullOrWhiteSpace(vKey) || !seenViews.Add(vKey))
+                continue;
+
+            SystemMapView? canonical = data.Views.TryGetValue(vKey, out var fromDict) && fromDict.Nodes.Count > 0
+                ? fromDict
+                : ordered;
+            orderedViews.Add((vKey, canonical, ordered.Title, ordered.TabLabel));
+        }
+
+        foreach (var kv in data.Views.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            var vKey = string.IsNullOrWhiteSpace(kv.Key) ? kv.Value.Id?.Trim() : kv.Key.Trim();
+            if (string.IsNullOrWhiteSpace(vKey) || !seenViews.Add(vKey))
+                continue;
+            orderedViews.Add((vKey, kv.Value, kv.Value.Title, kv.Value.TabLabel));
+        }
 
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var options = new List<StudioNodeOption>();
-        foreach (var view in orderedViews)
+        foreach (var (viewSlug, view, fallbackTitle, fallbackTab) in orderedViews)
         {
-            var viewSlug = string.IsNullOrWhiteSpace(view.Id) ? "overview" : view.Id.Trim();
             var viewTitle = !string.IsNullOrWhiteSpace(view.TabLabel)
                 ? view.TabLabel.Trim()
-                : (!string.IsNullOrWhiteSpace(view.Title) ? view.Title.Trim() : viewSlug);
+                : (!string.IsNullOrWhiteSpace(fallbackTab)
+                    ? fallbackTab.Trim()
+                    : (!string.IsNullOrWhiteSpace(view.Title)
+                        ? view.Title.Trim()
+                        : (!string.IsNullOrWhiteSpace(fallbackTitle) ? fallbackTitle.Trim() : viewSlug)));
 
             foreach (var node in view.Nodes)
             {
@@ -346,7 +380,7 @@ public sealed class SystemMapLoader(
 
         var defaultView = !string.IsNullOrWhiteSpace(data.DefaultViewSlug)
             ? data.DefaultViewSlug
-            : orderedViews.FirstOrDefault()?.Id;
+            : orderedViews.FirstOrDefault().Slug;
 
         return new StudioCatalogResult(true, slug, data.Title, defaultView, options, null);
     }

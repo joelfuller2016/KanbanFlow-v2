@@ -242,6 +242,23 @@ public sealed class SystemMapIntegrationTests
         Assert.Equal(1, firstNode.GetProperty("inProgressCount").GetInt32());
         Assert.Single(firstNode.GetProperty("sampleTickets").EnumerateArray());
 
+        // View-agnostic task (NodeId without ViewSlug) appears when querying a view's tickets list
+        using var createRes3 = await client.PostAsJsonAsync($"/api/features/{featureId}/tasks", new
+        {
+            name = "View Agnostic Node Link",
+            status = "Todo",
+            priority = "Low",
+            systemMapNodeId = "shared-node"
+        });
+        createRes3.EnsureSuccessStatusCode();
+        var t3Id = (await createRes3.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt32();
+
+        using var viewTicketsDoc = JsonDocument.Parse(await client.GetStringAsync(
+            $"/api/projects/{projectId}/system-map/tickets?view=overview"));
+        var viewTicketIds = viewTicketsDoc.RootElement.GetProperty("tickets").EnumerateArray().Select(x => x.GetProperty("id").GetInt32()).ToList();
+        Assert.Contains(t1Id, viewTicketIds);
+        Assert.Contains(t3Id, viewTicketIds);
+
         // PUT clear link via REST
         using var clearRes = await client.PutAsJsonAsync($"/api/tasks/{t1Id}", new { name = "Harden API Gateway", clearSystemMapLink = true });
         clearRes.EnsureSuccessStatusCode();
@@ -462,6 +479,95 @@ public sealed class SystemMapIntegrationTests
         Assert.Contains("data-testid=\"legend-network-topology-1\"", exportResult.HtmlContent, StringComparison.Ordinal);
         Assert.Contains("data-testid=\"legend-entity-model-1\"", exportResult.HtmlContent, StringComparison.Ordinal);
         Assert.DoesNotContain("service-directory", exportResult.HtmlContent, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task LoadNodeCatalogAsync_ResolvesViewsDictionaryAndManagedUploadFallback()
+    {
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
+        builder.Logging.ClearProviders();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        await using var stubApp = builder.Build();
+        stubApp.MapGet("/api/systems/{slug}/bundle", (string slug) => new
+        {
+            slug,
+            title = "Split Views Bundle",
+            defaultViewSlug = "arch",
+            viewOrder = new[]
+            {
+                new { id = "arch", title = "Architecture", tabLabel = "Arch", nodes = Array.Empty<object>() }
+            },
+            views = new Dictionary<string, object>
+            {
+                ["arch"] = new
+                {
+                    id = "arch",
+                    title = "Architecture Graph",
+                    tabLabel = "Architecture",
+                    nodes = new[] { new { id = "gw-node", zone = "edge", title = "Gateway", sub = "Envoy", type = "Proxy", status = "Live" } }
+                }
+            }
+        });
+        await stubApp.StartAsync();
+
+        var studioUrl = stubApp.Urls.Single();
+        var loader = new SystemMapLoader(httpClientFactory: new StubHttpClientFactory());
+        var resolvedCatalog = await loader.LoadNodeCatalogAsync(new Project
+        {
+            Id = 51,
+            Name = "Split Views Project",
+            SystemMapStudioUrl = studioUrl,
+            SystemMapSlug = "split-sys"
+        });
+        Assert.True(resolvedCatalog.Success);
+        var gwOption = Assert.Single(resolvedCatalog.Nodes);
+        Assert.Equal("gw-node", gwOption.NodeId);
+        Assert.Equal("arch", gwOption.ViewSlug);
+
+        // Uploaded managed map asset works for catalog discovery when Studio is offline / omitted
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"kanbanflow-catalog-upload-{Guid.NewGuid():N}");
+        try
+        {
+            var storage = new ProjectDocAssetStorage(tempRoot);
+            var mapJson = """
+                {
+                  "defaultViewSlug": "overview",
+                  "views": {
+                    "overview": {
+                      "id": "overview",
+                      "title": "Uploaded Architecture",
+                      "tabLabel": "Overview",
+                      "worldW": 800,
+                      "worldH": 400,
+                      "zones": [{ "id": "z1", "title": "Core", "sub": "", "x": 10, "y": 10, "w": 300, "h": 150, "accent": "#2563eb" }],
+                      "nodes": [{ "id": "uploaded-node", "zone": "z1", "x": 20, "y": 40, "title": "Uploaded Service", "sub": "Local", "type": "Service", "status": "Live" }],
+                      "edges": []
+                    }
+                  }
+                }
+                """;
+            await using (var ms = new MemoryStream(Encoding.UTF8.GetBytes(mapJson)))
+            {
+                await storage.SaveAsync(88, "data/uploaded-map-data.json", ms);
+            }
+
+            var fallbackLoader = new SystemMapLoader(managedAssetStorage: storage, httpClientFactory: new StubHttpClientFactory());
+            var fallbackCatalog = await fallbackLoader.LoadNodeCatalogAsync(new Project
+            {
+                Id = 88,
+                Name = "Uploaded Map Only",
+                SystemMapStudioUrl = "http://127.0.0.1:1",
+                SystemMapSlug = "offline-sys"
+            });
+            Assert.True(fallbackCatalog.Success);
+            var uploadedOpt = Assert.Single(fallbackCatalog.Nodes);
+            Assert.Equal("uploaded-node", uploadedOpt.NodeId);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+                Directory.Delete(tempRoot, recursive: true);
+        }
     }
 
     private sealed class NoopPdfRenderer : IHeadlessPdfRenderer
