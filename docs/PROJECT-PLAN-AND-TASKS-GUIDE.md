@@ -9,6 +9,7 @@ This guide explains **how a real project plan is designed in KanbanFlow** and **
 - [Part 1 — How a Project Plan Is Designed](#part-1--how-a-project-plan-is-designed)
 - [Part 2 — How to Fill Out Projects, Tasks & Subtasks Correctly](#part-2--how-to-fill-out-projects-tasks--subtasks-correctly)
 - [Part 3 — Complete Worked Templates & API / MCP Examples](#part-3--complete-worked-templates--api--mcp-examples)
+- Related deep guide: [Task Readiness & Definition of Ready](TASK-READINESS.md)
 
 ---
 
@@ -27,12 +28,12 @@ A well-designed KanbanFlow project separates **executive visibility** from **imp
 
 #### Step 1: Write the Project Charter (`Project`)
 
-Before adding tasks, fill out the four core Project fields (`PUT /api/projects/{id}`):
+Before adding tasks, fill out the core Project settings (`PUT /api/projects/{id}`):
 
-- **`Name`**: Clear initiative title (e.g., `Customer Portal Modernization`).
-- **`Description`**: Short plain-English executive problem statement and intended business outcome (3–5 sentences).
-- **`Goals`**: Bullet list of measurable completion outcomes leadership can verify at project close.
-- **`Readme` & `LocalDocsRootPath`**: Environment matrix, repository locations, and optional local documentation root for Wiki asset diagrams (`/api/projects/{id}/docs/assets/...`).
+- **`Name` & `Company`**: Clear initiative title (e.g., `Customer Portal Modernization`) and optional `Company` (`<= 120` chars) to group related projects on the portfolio home page.
+- **`Description` & `Goals`**: Plain-English executive problem statement/outcome (3–5 sentences) plus a bullet list of measurable completion outcomes leadership can verify at project close.
+- **`RepositoryName` / `RepositoryUrl` & `LocalDocsRootPath`**: Clickable repository banner at the top of the project page (`owner/repo` + `http`/`https` URL), environment matrix in `Readme`, and optional local documentation root for Wiki asset diagrams (`/api/projects/{id}/docs/assets/...`).
+- **`SystemMapStudioUrl` / `SystemMapSlug` & `ReadinessPolicy`**: Optional live System Map Studio link (for example `https://systemmap.heystack.studio` + slug) for report exports, plus the project's Definition-of-Ready policy (`Off` | `Warn` | `Enforce` | `EnforceWithApproval`; new projects default to `Warn`, while existing migrated SQLite boards default to `Off`).
 
 #### Step 2: Partition Into Delivery Phases (`Feature` Tree)
 
@@ -84,23 +85,26 @@ Keep long specs, runbooks, and files out of tiny text boxes:
   - Attach shared reference files (`+ File`), URLs (`+ Link` for dashboards, external docs, ticket portals), and Wiki pages (`+ Doc`) onto the **highest milestone folder** where every child step needs them—every descendant automatically inherits them under *Inherited from parent task folders*.
   - Upload step-specific artifacts (migration logs, verification screenshots, test result exports) directly into the specific **child subtask folder** that produced them.
 
-#### Step 7: Add Verification Gates & Validate With an Executive Export
+#### Step 7: Enforce Definition of Ready, Verification Gates & Validate With an Executive Export
 
 Before handing a plan to stakeholders or execution teams:
 
-1. Attach clear binary **Acceptance Criteria** to every top-level milestone so no card closes (`Done`) accidentally before proof is verified.
-2. Run **Export → HTML Print Preview** (`detail=executive`, `order=completion`) and verify:
-   - Every milestone displays a crisp, human-readable non-technical summary (no raw SQL or CLI flags leaking into executive overview lines).
-   - Completion percentages, dynamic Story Points, measured/planned velocity (`pts/day`), projected completion date, phase target windows, and active blockers make immediate sense to non-technical VPs without static progress bars.
+1. **Satisfy Definition of Ready (`docs/TASK-READINESS.md`)**: Ensure every milestone scheduled for work has an **`Impact`** statement (why / blast radius / rollback), an execution **`Plan`** referencing numbered **`AC-1..N`** acceptance criteria, an explicit **`StoryPoints`** estimate (`>= 3`, or fully sized child subtasks), and at least one **`AcceptanceCriterion`** (plus `approve_task_plan` under `ReadinessPolicy.EnforceWithApproval`).
+2. **Attach Binary Definition-of-Done Checks**: Ensure every milestone carries crisp **Acceptance Criteria** (`AC-1..N`, with optional `PlanReference` <= 64 chars) so no card closes (`Done`) accidentally before proof is verified.
+3. **Validate Export Readability**: Run **Export → HTML Print Preview** (`detail=executive`, `order=completion`) and verify:
+   - Every milestone displays its concise non-technical **`Short Summary`** (`ExecutiveSummary`) or `### Overview`, plus clear **Impact & Value** and **Readiness** status (no raw SQL or CLI flags leaking into executive overview lines).
+   - Completion percentages, dynamic Story Points, measured/planned velocity (`pts/day`), projected completion date, phase target windows, **Readiness & Planning Coverage**, and active blockers make immediate sense to non-technical VPs without static progress bars. (Switch to `detail=full` or pass `plans=true` to include full engineering specs and `Implementation Plan` sections.)
    - If the project includes architecture diagrams in the export (`systemMap=true`), verify every component legend explains *what each node does* in plain language.
 
 ---
 
 ## Part 2 — How to Fill Out Projects, Tasks & Subtasks Correctly
 
-### 1. The Mandatory Two-Part Description Structure
+### 1. Short Summary (`ExecutiveSummary`) & The Two-Part Description Structure
 
-KanbanFlow's `ReportDescriptionParser` automatically parses Markdown task descriptions to extract executive summaries for **board card previews**, **outline tooltips**, and **Executive VP Plan Exports**. Always structure task (and major subtask) descriptions with these exact two headings:
+Populate **`ExecutiveSummary`** (*Short Summary (Project Plan)*, `<= 1000` chars) with 1–2 concise, non-technical sentences explaining what the deliverable accomplishes and why it matters. `ProjectPlanReportBuilder` exports `ExecutiveSummary` first in executive summaries and child bullet lines, falling back automatically to `### Overview` when omitted.
+
+Additionally, KanbanFlow's `ReportDescriptionParser` parses Markdown `Description` fields to extract `### Overview` for **board card previews**, **outline tooltips**, and fallback export lines. Structure task (and major subtask) descriptions with these two headings:
 
 ```markdown
 ### Overview
@@ -155,19 +159,26 @@ KanbanFlow enforces a strict visual severity palette on cards and explorer badge
 
 #### Owner vs. Active Worker (`Assignee` vs. `ClaimedBy`)
 - **`Assignee`**: Durable accountable owner/team responsible for the milestone (`"Alex Rivera"`, `"Platform Team"`).
-- **`ClaimedBy` / `ClaimedAt`** (`claim_task` / `release_task`): Active, expiring execution lock indicating *who is touching this card right now*. Always release the claim when handing off, blocked, or finished.
+- **`ClaimedBy` / `ClaimedAt`** (`assign_task(..., claim: true, startWork: true)` / `claim_task` / `release_task`): Active, expiring execution lock (24h default TTL) indicating *who is touching this card right now*. Claiming an unassigned task automatically fills `Assignee` while preserving pre-existing assignees unless `assignToActor: true` is supplied; use `query_tasks` or `get_active_work` to inspect workloads across all workers and release the claim when handed off or done.
+
+#### Impact, Plan & Acceptance Criteria Linkage (`docs/TASK-READINESS.md`)
+- **`Impact`** (`<= 2000` chars, board-owned — never overwritten by GitHub/Azure DevOps sync): State who benefits, affected systems/DBs, risk if delayed, and rollback impact.
+- **`Plan`** (Markdown, board-owned — preserved across sync): Write ordered execution, affected files/services, and verification steps explicitly referencing **`AC-1`, `AC-2`, …**.
+  - Saving or clearing `Plan` stamps **`PlanUpdatedAt`**. If already-completed criteria or `CommentType.Verification` comments predate `PlanUpdatedAt` (or if `Plan` cites a missing `AC-N`), KanbanFlow displays an advisory **`Plan drift detected`** warning so you know which checks need re-verification.
+- **Canonical `AC-1..N` Codes & `PlanReference`**: KanbanFlow computes `AC-1..AC-N` deterministically by `(SortOrder, Id)`. Set each criterion's optional **`PlanReference`** (`<= 64` chars, e.g., `"Step 2"`, `"Section: Gate"`) to trace verification back to the exact step in `Plan`.
+- **Plan Approval & Readiness Policies (`Off` | `Warn` | `Enforce` | `EnforceWithApproval`)**: Call `approve_task_plan` / `POST /api/tasks/{id}/plan/approve` under `EnforceWithApproval` before starting work (`Backlog`/`Todo` -> `InProgress`). Approval automatically clears if `Impact`, `Plan`, `StoryPoints`, or structural acceptance criterion fields change (ticking `Completed` preserves approval). Subtasks inherit parent `Impact`, `Plan`, and parent approval when they omit their own, while supplying their own `StoryPoints` and criteria.
 
 #### `CompletionOrder` vs. `SortOrder`
 - Set **`CompletionOrder`** when defining project roadmap order across phases (`#1, #2, #3, …`).
 - Let **`SortOrder`** manage visual column placement (dragged on the Board) and sibling order inside a parent task folder (dragged in the File-Explorer tree).
 
-#### Story Points (`min 3`) & Dynamic Velocity Forecasting
-- **Enforced Minimum & Fibonacci Scale**: Every task or subtask carries at least **`3` Story Points** (`3, 5, 8, 13, 21` quick-picks or custom `3..1000`; unset leaf tasks default to baseline `3` pts).
+#### Story Points (`3..1000` / `Unestimated`) & Dynamic Velocity Forecasting
+- **Explicit Estimates vs. `Unestimated` (`null`)**: Assign Fibonacci estimates (`3, 5, 8, 13, 21` quick-picks or `3..1000`; minimum `3` when set) to every leaf task and leaf subtask. Omitted `StoryPoints` persists as **`null` (`Unestimated`)** (shown as `Unest.` on board cards) and **fails the Definition-of-Ready `effort` check** under `Enforce` / `EnforceWithApproval`. For scheduling continuity, velocity forecasts continue applying a `3`-point fallback baseline to unestimated leaves until explicitly sized.
   - **`3 pts`**: Focused single-component update, targeted configuration check, or small standalone task.
   - **`5 pts`**: Standard multi-step feature/integration task, script + tests, or environment provisioning milestone.
   - **`8 pts`**: Complex cross-service integration, multi-dependency cutover step, or involved validation workflow.
   - **`13+ pts`**: Large leaf deliverable spanning multiple tiers (prefer splitting into child subtasks sized `3–8 pts` each).
-- **Zero Double-Counting Rollup**: Always size **leaf subtasks** rather than manually inflating parent cards; when child subtasks exist, KanbanFlow automatically rolls their sum up to parent milestones (`IsRolledUpFromChildren`) on board cards, in the task detail drawer, in the **`Timeline`** tab, and in plan exports.
+- **Zero Double-Counting Rollup**: Always size **leaf subtasks** rather than manually inflating parent cards; when child subtasks exist, KanbanFlow automatically rolls their sum up to parent milestones (`IsRolledUpFromChildren`) on board cards, in the task detail drawer, in the **`Timeline`** tab, and in plan exports — and parent readiness passes `effort` once every nested child task is sized.
 - **Measured vs. Planned Velocity & Schedule Calendar (`GET` / `PATCH /api/projects/{id}/velocity`, `/api/projects/{id}/time-off`)**:
   - KanbanFlow dynamically computes **Measured Velocity** (`pts/day`) from task `CompletedAt` timestamps, alongside a **7-day trailing average**, **active-day average**, **daily velocity bar chart**, and **projected finish forecast curve**.
   - Set `TargetVelocityPointsPerDay` (`>= 0.25`), `WorkingHoursPerDay` (`1..16`, scaling daily throughput from the 8h standard baseline), `WorkdayStartTime` (`HH:mm`), `IncludeWeekendsInForecast`, and `ExcludeUsHolidaysInForecast` (automatically blocking all 11 observed US Federal Holidays via `UsHolidayCalendar`) in **`Timeline`** (`?view=timeline`) or **`Calendar`** (`?view=calendar`).
@@ -182,7 +193,7 @@ Choose the right primitive instead of overloading one with everything:
 | Use This Primitive… | When the Item Is… | Key Capabilities |
 |---|---|---|
 | **Nested Child Task** (`ParentTaskId`, unlimited depth `0..N`) | An actionable deliverable, sub-workstream, or step needing execution tracking | Own status, severity, owner, `### Overview` + technical notes, comments, uploaded files, web links, wiki docs, child sub-subtasks, 1-click done checkbox, and drag-and-drop reorder/nesting in **Subtasks & Folder** |
-| **Acceptance Criterion** (`AcceptanceCriterion`) | A binary pass/fail **Definition-of-Done condition** verifying quality | Blocks transitioning the parent task to `Done` until checked off (or overridden with an audited `overrideReason`) |
+| **Acceptance Criterion** (`AcceptanceCriterion`) | A binary pass/fail **Definition-of-Ready & Definition-of-Done condition** (`AC-1..N` + optional `PlanReference`) | Satisfies `acceptance_criteria` readiness (`>= 1` required under enforced policies) and blocks transitioning the parent task to `Done` until checked off (or overridden with an audited `overrideReason`) |
 | **Legacy Checklist (`Subtask` table)** | Deprecated legacy rows from older tasks | Click **`Upgrade N checklist items`** (`POST /api/tasks/{id}/promote-subtasks`) to convert into full nested child tasks |
 
 ---
@@ -247,20 +258,25 @@ Sets up an isolated staging database with verified automated backups so the engi
 
 ### Equivalent API / MCP Calls to Build the Tree
 
-1. **Create Phase & Top-Level Milestone (`create_feature` → `create_task`):**
+1. **Create Phase & Top-Level Milestone (`create_feature` → `create_task`) with Readiness Fields:**
    - `POST /api/projects/{projectId}/features`: `{ "name": "Phase 2: Core API & Data Readiness", "sortOrder": 2 }`
-   - `POST /api/features/{featureId}/tasks`: `{ "name": "M-04: Configure Staging Database & Backup Verification", "priority": "High", "status": "Todo", "completionOrder": 4, "description": "### Overview\n...\n\n### Technical Details & Workflow\n...", "actor": "Alex Rivera" }`
+   - `POST /api/features/{featureId}/tasks`: `{ "name": "M-04: Configure Staging Database & Backup Verification", "priority": "High", "status": "Todo", "completionOrder": 4, "storyPoints": 5, "executiveSummary": "Creates an isolated staging database with tested backups so releases can be validated safely without risking production data.", "impact": "QA and engineering gain safe pre-release testing without touching production customer records; zero prod downtime risk.", "plan": "1. Provision db-staging-app and private endpoint. (AC-1)\n2. Store rotated credentials in kv-staging-core. (AC-2)\n3. Run backup restore drill and attach recovery timing sheet. (AC-3)", "description": "### Overview\n...\n\n### Technical Details & Workflow\n...", "actor": "Alex Rivera" }`
 2. **Create Multi-Level Subtask Folders (`create_task(..., parentTaskId)` or `POST /api/tasks/{parentId}/child-tasks`):**
-   - Level 1: `POST /api/tasks/{m04Id}/child-tasks` → `{ "name": "Provision isolated staging database & connection secrets", "priority": "High", "actor": "Alex Rivera" }`
-   - Level 2: `POST /api/tasks/{l1Id}/child-tasks` → `{ "name": "Rotate staging read/write credentials in secret store", "priority": "Medium", "actor": "Alex Rivera" }`
+   - Level 1: `POST /api/tasks/{m04Id}/child-tasks` → `{ "name": "Provision isolated staging database & connection secrets", "priority": "High", "storyPoints": 3, "actor": "Alex Rivera" }`
+   - Level 2: `POST /api/tasks/{l1Id}/child-tasks` → `{ "name": "Rotate staging read/write credentials in secret store", "priority": "Medium", "storyPoints": 3, "actor": "Alex Rivera" }`
 3. **Attach Shared Links, Docs & Files onto the Folder:**
    - Web Link: `POST /api/tasks/{m04Id}/links` → `{ "url": "https://portal.example.com/metrics", "title": "Cloud Console Database Metrics", "actor": "Alex Rivera" }`
    - Wiki Doc: `POST /api/tasks/{m04Id}/documents` → `{ "title": "Staging Database Runbook", "category": "Runbook", "content": "...", "actor": "Alex Rivera" }`
    - File Upload: `POST /api/tasks/{l1Id}/attachments` (`multipart/form-data` `file` + `actor`)
 4. **Reorganize Any Subtask Later (`PATCH /api/tasks/{id}/move-in-folder` or drag-and-drop in UI):**
    - `{ "parentTaskId": targetParentId, "beforeTaskId": 0, "actor": "Alex Rivera" }`
-5. **Add Acceptance Criteria & Dependencies:**
-   - `create_acceptance_criterion(taskId: m04Id, text: "Backup restore drill verified cleanly and timing sheet uploaded.")`
+5. **Add Numbered Acceptance Criteria with `PlanReference` & Dependencies:**
+   - `create_acceptance_criterion(taskId: m04Id, text: "Isolated staging schema provisioned and private endpoint reachable.", planReference: "Step 1")`
+   - `create_acceptance_criterion(taskId: m04Id, text: "Rotated secret stored in kv-staging-core.", planReference: "Step 2")`
+   - `create_acceptance_criterion(taskId: m04Id, text: "Backup restore drill verified cleanly and timing sheet uploaded.", planReference: "Step 3")`
    - `create_dependency(taskItemId: downstreamTaskId, dependsOnTaskItemId: m04Id)`
-6. **Preview Executive Plan Export for Management:**
-   - Open `GET /api/projects/{projectId}/export-plan?format=html&order=completion&detail=executive` (or click **Export** in the Project Outline).
+6. **Approve Plan & Start Work Atomically (when `ReadinessPolicy` is `EnforceWithApproval`):**
+   - `approve_task_plan(taskId: m04Id, actor: "Alex Rivera")` (or `POST /api/tasks/{m04Id}/plan/approve`)
+   - `assign_task(taskId: m04Id, assignee: "Alex Rivera", claim: true, startWork: true, actor: "Alex Rivera")`
+7. **Preview Executive Plan Export for Management:**
+   - Open `GET /api/projects/{projectId}/export-plan?format=html&order=completion&detail=executive` (or click **Export** in the Project Outline; pass `detail=full` or `plans=true` to include full Implementation Plans).
