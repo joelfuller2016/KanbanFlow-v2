@@ -157,6 +157,41 @@ public sealed class DefinitionOfReadyGateTests
     }
 
     [Fact]
+    public async Task PlanReferenceOnlyEdit_WithoutApproval_StalesSavedRevisedPlan_SoPublishRefuses()
+    {
+        using var wf = new WorkflowSqliteTestFactory();
+        var draft = WorkflowSqliteTestFactory.Draft("Workflow Task");
+        var request = await wf.PublishedAsync(draft);
+        var item = Assert.Single(request.WorkItems);
+
+        // Save a revised plan against the current board tokens (no plan approval exists on the task).
+        var tokens = await wf.ReadTaskTokensAsync(request.Id);
+        await wf.Service.SavePlanAsync(request.Id, request.Version,
+            [draft with { Description = "Revised specification" }], WorkflowSqliteTestFactory.Actor, WorkflowSqliteTestFactory.Key(), expectedTaskStates: tokens);
+        request = await wf.LoadAsync(request.Id);
+        var revised = request.Plans.MaxBy(p => p.Number)!;
+
+        // A board-authored edit that only changes a criterion's PlanReference.
+        int criterionId;
+        await using (var db = wf.CreateDbContext())
+        {
+            var task = await db.Tasks.AsNoTracking().Include(t => t.AcceptanceCriteria).SingleAsync(t => t.Id == item.TaskItemId);
+            Assert.Null(task.PlanApprovedAt);
+            criterionId = task.AcceptanceCriteria.OrderBy(c => c.Id).First().Id;
+        }
+        await new TaskService(wf).UpdateAcceptanceCriterionAsync(item.TaskItemId, criterionId, planReference: "Plan step 2", actor: "board-user");
+
+        Assert.NotEqual(tokens[item.TaskItemId], (await wf.ReadTaskTokensAsync(request.Id))[item.TaskItemId]);
+        await WorkflowSqliteTestFactory.RejectAsync("conflict",
+            () => wf.Service.PublishPlanAsync(request.Id, request.Version, revised.Id, WorkflowSqliteTestFactory.Actor, WorkflowSqliteTestFactory.Key()));
+        await using (var db = wf.CreateDbContext())
+        {
+            var criterion = await db.AcceptanceCriteria.AsNoTracking().SingleAsync(c => c.Id == criterionId);
+            Assert.Equal("Plan step 2", criterion.PlanReference);
+        }
+    }
+
+    [Fact]
     public async Task WorkspaceService_SetTaskStateAsync_RefusesAndAcceptsOverride()
     {
         using var wf = new WorkflowSqliteTestFactory();
