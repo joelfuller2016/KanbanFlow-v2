@@ -173,10 +173,18 @@ public sealed class MailAccountService(IDbContextFactory<AppDbContext> dbFactory
         // The account's deletion goes in the history of the projects it was bound to, before the bindings go.
         await MailAccountAudit.RecordAsync(db, account, "MailAccountDeleted", MailAccountAudit.Snapshot(account), actor,
             $"Mail account {account.Address} deleted with {orphans.Count} email(s) only it held", ct);
-        // Remove bindings through the audited boundary so the project history records them.
+        // Remove bindings through the audited boundary so the project history records them. The links of the
+        // emails that go, and of the conversations they leave empty, go the same way, before the bulk deletes.
         db.ProjectMailAccounts.RemoveRange(account.ProjectBindings);
-        await db.SaveChangesWithAuditAsync(actor, ct);
         var orphanIds = orphans.Select(o => o.Id).ToList();
+        var touchedConversations = orphans.Select(o => o.ConversationId).OfType<int>().Distinct().ToList();
+        var emptiedConversations = touchedConversations.Count == 0 ? []
+            : await db.MailConversations.Where(c => touchedConversations.Contains(c.Id)
+                && !db.MailMessages.Any(m => m.ConversationId == c.Id && !orphanIds.Contains(m.Id))).Select(c => c.Id).ToListAsync(ct);
+        if (orphanIds.Count > 0)
+            db.MailLinks.RemoveRange(await db.MailLinks.Where(l => (l.MailMessageId != null && orphanIds.Contains(l.MailMessageId.Value))
+                || (l.MailConversationId != null && emptiedConversations.Contains(l.MailConversationId.Value))).ToListAsync(ct));
+        await db.SaveChangesWithAuditAsync(actor, ct);
         if (orphanIds.Count > 0)
             await db.MailMessages.Where(m => orphanIds.Contains(m.Id)).ExecuteDeleteAsync(ct);
         await db.MailMessageSources.Where(s => s.MailAccountId == accountId).ExecuteDeleteAsync(ct);
@@ -190,8 +198,16 @@ public sealed class MailAccountService(IDbContextFactory<AppDbContext> dbFactory
         }
         await transaction.CommitAsync(ct);
 
-        foreach (var orphan in orphans)
-            storage.DeleteMessageFiles(orphan.ContentHash, orphan.RawPath);
+        // The files go under the write lock too, and only when no stored email has the same content: an import
+        // writes its files inside its own write transaction, so one that stored this email again since the
+        // commit keeps them, and one that comes later writes them afresh.
+        await using (var cleanup = await db.Database.BeginTransactionAsync(ct))
+        {
+            foreach (var orphan in orphans)
+                if (!await db.MailMessages.AnyAsync(m => m.ContentHash == orphan.ContentHash, ct))
+                    storage.DeleteMessageFiles(orphan.ContentHash, orphan.RawPath);
+            await cleanup.CommitAsync(ct);
+        }
         return new(accountId, bindings, orphans.Count);
     }
 
