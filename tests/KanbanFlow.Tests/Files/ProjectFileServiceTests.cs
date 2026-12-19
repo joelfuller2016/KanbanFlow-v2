@@ -1,5 +1,6 @@
 using System.Text;
 using System.Web;
+using KanbanFlow.Data;
 using KanbanFlow.Models;
 using KanbanFlow.Models.Files;
 using KanbanFlow.Services;
@@ -23,17 +24,23 @@ internal sealed class FileTestKit : IDisposable
     public const string SharePointDoc = "https://contoso.sharepoint.com/:w:/s/registrar/EaBcDeFgHiJk?e=x1";
     public const string SharePointFolder = "https://contoso.sharepoint.com/:f:/s/registrar/EfOlDeRlInK?e=x2";
 
+    private readonly FakeHttpClientFactory _http;
+    private readonly GoogleMailOptions _googleOptions = new("google-client", "google-secret", "http://localhost:5000");
+    private readonly MicrosoftMailOptions _microsoftOptions = new(FakeMicrosoftDrive.ClientId, "ms-secret", "common", "http://localhost:5000");
+
     public FileTestKit()
     {
-        var factory = new FakeHttpClientFactory(new RoutingHandler(Google, Microsoft));
-        var googleOptions = new GoogleMailOptions("google-client", "google-secret", "http://localhost:5000");
-        var microsoftOptions = new MicrosoftMailOptions(FakeMicrosoftDrive.ClientId, "ms-secret", "common", "http://localhost:5000");
+        _http = new FakeHttpClientFactory(new RoutingHandler(Google, Microsoft));
         Storage = new ProjectFileStorage(Mail.Root);
         TaskStorage = new TaskAttachmentStorage(Path.Combine(Mail.Root, "tasks"));
         Tasks = new TaskResourceService(Mail.Db, TaskStorage);
-        Files = new ProjectFileService(Mail.Db, Storage, Mail.Storage, Mail.Queries, Tasks, new GoogleOAuthClient(factory, googleOptions), googleOptions,
-            new MicrosoftOAuthClient(factory, microsoftOptions), microsoftOptions, Protector, factory, TimeProvider.System);
+        Files = FilesOver(Mail.Db);
     }
+
+    /// <summary>The workspace service over another context factory of the same database, with the same doubles.</summary>
+    public ProjectFileService FilesOver(IDbContextFactory<AppDbContext> db) =>
+        new(db, Storage, Mail.Storage, Mail.Queries, Tasks, new GoogleOAuthClient(_http, _googleOptions), _googleOptions,
+            new MicrosoftOAuthClient(_http, _microsoftOptions), _microsoftOptions, Protector, _http, TimeProvider.System);
 
     public MailTestKit Mail { get; } = new();
     public FakeGoogleDrive Google { get; } = new();
@@ -64,15 +71,18 @@ internal sealed class FileTestKit : IDisposable
         return task.Id;
     }
 
-    /// <summary>Signs a location in through the real OAuth state round trip, against the doubles.</summary>
-    public async Task ConnectAsync(int projectId, int locationId, bool microsoft = false)
+    /// <summary>
+    /// Signs a location in through the real OAuth state round trip, against the doubles. Another Google
+    /// <paramref name="code"/> signs in as another account (<see cref="FakeGoogleDrive.Accounts"/>).
+    /// </summary>
+    public async Task ConnectAsync(int projectId, int locationId, bool microsoft = false, string code = "code")
     {
         var url = microsoft
             ? await Files.BeginMicrosoftConnectAsync(projectId, locationId, $"/project/{projectId}?view=files", "http://localhost:5000")
             : await Files.BeginGoogleConnectAsync(projectId, locationId, $"/project/{projectId}?view=files", "http://localhost:5000");
         var state = Protector.UnprotectState<FileLocationOAuthState>(HttpUtility.ParseQueryString(new Uri(url).Query)["state"], ProjectFileService.StatePurpose)!;
-        if (microsoft) await Files.CompleteMicrosoftConnectAsync(state, "code");
-        else await Files.CompleteGoogleConnectAsync(state, "code");
+        if (microsoft) await Files.CompleteMicrosoftConnectAsync(state, code);
+        else await Files.CompleteGoogleConnectAsync(state, code);
     }
 
     public void Dispose() => Mail.Dispose();

@@ -2386,7 +2386,8 @@ let nativeMcpNextId = 1;
 // call, so they get a longer budget than ordinary calls (KF-37 and KF-40 reviews). KANBANFLOW_MCP_TIMEOUT_MS still raises it when set higher.
 const longRunningTimeoutMs = Math.max(restTimeoutMs, 10 * 60 * 1000);
 const longRunningNativeTools = new Set(["sync_mail_account", "run_mail_ai", "read_mail_with_ai", "summarize_conversation_with_ai",
-  "match_mail_directory", "convert_file_to_pdf"]);
+  "match_mail_directory", "convert_file_to_pdf", "gather_project_files", "refresh_project_files", "save_project_file_copy",
+  "upload_project_file"]);
 
 function nativeTimeoutFor(toolName) {
   return longRunningNativeTools.has(toolName) ? longRunningTimeoutMs : restTimeoutMs;

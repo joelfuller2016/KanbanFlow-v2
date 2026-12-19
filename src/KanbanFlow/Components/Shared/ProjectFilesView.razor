@@ -419,9 +419,9 @@
     {
         var added = newKind switch
         {
-            "GoogleDrive" => await Files.AddGoogleDriveAsync(ProjectId, newName, newFolder, newDefault ? true : null),
-            "Microsoft" => await Files.AddMicrosoftAsync(ProjectId, newName, newFolder, newDefault ? true : null),
-            _ => await Files.AddHostFolderAsync(ProjectId, newName, newDefault ? true : null)
+            "GoogleDrive" => await Files.AddGoogleDriveAsync(ProjectId, newName, newFolder, newDefault ? true : null, Actor),
+            "Microsoft" => await Files.AddMicrosoftAsync(ProjectId, newName, newFolder, newDefault ? true : null, Actor),
+            _ => await Files.AddHostFolderAsync(ProjectId, newName, newDefault ? true : null, Actor)
         };
         newName = newFolder = null;
         newDefault = false;
@@ -431,14 +431,14 @@
 
     private Task MakeDefaultAsync(FileLocationView location) => RunAsync(async () =>
     {
-        await Files.UpdateLocationAsync(ProjectId, location.Id, null, true);
+        await Files.UpdateLocationAsync(ProjectId, location.Id, null, true, Actor);
         await LoadAsync();
         return $"{location.Name} is the default place to save.";
     });
 
     private Task RemoveLocationAsync(FileLocationView location) => RunAsync(async () =>
     {
-        await Files.RemoveLocationAsync(ProjectId, location.Id);
+        await Files.RemoveLocationAsync(ProjectId, location.Id, Actor);
         if (browsing?.Id == location.Id) CloseBrowse();
         await LoadAsync();
         return $"Removed {location.Name}. Copies saved there stay where they are.";
@@ -464,7 +464,7 @@
     private Task SaveCopyAsync(ProjectFileView file) => RunAsync(async () =>
     {
         var saved = await Files.SaveCopyAsync(ProjectId, file.Id, copyLocationId == 0 ? null : copyLocationId,
-            file.SourceKind is "GoogleLink" or "MicrosoftLink" ? copyFormat : null);
+            file.SourceKind is "GoogleLink" or "MicrosoftLink" ? copyFormat : null, Actor);
         await LoadFilesAsync();
         return $"Saved a copy of {saved.Title} in {saved.FileLocationName}.";
     });

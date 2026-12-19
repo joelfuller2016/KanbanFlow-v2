@@ -19,6 +19,15 @@ internal sealed class FakeGoogleDrive : HttpMessageHandler
     public List<(HttpMethod Method, Uri Uri)> Requests { get; } = [];
     public string SignedInAs { get; set; } = "owner@example.com";
     public HashSet<string> Forbidden { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// More Google accounts: a sign-in with code C gets refresh token "drive-refresh-C"; this maps each
+    /// such refresh token to the account's address. The code "code" signs in as <see cref="SignedInAs"/>.
+    /// </summary>
+    public Dictionary<string, string> Accounts { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>Files only one account can see (file id to that account's refresh token); Drive answers 404 to the others.</summary>
+    public Dictionary<string, string> OnlyVisibleTo { get; } = new(StringComparer.Ordinal);
     private int _next = 1;
 
     public Item Add(string id, string name, string mimeType, string? parent = null, string? content = null)
@@ -36,15 +45,28 @@ internal sealed class FakeGoogleDrive : HttpMessageHandler
         if (uri.Host == "oauth2.googleapis.com")
         {
             var form = HttpUtility.ParseQueryString(Encoding.UTF8.GetString(body ?? []));
-            return form["grant_type"] == "authorization_code"
-                ? Json(new { access_token = "drive-access", refresh_token = "drive-refresh", expires_in = 3599, scope = "https://www.googleapis.com/auth/drive" })
-                : Json(new { access_token = "drive-access-2", expires_in = 3599 });
+            if (form["grant_type"] == "authorization_code")
+            {
+                var refreshToken = form["code"] == "code" ? "drive-refresh" : $"drive-refresh-{form["code"]}";
+                return Json(new
+                {
+                    access_token = refreshToken == "drive-refresh" ? "drive-access" : $"access-for-{refreshToken}",
+                    refresh_token = refreshToken,
+                    expires_in = 3599,
+                    scope = "https://www.googleapis.com/auth/drive"
+                });
+            }
+            var refreshed = form["refresh_token"];
+            return Json(new { access_token = refreshed == "drive-refresh" ? "drive-access-2" : $"access-for-{refreshed}", expires_in = 3599 });
         }
-        if (request.Headers.Authorization?.Parameter is not ("drive-access" or "drive-access-2"))
-            return Json(new { error = new { message = "no token" } }, HttpStatusCode.Unauthorized);
+        var token = request.Headers.Authorization?.Parameter;
+        var caller = token is "drive-access" or "drive-access-2" ? "drive-refresh"
+            : token?.StartsWith("access-for-", StringComparison.Ordinal) == true ? token["access-for-".Length..] : null;
+        if (caller is null) return Json(new { error = new { message = "no token" } }, HttpStatusCode.Unauthorized);
         var path = uri.AbsolutePath;
         var query = HttpUtility.ParseQueryString(uri.Query);
-        if (path == "/drive/v3/about") return Json(new { user = new { emailAddress = SignedInAs } });
+        if (path == "/drive/v3/about")
+            return Json(new { user = new { emailAddress = caller == "drive-refresh" ? SignedInAs : Accounts[caller] } });
         if (path == "/upload/drive/v3/files" && request.Method == HttpMethod.Post)
         {
             var text = Encoding.UTF8.GetString(body ?? []);
@@ -65,7 +87,8 @@ internal sealed class FakeGoogleDrive : HttpMessageHandler
         if (!match.Success) return Json(new { error = new { message = "unknown route" } }, HttpStatusCode.NotFound);
         var id = Uri.UnescapeDataString(match.Groups[1].Value);
         if (Forbidden.Contains(id)) return Json(new { error = new { message = "The user does not have sufficient permissions." } }, HttpStatusCode.Forbidden);
-        if (!Items.TryGetValue(id, out var item)) return Json(new { error = new { message = $"File not found: {id}." } }, HttpStatusCode.NotFound);
+        if (!Items.TryGetValue(id, out var item) || (OnlyVisibleTo.TryGetValue(id, out var owner) && owner != caller))
+            return Json(new { error = new { message = $"File not found: {id}." } }, HttpStatusCode.NotFound);
         if (match.Groups[2].Success)
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Encoding.UTF8.GetBytes($"exported {item.Name} as {query["mimeType"]}")) };
         if (query["alt"] == "media") return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(item.Content) };
@@ -100,6 +123,9 @@ internal sealed class FakeMicrosoftDrive : HttpMessageHandler
     public Dictionary<string, string> DriveTypes { get; } = new(StringComparer.Ordinal) { ["site-drive"] = "documentLibrary", ["me-drive"] = "business" };
     public List<(HttpMethod Method, Uri Uri)> Requests { get; } = [];
     public string? GrantedScope { get; set; } = "openid profile email offline_access https://graph.microsoft.com/Files.ReadWrite.All";
+
+    /// <summary>The scope each token request named, in order: the sign-in's code exchange, then each refresh.</summary>
+    public List<string?> TokenScopes { get; } = [];
     private int _refreshes;
     private int _next = 1;
 
@@ -119,6 +145,7 @@ internal sealed class FakeMicrosoftDrive : HttpMessageHandler
         if (uri.Host == "login.microsoftonline.com")
         {
             var form = HttpUtility.ParseQueryString(Encoding.UTF8.GetString(body ?? []));
+            TokenScopes.Add(form["scope"]);
             var refresh = form["grant_type"] == "refresh_token" ? $"ms-refresh-{++_refreshes}" : "ms-refresh-0";
             return Json(new
             {

@@ -785,11 +785,16 @@ Each project gathers the files in its mail and tasks and keeps file locations. `
 
 - **Tables** (additive, `ProjectFileSchema.EnsureTables`, the EF DDL with `IF NOT EXISTS`):
   - `ProjectFileLocations`: project, kind (`HostFolder`, `GoogleDrive`, `SharePoint`, `OneDrive`), name, root reference (a folder name, a Drive folder id, or `driveId/itemId`), web URL, account, the protected sign-in, and the default flag.
-  - `ProjectFiles`: project, title, type, size, source kind (`MailAttachment`, `GoogleLink`, `MicrosoftLink`, `WebLink`, `Upload`) and reference (unique per project), source URL, the email and person that shared it, the saved copy's location and reference, and access (`Unknown`, `Available`, `NoAccess`, `Missing`) with when it was last checked.
-  - Locations hold a sign-in, so, like mail accounts, they are not change-history candidates. Task links go through `ITaskResourceService`.
+  - `ProjectFiles`: project, title, type, size, source kind (`MailAttachment`, `GoogleLink`, `MicrosoftLink`, `WebLink`, `Upload`) and reference (unique per project), source URL, the email and person that shared it, the saved copy's location and reference with its own name, type and size (`StoredName`, `StoredMimeType`, `StoredSize`, added to older tables by `ProjectFileSchema.AddedColumns`), and access (`Unknown`, `Available`, `NoAccess`, `Missing`) with when it was last checked.
+- **History:**
+  - A file a person adds, uploads, copies or loses with a location goes through `SaveChangesWithAuditAsync` (`ProjectFile` is an audit candidate).
+  - Gathering and checks only list what the mail and the providers hold, and use a plain save, as mail sync does for people.
+  - Locations hold a sign-in, so, like mail accounts, they are not candidates: `FileLocationAudit` adds `ProjectFileLocationCreated`, `Updated`, `Connected` and `Deleted` events with the settings and never the sign-in, in the same save.
+  - Task links go through `ITaskResourceService`.
 - **Gathering** reads the Project list's mail oldest first, so a file shared twice keeps its first email and sharer. It also reads the Google or Microsoft links on the project's tasks.
   - Attachments are keyed by their SHA-256, so the same file under two names is one entry.
-  - `FileLinkFinder` keys Google links by file id and Microsoft links by URL without query.
+  - `FileLinkFinder` keys Google links by file id. It keys Microsoft links by URL without the fragment and without the view and tracking parameters (`MicrosoftViewParameters`, `wd*`, `utm_*`). The rest of the query can name the file (onedrive.live.com `?cid=&id=`, `Doc.aspx?sourcedoc=`), so it stays, sorted.
+  - Two gatherings, or a gathering and a person adding the same link, can both find a file not yet listed. The unique index refuses the later save; that call reads the list again and counts the file as already listed.
   - A share notice's title names its own link.
   - New cloud links are checked when a location for their provider is connected (at most 25 per run).
 - **Host folders** (`ProjectFileStorage`) live under `attachments/workspaces/{projectId}/{folder}`. Every path is resolved inside its folder, and a taken name gets ` (2)`. Copies and uploads are capped at 100 MB (task attachments stay at 25 MB).
@@ -798,14 +803,15 @@ Each project gathers the files in its mail and tasks and keeps file locations. `
   - Calls: `about`, `files.get`, `files.list` children, `alt=media`, `files.export` (Docs to `.docx`, Sheets to `.xlsx`, Slides to `.pptx`, Drawings and `format=pdf` to PDF), and multipart upload.
   - A 401 refreshes the token once; 429 and 5xx are retried.
 - **SharePoint and OneDrive** (`MicrosoftDriveClient` over the KF-43 `MicrosoftOAuthClient`):
-  - Delegated `Files.ReadWrite.All`, with PKCE.
+  - Delegated `Files.ReadWrite.All`, with PKCE. The code exchange and every refresh name these file scopes (`MicrosoftDriveClient.Scopes`), not the mail scopes.
   - Calls:
     - `/me/drive/root` and `/shares/{u!base64url}/driveItem` resolve the folder when the location connects; the drive type picks SharePoint or OneDrive.
     - `children`, `/content` (and `?format=pdf` for Office types), and `PUT .../content` with `conflictBehavior=rename` (simple upload, up to 250 MB).
     - `/preview`.
   - Only `graph.microsoft.com` is called with the token. Rotated refresh tokens are saved unless the location was reconnected meanwhile.
 - **Sign-in round trips** reuse `MailCredentialProtector` with their own state purpose (`KanbanFlow.Files.OAuthState.v1`). The callbacks are `/api/files/oauth/google/callback` and `/api/files/oauth/microsoft/callback`, and they return to `?view=files&files=connected` or `&filesError=`.
-- **Content** (`GET /api/projects/{id}/files/{fileId}/content`): only PDFs and raster images are served as themselves, with `nosniff`. Everything else downloads, and `?format=pdf` returns the provider's PDF form.
+- **Accounts:** a cloud file is checked and read through each connected location of its provider in turn, the default first, until one account reaches it. When none does, the most telling failure is kept: refused over not found, either over a lapsed sign-in.
+- **Content** (`GET /api/projects/{id}/files/{fileId}/content`): the saved copy comes first, with its own name and type; then the source. Only PDFs and raster images are served as themselves, with `nosniff`. Everything else downloads, and `?format=pdf` returns the provider's PDF form, or a saved PDF copy.
 - **REST:**
   - `/api/projects/{id}/files/locations`: GET and POST; PUT and DELETE by id; `/browse`, `/connect/google` and `/connect/microsoft`.
   - `/api/projects/{id}/files`: GET; `/gather`, `/refresh`, `/links` and `/upload` (multipart, 100 MB).

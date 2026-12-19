@@ -6,9 +6,9 @@ using Microsoft.Net.Http.Headers;
 
 namespace KanbanFlow;
 
-public record FileLocationCreateDto(string? Kind, string? Name, string? Folder, bool? MakeDefault);
-public record FileLocationUpdateDto(string? Name, bool? MakeDefault);
-public record ProjectFileCopyDto(int? LocationId, string? Format);
+public record FileLocationCreateDto(string? Kind, string? Name, string? Folder, bool? MakeDefault, string? Actor = null);
+public record FileLocationUpdateDto(string? Name, bool? MakeDefault, string? Actor = null);
+public record ProjectFileCopyDto(int? LocationId, string? Format, string? Actor = null);
 public record ProjectFileLinkDto(string? Url, string? Title, string? Actor);
 public record ProjectFileTaskDto(int? TaskId, string? Actor);
 
@@ -21,27 +21,29 @@ public static class FileEndpoints
         app.MapGet("/api/projects/{projectId:int}/files/locations", (int projectId, IProjectFileService files, CancellationToken ct) =>
             Run(async () => Results.Ok(await files.ListLocationsAsync(projectId, ct))));
 
-        app.MapPost("/api/projects/{projectId:int}/files/locations", (int projectId, FileLocationCreateDto dto, IProjectFileService files,
-            CancellationToken ct) => Run(async () =>
+        app.MapPost("/api/projects/{projectId:int}/files/locations", (int projectId, FileLocationCreateDto dto, HttpContext http,
+            IProjectFileService files, CancellationToken ct) => Run(async () =>
             {
+                var actor = MailEndpoints.Actor(http, dto.Actor);
                 var location = (dto.Kind ?? "").Trim().ToLowerInvariant() switch
                 {
-                    "hostfolder" or "host" => await files.AddHostFolderAsync(projectId, dto.Name, dto.MakeDefault, ct),
-                    "googledrive" or "google" => await files.AddGoogleDriveAsync(projectId, dto.Name, dto.Folder, dto.MakeDefault, ct),
-                    "sharepoint" or "onedrive" or "microsoft" => await files.AddMicrosoftAsync(projectId, dto.Name, dto.Folder, dto.MakeDefault, ct),
+                    "hostfolder" or "host" => await files.AddHostFolderAsync(projectId, dto.Name, dto.MakeDefault, actor, ct),
+                    "googledrive" or "google" => await files.AddGoogleDriveAsync(projectId, dto.Name, dto.Folder, dto.MakeDefault, actor, ct),
+                    "sharepoint" or "onedrive" or "microsoft" => await files.AddMicrosoftAsync(projectId, dto.Name, dto.Folder, dto.MakeDefault, actor, ct),
                     _ => throw new ValidationException($"Invalid kind: {dto.Kind}. Valid values: HostFolder, GoogleDrive, SharePoint, OneDrive.")
                 };
                 return Results.Created($"/api/projects/{projectId}/files/locations/{location.Id}", location);
             }));
 
         app.MapPut("/api/projects/{projectId:int}/files/locations/{locationId:int}", (int projectId, int locationId, FileLocationUpdateDto dto,
-            IProjectFileService files, CancellationToken ct) =>
-            Run(async () => Results.Ok(await files.UpdateLocationAsync(projectId, locationId, dto.Name, dto.MakeDefault, ct))));
+            HttpContext http, IProjectFileService files, CancellationToken ct) =>
+            Run(async () => Results.Ok(await files.UpdateLocationAsync(projectId, locationId, dto.Name, dto.MakeDefault,
+                MailEndpoints.Actor(http, dto.Actor), ct))));
 
-        app.MapDelete("/api/projects/{projectId:int}/files/locations/{locationId:int}", (int projectId, int locationId, IProjectFileService files,
-            CancellationToken ct) => Run(async () =>
+        app.MapDelete("/api/projects/{projectId:int}/files/locations/{locationId:int}", (int projectId, int locationId, string? actor,
+            HttpContext http, IProjectFileService files, CancellationToken ct) => Run(async () =>
             {
-                await files.RemoveLocationAsync(projectId, locationId, ct);
+                await files.RemoveLocationAsync(projectId, locationId, MailEndpoints.Actor(http, actor), ct);
                 return Results.NoContent();
             }));
 
@@ -92,8 +94,9 @@ public static class FileEndpoints
             }));
 
         app.MapPost("/api/projects/{projectId:int}/files/{fileId:int}/copy", (int projectId, int fileId, ProjectFileCopyDto? dto,
-            IProjectFileService files, CancellationToken ct) =>
-            Run(async () => Results.Ok(await files.SaveCopyAsync(projectId, fileId, dto?.LocationId, dto?.Format, ct))));
+            HttpContext http, IProjectFileService files, CancellationToken ct) =>
+            Run(async () => Results.Ok(await files.SaveCopyAsync(projectId, fileId, dto?.LocationId, dto?.Format,
+                MailEndpoints.Actor(http, dto?.Actor), ct))));
 
         app.MapPost("/api/projects/{projectId:int}/files/{fileId:int}/tasks", (int projectId, int fileId, ProjectFileTaskDto dto, HttpContext http,
             IProjectFileService files, CancellationToken ct) => Run(async () =>

@@ -34,6 +34,14 @@ public class ProjectFile
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 
+    /// <summary>
+    /// The saved copy's own name, type and size, which differ from the source's when a Google Doc is
+    /// saved as Word or PDF. Declared last: <see cref="Data.ProjectFileSchema.AddedColumns"/> adds them to older tables.
+    /// </summary>
+    public string? StoredName { get; set; }
+    public string? StoredMimeType { get; set; }
+    public long? StoredSize { get; set; }
+
     public Project Project { get; set; } = null!;
     public ProjectFileLocation? FileLocation { get; set; }
 }

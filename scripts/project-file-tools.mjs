@@ -48,6 +48,14 @@ export const projectFileTools = [
             "null"
           ],
           "default": null
+        },
+        "actor": {
+          "description": "Who made the change, for the project history (default mcp-agent).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         }
       },
       "required": [
@@ -82,6 +90,14 @@ export const projectFileTools = [
             "null"
           ],
           "default": null
+        },
+        "actor": {
+          "description": "Who made the change, for the project history (default mcp-agent).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         }
       },
       "required": [
@@ -92,7 +108,7 @@ export const projectFileTools = [
   },
   {
     "name": "remove_file_location",
-    "description": "Remove a file location from a project. Copies saved there stay where they are; the files only stop pointing at them.",
+    "description": "Remove a file location from a project. Copies saved there stay where they are; the files only stop pointing at them. An upload copied there from another location points at its first copy again; an upload kept only there leaves the list.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -101,6 +117,14 @@ export const projectFileTools = [
         },
         "locationId": {
           "type": "integer"
+        },
+        "actor": {
+          "description": "Who made the change, for the project history (default mcp-agent).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         }
       },
       "required": [
@@ -257,7 +281,7 @@ export const projectFileTools = [
   },
   {
     "name": "save_project_file_copy",
-    "description": "Save a copy of a workspace file into a file location (the project's default when locationId is empty). Google Docs, Sheets and Slides are exported to Word, Excel or PowerPoint, or to PDF with format pdf; an Office file in SharePoint or OneDrive can be saved as PDF the same way.",
+    "description": "Save a copy of a workspace file into a file location (the project's default when locationId is empty). Google Docs, Sheets and Slides are exported to Word, Excel or PowerPoint, or to PDF with format pdf; an Office file in SharePoint or OneDrive can be saved as PDF the same way. Any other file, an upload included, is copied as it is.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -276,6 +300,14 @@ export const projectFileTools = [
         },
         "format": {
           "description": "office (default) or pdf.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "actor": {
+          "description": "Who made the change, for the project history (default mcp-agent).",
           "type": [
             "string",
             "null"

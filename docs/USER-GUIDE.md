@@ -446,23 +446,24 @@ Select **Files** in the project's left rail, or the **Files** tab (`?view=files`
   - **SharePoint or OneDrive folder:** paste the folder's sharing link, or leave it empty for your own OneDrive. Then select **Connect Microsoft**. SharePoint or OneDrive is found from the folder.
   - The first location is the **Default**, the place copies and uploads go. **Make default** moves that role.
   - **Browse** lists a location's folders and files.
-  - **Remove** forgets a location; copies saved there stay where they are.
+  - **Remove** forgets a location; copies saved there stay where they are. An upload copied there from another location points at its first copy again; an upload kept only there leaves the list.
 - **Gather from mail** collects every attachment, and every link to a Google Doc, Sheet, Slides file, Drive file or folder, SharePoint or OneDrive item, from the project's mail. It also collects those links from the project's tasks.
   - A file shared twice is listed once, with the email and person that first shared it.
   - Running it again adds only what is new.
 - **Each file** shows where it came from: the email (a link to it in the Communication view), who shared it and when. It also shows where its copy is saved, and its **Access**:
   - **Available:** KanbanFlow can open it.
-  - **No access:** the connected account cannot open it.
+  - **No access:** no connected account can open it. With several Google or Microsoft locations connected, each account is tried, the default first, and **Access** names the one that can open it.
   - **Missing:** it was deleted.
   - **Not checked:** no location is connected for its provider yet.
 - **Actions**
   - **View** opens it in the file viewer (section 15). **Source** opens it at its provider, and **Download** saves it.
   - **Check** looks up a Google or Microsoft file again through a connected location. **Check all** does every file.
   - Under **More**:
-    - **Save copy** saves the file into a location. Google Docs, Sheets and Slides are exported to Word, Excel or PowerPoint, or to PDF. An Office file in SharePoint or OneDrive can be saved as PDF.
+    - **Save copy** saves the file into a location. Google Docs, Sheets and Slides are exported to Word, Excel or PowerPoint, or to PDF. An Office file in SharePoint or OneDrive can be saved as PDF. Any other file, an upload included, is copied as it is. The copy keeps its own name and type, so a Google Doc saved as PDF opens and downloads as that PDF.
     - **Add to a task's folder** puts the file in a task's **Subtasks & Folder**: a cloud file as a link, any other file as a stored attachment.
   - **Upload** puts a new file into the default location, at most 100 MB.
   - **Add a link** adds a link by hand.
+- **History**: adding a link, uploading, saving a copy and each change to a location (added, renamed, made the default, connected, removed) go into the project's history with who made them. A location's sign-in is never written there. Gathering and **Check** only list what the mail and the providers already hold, so they add no history entries.
 - **Setting up the sign-ins**
   - Google uses the same variables as Gmail (section 11). Its app needs the Drive API, and the redirect `{KANBANFLOW_PUBLIC_URL}/api/files/oauth/google/callback`.
   - Microsoft uses the same variables as Microsoft 365 mail. Its app needs the delegated `Files.ReadWrite.All` permission, and the redirect `{KANBANFLOW_PUBLIC_URL}/api/files/oauth/microsoft/callback`.

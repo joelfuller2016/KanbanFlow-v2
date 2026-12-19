@@ -35,27 +35,28 @@ public static class ProjectFileMcpTools
         [Description("HostFolder, GoogleDrive, SharePoint or OneDrive.")] string kind,
         [Description("The location's name; for a host folder, its folder name.")] string name,
         [Description("Google Drive: the folder link or id. SharePoint or OneDrive: the folder's sharing link.")] string? folder = null,
-        bool? makeDefault = null, CancellationToken cancellationToken = default) =>
+        bool? makeDefault = null, [Description("Who made the change, for the project history (default mcp-agent).")] string? actor = null, CancellationToken cancellationToken = default) =>
         Run(() => (kind ?? "").Trim().ToLowerInvariant() switch
         {
-            "hostfolder" or "host" => files.AddHostFolderAsync(projectId, name, makeDefault, cancellationToken),
-            "googledrive" or "google" => files.AddGoogleDriveAsync(projectId, name, folder, makeDefault, cancellationToken),
-            "sharepoint" or "onedrive" or "microsoft" => files.AddMicrosoftAsync(projectId, name, folder, makeDefault, cancellationToken),
+            "hostfolder" or "host" => files.AddHostFolderAsync(projectId, name, makeDefault, actor ?? DefaultActor, cancellationToken),
+            "googledrive" or "google" => files.AddGoogleDriveAsync(projectId, name, folder, makeDefault, actor ?? DefaultActor, cancellationToken),
+            "sharepoint" or "onedrive" or "microsoft" => files.AddMicrosoftAsync(projectId, name, folder, makeDefault, actor ?? DefaultActor, cancellationToken),
             _ => throw new ValidationException($"Invalid kind: {kind}. Valid values: HostFolder, GoogleDrive, SharePoint, OneDrive.")
         });
 
     [McpServerTool(Name = "update_file_location")]
     [Description("Rename a cloud file location or make a location the default place to save copies and uploads (makeDefault true), or stop it being the default (false). A host folder keeps its folder name.")]
     public static Task<FileLocationView> UpdateFileLocation(IProjectFileService files, int projectId, int locationId, string? name = null,
-        bool? makeDefault = null, CancellationToken cancellationToken = default) =>
-        Run(() => files.UpdateLocationAsync(projectId, locationId, name, makeDefault, cancellationToken));
+        bool? makeDefault = null, [Description("Who made the change, for the project history (default mcp-agent).")] string? actor = null, CancellationToken cancellationToken = default) =>
+        Run(() => files.UpdateLocationAsync(projectId, locationId, name, makeDefault, actor ?? DefaultActor, cancellationToken));
 
     [McpServerTool(Name = "remove_file_location")]
-    [Description("Remove a file location from a project. Copies saved there stay where they are; the files only stop pointing at them.")]
-    public static Task<string> RemoveFileLocation(IProjectFileService files, int projectId, int locationId, CancellationToken cancellationToken = default) =>
+    [Description("Remove a file location from a project. Copies saved there stay where they are; the files only stop pointing at them. An upload copied there from another location points at its first copy again; an upload kept only there leaves the list.")]
+    public static Task<string> RemoveFileLocation(IProjectFileService files, int projectId, int locationId, [Description("Who made the change, for the project history (default mcp-agent).")] string? actor = null,
+        CancellationToken cancellationToken = default) =>
         Run(async () =>
         {
-            await files.RemoveLocationAsync(projectId, locationId, cancellationToken);
+            await files.RemoveLocationAsync(projectId, locationId, actor ?? DefaultActor, cancellationToken);
             return $"File location {locationId} removed from project {projectId}.";
         });
 
@@ -94,10 +95,10 @@ public static class ProjectFileMcpTools
         Run(() => files.AddLinkAsync(projectId, url, title, actor ?? DefaultActor, cancellationToken));
 
     [McpServerTool(Name = "save_project_file_copy")]
-    [Description("Save a copy of a workspace file into a file location (the project's default when locationId is empty). Google Docs, Sheets and Slides are exported to Word, Excel or PowerPoint, or to PDF with format pdf; an Office file in SharePoint or OneDrive can be saved as PDF the same way.")]
+    [Description("Save a copy of a workspace file into a file location (the project's default when locationId is empty). Google Docs, Sheets and Slides are exported to Word, Excel or PowerPoint, or to PDF with format pdf; an Office file in SharePoint or OneDrive can be saved as PDF the same way. Any other file, an upload included, is copied as it is.")]
     public static Task<ProjectFileView> SaveProjectFileCopy(IProjectFileService files, int projectId, int fileId, int? locationId = null,
-        [Description("office (default) or pdf.")] string? format = null, CancellationToken cancellationToken = default) =>
-        Run(() => files.SaveCopyAsync(projectId, fileId, locationId, format, cancellationToken));
+        [Description("office (default) or pdf.")] string? format = null, [Description("Who made the change, for the project history (default mcp-agent).")] string? actor = null, CancellationToken cancellationToken = default) =>
+        Run(() => files.SaveCopyAsync(projectId, fileId, locationId, format, actor ?? DefaultActor, cancellationToken));
 
     [McpServerTool(Name = "upload_project_file")]
     [Description("Upload a new file into a file location of the project (the default when locationId is empty). The content is base64, at most 20 MB here; larger files go through the REST upload or the Files view.")]
