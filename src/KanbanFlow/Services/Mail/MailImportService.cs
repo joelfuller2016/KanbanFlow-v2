@@ -37,6 +37,13 @@ public interface IMailImportService
         CancellationToken ct = default);
 
     /// <summary>
+    /// Adds labels to an account's stored emails, by Message-ID, when the provider shows the same email in
+    /// another folder (a note to self in Inbox and Sent). Returns how many stored emails changed.
+    /// </summary>
+    Task<int> AddSourceLabelsAsync(int accountId, IReadOnlyDictionary<string, IReadOnlyCollection<string>> labelsByMessageId,
+        CancellationToken ct = default);
+
+    /// <summary>
     /// Imports uploaded .eml and .mbox files into a project's mailbox. The account is found by
     /// address, or created as import-only, and bound to the project when it is not yet.
     /// </summary>
@@ -73,6 +80,30 @@ public sealed class MailImportService(
         foreach (var source in await db.MailMessageSources.Where(s => s.MailAccountId == accountId && ids.Contains(s.ProviderMessageId)).ToListAsync(ct))
         {
             var key = MailAddressing.LabelsKey(labelsByProviderId[source.ProviderMessageId]);
+            if (source.Labels == key) continue;
+            source.Labels = key;
+            changed++;
+        }
+        await db.SaveChangesAsync(ct);
+        return changed;
+    }
+
+    public async Task<int> AddSourceLabelsAsync(int accountId, IReadOnlyDictionary<string, IReadOnlyCollection<string>> labelsByMessageId,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(labelsByMessageId);
+        if (labelsByMessageId.Count == 0) return 0;
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        var ids = labelsByMessageId.Keys.ToList();
+        var sources = await db.MailMessageSources.Include(s => s.MailMessage)
+            .Where(s => s.MailAccountId == accountId && s.MailMessage.MessageIdHeader != null && ids.Contains(s.MailMessage.MessageIdHeader))
+            .ToListAsync(ct);
+        var changed = 0;
+        foreach (var source in sources)
+        {
+            var merged = MailAddressing.LabelsFromKey(source.Labels).Union(labelsByMessageId[source.MailMessage.MessageIdHeader!], StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            var key = MailAddressing.LabelsKey(merged);
             if (source.Labels == key) continue;
             source.Labels = key;
             changed++;

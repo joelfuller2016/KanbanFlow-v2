@@ -66,6 +66,24 @@ public sealed class MicrosoftSyncTests
         SampleMail.Build(from, to, subject, messageId: id + "@example.edu", date: date, inReplyTo: inReplyTo is null ? null : inReplyTo + "@example.edu");
 
     [Fact]
+    public async Task ANoteToSelfInInboxAndSentItems_IsOneEmailWithBothFoldersLabels()
+    {
+        using var h = new Harness();
+        var (account, _, _) = await h.ConnectedAccountAsync();
+        var note = Mail("Note to self", "note", from: Me, to: Me);
+        h.Microsoft.Add("n-in", "inbox", "conv-n", note, "<note@example.edu>");
+        h.Microsoft.Add("n-sent", "sentitems", "conv-n", note, "<note@example.edu>");
+
+        await h.Sync.SyncAccountAsync(account);
+
+        await using var db = h.Kit.Db.CreateDbContext();
+        var source = Assert.Single(await db.MailMessageSources.AsNoTracking().ToListAsync());
+        var labels = MailAddressing.LabelsFromKey(source.Labels);
+        Assert.Contains("INBOX", labels);
+        Assert.Contains("SENT", labels);
+    }
+
+    [Fact]
     public async Task FirstSync_ListsInboxAndSentItemsWithDeltaQueriesAndOnlyReads()
     {
         using var h = new Harness();
