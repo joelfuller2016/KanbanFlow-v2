@@ -12,6 +12,7 @@ public static class MailServiceCollectionExtensions
         services.AddSingleton(google);
         services.AddSingleton(syncOptions);
         services.AddSingleton(aiOptions ?? MailAiOptions.Default);
+        services.AddSingleton<MailSyncLocks>();
         services.AddSingleton<MailHtmlSanitizer>();
         services.AddHttpClient(GoogleMailOptions.HttpClientName, client =>
         {
