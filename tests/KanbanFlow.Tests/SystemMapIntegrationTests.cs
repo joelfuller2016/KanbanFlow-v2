@@ -1,7 +1,10 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Reflection;
 using System.Text;
 using System.Text.Json;
+using AngleSharp.Html.Parser;
+using KanbanFlow.Components.Shared;
 using KanbanFlow.Data;
 using KanbanFlow.Mcp;
 using KanbanFlow.Models;
@@ -10,12 +13,15 @@ using KanbanFlow.Services.Exports;
 using KanbanFlow.Services.ExternalSync;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Web;
+using Microsoft.AspNetCore.Components.Web.HtmlRendering;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.JSInterop;
 
 namespace KanbanFlow.Tests;
 
@@ -705,6 +711,282 @@ public sealed class SystemMapIntegrationTests
         }
     }
 
+    // ── Audit trail: a link change leaves an ActivityEvent holding the link before and after ──
+
+    [Theory]
+    [InlineData(true, "SystemMapLink")]
+    [InlineData(false, "SystemMapViewSlug, SystemMapNodeId")]
+    public async Task TaskService_CreatingWithALinkAndClearingIt_EachLeaveAnActivityEventWithTheLinkValues(
+        bool clearWithFlag, string auditedFields)
+    {
+        using var factory = new SqliteTestFactory();
+        var featureId = SeedFeature(factory);
+        var svc = new TaskService(factory);
+
+        var created = await svc.CreateAsync(new TaskCreate(
+            featureId,
+            "Linked on create",
+            SystemMapViewSlug: "overview",
+            SystemMapNodeId: "api-svc"), actor: "map-auditor");
+
+        await using (var db = factory.CreateDbContext())
+        {
+            var createdEvent = Assert.Single(await TaskEventsAsync(db, created.Id));
+            Assert.Equal("TaskCreated", createdEvent.EventType);
+            Assert.Equal("map-auditor", createdEvent.Actor);
+            Assert.Null(createdEvent.BeforeJson);
+            AssertAuditedLink(createdEvent.AfterJson, "overview", "api-svc");
+        }
+
+        // The two ways a caller clears a link: the explicit flag, and an empty node id.
+        var cleared = await svc.UpdateAsync(
+            created.Id,
+            clearWithFlag ? new TaskUpdate(ClearSystemMapLink: true) : new TaskUpdate(SystemMapNodeId: ""),
+            actor: "map-auditor");
+        Assert.Null(cleared.SystemMapViewSlug);
+        Assert.Null(cleared.SystemMapNodeId);
+
+        await using (var db = factory.CreateDbContext())
+        {
+            var events = await TaskEventsAsync(db, created.Id);
+            Assert.Equal(2, events.Count);
+            var clearEvent = events[1];
+            Assert.Equal("TaskUpdated", clearEvent.EventType);
+            Assert.Equal("map-auditor", clearEvent.Actor);
+            Assert.Equal($"Task 'Linked on create' updated: {auditedFields}", clearEvent.Message);
+            AssertAuditedLink(clearEvent.BeforeJson, "overview", "api-svc");
+            AssertAuditedLink(clearEvent.AfterJson, null, null);
+
+            var note = await db.TaskComments.AsNoTracking()
+                .Where(c => c.TaskItemId == created.Id)
+                .OrderByDescending(c => c.Id)
+                .FirstAsync();
+            Assert.Equal($"Updated: {auditedFields}", note.Text);
+        }
+    }
+
+    [Fact]
+    public async Task Rest_CreatingWithALinkAndClearingIt_EachLeaveAnActivityEventWithTheLinkValues()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (_, featureId) = await SeedStudioProjectAsync(factory);
+        await using var app = await StartMinimalApiAsync(factory);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+        using var createRes = await client.PostAsJsonAsync($"/api/features/{featureId}/tasks", new
+        {
+            name = "Audit the gateway link",
+            actor = "rest-auditor",
+            systemMapViewSlug = "overview",
+            systemMapNodeId = "api-svc"
+        });
+        Assert.Equal(HttpStatusCode.Created, createRes.StatusCode);
+        var taskId = (await createRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt32();
+
+        using var clearRes = await client.PutAsJsonAsync($"/api/tasks/{taskId}", new
+        {
+            name = "Audit the gateway link",
+            actor = "rest-auditor",
+            clearSystemMapLink = true
+        });
+        Assert.Equal(HttpStatusCode.OK, clearRes.StatusCode);
+
+        await using var db = factory.CreateDbContext();
+        Assert.Collection(await TaskEventsAsync(db, taskId),
+            createdEvent =>
+            {
+                Assert.Equal("TaskCreated", createdEvent.EventType);
+                Assert.Equal("rest-auditor", createdEvent.Actor);
+                Assert.Null(createdEvent.BeforeJson);
+                AssertAuditedLink(createdEvent.AfterJson, "overview", "api-svc");
+            },
+            clearEvent =>
+            {
+                Assert.Equal("TaskUpdated", clearEvent.EventType);
+                Assert.Equal("rest-auditor", clearEvent.Actor);
+                Assert.Equal("Task 'Audit the gateway link' updated: SystemMapLink", clearEvent.Message);
+                AssertAuditedLink(clearEvent.BeforeJson, "overview", "api-svc");
+                AssertAuditedLink(clearEvent.AfterJson, null, null);
+            });
+    }
+
+    // ── Map view: a repeated "View on Map" re-applies its target (FocusRequestId) ──
+
+    [Fact]
+    public async Task SystemMapView_RepeatedJumpToTheSameNode_ReappliesIt_WhileAnUnchangedRequestKeepsTheUsersNode()
+    {
+        var project = new Project
+        {
+            Id = 7,
+            Name = "Studio Connected Project",
+            SystemMapStudioUrl = "http://127.0.0.1:5131",
+            SystemMapSlug = "demo-sys"
+        };
+        var activator = new RecordingComponentActivator();
+        await using var services = new ServiceCollection()
+            .AddLogging()
+            .AddSingleton<IComponentActivator>(activator)
+            .AddSingleton<IConfiguration>(new ConfigurationBuilder().Build())
+            .AddSingleton<NavigationManager>(new LocalNavigationManager())
+            .AddSingleton<IJSRuntime>(new StaticRenderJsRuntime())
+            .AddSingleton(new SystemMapLoader(httpClientFactory: new StubHttpClientFactory()))
+            .BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            // ProjectView's first "View on Map" for overview/api-svc.
+            var root = renderer.BeginRenderingComponent<ProjectSystemMapView>(MapTarget(project, "overview", "api-svc", focusRequestId: 1));
+            await root.QuiescenceTask;
+            var map = Assert.Single(activator.Created.OfType<ProjectSystemMapView>());
+            AssertMapFocus(root, "overview", "api-svc");
+
+            // The user focuses another node from the linked-tickets drawer.
+            typeof(ProjectSystemMapView).GetMethod("FocusNode", PrivateMembers)!.Invoke(map, ["data-layer", "orders-db"]);
+
+            // ProjectView re-renders for another reason and passes the same target and token: no reset.
+            await map.SetParametersAsync(MapTarget(project, "overview", "api-svc", focusRequestId: 1));
+            AssertMapFocus(root, "data-layer", "orders-db");
+
+            // "View on Map" again for the same node: same target, new token. The map returns to it.
+            await map.SetParametersAsync(MapTarget(project, "overview", "api-svc", focusRequestId: 2));
+            AssertMapFocus(root, "overview", "api-svc");
+
+            // The same holds when the embedded Studio reports the user's move.
+            await map.OnSystemMapNodeSelected("data-layer", "orders-db");
+            AssertMapFocus(root, "data-layer", "orders-db");
+            await map.SetParametersAsync(MapTarget(project, "overview", "api-svc", focusRequestId: 2));
+            AssertMapFocus(root, "data-layer", "orders-db");
+            await map.SetParametersAsync(MapTarget(project, "overview", "api-svc", focusRequestId: 3));
+            AssertMapFocus(root, "overview", "api-svc");
+        });
+    }
+
+    // ── Task panel: the "Save link" input guards ──
+
+    [Fact]
+    public async Task TaskPanel_SaveLink_WithAViewSlugButNoNodeId_ShowsTheGuardMessage_AndPersistsNothing()
+    {
+        using var factory = new SqliteTestFactory();
+        var seeded = await SeedLinkedTaskAsync(factory);
+        var seededUpdatedAt = seeded.UpdatedAt;
+        var notifications = 0;
+        await using var panel = CreateLinkPanel(factory, seeded, () => notifications++);
+
+        // The user types a view slug, leaves the node id empty and presses "Save link".
+        SetField(panel, "sysMapViewInput", "data-layer");
+        SetField(panel, "sysMapNodeInput", "");
+        await InvokePrivateAsync(panel, "SaveSystemMapInputsAsync");
+
+        Assert.Equal("Node ID is required when View slug is set.", GetField<string?>(panel, "sysMapError"));
+        Assert.Equal(0, notifications);
+        Assert.Equal("overview", panel.Task!.SystemMapViewSlug);
+        Assert.Equal("api-svc", panel.Task.SystemMapNodeId);
+        await AssertStoredLinkUntouchedAsync(factory, seeded.Id, seededUpdatedAt);
+    }
+
+    [Theory]
+    [InlineData("overview", "api svc", "SystemMapNodeId")]
+    [InlineData("overview", "api!svc", "SystemMapNodeId")]
+    [InlineData("data!layer", "orders-db", "SystemMapViewSlug")]
+    public async Task TaskPanel_SaveLink_WithADisallowedCharacter_ShowsTheValidatorMessage_AndPersistsNothing(
+        string viewInput, string nodeInput, string refusedField)
+    {
+        var refusedValue = refusedField == "SystemMapNodeId" ? nodeInput : viewInput;
+        Assert.False(SystemMapSourceHelper.TryNormalizeMapIdentifier(refusedValue, refusedField, out _, out var validatorMessage));
+
+        using var factory = new SqliteTestFactory();
+        var seeded = await SeedLinkedTaskAsync(factory);
+        var seededUpdatedAt = seeded.UpdatedAt;
+        var notifications = 0;
+        await using var panel = CreateLinkPanel(factory, seeded, () => notifications++);
+
+        SetField(panel, "sysMapViewInput", viewInput);
+        SetField(panel, "sysMapNodeInput", nodeInput);
+        await InvokePrivateAsync(panel, "SaveSystemMapInputsAsync");
+
+        Assert.Equal(validatorMessage, GetField<string?>(panel, "sysMapError"));
+        Assert.False(GetField<bool>(panel, "sysMapSaving"));
+        Assert.Equal(0, notifications);
+        Assert.Equal("overview", panel.Task!.SystemMapViewSlug);
+        Assert.Equal("api-svc", panel.Task.SystemMapNodeId);
+        await AssertStoredLinkUntouchedAsync(factory, seeded.Id, seededUpdatedAt);
+    }
+
+    // ── REST error paths: 404 for an unknown project, 422 for an invalid identifier ──
+
+    [Fact]
+    public async Task RestSummary_ForAnUnknownProject_Returns404FromTheHandler()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (projectId, _) = await SeedStudioProjectAsync(factory);
+        await using var app = await StartMinimalApiAsync(factory);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+        // The route answers for a known project, so the 404 below cannot come from an unmatched route.
+        using var known = await client.GetAsync($"/api/projects/{projectId}/system-map/summary");
+        Assert.Equal(HttpStatusCode.OK, known.StatusCode);
+
+        var unknownId = projectId + 1000;
+        using var missing = await client.GetAsync($"/api/projects/{unknownId}/system-map/summary");
+        Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+        var body = await missing.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal($"Project {unknownId} not found.", body.GetProperty("message").GetString());
+    }
+
+    [Theory]
+    [InlineData("overview", "api svc", "SystemMapNodeId")]
+    [InlineData("overview", "api!svc", "SystemMapNodeId")]
+    [InlineData("data!layer", "orders-db", "SystemMapViewSlug")]
+    public async Task RestTaskUpdate_WithAnInvalidSystemMapIdentifier_Returns422_AndChangesNothing(
+        string viewSlug, string nodeId, string refusedField)
+    {
+        var refusedValue = refusedField == "SystemMapNodeId" ? nodeId : viewSlug;
+        Assert.False(SystemMapSourceHelper.TryNormalizeMapIdentifier(refusedValue, refusedField, out _, out var validatorMessage));
+
+        using var factory = new SqliteFileTestFactory();
+        var (_, featureId) = await SeedStudioProjectAsync(factory);
+        TaskItem before;
+        await using (var db = factory.CreateDbContext())
+        {
+            var seeded = new TaskItem
+            {
+                FeatureId = featureId,
+                Name = "Harden API Gateway",
+                SystemMapViewSlug = "overview",
+                SystemMapNodeId = "api-svc"
+            };
+            db.Tasks.Add(seeded);
+            await db.SaveChangesAsync();
+            before = await db.Tasks.AsNoTracking().SingleAsync(t => t.Id == seeded.Id);
+        }
+
+        await using var app = await StartMinimalApiAsync(factory);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+        // A valid rename rides along, so "changes nothing" also covers the field that was not refused.
+        using var res = await client.PutAsJsonAsync($"/api/tasks/{before.Id}", new
+        {
+            name = "Renamed by a refused request",
+            actor = "rest-tester",
+            systemMapViewSlug = viewSlug,
+            systemMapNodeId = nodeId
+        });
+
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, res.StatusCode);
+        var body = await res.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(validatorMessage, body.GetProperty("message").GetString());
+
+        await using var verify = factory.CreateDbContext();
+        var stored = await verify.Tasks.AsNoTracking().SingleAsync(t => t.Id == before.Id);
+        Assert.Equal("Harden API Gateway", stored.Name);
+        Assert.Equal("overview", stored.SystemMapViewSlug);
+        Assert.Equal("api-svc", stored.SystemMapNodeId);
+        Assert.Equal(before.UpdatedAt, stored.UpdatedAt);
+        Assert.Empty(await verify.ActivityEvents.AsNoTracking().ToListAsync());
+        Assert.Empty(await verify.TaskComments.AsNoTracking().ToListAsync());
+    }
+
     private sealed class NoopPdfRenderer : IHeadlessPdfRenderer
     {
         public (bool Available, string? EngineName) DetectBrowserEngine() => (false, null);
@@ -776,5 +1058,132 @@ public sealed class SystemMapIntegrationTests
     private sealed class StubHttpClientFactory : IHttpClientFactory
     {
         public HttpClient CreateClient(string name) => new();
+    }
+
+    private const BindingFlags PrivateMembers = BindingFlags.Instance | BindingFlags.NonPublic;
+    private static T GetField<T>(object target, string name) => (T)target.GetType().GetField(name, PrivateMembers)!.GetValue(target)!;
+    private static void SetField(object target, string name, object? value) => target.GetType().GetField(name, PrivateMembers)!.SetValue(target, value);
+    private static Task InvokePrivateAsync(object target, string name) => (Task)target.GetType().GetMethod(name, PrivateMembers)!.Invoke(target, null)!;
+
+    private static Task<List<ActivityEvent>> TaskEventsAsync(AppDbContext db, int taskId) =>
+        db.ActivityEvents.AsNoTracking()
+            .Where(e => e.EntityType == "Task" && e.EntityId == taskId)
+            .OrderBy(e => e.Id)
+            .ToListAsync();
+
+    private static void AssertAuditedLink(string? snapshotJson, string? viewSlug, string? nodeId)
+    {
+        Assert.NotNull(snapshotJson);
+        using var snapshot = JsonDocument.Parse(snapshotJson);
+        Assert.Equal(viewSlug, snapshot.RootElement.GetProperty("systemMapViewSlug").GetString());
+        Assert.Equal(nodeId, snapshot.RootElement.GetProperty("systemMapNodeId").GetString());
+    }
+
+    private static async Task<(int ProjectId, int FeatureId)> SeedStudioProjectAsync(SqliteFileTestFactory factory)
+    {
+        await using var db = factory.CreateDbContext();
+        var project = new Project
+        {
+            Name = "Studio Connected Project",
+            SystemMapStudioUrl = "http://127.0.0.1:5131",
+            SystemMapSlug = "demo-sys"
+        };
+        var feature = new Feature { Project = project, Name = "Core Architecture" };
+        db.AddRange(project, feature);
+        await db.SaveChangesAsync();
+        return (project.Id, feature.Id);
+    }
+
+    private static async Task<TaskItem> SeedLinkedTaskAsync(SqliteTestFactory factory)
+    {
+        int taskId;
+        await using (var db = factory.CreateDbContext())
+        {
+            var task = new TaskItem
+            {
+                Name = "Harden API Gateway",
+                Feature = new Feature { Name = "Core Architecture", Project = new Project { Name = "Studio Connected Project" } },
+                SystemMapViewSlug = "overview",
+                SystemMapNodeId = "api-svc"
+            };
+            db.Tasks.Add(task);
+            await db.SaveChangesAsync();
+            taskId = task.Id;
+        }
+        await using var read = factory.CreateDbContext();
+        return await read.Tasks.AsNoTracking().SingleAsync(t => t.Id == taskId);
+    }
+
+    // No bUnit here: wire the real service and the parameters ProjectView passes, then invoke the
+    // panel's own "Save link" handler.
+    private static TaskDetailPanel CreateLinkPanel(SqliteTestFactory factory, TaskItem task, Action onTaskUpdated)
+    {
+        var panel = new TaskDetailPanel();
+        typeof(TaskDetailPanel).GetProperty("TaskSvc", PrivateMembers)!.SetValue(panel, new TaskService(factory));
+        ParameterView.FromDictionary(new Dictionary<string, object?>
+        {
+            [nameof(TaskDetailPanel.Task)] = task,
+            [nameof(TaskDetailPanel.OnTaskUpdated)] = EventCallback.Factory.Create(new object(), onTaskUpdated)
+        }).SetParameterProperties(panel);
+        return panel;
+    }
+
+    private static async Task AssertStoredLinkUntouchedAsync(SqliteTestFactory factory, int taskId, DateTime updatedAt)
+    {
+        await using var db = factory.CreateDbContext();
+        var stored = await db.Tasks.AsNoTracking().SingleAsync(t => t.Id == taskId);
+        Assert.Equal("overview", stored.SystemMapViewSlug);
+        Assert.Equal("api-svc", stored.SystemMapNodeId);
+        Assert.Equal(updatedAt, stored.UpdatedAt);
+        Assert.Empty(await db.ActivityEvents.AsNoTracking().ToListAsync());
+        Assert.Empty(await db.TaskComments.AsNoTracking().ToListAsync());
+    }
+
+    private static ParameterView MapTarget(Project project, string viewSlug, string nodeId, int focusRequestId) =>
+        ParameterView.FromDictionary(new Dictionary<string, object?>
+        {
+            [nameof(ProjectSystemMapView.Project)] = project,
+            [nameof(ProjectSystemMapView.InitialViewSlug)] = viewSlug,
+            [nameof(ProjectSystemMapView.InitialNodeId)] = nodeId,
+            [nameof(ProjectSystemMapView.FocusRequestId)] = focusRequestId
+        });
+
+    // Reads the focus from what the user sees: the toolbar badge and the embedded Studio frame's URL.
+    private static void AssertMapFocus(HtmlRootComponent root, string viewSlug, string nodeId)
+    {
+        var dom = new HtmlParser().ParseDocument("<!doctype html><body>" + root.ToHtmlString());
+        Assert.Equal($"{viewSlug} / {nodeId}", dom.QuerySelector("[data-testid=project-system-map-focus-badge]")?.TextContent.Trim());
+        var frameSrc = dom.QuerySelector("[data-testid=project-system-map-iframe]")?.GetAttribute("src");
+        Assert.NotNull(frameSrc);
+        Assert.EndsWith($"#/demo-sys/{viewSlug}?node={nodeId}", frameSrc, StringComparison.Ordinal);
+    }
+
+    // The framework still injects services into each instance; this only records them, so the test
+    // can hand the root component new parameters the way its parent does.
+    private sealed class RecordingComponentActivator : IComponentActivator
+    {
+        public List<IComponent> Created { get; } = [];
+
+        public IComponent CreateInstance(Type componentType)
+        {
+            var component = (IComponent)Activator.CreateInstance(componentType)!;
+            Created.Add(component);
+            return component;
+        }
+    }
+
+    private sealed class LocalNavigationManager : NavigationManager
+    {
+        public LocalNavigationManager() => Initialize("http://localhost/", "http://localhost/project/7?view=system-map");
+        protected override void NavigateToCore(string uri, bool forceLoad) { }
+    }
+
+    private sealed class StaticRenderJsRuntime : IJSRuntime
+    {
+        public ValueTask<TValue> InvokeAsync<TValue>(string identifier, object?[]? args)
+            => throw new InvalidOperationException("Static rendering cannot call JavaScript.");
+
+        public ValueTask<TValue> InvokeAsync<TValue>(string identifier, CancellationToken cancellationToken, object?[]? args)
+            => throw new InvalidOperationException("Static rendering cannot call JavaScript.");
     }
 }
