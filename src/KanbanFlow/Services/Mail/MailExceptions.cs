@@ -12,6 +12,13 @@ public sealed class MailBindingNotFoundException(int projectId, int bindingId)
     public int BindingId { get; } = bindingId;
 }
 
+public sealed class MailLinkNotFoundException(int projectId, int linkId)
+    : Exception($"Mail link {linkId} not found on project {projectId}.")
+{
+    public int ProjectId { get; } = projectId;
+    public int LinkId { get; } = linkId;
+}
+
 public sealed class MailMessageNotFoundException(int messageId) : Exception($"Email {messageId} not found.")
 {
     public int MessageId { get; } = messageId;

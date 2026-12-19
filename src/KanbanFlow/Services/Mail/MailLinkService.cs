@@ -1,0 +1,197 @@
+using KanbanFlow.Data;
+using KanbanFlow.Models.Mail;
+using Microsoft.EntityFrameworkCore;
+
+namespace KanbanFlow.Services.Mail;
+
+/// <summary>Links an email, or a whole conversation, to the project or to one of its features or tasks.</summary>
+/// <param name="State"><c>Verified</c> (default) or <c>Suggested</c>. Use <see cref="IMailLinkService.RejectAsync"/> for "not this project".</param>
+/// <param name="Source"><c>User</c> (default), <c>Rule</c>, <c>Thread</c>, <c>Ai</c> or <c>Tie</c>.</param>
+public sealed record MailLinkInput(
+    int? MessageId = null,
+    int? ConversationId = null,
+    int? TaskId = null,
+    int? FeatureId = null,
+    string? State = null,
+    string? Source = null,
+    double? Confidence = null,
+    string? Evidence = null);
+
+public sealed record MailLinkView(int Id, int ProjectId, int? MessageId, int? ConversationId, int? FeatureId, int? TaskId, string? TaskName,
+    string State, string Source, double? Confidence, string? Evidence, DateTime CreatedAt, DateTime UpdatedAt);
+
+public interface IMailLinkService
+{
+    /// <summary>
+    /// Creates or updates the link between one email or conversation and the project (or a feature or
+    /// task in it). Linking clears an earlier "not this project" on the same email or conversation.
+    /// </summary>
+    Task<MailLinkView> SetLinkAsync(int projectId, MailLinkInput input, string? actor, CancellationToken ct = default);
+
+    Task<IReadOnlyList<MailLinkView>> ListLinksAsync(int projectId, int? messageId, int? conversationId, int? taskId, CancellationToken ct = default);
+
+    /// <summary>Removes one link. A removed rejection lets rules and suggestions apply again.</summary>
+    Task RemoveLinkAsync(int projectId, int linkId, string? actor, CancellationToken ct = default);
+
+    /// <summary>"Not this project": removes the email's or conversation's links here and records a rejection.</summary>
+    Task<MailLinkView> RejectAsync(int projectId, int? messageId, int? conversationId, string? actor, CancellationToken ct = default);
+}
+
+/// <summary>Email links (KF-38). Every change goes through the audited save boundary, so it shows in the project and task history.</summary>
+public sealed class MailLinkService(IDbContextFactory<AppDbContext> dbFactory, TimeProvider time) : IMailLinkService
+{
+    public async Task<MailLinkView> SetLinkAsync(int projectId, MailLinkInput input, string? actor, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        var state = ParseState(input.State);
+        if (state == MailLinkState.Rejected)
+            throw new ValidationException("Use the reject operation to mark mail as not belonging to the project.");
+        var source = ParseSource(input.Source);
+        if (input.Confidence is double confidence && (confidence < 0 || confidence > 1 || double.IsNaN(confidence)))
+            throw new ValidationException("confidence is between 0 and 1.");
+        var evidence = NormalizeEvidence(input.Evidence);
+
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        await ValidateTargetAsync(db, projectId, input.MessageId, input.ConversationId, ct);
+        if (input.TaskId is int taskId
+            && !await db.Tasks.AnyAsync(t => t.Id == taskId && t.Feature.ProjectId == projectId, ct))
+            throw new ValidationException($"Task {taskId} is not in project {projectId}.");
+        if (input.FeatureId is int featureId && !await db.Features.AnyAsync(f => f.Id == featureId && f.ProjectId == projectId, ct))
+            throw new ValidationException($"Feature {featureId} is not in project {projectId}.");
+
+        var now = time.GetUtcNow().UtcDateTime;
+        var sameTarget = await db.MailLinks.Where(l => l.ProjectId == projectId
+            && l.MailMessageId == input.MessageId && l.MailConversationId == input.ConversationId).ToListAsync(ct);
+        // Linking overrides an earlier "not this project" on the same email or conversation.
+        db.MailLinks.RemoveRange(sameTarget.Where(l => l.State == MailLinkState.Rejected));
+        var link = sameTarget.FirstOrDefault(l => l.State != MailLinkState.Rejected && l.TaskItemId == input.TaskId && l.FeatureId == input.FeatureId);
+        if (link is null)
+        {
+            link = new MailLink
+            {
+                ProjectId = projectId,
+                MailMessageId = input.MessageId,
+                MailConversationId = input.ConversationId,
+                TaskItemId = input.TaskId,
+                FeatureId = input.FeatureId,
+                CreatedAt = now
+            };
+            db.MailLinks.Add(link);
+        }
+        link.State = state;
+        link.Source = source;
+        link.Confidence = input.Confidence;
+        link.Evidence = evidence;
+        link.UpdatedAt = now;
+        await db.SaveChangesWithAuditAsync(actor, ct);
+        return (await ToViewsAsync(db, [link], ct))[0];
+    }
+
+    public async Task<IReadOnlyList<MailLinkView>> ListLinksAsync(int projectId, int? messageId, int? conversationId, int? taskId,
+        CancellationToken ct = default)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        if (!await db.Projects.AnyAsync(p => p.Id == projectId, ct)) throw new ProjectNotFoundException(projectId);
+        var links = db.MailLinks.AsNoTracking().Where(l => l.ProjectId == projectId);
+        if (messageId is int message)
+        {
+            var conversation = await db.MailMessages.AsNoTracking().Where(m => m.Id == message).Select(m => m.ConversationId).FirstOrDefaultAsync(ct);
+            links = links.Where(l => l.MailMessageId == message || (conversation != null && l.MailConversationId == conversation));
+        }
+        if (conversationId is int conversationFilter) links = links.Where(l => l.MailConversationId == conversationFilter
+            || (l.MailMessage != null && l.MailMessage.ConversationId == conversationFilter));
+        if (taskId is int task) links = links.Where(l => l.TaskItemId == task);
+        return await ToViewsAsync(db, await links.OrderBy(l => l.Id).ToListAsync(ct), ct);
+    }
+
+    public async Task RemoveLinkAsync(int projectId, int linkId, string? actor, CancellationToken ct = default)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        var link = await db.MailLinks.FirstOrDefaultAsync(l => l.Id == linkId && l.ProjectId == projectId, ct)
+            ?? throw new MailLinkNotFoundException(projectId, linkId);
+        db.MailLinks.Remove(link);
+        await db.SaveChangesWithAuditAsync(actor, ct);
+    }
+
+    public async Task<MailLinkView> RejectAsync(int projectId, int? messageId, int? conversationId, string? actor, CancellationToken ct = default)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        await ValidateTargetAsync(db, projectId, messageId, conversationId, ct);
+        var now = time.GetUtcNow().UtcDateTime;
+        var sameTarget = await db.MailLinks.Where(l => l.ProjectId == projectId
+            && l.MailMessageId == messageId && l.MailConversationId == conversationId).ToListAsync(ct);
+        var rejection = sameTarget.FirstOrDefault(l => l.State == MailLinkState.Rejected);
+        db.MailLinks.RemoveRange(sameTarget.Where(l => l != rejection));
+        if (rejection is null)
+        {
+            rejection = new MailLink
+            {
+                ProjectId = projectId,
+                MailMessageId = messageId,
+                MailConversationId = conversationId,
+                State = MailLinkState.Rejected,
+                Source = MailLinkSource.User,
+                CreatedAt = now
+            };
+            db.MailLinks.Add(rejection);
+        }
+        rejection.UpdatedAt = now;
+        await db.SaveChangesWithAuditAsync(actor, ct);
+        return (await ToViewsAsync(db, [rejection], ct))[0];
+    }
+
+    /// <summary>The email or conversation must exist and be in the project's mail accounts (its All mail).</summary>
+    private static async Task ValidateTargetAsync(AppDbContext db, int projectId, int? messageId, int? conversationId, CancellationToken ct)
+    {
+        if (!await db.Projects.AnyAsync(p => p.Id == projectId, ct)) throw new ProjectNotFoundException(projectId);
+        if ((messageId is null) == (conversationId is null))
+            throw new ValidationException("Give exactly one of messageId or conversationId.");
+        var scope = await MailProjectScope.LoadAsync(db, projectId, ct);
+        if (messageId is int message)
+        {
+            if (!await db.MailMessages.AnyAsync(m => m.Id == message, ct)) throw new MailMessageNotFoundException(message);
+            if (!await db.MailMessages.Where(m => m.Id == message).AnyAsync(scope.AccountScope, ct))
+                throw new ValidationException($"Email {message} is not in this project's mail accounts.");
+        }
+        else
+        {
+            var conversation = conversationId!.Value;
+            if (!await db.MailConversations.AnyAsync(c => c.Id == conversation, ct)) throw new MailConversationNotFoundException(conversation);
+            if (!await db.MailMessages.Where(m => m.ConversationId == conversation).AnyAsync(scope.AccountScope, ct))
+                throw new ValidationException($"Conversation {conversation} has no email in this project's mail accounts.");
+        }
+    }
+
+    private static MailLinkState ParseState(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return MailLinkState.Verified;
+        return EnumParse.TryParseDefined<MailLinkState>(value.Trim(), out var state)
+            ? state
+            : throw new ValidationException($"Invalid state: {value}. Valid values: Verified, Suggested.");
+    }
+
+    private static MailLinkSource ParseSource(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return MailLinkSource.User;
+        return EnumParse.TryParseDefined<MailLinkSource>(value.Trim(), out var source)
+            ? source
+            : throw new ValidationException($"Invalid source: {value}. Valid values: {string.Join(", ", Enum.GetNames<MailLinkSource>())}.");
+    }
+
+    private static string? NormalizeEvidence(string? evidence)
+    {
+        var trimmed = evidence?.Trim();
+        if (string.IsNullOrEmpty(trimmed)) return null;
+        if (trimmed.Length > 2000) throw new ValidationException("evidence is at most 2000 characters.");
+        return trimmed;
+    }
+
+    private static async Task<List<MailLinkView>> ToViewsAsync(AppDbContext db, IReadOnlyList<MailLink> links, CancellationToken ct)
+    {
+        var taskIds = links.Select(l => l.TaskItemId).OfType<int>().Distinct().ToList();
+        var names = await db.Tasks.AsNoTracking().Where(t => taskIds.Contains(t.Id)).ToDictionaryAsync(t => t.Id, t => t.Name, ct);
+        return links.Select(l => new MailLinkView(l.Id, l.ProjectId, l.MailMessageId, l.MailConversationId, l.FeatureId, l.TaskItemId,
+            l.TaskItemId is int id ? names.GetValueOrDefault(id) : null, l.State.ToString(), l.Source.ToString(), l.Confidence, l.Evidence,
+            l.CreatedAt, l.UpdatedAt)).ToList();
+    }
+}

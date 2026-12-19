@@ -21,6 +21,7 @@ public static class MailServiceCollectionExtensions
         services.AddScoped<IMailAccountService, MailAccountService>();
         services.AddScoped<IMailImportService, MailImportService>();
         services.AddScoped<IMailQueryService, MailQueryService>();
+        services.AddScoped<IMailLinkService, MailLinkService>();
         services.AddScoped<GmailSyncProvider>();
         services.AddScoped<GmailConnectionService>();
         services.AddScoped<IMailSyncService, MailSyncService>();

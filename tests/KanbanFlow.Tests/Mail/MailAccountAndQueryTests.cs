@@ -116,7 +116,7 @@ public sealed class MailAccountAndQueryTests
         var labelled = await kit.CreateAccountAsync("labelled@example.com");
         var shared = await kit.CreateAccountAsync("shared@example.com");
         var unbound = await kit.CreateAccountAsync("unbound@example.com");
-        await kit.AddBindingAsync(project, dated, startDate: new DateTime(2026, 12, 1));
+        await kit.AddBindingAsync(project, dated, startDate: new DateTime(2026, 12, 1), allMail: true);
         await kit.AddBindingAsync(project, labelled, labels: "Clients/Alpha");
         await kit.AddBindingAsync(project, shared, participants: "@example.edu, pat@partner.org");
         await kit.AddBindingAsync(otherProject, unbound);
@@ -150,7 +150,7 @@ public sealed class MailAccountAndQueryTests
         using var kit = new MailTestKit();
         var project = await kit.CreateProjectAsync();
         var account = await kit.CreateAccountAsync(Me);
-        await kit.AddBindingAsync(project, account);
+        await kit.AddBindingAsync(project, account, allMail: true);
         for (var i = 0; i < 5; i++)
             await kit.ImportAsync(account, SampleMail.Build("jordan.ellis@example.edu", Me, $"Update {i}", date: SampleMail.BaseDate.AddHours(i)));
         await kit.ImportAsync(account, SampleMail.Build(Me, "jordan.ellis@example.edu", "Sent by me", date: SampleMail.BaseDate.AddHours(10)));
@@ -183,7 +183,7 @@ public sealed class MailAccountAndQueryTests
         using var kit = new MailTestKit();
         var project = await kit.CreateProjectAsync();
         var account = await kit.CreateAccountAsync(Me);
-        await kit.AddBindingAsync(project, account);
+        await kit.AddBindingAsync(project, account, allMail: true);
         await kit.ImportAsync(account, SampleMail.Build("jordan.ellis@example.edu", Me, "Budget", messageId: "b1@example.edu"));
         await kit.ImportAsync(account, SampleMail.Build(Me, "jordan.ellis@example.edu", "Re: Budget", inReplyTo: "b1@example.edu",
             date: SampleMail.BaseDate.AddDays(1), cc: "sam.patel@example.edu"));

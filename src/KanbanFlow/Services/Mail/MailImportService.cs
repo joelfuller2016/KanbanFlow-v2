@@ -331,6 +331,9 @@ public sealed class MailImportService(
             {
                 await db.MailMessages.Where(m => m.ConversationId != null && merged.Contains(m.ConversationId.Value))
                     .ExecuteUpdateAsync(u => u.SetProperty(m => m.ConversationId, target), ct);
+                // Links on a merged conversation now cover the conversation it joined (KF-38).
+                await db.MailLinks.Where(l => l.MailConversationId != null && merged.Contains(l.MailConversationId.Value))
+                    .ExecuteUpdateAsync(u => u.SetProperty(l => l.MailConversationId, target), ct);
                 await db.MailConversations.Where(c => merged.Contains(c.Id)).ExecuteDeleteAsync(ct);
             }
         }

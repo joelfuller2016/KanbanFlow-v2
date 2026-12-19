@@ -1,4 +1,4 @@
-// Mail schemas mirrored from the native /mcp tools/list contract (KF-37).
+// Mail schemas mirrored from the native /mcp tools/list contract (KF-37, KF-38).
 // Both transports execute MailMcpTools; regenerate after changing a tool's parameters.
 export const mailTools = [
   {
@@ -410,7 +410,7 @@ export const mailTools = [
   },
   {
     "name": "list_project_mail",
-    "description": "List a project's emails, newest first: each email's sender, recipients, date, kind (Email, Meeting, FileShare, Notification), direction and snippet. Page with cursor = nextCursor. Filter by conversationId, kind, direction (Inbound or Outbound), accountId, query text and sentFrom/sentTo.",
+    "description": "List a project's emails, newest first, each with its sender, recipients, date, kind (Email, Meeting, FileShare, Notification), direction, snippet and link state in the project (Verified, Suggested, None, Rejected). scope=project (default) lists the project's mail; scope=all lists every email in the project's accounts. Page with cursor = nextCursor. Filter by conversationId, kind, direction (Inbound or Outbound), accountId, query text, sentFrom/sentTo, linkState (verified, suggested, unlinked, rejected), participant (address or @domain), waitingOnReply, hasAttachments and taskId.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -485,6 +485,53 @@ export const mailTools = [
           ],
           "format": "date-time",
           "default": null
+        },
+        "scope": {
+          "description": "project (default) or all.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "linkState": {
+          "description": "verified, suggested, unlinked or rejected.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "participant": {
+          "description": "An address or @domain among the sender and recipients.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "waitingOnReply": {
+          "description": "Only emails still waiting on a reply: the latest in their conversation, received, not a notice.",
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "default": null
+        },
+        "hasAttachments": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "default": null
+        },
+        "taskId": {
+          "description": "Only emails linked to this task.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "default": null
         }
       },
       "required": [
@@ -494,7 +541,7 @@ export const mailTools = [
   },
   {
     "name": "list_project_conversations",
-    "description": "List the conversations holding a project's emails, most recent first, with participants and the latest email. Page with cursor = nextCursor.",
+    "description": "List the conversations holding a project's emails, most recent first, with participants and the latest email. scope=project (default) or all. Page with cursor = nextCursor.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -514,6 +561,14 @@ export const mailTools = [
             "null"
           ],
           "default": null
+        },
+        "scope": {
+          "description": "project (default) or all.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         }
       },
       "required": [
@@ -523,12 +578,19 @@ export const mailTools = [
   },
   {
     "name": "get_mail_message",
-    "description": "Get one email in full: headers, text and sanitized HTML body, meeting or shared-file details, attachments with download paths, and the accounts that hold it.",
+    "description": "Get one email in full: headers, text and sanitized HTML body, meeting or shared-file details, attachments with download paths, and the accounts that hold it. With projectId, the result includes its link state in that project.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "messageId": {
           "type": "integer"
+        },
+        "projectId": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "default": null
         }
       },
       "required": [
@@ -538,7 +600,7 @@ export const mailTools = [
   },
   {
     "name": "get_mail_conversation",
-    "description": "Get a conversation's emails in date order. With projectId, only that project's emails are listed.",
+    "description": "Get a conversation's emails in date order. With projectId, only that project's emails are listed (scope=all lists every email of the conversation in the project's accounts).",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -551,10 +613,268 @@ export const mailTools = [
             "null"
           ],
           "default": null
+        },
+        "scope": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         }
       },
       "required": [
         "conversationId"
+      ]
+    }
+  },
+  {
+    "name": "get_project_mail_timeline",
+    "description": "Get the project timeline: one row per conversation, most recent first, with each email's date, direction, kind and sender. scope=project (default) or all; limit 1-500, default 100.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "integer"
+        },
+        "scope": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "limit": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "projectId"
+      ]
+    }
+  },
+  {
+    "name": "list_project_mail_participants",
+    "description": "List the people who appear most in a project's mail (senders and recipients, the person behind a 'via' notice, never the mailbox owner), with how many emails each appears in.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "integer"
+        },
+        "scope": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "limit": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "projectId"
+      ]
+    }
+  },
+  {
+    "name": "list_task_mail",
+    "description": "List the emails linked to a task, directly or through their conversation, newest first.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "taskId": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "taskId"
+      ]
+    }
+  },
+  {
+    "name": "link_project_mail",
+    "description": "Link an email (messageId) or a whole conversation (conversationId) to the project, or to one of its tasks (taskId) or features (featureId). state is Verified (default) or Suggested; a suggestion should carry evidence and a 0-1 confidence. Linking again updates the same link. Linking clears an earlier rejection.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "integer"
+        },
+        "messageId": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "default": null
+        },
+        "conversationId": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "default": null
+        },
+        "taskId": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "default": null
+        },
+        "featureId": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "default": null
+        },
+        "state": {
+          "description": "Verified (default) or Suggested.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "source": {
+          "description": "User (default), Rule, Thread, Ai or Tie.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "confidence": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "default": null
+        },
+        "evidence": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "actor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "projectId"
+      ]
+    }
+  },
+  {
+    "name": "list_project_mail_links",
+    "description": "List a project's email links, optionally for one email (with its conversation's links), one conversation or one task.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "integer"
+        },
+        "messageId": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "default": null
+        },
+        "conversationId": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "default": null
+        },
+        "taskId": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "projectId"
+      ]
+    }
+  },
+  {
+    "name": "remove_project_mail_link",
+    "description": "Remove one email link (use list_project_mail_links for its id). Removing a rejection lets rules and suggestions apply again.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "integer"
+        },
+        "linkId": {
+          "type": "integer"
+        },
+        "actor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "projectId",
+        "linkId"
+      ]
+    }
+  },
+  {
+    "name": "reject_project_mail",
+    "description": "Mark an email (messageId) or a whole conversation (conversationId) as not belonging to the project: its links here are removed and no rule or suggestion brings it back until the rejection is removed.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "integer"
+        },
+        "messageId": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "default": null
+        },
+        "conversationId": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "default": null
+        },
+        "actor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "projectId"
       ]
     }
   },
