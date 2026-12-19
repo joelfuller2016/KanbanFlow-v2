@@ -53,6 +53,26 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+- 2026-12-19 11:32Z — **#652 (KF-34) reviewed and worked through, per the 10:44Z instruction.** Head `2fb1e5236e2d303ddc4c813a30fff161e569c33e`; mergeable/clean, 0 unresolved threads. Not merged.
+  - **Requirements:** checklist R1–R25 taken from `docs/TASK-READINESS.md` (the hosted KF-34 task is blocked by this environment's network policy). All are implemented. R13 contradicted the spec, and 12 had untested sub-points.
+  - **Code review (high): 5 findings, all verified and fixed, each with a regression test seen failing first.**
+    - `fb02715baac165f7460064bffb65e7b86a10e14a`: projecting a GitHub issue into InProgress under Enforce returned an unhandled 500, which aborts a portfolio sync run. It now returns the standard 422, and projection accepts `overrideReason` (REST, native and stdio MCP).
+    - `bb6396e3d30b02ae0ac4c034e7c649d851c1675a`: the readiness and Definition-of-Done override audit comments no longer count as plan drift.
+    - `0f97e68ab3b0453564bf49249f34170e4ee610bc`: the start gate read every comment and criterion of the project inside the write lock. It now reads a column projection plus the task's own rows.
+    - `037d20f5e1b181a15b5a4061c12a983b3fce7ddc`: a workflow republish overwrote Plan, Impact and StoryPoints edited on the board, and dropped criterion PlanReferences. Both are now kept.
+  - **R13** `1b5ac925ccca842053c56b26fecedfe7aa263276`: the nested `readiness.policy` is now a name, not a number. The workflow `set_task_state` 422 now carries taskId, policy, unmetCount, missing and readiness.
+  - **Spec tests** `2fb1e5236e2d303ddc4c813a30fff161e569c33e`: 10 tests (12 cases) for R2, R6/R10, R11, R12, R17, R19, R21 and R24, written by a subagent and checked to fail when the guarded rule is broken.
+  - **Gate at `2fb1e52`:**
+    - Build `-warnaserror`: 0 warnings.
+    - `dotnet test`: 2528/2530; the 2 failures are the known host creation-time tests.
+    - Node script suites pass, apart from environment failures that also occur on master: `pwsh` missing, and trial-report's host-sensitive tests.
+    - Playwright UI e2e: 69/69 at `1b5ac92` (Playwright 1.63 installed without saving, to match the preinstalled browser), including the axe WCAG scan.
+  - **Noted, not changed:**
+    - The `estimated` filter and `unestimatedCount` use the task's own StoryPoints, so a parent sized only through its children counts as unestimated.
+    - Create-time refusals report `taskId: 0`.
+    - stdio drops a blank `readinessPolicy`, where native rejects it.
+    - A republish clears approval by direct assignment; ChangeAudit still records it.
+  - **Next:** #653.
 - 2026-12-19 10:44Z — **Owner instruction: "Always complete a code review and understand the requirements of the PR. Then work through all the PRs one by one, running testing throughout."** Added to the standing instructions above.
   - **Plan:** #652 (KF-34 readiness, head `f214bda70160de0c0ca7b27598968e15e48b9223`) first, then #653 (System Map, head `18abe66e36cc3bec81f5ac9a736b36b927aedd6d`). For each: map the stated requirements to code and tests, run a full code review, fix verified findings with regression tests on the PR branch, build `-warnaserror` and run `dotnet test` after each fix. Then check the two PRs against each other and re-run the master gate. No merges.
 - 2026-12-19 10:37Z — **Owner instruction "Fix the issue on the server" after the 10:23Z PR monitor run: build gate restored again, #652's 3 new Codex threads fixed.**
