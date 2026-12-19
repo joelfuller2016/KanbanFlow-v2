@@ -159,6 +159,36 @@ public sealed class MailAiTests
     }
 
     [Fact]
+    public async Task SummariesTheModelWasDownFor_WaitForTheNextPass()
+    {
+        using var s = await Setup.CreateAsync();
+        var first = await s.ImportAsync("Autoload rules", s.Clock.GetUtcNow().AddDays(-1));
+        var second = await s.ImportAsync("Budget review", s.Clock.GetUtcNow().AddDays(-2), "Sam Patel <sam.patel@example.edu>");
+        Assert.NotEqual(first.ConversationId, second.ConversationId);
+        var modelUp = false;
+        s.Llm.Responder = messages => FakeLlmClient.IsConversation(messages)
+            ? modelUp ? LlmResult.Success("{\"summary\":\"A request.\",\"openQuestions\":[],\"decisions\":[]}", "test-model")
+                : LlmResult.Failure("The model is unavailable.")
+            : LlmResult.Success(s.Reply(), "test-model");
+
+        var down = await s.Ai.ReadPendingAsync();
+
+        Assert.True(down.ProviderUnavailable);
+        var statuses = new List<string>();
+        foreach (var email in new[] { first, second })
+            statuses.Add((await s.Ai.GetConversationInsightAsync(email.ConversationId!.Value))!.Status);
+        Assert.Contains("Failed", statuses);  // the summary the model was down for
+        Assert.Contains("Pending", statuses); // the one not tried, kept for later
+        modelUp = true;
+        s.Clock.Advance(TimeSpan.FromHours(2));
+        await s.Ai.ReadPendingAsync();
+
+        foreach (var email in new[] { first, second })
+            Assert.Equal(("Done", "A request."), ((await s.Ai.GetConversationInsightAsync(email.ConversationId!.Value))!.Status,
+                (await s.Ai.GetConversationInsightAsync(email.ConversationId!.Value))!.Summary));
+    }
+
+    [Fact]
     public async Task AnAnswerWrittenAfterAQuotedQuestion_ReachesTheModel()
     {
         using var s = await Setup.CreateAsync();
