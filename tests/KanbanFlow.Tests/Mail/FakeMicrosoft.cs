@@ -37,6 +37,9 @@ internal sealed class FakeMicrosoft : HttpMessageHandler
     public Dictionary<string, string> FolderNames { get; } = new(StringComparer.Ordinal) { ["inbox"] = "Inbox", ["sentitems"] = "Sent Items" };
     public List<(string Folder, string Id, long At)> Removed { get; } = [];
 
+    /// <summary>Entries a round lists once more at its end, with these categories, as Graph may repeat an item within a round.</summary>
+    public List<(string Id, string[] Categories)> RepeatAtEnd { get; } = [];
+
     /// <summary>Message ids whose MIME download fails with this status (every time with -1, or a number of times).</summary>
     public Dictionary<string, (HttpStatusCode Status, int Times)> MimeFailures { get; } = new(StringComparer.Ordinal);
 
@@ -134,6 +137,16 @@ internal sealed class FakeMicrosoft : HttpMessageHandler
             })
             .Concat(since == 0 ? [] : Removed.Where(r => r.Folder == folder && r.At > since && r.At <= until)
                 .Select(r => (object)new Dictionary<string, object> { ["id"] = r.Id, ["@removed"] = new { reason = "deleted" } }))
+            .Concat(RepeatAtEnd.Where(r => Messages.TryGetValue(r.Id, out var m) && m.Folder == folder).Select(r => (object)new
+            {
+                id = r.Id,
+                conversationId = Messages[r.Id].ConversationId,
+                internetMessageId = Messages[r.Id].InternetMessageId,
+                webLink = $"https://outlook.office365.com/owa/?ItemID={Uri.EscapeDataString(r.Id)}&exvsurl=1&viewmodel=ReadMessageItem",
+                receivedDateTime = Messages[r.Id].Received.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ"),
+                isDraft = Messages[r.Id].IsDraft,
+                categories = r.Categories
+            }))
             .ToList();
         var page = entries.Skip(offset).Take(size).ToList();
         var basePath = $"https://{GraphHost}/v1.0/me/mailFolders('{folder}')/messages/delta";
