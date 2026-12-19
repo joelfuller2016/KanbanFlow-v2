@@ -7,11 +7,22 @@ namespace KanbanFlow.Data;
 /// <summary>
 /// Additive startup schema for the mail tables (KF-37) on databases created before them. The DDL is
 /// the EF-generated DDL for <see cref="MailModelConfiguration"/> with IF NOT EXISTS added, so fresh and
-/// upgraded databases get identical tables. It creates tables and indexes only; it never alters or
-/// rewrites existing rows.
+/// upgraded databases get identical tables. It creates tables and indexes, and adds the columns
+/// introduced later (<see cref="AddedColumns"/>); it never rewrites existing rows.
 /// </summary>
 public static class MailSchema
 {
+    /// <summary>
+    /// Columns added after a mail table first shipped, for tables created without them (KF-40, KF-43),
+    /// with the same definition as the EF DDL below. SQLite appends an added column, so the model
+    /// declares each one last, in this order, and a fresh table matches.
+    /// </summary>
+    internal static readonly (string Table, string Column, string Definition)[] AddedColumns =
+    [
+        ("MailAccounts", "AiReadingEnabled", "INTEGER NOT NULL DEFAULT (1)"),
+        ("MailAccounts", "ProviderSettings", "TEXT NULL"),
+    ];
+
     internal static readonly string[] Statements =
     [
         """
@@ -27,9 +38,10 @@ public static class MailSchema
             "LastSyncedAtUtc" TEXT NULL,
             "LastSyncError" TEXT NULL,
             "LastSyncSummary" TEXT NULL,
-            "AiReadingEnabled" INTEGER NOT NULL DEFAULT (1),
             "CreatedAt" TEXT NOT NULL,
-            "UpdatedAt" TEXT NOT NULL
+            "UpdatedAt" TEXT NOT NULL,
+            "AiReadingEnabled" INTEGER NOT NULL DEFAULT (1),
+            "ProviderSettings" TEXT NULL
         )
         """,
         """
@@ -275,17 +287,11 @@ public static class MailSchema
             command.CommandText = sql;
             command.ExecuteNonQuery();
         }
-        // Columns added after a table first shipped (KF-40), for databases made by an earlier build.
+        // Columns added after a table first shipped, for databases made by an earlier build.
         foreach (var (table, column, definition) in AddedColumns)
             EnsureColumn(connection, transaction, table, column, definition);
         transaction.Commit();
     }
-
-    /// <summary>Columns added to an existing mail table, with the same definition as the EF DDL above.</summary>
-    internal static readonly (string Table, string Column, string Definition)[] AddedColumns =
-    [
-        ("MailAccounts", "AiReadingEnabled", "INTEGER NOT NULL DEFAULT (1)"),
-    ];
 
     private static void EnsureColumn(DbConnection connection, DbTransaction transaction, string table, string column, string definition)
     {

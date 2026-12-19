@@ -30,6 +30,10 @@ public sealed record MailBindingUpdate(
     bool? AllMailBelongsToProject = null,
     bool? SyncEnabled = null);
 
+/// <summary>
+/// A mail account as the API shows it. <see cref="Connected"/> means a sign-in or IMAP password is
+/// saved; neither is ever returned. <see cref="Imap"/> holds an IMAP account's server settings (KF-43).
+/// </summary>
 public sealed record MailAccountView(
     int Id,
     string Provider,
@@ -45,7 +49,8 @@ public sealed record MailAccountView(
     IReadOnlyList<int> ProjectIds,
     DateTime CreatedAt,
     DateTime UpdatedAt,
-    bool AiReadingEnabled = true);
+    bool AiReadingEnabled = true,
+    ImapConnectionSettings? Imap = null);
 
 public sealed record ProjectMailBindingView(
     int Id,
@@ -120,6 +125,7 @@ public sealed class MailAccountService(IDbContextFactory<AppDbContext> dbFactory
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var account = await db.MailAccounts.FirstOrDefaultAsync(a => a.Id == accountId, ct)
             ?? throw new MailAccountNotFoundException(accountId);
+        var before = MailAccountAudit.Snapshot(account);
         if (update.DisplayName is not null)
             account.DisplayName = NormalizeDisplayName(update.DisplayName);
         var ownChanged = false;
@@ -142,9 +148,13 @@ public sealed class MailAccountService(IDbContextFactory<AppDbContext> dbFactory
                 if (source.Direction != direction) source.Direction = direction;
             }
         }
+        if (JsonSnapshot(before) != JsonSnapshot(MailAccountAudit.Snapshot(account)))
+            await MailAccountAudit.RecordAsync(db, account, "MailAccountUpdated", before, actor, $"Mail account {account.Address} updated", ct);
         await db.SaveChangesWithAuditAsync(actor, ct);
         return (await ToViewsAsync(db, [account], ct))[0];
     }
+
+    private static string JsonSnapshot(object snapshot) => System.Text.Json.JsonSerializer.Serialize(snapshot);
 
     public async Task<MailAccountDeletion> DeleteAccountAsync(int accountId, string? actor, CancellationToken ct = default)
     {
@@ -160,6 +170,9 @@ public sealed class MailAccountService(IDbContextFactory<AppDbContext> dbFactory
             .Select(m => new { m.Id, m.ContentHash, m.RawPath, m.ConversationId })
             .ToListAsync(ct);
 
+        // The account's deletion goes in the history of the projects it was bound to, before the bindings go.
+        await MailAccountAudit.RecordAsync(db, account, "MailAccountDeleted", MailAccountAudit.Snapshot(account), actor,
+            $"Mail account {account.Address} deleted with {orphans.Count} email(s) only it held", ct);
         // Remove bindings through the audited boundary so the project history records them. The links of the
         // emails that go, and of the conversations they leave empty, go the same way, before the bulk deletes.
         db.ProjectMailAccounts.RemoveRange(account.ProjectBindings);
@@ -203,9 +216,11 @@ public sealed class MailAccountService(IDbContextFactory<AppDbContext> dbFactory
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var account = await db.MailAccounts.FirstOrDefaultAsync(a => a.Id == accountId, ct)
             ?? throw new MailAccountNotFoundException(accountId);
+        var before = MailAccountAudit.Snapshot(account);
         account.ProtectedCredential = null;
         account.ConnectedAtUtc = null;
         account.UpdatedAt = DateTime.UtcNow;
+        await MailAccountAudit.RecordAsync(db, account, "MailAccountDisconnected", before, actor, $"Mail account {account.Address} disconnected", ct);
         await db.SaveChangesWithAuditAsync(actor, ct);
         return (await ToViewsAsync(db, [account], ct))[0];
     }
@@ -371,7 +386,8 @@ public sealed class MailAccountService(IDbContextFactory<AppDbContext> dbFactory
             projects.Where(p => p.MailAccountId == a.Id).Select(p => p.ProjectId).Order().ToList(),
             a.CreatedAt,
             a.UpdatedAt,
-            a.AiReadingEnabled)).ToList();
+            a.AiReadingEnabled,
+            a.Provider == MailProvider.Imap ? ImapConnectionSettings.Read(a.ProviderSettings) : null)).ToList();
     }
 
     private static async Task<List<ProjectMailBindingView>> ToBindingViewsAsync(AppDbContext db, IReadOnlyList<ProjectMailAccount> bindings,

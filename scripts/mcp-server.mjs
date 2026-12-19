@@ -90,7 +90,7 @@ const SERVER_INSTRUCTIONS = `KanbanFlow is a shared human + AI visual project bo
 
 5. EXTERNAL SYNC (AZURE DEVOPS / GITHUB)
 - \`sync_project(projectId, actor?)\` pulls work items, attachments, images, and history according to Project Settings. Sync is read-only inbound unless outbound sync is explicitly implemented and requested; local tasks without an external link are never pushed outbound.
-- Project mail: bind email accounts with \`add_project_mail_account\`, read with \`list_project_mail\` (\`scope\` project or all) / \`get_mail_message\` / \`list_project_conversations\`, link email to tasks with \`link_project_mail\`, and sync a connected Gmail account with \`sync_mail_account\` (read-only; see \`get_kanbanflow_guide("mail")\`).
+- Project mail: bind email accounts with \`add_project_mail_account\`, read with \`list_project_mail\` (\`scope\` project or all) / \`get_mail_message\` / \`list_project_conversations\`, link email to tasks with \`link_project_mail\`, and sync a connected Gmail, Microsoft 365 or IMAP account with \`sync_mail_account\` (read-only; see \`get_kanbanflow_guide("mail")\`).
 
 6. IDEA INBOX, VISUAL WORKSPACES, REQUEST WORKFLOWS & MEMORY
 - Ideas: capture and triage via \`create_idea\`, \`list_ideas\` (1..500), \`get_idea\`, \`update_idea\`, and \`promote_idea\`.
@@ -189,9 +189,9 @@ const GUIDE_SECTIONS = {
 - Sync is strictly inbound unless outbound sync is explicitly requested and built; locally created tasks without an external link are never touched or pushed outbound.`,
 
   mail: `## Project Mail (Email Accounts, Sync & Import)
-- Accounts: \`list_mail_accounts\`, \`get_mail_account\` (its \`connectGooglePath\` is the browser sign-in a person opens), \`create_mail_account\`, \`update_mail_account\`, \`disconnect_mail_account\`, \`delete_mail_account\`.
+- Accounts: \`list_mail_accounts\`, \`get_mail_account\` (its \`connectGooglePath\` and \`connectMicrosoftPath\` are the browser sign-ins a person opens), \`create_mail_account\`, \`update_mail_account\`, \`disconnect_mail_account\`, \`delete_mail_account\`; \`set_mail_account_imap\` saves an IMAP account's server and password (never returned).
 - Project bindings: \`list_project_mail_accounts\`, \`add_project_mail_account\` (by \`mailAccountId\` or \`address\`; filters \`labels\`, \`startDate\`, \`participantFilter\`, \`allMailBelongsToProject\`, \`syncEnabled\`), \`update_project_mail_account\`, \`remove_project_mail_account\`.
-- Sync and import: \`sync_mail_account\` reads a connected Gmail account read-only; \`import_project_mail_message\` stores one email from its RFC 822 source.
+- Sync and import: \`sync_mail_account\` reads a connected Gmail, Microsoft 365 or IMAP account read-only; \`import_project_mail_message\` stores one email from its RFC 822 source.
 - Two lists: \`scope=project\` (default) is the project's mail; \`scope=all\` is every email in the project's accounts. Mail belongs to the project by a binding rule, a verified or suggested link on it or its conversation, or as a reply to a verified email, unless marked not this project.
 - Reading: \`list_project_mail\` (newest first; follow \`nextCursor\`; filters \`linkState\`, \`participant\`, \`waitingOnReply\`, \`hasAttachments\`, \`taskId\`), \`list_project_conversations\`, \`get_mail_message\`, \`get_mail_conversation\`, \`get_project_mail_timeline\`, \`list_project_mail_participants\`, \`list_task_mail\`, \`get_mail_message_source\` (up to 5 MB).
 - Linking: \`link_project_mail\` (an email or a whole conversation, to the project or a task or feature), \`list_project_mail_links\`, \`remove_project_mail_link\`, \`reject_project_mail\`.

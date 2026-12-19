@@ -236,11 +236,11 @@ KanbanFlow ships its documentation directly inside the MCP protocol across **bot
 
 ## 11. Project Mail: Email Accounts, Sync & Import
 
-A project keeps its own copy of its email (KF-37). Open **Project Settings** and use the **Email accounts** panel.
+A project keeps its own copy of its email (KF-37, KF-43). Open **Project Settings** and use the **Email accounts** panel. Gmail, Microsoft 365 (and Outlook.com) and IMAP accounts all feed the same records, conversations and filters.
 
 - **Accounts and projects**
   - A project can read several email accounts, and one account can serve several projects.
-  - Add an account by its mailbox address. Choose **Gmail or Google Workspace** to sync it, or **Import only** for mail you bring in as files.
+  - Add an account by its mailbox address. Choose **Gmail or Google Workspace**, **Microsoft 365 or Outlook.com**, or **Other mail server (IMAP)** to sync it, or **Import only** for mail you bring in as files.
   - **Your other addresses** are the owner's aliases. Mail sent from any of them counts as sent (Outbound).
 - **Which mail belongs to the project.** Each account's binding to the project has optional filters:
   - **Start date:** only mail sent on or after it.
@@ -251,18 +251,31 @@ A project keeps its own copy of its email (KF-37). Open **Project Settings** and
   - Select **Connect Google** and sign in with that mailbox. KanbanFlow asks only for read access (`gmail.readonly`).
   - The server needs a Google OAuth client: set `KANBANFLOW_GOOGLE_CLIENT_ID` and `KANBANFLOW_GOOGLE_CLIENT_SECRET`, and `KANBANFLOW_PUBLIC_URL` when KanbanFlow is reached through another name, then restart. Without them the panel says sign-in is not set up, and import still works.
   - Use a published OAuth client: a client left in Testing gets sign-ins that expire after 7 days. A Google Workspace domain may have to allow the app before its users can connect.
+- **Connecting Microsoft 365 or Outlook.com**
+  - Select **Connect Microsoft** and sign in with that mailbox. KanbanFlow asks for read access to mail (`Mail.Read`) and `offline_access`, which keeps the sign-in between visits, plus `openid profile email`, which only name the mailbox you signed in with. The sign-in is kept only if that mailbox is the account's address.
+  - The server needs an app registration in Microsoft Entra. Set `KANBANFLOW_MICROSOFT_CLIENT_ID` and `KANBANFLOW_MICROSOFT_CLIENT_SECRET`, and `KANBANFLOW_MICROSOFT_TENANT` if needed (default `common`: work, school and personal accounts; or `organizations`, `consumers`, or one tenant's id or domain), then restart.
+  - Register `<KanbanFlow address>/api/mail/oauth/microsoft/callback` as a **Web** redirect URI. Microsoft accepts it only over HTTPS, except on `localhost` and `127.0.0.1`, so set `KANBANFLOW_PUBLIC_URL` to the `https://` address people open. Otherwise **Connect Microsoft** says what to set.
+  - An organization may have to allow the app before its users can connect.
+- **Connecting another mail server (IMAP)**
+  - Choose **Other mail server (IMAP)**. Under **Connect IMAP** (later **IMAP settings**), enter the server, port, SSL, username and the password or app password. The **Mail provider** list fills the server for Gmail, Yahoo Mail, AOL, iCloud and Proton Mail Bridge; most of them need an app password.
+  - The password is encrypted on the server and never shown again. Leave the field blank to keep the saved one.
+  - With SSL off, the connection must switch to TLS (STARTTLS), unless the server runs on the same machine, such as a mail bridge.
+  - Outlook.com and Microsoft 365 no longer accept passwords over IMAP: use **Microsoft 365 or Outlook.com** for them.
 - **Sync**
-  - **Sync now** downloads the mailbox. The first sync lists all mail except drafts and spam and downloads only what is missing. Later syncs read Gmail's change history.
+  - **Sync now** downloads the mailbox and downloads only what is missing.
+    - Gmail: the first sync lists all mail except drafts and spam; later syncs read Gmail's change history.
+    - Microsoft 365 and IMAP: sync reads the Inbox and the Sent folder. Mail kept only in other folders, such as an archive, is not read. Later syncs read only what changed: Microsoft Graph's delta of each folder, or the IMAP messages with a higher UID. If the server renumbers a folder (a new UIDVALIDITY), the folder is listed again and nothing is stored twice.
   - The background schedule checks connected accounts every 15 minutes, and again after 15 seconds while new mail keeps arriving. Set `Mail:BackgroundEnabled=false` to turn it off.
-  - Sync only reads. Nothing in the mailbox is marked read, moved, labeled or sent.
+  - Sync only reads. Nothing in the mailbox is marked read, moved, labeled or sent. IMAP folders are opened read-only and messages are fetched with `BODY.PEEK`, so no flag changes.
 - **Import:** choose the mailbox the files came from, then one or more `.eml` or `.mbox` files. Importing the same email again adds nothing.
 - **What is kept**
   - Each email is its own record: sender, recipients, date, subject, text and cleaned HTML body, attachments, and the original source.
   - An email held by two accounts is stored once.
-  - Emails are grouped into conversations by Gmail's thread, then by reply headers, then by subject plus a shared participant other than you.
+  - Emails are grouped into conversations by the provider's thread (Gmail's thread, Outlook's conversation, or for IMAP the reply chain), then by reply headers, then by subject plus a shared participant other than you.
+  - Inbox and sent mail carry the labels `INBOX` and `SENT` with every provider, so one label filter works for all of them. Microsoft 365 mail also carries its folder name and Outlook categories, and IMAP mail its folder name.
   - Each email is classified as an email, a meeting invite (with its time, organizer, guests and meeting link), a shared-file notice (with the file and the person who shared it), or a notification.
-- **Where it lives:** originals and attachments are stored in `attachments/mail` beside the database. Account sign-ins are encrypted with a key ring in `mail-keys` beside the database.
-- **Removing:** **Remove** unbinds an account from the project, and its stored mail stays. Deleting the account itself (REST or MCP) removes the mail only that account held.
+- **Where it lives:** originals and attachments are stored in `attachments/mail` beside the database. Account sign-ins and IMAP passwords are encrypted with a key ring in `mail-keys` beside the database.
+- **Removing:** **Remove** unbinds an account from the project, and its stored mail stays. Disconnecting an account (REST or MCP) forgets its sign-in or IMAP password and keeps its mail and IMAP server settings. Deleting the account itself (REST or MCP) removes the mail only that account held.
 
 ---
 

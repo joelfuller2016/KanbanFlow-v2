@@ -82,10 +82,10 @@ builder.Services.AddScoped<IExternalTrackerClient, GitHubTrackerClient>();
 builder.Services.AddScoped<IProjectSyncService, ProjectSyncService>();
 builder.Services.AddHostedService<ProjectSyncHostedService>();
 
-// Mail (KF-37): accounts bound to projects, read-only Gmail sync, .eml/.mbox import, one record per
-// email. Originals and attachments live in a mail folder beside the task attachments. Account
-// sign-ins are protected with a dedicated Data Protection key ring beside the database, so the
-// app-wide antiforgery keys are unaffected.
+// Mail (KF-37, KF-43): accounts bound to projects, read-only Gmail, Microsoft 365 and IMAP sync,
+// .eml/.mbox import, one record per email. Originals and attachments live in a mail folder beside
+// the task attachments. Account sign-ins and IMAP passwords are protected with a dedicated Data
+// Protection key ring beside the database, so the app-wide antiforgery keys are unaffected.
 var mailDataDirectory = Path.GetDirectoryName(dbResolution.Path) is { Length: > 0 } mailDir ? mailDir : AppContext.BaseDirectory;
 builder.Services.AddMailServices(
     new MailStorage(attachmentsRoot),
@@ -93,6 +93,7 @@ builder.Services.AddMailServices(
         new DirectoryInfo(Path.Combine(mailDataDirectory, "mail-keys")),
         protection => protection.SetApplicationName("KanbanFlow.Mail"))),
     GoogleMailOptions.FromEnvironment(Environment.GetEnvironmentVariable),
+    MicrosoftMailOptions.FromEnvironment(Environment.GetEnvironmentVariable),
     MailSyncOptions.Default with { BackgroundEnabled = builder.Configuration.GetValue<bool?>("Mail:BackgroundEnabled") ?? true },
     // KF-40: AI reading of mail through the LLM client above; Mail:AiReadingEnabled=false turns it off.
     MailAiOptions.Default with

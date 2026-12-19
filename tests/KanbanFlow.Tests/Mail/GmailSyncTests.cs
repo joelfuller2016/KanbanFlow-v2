@@ -22,7 +22,7 @@ public sealed class GmailSyncTests
             var oauth = new GoogleOAuthClient(Factory, Options);
             var provider = new GmailSyncProvider(Factory, oauth, Protector, Kit.Importer, Kit.Db, NullLogger<GmailSyncProvider>.Instance,
                 new GmailRequestPolicy(TimeSpan.Zero, TimeSpan.FromMilliseconds(1), maxRetries: 2));
-            Sync = new MailSyncService(Kit.Db, provider, new MailSyncLocks(), MailSyncOptions.Default, TimeProvider.System, NullLogger<MailSyncService>.Instance);
+            Sync = new MailSyncService(Kit.Db, [provider], new MailSyncLocks(), MailSyncOptions.Default, TimeProvider.System, NullLogger<MailSyncService>.Instance);
             Connection = new GmailConnectionService(Kit.Db, oauth, Options, Protector, Factory, TimeProvider.System);
         }
 

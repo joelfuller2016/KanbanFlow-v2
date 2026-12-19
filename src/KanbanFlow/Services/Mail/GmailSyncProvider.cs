@@ -24,11 +24,13 @@ public sealed class GmailSyncProvider(
     IMailImportService importer,
     IDbContextFactory<AppDbContext> dbFactory,
     ILogger<GmailSyncProvider> logger,
-    GmailRequestPolicy? policy = null)
+    GmailRequestPolicy? policy = null) : IMailSyncProvider
 {
     private const string BaseQuery = "in:anywhere -in:drafts -in:spam";
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private readonly GmailRequestPolicy _policy = policy ?? new GmailRequestPolicy();
+
+    public MailProvider Provider => MailProvider.Gmail;
 
     /// <summary>The Gmail search for an account: all mail except drafts and spam, after the earliest start date.</summary>
     public static string QueryFor(DateTime? earliestStartDate) =>
