@@ -925,7 +925,8 @@ else
                                     FocusRequestId="@mapFocusRequestId"
                                     OnOpenTask="HandleOpenTaskByIdAsync"
                                     OnConfigureProject="OpenEditModalForProject"
-                                    OnQuickLinkSystem="HandleQuickLinkSystemAsync" />
+                                    OnQuickLinkSystem="HandleQuickLinkSystemAsync"
+                                    QuickLinkError="@quickLinkError" />
             }
             else
             {
@@ -1076,6 +1077,8 @@ else
     private CancellationTokenSource? urlSyncCts;
     private bool notFound;
     private string? loadError;
+    // A refused or failed System Map quick-link, shown inline on the map view (never the page-level loadError).
+    private string? quickLinkError;
     // A refused or failed MOVE (board drag or outline drag). Separate from loadError, which
     // replaces the whole page — see Ideas.razor for the same split and why it is load-bearing.
     private string? moveError;
@@ -1378,6 +1381,7 @@ else
         if (loadedProjectId != Id)
         {
             loadedProjectId = Id;
+            quickLinkError = null;
             urlSyncCts?.Cancel();
             filter = TaskFilterState.FromUri(Nav.Uri);
             outlineHistory.Clear();
@@ -1913,6 +1917,9 @@ else
     private async Task HandleQuickLinkSystemAsync((string StudioUrl, string Slug) link)
     {
         if (project is null) return;
+        // A refused or failed link is shown inline on the map view. loadError would replace the
+        // whole page, and an unhandled save failure would end the circuit.
+        quickLinkError = null;
         if (!SystemMapSourceHelper.TryValidateProjectMapConfig(
             link.StudioUrl,
             link.Slug,
@@ -1923,17 +1930,25 @@ else
             out _,
             out var error))
         {
-            loadError = error;
+            quickLinkError = error;
             return;
         }
 
-        await using var db = await DbFactory.CreateDbContextAsync(_cts.Token);
-        var entity = await db.Projects.FirstOrDefaultAsync(p => p.Id == project.Id, _cts.Token);
-        if (entity is null) return;
-        entity.SystemMapStudioUrl = normalizedUrl;
-        entity.SystemMapSlug = normalizedSlug;
-        entity.UpdatedAt = DateTime.UtcNow;
-        await db.SaveChangesWithAuditAsync("User", _cts.Token);
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync(_cts.Token);
+            var entity = await db.Projects.FirstOrDefaultAsync(p => p.Id == project.Id, _cts.Token);
+            if (entity is null) return;
+            entity.SystemMapStudioUrl = normalizedUrl;
+            entity.SystemMapSlug = normalizedSlug;
+            entity.UpdatedAt = DateTime.UtcNow;
+            await db.SaveChangesWithAuditAsync("User", _cts.Token);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            quickLinkError = $"Could not link the system: {ex.Message}";
+            return;
+        }
         await LoadProject();
     }
 

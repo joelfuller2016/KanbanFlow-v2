@@ -293,6 +293,45 @@ public sealed class ProjectOutlineCancellationTests
         });
     }
 
+    [Fact]
+    public async Task QuickLinkSystem_RefusedLink_ShowsAnInlineError_AndKeepsTheProjectPage()
+    {
+        using var sqlFactory = new SqliteTestFactory();
+        int projectId;
+        await using (var db = await sqlFactory.CreateDbContextAsync())
+        {
+            var project = new Project { Name = "Quick link" };
+            db.Add(new Feature { Name = "F1", Project = project });
+            await db.SaveChangesAsync();
+            projectId = project.Id;
+        }
+
+        await using var services = CreateProjectViewServices(sqlFactory, sqlFactory);
+        await using var renderer = new ProjectViewRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var output = renderer.BeginRenderingComponent(
+                typeof(ProjectView),
+                ParameterView.FromDictionary(new Dictionary<string, object?> { [nameof(ProjectView.Id)] = projectId }));
+            await output.QuiescenceTask;
+            var view = Assert.IsType<ProjectView>(renderer.View);
+            Assert.Null(GetField<string?>(view, "loadError"));
+
+            // "Link System" on a discovered slug the validator refuses (it holds a control character).
+            await Assert.IsAssignableFrom<Task>(
+                InvokeMethod(view, "HandleQuickLinkSystemAsync", ("http://127.0.0.1:5173", "bad\u0001slug")));
+
+            // loadError replaces the whole page; a refused link must stay an inline message instead.
+            Assert.Null(GetField<string?>(view, "loadError"));
+            Assert.Contains("control characters", GetField<string?>(view, "quickLinkError"));
+        });
+
+        await using var verify = await sqlFactory.CreateDbContextAsync();
+        var stored = await verify.Projects.AsNoTracking().SingleAsync(p => p.Id == projectId);
+        Assert.Null(stored.SystemMapSlug);
+        Assert.Null(stored.SystemMapStudioUrl);
+    }
+
     private static ServiceProvider CreateProjectViewServices(
         SqliteTestFactory sqlFactory,
         IDbContextFactory<AppDbContext> deferredFactory,

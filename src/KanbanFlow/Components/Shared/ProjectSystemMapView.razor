@@ -156,6 +156,12 @@
                             @discoverError
                         </div>
                     }
+                    @if (!string.IsNullOrWhiteSpace(QuickLinkError))
+                    {
+                        <div class="alert alert-danger py-2 px-3 small mt-2 mb-0" role="alert" data-testid="project-system-map-quick-link-error">
+                            @QuickLinkError
+                        </div>
+                    }
                     @if (discoveredSystems.Count > 0 && !string.IsNullOrWhiteSpace(discoveredStudioUrl))
                     {
                         <div class="mt-3" data-testid="project-system-map-discovered-list">
@@ -197,6 +203,8 @@
     [Parameter] public EventCallback<int> OnOpenTask { get; set; }
     [Parameter] public EventCallback OnConfigureProject { get; set; }
     [Parameter] public EventCallback<(string StudioUrl, string Slug)> OnQuickLinkSystem { get; set; }
+    /// <summary>Why the last "Link System" was refused or failed; shown beside the discovered list.</summary>
+    [Parameter] public string? QuickLinkError { get; set; }
 
     private DotNetObjectReference<ProjectSystemMapView>? _dotNetRef;
     private string? registeredBridgeOrigin;
