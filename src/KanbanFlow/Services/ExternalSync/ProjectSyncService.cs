@@ -564,6 +564,8 @@ public sealed partial class ProjectSyncService : IProjectSyncService
         return ran;
     }
 
+    // Board-owned readiness fields (Impact, Plan, PlanUpdatedAt, PlanApprovedBy, PlanApprovedAt,
+    // StoryPoints, AcceptanceCriteria, Project.ReadinessPolicy) are never overwritten by inbound sync.
     private static bool ApplyRemoteCoreUpdate(
         AppDbContext db,
         Project project,

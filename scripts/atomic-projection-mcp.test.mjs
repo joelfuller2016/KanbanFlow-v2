@@ -130,6 +130,28 @@ test("stdio atomic identity refusal returns the complete conflict and makes no f
   });
 });
 
+test("stdio project_github_issue forwards overrideReason and returns the readiness refusal", async () => {
+  const refusal = {
+    message: "Cannot start task #0 ('Imported issue') until readiness requirements are met (missing: impact). Provide overrideReason to bypass.",
+    policy: "Enforce",
+    missing: ["impact"]
+  };
+  await withTransport(422, refusal, async (rpc, requests) => {
+    const listing = await rpc("tools/list", {});
+    const tool = listing.result.tools.find(t => t.name === "project_github_issue");
+    assert.equal(tool.inputSchema.properties.overrideReason.type, "string");
+    const call = await rpc("tools/call", {
+      name: "project_github_issue",
+      arguments: { ...args, status: "InProgress", overrideReason: "Mirrors an assigned GitHub issue" }
+    });
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].body.status, "InProgress");
+    assert.equal(requests[0].body.overrideReason, "Mirrors an assigned GitHub issue");
+    assert.equal(call.error.code, -32000);
+    assert.deepEqual(call.error.data.payload, refusal);
+  });
+});
+
 test("stdio atomic projection preserves an explicitly empty description", async () => {
   await withTransport(201, { task: { id: 7, description: "" }, created: true }, async (rpc, requests) => {
     const call = await rpc("tools/call", { name: "project_github_issue", arguments: { ...args, description: "" } });

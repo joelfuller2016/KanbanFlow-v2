@@ -421,6 +421,59 @@ h1:focus {
     line-height: 1.2;
 }
 
+.board-card-sp-unest {
+    background-color: #f8fafc;
+    color: #475569;
+    border: 1px dashed #94a3b8;
+    font-size: .64rem;
+    font-weight: 600;
+    padding: .14em .45em;
+    line-height: 1.2;
+}
+
+.board-card-readiness-ready {
+    background-color: #ecfdf5;
+    color: #065f46;
+    border: 1px solid #6ee7b7;
+    font-size: .63rem;
+    font-weight: 600;
+    padding: .14em .45em;
+    line-height: 1.2;
+}
+
+.board-card-readiness-approval,
+.board-card-readiness-warn {
+    background-color: #fffbeb;
+    color: #92400e;
+    border: 1px solid #fcd34d;
+    font-size: .63rem;
+    font-weight: 600;
+    padding: .14em .45em;
+    line-height: 1.2;
+}
+
+.board-card-readiness-unready {
+    background-color: #fef2f2;
+    color: #991b1b;
+    border: 1px solid #fca5a5;
+    font-size: .63rem;
+    font-weight: 600;
+    padding: .14em .45em;
+    line-height: 1.2;
+}
+
+/* WCAG AA >= 4.5:1 contrast for neutral light badges inside detail panels & modals (#495057 on #f8f9fa = 7.79:1) */
+.task-detail-panel .badge.text-bg-light.text-secondary,
+.modal .badge.text-bg-light.text-secondary {
+    color: #495057 !important;
+}
+
+[data-bs-theme="dark"] .task-detail-panel .badge.text-bg-light.text-secondary,
+[data-bs-theme="dark"] .modal .badge.text-bg-light.text-secondary {
+    background-color: var(--bs-tertiary-bg) !important;
+    color: #dee2e6 !important;
+}
+
 .board-card-priority-pill {
     font-size: .66rem;
     font-weight: 700;

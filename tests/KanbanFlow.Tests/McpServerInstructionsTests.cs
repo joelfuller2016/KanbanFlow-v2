@@ -31,6 +31,12 @@ public sealed class McpServerInstructionsTests
         Assert.Contains("get_kanbanflow_guide", KanbanMcpGuide.ServerInstructions, StringComparison.Ordinal);
         Assert.Contains("### Overview", KanbanMcpGuide.ServerInstructions, StringComparison.Ordinal);
         Assert.Contains("kanbanflow://docs/", KanbanMcpGuide.ServerInstructions, StringComparison.Ordinal);
+        Assert.Contains("ReadinessPolicy", KanbanMcpGuide.ServerInstructions, StringComparison.Ordinal);
+        Assert.Contains("approve_task_plan", KanbanMcpGuide.ServerInstructions, StringComparison.Ordinal);
+        Assert.Contains("get_step_context", KanbanMcpGuide.ServerInstructions, StringComparison.Ordinal);
+        Assert.Contains("Unestimated", KanbanMcpGuide.ServerInstructions, StringComparison.Ordinal);
+        Assert.Contains("Backlog`/`Todo` -> `InProgress`", KanbanMcpGuide.ServerInstructions, StringComparison.Ordinal);
+        Assert.DoesNotContain("five fields", KanbanMcpGuide.ServerInstructions, StringComparison.OrdinalIgnoreCase);
 
         Assert.Contains("app", KanbanMcpGuide.AvailableTopics);
         Assert.Contains("planning", KanbanMcpGuide.AvailableTopics);
@@ -85,6 +91,9 @@ public sealed class McpServerInstructionsTests
         Assert.Contains("workflow_command", instructions, StringComparison.Ordinal);
         Assert.Contains("search_nodes", instructions, StringComparison.Ordinal);
         Assert.Contains("Alex Rivera", instructions, StringComparison.Ordinal);
+        Assert.Contains("ReadinessPolicy", instructions, StringComparison.Ordinal);
+        Assert.Contains("approve_task_plan", instructions, StringComparison.Ordinal);
+        Assert.Contains("get_step_context", instructions, StringComparison.Ordinal);
 
         // 2. resources/list and resources/templates/list advertise kanbanflow://guide and kanbanflow://docs/* resources
         var resourcesList = await PostMcpAsync(client, new { jsonrpc = "2.0", id = 2, method = "resources/list", @params = new { } });
@@ -148,12 +157,15 @@ public sealed class McpServerInstructionsTests
         Assert.NotNull(docsTasksText);
         Assert.Contains("### Overview", docsTasksText, StringComparison.Ordinal);
         Assert.Contains("### Technical Details & Workflow", docsTasksText, StringComparison.Ordinal);
+        Assert.Contains("impact", docsTasksText, StringComparison.Ordinal);
+        Assert.Contains("planReference", docsTasksText, StringComparison.Ordinal);
 
         var readDocsPlanning = await PostMcpAsync(client, new { jsonrpc = "2.0", id = 9, method = "resources/read", @params = new { uri = "kanbanflow://docs/planning" } });
         var docsPlanningText = readDocsPlanning.GetProperty("result").GetProperty("contents")[0].GetProperty("text").GetString();
         Assert.NotNull(docsPlanningText);
         Assert.Contains("Project Charter", docsPlanningText, StringComparison.Ordinal);
         Assert.Contains("Executive Export", docsPlanningText, StringComparison.Ordinal);
+        Assert.Contains("ReadinessPolicy", docsPlanningText, StringComparison.Ordinal);
 
         foreach (var docTopic in new[] { "app", "tasks", "planning" })
         {

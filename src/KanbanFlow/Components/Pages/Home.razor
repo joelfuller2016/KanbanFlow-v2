@@ -246,6 +246,18 @@ else
                                 <InputText id="project-repo-url" @bind-Value="editingProject.RepositoryUrl" class="form-control form-control-sm" placeholder="https://github.com/owner/repo" />
                             </div>
                         </div>
+                        <div class="mb-3">
+                            <label class="form-label" for="home-project-modal-readiness-policy">Definition of Ready Policy</label>
+                            <select id="home-project-modal-readiness-policy"
+                                    class="form-select form-select-sm"
+                                    data-testid="home-project-modal-readiness-policy"
+                                    @bind="editingProject.ReadinessPolicy">
+                                <option value="@ReadinessPolicy.Off">Off (no gate)</option>
+                                <option value="@ReadinessPolicy.Warn">Warn (show readiness, never block)</option>
+                                <option value="@ReadinessPolicy.Enforce">Enforce (require readiness to start)</option>
+                                <option value="@ReadinessPolicy.EnforceWithApproval">Enforce + Approval (require approved plan)</option>
+                            </select>
+                        </div>
                     </div>
                     <div class="modal-footer">
                         <button type="button" class="btn btn-secondary" @onclick="CloseEditModal">Cancel</button>
@@ -1112,7 +1124,8 @@ else
                     Description = project.Description,
                     Goals = project.Goals,
                     RepositoryName = quickDraft is not null ? quickDraft.RepositoryName : project.RepositoryName,
-                    RepositoryUrl = quickDraft is not null ? quickDraft.RepositoryUrl : project.RepositoryUrl
+                    RepositoryUrl = quickDraft is not null ? quickDraft.RepositoryUrl : project.RepositoryUrl,
+                    ReadinessPolicy = project.ReadinessPolicy
                 };
                 saveError = null;
                 showEditModal = true;
@@ -1175,7 +1188,8 @@ else
                     Description = normalizedDescription,
                     Goals = normalizedGoals,
                     RepositoryName = normalizedRepoName,
-                    RepositoryUrl = normalizedRepoUrl
+                    RepositoryUrl = normalizedRepoUrl,
+                    ReadinessPolicy = editingProject.ReadinessPolicy
                 };
                 db.Projects.Add(project);
                 await db.SaveChangesWithAuditAsync("User");
@@ -1191,6 +1205,7 @@ else
                     project.Goals = normalizedGoals;
                     project.RepositoryName = normalizedRepoName;
                     project.RepositoryUrl = normalizedRepoUrl;
+                    project.ReadinessPolicy = editingProject.ReadinessPolicy;
                     project.UpdatedAt = DateTime.UtcNow;
                     await db.SaveChangesWithAuditAsync("User");
                 }
@@ -1329,5 +1344,6 @@ else
         public string? Goals { get; set; }
         public string? RepositoryName { get; set; }
         public string? RepositoryUrl { get; set; }
+        public ReadinessPolicy ReadinessPolicy { get; set; } = ReadinessPolicy.Warn;
     }
 }

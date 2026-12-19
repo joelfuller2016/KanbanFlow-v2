@@ -52,6 +52,11 @@ public sealed class TaskService(
         task.Name,
         task.ExecutiveSummary,
         task.Description,
+        task.Impact,
+        task.Plan,
+        task.PlanUpdatedAt,
+        task.PlanApprovedBy,
+        task.PlanApprovedAt,
         Status = task.Status.ToString(),
         Priority = task.Priority.ToString(),
         task.Assignee,
@@ -115,8 +120,142 @@ public sealed class TaskService(
         return unmet;
     }
 
-    /// <summary>Upper bound for an audited Definition-of-Done override reason.</summary>
+    /// <summary>Upper bound for an audited override reason (Definition of Done / Definition of Ready).</summary>
     private const int MaxOverrideReasonLength = 1000;
+    internal const int MaxImpactLength = 2000;
+    internal const int MaxCriterionTextLength = 1000;
+    internal const int MaxPlanReferenceLength = 64;
+    private const int MaxPlanApprovedByLength = 100;
+
+    /// <summary>
+    /// Definition-of-Ready gate. Runs inside the caller's <c>BEGIN IMMEDIATE</c> transaction
+    /// BEFORE reading project policy, criteria, story points, hierarchy, or verification comments.
+    /// Fires strictly on transitions from <see cref="WorkStatus.Backlog"/> or <see cref="WorkStatus.Todo"/>
+    /// into <see cref="WorkStatus.InProgress"/> under <see cref="ReadinessPolicy.Enforce"/> or
+    /// <see cref="ReadinessPolicy.EnforceWithApproval"/>.
+    /// </summary>
+    private static async Task<(TaskReadinessResult? Readiness, bool WasOverridden)> GateStartTransitionAsync(
+        AppDbContext db,
+        TaskItem task,
+        int projectId,
+        WorkStatus oldStatus,
+        WorkStatus newStatus,
+        string? overrideReason,
+        CancellationToken ct)
+    {
+        if (!(oldStatus is WorkStatus.Backlog or WorkStatus.Todo && newStatus == WorkStatus.InProgress))
+            return (null, false);
+
+        var policy = await db.Projects
+            .AsNoTracking()
+            .Where(p => p.Id == projectId)
+            .Select(p => p.ReadinessPolicy)
+            .FirstOrDefaultAsync(ct);
+
+        if (policy is not (ReadinessPolicy.Enforce or ReadinessPolicy.EnforceWithApproval))
+            return (null, false);
+
+        // This runs while the write lock is held, so read only what the checks use: the hierarchy
+        // columns for inheritance, approval and effort rollups, plus this task's own persisted
+        // criteria and comments. Ancestors' and children's criteria and comments never count.
+        var projectTasks = await LoadReadinessHierarchyAsync(db, projectId, ct);
+        IReadOnlyCollection<AcceptanceCriterion> criteria = task.AcceptanceCriteria;
+        IReadOnlyCollection<TaskComment> comments = task.Comments;
+        if (task.Id > 0)
+        {
+            criteria = await db.AcceptanceCriteria.AsNoTracking().Where(c => c.TaskItemId == task.Id).ToListAsync(ct);
+            comments = await db.TaskComments.AsNoTracking().Where(c => c.TaskItemId == task.Id).ToListAsync(ct);
+        }
+
+        var readiness = TaskReadinessEvaluator.Evaluate(task, policy, projectTasks, criteria, comments);
+
+        if (readiness.IsReady)
+            return (readiness, false);
+
+        if (string.IsNullOrWhiteSpace(overrideReason))
+            throw new DefinitionOfReadyNotMetException(task.Id, task.Name, readiness);
+
+        if (overrideReason.Trim().Length > MaxOverrideReasonLength)
+            throw new ValidationException(
+                $"Override reason must be {MaxOverrideReasonLength} characters or fewer.");
+
+        return (readiness, true);
+    }
+
+    /// <summary>
+    /// The project's tasks with only the columns readiness reads from ancestors and children
+    /// (inheritance, plan approval, effort rollups): no criteria or comments.
+    /// </summary>
+    internal static async Task<List<TaskItem>> LoadReadinessHierarchyAsync(
+        AppDbContext db, int projectId, CancellationToken ct)
+    {
+        var rows = await db.Tasks
+            .AsNoTracking()
+            .Where(t => t.Feature.ProjectId == projectId)
+            .Select(t => new
+            {
+                t.Id,
+                t.FeatureId,
+                t.ParentTaskId,
+                t.Name,
+                t.Impact,
+                t.Plan,
+                t.PlanUpdatedAt,
+                t.PlanApprovedBy,
+                t.PlanApprovedAt,
+                t.StoryPoints,
+                t.Status
+            })
+            .ToListAsync(ct);
+
+        return rows.Select(r => new TaskItem
+        {
+            Id = r.Id,
+            FeatureId = r.FeatureId,
+            ParentTaskId = r.ParentTaskId,
+            Name = r.Name,
+            Impact = r.Impact,
+            Plan = r.Plan,
+            PlanUpdatedAt = r.PlanUpdatedAt,
+            PlanApprovedBy = r.PlanApprovedBy,
+            PlanApprovedAt = r.PlanApprovedAt,
+            StoryPoints = r.StoryPoints,
+            Status = r.Status
+        }).ToList();
+    }
+
+    private static void AddStartOverrideRecords(
+        AppDbContext db,
+        TaskItem task,
+        int projectId,
+        string? actor,
+        string overrideReason,
+        TaskReadinessResult readiness)
+    {
+        var reason = overrideReason.Trim();
+        var missingCsv = string.Join(", ", readiness.Missing);
+
+        db.TaskComments.Add(new TaskComment
+        {
+            TaskItemId = task.Id,
+            Text = $"{TaskReadinessEvaluator.ReadinessOverrideCommentPrefix} Started work despite unmet readiness ({missingCsv}): {reason}",
+            Author = string.IsNullOrWhiteSpace(actor) ? "System" : actor!.Trim(),
+            Type = CommentType.Verification,
+            CreatedAt = DateTime.UtcNow
+        });
+
+        AddActivityEvent(
+            db, projectId, "Task", task.Id, actor,
+            "TaskStartOverridden", before: null,
+            after: new
+            {
+                policy = readiness.Policy.ToString(),
+                unmetCount = readiness.UnmetCount,
+                missing = readiness.Missing,
+                reason
+            },
+            message: $"Task '{task.Name}' started despite unmet readiness ({missingCsv}): {reason}");
+    }
 
     /// <summary>
     /// Records an audited Definition-of-Done override: one <see cref="CommentType.Verification"/>
@@ -134,7 +273,7 @@ public sealed class TaskService(
         db.TaskComments.Add(new TaskComment
         {
             TaskItemId = task.Id,
-            Text = $"Definition of Done overridden: {reason}\n\n"
+            Text = $"{TaskReadinessEvaluator.DoneOverrideCommentPrefix} {reason}\n\n"
                    + $"Unmet acceptance criteria ({unmet.Count}):\n{criteriaList}",
             Author = string.IsNullOrWhiteSpace(actor) ? "System" : actor!.Trim(),
             Type = CommentType.Verification,
@@ -165,31 +304,28 @@ public sealed class TaskService(
         });
     }
 
-    /// <summary>Moves a task to <paramref name="newStatus"/>, enforcing the Definition-of-Done gate for Done-bound transitions, and records an audit event.</summary>
+    /// <summary>Moves a task to <paramref name="newStatus"/>, enforcing Definition-of-Ready and Definition-of-Done gates, and records an audit event.</summary>
     public async Task<TaskItem> ChangeStatusAsync(int taskId, WorkStatus newStatus, string? actor, CancellationToken ct = default, string? overrideReason = null)
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct);
-        await using var tx = newStatus == WorkStatus.Done ? await db.Database.BeginTransactionAsync(ct) : null;
+        await using var tx = newStatus is WorkStatus.Done or WorkStatus.InProgress
+            ? await db.Database.BeginTransactionAsync(ct)
+            : null;
         var task = await ChangeStatusInContextAsync(db, taskId, newStatus, actor, ct, overrideReason);
         if (tx is not null) await tx.CommitAsync(ct);
         return task;
     }
 
+    public Task<TaskItem> ChangeStatusAsync(int taskId, WorkStatus newStatus, string? actor, string? reason, CancellationToken ct = default)
+        => ChangeStatusAsync(taskId, newStatus, actor, ct, reason);
+
     internal static async Task<TaskItem> ChangeStatusInContextAsync(AppDbContext db, int taskId, WorkStatus newStatus, string? actor, CancellationToken ct, string? overrideReason = null)
     {
 
-        // Serialize the Definition-of-Done read-modify-write. The gate reads AcceptanceCriteria
-        // and the status write happens at SaveChanges; without a lock spanning both, a concurrent
-        // criterion insert can commit in between and Done persists against criteria the gate never
-        // saw. Microsoft.Data.Sqlite issues BEGIN IMMEDIATE for this overload, so the write lock is
-        // taken HERE, before the reads — the same pattern MoveOnBoardAsync and MoveInOutlineAsync
-        // use. (CreateAsync opens a transaction after its read; ClaimAsync opens one BEFORE its read,
-        // following the same before-read pattern as these methods.)
-        //
-        // Scoped to Done-bound transitions ONLY. SQLite permits a single pending writer, so taking
-        // the lock unconditionally would make every Backlog/Todo/Review move queue behind any other
-        // writer and risk SQLITE_BUSY on a transition the gate never even inspects. A non-Done
-        // transition cannot read criteria (the gate returns immediately), so it needs no span.
+        // Serialize the Definition-of-Done and Definition-of-Ready read-modify-write. The gate reads
+        // AcceptanceCriteria/Project/Task hierarchy and the status write happens at SaveChanges; without
+        // a lock spanning both, a concurrent edit can commit in between. Microsoft.Data.Sqlite issues
+        // BEGIN IMMEDIATE for this overload, so the write lock is taken before the reads.
 
         var task = await db.Tasks
             .Include(t => t.Feature)
@@ -202,13 +338,14 @@ public sealed class TaskService(
         var oldStatus = task.Status;
 
         // Idempotent: if no actual change, skip side effects entirely. Deliberately BEFORE the
-        // Definition-of-Done gate so Done → Done stays a no-op rather than becoming a refusal.
+        // Definition-of-Done / Definition-of-Ready gates so same-status stays a no-op.
         if (oldStatus == newStatus)
             return task;
 
-        // Definition-of-Done gate. This is the one path that accepts an override, because it is
-        // the path the task detail panel's explicit "Complete anyway" affordance calls.
+        // Definition-of-Done and Definition-of-Ready gates.
         var overriddenCriteria = await GateDoneTransitionAsync(db, taskId, oldStatus, newStatus, overrideReason, ct);
+        var (startReadiness, wasStartOverridden) = await GateStartTransitionAsync(
+            db, task, task.Feature.ProjectId, oldStatus, newStatus, overrideReason, ct);
 
         var before = TaskActivitySnapshot(task);
 
@@ -236,10 +373,21 @@ public sealed class TaskService(
         // Atomic with the status change: an override can never persist without its audit trail.
         if (overriddenCriteria.Count > 0)
             AddDoneOverrideRecords(db, task, task.Feature.ProjectId, actor, overrideReason!, overriddenCriteria);
+        if (wasStartOverridden)
+            AddStartOverrideRecords(db, task, task.Feature.ProjectId, actor, overrideReason!, startReadiness!);
 
         await db.SaveChangesWithAuditAsync(actor, ct);
         return task;
     }
+
+    public Task<TaskItem> MoveOnBoardAsync(
+        int taskId,
+        WorkStatus newStatus,
+        int projectId,
+        int beforeTaskId,
+        string? actor,
+        CancellationToken ct = default)
+        => MoveOnBoardAsync(taskId, newStatus, projectId, beforeTaskId, actor, overrideReason: null, ct);
 
     public async Task<TaskItem> MoveOnBoardAsync(
         int taskId,
@@ -247,6 +395,7 @@ public sealed class TaskService(
         int projectId,
         int beforeTaskId,
         string? actor,
+        string? overrideReason,
         CancellationToken ct = default)
     {
         if (!Enum.IsDefined(newStatus))
@@ -306,10 +455,15 @@ public sealed class TaskService(
             ? AllocateSortOrder(destinationTasks, insertIndex, taskId)
             : task.SortOrder;
 
-        // Definition-of-Done gate. A drag cannot carry a reason, so this path never overrides —
-        // the card snaps back and the human uses the detail panel's explicit override instead.
+        // Definition-of-Done & Definition-of-Ready gates.
+        TaskReadinessResult? startReadiness = null;
+        var wasStartOverridden = false;
         if (statusChanged)
+        {
             await GateDoneTransitionAsync(db, taskId, oldStatus, newStatus, overrideReason: null, ct);
+            (startReadiness, wasStartOverridden) = await GateStartTransitionAsync(
+                db, task, projectId, oldStatus, newStatus, overrideReason, ct);
+        }
 
         var before = TaskActivitySnapshot(task);
         var now = DateTime.UtcNow;
@@ -341,6 +495,8 @@ public sealed class TaskService(
                 db, projectId, "Task", task.Id, actor,
                 "TaskStatusChanged", before, TaskActivitySnapshot(task),
                 $"Task '{task.Name}' status changed from {oldStatus} to {newStatus}");
+            if (wasStartOverridden)
+                AddStartOverrideRecords(db, task, projectId, actor, overrideReason!, startReadiness!);
         }
 
         await db.SaveChangesWithAuditAsync(actor, ct);
@@ -1076,17 +1232,14 @@ public sealed class TaskService(
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct);
 
-        // Serialize the Definition-of-Done read-modify-write: the gate reads
-        // AcceptanceCriteria and the status lands at SaveChanges, so without a lock
-        // spanning both, a concurrent criterion insert can commit in between and Done
-        // persists against criteria the gate never saw. BEGIN IMMEDIATE takes the write
-        // lock here, before the reads — same pattern as MoveOnBoardAsync.
-        //
-        // Scoped to a Done-bound status change ONLY. This method is the general task editor —
-        // renames, priority and assignee changes all land here — and SQLite allows a single
-        // pending writer, so locking unconditionally would make every field edit queue behind
-        // any other writer for a gate that would not run.
-        await using var tx = dto.Status == WorkStatus.Done
+        // Serialize read-modify-write for Definition-of-Done, Definition-of-Ready, and
+        // approval-invalidating readiness edits (Plan/Impact/StoryPoints) so a concurrent
+        // ApprovePlanAsync or criterion edit cannot race between read and SaveChanges.
+        var needsWriteLock = dto.Status is WorkStatus.Done or WorkStatus.InProgress
+            || dto.Plan is not null || dto.ClearPlan
+            || dto.Impact is not null || dto.ClearImpact
+            || dto.StoryPoints.HasValue || dto.ClearStoryPoints;
+        await using var tx = needsWriteLock
             ? await db.Database.BeginTransactionAsync(ct)
             : null;
 
@@ -1117,6 +1270,243 @@ public sealed class TaskService(
         return true;
     }
 
+    public async Task<bool> UpdateImpactIfCurrentAsync(int taskId, string? expectedSha256, string? impact,
+        string? actor, CancellationToken ct = default)
+    {
+        if (expectedSha256 is not { Length: 64 } || !expectedSha256.All(Uri.IsHexDigit))
+            throw new ValidationException("ExpectedSha256 must contain 64 hexadecimal characters.");
+        if (impact is null)
+            throw new ValidationException("Impact is required.");
+        if (impact.Trim().Length > MaxImpactLength)
+            throw new ValidationException($"Impact must be {MaxImpactLength} characters or fewer.");
+
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        var task = await db.Tasks.Where(t => t.Id == taskId).Select(t => new { t.Impact }).SingleOrDefaultAsync(ct)
+            ?? throw new TaskNotFoundException(taskId);
+        var actual = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(task.Impact ?? "")));
+        if (!string.Equals(expectedSha256, actual, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        await UpdateInContextAsync(db, taskId, new TaskUpdate(Impact: impact), actor, ct);
+        await tx.CommitAsync(ct);
+        return true;
+    }
+
+    public async Task<bool> UpdatePlanIfCurrentAsync(int taskId, string? expectedSha256, string? plan,
+        string? actor, CancellationToken ct = default)
+    {
+        if (expectedSha256 is not { Length: 64 } || !expectedSha256.All(Uri.IsHexDigit))
+            throw new ValidationException("ExpectedSha256 must contain 64 hexadecimal characters.");
+        if (plan is null)
+            throw new ValidationException("Plan is required.");
+
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        var task = await db.Tasks.Where(t => t.Id == taskId).Select(t => new { t.Plan }).SingleOrDefaultAsync(ct)
+            ?? throw new TaskNotFoundException(taskId);
+        var actual = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(task.Plan ?? "")));
+        if (!string.Equals(expectedSha256, actual, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        await UpdateInContextAsync(db, taskId, new TaskUpdate(Plan: plan), actor, ct);
+        await tx.CommitAsync(ct);
+        return true;
+    }
+
+    public async Task<TaskItem> ApprovePlanAsync(int taskId, string? actor, CancellationToken ct = default)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+
+        var task = await db.Tasks
+            .Include(t => t.Feature)
+            .FirstOrDefaultAsync(t => t.Id == taskId, ct)
+            ?? throw new TaskNotFoundException(taskId);
+        if (task.Feature is null)
+            throw new InvalidOperationException($"Task {taskId} has no feature; cannot resolve project for audit.");
+
+        if (string.IsNullOrWhiteSpace(task.Plan))
+            throw new ValidationException("Cannot approve an empty plan. Save a Plan first.");
+
+        var resolvedActor = string.IsNullOrWhiteSpace(actor) ? "User" : actor.Trim();
+        if (resolvedActor.Length > MaxPlanApprovedByLength)
+            throw new ValidationException($"Actor must be {MaxPlanApprovedByLength} characters or fewer.");
+
+        var now = DateTime.UtcNow;
+        var before = TaskActivitySnapshot(task);
+        task.PlanApprovedBy = resolvedActor;
+        task.PlanApprovedAt = now;
+        task.UpdatedAt = now;
+
+        AddActivityEvent(
+            db, task.Feature.ProjectId, "Task", task.Id, resolvedActor,
+            "TaskPlanApproved", before,
+            new { task.PlanUpdatedAt, task.PlanApprovedBy, task.PlanApprovedAt },
+            $"Task '{task.Name}' plan approved by {resolvedActor}");
+
+        await db.SaveChangesWithAuditAsync(resolvedActor, ct);
+        await tx.CommitAsync(ct);
+        return task;
+    }
+
+    public async Task<AcceptanceCriterion> AddAcceptanceCriterionAsync(
+        int taskId,
+        string text,
+        int? sortOrder = null,
+        bool completed = false,
+        string? planReference = null,
+        string actor = "User",
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            throw new ValidationException("Text cannot be empty.");
+        var trimmedText = text.Trim();
+        if (trimmedText.Length > MaxCriterionTextLength)
+            throw new ValidationException($"Acceptance criterion text must be {MaxCriterionTextLength} characters or fewer.");
+        if (sortOrder is < 0)
+            throw new ValidationException("sortOrder must be 0 or greater.");
+
+        var trimmedPlanRef = string.IsNullOrWhiteSpace(planReference) ? null : planReference.Trim();
+        if (trimmedPlanRef is not null && trimmedPlanRef.Length > MaxPlanReferenceLength)
+            throw new ValidationException($"Plan reference must be {MaxPlanReferenceLength} characters or fewer.");
+
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+
+        var task = await db.Tasks.FirstOrDefaultAsync(t => t.Id == taskId, ct)
+            ?? throw new TaskNotFoundException(taskId);
+
+        var resolvedSortOrder = sortOrder ?? ((await db.AcceptanceCriteria
+            .Where(c => c.TaskItemId == taskId)
+            .Select(c => (int?)c.SortOrder)
+            .MaxAsync(ct)) ?? -1) + 1;
+
+        var now = DateTime.UtcNow;
+        var criterion = new AcceptanceCriterion
+        {
+            TaskItemId = taskId,
+            Text = trimmedText,
+            Completed = completed,
+            SortOrder = resolvedSortOrder,
+            PlanReference = trimmedPlanRef,
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+
+        db.AcceptanceCriteria.Add(criterion);
+        if (task.PlanApprovedBy is not null || task.PlanApprovedAt is not null)
+        {
+            task.PlanApprovedBy = null;
+            task.PlanApprovedAt = null;
+            task.UpdatedAt = now;
+        }
+
+        await db.SaveChangesWithAuditAsync(actor, ct);
+        await tx.CommitAsync(ct);
+        return criterion;
+    }
+
+    public async Task<AcceptanceCriterion> UpdateAcceptanceCriterionAsync(
+        int taskId,
+        int criterionId,
+        string? text = null,
+        bool? completed = null,
+        int? sortOrder = null,
+        string? planReference = null,
+        bool clearPlanReference = false,
+        string actor = "User",
+        CancellationToken ct = default)
+    {
+        if (sortOrder is < 0)
+            throw new ValidationException("sortOrder must be 0 or greater.");
+        if (text is not null)
+        {
+            if (string.IsNullOrWhiteSpace(text))
+                throw new ValidationException("Text cannot be empty.");
+            if (text.Trim().Length > MaxCriterionTextLength)
+                throw new ValidationException($"Acceptance criterion text must be {MaxCriterionTextLength} characters or fewer.");
+        }
+        if (!clearPlanReference && planReference is not null && planReference.Trim().Length > MaxPlanReferenceLength)
+            throw new ValidationException($"Plan reference must be {MaxPlanReferenceLength} characters or fewer.");
+
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+
+        var criterion = await db.AcceptanceCriteria
+            .Include(c => c.TaskItem)
+            .FirstOrDefaultAsync(c => c.Id == criterionId, ct);
+        if (criterion is null || (taskId > 0 && criterion.TaskItemId != taskId))
+            throw new AcceptanceCriterionNotFoundException(criterionId);
+
+        if (text is null && completed is null && sortOrder is null && planReference is null && !clearPlanReference)
+            return criterion;
+
+        var nextText = text is not null ? text.Trim() : criterion.Text;
+        var nextCompleted = completed ?? criterion.Completed;
+        var nextSortOrder = sortOrder ?? criterion.SortOrder;
+        var nextPlanRef = clearPlanReference
+            ? null
+            : planReference is not null
+                ? (string.IsNullOrWhiteSpace(planReference) ? null : planReference.Trim())
+                : criterion.PlanReference;
+
+        var textChanged = !string.Equals(nextText, criterion.Text, StringComparison.Ordinal);
+        var completedChanged = nextCompleted != criterion.Completed;
+        var sortOrderChanged = nextSortOrder != criterion.SortOrder;
+        var planRefChanged = !string.Equals(nextPlanRef, criterion.PlanReference, StringComparison.Ordinal);
+
+        if (!textChanged && !completedChanged && !sortOrderChanged && !planRefChanged)
+            return criterion;
+
+        var now = DateTime.UtcNow;
+        criterion.Text = nextText;
+        criterion.Completed = nextCompleted;
+        criterion.SortOrder = nextSortOrder;
+        criterion.PlanReference = nextPlanRef;
+        criterion.UpdatedAt = now;
+
+        // Structural/plan-linked criterion edits invalidate plan approval; completion toggle alone does not.
+        if ((textChanged || sortOrderChanged || planRefChanged)
+            && (criterion.TaskItem.PlanApprovedBy is not null || criterion.TaskItem.PlanApprovedAt is not null))
+        {
+            criterion.TaskItem.PlanApprovedBy = null;
+            criterion.TaskItem.PlanApprovedAt = null;
+            criterion.TaskItem.UpdatedAt = now;
+        }
+
+        await db.SaveChangesWithAuditAsync(actor, ct);
+        await tx.CommitAsync(ct);
+        return criterion;
+    }
+
+    public async Task DeleteAcceptanceCriterionAsync(
+        int taskId,
+        int criterionId,
+        string actor = "User",
+        CancellationToken ct = default)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+
+        var criterion = await db.AcceptanceCriteria
+            .Include(c => c.TaskItem)
+            .FirstOrDefaultAsync(c => c.Id == criterionId, ct);
+        if (criterion is null || (taskId > 0 && criterion.TaskItemId != taskId))
+            throw new AcceptanceCriterionNotFoundException(criterionId);
+
+        if (criterion.TaskItem.PlanApprovedBy is not null || criterion.TaskItem.PlanApprovedAt is not null)
+        {
+            criterion.TaskItem.PlanApprovedBy = null;
+            criterion.TaskItem.PlanApprovedAt = null;
+            criterion.TaskItem.UpdatedAt = DateTime.UtcNow;
+        }
+
+        db.AcceptanceCriteria.Remove(criterion);
+        await db.SaveChangesWithAuditAsync(actor, ct);
+        await tx.CommitAsync(ct);
+    }
+
     internal static async Task<TaskItem> UpdateInContextAsync(AppDbContext db, int taskId, TaskUpdate dto, string? actor, CancellationToken ct)
     {
 
@@ -1129,7 +1519,11 @@ public sealed class TaskService(
             throw new InvalidOperationException($"Task {taskId} has no feature; cannot resolve project for audit.");
 
         // No-op: caller passed nothing to change (SortOrder / CompletionOrder included — #190).
-        if (dto.Name is null && dto.ExecutiveSummary is null && !dto.ClearExecutiveSummary && dto.Description is null && dto.Status is null && dto.Priority is null && dto.Assignee is null && dto.SortOrder is null && dto.CompletionOrder is null && !dto.ClearCompletionOrder && dto.ParentTaskId is null && !dto.ClearParentTask && dto.StoryPoints is null && !dto.ClearStoryPoints && dto.CompletedAt is null)
+        if (dto.Name is null && dto.ExecutiveSummary is null && !dto.ClearExecutiveSummary && dto.Description is null
+            && dto.Impact is null && !dto.ClearImpact && dto.Plan is null && !dto.ClearPlan
+            && dto.Status is null && dto.Priority is null && dto.Assignee is null && dto.SortOrder is null
+            && dto.CompletionOrder is null && !dto.ClearCompletionOrder && dto.ParentTaskId is null
+            && !dto.ClearParentTask && dto.StoryPoints is null && !dto.ClearStoryPoints && dto.CompletedAt is null)
             return task;
 
         // Validate up-front so we never do half a mutation. Service is the trust boundary
@@ -1143,6 +1537,8 @@ public sealed class TaskService(
         }
         if (!dto.ClearExecutiveSummary && dto.ExecutiveSummary is not null && dto.ExecutiveSummary.Trim().Length > MaxExecutiveSummaryLength)
             throw new ValidationException($"ExecutiveSummary cannot exceed {MaxExecutiveSummaryLength} characters.");
+        if (!dto.ClearImpact && dto.Impact is not null && dto.Impact.Trim().Length > MaxImpactLength)
+            throw new ValidationException($"Impact must be {MaxImpactLength} characters or fewer.");
         if (dto.Status is not null && !Enum.IsDefined(dto.Status.Value))
             throw new ValidationException($"Invalid status '{dto.Status.Value}'.");
         if (dto.Priority is not null && !Enum.IsDefined(dto.Priority.Value))
@@ -1181,7 +1577,9 @@ public sealed class TaskService(
         var statusChanged = false;
         var sortOrderChanged = false;
         var completionOrderChanged = false;
+        var invalidateApproval = false;
         WorkStatus newStatus = oldStatus;
+        var now = DateTime.UtcNow;
 
         if (dto.Name is not null && task.Name != dto.Name.Trim())
         {
@@ -1219,32 +1617,45 @@ public sealed class TaskService(
             }
         }
 
-        if (dto.Status is not null && dto.Status.Value != task.Status)
+        if (dto.ClearImpact)
         {
-            newStatus = dto.Status.Value;
-
-            // Definition-of-Done gate. A field update carries no reason, so this path refuses;
-            // without it, PUT /api/tasks/{id} would be an unguarded way around the gate.
-            await GateDoneTransitionAsync(db, taskId, oldStatus, newStatus, overrideReason: null, ct);
-
-            task.Status = newStatus;
-            // Mirror ChangeStatusAsync's CompletedAt invariant unless caller supplied an explicit CompletedAt for Done.
-            if (newStatus == WorkStatus.Done && oldStatus != WorkStatus.Done)
-                task.CompletedAt = dto.CompletedAt.HasValue ? NormalizeCompletedAt(dto.CompletedAt.Value) : DateTime.UtcNow;
-            else if (newStatus != WorkStatus.Done)
-                task.CompletedAt = null;
-            else if (dto.CompletedAt.HasValue)
-                task.CompletedAt = NormalizeCompletedAt(dto.CompletedAt.Value);
-            changedFields.Add("Status");
-            statusChanged = true;
-        }
-        else if (dto.CompletedAt.HasValue)
-        {
-            var normalizedCompletedAt = NormalizeCompletedAt(dto.CompletedAt.Value);
-            if (task.CompletedAt != normalizedCompletedAt)
+            if (task.Impact is not null)
             {
-                task.CompletedAt = normalizedCompletedAt;
-                changedFields.Add("CompletedAt");
+                task.Impact = null;
+                changedFields.Add("Impact");
+                invalidateApproval = true;
+            }
+        }
+        else if (dto.Impact is not null)
+        {
+            var impact = string.IsNullOrWhiteSpace(dto.Impact) ? null : dto.Impact.Trim();
+            if (task.Impact != impact)
+            {
+                task.Impact = impact;
+                changedFields.Add("Impact");
+                invalidateApproval = true;
+            }
+        }
+
+        if (dto.ClearPlan)
+        {
+            if (task.Plan is not null)
+            {
+                task.Plan = null;
+                task.PlanUpdatedAt = now;
+                changedFields.Add("Plan");
+                invalidateApproval = true;
+            }
+        }
+        else if (dto.Plan is not null)
+        {
+            var plan = string.IsNullOrWhiteSpace(dto.Plan) ? null : dto.Plan;
+            if (task.Plan != plan)
+            {
+                task.Plan = plan;
+                task.PlanUpdatedAt = now;
+                changedFields.Add("Plan");
+                invalidateApproval = true;
             }
         }
 
@@ -1288,6 +1699,7 @@ public sealed class TaskService(
             completionOrderChanged = true;
         }
 
+        var parentFeatureToCascade = (int?)null;
         if (dto.ClearParentTask || dto.ParentTaskId == 0)
         {
             if (task.ParentTaskId is not null)
@@ -1296,17 +1708,17 @@ public sealed class TaskService(
                 changedFields.Add("ParentTask");
             }
         }
-            else if (dto.ParentTaskId is > 0 && task.ParentTaskId != dto.ParentTaskId.Value)
+        else if (dto.ParentTaskId is > 0 && task.ParentTaskId != dto.ParentTaskId.Value)
+        {
+            task.ParentTaskId = dto.ParentTaskId.Value;
+            changedFields.Add("ParentTask");
+            if (resolvedParentFeatureId is int pfId && pfId != task.FeatureId)
             {
-                task.ParentTaskId = dto.ParentTaskId.Value;
-                changedFields.Add("ParentTask");
-                if (resolvedParentFeatureId is int pfId && pfId != task.FeatureId)
-                {
-                    task.FeatureId = pfId;
-                    changedFields.Add("Feature");
-                    await CascadeFeatureToDescendantsAsync(db, task.Id, task.Feature.ProjectId, pfId, DateTime.UtcNow, ct);
-                }
+                task.FeatureId = pfId;
+                changedFields.Add("Feature");
+                parentFeatureToCascade = pfId;
             }
+        }
 
         if (dto.ClearStoryPoints)
         {
@@ -1314,12 +1726,52 @@ public sealed class TaskService(
             {
                 task.StoryPoints = null;
                 changedFields.Add("StoryPoints");
+                invalidateApproval = true;
             }
         }
         else if (dto.StoryPoints.HasValue && task.StoryPoints != dto.StoryPoints.Value)
         {
             task.StoryPoints = dto.StoryPoints.Value;
             changedFields.Add("StoryPoints");
+            invalidateApproval = true;
+        }
+
+        if (invalidateApproval && (task.PlanApprovedBy is not null || task.PlanApprovedAt is not null))
+        {
+            task.PlanApprovedBy = null;
+            task.PlanApprovedAt = null;
+        }
+
+        TaskReadinessResult? startReadiness = null;
+        var wasStartOverridden = false;
+        if (dto.Status is not null && dto.Status.Value != oldStatus)
+        {
+            newStatus = dto.Status.Value;
+
+            // Definition-of-Done and Definition-of-Ready gates run before committing any mutation.
+            await GateDoneTransitionAsync(db, taskId, oldStatus, newStatus, overrideReason: null, ct);
+            (startReadiness, wasStartOverridden) = await GateStartTransitionAsync(
+                db, task, task.Feature.ProjectId, oldStatus, newStatus, dto.OverrideReason, ct);
+
+            task.Status = newStatus;
+            // Mirror ChangeStatusAsync's CompletedAt invariant unless caller supplied an explicit CompletedAt for Done.
+            if (newStatus == WorkStatus.Done && oldStatus != WorkStatus.Done)
+                task.CompletedAt = dto.CompletedAt.HasValue ? NormalizeCompletedAt(dto.CompletedAt.Value) : now;
+            else if (newStatus != WorkStatus.Done)
+                task.CompletedAt = null;
+            else if (dto.CompletedAt.HasValue)
+                task.CompletedAt = NormalizeCompletedAt(dto.CompletedAt.Value);
+            changedFields.Add("Status");
+            statusChanged = true;
+        }
+        else if (dto.CompletedAt.HasValue)
+        {
+            var normalizedCompletedAt = NormalizeCompletedAt(dto.CompletedAt.Value);
+            if (task.CompletedAt != normalizedCompletedAt)
+            {
+                task.CompletedAt = normalizedCompletedAt;
+                changedFields.Add("CompletedAt");
+            }
         }
 
         // All proposed values matched current state → idempotent, skip save + audit.
@@ -1327,7 +1779,10 @@ public sealed class TaskService(
         if (changedFields.Count == 0 && !sortOrderChanged && !completionOrderChanged)
             return task;
 
-        task.UpdatedAt = DateTime.UtcNow;
+        if (parentFeatureToCascade is int cascadeFeatureId)
+            await CascadeFeatureToDescendantsAsync(db, task.Id, task.Feature.ProjectId, cascadeFeatureId, now, ct);
+
+        task.UpdatedAt = now;
 
         // If status changed in this Update, emit a StatusChange comment + TaskStatusChanged
         // event (matching ChangeStatusAsync) so the audit trail stays consistent regardless
@@ -1341,12 +1796,14 @@ public sealed class TaskService(
                 Text = $"Status changed from {oldStatus} to {newStatus}",
                 Author = string.IsNullOrWhiteSpace(actor) ? "System" : actor!.Trim(),
                 Type = CommentType.StatusChange,
-                CreatedAt = DateTime.UtcNow
+                CreatedAt = now
             });
             AddActivityEvent(
                 db, task.Feature.ProjectId, "Task", task.Id, actor,
                 "TaskStatusChanged", before, TaskActivitySnapshot(task),
                 $"Task '{task.Name}' status changed from {oldStatus} to {newStatus}");
+            if (wasStartOverridden)
+                AddStartOverrideRecords(db, task, task.Feature.ProjectId, actor, dto.OverrideReason!, startReadiness!);
         }
 
         var nonStatusChanges = changedFields.Where(f => f != "Status").ToList();
@@ -1358,7 +1815,7 @@ public sealed class TaskService(
                 Text = $"Updated: {string.Join(", ", nonStatusChanges)}",
                 Author = string.IsNullOrWhiteSpace(actor) ? "System" : actor!.Trim(),
                 Type = CommentType.Note,
-                CreatedAt = DateTime.UtcNow
+                CreatedAt = now
             });
             AddActivityEvent(
                 db, task.Feature.ProjectId, "Task", task.Id, actor,
@@ -1423,6 +1880,10 @@ public sealed class TaskService(
             .Where(t => t.FeatureId == dto.FeatureId && t.ParentTaskId == dto.ParentTaskId)
             .MaxAsync(t => (double?)t.SortOrder, ct);
 
+        var now = DateTime.UtcNow;
+        var impact = string.IsNullOrWhiteSpace(dto.Impact) ? null : dto.Impact.Trim();
+        var plan = string.IsNullOrWhiteSpace(dto.Plan) ? null : dto.Plan;
+
         var task = new TaskItem
         {
             FeatureId = dto.FeatureId,
@@ -1430,16 +1891,27 @@ public sealed class TaskService(
             Name = dto.Name.Trim(),
             ExecutiveSummary = string.IsNullOrWhiteSpace(dto.ExecutiveSummary) ? null : dto.ExecutiveSummary.Trim(),
             Description = string.IsNullOrWhiteSpace(dto.Description) ? null : dto.Description,
+            Impact = impact,
+            Plan = plan,
+            PlanUpdatedAt = plan is not null ? now : null,
             Status = status,
             Priority = priority,
             Assignee = string.IsNullOrWhiteSpace(dto.Assignee) ? null : dto.Assignee.Trim(),
             SortOrder = dto.SortOrder ?? AllocateAppendSortOrder(maxSort),
             CompletionOrder = dto.CompletionOrder,
-            StoryPoints = dto.StoryPoints ?? ProjectVelocityCalculator.MinStoryPoints,
+            StoryPoints = dto.StoryPoints,
             CompletedAt = status == WorkStatus.Done
-                ? (dto.CompletedAt.HasValue ? NormalizeCompletedAt(dto.CompletedAt.Value) : DateTime.UtcNow)
+                ? (dto.CompletedAt.HasValue ? NormalizeCompletedAt(dto.CompletedAt.Value) : now)
                 : null
         };
+
+        TaskReadinessResult? startReadiness = null;
+        var wasStartOverridden = false;
+        if (status == WorkStatus.InProgress)
+        {
+            (startReadiness, wasStartOverridden) = await GateStartTransitionAsync(
+                db, task, projectId.Value, WorkStatus.Todo, WorkStatus.InProgress, dto.OverrideReason, ct);
+        }
 
         // Atomic create + audit: the first save assigns task.Id (needed by the comment +
         // activity event), the second persists those audit rows. Wrap both in one
@@ -1465,6 +1937,9 @@ public sealed class TaskService(
             "TaskCreated", null, TaskActivitySnapshot(task),
             $"Task '{task.Name}' created");
 
+        if (wasStartOverridden)
+            AddStartOverrideRecords(db, task, projectId.Value, actor, dto.OverrideReason!, startReadiness!);
+
         await db.SaveChangesWithAuditAsync(actor, ct);
         return task;
     }
@@ -1478,6 +1953,8 @@ public sealed class TaskService(
             throw new ValidationException($"Name cannot exceed {MaxNameLength} characters.");
         if (dto.ExecutiveSummary is not null && dto.ExecutiveSummary.Trim().Length > MaxExecutiveSummaryLength)
             throw new ValidationException($"ExecutiveSummary cannot exceed {MaxExecutiveSummaryLength} characters.");
+        if (dto.Impact is not null && dto.Impact.Trim().Length > MaxImpactLength)
+            throw new ValidationException($"Impact must be {MaxImpactLength} characters or fewer.");
         if (dto.Status is not null && !Enum.IsDefined(dto.Status.Value))
             throw new ValidationException($"Invalid status '{dto.Status.Value}'.");
         if (dto.Priority is not null && !Enum.IsDefined(dto.Priority.Value))
@@ -2003,12 +2480,23 @@ public sealed class TaskService(
     }
 
     /// <inheritdoc />
-    public async Task<TaskItem> AssignAsync(
+    public Task<TaskItem> AssignAsync(
         int taskId,
         string? assignee,
         string? actor,
         bool claim = false,
         bool startWork = false,
+        CancellationToken ct = default)
+        => AssignAsync(taskId, assignee, actor, claim, startWork, overrideReason: null, ct);
+
+    /// <inheritdoc />
+    public async Task<TaskItem> AssignAsync(
+        int taskId,
+        string? assignee,
+        string? actor,
+        bool claim,
+        bool startWork,
+        string? overrideReason,
         CancellationToken ct = default)
     {
         var trimmedAssignee = string.IsNullOrWhiteSpace(assignee) ? null : assignee.Trim();
@@ -2074,6 +2562,17 @@ public sealed class TaskService(
             }
         }
 
+        var oldStatus = task.Status;
+        var statusChanged = startWork && (oldStatus is WorkStatus.Backlog or WorkStatus.Todo);
+
+        TaskReadinessResult? startReadiness = null;
+        var wasStartOverridden = false;
+        if (statusChanged)
+        {
+            (startReadiness, wasStartOverridden) = await GateStartTransitionAsync(
+                db, task, task.Feature.ProjectId, oldStatus, WorkStatus.InProgress, overrideReason, ct);
+        }
+
         var before = TaskActivitySnapshot(task);
         var auditActor = trimmedActor ?? claimActor;
         var commentAuthor = auditActor ?? "System";
@@ -2082,8 +2581,6 @@ public sealed class TaskService(
         if (assigneeChanged)
             task.Assignee = trimmedAssignee;
 
-        var oldStatus = task.Status;
-        var statusChanged = startWork && (oldStatus is WorkStatus.Backlog or WorkStatus.Todo);
         if (statusChanged)
         {
             task.Status = WorkStatus.InProgress;
@@ -2135,6 +2632,8 @@ public sealed class TaskService(
                 db, task.Feature.ProjectId, "Task", task.Id, auditActor,
                 "TaskStatusChanged", before, after,
                 $"Task '{task.Name}' status changed from {oldStatus} to {WorkStatus.InProgress}");
+            if (wasStartOverridden)
+                AddStartOverrideRecords(db, task, task.Feature.ProjectId, auditActor, overrideReason!, startReadiness!);
         }
 
         if (claim && claimEventType is not null)
