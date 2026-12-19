@@ -138,7 +138,8 @@ public sealed class MailDirectoryIntegrationTests
             [new MailAiPerson("Ann", "ann@example.edu", "Clerk", null), new MailAiPerson("Joann", "joann@example.edu", "Records", null)]);
 
         Assert.Equal(2, added); // Joann added, and her blank title filled; Ann never
-        Assert.Empty((await kit.Directory.ListPeopleAsync(new PersonQuery(Search: "ann@example.edu"))).Items.Where(p => p.Addresses.Contains("ann@example.edu")));
+        Assert.DoesNotContain((await kit.Directory.ListPeopleAsync(new PersonQuery(Search: "ann@example.edu"))).Items,
+            p => p.Addresses.Contains("ann@example.edu"));
         Assert.Contains((await kit.Directory.ListPeopleAsync(new PersonQuery(Search: "joann"))).Items, p => p.Title == "Records");
     }
 
