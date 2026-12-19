@@ -341,7 +341,7 @@
                                 else if (link.Source == nameof(MailLinkSource.User))
                                 {
                                     <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="comms-link-demote" disabled="@busy"
-                                            @onclick="() => LinkAsync(MailLinkState.Suggested, null)">Demote to suggested</button>
+                                            @onclick="DemoteAsync">Demote to suggested</button>
                                 }
                                 <button type="button" class="btn btn-sm btn-outline-danger" data-testid="comms-link-reject" disabled="@busy" @onclick="RejectAsync">Not this project</button>
                             }
@@ -539,14 +539,14 @@
             }
             else if (mode == "conversations")
             {
-                var page = await Mail.ListProjectConversationsAsync(ProjectId, 50, null, default, scope);
+                var page = await Mail.ListProjectConversationsAsync(ProjectId, 50, null, default, scope, Query(null));
                 conversations = page.Items.ToList();
                 conversationCursor = page.NextCursor;
                 conversationTotal = page.Total;
             }
             else
             {
-                timeline = await Mail.GetProjectTimelineAsync(ProjectId, scope, 60);
+                timeline = await Mail.GetProjectTimelineAsync(ProjectId, scope, 60, default, Query(null));
             }
         }
         catch (ValidationException ex)
@@ -569,7 +569,7 @@
         }
         else if (mode == "conversations" && conversationCursor is not null)
         {
-            var page = await Mail.ListProjectConversationsAsync(ProjectId, 50, conversationCursor, default, scope);
+            var page = await Mail.ListProjectConversationsAsync(ProjectId, 50, conversationCursor, default, scope, Query(null));
             conversations.AddRange(page.Items);
             conversationCursor = page.NextCursor;
         }
@@ -650,6 +650,24 @@
 
     private (int? MessageId, int? ConversationId) Target =>
         wholeConversation && selected?.Summary.ConversationId is int conversationId ? (null, conversationId) : (selected!.Summary.Id, null);
+
+    /// <summary>
+    /// Demotes the verified links on this email (or its conversation) to suggested, keeping the task or
+    /// feature each one names, instead of adding a separate project suggestion beside them.
+    /// </summary>
+    private async Task DemoteAsync()
+    {
+        if (selected is null) return;
+        await RunAsync(async () =>
+        {
+            // The reader's links are the ones on this email and on its conversation.
+            var verified = selectedLinks.Where(l => l.State == nameof(MailLinkState.Verified)).ToList();
+            foreach (var link in verified)
+                await Links.SetLinkAsync(ProjectId, new MailLinkInput(link.MessageId, link.ConversationId, link.TaskId, link.FeatureId,
+                    State: nameof(MailLinkState.Suggested), Source: link.Source), "User");
+            Show(verified.Count == 0 ? "Nothing verified to demote here." : "Marked as suggested.", verified.Count == 0);
+        });
+    }
 
     private async Task LinkAsync(MailLinkState state, int? taskId)
     {
