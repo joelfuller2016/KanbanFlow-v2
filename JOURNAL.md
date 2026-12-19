@@ -53,6 +53,13 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+- 2026-12-19 19:28Z — **KF-44 (#661): Codex's P1 is fixed and its second review is clean.**
+  - **Finding:** the startup organization link wrote organizations and project links with no history (AGENTS.md: every saved change is logged).
+  - **Fix:** `c838ecfe9966f7e8fa939abac64ee56fdf46f0ae`. Every organization the startup link creates gets `OrganizationCreated` and every project it changes gets `ProjectUpdated` (System actor, before and after organization and company), in the patch's own transaction. A new test checks the rows and that a second start writes none.
+  - **Gates at `c838ecfe9966f7e8fa939abac64ee56fdf46f0ae`:** `scripts/verify.ps1` 0 warnings, 2466/2466.
+  - **Project page:** a browser check of the Project Settings form shows the project's organization, moves it (the header badge follows), creates a new one, refuses a blank new name, and clears it.
+  - **Review:** the reply is on the finding's thread (discussion_r4989554349) and the thread is resolved; Codex's second review of `c838ecf` found no issues. The PR body is updated.
+  - **Next:** the owner's UI test and merge; a deploy only on the owner's yes. The PR stays a draft.
 - 2026-12-19 19:12Z — **Owner instruction: every project gets its organization (company) from a dropdown, every MCP tool that creates or edits a project can set it, agents can see which projects belong to which organization, Home filters by organization, and the database update keeps all data. KF-44 is open as draft PR #661.**
   - **Head:** `42ef9c6a7e5e842028e61cd1a59c7d5af4c329d5` on `feat/kf-44-project-organizations` (feature `dac0d0254463f420932f2f8266ee1893e06d46bb`, docs `42ef9c6a7e5e842028e61cd1a59c7d5af4c329d5`).
   - **What it adds:**
