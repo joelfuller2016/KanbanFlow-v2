@@ -19,6 +19,9 @@ internal sealed class FakeGoogle : HttpMessageHandler
     public string NextHistoryId { get; set; } = "600";
     public bool HistoryExpired { get; set; }
     public List<string> HistoryAdded { get; } = [];
+
+    /// <summary>Label changes the history reports: the message and all its labels after the change.</summary>
+    public List<(string Id, string[] Labels)> HistoryLabelChanges { get; } = [];
     public bool RefreshTokenRevoked { get; set; }
     public bool OmitRefreshTokenOnExchange { get; set; }
     public int PageSize { get; set; } = 2;
@@ -67,8 +70,12 @@ internal sealed class FakeGoogle : HttpMessageHandler
         {
             if (HistoryExpired)
                 return Json(HttpStatusCode.NotFound, new { error = new { code = 404, message = "Requested entity was not found.", status = "NOT_FOUND" } });
-            var added = HistoryAdded.Select(id => new { messagesAdded = new[] { new { message = new { id, threadId = Messages.TryGetValue(id, out var m) ? m.ThreadId : "t" } } } });
-            return Json(HttpStatusCode.OK, new { history = added.ToArray(), historyId = NextHistoryId });
+            var added = HistoryAdded.Select(id => (object)new { messagesAdded = new[] { new { message = new { id, threadId = Messages.TryGetValue(id, out var m) ? m.ThreadId : "t" } } } });
+            var relabeled = HistoryLabelChanges.Select(c => (object)new
+            {
+                labelsAdded = new[] { new { message = new { id = c.Id, threadId = Messages.TryGetValue(c.Id, out var m) ? m.ThreadId : "t", labelIds = c.Labels }, labelIds = c.Labels } }
+            });
+            return Json(HttpStatusCode.OK, new { history = added.Concat(relabeled).ToArray(), historyId = NextHistoryId });
         }
         if (path.StartsWith("messages/", StringComparison.Ordinal))
         {

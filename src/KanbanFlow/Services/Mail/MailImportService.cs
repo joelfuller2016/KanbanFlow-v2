@@ -30,6 +30,13 @@ public interface IMailImportService
     Task<MailImportResult> ImportAsync(MailImportRequest request, CancellationToken ct = default);
 
     /// <summary>
+    /// Replaces the stored labels of an account's emails, by provider message id, when the provider
+    /// reports a label change. Returns how many stored emails changed.
+    /// </summary>
+    Task<int> UpdateSourceLabelsAsync(int accountId, IReadOnlyDictionary<string, IReadOnlyList<string>> labelsByProviderId,
+        CancellationToken ct = default);
+
+    /// <summary>
     /// Imports uploaded .eml and .mbox files into a project's mailbox. The account is found by
     /// address, or created as import-only, and bound to the project when it is not yet.
     /// </summary>
@@ -51,6 +58,25 @@ public sealed class MailImportService(
     /// <summary>Messages with the same subject within this window may join a conversation without reply headers.</summary>
     private static readonly TimeSpan SubjectWindow = TimeSpan.FromDays(45);
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+
+    public async Task<int> UpdateSourceLabelsAsync(int accountId, IReadOnlyDictionary<string, IReadOnlyList<string>> labelsByProviderId,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(labelsByProviderId);
+        if (labelsByProviderId.Count == 0) return 0;
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        var ids = labelsByProviderId.Keys.ToList();
+        var changed = 0;
+        foreach (var source in await db.MailMessageSources.Where(s => s.MailAccountId == accountId && ids.Contains(s.ProviderMessageId)).ToListAsync(ct))
+        {
+            var key = MailAddressing.LabelsKey(labelsByProviderId[source.ProviderMessageId]);
+            if (source.Labels == key) continue;
+            source.Labels = key;
+            changed++;
+        }
+        await db.SaveChangesAsync(ct);
+        return changed;
+    }
 
     public async Task<MailImportResult> ImportAsync(MailImportRequest request, CancellationToken ct = default)
     {

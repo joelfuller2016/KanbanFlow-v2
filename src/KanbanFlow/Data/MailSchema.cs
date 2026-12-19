@@ -175,6 +175,9 @@ public static class MailSchema
         CREATE INDEX IF NOT EXISTS "IX_MailMessages_ContentHash" ON "MailMessages" ("ContentHash")
         """,
         """
+        CREATE UNIQUE INDEX IF NOT EXISTS "IX_MailMessages_ContentHash_NoMessageId" ON "MailMessages" ("ContentHash") WHERE "MessageIdHeader" IS NULL
+        """,
+        """
         CREATE INDEX IF NOT EXISTS "IX_MailMessages_ConversationId" ON "MailMessages" ("ConversationId")
         """,
         """
