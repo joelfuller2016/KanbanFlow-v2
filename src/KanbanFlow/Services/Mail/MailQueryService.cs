@@ -105,7 +105,7 @@ public interface IMailQueryService
 
     /// <summary>The conversations holding a project's emails (Project or All mail), most recent first.</summary>
     Task<MailConversationPage> ListProjectConversationsAsync(int projectId, int? limit, string? cursor, CancellationToken ct = default,
-        string? scope = null);
+        string? scope = null, MailMessageQuery? filters = null);
 
     Task<MailMessageDetail> GetMessageAsync(int messageId, CancellationToken ct = default, int? projectId = null);
 
@@ -116,7 +116,7 @@ public interface IMailQueryService
     Task<IReadOnlyList<MailMessageSummary>> ListTaskMessagesAsync(int taskId, CancellationToken ct = default);
 
     /// <summary>The project timeline: one row per conversation, most recent first, at most <paramref name="limit"/> rows.</summary>
-    Task<MailTimeline> GetProjectTimelineAsync(int projectId, string? scope, int? limit, CancellationToken ct = default);
+    Task<MailTimeline> GetProjectTimelineAsync(int projectId, string? scope, int? limit, CancellationToken ct = default, MailMessageQuery? filters = null);
 
     /// <summary>The addresses that appear most in a project's mail, for the people filter.</summary>
     Task<IReadOnlyList<(MailParticipantView Participant, int Count)>> ListProjectParticipantsAsync(int projectId, string? scope, int limit,
@@ -141,6 +141,28 @@ public sealed class MailQueryService(IDbContextFactory<AppDbContext> dbFactory, 
         var scope = await ScopeAsync(db, projectId, ct);
         if (scope.IsEmpty) return new MailMessagePage([], 0, null);
 
+        var messages = FilteredMessages(db, scope, query);
+        var accountIds = scope.AccountIds;
+
+        var total = await messages.CountAsync(ct);
+        var limit = Math.Clamp(query.Limit ?? DefaultLimit, 1, MaxLimit);
+        if (DecodeCursor(query.Cursor) is var (cursorAt, cursorId) && cursorId > 0)
+            messages = messages.Where(m => m.SentAt < cursorAt || (m.SentAt == cursorAt && m.Id < cursorId));
+        var rows = await messages.OrderByDescending(m => m.SentAt).ThenByDescending(m => m.Id).Take(limit + 1)
+            .Include(m => m.Sources).ToListAsync(ct);
+        var page = rows.Take(limit).ToList();
+        var links = await LinkInfoAsync(db, scope, page, ct);
+        var items = page.Select(m => ToSummary(m, accountIds, links.GetValueOrDefault(m.Id))).ToList();
+        var next = rows.Count > limit ? EncodeCursor(page[^1].SentAt, page[^1].Id) : null;
+        return new MailMessagePage(items, total, next);
+    }
+
+    /// <summary>
+    /// The project's mail in the query's scope with every filter of the query applied. The Messages
+    /// list, and the Conversations list and timeline when they are filtered, use the same predicate.
+    /// </summary>
+    private IQueryable<MailMessage> FilteredMessages(AppDbContext db, MailProjectScope scope, MailMessageQuery query)
+    {
         var messages = db.MailMessages.AsNoTracking().Where(ScopePredicate(db, scope, query.Scope));
         if (query.ConversationId is int conversationId) messages = messages.Where(m => m.ConversationId == conversationId);
         if (!string.IsNullOrWhiteSpace(query.Kind))
@@ -172,7 +194,10 @@ public sealed class MailQueryService(IDbContextFactory<AppDbContext> dbFactory, 
         {
             var participant = query.Participant.Trim().ToLowerInvariant();
             var fragment = participant.StartsWith('@') ? participant + "|" : "|" + participant + "|";
-            messages = messages.Where(m => m.ParticipantsKey.Contains(fragment));
+            // The person behind a notice counts as its participant too, as the People list shows them.
+            messages = participant.StartsWith('@')
+                ? messages.Where(m => m.ParticipantsKey.Contains(fragment) || (m.ActorAddress != null && m.ActorAddress.EndsWith(participant)))
+                : messages.Where(m => m.ParticipantsKey.Contains(fragment) || m.ActorAddress == participant);
         }
         if (query.HasAttachments is bool withFiles)
             messages = withFiles ? messages.Where(m => m.AttachmentCount > 0) : messages.Where(m => m.AttachmentCount == 0);
@@ -184,29 +209,19 @@ public sealed class MailQueryService(IDbContextFactory<AppDbContext> dbFactory, 
                     && (o.SentAt > m.SentAt || (o.SentAt == m.SentAt && o.Id > m.Id))));
         }
         if (query.TaskId is int taskId) messages = messages.Where(scope.LinkedToTask(db, taskId));
-
-        var total = await messages.CountAsync(ct);
-        var limit = Math.Clamp(query.Limit ?? DefaultLimit, 1, MaxLimit);
-        if (DecodeCursor(query.Cursor) is var (cursorAt, cursorId) && cursorId > 0)
-            messages = messages.Where(m => m.SentAt < cursorAt || (m.SentAt == cursorAt && m.Id < cursorId));
-        var rows = await messages.OrderByDescending(m => m.SentAt).ThenByDescending(m => m.Id).Take(limit + 1)
-            .Include(m => m.Sources).ToListAsync(ct);
-        var page = rows.Take(limit).ToList();
-        var links = await LinkInfoAsync(db, scope, page, ct);
-        var items = page.Select(m => ToSummary(m, accountIds, links.GetValueOrDefault(m.Id))).ToList();
-        var next = rows.Count > limit ? EncodeCursor(page[^1].SentAt, page[^1].Id) : null;
-        return new MailMessagePage(items, total, next);
+        return messages;
     }
 
     public async Task<MailConversationPage> ListProjectConversationsAsync(int projectId, int? limit, string? cursor, CancellationToken ct = default,
-        string? scope = null)
+        string? scope = null, MailMessageQuery? filters = null)
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var projectScope = await ScopeAsync(db, projectId, ct);
         if (projectScope.IsEmpty) return new MailConversationPage([], 0, null);
-        var predicate = ScopePredicate(db, projectScope, scope);
+        // With filters, the conversations holding a matching email, each shown by its matching emails.
+        var inScope = FilteredMessages(db, projectScope, (filters ?? new MailMessageQuery()) with { Scope = scope, Limit = null, Cursor = null });
 
-        var grouped = db.MailMessages.AsNoTracking().Where(predicate).Where(m => m.ConversationId != null)
+        var grouped = inScope.Where(m => m.ConversationId != null)
             .GroupBy(m => m.ConversationId!.Value)
             .Select(g => new { Id = g.Key, Last = g.Max(m => m.SentAt), First = g.Min(m => m.SentAt), Count = g.Count() });
         var total = await grouped.CountAsync(ct);
@@ -218,7 +233,7 @@ public sealed class MailQueryService(IDbContextFactory<AppDbContext> dbFactory, 
         var ids = pageRows.Select(r => r.Id).ToList();
         var subjects = await db.MailConversations.AsNoTracking().Where(c => ids.Contains(c.Id))
             .ToDictionaryAsync(c => c.Id, c => c.Subject, ct);
-        var inPage = await db.MailMessages.AsNoTracking().Where(predicate)
+        var inPage = await inScope
             .Where(m => m.ConversationId != null && ids.Contains(m.ConversationId.Value))
             .Include(m => m.Sources).ToListAsync(ct);
         var links = await LinkInfoAsync(db, projectScope, inPage, ct);
@@ -299,25 +314,27 @@ public sealed class MailQueryService(IDbContextFactory<AppDbContext> dbFactory, 
         var projectId = await db.Tasks.AsNoTracking().Where(t => t.Id == taskId).Select(t => (int?)t.Feature.ProjectId).FirstOrDefaultAsync(ct)
             ?? throw new TaskNotFoundException(taskId);
         var scope = await ScopeAsync(db, projectId, ct);
-        var rows = await db.MailMessages.AsNoTracking().Where(scope.LinkedToTask(db, taskId)).Where(MailProjectScope.Not(scope.Rejected(db)))
+        var rows = await db.MailMessages.AsNoTracking().Where(scope.AccountScope).Where(scope.LinkedToTask(db, taskId))
+            .Where(MailProjectScope.Not(scope.Rejected(db)))
             .OrderByDescending(m => m.SentAt).ThenByDescending(m => m.Id).Take(MaxLimit).Include(m => m.Sources).ToListAsync(ct);
         var links = await LinkInfoAsync(db, scope, rows, ct);
         return rows.Select(m => ToSummary(m, scope.AccountIds, links.GetValueOrDefault(m.Id))).ToList();
     }
 
-    public async Task<MailTimeline> GetProjectTimelineAsync(int projectId, string? scope, int? limit, CancellationToken ct = default)
+    public async Task<MailTimeline> GetProjectTimelineAsync(int projectId, string? scope, int? limit, CancellationToken ct = default,
+        MailMessageQuery? filters = null)
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var projectScope = await ScopeAsync(db, projectId, ct);
         if (projectScope.IsEmpty) return new MailTimeline([], 0, null, null);
-        var predicate = ScopePredicate(db, projectScope, scope);
+        var inScope = FilteredMessages(db, projectScope, (filters ?? new MailMessageQuery()) with { Scope = scope, Limit = null, Cursor = null });
         var take = Math.Clamp(limit ?? 100, 1, 500);
-        var grouped = db.MailMessages.AsNoTracking().Where(predicate).Where(m => m.ConversationId != null)
+        var grouped = inScope.Where(m => m.ConversationId != null)
             .GroupBy(m => m.ConversationId!.Value).Select(g => new { Id = g.Key, Last = g.Max(m => m.SentAt) });
         var total = await grouped.CountAsync(ct);
         var ids = await grouped.OrderByDescending(g => g.Last).ThenByDescending(g => g.Id).Take(take).Select(g => g.Id).ToListAsync(ct);
         var subjects = await db.MailConversations.AsNoTracking().Where(c => ids.Contains(c.Id)).ToDictionaryAsync(c => c.Id, c => c.Subject, ct);
-        var messages = await db.MailMessages.AsNoTracking().Where(predicate)
+        var messages = await inScope
             .Where(m => m.ConversationId != null && ids.Contains(m.ConversationId.Value))
             .Include(m => m.Sources).ToListAsync(ct);
         var accountIds = projectScope.AccountIds;

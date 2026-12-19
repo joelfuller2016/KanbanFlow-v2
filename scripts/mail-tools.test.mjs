@@ -8,13 +8,14 @@ import { mailTools, mailToolNames } from "./mail-tools.mjs";
 
 // KF-37, KF-43: the stdio wrapper lists the mail tools with the native schemas and forwards each call,
 // unchanged, to the native POST /mcp endpoint. Real stdio JSON-RPC; the fixture replaces only the app.
-async function withWrapper(nativeResult, check) {
+async function withWrapper(nativeResult, check, { delayMs = 0, env = {} } = {}) {
   const requests = [];
   const api = createServer(async (req, res) => {
     let raw = "";
     for await (const chunk of req) raw += chunk;
     const body = raw.length ? JSON.parse(raw) : undefined;
     requests.push({ method: req.method, url: req.url, body });
+    if (delayMs) await new Promise(resolve => setTimeout(resolve, delayMs));
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ jsonrpc: "2.0", id: body?.id ?? 1, result: nativeResult }));
   });
@@ -22,7 +23,7 @@ async function withWrapper(nativeResult, check) {
   await once(api, "listening");
   const child = spawn(process.execPath, [fileURLToPath(new URL("./mcp-server.mjs", import.meta.url))], {
     windowsHide: true,
-    env: { ...process.env, KANBANFLOW_API_URL: `http://127.0.0.1:${api.address().port}`, KANBANFLOW_USAGE_LOG: "off" },
+    env: { ...process.env, KANBANFLOW_API_URL: `http://127.0.0.1:${api.address().port}`, KANBANFLOW_USAGE_LOG: "off", ...env },
     stdio: ["pipe", "pipe", "pipe"],
   });
   const pending = new Map();
@@ -106,4 +107,16 @@ test("a native mail tool error reaches the caller as an error", async () => {
     assert.ok(call.error || call.result?.isError, "the call is reported as failed");
     assert.match(text, /not found/);
   });
+});
+
+test("a mail sync gets a longer native timeout than an ordinary call", async () => {
+  const done = { content: [{ type: "text", text: JSON.stringify({ status: "completed" }) }] };
+  await withWrapper(done, async rpc => {
+    const sync = await rpc("tools/call", { name: "sync_mail_account", arguments: { accountId: 1 } });
+    assert.equal(sync.error, undefined);
+    assert.equal(JSON.parse(sync.result.content[0].text).status, "completed");
+    const list = await rpc("tools/call", { name: "list_mail_accounts", arguments: {} });
+    const text = list.error?.message ?? list.result?.content?.[0]?.text ?? "";
+    assert.match(text, /timed out after 300ms/);
+  }, { delayMs: 800, env: { KANBANFLOW_MCP_TIMEOUT_MS: "300" } });
 });
