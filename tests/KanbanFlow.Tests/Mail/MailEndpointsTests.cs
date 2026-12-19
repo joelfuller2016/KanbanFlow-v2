@@ -58,6 +58,7 @@ public sealed class MailEndpointsTests
             builder.Services.AddScoped<GmailSyncProvider>();
             builder.Services.AddScoped<GmailConnectionService>();
             builder.Services.AddSingleton(MailSyncOptions.Default with { BackgroundEnabled = false });
+            builder.Services.AddSingleton<MailSyncLocks>();
             builder.Services.AddScoped<IMailSyncService, MailSyncService>();
             var app = builder.Build();
             app.MapMailEndpoints();
