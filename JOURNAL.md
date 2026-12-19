@@ -53,6 +53,23 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+- 2026-12-19 14:08Z — **KF-40 (AI reading of mail) is open as draft PR #656, built on #655.**
+  - **Head:** `d556f7aca28f7e5696417ce49692ccc746fa7db0` on `feat/kf-40-ai-email-reading`.
+  - **What it adds:**
+    - `MailAiService` through `ILlmClient`: a schema-checked result per email, with one repair retry
+    - conversation summaries
+    - versioned instructions (`MailAiPrompts`)
+    - the per-account switch (`MailAccounts.AiReadingEnabled`, added to existing databases)
+    - suggested links with source `Ai`, never over a person's choice
+    - `MailAiHostedService`
+    - 7 more MCP tools, 31 mail tools in all
+  - **Gate at `d556f7a`:**
+    - Build with warnings as errors: 0 warnings.
+    - `dotnet test`: 2547/2547.
+    - `npm run test:scripts`: 639 pass. The 32 others are all in `trial-report.test.mjs`, as on master here.
+    - `npm run test:ui`: 71/71.
+  - **Not verified live:** real model calls. ZeroRouter at `localhost:5256` is down on TDesk.
+  - **Next:** review and integrate the helpers' KF-39, KF-42 and KF-43 branches, then KF-41.
 - 2026-12-19 13:45Z — **KF-38 (the Communication view) is open as draft PR #655, built on #654.**
   - **Head:** `82739c619b2897dea8f768d2b3dab7d1d4162705` on `feat/kf-38-communication-view`.
   - **What it adds:**
