@@ -1,0 +1,224 @@
+using System.Globalization;
+using System.Net;
+using System.Text.Json;
+using KanbanFlow.Data;
+using KanbanFlow.Models.Mail;
+using Microsoft.EntityFrameworkCore;
+
+namespace KanbanFlow.Services.Mail;
+
+/// <summary>
+/// The Microsoft 365 sync loop (KF-43). Inbox and Sent Items each sync with a Graph delta query: the
+/// first run lists the folder, later runs follow the saved delta link, and an expired link falls back
+/// to listing the folder again. Each new email's MIME source comes from <c>/messages/{id}/$value</c>.
+/// The delta links are saved only after every download succeeded. It only reads the mailbox.
+/// </summary>
+public sealed class MicrosoftSyncProvider(
+    IHttpClientFactory httpFactory,
+    MicrosoftOAuthClient oauth,
+    MailCredentialProtector protector,
+    IMailImportService importer,
+    IDbContextFactory<AppDbContext> dbFactory,
+    TimeProvider time,
+    ILogger<MicrosoftSyncProvider> logger,
+    GraphRequestPolicy? policy = null) : IMailSyncProvider
+{
+    /// <summary>
+    /// The folders synced, by Graph's well-known name, with the label their emails carry. The labels
+    /// are Gmail's, so one binding filter such as <c>SENT</c> fits every provider.
+    /// </summary>
+    internal static readonly IReadOnlyList<(string Folder, string Label)> Folders = [("inbox", "INBOX"), ("sentitems", "SENT")];
+
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    private readonly GraphRequestPolicy _policy = policy ?? new GraphRequestPolicy();
+
+    public MailProvider Provider => MailProvider.Microsoft365;
+
+    public async Task<MailSyncOutcome> SyncAsync(MailAccount account, DateTime? earliestStartDate, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(account);
+        var credential = protector.UnprotectCredential(account.ProtectedCredential)
+            ?? throw new MailSyncException("This account is not connected to Microsoft. Use Connect Microsoft in Project Settings.");
+
+        var savedCredential = account.ProtectedCredential!;
+        var refreshToken = credential.RefreshToken;
+        string? cachedToken = null;
+        async Task<string> AccessToken(bool forceRefresh, CancellationToken token)
+        {
+            if (cachedToken is not null && !forceRefresh) return cachedToken;
+            MicrosoftTokens fresh;
+            try
+            {
+                fresh = await oauth.RefreshAsync(refreshToken, token);
+            }
+            catch (MicrosoftOAuthException ex) when (ex.Error is "invalid_grant" or "interaction_required" or "consent_required")
+            {
+                throw new MailSyncException("Microsoft no longer accepts this account's saved sign-in. Reconnect it in Project Settings.", ex);
+            }
+            catch (MicrosoftOAuthException ex) when (ex.Error is "invalid_client" or "unauthorized_client")
+            {
+                throw new MailSyncException($"Microsoft refused this server's app registration ({ex.Error}). Check {MicrosoftMailOptions.ClientIdVariable} and {MicrosoftMailOptions.ClientSecretVariable}.", ex);
+            }
+            cachedToken = fresh.AccessToken;
+            if (!string.IsNullOrWhiteSpace(fresh.RefreshToken) && fresh.RefreshToken != refreshToken)
+            {
+                // Microsoft rotates refresh tokens. Keep the newest, unless the account was disconnected
+                // or reconnected while this sync ran.
+                var rotated = protector.ProtectCredential(credential with { RefreshToken = fresh.RefreshToken, ObtainedAtUtc = time.GetUtcNow().UtcDateTime });
+                if (await SaveRotatedCredentialAsync(account.Id, savedCredential, rotated)) savedCredential = rotated;
+                refreshToken = fresh.RefreshToken;
+            }
+            return cachedToken;
+        }
+
+        var graph = new MicrosoftGraphClient(httpFactory.CreateClient(MicrosoftMailOptions.HttpClientName), AccessToken);
+        var since = SinceKey(earliestStartDate);
+        var state = ReadState(account.SyncState);
+        var savedLinks = state.Since == since ? state.DeltaLinks ?? [] : [];
+        var (known, held) = await MailSyncKit.HeldAsync(dbFactory, account.Id, ct);
+
+        int listed = 0, downloaded = 0, alreadyStored = 0, gone = 0, skipped = 0, unreadable = 0;
+        var incremental = true;
+        var newLinks = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (folderName, label) in Folders)
+        {
+            var folder = await Request(() => graph.GetFolderAsync(folderName, ct), ct);
+            var (entries, deltaLink, fromSaved) = await ListChangesAsync(graph, folderName, savedLinks.GetValueOrDefault(folderName), ct);
+            incremental &= fromSaved;
+            // An entry that left the folder stays stored: sync never removes mail.
+            var candidates = entries.Where(e => !e.Removed).DistinctBy(e => e.Id).ToList();
+            listed += candidates.Count;
+            foreach (var message in candidates)
+            {
+                ct.ThrowIfCancellationRequested();
+                var messageId = MailSyncKit.NormalizeMessageId(message.InternetMessageId);
+                if (known.Contains(message.Id) || (messageId is not null && held.Contains(messageId)))
+                {
+                    alreadyStored++;
+                    continue;
+                }
+                if (message.IsDraft || (earliestStartDate is DateTime start && message.ReceivedAtUtc is DateTime at && at < start))
+                {
+                    skipped++;
+                    continue;
+                }
+                byte[] raw;
+                try
+                {
+                    raw = await Request(() => graph.GetMimeAsync(message.Id, ct), ct);
+                }
+                catch (GraphApiException ex) when (ex.StatusCode == HttpStatusCode.NotFound)
+                {
+                    gone++; // Deleted after it was listed; nothing to keep.
+                    continue;
+                }
+                var labels = new List<string> { label, folder.DisplayName };
+                labels.AddRange(message.Categories);
+                try
+                {
+                    await importer.ImportAsync(new MailImportRequest(account.Id, raw, message.Id, message.ConversationId, labels, message.WebLink,
+                        message.ReceivedAtUtc), ct);
+                }
+                catch (ValidationException ex)
+                {
+                    // MimeKit reads nearly anything; an email it cannot read would fail every later sync too.
+                    unreadable++;
+                    logger.LogWarning("[mail] A Microsoft 365 email of {Address} could not be read and was skipped: {Reason}", account.Address, ex.Message);
+                    continue;
+                }
+                known.Add(message.Id);
+                if (messageId is not null) held.Add(messageId);
+                downloaded++;
+            }
+            newLinks[folderName] = deltaLink;
+        }
+
+        // Checkpoint only now that every download succeeded.
+        var newState = JsonSerializer.Serialize(new MicrosoftSyncState(since, newLinks), Json);
+        var summary = MailSyncKit.Summary(incremental, downloaded, alreadyStored, gone, skipped, unreadable, "Microsoft 365");
+        return new MailSyncOutcome(listed, downloaded, alreadyStored, gone, skipped + unreadable, incremental, newState, summary);
+    }
+
+    private async Task<(List<GraphMessageRef> Entries, string DeltaLink, bool FromSaved)> ListChangesAsync(MicrosoftGraphClient graph, string folder,
+        string? savedLink, CancellationToken ct)
+    {
+        if (savedLink is not null)
+        {
+            if (Uri.TryCreate(savedLink, UriKind.Absolute, out var saved) && MicrosoftGraphClient.IsGraphUri(saved))
+            {
+                try
+                {
+                    var (entries, link) = await ReadRoundAsync(graph, saved, folder, ct);
+                    return (entries, link, true);
+                }
+                catch (GraphApiException ex) when (IsExpiredDelta(ex))
+                {
+                    logger.LogInformation("[mail] The Microsoft 365 sync position for {Folder} expired; listing the folder again.", folder);
+                }
+            }
+            else
+            {
+                logger.LogWarning("[mail] Ignoring a saved Microsoft 365 sync position for {Folder} that does not point at Microsoft Graph.", folder);
+            }
+        }
+        var (all, deltaLink) = await ReadRoundAsync(graph, MicrosoftGraphClient.InitialDeltaUri(folder), folder, ct);
+        return (all, deltaLink, false);
+    }
+
+    /// <summary>Follows one delta round's pages to its delta link.</summary>
+    private async Task<(List<GraphMessageRef>, string)> ReadRoundAsync(MicrosoftGraphClient graph, Uri start, string folder, CancellationToken ct)
+    {
+        var entries = new List<GraphMessageRef>();
+        var seenPages = new HashSet<string>(StringComparer.Ordinal);
+        var next = start;
+        while (true)
+        {
+            var url = next;
+            var page = await Request(() => graph.GetDeltaPageAsync(url, ct), ct);
+            entries.AddRange(page.Messages);
+            if (!string.IsNullOrEmpty(page.DeltaLink)) return (entries, page.DeltaLink);
+            if (string.IsNullOrEmpty(page.NextLink) || !Uri.TryCreate(page.NextLink, UriKind.Absolute, out var parsed))
+                throw new MailSyncException($"Microsoft 365 ended the {folder} listing without a sync position; the listing is incomplete. Try the sync again.");
+            if (!seenPages.Add(page.NextLink))
+                throw new MailSyncException($"Microsoft 365 repeated a page of the {folder} listing; the listing is incomplete. Try the sync again.");
+            next = parsed;
+        }
+    }
+
+    /// <summary>Graph's answers for a delta link it no longer knows: 410 Gone, or a sync-state error code.</summary>
+    internal static bool IsExpiredDelta(GraphApiException ex) =>
+        ex.StatusCode == HttpStatusCode.Gone
+        || (ex.Code is { } code && (code.Equals("syncStateNotFound", StringComparison.OrdinalIgnoreCase)
+            || code.Equals("syncStateInvalid", StringComparison.OrdinalIgnoreCase)
+            || code.Equals("resyncRequired", StringComparison.OrdinalIgnoreCase)));
+
+    private async Task<bool> SaveRotatedCredentialAsync(int accountId, string expected, string rotated)
+    {
+        // Not cancelled with the sync: a refresh token Microsoft already rotated is worth keeping.
+        await using var db = await dbFactory.CreateDbContextAsync(CancellationToken.None);
+        return await db.MailAccounts.Where(a => a.Id == accountId && a.ProtectedCredential == expected)
+            .ExecuteUpdateAsync(u => u.SetProperty(a => a.ProtectedCredential, rotated), CancellationToken.None) == 1;
+    }
+
+    private Task<T> Request<T>(Func<Task<T>> call, CancellationToken ct) =>
+        _policy.ExecuteAsync(call, wait => logger.LogInformation("[mail] Microsoft 365 limited requests; retrying in {Delay}.", wait), ct);
+
+    /// <summary>The start date a sync position was taken with; a different one lists the folders again.</summary>
+    internal static string SinceKey(DateTime? earliestStartDate) =>
+        earliestStartDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "all";
+
+    internal static MicrosoftSyncState ReadState(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return new MicrosoftSyncState(null, null);
+        try
+        {
+            return JsonSerializer.Deserialize<MicrosoftSyncState>(json, Json) ?? new MicrosoftSyncState(null, null);
+        }
+        catch (JsonException)
+        {
+            return new MicrosoftSyncState(null, null);
+        }
+    }
+
+    internal sealed record MicrosoftSyncState(string? Since, Dictionary<string, string>? DeltaLinks);
+}

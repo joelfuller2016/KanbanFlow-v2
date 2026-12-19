@@ -30,6 +30,10 @@ public sealed record MailBindingUpdate(
     bool? AllMailBelongsToProject = null,
     bool? SyncEnabled = null);
 
+/// <summary>
+/// A mail account as the API shows it. <see cref="Connected"/> means a sign-in or IMAP password is
+/// saved; neither is ever returned. <see cref="Imap"/> holds an IMAP account's server settings (KF-43).
+/// </summary>
 public sealed record MailAccountView(
     int Id,
     string Provider,
@@ -45,7 +49,8 @@ public sealed record MailAccountView(
     IReadOnlyList<int> ProjectIds,
     DateTime CreatedAt,
     DateTime UpdatedAt,
-    bool AiReadingEnabled = true);
+    bool AiReadingEnabled = true,
+    ImapConnectionSettings? Imap = null);
 
 public sealed record ProjectMailBindingView(
     int Id,
@@ -338,7 +343,8 @@ public sealed class MailAccountService(IDbContextFactory<AppDbContext> dbFactory
             projects.Where(p => p.MailAccountId == a.Id).Select(p => p.ProjectId).Order().ToList(),
             a.CreatedAt,
             a.UpdatedAt,
-            a.AiReadingEnabled)).ToList();
+            a.AiReadingEnabled,
+            a.Provider == MailProvider.Imap ? ImapConnectionSettings.Read(a.ProviderSettings) : null)).ToList();
     }
 
     private static async Task<List<ProjectMailBindingView>> ToBindingViewsAsync(AppDbContext db, IReadOnlyList<ProjectMailAccount> bindings,
