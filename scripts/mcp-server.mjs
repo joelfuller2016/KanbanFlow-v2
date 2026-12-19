@@ -3,6 +3,7 @@
 import { createUsageLogger } from "./usage-log.mjs";
 import { workspaceReadTools, workspaceWriteTools, workspaceWriteActions } from "./workspace-mcp-tools.mjs";
 import { workflowTools } from "./workflow-tools.mjs";
+import { mailTools, mailToolNames } from "./mail-tools.mjs";
 
 const apiBaseUrl = (process.env.KANBANFLOW_API_URL || "http://127.0.0.1:5123").replace(/\/$/, "");
 const defaultRestTimeoutMs = 10000;
@@ -52,7 +53,7 @@ const inFlightRequestIds = new Set();
 // call. Construction and record() are both non-throwing by contract in usage-log.mjs.
 const usageLogger = createUsageLogger();
 
-const AVAILABLE_GUIDE_TOPICS = ["all", "app", "planning", "tasks", "rules", "board", "wiki", "sync", "workspaces", "workflows", "ideas", "memory"];
+const AVAILABLE_GUIDE_TOPICS = ["all", "app", "planning", "tasks", "rules", "board", "wiki", "sync", "mail", "workspaces", "workflows", "ideas", "memory"];
 
 const SERVER_INSTRUCTIONS = `KanbanFlow is a shared human + AI visual project board, documentation wiki, idea workspace, workflow manager, and knowledge-graph memory server backed by SQLite + EF Core.
 
@@ -61,7 +62,7 @@ const SERVER_INSTRUCTIONS = `KanbanFlow is a shared human + AI visual project bo
 - Call \`get_project_context(projectId)\` before planning or making board edits: it loads project docs summary, ordered features, tasks, and current project memory nodes (paginate \`memoryNextCursor\` if \`memoryTruncated\` is true).
 - Query & Fleet coordination: use \`query_tasks(...)\` to filter tasks across ALL projects or one project by \`assignee\`, \`claimedBy\`, \`worker\`, \`status\`, \`priority\`, \`externalNumber\`, \`isBlocked\`, or \`q\`, and use \`get_active_work(projectId?, worker?)\` to see who (person or AI session) is actively working on or assigned to every task.
 - Use \`get_next_tasks\`, \`list_project_docs\`, \`list_workspaces\`, \`list_requests\`, and \`list_ideas\` for deeper domain views.
-- Built-in Documentation Section: call \`get_kanbanflow_guide(topic?)\` for \`app\`, \`planning\`, \`tasks\`, \`rules\`, \`board\`, \`wiki\`, \`sync\`, \`workspaces\`, \`workflows\`, \`ideas\`, or \`memory\`, OR read MCP resources \`kanbanflow://docs/app\`, \`kanbanflow://docs/tasks\`, \`kanbanflow://docs/planning\`, \`kanbanflow://guide\`, and \`kanbanflow://guide/{topic}\`.
+- Built-in Documentation Section: call \`get_kanbanflow_guide(topic?)\` for \`app\`, \`planning\`, \`tasks\`, \`rules\`, \`board\`, \`wiki\`, \`sync\`, \`mail\`, \`workspaces\`, \`workflows\`, \`ideas\`, or \`memory\`, OR read MCP resources \`kanbanflow://docs/app\`, \`kanbanflow://docs/tasks\`, \`kanbanflow://docs/planning\`, \`kanbanflow://guide\`, and \`kanbanflow://guide/{topic}\`.
 
 2. ATTRIBUTION, ENUMS & OPERATING RULES
 - Always pass \`actor\` on every mutation and comment (use the human owner's name, e.g. "Alex Rivera", when acting on their behalf — never label actions as AI).
@@ -89,6 +90,7 @@ const SERVER_INSTRUCTIONS = `KanbanFlow is a shared human + AI visual project bo
 
 5. EXTERNAL SYNC (AZURE DEVOPS / GITHUB)
 - \`sync_project(projectId, actor?)\` pulls work items, attachments, images, and history according to Project Settings. Sync is read-only inbound unless outbound sync is explicitly implemented and requested; local tasks without an external link are never pushed outbound.
+- Project mail: bind email accounts with \`add_project_mail_account\`, read with \`list_project_mail\` / \`get_mail_message\` / \`list_project_conversations\`, and sync a connected Gmail account with \`sync_mail_account\` (read-only; see \`get_kanbanflow_guide("mail")\`).
 
 6. IDEA INBOX, VISUAL WORKSPACES, REQUEST WORKFLOWS & MEMORY
 - Ideas: capture and triage via \`create_idea\`, \`list_ideas\` (1..500), \`get_idea\`, \`update_idea\`, and \`promote_idea\`.
@@ -186,6 +188,12 @@ const GUIDE_SECTIONS = {
 - Call \`sync_project(projectId, actor?)\` to pull Azure DevOps / GitHub items, attachments, images, and history according to Project Settings.
 - Sync is strictly inbound unless outbound sync is explicitly requested and built; locally created tasks without an external link are never touched or pushed outbound.`,
 
+  mail: `## Project Mail (Email Accounts, Sync & Import)
+- Accounts: \`list_mail_accounts\`, \`get_mail_account\` (its \`connectGooglePath\` is the browser sign-in a person opens), \`create_mail_account\`, \`update_mail_account\`, \`disconnect_mail_account\`, \`delete_mail_account\`.
+- Project bindings: \`list_project_mail_accounts\`, \`add_project_mail_account\` (by \`mailAccountId\` or \`address\`; filters \`labels\`, \`startDate\`, \`participantFilter\`, \`allMailBelongsToProject\`, \`syncEnabled\`), \`update_project_mail_account\`, \`remove_project_mail_account\`.
+- Sync and import: \`sync_mail_account\` reads a connected Gmail account read-only; \`import_project_mail_message\` stores one email from its RFC 822 source.
+- Reading: \`list_project_mail\` (newest first; follow \`nextCursor\`), \`list_project_conversations\`, \`get_mail_message\`, \`get_mail_conversation\`, \`get_mail_message_source\` (up to 5 MB).`,
+
   workspaces: `## Idea & Project Workspaces
 - Call \`get_workspace_capabilities\` before creating/editing components, placements, or connectors (unknown arguments are rejected).
 - Supply \`operationId\`, \`expectedRevision\`, and \`actor\` on mutations; follow \`nextCursor\` on \`list_workspaces\`, \`list_workspace_components\`, and \`get_workspace_changes\`.
@@ -209,7 +217,7 @@ function getGuideContent(rawTopic) {
     : "all";
 
   if (normalized === "all") {
-    const sections = ["app", "planning", "tasks", "rules", "board", "wiki", "sync", "workspaces", "workflows", "ideas", "memory"]
+    const sections = ["app", "planning", "tasks", "rules", "board", "wiki", "sync", "mail", "workspaces", "workflows", "ideas", "memory"]
       .map(key => GUIDE_SECTIONS[key]);
     return {
       topic: "all",
@@ -239,6 +247,7 @@ const tools = [
   ...workspaceReadTools,
   ...workspaceWriteTools,
   ...workflowTools,
+  ...mailTools,
   {
     name: "list_projects",
     description: "List all projects with feature and task counts. Optionally filter by company name (case-insensitive).",
@@ -1674,6 +1683,8 @@ function isPlainObject(value) {
 }
 
 async function callTool(toolName, args) {
+  // Project mail (KF-37) runs in the native MCP server; forward it unchanged.
+  if (mailToolNames.has(toolName)) return nativeMcpToolCall(toolName, args);
   switch (toolName) {
     case "list_requests":
     case "get_request_context":

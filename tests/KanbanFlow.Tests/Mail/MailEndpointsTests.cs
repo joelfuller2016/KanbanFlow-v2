@@ -1,0 +1,247 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text.Json;
+using KanbanFlow.Data;
+using KanbanFlow.Mcp;
+using KanbanFlow.Models;
+using KanbanFlow.Services;
+using KanbanFlow.Services.Mail;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using ModelContextProtocol;
+
+namespace KanbanFlow.Tests.Mail;
+
+public sealed class MailEndpointsTests
+{
+    private const string Me = "projects@example.com";
+
+    private sealed class Server : IAsyncDisposable
+    {
+        private Server(SqliteFileTestFactory db, string root, WebApplication app)
+        {
+            Db = db;
+            Root = root;
+            App = app;
+            Client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { BaseAddress = new Uri(app.Urls.Single()) };
+        }
+
+        public SqliteFileTestFactory Db { get; }
+        public string Root { get; }
+        public WebApplication App { get; }
+        public HttpClient Client { get; }
+
+        public static async Task<Server> StartAsync(GoogleMailOptions? google = null)
+        {
+            var db = new SqliteFileTestFactory();
+            var root = Path.Combine(Path.GetTempPath(), "kf-mail-endpoints", Guid.NewGuid().ToString("N"));
+            var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
+            builder.Logging.ClearProviders();
+            builder.WebHost.UseUrls("http://127.0.0.1:0");
+            builder.Services.AddHttpContextAccessor();
+            builder.Services.AddDbContextFactory<AppDbContext>(options => options.UseSqlite(db.ConnectionString));
+            builder.Services.AddSingleton(TimeProvider.System);
+            builder.Services.AddHttpClient();
+            builder.Services.AddSingleton(new MailStorage(root));
+            builder.Services.AddSingleton<MailHtmlSanitizer>();
+            builder.Services.AddSingleton(google ?? new GoogleMailOptions(null, null, null));
+            builder.Services.AddSingleton(new MailCredentialProtector(new EphemeralDataProtectionProvider()));
+            builder.Services.AddSingleton<GoogleOAuthClient>();
+            builder.Services.AddScoped<IMailAccountService, MailAccountService>();
+            builder.Services.AddScoped<IMailImportService, MailImportService>();
+            builder.Services.AddScoped<IMailQueryService, MailQueryService>();
+            builder.Services.AddScoped<GmailSyncProvider>();
+            builder.Services.AddScoped<GmailConnectionService>();
+            builder.Services.AddSingleton(MailSyncOptions.Default with { BackgroundEnabled = false });
+            builder.Services.AddScoped<IMailSyncService, MailSyncService>();
+            var app = builder.Build();
+            app.MapMailEndpoints();
+            await app.StartAsync();
+            return new Server(db, root, app);
+        }
+
+        public async Task<int> ProjectAsync()
+        {
+            await using var context = Db.CreateDbContext();
+            var project = new Project { Name = "Mail endpoints" };
+            context.Projects.Add(project);
+            await context.SaveChangesAsync();
+            return project.Id;
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            Client.Dispose();
+            await App.DisposeAsync();
+            Db.Dispose();
+            try { if (Directory.Exists(Root)) Directory.Delete(Root, true); } catch (IOException) { }
+        }
+    }
+
+    private static MultipartFormDataContent Upload(string address, params (string Name, byte[] Content)[] files)
+    {
+        var form = new MultipartFormDataContent { { new StringContent(address), "accountAddress" } };
+        foreach (var (name, content) in files)
+        {
+            var part = new ByteArrayContent(content);
+            part.Headers.ContentType = new MediaTypeHeaderValue("message/rfc822");
+            form.Add(part, "files", name);
+        }
+        return form;
+    }
+
+    [Fact]
+    public async Task ImportListReadAndDownload_WorkEndToEndOverHttp()
+    {
+        await using var server = await Server.StartAsync();
+        var project = await server.ProjectAsync();
+        var pdf = "%PDF-1.4"u8.ToArray();
+        var first = SampleMail.Build("Jordan Ellis <jordan.ellis@example.edu>", Me, "Scope", "Here is the scope.", messageId: "scope@example.edu",
+            attachments: [("scope.pdf", "application/pdf", pdf)]);
+        var reply = SampleMail.Build(Me, "jordan.ellis@example.edu", "Re: Scope", "Thanks.", inReplyTo: "scope@example.edu",
+            date: SampleMail.BaseDate.AddHours(1));
+
+        using var created = await server.Client.PostAsJsonAsync($"/api/projects/{project}/mail/accounts",
+            new { address = Me, provider = "ImportOnly", allMailBelongsToProject = true, actor = "Alex Rivera" });
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+
+        using var imported = await server.Client.PostAsync($"/api/projects/{project}/mail/import", Upload(Me, ("a.eml", first), ("b.eml", reply)));
+        Assert.Equal(HttpStatusCode.OK, imported.StatusCode);
+        var importBody = await imported.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(2, importBody.GetProperty("imported").GetInt32());
+
+        var page = await server.Client.GetFromJsonAsync<JsonElement>($"/api/projects/{project}/mail/messages?limit=1");
+        Assert.Equal(2, page.GetProperty("total").GetInt32());
+        Assert.Equal("Re: Scope", page.GetProperty("items")[0].GetProperty("subject").GetString());
+        Assert.Equal("Outbound", page.GetProperty("items")[0].GetProperty("direction").GetString());
+        var cursor = page.GetProperty("nextCursor").GetString();
+        var second = await server.Client.GetFromJsonAsync<JsonElement>($"/api/projects/{project}/mail/messages?limit=1&cursor={Uri.EscapeDataString(cursor!)}");
+        var scope = second.GetProperty("items")[0];
+        Assert.Equal("Scope", scope.GetProperty("subject").GetString());
+        var scopeId = scope.GetProperty("id").GetInt32();
+
+        var detail = await server.Client.GetFromJsonAsync<JsonElement>($"/api/mail/messages/{scopeId}");
+        Assert.Contains("Here is the scope.", detail.GetProperty("bodyText").GetString());
+        var attachmentUrl = detail.GetProperty("attachments")[0].GetProperty("downloadUrl").GetString()!;
+        using var attachment = await server.Client.GetAsync(attachmentUrl);
+        Assert.Equal("application/octet-stream", attachment.Content.Headers.ContentType?.MediaType);
+        Assert.Equal("attachment", attachment.Content.Headers.ContentDisposition?.DispositionType);
+        Assert.Equal(pdf, await attachment.Content.ReadAsByteArrayAsync());
+        using var raw = await server.Client.GetAsync(detail.GetProperty("rawUrl").GetString());
+        Assert.Equal("message/rfc822", raw.Content.Headers.ContentType?.MediaType);
+        Assert.Equal(first, await raw.Content.ReadAsByteArrayAsync());
+
+        var conversations = await server.Client.GetFromJsonAsync<JsonElement>($"/api/projects/{project}/mail/conversations");
+        var conversationId = conversations.GetProperty("items")[0].GetProperty("id").GetInt32();
+        Assert.Equal(2, conversations.GetProperty("items")[0].GetProperty("messageCount").GetInt32());
+        var conversation = await server.Client.GetFromJsonAsync<JsonElement>($"/api/mail/conversations/{conversationId}?projectId={project}");
+        Assert.Equal(2, conversation.GetProperty("messages").GetArrayLength());
+
+        var accounts = await server.Client.GetFromJsonAsync<JsonElement>("/api/mail/accounts");
+        Assert.Equal(2, accounts[0].GetProperty("messageCount").GetInt32());
+        Assert.False(accounts[0].TryGetProperty("protectedCredential", out _));
+
+        await using var db = server.Db.CreateDbContext();
+        var audit = await db.ActivityEvents.SingleAsync(a => a.EventType == "ProjectMailAccountCreated");
+        Assert.Equal("Alex Rivera", audit.Actor);
+        Assert.Equal(project, audit.ProjectId);
+    }
+
+    [Fact]
+    public async Task Errors_UseTheApisStatusCodesAndMessages()
+    {
+        await using var server = await Server.StartAsync();
+        var project = await server.ProjectAsync();
+
+        Assert.Equal(HttpStatusCode.NotFound, (await server.Client.GetAsync("/api/projects/999/mail/messages")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await server.Client.GetAsync("/api/mail/messages/999")).StatusCode);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await server.Client.PostAsJsonAsync($"/api/projects/{project}/mail/accounts",
+            new { address = "not an address" })).StatusCode);
+        Assert.Equal(HttpStatusCode.Created, (await server.Client.PostAsJsonAsync($"/api/projects/{project}/mail/accounts",
+            new { address = Me, provider = "ImportOnly" })).StatusCode);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await server.Client.PostAsJsonAsync($"/api/projects/{project}/mail/accounts",
+            new { address = Me })).StatusCode);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await server.Client.GetAsync($"/api/projects/{project}/mail/messages?kind=Fax")).StatusCode);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await server.Client.GetAsync($"/api/projects/{project}/mail/messages?cursor=bad")).StatusCode);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await server.Client.PostAsync($"/api/projects/{project}/mail/import",
+            new StringContent("{}", System.Text.Encoding.UTF8, "application/json"))).StatusCode);
+
+        var account = (await server.Client.GetFromJsonAsync<JsonElement>("/api/mail/accounts"))[0].GetProperty("id").GetInt32();
+        using var sync = await server.Client.PostAsync($"/api/mail/accounts/{account}/sync", null);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, sync.StatusCode);
+        Assert.Contains("import-only", (await sync.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("message").GetString());
+
+        using var connect = await server.Client.GetAsync($"/api/mail/accounts/{account}/connect/google?returnUrl=/project/{project}");
+        Assert.Equal(HttpStatusCode.Conflict, connect.StatusCode);
+        Assert.Contains(GoogleMailOptions.ClientIdVariable, await connect.Content.ReadAsStringAsync());
+
+        using var callback = await server.Client.GetAsync("/api/mail/oauth/google/callback?code=x&state=forged");
+        Assert.Equal(HttpStatusCode.BadRequest, callback.StatusCode);
+
+        var settings = await server.Client.GetFromJsonAsync<JsonElement>("/api/mail/settings");
+        Assert.False(settings.GetProperty("googleConfigured").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Connect_RedirectsToGoogleAndBindingsCanBeChangedAndRemoved()
+    {
+        await using var server = await Server.StartAsync(new GoogleMailOptions("client-id", "secret", null));
+        var project = await server.ProjectAsync();
+        using var created = await server.Client.PostAsJsonAsync($"/api/projects/{project}/mail/accounts", new { address = Me });
+        var binding = await created.Content.ReadFromJsonAsync<JsonElement>();
+        var bindingId = binding.GetProperty("id").GetInt32();
+        var accountId = binding.GetProperty("account").GetProperty("id").GetInt32();
+
+        using var connect = await server.Client.GetAsync($"/api/mail/accounts/{accountId}/connect/google?returnUrl=https://evil.example");
+        Assert.Equal(HttpStatusCode.Redirect, connect.StatusCode);
+        var location = connect.Headers.Location!;
+        Assert.Equal("accounts.google.com", location.Host);
+        Assert.Contains(Uri.EscapeDataString(server.App.Urls.Single() + "/api/mail/oauth/google/callback"), location.Query);
+
+        using var denied = await server.Client.GetAsync($"/api/mail/oauth/google/callback?error=access_denied&state={Uri.EscapeDataString(
+            System.Web.HttpUtility.ParseQueryString(location.Query)["state"]!)}");
+        Assert.Equal(HttpStatusCode.Redirect, denied.StatusCode);
+        Assert.Equal("/?mailError=access_denied", denied.Headers.Location!.OriginalString);
+
+        using var updated = await server.Client.PutAsJsonAsync($"/api/projects/{project}/mail/accounts/{bindingId}",
+            new { participantFilter = "example.edu", startDate = "2026-12-01" });
+        var updatedBody = await updated.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("@example.edu", updatedBody.GetProperty("participantFilter")[0].GetString());
+        Assert.Equal(HttpStatusCode.NoContent, (await server.Client.DeleteAsync($"/api/projects/{project}/mail/accounts/{bindingId}")).StatusCode);
+        Assert.Empty(await server.Client.GetFromJsonAsync<JsonElement[]>($"/api/projects/{project}/mail/accounts") ?? []);
+    }
+
+    [Fact]
+    public async Task McpTools_ImportReadAndReportMissingRecords()
+    {
+        using var kit = new MailTestKit();
+        var project = await kit.CreateProjectAsync();
+        var raw = System.Text.Encoding.UTF8.GetString(SampleMail.Build("jordan.ellis@example.edu", Me, "Via MCP", "Body via MCP", messageId: "mcp@example.edu"));
+
+        var imported = await MailMcpTools.ImportProjectMailMessage(kit.Importer, kit.Accounts, project, Me, raw);
+        var again = await MailMcpTools.ImportProjectMailMessage(kit.Importer, kit.Accounts, project, Me, raw);
+        Assert.True(imported.CreatedMessage);
+        Assert.False(again.AddedSource);
+
+        var bindings = await MailMcpTools.ListProjectMailAccounts(kit.Accounts, project);
+        Assert.Equal(Me, Assert.Single(bindings).Account.Address);
+        var page = await MailMcpTools.ListProjectMail(kit.Queries, project, query: "via mcp");
+        var item = Assert.Single(page.Items);
+        var detail = await MailMcpTools.GetMailMessage(kit.Queries, item.Id);
+        Assert.Contains("Body via MCP", detail.BodyText);
+        var source = await MailMcpTools.GetMailMessageSource(kit.Queries, item.Id);
+        Assert.Contains("Message-Id: <mcp@example.edu>", source, StringComparison.OrdinalIgnoreCase);
+        var conversation = await MailMcpTools.GetMailConversation(kit.Queries, item.ConversationId!.Value, project);
+        Assert.Single(conversation.Messages);
+
+        var missing = await Assert.ThrowsAsync<McpException>(() => MailMcpTools.ListProjectMail(kit.Queries, project + 50));
+        Assert.Contains("not found", missing.Message);
+        await Assert.ThrowsAsync<McpException>(() => MailMcpTools.ImportProjectMailMessage(kit.Importer, kit.Accounts, project, Me, " "));
+        await Assert.ThrowsAsync<McpException>(() => MailMcpTools.AddProjectMailAccount(kit.Accounts, project, address: Me));
+    }
+}

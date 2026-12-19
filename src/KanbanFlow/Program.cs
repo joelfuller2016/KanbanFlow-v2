@@ -7,8 +7,10 @@ using KanbanFlow.Services;
 using KanbanFlow.Services.Exports;
 using KanbanFlow.Services.ExternalSync;
 using KanbanFlow.Services.IdeaWorkspaces;
+using KanbanFlow.Services.Mail;
 using KanbanFlow.Services.Workflows;
 using KanbanFlow.Models.Workflows;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http.Connections;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.AI;
@@ -79,6 +81,20 @@ builder.Services.AddScoped<IExternalTrackerClient, AzureDevOpsTrackerClient>();
 builder.Services.AddScoped<IExternalTrackerClient, GitHubTrackerClient>();
 builder.Services.AddScoped<IProjectSyncService, ProjectSyncService>();
 builder.Services.AddHostedService<ProjectSyncHostedService>();
+
+// Mail (KF-37): accounts bound to projects, read-only Gmail sync, .eml/.mbox import, one record per
+// email. Originals and attachments live in a mail folder beside the task attachments. Account
+// sign-ins are protected with a dedicated Data Protection key ring beside the database, so the
+// app-wide antiforgery keys are unaffected.
+var mailDataDirectory = Path.GetDirectoryName(dbResolution.Path) is { Length: > 0 } mailDir ? mailDir : AppContext.BaseDirectory;
+builder.Services.AddMailServices(
+    new MailStorage(attachmentsRoot),
+    new MailCredentialProtector(DataProtectionProvider.Create(
+        new DirectoryInfo(Path.Combine(mailDataDirectory, "mail-keys")),
+        protection => protection.SetApplicationName("KanbanFlow.Mail"))),
+    GoogleMailOptions.FromEnvironment(Environment.GetEnvironmentVariable),
+    MailSyncOptions.Default with { BackgroundEnabled = builder.Configuration.GetValue<bool?>("Mail:BackgroundEnabled") ?? true });
+builder.Services.AddHostedService<MailSyncHostedService>();
 // Ideas inbox service (#180) — same single-audit-boundary rule as ITaskService.
 builder.Services.AddScoped<IIdeaService, IdeaService>();
 builder.Services.AddScoped<IIdeaWorkspaceService, IdeaWorkspaceService>();
@@ -239,6 +255,7 @@ using (var scope = app.Services.CreateScope())
     SchemaPatcher.EnsureCalendarScheduleSchema(db);
     SchemaPatcher.EnsureTaskExecutiveSummaryColumn(db);
     IdeaWorkspaceSchema.EnsureTables(db);
+    MailSchema.EnsureTables(db);
     SeedData.Initialize(db);
 }
 
@@ -274,6 +291,7 @@ app.MapApiEndpoints();
 app.MapIdeaWorkspaceEndpoints();
 app.MapWorkflowEndpoints();
 app.MapAdminEndpoints();
+app.MapMailEndpoints();
 
 // Native MCP server (Streamable HTTP), prototype — agents connect at POST /mcp.
 // Open access by design: no host/loopback restriction — trust the network (single-user
