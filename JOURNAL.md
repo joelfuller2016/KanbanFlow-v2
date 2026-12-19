@@ -53,6 +53,21 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+- 2026-12-19 14:45Z — **KF-43 (Microsoft 365 and IMAP accounts) is open as draft PR #657, built on #656. The unpushed KF-39, KF-42 and KF-41 branches are being stacked on it in one line.**
+  - **Head:** `9c5f98e` on `feat/kf-43-m365-imap`. A helper built it on KF-37; the lead moved it onto KF-40.
+  - **What it adds:**
+    - Microsoft 365: sign-in with PKCE and `Mail.Read`, and Graph delta sync of Inbox and Sent Items.
+    - IMAP: MailKit with EXAMINE and `BODY.PEEK[]`, using UIDVALIDITY and the last UID as the cursor.
+    - `IMailSyncProvider` dispatch, and `MailAccounts.ProviderSettings`.
+    - `set_mail_account_imap`, which makes 32 mail tools.
+  - **Merged with KF-40:** one `MailSchema.AddedColumns` list holds `AiReadingEnabled` and `ProviderSettings`. Both columns are declared last, so fresh and upgraded tables match.
+  - **Gate at `9c5f98e`:**
+    - Build with warnings as errors: 0 warnings.
+    - `dotnet test`: 2598/2598.
+    - `npm run test:scripts`: 640 pass. The 32 others are all in `trial-report.test.mjs`, as on master here.
+    - `npm run test:ui`: 72/72.
+  - **Not verified live:** a real Microsoft 365 or IMAP mailbox.
+  - **Order of the stack:** master, then #654 (KF-37), #655 (KF-38), #656 (KF-40), #657 (KF-43), then KF-39, KF-42 and KF-41. Each one adds to the features below it, so every feature covers mail from all three providers.
 - 2026-12-19 14:08Z — **KF-40 (AI reading of mail) is open as draft PR #656, built on #655.**
   - **Head:** `d556f7aca28f7e5696417ce49692ccc746fa7db0` on `feat/kf-40-ai-email-reading`.
   - **What it adds:**
