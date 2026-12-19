@@ -53,6 +53,18 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+- 2026-12-19 16:47Z — **The Codex review findings on the stack #654 to #660 are fixed, branch by branch from #654 up, and each branch is merged into the ones above it. A new Codex review is requested on all seven.**
+  - **Fixes**, as new commits (no force push):
+    - #654 KF-37: `eb96871cd6119854a8e168cfc1e494fd92c24aae`. Gmail label changes, directions when own addresses change, burst re-checks, one record per content hash without a Message-ID, Bcc, the 50-file import message, the wrapper's sync budget.
+    - #655 KF-38: merge `7a5f86af0e327e87c8e42572a7c1d406a7cf17e4`, fixes `cd4b8a9ffd607d7eaa32c0405d5fd0fcc5bcba04`. Audited link moves on a conversation merge, the Messages filters on Conversations and the timeline, task mail within the project's accounts, the participant filter on notices, Demote keeping the task.
+    - #656 KF-40: `5c4c8de94ee9041793af06b2b9e1dd62efd76d28`, which is also the merge of KF-38. Summaries only from AI-on accounts, validation of empty entries and evidence over 2000 characters, re-reads for new instructions, one summary per conversation per batch, the first-reading race, the wrapper's AI budgets.
+    - #657 KF-43: merge `54c998868fa2748d10698e706a3b499c457ca4f6`, fixes `533df6f16d4376360c5fba23ac5b22c86e31bf6d`. Mail account history events (`MailAccountAudit`, never the sign-in), labels of both folders for one email, IMAP ids with server and folder, a 100-second limit on Graph bodies.
+    - #658 KF-39: merge `699bf68014403082d8a170bf2230e626146f9c44`, fixes `cd529da4e6181d9feb8ae8e05c65bc1ee350b4a9` and `8287c8d6f28c5334a5cb6740ba5031db0d60da1d`. Audited company merges, a cleared title kept on merge, calendar notices moved by a split, the directory scope (`project` or `all`), whole AI addresses only.
+    - #659 KF-42: merge `e6a80d5dcd20c8a5c251a98f43c559963b1ad439`, fixes `7ddfbec53c88f65c13525e88010efb2e7add2ad3`. Escape inside a Word document, CSV and TSV by byte-order mark.
+    - #660 KF-41: merge `ab2c8c58e7251f880eb3a07ca1014770fe80357b`, fixes `48dfdc98d06a8ab258554f8df2a6c33abe56bfed`. Audited file changes and location events (`FileLocationAudit`, never the sign-in), the Microsoft file scopes on exchange and refresh, OneDrive and SharePoint keys that keep identifying parameters, the saved copy's own name and type (`ProjectFileSchema.AddedColumns`), uploads copied from their saved copy, every connected account tried, conflict-safe gathering and link adds.
+  - **Gates**, `scripts/verify.ps1` with 0 warnings on each branch: 2519, 2540, 2558, 2612, 2695/2695, 2775/2775 and 2824/2824 tests. On the top branch at `48dfdc9`: `npm run test:ui` 75/75; `npm run test:scripts` 656 pass, the 32 others all in `trial-report.test.mjs`, as on master here.
+  - **PR comments:** one per PR lists its fixes and ends with `@codex review` (issue comments 7870850981, 7870851201, 7870851415, 7870851638, 7870851862, 7870852055, 7870852260). The #660 description's change-history line is updated.
+  - **Next:** read the new Codex reviews, then the report to the owner. The PRs stay drafts for the owner's testing.
 - 2026-12-19 15:40Z — **KF-41 (Files workspace) is open as draft PR #660, the top of the stack #654 to #660. Codex reviews are requested on all seven PRs.**
   - **Head:** `cf4aed4` on `feat/kf-41-files-workspace`.
   - **What it adds:**
