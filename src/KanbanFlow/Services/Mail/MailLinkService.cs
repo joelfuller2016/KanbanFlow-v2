@@ -28,6 +28,12 @@ public interface IMailLinkService
     /// </summary>
     Task<MailLinkView> SetLinkAsync(int projectId, MailLinkInput input, string? actor, CancellationToken ct = default);
 
+    /// <summary>
+    /// Changes one link between Verified and Suggested and nothing else: its email or conversation, task,
+    /// feature, source, confidence and evidence stay as they are.
+    /// </summary>
+    Task<MailLinkView> SetLinkStateAsync(int projectId, int linkId, string? state, string? actor, CancellationToken ct = default);
+
     Task<IReadOnlyList<MailLinkView>> ListLinksAsync(int projectId, int? messageId, int? conversationId, int? taskId, CancellationToken ct = default);
 
     /// <summary>Removes one link. A removed rejection lets rules and suggestions apply again.</summary>
@@ -102,6 +108,25 @@ public sealed class MailLinkService(IDbContextFactory<AppDbContext> dbFactory, T
             || (l.MailMessage != null && l.MailMessage.ConversationId == conversationFilter));
         if (taskId is int task) links = links.Where(l => l.TaskItemId == task);
         return await ToViewsAsync(db, await links.OrderBy(l => l.Id).ToListAsync(ct), ct);
+    }
+
+    public async Task<MailLinkView> SetLinkStateAsync(int projectId, int linkId, string? state, string? actor, CancellationToken ct = default)
+    {
+        var parsed = ParseState(state);
+        if (parsed == MailLinkState.Rejected)
+            throw new ValidationException("Use the reject operation to mark mail as not belonging to the project.");
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        var link = await db.MailLinks.FirstOrDefaultAsync(l => l.Id == linkId && l.ProjectId == projectId, ct)
+            ?? throw new MailLinkNotFoundException(projectId, linkId);
+        if (link.State == MailLinkState.Rejected)
+            throw new ValidationException("This link records \"not this project\". Remove it, or link the email again, instead.");
+        if (link.State != parsed)
+        {
+            link.State = parsed;
+            link.UpdatedAt = time.GetUtcNow().UtcDateTime;
+            await db.SaveChangesWithAuditAsync(actor, ct);
+        }
+        return (await ToViewsAsync(db, [link], ct))[0];
     }
 
     public async Task RemoveLinkAsync(int projectId, int linkId, string? actor, CancellationToken ct = default)

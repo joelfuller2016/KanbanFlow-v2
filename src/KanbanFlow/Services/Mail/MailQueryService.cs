@@ -207,9 +207,12 @@ public sealed class MailQueryService(IDbContextFactory<AppDbContext> dbFactory, 
             messages = withFiles ? messages.Where(m => m.AttachmentCount > 0) : messages.Where(m => m.AttachmentCount == 0);
         if (query.WaitingOnReply == true)
         {
+            // A newer email counts only when the project's accounts hold it: mail in another account never
+            // hides the latest email this project sees.
+            var inAccounts = db.MailMessages.Where(scope.AccountScope);
             messages = messages.Where(m => m.Kind == MailKind.Email
                 && !m.Sources.Any(s => accountIds.Contains(s.MailAccountId) && s.Direction == MailDirection.Outbound)
-                && !db.MailMessages.Any(o => o.ConversationId != null && o.ConversationId == m.ConversationId
+                && !inAccounts.Any(o => o.ConversationId != null && o.ConversationId == m.ConversationId
                     && (o.SentAt > m.SentAt || (o.SentAt == m.SentAt && o.Id > m.Id))));
         }
         if (query.TaskId is int taskId) messages = messages.Where(scope.LinkedToTask(db, taskId));

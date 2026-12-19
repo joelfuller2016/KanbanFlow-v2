@@ -166,6 +166,26 @@ public sealed class MailDirectoryServiceTests
     }
 
     [Fact]
+    public async Task People_AMergedPersonWithManyAliases_CanStillBeRenamed()
+    {
+        using var kit = new MailTestKit();
+        var account = await kit.CreateAccountAsync(Me);
+        await kit.ImportAsync(account, SampleMail.Build("Pat Lee <pat.lee@example.edu>", Me, "One"));
+        await kit.ImportAsync(account, SampleMail.Build("Patricia Lee <pat@example.org>", Me, "Two", date: SampleMail.BaseDate.AddHours(1)));
+        var work = await PersonIdAsync(kit, "pat.lee@example.edu");
+        var other = await PersonIdAsync(kit, "pat@example.org");
+        await kit.Directory.UpdatePersonAsync(work, new PersonUpdate(Aliases: Enumerable.Range(1, 30).Select(i => $"Work name {i}").ToList()), Actor);
+        await kit.Directory.UpdatePersonAsync(other, new PersonUpdate(Aliases: Enumerable.Range(1, 30).Select(i => $"Other name {i}").ToList()), Actor);
+        var merged = await kit.Directory.MergePeopleAsync(work, [other], Actor);
+        Assert.True(merged.Aliases.Count > MailDirectoryRules.MaxListEntries);
+
+        var renamed = await kit.Directory.UpdatePersonAsync(work, new PersonUpdate(Name: "Pat Lee-Morgan"), Actor);
+
+        Assert.Equal("Pat Lee-Morgan", renamed.Name);
+        Assert.Equal(merged.Aliases.Count, renamed.Aliases.Count);
+    }
+
+    [Fact]
     public async Task People_AMergeKeepsATitleThePersonCleared()
     {
         using var kit = new MailTestKit();

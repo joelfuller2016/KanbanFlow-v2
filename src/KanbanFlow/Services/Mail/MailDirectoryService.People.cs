@@ -149,8 +149,9 @@ public sealed partial class MailDirectoryService
         }
         else if (update.Name is not null && person.AliasKeys is not null)
         {
-            // The new name may be one of the aliases; keep the aliases distinct from the name.
-            var aliases = MailDirectoryRules.NormalizeAliases(MailDirectoryRules.SplitLines(person.Aliases), person.Name);
+            // The new name may be one of the aliases; keep the aliases distinct from the name. The limit is for
+            // typed aliases: a merge may have kept more, and a rename keeps them all.
+            var aliases = MailDirectoryRules.NormalizeAliases(MailDirectoryRules.SplitLines(person.Aliases), person.Name, enforceLimit: false);
             person.Aliases = MailDirectoryRules.JoinLines(aliases.ToList());
             person.AliasKeys = MailDirectoryRules.AliasKeysOf(aliases);
         }

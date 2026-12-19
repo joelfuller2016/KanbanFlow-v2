@@ -35,4 +35,4 @@ public class MessageParticipant
 
 // ON-DISK CONTRACT: persisted as a raw ordinal int (no HasConversion). Append only — never
 // change, reorder, or remove a member. Locked by PersistedEnumOrdinalTests. See CommentType.
-public enum MailParticipantRole { From = 0, To = 1, Cc = 2 }
+public enum MailParticipantRole { From = 0, To = 1, Cc = 2, Bcc = 3 }
