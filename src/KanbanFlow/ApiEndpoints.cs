@@ -6301,45 +6301,10 @@ public static class ApiEndpoints
         return map.GetValueOrDefault(criterionId, "AC-1");
     }
 
-    private static async Task<List<TaskItem>> LoadProjectHierarchyTasksAsync(
+    private static Task<List<TaskItem>> LoadProjectHierarchyTasksAsync(
         AppDbContext db,
         int projectId,
-        CancellationToken ct)
-    {
-        var rows = await db.Tasks
-            .AsNoTracking()
-            .Where(t => t.Feature.ProjectId == projectId)
-            .Select(t => new
-            {
-                t.Id,
-                t.FeatureId,
-                t.ParentTaskId,
-                t.Name,
-                t.Impact,
-                t.Plan,
-                t.PlanUpdatedAt,
-                t.PlanApprovedBy,
-                t.PlanApprovedAt,
-                t.StoryPoints,
-                t.Status
-            })
-            .ToListAsync(ct);
-
-        return rows.Select(r => new TaskItem
-        {
-            Id = r.Id,
-            FeatureId = r.FeatureId,
-            ParentTaskId = r.ParentTaskId,
-            Name = r.Name,
-            Impact = r.Impact,
-            Plan = r.Plan,
-            PlanUpdatedAt = r.PlanUpdatedAt,
-            PlanApprovedBy = r.PlanApprovedBy,
-            PlanApprovedAt = r.PlanApprovedAt,
-            StoryPoints = r.StoryPoints,
-            Status = r.Status
-        }).ToList();
-    }
+        CancellationToken ct) => Services.TaskService.LoadReadinessHierarchyAsync(db, projectId, ct);
 
     private static async Task<Services.TaskReadinessResult?> BuildTaskReadinessAsync(
         AppDbContext db,

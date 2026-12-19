@@ -155,21 +155,19 @@ public sealed class TaskService(
         if (policy is not (ReadinessPolicy.Enforce or ReadinessPolicy.EnforceWithApproval))
             return (null, false);
 
-        var projectTasks = await db.Tasks
-            .AsNoTracking()
-            .Include(t => t.AcceptanceCriteria)
-            .Include(t => t.Comments)
-            .Where(t => t.Feature.ProjectId == projectId)
-            .AsSplitQuery()
-            .ToListAsync(ct);
+        // This runs while the write lock is held, so read only what the checks use: the hierarchy
+        // columns for inheritance, approval and effort rollups, plus this task's own persisted
+        // criteria and comments. Ancestors' and children's criteria and comments never count.
+        var projectTasks = await LoadReadinessHierarchyAsync(db, projectId, ct);
+        IReadOnlyCollection<AcceptanceCriterion> criteria = task.AcceptanceCriteria;
+        IReadOnlyCollection<TaskComment> comments = task.Comments;
+        if (task.Id > 0)
+        {
+            criteria = await db.AcceptanceCriteria.AsNoTracking().Where(c => c.TaskItemId == task.Id).ToListAsync(ct);
+            comments = await db.TaskComments.AsNoTracking().Where(c => c.TaskItemId == task.Id).ToListAsync(ct);
+        }
 
-        var persistedSelf = task.Id > 0 ? projectTasks.FirstOrDefault(t => t.Id == task.Id) : null;
-        var readiness = TaskReadinessEvaluator.Evaluate(
-            task,
-            policy,
-            projectTasks,
-            criteria: persistedSelf?.AcceptanceCriteria ?? task.AcceptanceCriteria,
-            comments: persistedSelf?.Comments ?? task.Comments);
+        var readiness = TaskReadinessEvaluator.Evaluate(task, policy, projectTasks, criteria, comments);
 
         if (readiness.IsReady)
             return (readiness, false);
@@ -182,6 +180,48 @@ public sealed class TaskService(
                 $"Override reason must be {MaxOverrideReasonLength} characters or fewer.");
 
         return (readiness, true);
+    }
+
+    /// <summary>
+    /// The project's tasks with only the columns readiness reads from ancestors and children
+    /// (inheritance, plan approval, effort rollups): no criteria or comments.
+    /// </summary>
+    internal static async Task<List<TaskItem>> LoadReadinessHierarchyAsync(
+        AppDbContext db, int projectId, CancellationToken ct)
+    {
+        var rows = await db.Tasks
+            .AsNoTracking()
+            .Where(t => t.Feature.ProjectId == projectId)
+            .Select(t => new
+            {
+                t.Id,
+                t.FeatureId,
+                t.ParentTaskId,
+                t.Name,
+                t.Impact,
+                t.Plan,
+                t.PlanUpdatedAt,
+                t.PlanApprovedBy,
+                t.PlanApprovedAt,
+                t.StoryPoints,
+                t.Status
+            })
+            .ToListAsync(ct);
+
+        return rows.Select(r => new TaskItem
+        {
+            Id = r.Id,
+            FeatureId = r.FeatureId,
+            ParentTaskId = r.ParentTaskId,
+            Name = r.Name,
+            Impact = r.Impact,
+            Plan = r.Plan,
+            PlanUpdatedAt = r.PlanUpdatedAt,
+            PlanApprovedBy = r.PlanApprovedBy,
+            PlanApprovedAt = r.PlanApprovedAt,
+            StoryPoints = r.StoryPoints,
+            Status = r.Status
+        }).ToList();
     }
 
     private static void AddStartOverrideRecords(

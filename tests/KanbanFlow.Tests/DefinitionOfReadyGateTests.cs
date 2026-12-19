@@ -297,6 +297,45 @@ public sealed class DefinitionOfReadyGateTests
         Assert.True(drift.IsStale);
     }
 
+    [Fact]
+    public async Task Gate_ResolvesInheritanceApprovalAndEffortRollupFromTheStoredHierarchy()
+    {
+        using var f = new SqliteTestFactory();
+        int parentId, childId, unsizedChildId;
+        await using (var db = await f.CreateDbContextAsync())
+        {
+            var now = DateTime.UtcNow;
+            var feature = new Feature
+            {
+                Name = "Feature",
+                Project = new Project { Name = "Hierarchy", ReadinessPolicy = ReadinessPolicy.EnforceWithApproval }
+            };
+            var parent = new TaskItem
+            {
+                Name = "Parent", Feature = feature, Status = WorkStatus.Todo, Impact = "Why", Plan = "1. Do it (AC-1)",
+                PlanUpdatedAt = now.AddMinutes(-5), PlanApprovedBy = "Reviewer", PlanApprovedAt = now
+            };
+            parent.AcceptanceCriteria.Add(new AcceptanceCriterion { Text = "Parent check", SortOrder = 0 });
+            var child = new TaskItem { Name = "Child", Feature = feature, ParentTask = parent, Status = WorkStatus.Todo, StoryPoints = 3 };
+            child.AcceptanceCriteria.Add(new AcceptanceCriterion { Text = "Child check", SortOrder = 0 });
+            var unsizedChild = new TaskItem { Name = "Unsized child", Feature = feature, ParentTask = parent, Status = WorkStatus.Todo };
+            db.AddRange(parent, child, unsizedChild);
+            await db.SaveChangesAsync();
+            (parentId, childId, unsizedChildId) = (parent.Id, child.Id, unsizedChild.Id);
+        }
+        var svc = new TaskService(f);
+
+        // The child inherits Impact, Plan and the parent's approval, with its own effort and criterion.
+        Assert.Equal(WorkStatus.InProgress, (await svc.ChangeStatusAsync(childId, WorkStatus.InProgress, "alice")).Status);
+
+        // The parent has no points of its own: effort passes only when every child is sized.
+        var refused = await Assert.ThrowsAsync<DefinitionOfReadyNotMetException>(
+            () => svc.ChangeStatusAsync(parentId, WorkStatus.InProgress, "alice"));
+        Assert.Equal(["effort"], refused.Missing);
+        await svc.UpdateAsync(unsizedChildId, new TaskUpdate(StoryPoints: 5), "alice");
+        Assert.Equal(WorkStatus.InProgress, (await svc.ChangeStatusAsync(parentId, WorkStatus.InProgress, "alice")).Status);
+    }
+
     private static async Task<TaskReadinessResult> ReadinessAsync(SqliteTestFactory f, int taskId)
     {
         await using var db = await f.CreateDbContextAsync();
