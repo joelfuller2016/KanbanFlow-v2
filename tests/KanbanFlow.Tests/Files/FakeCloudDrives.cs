@@ -28,6 +28,15 @@ internal sealed class FakeGoogleDrive : HttpMessageHandler
 
     /// <summary>Files only one account can see (file id to that account's refresh token); Drive answers 404 to the others.</summary>
     public Dictionary<string, string> OnlyVisibleTo { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>Children per page of a folder listing; more pages follow with a nextPageToken.</summary>
+    public int ListPageSize { get; set; } = int.MaxValue;
+
+    /// <summary>When set, every listing page names this same next page token, as a broken listing would.</summary>
+    public string? RepeatedPageToken { get; set; }
+
+    /// <summary>Refresh tokens Google no longer accepts (invalid_grant).</summary>
+    public HashSet<string> RevokedRefreshTokens { get; } = new(StringComparer.Ordinal);
     private int _next = 1;
 
     public Item Add(string id, string name, string mimeType, string? parent = null, string? content = null)
@@ -57,6 +66,8 @@ internal sealed class FakeGoogleDrive : HttpMessageHandler
                 });
             }
             var refreshed = form["refresh_token"];
+            if (refreshed is not null && RevokedRefreshTokens.Contains(refreshed))
+                return Json(new { error = "invalid_grant", error_description = "Token has been expired or revoked." }, HttpStatusCode.BadRequest);
             return Json(new { access_token = refreshed == "drive-refresh" ? "drive-access-2" : $"access-for-{refreshed}", expires_in = 3599 });
         }
         var token = request.Headers.Authorization?.Parameter;
@@ -81,7 +92,11 @@ internal sealed class FakeGoogleDrive : HttpMessageHandler
         if (path == "/drive/v3/files" && request.Method == HttpMethod.Get)
         {
             var parent = Regex.Match(query["q"] ?? "", "'([^']+)' in parents").Groups[1].Value;
-            return Json(new { files = Items.Values.Where(i => i.Parent == parent).Select(ItemJson).ToArray() });
+            var children = Items.Values.Where(i => i.Parent == parent).ToList();
+            var offset = int.TryParse(query["pageToken"], out var start) ? start : 0;
+            var page = children.Skip(offset).Take(ListPageSize).Select(ItemJson).ToArray();
+            var nextToken = RepeatedPageToken ?? (offset + ListPageSize < children.Count ? (offset + ListPageSize).ToString(System.Globalization.CultureInfo.InvariantCulture) : null);
+            return nextToken is null ? Json(new { files = page }) : Json(new { files = page, nextPageToken = nextToken });
         }
         var match = Regex.Match(path, "^/drive/v3/files/([^/]+)(/export)?$");
         if (!match.Success) return Json(new { error = new { message = "unknown route" } }, HttpStatusCode.NotFound);

@@ -68,15 +68,25 @@ public sealed class MicrosoftDriveClient(HttpClient http, Func<bool, Cancellatio
 
     public async Task<IReadOnlyList<MicrosoftDriveItem>> ListChildrenAsync(string driveId, string itemId, CancellationToken ct)
     {
+        // Every page of the folder: a listing that cannot be completed fails rather than showing part of it.
         var items = new List<MicrosoftDriveItem>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
         string? next = $"{ItemPath(driveId, itemId)}/children?$top=200&$select={ItemFields}";
-        for (var pages = 0; next is not null && pages < 20; pages++)
+        while (next is not null)
         {
+            if (!seen.Add(next))
+                throw new MicrosoftDriveException(HttpStatusCode.BadGateway, "Microsoft repeated a page of the folder listing, so it is incomplete. Try again.");
             using var document = await GetJsonAsync(next, ct);
             if (document.RootElement.TryGetProperty("value", out var value))
                 items.AddRange(value.EnumerateArray().Select(e => ToItem(e, null)));
-            next = document.RootElement.TryGetProperty("@odata.nextLink", out var link) && link.GetString() is { } url
-                && Uri.TryCreate(url, UriKind.Absolute, out var parsed) && parsed.Host == Api.Host ? url : null;
+            next = null;
+            if (document.RootElement.TryGetProperty("@odata.nextLink", out var link) && link.GetString() is { } url)
+            {
+                // The token goes only to Graph itself.
+                if (!Uri.TryCreate(url, UriKind.Absolute, out var parsed) || parsed.Host != Api.Host)
+                    throw new MicrosoftDriveException(HttpStatusCode.BadGateway, "Microsoft sent the next page of the folder listing from another server, so it is incomplete.");
+                next = url;
+            }
         }
         return items.OrderByDescending(i => i.IsFolder).ThenBy(i => i.Name, StringComparer.OrdinalIgnoreCase).ToList();
     }

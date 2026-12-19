@@ -400,6 +400,66 @@ public sealed class ProjectFileHistoryAndAccessTests
     }
 
     [Fact]
+    public async Task BrowsingAFolder_ReadsEveryPage_AndARepeatedPageFailsInsteadOfShowingPart()
+    {
+        using var kit = new FileTestKit();
+        var (project, _) = await kit.ProjectWithMailAsync();
+        kit.Google.Add("folder1234567890", "Registrar", "application/vnd.google-apps.folder");
+        foreach (var i in Enumerable.Range(1, 25)) kit.Google.Add($"file{i:D10}", $"Report {i:D2}.pdf", "application/pdf", "folder1234567890");
+        var drive = await kit.Files.AddGoogleDriveAsync(project, "Project Drive", "https://drive.google.com/drive/u/0/folders/folder1234567890", true);
+        await kit.ConnectAsync(project, drive.Id);
+        kit.Google.ListPageSize = 1;
+
+        Assert.Equal(25, (await kit.Files.BrowseAsync(project, drive.Id, null)).Count);
+
+        kit.Google.RepeatedPageToken = "7";
+        var error = await Assert.ThrowsAsync<GoogleDriveException>(() => kit.Files.BrowseAsync(project, drive.Id, null));
+        Assert.Contains("incomplete", error.Message);
+    }
+
+    [Fact]
+    public async Task AFileWhoseCloudCopyIsGone_OpensFromItsSourceWithTheSourcesType()
+    {
+        using var kit = new FileTestKit();
+        var (project, _) = await kit.ProjectWithMailAsync();
+        kit.Google.Add("folder1234567890", "Registrar", "application/vnd.google-apps.folder");
+        kit.Google.Add(FileTestKit.GoogleDocId, "Budget plan", "application/vnd.google-apps.document");
+        var drive = await kit.Files.AddGoogleDriveAsync(project, "Project Drive", "https://drive.google.com/drive/u/0/folders/folder1234567890", true);
+        await kit.ConnectAsync(project, drive.Id);
+        var doc = await kit.Files.AddLinkAsync(project, $"https://docs.google.com/document/d/{FileTestKit.GoogleDocId}/edit", null, "Alex Rivera");
+        await kit.Files.RefreshAsync(project, doc.Id);
+        var saved = await kit.Files.SaveCopyAsync(project, doc.Id, drive.Id, "pdf", "Alex Rivera");
+        Assert.Equal("Budget plan.pdf", (await kit.Files.GetViewerInfoAsync(project, doc.Id)).FileName);
+
+        kit.Google.Items.Remove(saved.StoredReference!);
+        var info = await kit.Files.GetViewerInfoAsync(project, doc.Id);
+        var content = await kit.Files.GetContentAsync(project, doc.Id);
+
+        Assert.Equal(("Budget plan.docx", true), (info.FileName, info.HasProviderPdf));
+        Assert.Equal("Budget plan.docx", content.FileName);
+    }
+
+    [Fact]
+    public async Task AnAttachmentWhoseCopyLocationsSignInLapsed_StillComesFromTheEmail()
+    {
+        using var kit = new FileTestKit();
+        var (project, account) = await kit.ProjectWithMailAsync();
+        kit.Google.Add("folder1234567890", "Registrar", "application/vnd.google-apps.folder");
+        var drive = await kit.Files.AddGoogleDriveAsync(project, "Project Drive", "https://drive.google.com/drive/u/0/folders/folder1234567890", true);
+        await kit.ConnectAsync(project, drive.Id);
+        await kit.Mail.ImportAsync(account, SampleMail.Build("Jordan Ellis <jordan.ellis@example.edu>", Me, "Scope draft", "Draft attached.",
+            attachments: [("scope-draft.txt", "text/plain", "Draft scope"u8.ToArray())]));
+        await kit.Files.GatherAsync(project);
+        var attachment = Assert.Single(await kit.Files.ListFilesAsync(project, "MailAttachment", null));
+        await kit.Files.SaveCopyAsync(project, attachment.Id, drive.Id, null, "Alex Rivera");
+
+        kit.Google.RevokedRefreshTokens.Add("drive-refresh");
+
+        Assert.Equal("Draft scope", Encoding.UTF8.GetString((await kit.Files.GetContentAsync(project, attachment.Id)).Content));
+        Assert.Equal("Available", (await kit.Files.RefreshAsync(project, attachment.Id)).Access);
+    }
+
+    [Fact]
     public async Task NamesAndTitlesAPersonGives_AreNeverShortened_TooLongIsRefused()
     {
         using var kit = new FileTestKit();

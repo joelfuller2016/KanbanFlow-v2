@@ -747,9 +747,9 @@ public sealed class ProjectFileService(
         {
             if (await ReadSavedCopyAsync(db, file, ct) is { } copy) return copy;
         }
-        catch (Exception ex) when (ex is GoogleDriveException or MicrosoftDriveException && file.SourceKind != ProjectFileSource.Upload)
+        catch (Exception ex) when (IsUnavailableCopy(ex) && file.SourceKind != ProjectFileSource.Upload)
         {
-            // The cloud copy is gone or no longer shared; the file's own source still has it.
+            // The cloud copy is gone, no longer shared, or its location's sign-in lapsed; the file's own source still has it.
         }
         return await ReadSourceAsync(db, file, asPdf: false, ct);
     }
@@ -758,8 +758,12 @@ public sealed class ProjectFileService(
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var file = await FindFileAsync(db, projectId, fileId, ct, tracked: false);
-        // When the saved copy supplies the bytes, its own name and type say what they are.
+        // When the saved copy supplies the bytes, its own name and type say what they are. A cloud copy is asked
+        // whether it is still there, as the content then comes from the source instead, with the source's type.
         var copy = await SavedCopyLocationAsync(db, file, ct);
+        if (copy is { Kind: not FileLocationKind.HostFolder } && file.SourceKind != ProjectFileSource.Upload
+            && (await StoredCopyAccessAsync(db, file, ct)).Access != ProjectFileAccess.Available)
+            copy = null;
         var localPath = copy is { Kind: FileLocationKind.HostFolder } host ? storage.Resolve(projectId, host.RootReference, file.StoredReference!) : null;
         if (localPath is null && file.SourceKind == ProjectFileSource.MailAttachment && await FindAttachmentAsync(db, file, ct) is { } attachment
             && mailStorage.Exists(attachment.StoredPath))
@@ -1079,6 +1083,10 @@ public sealed class ProjectFileService(
             ? (locationId, parts[2]) : null;
     }
 
+    /// <summary>A saved copy that cannot be read: gone or not shared at its provider, or its location's sign-in no longer accepted.</summary>
+    private static bool IsUnavailableCopy(Exception ex) =>
+        ex is GoogleDriveException or MicrosoftDriveException || (ex is ValidationException && ex.Data.Contains(SignInRejected));
+
     private static bool IsUniqueViolation(DbUpdateException ex) =>
         ex.InnerException is SqliteException { SqliteExtendedErrorCode: SQLitePCL.raw.SQLITE_CONSTRAINT_UNIQUE };
 
@@ -1106,6 +1114,12 @@ public sealed class ProjectFileService(
         if (file.SourceKind == ProjectFileSource.MailAttachment && await FindAttachmentAsync(db, file, ct) is { } attachment
             && mailStorage.Exists(attachment.StoredPath))
             return (ProjectFileAccess.Available, null);
+        return await StoredCopyAccessAsync(db, file, ct);
+    }
+
+    /// <summary>Whether the file's saved copy can be read: on disk, or asked of its cloud location.</summary>
+    private async Task<(ProjectFileAccess Access, string? Detail)> StoredCopyAccessAsync(AppDbContext db, ProjectFile file, CancellationToken ct)
+    {
         if (file.FileLocationId is int locationId && file.StoredReference is not null
             && await db.ProjectFileLocations.AsNoTracking().FirstOrDefaultAsync(l => l.Id == locationId, ct) is { } location)
         {
@@ -1134,6 +1148,10 @@ public sealed class ProjectFileService(
             catch (MicrosoftDriveException ex)
             {
                 return (ex.StatusCode == System.Net.HttpStatusCode.NotFound ? ProjectFileAccess.Missing : ProjectFileAccess.NoAccess, ex.Message);
+            }
+            catch (ValidationException ex) when (ex.Data.Contains(SignInRejected))
+            {
+                return (ProjectFileAccess.NoAccess, ex.Message);
             }
         }
         return (ProjectFileAccess.Missing, "The stored file is no longer on disk.");

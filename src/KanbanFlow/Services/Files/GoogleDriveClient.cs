@@ -55,9 +55,10 @@ public sealed class GoogleDriveClient(HttpClient http, Func<bool, CancellationTo
 
     public async Task<IReadOnlyList<DriveItem>> ListChildrenAsync(string folderId, CancellationToken ct)
     {
+        // Every page of the folder: a listing that cannot be completed fails rather than showing part of it.
         var items = new List<DriveItem>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
         string? page = null;
-        var pages = 0;
         do
         {
             var q = Uri.EscapeDataString($"'{folderId.Replace("'", "")}' in parents and trashed = false");
@@ -67,7 +68,9 @@ public sealed class GoogleDriveClient(HttpClient http, Func<bool, CancellationTo
             if (document.RootElement.TryGetProperty("files", out var files))
                 items.AddRange(files.EnumerateArray().Select(ToItem));
             page = document.RootElement.TryGetProperty("nextPageToken", out var next) ? next.GetString() : null;
-        } while (page is not null && ++pages < 20);
+            if (page is not null && !seen.Add(page))
+                throw new GoogleDriveException(HttpStatusCode.BadGateway, "Google Drive repeated a page of the folder listing, so it is incomplete. Try again.");
+        } while (page is not null);
         return items;
     }
 
