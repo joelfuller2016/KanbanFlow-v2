@@ -112,9 +112,21 @@ public static class TaskReadinessEvaluator
         return (referenced, invalid);
     }
 
+    /// <summary>Prefix of the audit comment written when work starts despite unmet readiness.</summary>
+    public const string ReadinessOverrideCommentPrefix = "[Readiness Override]";
+
+    /// <summary>Prefix of the audit comment written when a task is marked Done despite unmet criteria.</summary>
+    public const string DoneOverrideCommentPrefix = "Definition of Done overridden:";
+
+    // Override audit records are Verification comments by contract, but they record a bypass,
+    // not verified work, so they never count as verification that predates the plan.
+    private static bool IsOverrideAuditRecord(TaskComment comment) =>
+        comment.Text.StartsWith(ReadinessOverrideCommentPrefix, StringComparison.Ordinal)
+        || comment.Text.StartsWith(DoneOverrideCommentPrefix, StringComparison.Ordinal);
+
     /// <summary>
     /// Detects plan drift: completed criteria updated before <see cref="TaskItem.PlanUpdatedAt"/>,
-    /// <see cref="CommentType.Verification"/> comments logged before <see cref="TaskItem.PlanUpdatedAt"/>,
+    /// <see cref="CommentType.Verification"/> comments (other than override audit records) logged before <see cref="TaskItem.PlanUpdatedAt"/>,
     /// and out-of-range <c>AC-N</c> tokens inside <see cref="TaskItem.Plan"/>.
     /// </summary>
     public static PlanDriftResult EvaluatePlanDrift(
@@ -140,7 +152,7 @@ public static class TaskReadinessEvaluator
             if (commentList is not null)
             {
                 verificationBeforePlanUpdate = commentList.Any(cm =>
-                    cm.Type == CommentType.Verification && cm.CreatedAt < planUpdatedAt);
+                    cm.Type == CommentType.Verification && cm.CreatedAt < planUpdatedAt && !IsOverrideAuditRecord(cm));
             }
         }
 

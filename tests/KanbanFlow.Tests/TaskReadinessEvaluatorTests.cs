@@ -236,6 +236,30 @@ public sealed class TaskReadinessEvaluatorTests
     }
 
     [Fact]
+    public void EvaluatePlanDrift_IgnoresOverrideAuditRecords_ButCountsOtherVerificationComments()
+    {
+        var planUpdatedAt = new DateTime(2026, 12, 19, 12, 0, 0, DateTimeKind.Utc);
+        var task = new TaskItem { Id = 1, FeatureId = 1, Name = "T", Plan = "1. Do it (AC-1)", PlanUpdatedAt = planUpdatedAt };
+        TaskComment Verification(string text) => new()
+        {
+            TaskItemId = 1, Text = text, Type = CommentType.Verification, CreatedAt = planUpdatedAt.AddHours(-1)
+        };
+        TaskComment[] overrides =
+        [
+            Verification("[Readiness Override] Started work despite unmet readiness (plan): Production hotfix"),
+            Verification("Definition of Done overridden: Shipped behind a flag\n\nUnmet acceptance criteria (1):\n- AC-1")
+        ];
+
+        var withOverridesOnly = TaskReadinessEvaluator.EvaluatePlanDrift(task, [], overrides);
+        Assert.False(withOverridesOnly.VerificationBeforePlanUpdate);
+        Assert.False(withOverridesOnly.IsStale);
+
+        var withEvidence = TaskReadinessEvaluator.EvaluatePlanDrift(task, [], [.. overrides, Verification("Ran the smoke suite: green")]);
+        Assert.True(withEvidence.VerificationBeforePlanUpdate);
+        Assert.True(withEvidence.IsStale);
+    }
+
+    [Fact]
     public void CorruptParentCycle_TerminatesSafelyWithoutStackOverflow()
     {
         var a = new TaskItem { Id = 100, FeatureId = 1, ParentTaskId = 101, Name = "A" };

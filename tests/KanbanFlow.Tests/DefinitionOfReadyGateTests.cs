@@ -275,6 +275,41 @@ public sealed class DefinitionOfReadyGateTests
     }
 
     [Fact]
+    public async Task StartOverride_ThenWritingThePlan_DoesNotReportPlanDrift_ButRealVerificationStillDoes()
+    {
+        using var f = new SqliteTestFactory();
+        var (_, _, taskId) = await SeedTaskAsync(f, ReadinessPolicy.Enforce, WorkStatus.Todo);
+        var svc = new TaskService(f);
+        await svc.ChangeStatusAsync(taskId, WorkStatus.InProgress, "alice", "Production hotfix");
+
+        // Writing the missing plan is the usual next step after an override. The override's
+        // audit comment is not evidence of verified work, so it must not read as drift.
+        await svc.UpdateAsync(taskId, new TaskUpdate(Plan: "1. Patch the handler (AC-1)"), "alice");
+        var drift = (await ReadinessAsync(f, taskId)).PlanDrift;
+        Assert.False(drift.VerificationBeforePlanUpdate);
+        Assert.False(drift.IsStale);
+
+        // A real verification note logged before a later plan change is still drift.
+        await svc.AddCommentAsync(taskId, "Verified the patch on staging", "alice", CommentType.Verification, "alice");
+        await svc.UpdateAsync(taskId, new TaskUpdate(Plan: "1. Patch the handler and the retry path (AC-1)"), "alice");
+        drift = (await ReadinessAsync(f, taskId)).PlanDrift;
+        Assert.True(drift.VerificationBeforePlanUpdate);
+        Assert.True(drift.IsStale);
+    }
+
+    private static async Task<TaskReadinessResult> ReadinessAsync(SqliteTestFactory f, int taskId)
+    {
+        await using var db = await f.CreateDbContextAsync();
+        var task = await db.Tasks.AsNoTracking()
+            .Include(t => t.Feature).ThenInclude(x => x.Project)
+            .Include(t => t.AcceptanceCriteria)
+            .Include(t => t.Comments)
+            .AsSplitQuery()
+            .SingleAsync(t => t.Id == taskId);
+        return TaskReadinessEvaluator.Evaluate(task, task.Feature.Project.ReadinessPolicy);
+    }
+
+    [Fact]
     public async Task GateBoundaries_AllowOffWarnAndRework_AndAllowInlineReadyUpdate()
     {
         using var f = new SqliteTestFactory();

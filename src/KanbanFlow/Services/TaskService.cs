@@ -198,7 +198,7 @@ public sealed class TaskService(
         db.TaskComments.Add(new TaskComment
         {
             TaskItemId = task.Id,
-            Text = $"[Readiness Override] Started work despite unmet readiness ({missingCsv}): {reason}",
+            Text = $"{TaskReadinessEvaluator.ReadinessOverrideCommentPrefix} Started work despite unmet readiness ({missingCsv}): {reason}",
             Author = string.IsNullOrWhiteSpace(actor) ? "System" : actor!.Trim(),
             Type = CommentType.Verification,
             CreatedAt = DateTime.UtcNow
@@ -233,7 +233,7 @@ public sealed class TaskService(
         db.TaskComments.Add(new TaskComment
         {
             TaskItemId = task.Id,
-            Text = $"Definition of Done overridden: {reason}\n\n"
+            Text = $"{TaskReadinessEvaluator.DoneOverrideCommentPrefix} {reason}\n\n"
                    + $"Unmet acceptance criteria ({unmet.Count}):\n{criteriaList}",
             Author = string.IsNullOrWhiteSpace(actor) ? "System" : actor!.Trim(),
             Type = CommentType.Verification,

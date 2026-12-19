@@ -69,7 +69,7 @@ All ancestor/descendant traversals use visited-set cycle protection so malformed
 
 - **`isStale`**: `true` when either:
   - any completed acceptance criterion has `UpdatedAt < PlanUpdatedAt` (`staleCompletedCriterionIds`), or
-  - any `CommentType.Verification` comment has `CreatedAt < PlanUpdatedAt` (`verificationBeforePlanUpdate`).
+  - any `CommentType.Verification` comment has `CreatedAt < PlanUpdatedAt` (`verificationBeforePlanUpdate`). The system's own override audit records (`[Readiness Override] ...` and `Definition of Done overridden: ...`) are excluded: they record a bypass, not verified work.
 - **`invalidCriterionRefs`**: any `\bAC-(\d+)\b` token inside `TaskItem.Plan` outside `1..criteriaCount` (for example referencing `AC-4` when only `AC-1..AC-3` exist).
 
 In `TaskDetailPanel`, drifted criteria show a `Re-verify` badge and an amber **Plan drift detected** alert above the Plan editor.
