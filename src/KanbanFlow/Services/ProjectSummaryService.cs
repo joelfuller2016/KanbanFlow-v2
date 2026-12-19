@@ -99,6 +99,12 @@ public sealed record ProjectListSummary
 
     /// <summary>When true, observed US Federal Holidays are excluded from forecast capacity.</summary>
     public bool ExcludeUsHolidaysInForecast { get; init; } = true;
+
+    /// <summary>The organization the project belongs to (KF-44), or null.</summary>
+    public int? OrganizationId { get; init; }
+
+    /// <summary>That organization's name, read from the organization itself.</summary>
+    public string? OrganizationName { get; init; }
 }
 
 /// <summary>
@@ -165,6 +171,9 @@ public static class ProjectSummaryService
                 p.SystemMapSlug,
                 p.SystemMapSourcePath,
                 p.Company,
+                // KF-44: joined in this same query, so the budget below stays six queries.
+                p.OrganizationId,
+                OrganizationName = p.Organization != null ? p.Organization.Name : null,
                 p.RepositoryName,
                 p.RepositoryUrl,
                 p.TargetVelocityPointsPerDay,
@@ -341,7 +350,9 @@ public static class ProjectSummaryService
                 RepositoryUrl = p.RepositoryUrl,
                 TargetVelocityPointsPerDay = p.TargetVelocityPointsPerDay,
                 IncludeWeekendsInForecast = p.IncludeWeekendsInForecast,
-                ExcludeUsHolidaysInForecast = p.ExcludeUsHolidaysInForecast
+                ExcludeUsHolidaysInForecast = p.ExcludeUsHolidaysInForecast,
+                OrganizationId = p.OrganizationId,
+                OrganizationName = p.OrganizationName
             });
         }
 
