@@ -59,11 +59,23 @@ public static partial class MailClassifier
         return new(MailKind.Email, null, null, null);
     }
 
+    /// <summary>
+    /// A no-reply, notification, share-notice or bounce address (KF-39). Mail from one is never from a
+    /// person of its own; a notice sent for someone resolves to the person behind it instead.
+    /// </summary>
+    public static bool IsAutomatedAddress(string? address)
+    {
+        if (string.IsNullOrWhiteSpace(address)) return false;
+        var trimmed = address.Trim();
+        return NoReply().IsMatch(trimmed) || ShareSender().IsMatch(trimmed)
+            || trimmed.StartsWith("postmaster@", StringComparison.OrdinalIgnoreCase);
+    }
+
     /// <summary>The first event of an iCalendar text: title, start, end, organizer, guests, meeting link, location.</summary>
     public static MeetingDetails? ParseCalendar(string calendarText)
     {
         var unfolded = Folding().Replace(calendarText, "");
-        string? title = null, organizer = null, link = null, location = null;
+        string? title = null, organizer = null, organizerAddress = null, link = null, location = null;
         MeetingTime? start = null, end = null;
         var guests = new List<string>();
         var inside = false;
@@ -88,12 +100,15 @@ public static partial class MailClassifier
                 case "DTEND": end = ParseTime(value, parameters.GetValueOrDefault("TZID")); break;
                 case "X-GOOGLE-CONFERENCE": link = value; break;
                 case "LOCATION": location = string.IsNullOrWhiteSpace(value) ? null : value; break;
-                case "ORGANIZER": organizer = parameters.GetValueOrDefault("CN") ?? StripMailto(value); break;
+                case "ORGANIZER":
+                    organizer = parameters.GetValueOrDefault("CN") ?? StripMailto(value);
+                    organizerAddress = StripMailto(value).Contains('@') ? StripMailto(value).Trim().ToLowerInvariant() : null;
+                    break;
                 case "ATTENDEE": guests.Add(parameters.GetValueOrDefault("CN") ?? StripMailto(value)); break;
             }
         }
         if (title is null && start is null && organizer is null) return null;
-        return new MeetingDetails(title, start, end, organizer, guests, link ?? MeetingLinkIn(location), location);
+        return new MeetingDetails(title, start, end, organizer, guests, link ?? MeetingLinkIn(location), location, organizerAddress);
     }
 
     private static MeetingTime ParseTime(string value, string? timeZoneId)
@@ -177,6 +192,6 @@ public static partial class MailClassifier
 public sealed record MeetingTime(DateTime? Utc, string? Local, string? TimeZone);
 
 public sealed record MeetingDetails(string? Title, MeetingTime? Start, MeetingTime? End, string? Organizer,
-    IReadOnlyList<string> Guests, string? Link, string? Location);
+    IReadOnlyList<string> Guests, string? Link, string? Location, string? OrganizerAddress = null);
 
 public sealed record SharedFileDetails(string Title, string Type, string? Url, string? App);

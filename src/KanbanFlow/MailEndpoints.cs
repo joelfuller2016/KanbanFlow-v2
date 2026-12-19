@@ -199,10 +199,10 @@ public static class MailEndpoints
         // ── Reading mail ─────────────────────────────────────────────────
         app.MapGet("/api/projects/{projectId:int}/mail/messages", (int projectId, int? limit, string? cursor, int? conversationId, string? kind,
             string? direction, int? accountId, string? q, DateTime? from, DateTime? to, string? scope, string? linkState, string? participant,
-            bool? waitingOnReply, bool? hasAttachments, int? taskId, IMailQueryService mail, CancellationToken ct) =>
+            bool? waitingOnReply, bool? hasAttachments, int? taskId, int? personId, int? companyId, IMailQueryService mail, CancellationToken ct) =>
             Run(async () => Results.Ok(await mail.ListProjectMessagesAsync(projectId,
                 new MailMessageQuery(limit, cursor, conversationId, kind, direction, accountId, q, from, to, scope, linkState, participant,
-                    waitingOnReply, hasAttachments, taskId), ct))));
+                    waitingOnReply, hasAttachments, taskId, personId, companyId), ct))));
 
         app.MapGet("/api/projects/{projectId:int}/mail/conversations", (int projectId, int? limit, string? cursor, string? scope, IMailQueryService mail,
             CancellationToken ct) => Run(async () => Results.Ok(await mail.ListProjectConversationsAsync(projectId, limit, cursor, ct, scope))));

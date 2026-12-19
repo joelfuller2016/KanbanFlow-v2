@@ -1,0 +1,266 @@
+@page "/people"
+@rendermode InteractiveServer
+@using KanbanFlow.Services.Mail
+@inject IMailDirectoryService Directory
+@inject NavigationManager Navigation
+
+<PageTitle>People - KanbanFlow</PageTitle>
+<span hidden data-testid="directory-ready" data-page="people" data-interactive="@(interactive ? "true" : "false")"></span>
+
+@* KF-39: everyone in the stored mail. Sync suggests a person for each new address; people confirm, rename, merge and split them. *@
+<header class="d-flex flex-wrap align-items-start gap-3 mb-3">
+    <div class="me-auto">
+        <div class="text-uppercase text-primary fw-bold small">Mail directory</div>
+        <h1 class="mb-1">People</h1>
+        <p class="text-muted mb-0">Every sender and recipient in the stored mail. Sync suggests a person for each new address; confirm, rename, merge or split them.</p>
+    </div>
+    <DirectoryTabs Current="people" />
+    <DirectoryMatchButton OnMatched="ReloadAsync" />
+</header>
+
+@if (notice is not null)
+{
+    <div class="alert @(noticeIsError ? "alert-danger" : "alert-success") py-2 small" role="status" data-testid="people-notice">@notice</div>
+}
+
+@if (suggestions is { Notices.Count: > 0 })
+{
+    <section class="card border-warning mb-3" data-testid="people-suggestions" aria-labelledby="people-suggestions-heading">
+        <div class="card-header"><h2 class="h6 mb-0" id="people-suggestions-heading">Suggested new: people behind notices</h2></div>
+        <div class="card-body small">
+            <p class="text-muted mb-2">These names sent files, comments or invites through a service, and no single person in the directory fits them.</p>
+            <ul class="list-unstyled mb-0">
+                @foreach (var waiting in suggestions.Notices)
+                {
+                    <li @key="waiting.Name" class="d-flex flex-wrap align-items-center gap-2 mb-1" data-testid="people-suggestion">
+                        <span class="fw-semibold">@waiting.Name</span>
+                        @if (waiting.Via is not null)
+                        {
+                            <span class="text-muted">via @waiting.Via</span>
+                        }
+                        <span class="text-muted">@waiting.MessageCount email@(waiting.MessageCount == 1 ? "" : "s")</span>
+                        @if (waiting.Candidates.Count == 0)
+                        {
+                            <button type="button" class="btn btn-sm btn-outline-primary" data-testid="people-suggestion-add" disabled="@busy"
+                                    @onclick="() => AddNamedAsync(waiting.Name)">Add person</button>
+                        }
+                        else
+                        {
+                            <span>fits several people:</span>
+                            @foreach (var candidate in waiting.Candidates)
+                            {
+                                <a @key="candidate.Id" href="@($"/people/{candidate.Id}")">@candidate.Name</a>
+                            }
+                            <span class="text-muted">(merge or rename them)</span>
+                        }
+                    </li>
+                }
+            </ul>
+        </div>
+    </section>
+}
+
+<form class="row g-2 align-items-end mb-3" @onsubmit="SearchAsync" @onsubmit:preventDefault data-testid="people-filters">
+    <div class="col-12 col-md">
+        <label class="form-label small mb-1" for="people-search">Search</label>
+        <input id="people-search" class="form-control form-control-sm" data-testid="people-search" @bind="search" placeholder="Name, address, title or company" />
+    </div>
+    <div class="col-auto">
+        <label class="form-label small mb-1" for="people-status">Status</label>
+        <select id="people-status" class="form-select form-select-sm" data-testid="people-status-filter" @bind="status" @bind:after="SearchAsync">
+            <option value="">All</option>
+            <option value="Suggested">Suggested</option>
+            <option value="Confirmed">Confirmed</option>
+        </select>
+    </div>
+    <div class="col-auto">
+        <button type="submit" class="btn btn-sm btn-outline-primary">Search</button>
+    </div>
+</form>
+
+@if (results is null)
+{
+    <div class="text-muted small">Loading people...</div>
+}
+else if (people.Count == 0)
+{
+    <div class="text-muted small" data-testid="people-empty">Nobody yet. People appear as mail is synced or imported into a project.</div>
+}
+else
+{
+    <div class="small text-muted mb-1" data-testid="people-total">@results.Total @(results.Total == 1 ? "person" : "people")</div>
+    <div class="table-responsive">
+        <table class="table table-sm align-middle" data-testid="people-table">
+            <thead>
+                <tr>
+                    <th scope="col">Name</th>
+                    <th scope="col">Company</th>
+                    <th scope="col">Addresses</th>
+                    <th scope="col" class="text-end">Emails</th>
+                    <th scope="col">Last email</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var person in people)
+                {
+                    <tr @key="person.Id" data-testid="people-row" data-person-id="@person.Id">
+                        <td>
+                            <a href="@($"/people/{person.Id}")" data-testid="people-link">@person.Name</a>
+                            @if (person.Status == "Suggested")
+                            {
+                                <span class="badge text-bg-warning ms-1">Suggested</span>
+                            }
+                            @if (person.Title is not null)
+                            {
+                                <div class="small text-muted">@person.Title</div>
+                            }
+                        </td>
+                        <td>
+                            @if (person.Company is { } company)
+                            {
+                                <a href="@($"/companies/{company.Id}")">@company.Name</a>
+                            }
+                        </td>
+                        <td class="small text-break">@string.Join(", ", person.Addresses)</td>
+                        <td class="text-end">@person.MessageCount</td>
+                        <td class="small">@(person.LastMessageAt is DateTime last ? Local(last).ToString("d MMM yyyy") : "")</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+    @if (results.NextCursor is not null)
+    {
+        <button type="button" class="btn btn-sm btn-outline-secondary mb-3" data-testid="people-more" disabled="@busy" @onclick="LoadMoreAsync">Show more</button>
+    }
+}
+
+<details class="card card-body mt-2" data-testid="people-add">
+    <summary class="fw-semibold small">Add a person</summary>
+    <form class="row g-2 mt-1" @onsubmit="AddAsync" @onsubmit:preventDefault>
+        <div class="col-12 col-md-4">
+            <label class="form-label small mb-1" for="people-add-name">Name</label>
+            <input id="people-add-name" class="form-control form-control-sm" data-testid="people-add-name" @bind="addName" maxlength="200" />
+        </div>
+        <div class="col-12 col-md-5">
+            <label class="form-label small mb-1" for="people-add-addresses">Addresses, comma separated</label>
+            <input id="people-add-addresses" class="form-control form-control-sm" data-testid="people-add-addresses" @bind="addAddresses" />
+        </div>
+        <div class="col-12 col-md-3">
+            <label class="form-label small mb-1" for="people-add-title">Title or role</label>
+            <input id="people-add-title" class="form-control form-control-sm" @bind="addTitle" maxlength="200" />
+        </div>
+        <div class="col-12">
+            <button type="submit" class="btn btn-sm btn-primary" data-testid="people-add-submit" disabled="@busy">Add person</button>
+        </div>
+    </form>
+</details>
+
+@code {
+    private bool interactive;
+
+    protected override void OnAfterRender(bool firstRender)
+    {
+        // Only runs once the circuit is live (not while prerendering), so tests can wait for it.
+        if (!firstRender) return;
+        interactive = true;
+        StateHasChanged();
+    }
+
+    private PersonPage? results;
+    private readonly List<PersonSummary> people = [];
+    private DirectorySuggestions? suggestions;
+    private string? search;
+    private string status = "";
+    private string? notice;
+    private bool noticeIsError;
+    private bool busy;
+    private string? addName;
+    private string? addAddresses;
+    private string? addTitle;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var query = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(new Uri(Navigation.Uri).Query);
+        if (query.TryGetValue("q", out var q)) search = q.ToString();
+        await ReloadAsync();
+    }
+
+    private async Task ReloadAsync()
+    {
+        try
+        {
+            people.Clear();
+            results = await Directory.ListPeopleAsync(new PersonQuery(Search: search, Status: status.Length == 0 ? null : status));
+            people.AddRange(results.Items);
+            suggestions = await Directory.GetSuggestionsAsync();
+        }
+        catch (ValidationException ex)
+        {
+            Show(ex.Message, true);
+        }
+    }
+
+    private Task SearchAsync() => ReloadAsync();
+
+    private async Task LoadMoreAsync()
+    {
+        if (results?.NextCursor is null) return;
+        busy = true;
+        try
+        {
+            results = await Directory.ListPeopleAsync(new PersonQuery(Search: search, Status: status.Length == 0 ? null : status, Cursor: results.NextCursor));
+            people.AddRange(results.Items);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task AddAsync()
+    {
+        busy = true;
+        try
+        {
+            var created = await Directory.CreatePersonAsync(new PersonInput(addName, addTitle,
+                Addresses: MailDirectoryRules.SplitList(addAddresses)), "User");
+            Navigation.NavigateTo($"/people/{created.Id}");
+        }
+        catch (Exception ex) when (ex is ValidationException or CompanyNotFoundException)
+        {
+            Show(ex.Message, true);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task AddNamedAsync(string name)
+    {
+        busy = true;
+        try
+        {
+            var created = await Directory.CreatePersonAsync(new PersonInput(name), "User");
+            Show($"{created.Name} added. Their notices now show them.", false);
+            await ReloadAsync();
+        }
+        catch (ValidationException ex)
+        {
+            Show(ex.Message, true);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private void Show(string text, bool isError)
+    {
+        notice = text;
+        noticeIsError = isError;
+    }
+
+    private static DateTime Local(DateTime utc) => DateTime.SpecifyKind(utc, DateTimeKind.Utc).ToLocalTime();
+}

@@ -7,6 +7,7 @@
 @inject IMailLinkService Links
 @inject IMailAccountService Accounts
 @inject IMailAiService Ai
+@inject IMailDirectoryService Directory
 @inject IJSRuntime JS
 @implements IAsyncDisposable
 
@@ -125,6 +126,29 @@
                                 </li>
                             }
                         </ul>
+                    </div>
+                }
+                @if (directory is { } dir && (dir.People.Count > 0 || dir.Companies.Count > 0))
+                {
+                    <div class="comms-filter-group" data-testid="comms-directory">
+                        <label class="small text-muted mb-1" for="comms-filter-person">Person</label>
+                        <select id="comms-filter-person" class="form-select form-select-sm mb-2" data-testid="comms-filter-person"
+                                @bind="personFilter" @bind:after="ApplyFiltersAsync">
+                            <option value="">Anyone</option>
+                            @foreach (var entry in dir.People)
+                            {
+                                <option value="@entry.Id">@entry.Name (@entry.MessageCount)@(entry.Tied ? ", tied" : null)</option>
+                            }
+                        </select>
+                        <label class="small text-muted mb-1" for="comms-filter-company">Company</label>
+                        <select id="comms-filter-company" class="form-select form-select-sm mb-2" data-testid="comms-filter-company"
+                                @bind="companyFilter" @bind:after="ApplyFiltersAsync">
+                            <option value="">Any company</option>
+                            @foreach (var entry in dir.Companies)
+                            {
+                                <option value="@entry.Id">@entry.Name (@entry.MessageCount)@(entry.Tied ? ", tied" : null)</option>
+                            }
+                        </select>
                     </div>
                 }
                 @if (HasFilters)
@@ -291,6 +315,23 @@
                         <dt>To</dt><dd>@Addresses(summary.To)</dd>
                         @if (summary.Cc.Count > 0) { <dt>Cc</dt><dd>@Addresses(summary.Cc)</dd> }
                         <dt>Date</dt><dd>@Long(summary.SentAt)</dd>
+                        @if (selectedParticipants.Any(p => p.Person is not null))
+                        {
+                            <dt>People</dt>
+                            <dd data-testid="comms-reader-people">
+                                @foreach (var person in selectedParticipants.Where(p => p.Person is not null).Select(p => p.Person!).DistinctBy(p => p.Id))
+                                {
+                                    <span class="comms-who me-2">
+                                        <a href="@($"/people/{person.Id}")" data-testid="comms-reader-person">@person.Name</a>
+                                        @if (person.Company is { } company)
+                                        {
+                                            <span class="text-muted"> at </span><a href="@($"/companies/{company.Id}")" data-testid="comms-reader-company">@company.Name</a>
+                                        }
+                                        @if (person.Status == "Suggested") { <span class="badge text-bg-light border ms-1">suggested</span> }
+                                    </span>
+                                }
+                            </dd>
+                        }
                     </dl>
 
                     @RenderKindCard(selected)
@@ -485,6 +526,8 @@
     private string? direction;
     private string? linkState;
     private string? participant;
+    private int? personFilter;
+    private int? companyFilter;
     private string? accountFilter;
     private bool waitingOnReply;
     private bool hasAttachments;
@@ -500,6 +543,8 @@
     private int conversationTotal;
     private MailTimeline? timeline;
     private IReadOnlyList<(MailParticipantView Participant, int Count)> people = [];
+    private ProjectDirectoryView? directory;
+    private IReadOnlyList<MessageParticipantView> selectedParticipants = [];
 
     private MailMessageDetail? selected;
     private MailInsightView? insight;
@@ -525,7 +570,8 @@
     private bool fitFramePending;
 
     private bool HasFilters => !string.IsNullOrWhiteSpace(search) || !string.IsNullOrEmpty(kind) || !string.IsNullOrEmpty(direction)
-        || !string.IsNullOrEmpty(linkState) || participant is not null || !string.IsNullOrEmpty(accountFilter) || waitingOnReply || hasAttachments;
+        || !string.IsNullOrEmpty(linkState) || participant is not null || personFilter is not null || companyFilter is not null
+        || !string.IsNullOrEmpty(accountFilter) || waitingOnReply || hasAttachments;
 
     private string EmptyListText => HasFilters ? "No email matches these filters."
         : scope == "project" ? "No email belongs to this project yet. Open All mail to link some, or set a rule in Project Settings."
@@ -573,6 +619,7 @@
         if (bindings.Count == 0) return;
         await LoadCountsAsync();
         people = await Mail.ListProjectParticipantsAsync(ProjectId, scope, 12);
+        directory = await Directory.GetProjectDirectoryAsync(ProjectId);
         await ReloadListAsync();
     }
 
@@ -593,7 +640,9 @@
         LinkState: scope == "all" && !string.IsNullOrEmpty(linkState) ? linkState : null,
         Participant: participant,
         WaitingOnReply: waitingOnReply ? true : null,
-        HasAttachments: hasAttachments ? true : null);
+        HasAttachments: hasAttachments ? true : null,
+        PersonId: personFilter,
+        CompanyId: companyFilter);
 
     private async Task ReloadListAsync()
     {
@@ -673,6 +722,7 @@
     private async Task ClearFiltersAsync()
     {
         search = kind = direction = linkState = participant = accountFilter = null;
+        personFilter = companyFilter = null;
         waitingOnReply = hasAttachments = false;
         await ReloadListAsync();
     }
@@ -691,6 +741,7 @@
             selected = detail;
             thread = conversation;
             selectedLinks = await Links.ListLinksAsync(ProjectId, messageId, null, null);
+            selectedParticipants = (await Directory.ListParticipantsAsync([messageId])).FirstOrDefault()?.Participants ?? [];
             await LoadInsightAsync(detail);
             showPlainText = string.IsNullOrWhiteSpace(detail.BodyHtml);
             showQuoted = false;

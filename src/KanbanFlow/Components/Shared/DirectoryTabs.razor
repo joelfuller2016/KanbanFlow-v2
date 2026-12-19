@@ -1,0 +1,12 @@
+@* KF-39: switches between the People and Companies pages. *@
+<nav aria-label="Mail directory" class="btn-group btn-group-sm" data-testid="directory-tabs">
+    <a class="btn @(Current == "people" ? "btn-primary" : "btn-outline-primary")" href="/people"
+       aria-current="@(Current == "people" ? "page" : null)" data-testid="directory-tab-people">People</a>
+    <a class="btn @(Current == "companies" ? "btn-primary" : "btn-outline-primary")" href="/companies"
+       aria-current="@(Current == "companies" ? "page" : null)" data-testid="directory-tab-companies">Companies</a>
+</nav>
+
+@code {
+    /// <summary><c>people</c> or <c>companies</c>.</summary>
+    [Parameter] public string Current { get; set; } = "people";
+}

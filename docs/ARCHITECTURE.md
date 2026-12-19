@@ -22,8 +22,9 @@ disagrees with the code, the code wins — re-derive it with the commands below.
 - [Entity model](#entity-model)
 - [The write path & audit boundary](#the-write-path--audit-boundary)
 - [REST surface](#rest-surface)
-- [MCP surface (104 native / 121 wrapper)](#mcp-surface-104-native--121-wrapper)
+- [MCP surface (124 native / 141 wrapper)](#mcp-surface-124-native--141-wrapper)
 - [Project mail (KF-37, KF-43)](#project-mail-kf-37-kf-43)
+- [People and companies (KF-39)](#people-and-companies-kf-39)
 - [Who owns what](#who-owns-what)
 - [Running it locally](#running-it-locally)
   - [Keeping it running: the scheduled task](#keeping-it-running-the-scheduled-task)
@@ -495,9 +496,9 @@ Plus `GET /openapi.json` in `Program.cs`, which 302s to `/openapi/v1.json`.
 
 ---
 
-## MCP surface (104 native / 121 wrapper)
+## MCP surface (124 native / 141 wrapper)
 
-The current build exposes **104 native `[McpServerTool]` tools** (plus **5 `[McpServerResource]` URI templates** under `kanbanflow://`) via `POST /mcp` across `src/KanbanFlow/Mcp/`, and **121 Node stdio wrapper tools** in `scripts/mcp-server.mjs` (measured live with `tools/list`; the 32 project-mail tools are in both). Both expose `query_tasks`, `get_active_work`, `assign_task`, `create_project`, `update_project`, `list_requests`, `get_request_context`, `get_task_workflow`, `workflow_command`, and the 24 Idea/Project Workspace tools. See the [workflow contract](request-workflow.md#mcp-and-rest-reference) and [workspace guide](idea-workspaces.md).
+The current build exposes **124 native `[McpServerTool]` tools** (plus **5 `[McpServerResource]` URI templates** under `kanbanflow://`) via `POST /mcp` across `src/KanbanFlow/Mcp/`, and **141 Node stdio wrapper tools** in `scripts/mcp-server.mjs` (measured live with `tools/list`; the 32 project-mail tools and the 20 people-and-companies tools are in both). Both expose `query_tasks`, `get_active_work`, `assign_task`, `create_project`, `update_project`, `list_requests`, `get_request_context`, `get_task_workflow`, `workflow_command`, and the 24 Idea/Project Workspace tools. See the [workflow contract](request-workflow.md#mcp-and-rest-reference) and [workspace guide](idea-workspaces.md).
 
 Two MCP servers ship, and while major gaps have closed, leaf-entity parity gaps remain (tracked in [#231](https://github.com/joelfuller2016/KanbanFlow-v2/issues/231)):
 
@@ -679,6 +680,37 @@ Projects read email accounts: Gmail, Microsoft 365 (and Outlook.com) and IMAP. E
     - `GET|POST /api/mail/messages/{id}/insight` and `GET|POST /api/mail/conversations/{id}/insight`
     - `PUT /api/mail/accounts/{id}` takes `aiReadingEnabled`.
 - **MCP:** `MailMcpTools` holds 32 tools, all in the stdio wrapper too. `scripts/mail-tools.mjs` mirrors the native schemas, and the wrapper forwards those calls to `POST /mcp`. Connecting Gmail or Microsoft 365 stays a browser sign-in; `get_mail_account` returns `connectGooglePath` and `connectMicrosoftPath`. `set_mail_account_imap` saves IMAP settings and the password.
+
+## People and companies (KF-39)
+
+Every sender and recipient of stored mail is matched to a person and, by work domain, to a company.
+
+- **Tables**
+  - Additive: `MailDirectorySchema.EnsureTables`, the EF-generated DDL with `IF NOT EXISTS`, run after `MailSchema`. `MailDirectorySchemaTests` checks that the two still match.
+  - `Companies`: name, aliases and domains, each kept as text plus a `|key|` column for matching in SQL. A domain belongs to one company (checked by the service) and covers its subdomains.
+  - `People`: name, title, aliases and company. `PersonAddresses`: one row per address, unique, with where its owner came from (`Mail`, or `User` after a merge, split or edit).
+  - `MessageParticipants`: each email's From, To and Cc, with the person. For a notice sent for someone, the row keeps the notification address with the person behind it (`Name`, `Via`); `IsAutomated` marks no-reply and notification addresses.
+  - `ProjectTies`: a person or a company tied to a project (a check constraint allows exactly one).
+  - `Status` is `Suggested` (made by sync) or `Confirmed`. `NameSetByUser`, `TitleSetByUser` and `CompanySetByUser` mark values a person saved; `NameMadeFromAddress` marks a placeholder name.
+- **Matching:** `MailDirectoryMatcher`, ported from video-review's `match_roster` (an id only when exactly one candidate fits) and job-email-tracker's domain-to-company rule.
+  - It runs after each email `MailImportService` stores (a failure is logged and never fails the import) and on demand as the backfill `MatchStoredMailAsync`, in batches of 100 emails per write transaction. Both are idempotent.
+  - An exact address is its person; a new address is a new suggested person. A work domain is the company holding it or its nearest parent; a new one is a new suggested company named from the domain. `MailDirectoryRules.FreeMailDomains` never becomes a company.
+  - A notice ("Name (via App)", a share notice, a calendar notice from a notification address) resolves to the person behind it: a calendar organizer's address names them outright; an actor address that KF-37 found by display name decides only when no other person has that name; otherwise the one person with the name or alias. When nobody or several fit, the row stays unassigned and shows as suggested new, and is resolved later when exactly one person fits.
+  - Sync fills only blanks: a placeholder name and a missing company. It never changes a saved value, a status, a company's name or domains, or an address's owner, so merges and splits stay. AI suggestions (KF-40) must follow the same flags.
+- **Service:** `MailDirectoryService` lists, gets, creates, updates, merges and splits people and companies, builds timelines (newest first, cursor paged, with each email's projects by the Project list's rule, `MailProjectScope.ProjectMail`), project directories, ties, participants and suggestions. A person's edits, merges, splits and ties go through `SaveChangesWithAuditAsync` (`Person`, `Company`, `PersonAddress` and `ProjectTie` are audit candidates); ties carry their project. Sync writes use a plain save, like synced mail.
+- **Project Company:** `Project.Company` stays free text. `MatchProjectCompanyAsync` reads it and matches one company by name or alias (`Matched`, `Ambiguous`, `NotFound` or `None`); the column is never written.
+- **Connected to KF-38 and KF-40:**
+  - **Filters:** `MailMessageQuery.PersonId` and `CompanyId` (REST `personId`, `companyId`; MCP `list_project_mail`) keep the emails a person, or any of a company's people, sent or received. The Communication view offers them as **Person** and **Company** from `GetProjectDirectoryAsync`, and its reader lists each email's people from `ListParticipantsAsync`, linked to their pages.
+  - **Ties:** after `MatchImportedMessageAsync` matches a new email, `SuggestForTiedProjectsAsync` adds a Suggested `MailLinks` row with source `Tie` (actor `KanbanFlow`) for each project that has one of its people, or a person's company, tied, when the project's accounts hold the email. It adds nothing when a binding rule already puts the email in the project or any link is already on the email or its conversation there. Mail stored before the tie is not suggested.
+  - **AI reading:** after a successful read, `MailAiService` passes the model's people to `ApplyAiFindingsAsync`. An address found in the email itself becomes a person by the header rules, and a blank title, or a blank company when exactly one company has the model's name for it, is filled; `TitleSetByUser`, `CompanySetByUser` and the other saved values are never changed.
+- **REST**
+  - `GET|POST /api/people` (filters `q`, `status`, `companyId`, `projectId`, `limit`, `cursor`), `GET|PUT /api/people/{id}`, `POST /api/people/{id}/merge`, `POST /api/people/{id}/split`, `GET /api/people/{id}/timeline`
+  - `GET|POST /api/companies`, `GET|PUT /api/companies/{id}`, `POST /api/companies/{id}/merge`, `POST /api/companies/{id}/split`, `GET /api/companies/{id}/timeline`
+  - `GET /api/projects/{id}/directory`, `POST /api/projects/{id}/ties`, `DELETE /api/projects/{id}/ties/{tieId}`
+  - `GET /api/mail/messages/{id}/participants`, `GET /api/mail/participants?messageIds=1,2`, `POST /api/mail/directory/match` (optional `messageId`), `GET /api/mail/directory/suggestions`
+  - Errors use the `{ message }` body: 404 for a missing record, 422 for invalid input, 409 while a stored-mail match is already running.
+- **MCP:** `MailDirectoryMcpTools` holds 20 tools, all in the stdio wrapper too (`scripts/directory-tools.mjs`, forwarded to `POST /mcp`). The guide topic is `people`.
+- **UI:** `/people`, `/people/{id}`, `/companies` and `/companies/{id}`, with the shared `DirectoryTimeline`, `DirectoryProjects`, `DirectoryTabs` and `DirectoryMatchButton` components; one People entry in the navbar.
 
 ## Who owns what
 

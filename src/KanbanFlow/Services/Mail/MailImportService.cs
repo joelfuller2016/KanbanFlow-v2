@@ -46,6 +46,7 @@ public sealed class MailImportService(
     MailStorage storage,
     MailHtmlSanitizer sanitizer,
     IMailAccountService accounts,
+    IMailDirectoryMatcher directory,
     TimeProvider time) : IMailImportService
 {
     /// <summary>Messages with the same subject within this window may join a conversation without reply headers.</summary>
@@ -53,6 +54,14 @@ public sealed class MailImportService(
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     public async Task<MailImportResult> ImportAsync(MailImportRequest request, CancellationToken ct = default)
+    {
+        var result = await StoreAsync(request, ct);
+        // KF-39: match the senders and recipients to people and companies once the email is stored.
+        if (result.AddedSource) await directory.MatchImportedMessageAsync(result.MessageId, ct);
+        return result;
+    }
+
+    private async Task<MailImportResult> StoreAsync(MailImportRequest request, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(request);
         if (request.Raw is null || request.Raw.Length == 0)

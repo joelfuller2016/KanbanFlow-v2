@@ -1,0 +1,114 @@
+@using KanbanFlow.Services.Mail
+@inject IMailDirectoryService Directory
+@inject IDbContextFactory<AppDbContext> DbFactory
+
+@* KF-39: the projects a person or company appears in (by its mail, a tie, or a project's Company text), and ties. *@
+<section class="card mb-3" data-testid="directory-projects" aria-labelledby="@($"{IdPrefix}-projects-heading")">
+    <div class="card-header"><h2 class="h6 mb-0" id="@($"{IdPrefix}-projects-heading")">Projects</h2></div>
+    <div class="card-body">
+        @if (notice is not null)
+        {
+            <div class="alert @(noticeIsError ? "alert-danger" : "alert-success") py-1 px-2 small" role="status" data-testid="directory-projects-notice">@notice</div>
+        }
+        @if (Projects.Count == 0)
+        {
+            <div class="small text-muted mb-2" data-testid="directory-projects-empty">Not in any project yet.</div>
+        }
+        else
+        {
+            <ul class="list-unstyled small mb-2">
+                @foreach (var project in Projects)
+                {
+                    <li @key="project.ProjectId" class="d-flex flex-wrap align-items-center gap-2 mb-1" data-testid="directory-project" data-project-id="@project.ProjectId">
+                        <a href="@($"/project/{project.ProjectId}")">@project.Name</a>
+                        <span class="text-muted">@project.MessageCount email@(project.MessageCount == 1 ? "" : "s")</span>
+                        @if (project.NamedByProject)
+                        {
+                            <span class="badge text-bg-light border" title="The project's Company field names this company.">Named by the project</span>
+                        }
+                        @if (project.TieId is int tieId)
+                        {
+                            <span class="badge text-bg-success" data-testid="directory-project-tied">Tied</span>
+                            <button type="button" class="btn btn-sm btn-link p-0" data-testid="directory-untie" disabled="@busy"
+                                    @onclick="() => UntieAsync(project.ProjectId, tieId)">Untie</button>
+                        }
+                    </li>
+                }
+            </ul>
+        }
+        <div class="input-group input-group-sm">
+            <label class="input-group-text" for="@($"{IdPrefix}-tie-project")">Tie to</label>
+            <select id="@($"{IdPrefix}-tie-project")" class="form-select" data-testid="directory-tie-project" @bind="tieProjectId">
+                <option value="">Choose a project</option>
+                @foreach (var project in allProjects.Where(p => Projects.All(x => x.ProjectId != p.Id || x.TieId is null)))
+                {
+                    <option value="@project.Id">@project.Name</option>
+                }
+            </select>
+            <button type="button" class="btn btn-outline-primary" data-testid="directory-tie" disabled="@(busy || tieProjectId is null)" @onclick="TieAsync">Tie</button>
+        </div>
+        <div class="form-text">Tied people and companies are listed in the project's directory, mail or not.</div>
+    </div>
+</section>
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<DirectoryProjectView> Projects { get; set; } = [];
+    [Parameter] public int? PersonId { get; set; }
+    [Parameter] public int? CompanyId { get; set; }
+    [Parameter] public EventCallback OnChanged { get; set; }
+
+    private string IdPrefix => PersonId is int person ? $"person-{person}" : $"company-{CompanyId}";
+    private List<(int Id, string Name)> allProjects = [];
+    private int? tieProjectId;
+    private bool busy;
+    private string? notice;
+    private bool noticeIsError;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await using var db = await DbFactory.CreateDbContextAsync();
+        allProjects = (await db.Projects.AsNoTracking().OrderBy(p => p.Name).Select(p => new { p.Id, p.Name }).ToListAsync())
+            .Select(p => (p.Id, p.Name)).ToList();
+    }
+
+    private async Task TieAsync()
+    {
+        if (tieProjectId is not int projectId) return;
+        await RunAsync(async () =>
+        {
+            await Directory.TieAsync(projectId, PersonId, CompanyId, "User");
+            notice = $"Tied to {allProjects.FirstOrDefault(p => p.Id == projectId).Name}.";
+            tieProjectId = null;
+        });
+    }
+
+    private async Task UntieAsync(int projectId, int tieId)
+    {
+        await RunAsync(async () =>
+        {
+            await Directory.UntieAsync(projectId, tieId, "User");
+            notice = $"No longer tied to {allProjects.FirstOrDefault(p => p.Id == projectId).Name}.";
+        });
+    }
+
+    private async Task RunAsync(Func<Task> action)
+    {
+        busy = true;
+        noticeIsError = false;
+        try
+        {
+            await action();
+            await OnChanged.InvokeAsync();
+        }
+        catch (Exception ex) when (ex is ValidationException or ProjectNotFoundException or PersonNotFoundException or CompanyNotFoundException
+            or ProjectTieNotFoundException)
+        {
+            notice = ex.Message;
+            noticeIsError = true;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+}

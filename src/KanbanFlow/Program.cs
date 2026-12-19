@@ -264,6 +264,7 @@ using (var scope = app.Services.CreateScope())
     SchemaPatcher.EnsureTaskExecutiveSummaryColumn(db);
     IdeaWorkspaceSchema.EnsureTables(db);
     MailSchema.EnsureTables(db);
+    MailDirectorySchema.EnsureTables(db);
     SeedData.Initialize(db);
 }
 
@@ -300,6 +301,7 @@ app.MapIdeaWorkspaceEndpoints();
 app.MapWorkflowEndpoints();
 app.MapAdminEndpoints();
 app.MapMailEndpoints();
+app.MapMailDirectoryEndpoints();
 
 // Native MCP server (Streamable HTTP), prototype — agents connect at POST /mcp.
 // Open access by design: no host/loopback restriction — trust the network (single-user

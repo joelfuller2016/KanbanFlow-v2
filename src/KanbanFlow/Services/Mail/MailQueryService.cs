@@ -81,6 +81,8 @@ public sealed record MailTimeline(IReadOnlyList<MailTimelineRow> Rows, int Total
 /// <param name="Participant">An address, or <c>@domain</c>, among the sender and recipients.</param>
 /// <param name="WaitingOnReply">Only emails that are the latest in their conversation, received, and not a notice.</param>
 /// <param name="TaskId">Only emails linked to this task, directly or through their conversation.</param>
+/// <param name="PersonId">Only emails this person sent or received, including notices sent for them (KF-39).</param>
+/// <param name="CompanyId">Only emails any of this company's people sent or received (KF-39).</param>
 public sealed record MailMessageQuery(
     int? Limit = null,
     string? Cursor = null,
@@ -96,7 +98,9 @@ public sealed record MailMessageQuery(
     string? Participant = null,
     bool? WaitingOnReply = null,
     bool? HasAttachments = null,
-    int? TaskId = null);
+    int? TaskId = null,
+    int? PersonId = null,
+    int? CompanyId = null);
 
 public interface IMailQueryService
 {
@@ -184,6 +188,10 @@ public sealed class MailQueryService(IDbContextFactory<AppDbContext> dbFactory, 
                     && (o.SentAt > m.SentAt || (o.SentAt == m.SentAt && o.Id > m.Id))));
         }
         if (query.TaskId is int taskId) messages = messages.Where(scope.LinkedToTask(db, taskId));
+        if (query.PersonId is int personId)
+            messages = messages.Where(m => db.MessageParticipants.Any(p => p.MailMessageId == m.Id && p.PersonId == personId));
+        if (query.CompanyId is int companyId)
+            messages = messages.Where(m => db.MessageParticipants.Any(p => p.MailMessageId == m.Id && p.Person != null && p.Person.CompanyId == companyId));
 
         var total = await messages.CountAsync(ct);
         var limit = Math.Clamp(query.Limit ?? DefaultLimit, 1, MaxLimit);

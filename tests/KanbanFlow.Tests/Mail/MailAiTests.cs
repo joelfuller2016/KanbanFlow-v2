@@ -47,7 +47,7 @@ public sealed class MailAiTests
         private Setup()
         {
             Links = new MailLinkService(Kit.Db, Clock);
-            Ai = new MailAiService(Kit.Db, Llm, Links, Kit.Queries, MailAiOptions.Default, Clock, NullLogger<MailAiService>.Instance);
+            Ai = new MailAiService(Kit.Db, Llm, Links, Kit.Queries, Kit.Matcher, MailAiOptions.Default, Clock, NullLogger<MailAiService>.Instance);
         }
 
         public static async Task<Setup> CreateAsync(bool allMail = false)

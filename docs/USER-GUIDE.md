@@ -28,6 +28,7 @@ Every feature in KanbanFlow reads and writes one shared SQLite graph through thr
 11. [Project Mail: Email Accounts, Sync & Import](#11-project-mail-email-accounts-sync--import)
 12. [The Communication View](#12-the-communication-view)
 13. [AI Reading of Mail](#13-ai-reading-of-mail)
+14. [People & Companies: the Directory from the Mail](#14-people--companies-the-directory-from-the-mail)
 
 ---
 
@@ -44,6 +45,10 @@ Every feature in KanbanFlow reads and writes one shared SQLite graph through thr
 | `/ideas/board` | `Ideas.razor` | Status-column Kanban board for triaging ideas before promoting them into Projects |
 | `/ideas/workspace/{Kind}/{SourceId}` | `IdeaWorkspace.razor` | Persistent visual canvas (`Idea` or `Project`) with components, placements, connectors, checkpoints, and plan publication |
 | `/memory` | `MemoryMap.razor` | Read-only Decision & Memory Map visualizing the knowledge graph (`900` source cap; UI renders up to `80` nodes / `320` edges) |
+| `/people` | `People.razor` | Everyone in the stored mail, with suggestions waiting for review and **Match stored mail** (KF-39) |
+| `/people/{id}` | `PersonProfile.razor` | One person: confirm, rename, merge, split, project ties, and a timeline of their mail |
+| `/companies` | `Companies.razor` | The companies of the work domains in the mail, and companies that projects name but the directory lacks |
+| `/companies/{id}` | `CompanyProfile.razor` | One company: confirm, rename, domains, merge, split, its people, project ties, and a timeline of their mail |
 | `/settings` | `Settings.razor` | Runtime database diagnostics, LLM/embedding self-tests, and in-app test runner |
 
 ---
@@ -52,7 +57,7 @@ Every feature in KanbanFlow reads and writes one shared SQLite graph through thr
 
 Opening `/project/{id}` presents a collapsible desktop-first workspace so the active board or documentation canvas retains maximum screen width:
 
-- **Primary Left Rail (`NavMenu`)**: Quick links to Home (`/`), Ideas (`/ideas`), Memory Map (`/memory`), and Settings (`/settings`).
+- **Primary Left Rail (`NavMenu`)**: Quick links to Home (`/`), Ideas (`/ideas`), Memory Map (`/memory`), People (`/people`, with a tab for Companies), and Settings (`/settings`).
 - **Collapsible Sticky Project Outline (`ProjectOutline`)**:
   - **Sticky collapsible header**: Toggle control hides or restores the upper toolbar (`Phases | Tasks | Steps` toggles, Back/Forward outline history, `Order | Board` sequence switch, `Add Feature / Task`, and `Export`) while the scrollable outline stays pinned on the left.
   - **Hierarchy Level Toggles (`Phases`, `Tasks`, `Steps`)**:
@@ -230,7 +235,7 @@ KanbanFlow ships its documentation directly inside the MCP protocol across **bot
 |---|---|---|
 | **Auto Onboarding** | `initialize` | Delivers `ServerInstructions` covering startup calls, enums, attribution rules, Task-as-Folder authoring, Wiki links, and workspace/workflow guardrails |
 | **Browse Docs Resources** | `resources/list` / `resources/read` | Exposes **`kanbanflow://docs/app`** (this User Guide summary), **`kanbanflow://docs/tasks`** (task & File-Explorer subtask rules), **`kanbanflow://docs/planning`** (project plan design blueprint), **`kanbanflow://guide`**, and **`kanbanflow://guide/{topic}`** |
-| **Query Documentation Tool** | `get_kanbanflow_guide(topic?)` | Returns structured Markdown for `all`, `app`, `planning`, `tasks`, `rules`, `board`, `wiki`, `sync`, `mail`, `workspaces`, `workflows`, `ideas`, or `memory` |
+| **Query Documentation Tool** | `get_kanbanflow_guide(topic?)` | Returns structured Markdown for `all`, `app`, `planning`, `tasks`, `rules`, `board`, `wiki`, `sync`, `mail`, `people`, `workspaces`, `workflows`, `ideas`, or `memory` |
 
 ---
 
@@ -294,7 +299,7 @@ Select **Comms** in the project's left rail, or the **Communication** tab (`?vie
   - **Conversations** shows one row per thread.
   - **Timeline** shows each conversation as a span over the project's dates, with received mail in blue and sent mail in orange. Select a point to read that email.
 - **Reading an email**
-  - The pane shows the sender, recipients, date and kind. Meeting invites show the time, organizer, guests and join link; shared files show the file and who shared it.
+  - The pane shows the sender, recipients, date and kind, and the people behind them with their companies, linked to their People pages. Meeting invites show the time, organizer, guests and join link; shared files show the file and who shared it.
   - The body opens in a sandboxed frame that blocks remote images and scripts. Toggles switch to plain text and show or hide quoted text.
   - Attachments download, and links open the email in Gmail or download the original `.eml`.
 - **Conversation timeline:** for a conversation, a strip of dots runs across the top, spaced by the time between emails. Select a dot, or use **Older** and **Newer** or the arrow keys, to step back through it. A chat-style history below shows received mail on the left and sent mail on the right.
@@ -303,7 +308,7 @@ Select **Comms** in the project's left rail, or the **Communication** tab (`?vie
   - **Link to task** links it to one of the project's tasks.
   - **Demote to suggested** and **Not this project** do what they say, and **Undo** reverses a rejection.
   - Every change is saved to the project's and the task's history.
-- **Filters:** kind, sent or received, account, link state (in All mail), waiting on a reply, with attachments, people (the addresses that appear most), and search over the subject, sender and text.
+- **Filters:** kind, sent or received, account, link state (in All mail), waiting on a reply, with attachments, people (the addresses that appear most), **Person** and **Company** from People & Companies (section 14), and search over the subject, sender and text.
 - **In the task panel:** the **Communication** section lists the task's linked emails. Each one opens in this view.
 
 ---
@@ -331,3 +336,29 @@ KanbanFlow reads each new email with the configured AI model (KF-40), through th
   - **AI reading: on/off** on an account in Project Settings keeps that account's mail away from the model.
   - `Mail:AiReadingEnabled=false` turns off the background reading.
 - **When the model is unreachable,** an email shows **AI reading did not finish** with the reason. The background job retries three times, waiting longer each time, and pauses five minutes while the model stays unreachable.
+
+---
+
+## 14. People & Companies: the Directory from the Mail
+
+KanbanFlow builds a directory of people and companies from the stored mail (KF-39). Select **People** in the top bar; the **Companies** tab is beside it.
+
+- **How mail is matched.** Each email's senders and recipients are matched as the email is stored, whether it came from a Gmail, Microsoft 365 or IMAP sync or an `.eml`/`.mbox` import.
+  - **An address is a person.** A new address becomes a new person, marked **Suggested** until someone confirms them. A person can have several addresses.
+  - **A work domain is a company.** A new work domain becomes a suggested company, named from the domain (`example.edu` becomes "Example"; when that name is taken, the domain itself names it). A domain also covers its subdomains, so `cs.example.edu` belongs to the company of `example.edu`.
+  - **Free mail is never a company.** An address at gmail.com, outlook.com, yahoo.com or another free-mail domain is a person with no company.
+  - **Notices show the person behind them.** A Google Drive share sent as "Name (via Google Drive)", a Google Docs comment, or a calendar notice from a notification address is matched to the person who shared, commented or organized, not to the notification address. No-reply addresses with nobody behind them are shown as automated, never as people.
+  - **Nothing is guessed.** A notice is matched to a person only when exactly one person has that name (or alias). When nobody or several people fit, it shows as **Suggested new**: add the person, or merge or rename the people who share the name.
+- **Reviewing.** The People and Companies pages list everyone, with a **Suggested** badge on entries sync made. Open one to review it:
+  - **Confirm** marks it as checked. Saving any change confirms it too.
+  - **Rename** and the other fields (title or role, company, other names; for a company, its domains) are kept: later syncs and AI runs never overwrite a value a person saved. Sync only fills blanks, such as a name made from an address until the first email with a display name arrives, or a missing company.
+  - **Merge** combines duplicates: search for the other person or company and select **Merge here**. Their addresses (or domains), emails and project ties move over, and their name is kept as another name. A merge stays through every later sync.
+  - **Split** separates what does not belong: tick the addresses (or domains) and select **Split off**. A new person or company takes them, with their emails, and the split stays through later syncs.
+- **Timelines.** Each person and company page has a timeline of all their emails, newest first, across every account and project. Select an email to read it, then step with **Newer** and **Older** or the arrow keys. A company's timeline holds the mail of all its people.
+- **Projects.** Each page lists the projects the person or company appears in: through their mail, through a tie, or (for a company) because the project's **Company** field names it.
+  - **Tie to** a project to count a person or company as part of it even before any mail. Ties are recorded in the project's history.
+  - New mail with a tied person, or one of a tied company's people, shows in the project as **Suggested (contact)** when the project's accounts hold it. It is not suggested when a rule already puts it in the project, or when someone already linked it or marked it **Not this project**. Mail stored before the tie is left as it is.
+  - A project's free-text **Company** is matched to a directory company by name or other name, without changing the project. A name no single company fits shows under **Suggested new** on the Companies page, with **Add company**.
+- **AI reading (section 13)** adds a person for an address it finds in an email's own text, and fills a blank title, or a blank company when exactly one company has the name it found. It never changes a value someone saved.
+- **Match stored mail** (on both pages) matches all stored mail again, for mail stored before this feature or after changing names. It is safe to repeat: a second run changes nothing, and it never touches a value a person saved.
+- **REST and MCP.** Everything above is available as `/api/people`, `/api/companies`, `/api/projects/{id}/directory` and the MCP tools in `get_kanbanflow_guide("people")`.
