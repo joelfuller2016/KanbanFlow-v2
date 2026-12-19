@@ -53,6 +53,20 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+- 2026-12-19 15:05Z — **KF-39 (people and companies) is open as draft PR #658, built on #657.**
+  - **Head:** `084954d` on `feat/kf-39-people-companies`. A helper built the feature on KF-37; the lead moved it onto KF-43 and connected it to KF-38 and KF-40:
+    - new mail with a tied person or company becomes a Suggested link with source `Tie`
+    - the Communication view and REST and MCP mail listing gain Person and Company filters (`personId`, `companyId`)
+    - the reader names each email's people
+    - people found by AI reading fill the directory's blanks, never a saved value
+    - directory membership uses `MailProjectScope.ProjectMail`
+  - **A second commit** makes the KF-38 and KF-40 browser scenarios repeat their first click until Blazor answers. They failed intermittently on a busy machine.
+  - **Gate at `084954d`:**
+    - Build with warnings as errors: 0 warnings.
+    - `dotnet test`: 2676/2676.
+    - `npm run test:scripts`: 643 pass. The 32 others are all in `trial-report.test.mjs`, as on master here.
+    - `npm run test:ui`: 73/73.
+  - **Next:** KF-42 (file viewers, now on KF-39 with email attachments in the viewer), then KF-41 (Files workspace).
 - 2026-12-19 14:45Z — **KF-43 (Microsoft 365 and IMAP accounts) is open as draft PR #657, built on #656. The unpushed KF-39, KF-42 and KF-41 branches are being stacked on it in one line.**
   - **Head:** `9c5f98e` on `feat/kf-43-m365-imap`. A helper built it on KF-37; the lead moved it onto KF-40.
   - **What it adds:**
