@@ -253,7 +253,7 @@ public sealed class ProjectFileService(
                 {
                     file.FileLocationId = origin.LocationId;
                     file.StoredReference = origin.Reference;
-                    file.StoredUrl = null;
+                    file.StoredUrl = file.SourceUrl;
                     file.StoredName = file.Title;
                     file.StoredMimeType = file.MimeType;
                     file.StoredSize = file.Size;
@@ -658,8 +658,9 @@ public sealed class ProjectFileService(
         await using (var db = await dbFactory.CreateDbContextAsync(ct))
         {
             await EnsureProjectAsync(db, projectId, ct);
+            // Every file, the longest unchecked first.
             ids = await db.ProjectFiles.AsNoTracking().Where(f => f.ProjectId == projectId).OrderBy(f => f.LastCheckedAt ?? DateTime.MinValue)
-                .ThenBy(f => f.Id).Select(f => f.Id).Take(500).ToListAsync(ct);
+                .ThenBy(f => f.Id).Select(f => f.Id).ToListAsync(ct);
         }
         var results = new List<ProjectFileView>();
         foreach (var id in ids) results.Add(await RefreshAsync(projectId, id, ct));
@@ -717,6 +718,8 @@ public sealed class ProjectFileService(
             Size = buffer.Length,
             SourceKind = ProjectFileSource.Upload,
             SourceReference = $"upload:{location.Id}:{reference}",
+            // An upload's source is its first copy: its web address, when the location gives one, stays with it.
+            SourceUrl = url,
             SharedByName = Actor(actor),
             SharedAt = now,
             FileLocationId = location.Id,

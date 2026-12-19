@@ -523,10 +523,13 @@
         browseItems = [];
     }
 
-    /// <summary>A cloud file opens once a connected location has checked it; any other file when the viewer knows its type.</summary>
-    private static bool CanView(ProjectFileView file) =>
+    /// <summary>
+    /// A cloud file opens once a connected location has checked it, or from its saved copy even when its source
+    /// is gone or no longer shared; any other file when the viewer knows its type.
+    /// </summary>
+    internal static bool CanView(ProjectFileView file) =>
         !file.IsFolder && (file.SourceKind is "GoogleLink" or "MicrosoftLink"
-            ? file.Access == "Available"
+            ? file.Access == "Available" || file.StoredReference is not null
             : file.HasContent && file.Access != "Missing" && FileViewerCatalog.CanView(file.Title, file.MimeType));
 
     private void OpenViewer(ProjectFileView file)

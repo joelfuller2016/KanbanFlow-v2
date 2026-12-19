@@ -1,4 +1,5 @@
 using System.Text;
+using KanbanFlow.Components.Shared;
 using KanbanFlow.Models.Files;
 using KanbanFlow.Services;
 using KanbanFlow.Services.Files;
@@ -187,6 +188,27 @@ public sealed class ProjectFileHistoryAndAccessTests
     }
 
     [Fact]
+    public async Task AnUploadInTheCloud_KeepsItsWebAddress_WhenItPointsAtItsFirstCopyAgain()
+    {
+        using var kit = new FileTestKit();
+        var (project, _) = await kit.ProjectWithMailAsync();
+        kit.Google.Add("folder1234567890", "Registrar", "application/vnd.google-apps.folder");
+        var drive = await kit.Files.AddGoogleDriveAsync(project, "Project Drive", "https://drive.google.com/drive/u/0/folders/folder1234567890", true);
+        await kit.ConnectAsync(project, drive.Id);
+        var archive = await kit.Files.AddHostFolderAsync(project, "Archive", false);
+        var upload = await kit.Files.UploadAsync(project, drive.Id, "notes.md", "text/markdown", new MemoryStream("# Notes"u8.ToArray()), "Alex Rivera");
+        Assert.StartsWith("https://drive.google.com/file/d/", upload.SourceUrl);
+        Assert.Equal(upload.SourceUrl, upload.StoredUrl);
+
+        var copied = await kit.Files.SaveCopyAsync(project, upload.Id, archive.Id, null, "Alex Rivera");
+        Assert.Null(copied.StoredUrl);
+        await kit.Files.RemoveLocationAsync(project, archive.Id, "Alex Rivera");
+
+        var back = await kit.Files.GetFileAsync(project, upload.Id);
+        Assert.Equal(("Project Drive", upload.SourceUrl), (back.FileLocationName, back.StoredUrl));
+    }
+
+    [Fact]
     public async Task Gathering_ThatMeetsAFileListedAMomentAgo_AddsTheRestAndCountsItAsListed()
     {
         using var kit = new FileTestKit();
@@ -239,6 +261,80 @@ public sealed class ProjectFileHistoryAndAccessTests
         Assert.Equal(added.Id, Assert.Single(await kit.Files.ListFilesAsync(project, null, null)).Id);
         await using var db = kit.Mail.Db.CreateDbContext();
         Assert.False(await db.ActivityEvents.AnyAsync(e => e.ProjectId == project && e.EntityType == nameof(ProjectFile)));
+    }
+
+    [Fact]
+    public async Task AHostFolderNameOverTheLimit_IsRefused_NotShortened()
+    {
+        using var kit = new FileTestKit();
+        var (project, _) = await kit.ProjectWithMailAsync();
+
+        var error = await Assert.ThrowsAsync<ValidationException>(() =>
+            kit.Files.AddHostFolderAsync(project, new string('f', ProjectFileStorage.MaxFolderNameLength + 1), null));
+        var longest = await kit.Files.AddHostFolderAsync(project, new string('f', ProjectFileStorage.MaxFolderNameLength), null);
+
+        Assert.Contains($"at most {ProjectFileStorage.MaxFolderNameLength} characters", error.Message);
+        Assert.Equal(ProjectFileStorage.MaxFolderNameLength, longest.Name.Length);
+        Assert.Single(await kit.Files.ListLocationsAsync(project));
+    }
+
+    [Fact]
+    public void ALinksTitleInTheEmail_IsKeptWhole()
+    {
+        var title = string.Join(' ', Enumerable.Repeat("Registrar budget plan for the next three years", 10));
+        var found = Assert.Single(FileLinkFinder.Find(null,
+            $"<a href=\"https://docs.google.com/document/d/{FileTestKit.GoogleDocId}/edit\">{title}</a>"));
+
+        Assert.Equal(title, found.Title);
+    }
+
+    [Fact]
+    public async Task CheckAll_ChecksEveryFile_PastFiveHundred()
+    {
+        using var kit = new FileTestKit();
+        var (project, _) = await kit.ProjectWithMailAsync();
+        await using (var db = kit.Mail.Db.CreateDbContext())
+        {
+            db.ProjectFiles.AddRange(Enumerable.Range(1, 501).Select(i => new ProjectFile
+            {
+                ProjectId = project,
+                Title = $"Page {i}",
+                SourceKind = ProjectFileSource.WebLink,
+                SourceReference = $"web:https://example.com/page/{i}",
+                SourceUrl = $"https://example.com/page/{i}"
+            }));
+            await db.SaveChangesAsync();
+        }
+
+        var result = await kit.Files.RefreshAllAsync(project);
+
+        Assert.Equal(501, result.Checked);
+        await using var after = kit.Mail.Db.CreateDbContext();
+        Assert.False(await after.ProjectFiles.AnyAsync(f => f.ProjectId == project && f.LastCheckedAt == null));
+    }
+
+    [Fact]
+    public async Task ACloudFileWithASavedCopy_StillOpens_WhenItsSourceIsGone()
+    {
+        using var kit = new FileTestKit();
+        var (project, _) = await kit.ProjectWithMailAsync();
+        kit.Google.Add(FileTestKit.GoogleDocId, "Budget plan", "application/vnd.google-apps.document");
+        var drive = await kit.Files.AddGoogleDriveAsync(project, "Project Drive", null, false);
+        await kit.ConnectAsync(project, drive.Id);
+        var host = await kit.Files.AddHostFolderAsync(project, "Project files", true);
+        var doc = await kit.Files.AddLinkAsync(project, $"https://docs.google.com/document/d/{FileTestKit.GoogleDocId}/edit", null, "Alex Rivera");
+        await kit.Files.RefreshAsync(project, doc.Id);
+        await kit.Files.SaveCopyAsync(project, doc.Id, host.Id, "pdf", "Alex Rivera");
+
+        kit.Google.Items.Remove(FileTestKit.GoogleDocId);
+        var gone = await kit.Files.RefreshAsync(project, doc.Id);
+
+        Assert.Equal("Missing", gone.Access);
+        Assert.True(ProjectFilesView.CanView(gone));
+        var info = await kit.Files.GetViewerInfoAsync(project, doc.Id);
+        Assert.Equal(("Budget plan.pdf", "application/pdf"), (info.FileName, info.ContentType));
+        Assert.NotNull(info.LocalPath);
+        Assert.False(ProjectFilesView.CanView(gone with { StoredReference = null, StoredUrl = null, FileLocationId = null }));
     }
 
     [Fact]

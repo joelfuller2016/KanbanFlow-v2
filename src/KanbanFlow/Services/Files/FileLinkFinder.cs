@@ -90,8 +90,8 @@ public static partial class FileLinkFinder
     private static string? NiceTitle(string? title, string url)
     {
         var trimmed = title?.Trim();
-        if (string.IsNullOrEmpty(trimmed) || trimmed.StartsWith("http", StringComparison.OrdinalIgnoreCase)) return null;
-        return trimmed.Length > 300 ? trimmed[..300] : trimmed;
+        // The link's text is kept whole: a long title is the title the email gave it.
+        return string.IsNullOrEmpty(trimmed) || trimmed.StartsWith("http", StringComparison.OrdinalIgnoreCase) ? null : trimmed;
     }
 
     private static Dictionary<string, string> AnchorTexts(string? html)

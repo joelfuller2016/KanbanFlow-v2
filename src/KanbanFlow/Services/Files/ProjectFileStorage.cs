@@ -20,12 +20,17 @@ public sealed partial class ProjectFileStorage
 
     public string Root { get; }
 
+    /// <summary>The longest host folder name; a longer one is refused, never shortened.</summary>
+    public const int MaxFolderNameLength = 80;
+
     /// <summary>A folder name safe to create: letters, digits, spaces, dots, dashes and underscores.</summary>
     public static string SafeFolderName(string? name)
     {
         var cleaned = UnsafeFolder().Replace(name ?? "", "_").Trim(' ', '.');
         if (cleaned.Length == 0) throw new ValidationException("Give the folder a name.");
-        return cleaned.Length > 80 ? cleaned[..80] : cleaned;
+        if (cleaned.Length > MaxFolderNameLength)
+            throw new ValidationException($"A folder name is at most {MaxFolderNameLength} characters; this one has {cleaned.Length}.");
+        return cleaned;
     }
 
     public string LocationFolder(int projectId, string folderName) => Resolve(projectId, folderName, null);
