@@ -13,6 +13,19 @@ public sealed record MailSyncOptions(bool BackgroundEnabled, TimeSpan Interval, 
     public static MailSyncOptions Default { get; } = new(true, TimeSpan.FromMinutes(15), TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(45));
 }
 
+/// <summary>
+/// One lock per mail account, so a sync of an account runs one at a time (KF-37). Registered once
+/// per app and shared by every scope; each test builds its own, so parallel tests never share one.
+/// </summary>
+public sealed class MailSyncLocks
+{
+    private readonly ConcurrentDictionary<int, SemaphoreSlim> _locks = new();
+
+    public SemaphoreSlim For(int accountId) => _locks.GetOrAdd(accountId, _ => new SemaphoreSlim(1, 1));
+
+    public bool IsHeld(int accountId) => _locks.TryGetValue(accountId, out var gate) && gate.CurrentCount == 0;
+}
+
 public interface IMailSyncService
 {
     /// <summary>Syncs one account now. Throws <see cref="MailSyncBusyException"/> when a sync of it is already running.</summary>
@@ -37,17 +50,16 @@ public interface IMailSyncService
 public sealed class MailSyncService(
     IDbContextFactory<AppDbContext> dbFactory,
     GmailSyncProvider gmail,
+    MailSyncLocks locks,
     MailSyncOptions options,
     TimeProvider time,
     ILogger<MailSyncService> logger) : IMailSyncService
 {
-    private static readonly ConcurrentDictionary<int, SemaphoreSlim> Locks = new();
-
-    public bool IsRunning(int accountId) => Locks.TryGetValue(accountId, out var gate) && gate.CurrentCount == 0;
+    public bool IsRunning(int accountId) => locks.IsHeld(accountId);
 
     public async Task<MailSyncResult> SyncAccountAsync(int accountId, CancellationToken ct = default)
     {
-        var gate = Locks.GetOrAdd(accountId, _ => new SemaphoreSlim(1, 1));
+        var gate = locks.For(accountId);
         if (!await gate.WaitAsync(0, ct)) throw new MailSyncBusyException(accountId);
         try
         {
