@@ -53,6 +53,20 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+- 2026-12-19 15:40Z — **KF-41 (Files workspace) is open as draft PR #660, the top of the stack #654 to #660. Codex reviews are requested on all seven PRs.**
+  - **Head:** `cf4aed4` on `feat/kf-41-files-workspace`.
+  - **What it adds:**
+    - File locations: a server folder, Google Drive (REST, `drive` scope) and SharePoint/OneDrive (Graph, `Files.ReadWrite.All`, PKCE).
+    - Gathering of attachments (by content hash) and Google or Microsoft links from the project's mail and tasks.
+    - The viewer (`ProjectFileSourceResolver`), copies with Office or PDF export, uploads and task-folder links.
+    - 13 MCP tools, the `?view=files` view, and `ProjectFileSchema`.
+  - **Gate at `cf4aed4`:**
+    - Build with warnings as errors: 0 warnings.
+    - `dotnet test`: 2790/2790.
+    - `npm run test:scripts`: 654 pass. The 32 others are all in `trial-report.test.mjs`, as on master here.
+    - `npm run test:ui`: 75/75.
+  - **Not verified live:** Drive, SharePoint and OneDrive.
+  - **Codex:** the reviews of #654 to #659 found 29 items, 4 of them P1. They are being fixed branch by branch from #654 up, each merged into the branches above.
 - 2026-12-19 15:18Z — **KF-42 (file viewers) is open as draft PR #659, built on #658.**
   - **Head:** `4f096fd` on `feat/kf-42-file-viewers`. A helper built it on master; the lead moved it onto KF-39.
   - **What it adds:**
