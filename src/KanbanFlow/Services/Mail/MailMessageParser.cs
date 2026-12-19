@@ -25,11 +25,15 @@ public sealed record ParsedMail(
     string? HtmlBody,
     IReadOnlyList<ParsedMailAttachment> Attachments,
     string? CalendarText,
-    string? FromHeader = null)
+    string? FromHeader = null,
+    IReadOnlyList<ParsedMailAddress>? Bcc = null)
 {
-    /// <summary>Every sender and recipient address, lower case and distinct.</summary>
+    /// <summary>
+    /// Every sender and recipient address, lower case and distinct. Bcc is included when the email
+    /// carries it (the sender's own copy of sent mail), so participant rules match it too.
+    /// </summary>
     public IEnumerable<string> ParticipantAddresses =>
-        new[] { From }.OfType<ParsedMailAddress>().Concat(To).Concat(Cc)
+        new[] { From }.OfType<ParsedMailAddress>().Concat(To).Concat(Cc).Concat(Bcc ?? [])
             .Select(a => a.Address).Distinct(StringComparer.OrdinalIgnoreCase);
 }
 
@@ -108,7 +112,8 @@ public static partial class MailMessageParser
             string.IsNullOrWhiteSpace(html) ? null : html,
             attachments,
             calendar,
-            message.Headers[HeaderId.From]);
+            message.Headers[HeaderId.From],
+            message.Bcc.Mailboxes.Select(ToAddress).ToList());
     }
 
     /// <summary>A Message-ID without angle brackets or surrounding space; null when blank.</summary>

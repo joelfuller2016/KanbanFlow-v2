@@ -21,6 +21,12 @@ public interface IMailSyncService
     /// <summary>Syncs every connected account that has an enabled project binding and is due. Returns the number of new emails.</summary>
     Task<int> SyncDueAccountsAsync(CancellationToken ct = default);
 
+    /// <summary>
+    /// Syncs every due account and the accounts in <paramref name="active"/>, those that received mail
+    /// in the previous pass. On return <paramref name="active"/> holds the accounts that downloaded mail now.
+    /// </summary>
+    Task<int> SyncDueAccountsAsync(ISet<int> active, CancellationToken ct = default);
+
     bool IsRunning(int accountId);
 }
 
@@ -88,16 +94,21 @@ public sealed class MailSyncService(
         }
     }
 
-    public async Task<int> SyncDueAccountsAsync(CancellationToken ct = default)
+    public Task<int> SyncDueAccountsAsync(CancellationToken ct = default) => SyncDueAccountsAsync(new HashSet<int>(), ct);
+
+    public async Task<int> SyncDueAccountsAsync(ISet<int> active, CancellationToken ct = default)
     {
+        ArgumentNullException.ThrowIfNull(active);
         var dueBefore = time.GetUtcNow().UtcDateTime - options.Interval;
+        var burst = active.ToList();
+        active.Clear();
         List<int> due;
         await using (var db = await dbFactory.CreateDbContextAsync(ct))
         {
             due = await db.MailAccounts.AsNoTracking()
                 .Where(a => a.Provider == MailProvider.Gmail && a.ProtectedCredential != null
                     && a.ProjectBindings.Any(b => b.SyncEnabled)
-                    && (a.LastSyncedAtUtc == null || a.LastSyncedAtUtc < dueBefore))
+                    && (a.LastSyncedAtUtc == null || a.LastSyncedAtUtc < dueBefore || burst.Contains(a.Id)))
                 .OrderBy(a => a.LastSyncedAtUtc)
                 .Select(a => a.Id)
                 .ToListAsync(ct);
@@ -108,7 +119,9 @@ public sealed class MailSyncService(
             ct.ThrowIfCancellationRequested();
             try
             {
-                downloaded += (await SyncAccountAsync(accountId, ct)).Downloaded;
+                var result = await SyncAccountAsync(accountId, ct);
+                downloaded += result.Downloaded;
+                if (result.Downloaded > 0) active.Add(accountId);
             }
             catch (MailSyncBusyException)
             {
