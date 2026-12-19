@@ -9,6 +9,7 @@ using KanbanFlow.Services;
 using KanbanFlow.Services.Exports;
 using KanbanFlow.Services.ExternalSync;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -565,6 +566,54 @@ public sealed class SystemMapIntegrationTests
             """));
         Assert.Equal("overview", withOverview.MainViewKey);
         Assert.Equal("dbmigration", withOverview.SecondaryViewKey);
+    }
+
+    [Fact]
+    public async Task TaskPanel_ChoosingTheLinkedNodeAgain_KeepsIdentifiersThatContainColons()
+    {
+        // View slugs and node ids may contain ':' (TryNormalizeMapIdentifier allows [A-Za-z0-9._:-]).
+        using var factory = new SqliteTestFactory();
+        int taskId;
+        await using (var db = factory.CreateDbContext())
+        {
+            var seeded = new TaskItem
+            {
+                Name = "Linked task",
+                Feature = new Feature { Name = "F", Project = new Project { Name = "P" } },
+                SystemMapViewSlug = "env:",
+                SystemMapNodeId = "db"
+            };
+            db.Tasks.Add(seeded);
+            await db.SaveChangesAsync();
+            taskId = seeded.Id;
+        }
+
+        const System.Reflection.BindingFlags privateMembers = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        await using var panel = new KanbanFlow.Components.Shared.TaskDetailPanel();
+        typeof(KanbanFlow.Components.Shared.TaskDetailPanel).GetProperty("TaskSvc", privateMembers)!.SetValue(panel, new TaskService(factory));
+        TaskItem loaded;
+        await using (var db = factory.CreateDbContext())
+            loaded = await db.Tasks.AsNoTracking().SingleAsync(t => t.Id == taskId);
+        ParameterView.FromDictionary(new Dictionary<string, object?> { ["Task"] = loaded }).SetParameterProperties(panel);
+        // "env" / ":db" is what a split at the first "::" of "env:::db" would produce.
+        typeof(KanbanFlow.Components.Shared.TaskDetailPanel).GetField("studioCatalog", privateMembers)!.SetValue(panel,
+            new StudioCatalogResult(true, "sys", "System", "env:",
+            [
+                new StudioNodeOption("env:", "Environments", "db", "Database", "", "z1", "Store", "Live"),
+                new StudioNodeOption("env", "Environment", ":db", "Decoy", "", "z1", "Store", "Live")
+            ], null));
+
+        // The dropdown renders the linked node as selected; choosing that option again keeps the same link.
+        var selected = (string)typeof(KanbanFlow.Components.Shared.TaskDetailPanel)
+            .GetProperty("SelectedSystemMapCompositeKey", privateMembers)!.GetValue(panel)!;
+        Assert.False(string.IsNullOrEmpty(selected));
+        await (Task)typeof(KanbanFlow.Components.Shared.TaskDetailPanel)
+            .GetMethod("OnSystemMapSelectChanged", privateMembers)!.Invoke(panel, [new ChangeEventArgs { Value = selected }])!;
+
+        await using var verify = factory.CreateDbContext();
+        var stored = await verify.Tasks.AsNoTracking().SingleAsync(t => t.Id == taskId);
+        Assert.Equal("env:", stored.SystemMapViewSlug);
+        Assert.Equal("db", stored.SystemMapNodeId);
     }
 
     [Fact]

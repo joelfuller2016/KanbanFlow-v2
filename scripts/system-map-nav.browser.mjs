@@ -238,7 +238,7 @@ export async function verifySystemMapNavigationAndLinking(page, api, clickUntil)
       page.getByTestId("task-detail-details-body"),
     );
     await page.getByTestId("task-detail-system-map-select").waitFor({ state: "visible" });
-    await page.getByTestId("task-detail-system-map-select").selectOption("overview::api-svc");
+    await page.getByTestId("task-detail-system-map-select").selectOption("overview|api-svc");
     const linked = await waitForTaskSystemMap(api, task.id, "api-svc");
     assert.equal(linked.systemMapViewSlug, "overview");
 

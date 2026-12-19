@@ -420,7 +420,7 @@
                                             <optgroup label="@groupLabel">
                                                 @foreach (var opt in viewGroup)
                                                 {
-                                                    <option value="@($"{opt.ViewSlug}::{opt.NodeId}")">@opt.Title (@opt.NodeId)</option>
+                                                    <option value="@SystemMapOptionValue(opt.ViewSlug, opt.NodeId)">@opt.Title (@opt.NodeId)</option>
                                                 }
                                             </optgroup>
                                         }
@@ -1832,6 +1832,11 @@
     private bool sysMapSaving;
     private bool studioCatalogLoading;
     private StudioCatalogResult? studioCatalog;
+
+    // View slugs and node ids may contain ':' (SystemMapSourceHelper allows [A-Za-z0-9._:-]), so a
+    // dropdown option joins them with a character neither can contain and splits on it unambiguously.
+    private const char SystemMapOptionSeparator = '|';
+    private static string SystemMapOptionValue(string viewSlug, string nodeId) => $"{viewSlug}{SystemMapOptionSeparator}{nodeId}";
     private string? loadedCatalogSignature;
 
     private string SelectedSystemMapCompositeKey
@@ -1845,7 +1850,7 @@
                 string.Equals(n.NodeId, Task.SystemMapNodeId, StringComparison.Ordinal)
                 && (string.IsNullOrWhiteSpace(Task.SystemMapViewSlug)
                     || string.Equals(n.ViewSlug, Task.SystemMapViewSlug, StringComparison.Ordinal)));
-            return match is not null ? $"{match.ViewSlug}::{match.NodeId}" : string.Empty;
+            return match is not null ? SystemMapOptionValue(match.ViewSlug, match.NodeId) : string.Empty;
         }
     }
 
@@ -1909,9 +1914,9 @@
             return;
         }
 
-        var sep = raw.IndexOf("::", StringComparison.Ordinal);
+        var sep = raw.IndexOf(SystemMapOptionSeparator);
         var viewSlug = sep >= 0 ? raw[..sep] : string.Empty;
-        var nodeId = sep >= 0 ? raw[(sep + 2)..] : raw;
+        var nodeId = sep >= 0 ? raw[(sep + 1)..] : raw;
         sysMapViewInput = viewSlug;
         sysMapNodeInput = nodeId;
         await PersistSystemMapLinkAsync(viewSlug, nodeId);
