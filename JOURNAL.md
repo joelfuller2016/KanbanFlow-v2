@@ -26,6 +26,8 @@ These apply to all work in this repository. Each is the owner's instruction, wit
   report is at most 15 lines and ends with a `JOURNAL:` line, which the lead appends here. Details go in files,
   not messages.
 - **Merges into `master` are the owner's.** Agents open, update and review PRs, but never merge them.
+- **Review before working a PR (2026-12-19).** Always complete a code review and understand the PR's
+  requirements first. Work through the open PRs one at a time, building and testing throughout.
 - **Attribution.**
   - Commits end with exactly `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
   - PR descriptions end with exactly the one-line `🤖 Generated with [Claude Code](https://claude.com/claude-code)`
@@ -51,6 +53,8 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+- 2026-12-19 10:44Z — **Owner instruction: "Always complete a code review and understand the requirements of the PR. Then work through all the PRs one by one, running testing throughout."** Added to the standing instructions above.
+  - **Plan:** #652 (KF-34 readiness, head `f214bda70160de0c0ca7b27598968e15e48b9223`) first, then #653 (System Map, head `18abe66e36cc3bec81f5ac9a736b36b927aedd6d`). For each: map the stated requirements to code and tests, run a full code review, fix verified findings with regression tests on the PR branch, build `-warnaserror` and run `dotnet test` after each fix. Then check the two PRs against each other and re-run the master gate. No merges.
 - 2026-12-19 10:37Z — **Owner instruction "Fix the issue on the server" after the 10:23Z PR monitor run: build gate restored again, #652's 3 new Codex threads fixed.**
   - **Gate:** the 10:23Z run's SETUP still tries only the `dot.net` script, and `builds.dotnet.microsoft.com` is blocked, so it reported the gate down and merged nothing. Restored on this host with `apt-get install -y dotnet-sdk-10.0` (10.0.116). That does not carry over to a new container: the routine's SETUP line, or the environment's setup script, needs the apt fallback.
   - **Master `2421dcc1b72562a1644a5b738199df8ca010bf22`:** `dotnet build KanbanFlow.slnx -warnaserror` green, 0 warnings. `dotnet test` 2453/2455; the 2 failures are the known host-specific creation-time tests (`DbPathResolverTests.Resolution_CarriesTheCopySignature_WhenTheBoardWasRestoredFromASeed`, `AdminHealthEndpointTests.Health_ReportsDegraded_WhenTheBoardWasLastWrittenBeforeItWasCreated`).
