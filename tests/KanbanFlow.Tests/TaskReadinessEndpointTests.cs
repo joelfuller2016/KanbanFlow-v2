@@ -1126,4 +1126,203 @@ public sealed class TaskReadinessEndpointTests
         Assert.False(startOkErr);
         Assert.Equal("InProgress", startOkJson!.Value.GetProperty("status").GetString());
     }
+
+    // Spec rules from docs/TASK-READINESS.md that the tests above do not assert.
+
+    [Fact]
+    public async Task PatchPlan_WithMalformedExpectedSha256_Returns422_AndLeavesThePlanUntouched()
+    {
+        using var factory = new SqliteFileTestFactory();
+        await using var host = await ReadinessHost.StartAsync(factory);
+        var (_, featureId) = await CreateProjectAndFeatureAsync(host.Client, "Warn");
+        const string plan = "1. Add the endpoint (AC-1)";
+        var taskId = await CreateTaskAsync(host.Client, featureId, "Hash Task", plan: plan);
+        var currentHash = Sha256Hex(plan);
+
+        DateTime planUpdatedAtBefore;
+        using (var getBefore = await host.Client.GetAsync($"/api/tasks/{taskId}"))
+            planUpdatedAtBefore = (await ReadJsonAsync(getBefore)).GetProperty("planUpdatedAt").GetDateTime();
+
+        string[] malformedHashes =
+        [
+            "not-a-sha256",
+            currentHash[..63],     // one hex digit short
+            currentHash + "0",     // one hex digit too many
+            new string('g', 64),   // right length, not hexadecimal
+            ""
+        ];
+        foreach (var expectedSha256 in malformedHashes)
+        {
+            using var resp = await host.Client.PatchAsJsonAsync($"/api/tasks/{taskId}/plan", new
+            {
+                expectedSha256,
+                plan = "Overwritten plan",
+                actor = "tester"
+            });
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, resp.StatusCode);
+            Assert.Contains("ExpectedSha256", (await ReadJsonAsync(resp)).GetProperty("message").GetString());
+        }
+
+        using (var getAfter = await host.Client.GetAsync($"/api/tasks/{taskId}"))
+        {
+            var task = await ReadJsonAsync(getAfter);
+            Assert.Equal(plan, task.GetProperty("plan").GetString());
+            Assert.Equal(planUpdatedAtBefore, task.GetProperty("planUpdatedAt").GetDateTime());
+        }
+
+        // The same body with the well-formed current hash succeeds, so the 422s came from the hash alone.
+        using var accepted = await host.Client.PatchAsJsonAsync($"/api/tasks/{taskId}/plan", new
+        {
+            expectedSha256 = currentHash,
+            plan = "Overwritten plan",
+            actor = "tester"
+        });
+        Assert.Equal(HttpStatusCode.NoContent, accepted.StatusCode);
+    }
+
+    [Fact]
+    public async Task TaskContext_ReturnsImpactPlanAndApprovalFields_AndCriteriaNumberedBySortOrderWithPlanReferences()
+    {
+        using var factory = new SqliteFileTestFactory();
+        await using var host = await ReadinessHost.StartAsync(factory);
+        var (_, featureId) = await CreateProjectAndFeatureAsync(host.Client, "EnforceWithApproval");
+        const string impact = "Support staff stop re-keying orders; rollback is one config flag.";
+        const string plan = "1. Add the importer (AC-1)\n2. Backfill (AC-2)\n3. Verify totals (AC-3)";
+        var taskId = await CreateTaskAsync(host.Client, featureId, "Context Task", impact: impact, plan: plan, storyPoints: 5);
+
+        async Task<int> AddCriterionAsync(string text, int sortOrder, string? planReference)
+        {
+            using var resp = await host.Client.PostAsJsonAsync($"/api/tasks/{taskId}/acceptance-criteria", new { text, sortOrder, planReference });
+            Assert.Equal(HttpStatusCode.Created, resp.StatusCode);
+            return (await ReadJsonAsync(resp)).GetProperty("id").GetInt32();
+        }
+
+        // Added out of order: the AC-N codes must follow (SortOrder, Id), not insertion order.
+        var totalsId = await AddCriterionAsync("Totals match the ledger", sortOrder: 2, planReference: "Step 3");
+        var importerId = await AddCriterionAsync("Importer reads the CSV", sortOrder: 0, planReference: "Step 1");
+        var backfillId = await AddCriterionAsync("Backfill is idempotent", sortOrder: 1, planReference: null);
+
+        using (var approve = await host.Client.PostAsJsonAsync($"/api/tasks/{taskId}/plan/approve", new { actor = "Plan Reviewer" }))
+            Assert.Equal(HttpStatusCode.OK, approve.StatusCode);
+
+        TaskItem stored;
+        await using (var db = await factory.CreateDbContextAsync())
+            stored = await db.Tasks.AsNoTracking().SingleAsync(t => t.Id == taskId);
+        Assert.NotNull(stored.PlanUpdatedAt);
+        Assert.NotNull(stored.PlanApprovedAt);
+
+        using var contextResp = await host.Client.GetAsync($"/api/tasks/{taskId}/context");
+        Assert.Equal(HttpStatusCode.OK, contextResp.StatusCode);
+        var context = await ReadJsonAsync(contextResp);
+
+        var task = context.GetProperty("task");
+        Assert.Equal(impact, task.GetProperty("impact").GetString());
+        Assert.Equal(plan, task.GetProperty("plan").GetString());
+        Assert.Equal(stored.PlanUpdatedAt, task.GetProperty("planUpdatedAt").GetDateTime());
+        Assert.Equal("Plan Reviewer", task.GetProperty("planApprovedBy").GetString());
+        Assert.Equal(stored.PlanApprovedAt, task.GetProperty("planApprovedAt").GetDateTime());
+        Assert.True(context.GetProperty("readiness").GetProperty("isApproved").GetBoolean());
+
+        var criteria = context.GetProperty("acceptanceCriteria").EnumerateArray().ToList();
+        Assert.Equal(["AC-1", "AC-2", "AC-3"], criteria.Select(c => c.GetProperty("code").GetString()).ToList());
+        Assert.Equal([importerId, backfillId, totalsId], criteria.Select(c => c.GetProperty("id").GetInt32()).ToList());
+        Assert.Equal(["Step 1", null, "Step 3"], criteria.Select(c => c.GetProperty("planReference").GetString()).ToList());
+    }
+
+    [Fact]
+    public async Task NextTasks_EstimatedFilter_SplitsCandidatesByStoryPoints_AndEachCandidateCarriesStoryPointsAndReadiness()
+    {
+        using var factory = new SqliteFileTestFactory();
+        await using var host = await ReadinessHost.StartAsync(factory);
+        var (projectId, featureId) = await CreateProjectAndFeatureAsync(host.Client, "Enforce");
+
+        var readyId = await CreateTaskAsync(host.Client, featureId, "Sized and ready", impact: "Why", plan: "1. Do it (AC-1)", storyPoints: 5);
+        var sizedUnreadyId = await CreateTaskAsync(host.Client, featureId, "Sized but unready", storyPoints: 3);
+        var unsizedId = await CreateTaskAsync(host.Client, featureId, "Unsized", impact: "Why", plan: "1. Do it (AC-1)");
+        foreach (var id in new[] { readyId, unsizedId })
+        {
+            using var ac = await host.Client.PostAsJsonAsync($"/api/tasks/{id}/acceptance-criteria", new { text = "Works end to end" });
+            Assert.Equal(HttpStatusCode.Created, ac.StatusCode);
+        }
+
+        async Task<Dictionary<int, JsonElement>> NextTasksAsync(string query)
+        {
+            using var resp = await host.Client.GetAsync($"/api/projects/{projectId}/next-tasks{query}");
+            Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+            return (await ReadJsonAsync(resp)).GetProperty("recommendations").EnumerateArray()
+                .ToDictionary(r => r.GetProperty("id").GetInt32());
+        }
+
+        static List<string> Missing(JsonElement candidate) =>
+            candidate.GetProperty("readiness").GetProperty("missing").EnumerateArray().Select(e => e.GetString()!).ToList();
+
+        var estimated = await NextTasksAsync("?estimated=true");
+        Assert.Equal(new[] { readyId, sizedUnreadyId }.Order(), estimated.Keys.Order());
+        Assert.Equal(5, estimated[readyId].GetProperty("storyPoints").GetInt32());
+        Assert.True(estimated[readyId].GetProperty("readiness").GetProperty("isReady").GetBoolean());
+        Assert.Empty(Missing(estimated[readyId]));
+        Assert.Equal(3, estimated[sizedUnreadyId].GetProperty("storyPoints").GetInt32());
+        Assert.False(estimated[sizedUnreadyId].GetProperty("readiness").GetProperty("isReady").GetBoolean());
+        Assert.Equal(["impact", "plan", "acceptance_criteria"], Missing(estimated[sizedUnreadyId]));
+
+        var unestimated = await NextTasksAsync("?estimated=false");
+        var (onlyId, unsized) = Assert.Single(unestimated);
+        Assert.Equal(unsizedId, onlyId);
+        Assert.Equal(JsonValueKind.Null, unsized.GetProperty("storyPoints").ValueKind);
+        Assert.False(unsized.GetProperty("readiness").GetProperty("isReady").GetBoolean());
+        Assert.Equal(["effort"], Missing(unsized));
+
+        // Without the filter all three are candidates, and each still carries both fields.
+        var unfiltered = await NextTasksAsync("");
+        Assert.Equal(new[] { readyId, sizedUnreadyId, unsizedId }.Order(), unfiltered.Keys.Order());
+        Assert.All(unfiltered.Values, candidate =>
+        {
+            Assert.True(candidate.TryGetProperty("storyPoints", out _));
+            Assert.Equal(JsonValueKind.Object, candidate.GetProperty("readiness").ValueKind);
+        });
+    }
+
+    [Fact]
+    public async Task ExportPlan_WithoutReadinessFlags_ShowsSummaryUnlessPolicyIsOff_ImpactByDefault_AndPlansOnlyAtFullDetail()
+    {
+        using var factory = new SqliteFileTestFactory();
+        await using var host = await ReadinessHost.StartAsync(factory);
+
+        async Task<string> ExportAsync(int projectId, string detail)
+        {
+            // No impact, plans or readinessSummary parameter: only the defaults decide.
+            using var resp = await host.Client.GetAsync($"/api/projects/{projectId}/export-plan?format=html&detail={detail}");
+            Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+            return await resp.Content.ReadAsStringAsync();
+        }
+
+        // The active policy alone turns the summary on: the project's only task has no readiness metadata yet.
+        var (warnProjectId, warnFeatureId) = await CreateProjectAndFeatureAsync(host.Client, "Warn", "Warn Export Board");
+        await CreateTaskAsync(host.Client, warnFeatureId, "Plain task");
+        Assert.Contains("data-testid=\"report-readiness-summary\"", await ExportAsync(warnProjectId, "executive"));
+
+        // Under Off with no readiness metadata the default leaves the summary out.
+        var (offProjectId, offFeatureId) = await CreateProjectAndFeatureAsync(host.Client, "Off", "Off Export Board");
+        await CreateTaskAsync(host.Client, offFeatureId, "Plain task");
+        Assert.DoesNotContain("report-readiness-summary", await ExportAsync(offProjectId, "executive"));
+        Assert.DoesNotContain("report-readiness-summary", await ExportAsync(offProjectId, "full"));
+
+        var taskId = await CreateTaskAsync(
+            host.Client, warnFeatureId, "Documented task",
+            impact: "DefaultImpactMarker-5301", plan: "DefaultPlanMarker-5302", storyPoints: 5);
+
+        var executive = await ExportAsync(warnProjectId, "executive");
+        Assert.Contains("data-testid=\"report-readiness-summary\"", executive);
+        Assert.Contains($"data-testid=\"report-task-impact-{taskId}\"", executive);
+        Assert.Contains("DefaultImpactMarker-5301", executive);
+        Assert.DoesNotContain($"data-testid=\"report-task-plan-{taskId}\"", executive);
+        Assert.DoesNotContain("DefaultPlanMarker-5302", executive);
+
+        var full = await ExportAsync(warnProjectId, "full");
+        Assert.Contains("data-testid=\"report-readiness-summary\"", full);
+        Assert.Contains($"data-testid=\"report-task-impact-{taskId}\"", full);
+        Assert.Contains("DefaultImpactMarker-5301", full);
+        Assert.Contains($"data-testid=\"report-task-plan-{taskId}\"", full);
+        Assert.Contains("DefaultPlanMarker-5302", full);
+    }
 }

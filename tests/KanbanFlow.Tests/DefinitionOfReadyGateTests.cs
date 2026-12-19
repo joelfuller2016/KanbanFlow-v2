@@ -644,6 +644,227 @@ public sealed class DefinitionOfReadyGateTests
         }
     }
 
+    // Spec rules from docs/TASK-READINESS.md that the tests above do not assert.
+
+    [Fact]
+    public async Task ClearingThePlan_StampsPlanUpdatedAtForward_ThroughTheClearFlagAndTheOptimisticPatch()
+    {
+        using var f = new SqliteTestFactory();
+        const string plan = "1. Ship the importer (AC-1)";
+        var (_, _, clearFlagId) = await SeedTaskAsync(f, ReadinessPolicy.Warn, plan: plan);
+        var (_, _, patchId) = await SeedTaskAsync(f, ReadinessPolicy.Warn, plan: plan);
+
+        // Push the existing stamp into the past so "stamped on clear" cannot pass by keeping the old value.
+        var earlierStamp = DateTime.UtcNow.AddDays(-3);
+        await using (var db = await f.CreateDbContextAsync())
+        {
+            foreach (var task in await db.Tasks.Where(t => t.Id == clearFlagId || t.Id == patchId).ToListAsync())
+                task.PlanUpdatedAt = earlierStamp;
+            await db.SaveChangesAsync();
+        }
+        var svc = new TaskService(f);
+
+        var beforeClear = DateTime.UtcNow;
+        await svc.UpdateAsync(clearFlagId, new TaskUpdate(ClearPlan: true), "alice");
+        var planHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(plan)));
+        Assert.True(await svc.UpdatePlanIfCurrentAsync(patchId, planHash, "", "alice"));
+        var afterClear = DateTime.UtcNow;
+
+        await using var verifyDb = await f.CreateDbContextAsync();
+        foreach (var id in new[] { clearFlagId, patchId })
+        {
+            var cleared = await verifyDb.Tasks.AsNoTracking().SingleAsync(t => t.Id == id);
+            Assert.Null(cleared.Plan);
+            Assert.NotNull(cleared.PlanUpdatedAt);
+            var stamp = cleared.PlanUpdatedAt!.Value;
+            Assert.True(stamp > earlierStamp, $"Task {id}: PlanUpdatedAt {stamp:O} did not move past {earlierStamp:O}.");
+            Assert.InRange(stamp, beforeClear, afterClear);
+        }
+    }
+
+    [Theory]
+    [InlineData(ReadinessPolicy.Off)]
+    [InlineData(ReadinessPolicy.Warn)]
+    public async Task StartingAnUnreadyTodoTask_IsNeverRefused_UnderOffOrWarn_OnAnyServiceEntryPoint(ReadinessPolicy policy)
+    {
+        using var f = new SqliteTestFactory();
+        var (_, _, statusId) = await SeedTaskAsync(f, policy);
+        var (boardProjectId, _, boardId) = await SeedTaskAsync(f, policy);
+        var (_, _, updateId) = await SeedTaskAsync(f, policy);
+        var (_, featureId, assignId) = await SeedTaskAsync(f, policy);
+        foreach (var id in new[] { statusId, boardId, updateId, assignId })
+            Assert.Equal(["impact", "plan", "effort", "acceptance_criteria"], (await ReadinessAsync(f, id)).Missing);
+        var svc = new TaskService(f);
+
+        Assert.Equal(WorkStatus.InProgress, (await svc.ChangeStatusAsync(statusId, WorkStatus.InProgress, "alice")).Status);
+        Assert.Equal(WorkStatus.InProgress, (await svc.MoveOnBoardAsync(boardId, WorkStatus.InProgress, boardProjectId, 0, "alice")).Status);
+        Assert.Equal(WorkStatus.InProgress, (await svc.UpdateAsync(updateId, new TaskUpdate(Status: WorkStatus.InProgress), "alice")).Status);
+        Assert.Equal(WorkStatus.InProgress, (await svc.AssignAsync(assignId, "alice", "alice", claim: true, startWork: true)).Status);
+        var created = await svc.CreateAsync(new TaskCreate(featureId, "Immediate start", Status: WorkStatus.InProgress), "alice");
+
+        await using var db = await f.CreateDbContextAsync();
+        foreach (var id in new[] { statusId, boardId, updateId, assignId, created.Id })
+            Assert.Equal(WorkStatus.InProgress, (await db.Tasks.AsNoTracking().SingleAsync(t => t.Id == id)).Status);
+
+        // The starts went through as plain starts: no override was needed, so none was recorded.
+        Assert.Empty(await db.ActivityEvents.Where(e => e.EventType == "TaskStartOverridden").ToListAsync());
+        Assert.Empty(await db.TaskComments.Where(c => c.Type == CommentType.Verification).ToListAsync());
+    }
+
+    [Theory]
+    [InlineData(ReadinessPolicy.Enforce)]
+    [InlineData(ReadinessPolicy.EnforceWithApproval)]
+    public async Task UnreadyInProgressTasks_ReorderWithinInProgressAndMoveToReview_WithoutRefusal_UnderEnforcingPolicies(ReadinessPolicy policy)
+    {
+        using var f = new SqliteTestFactory();
+        int projectId, firstId, secondId, thirdId;
+        await using (var db = await f.CreateDbContextAsync())
+        {
+            var project = new Project { Name = "Enforced Board", ReadinessPolicy = policy };
+            var feature = new Feature { Name = "Feature 1", Project = project };
+
+            // Work already in progress (started before the policy was tightened) with no readiness fields at all.
+            var first = new TaskItem { Name = "First", Feature = feature, Status = WorkStatus.InProgress, SortOrder = 1 };
+            var second = new TaskItem { Name = "Second", Feature = feature, Status = WorkStatus.InProgress, SortOrder = 2 };
+            var third = new TaskItem { Name = "Third", Feature = feature, Status = WorkStatus.InProgress, SortOrder = 3 };
+            db.AddRange(first, second, third);
+            await db.SaveChangesAsync();
+            (projectId, firstId, secondId, thirdId) = (project.Id, first.Id, second.Id, third.Id);
+        }
+        foreach (var id in new[] { firstId, secondId, thirdId })
+            Assert.False((await ReadinessAsync(f, id)).IsReady);
+        var svc = new TaskService(f);
+
+        // Board drag within the InProgress column: Third moves above First.
+        Assert.Equal(WorkStatus.InProgress, (await svc.MoveOnBoardAsync(thirdId, WorkStatus.InProgress, projectId, firstId, "alice")).Status);
+        await using (var db = await f.CreateDbContextAsync())
+        {
+            var column = TaskOrdering.Order(await db.Tasks.AsNoTracking().Where(t => t.Status == WorkStatus.InProgress).ToListAsync())
+                .Select(t => t.Id)
+                .ToList();
+            Assert.Equal([thirdId, firstId, secondId], column);
+        }
+
+        // InProgress -> Review through the status dropdown, a board drag and a field update.
+        Assert.Equal(WorkStatus.Review, (await svc.ChangeStatusAsync(firstId, WorkStatus.Review, "alice")).Status);
+        Assert.Equal(WorkStatus.Review, (await svc.MoveOnBoardAsync(secondId, WorkStatus.Review, projectId, 0, "alice")).Status);
+        Assert.Equal(WorkStatus.Review, (await svc.UpdateAsync(thirdId, new TaskUpdate(Status: WorkStatus.Review), "alice")).Status);
+
+        await using var verifyDb = await f.CreateDbContextAsync();
+        Assert.All(await verifyDb.Tasks.AsNoTracking().ToListAsync(), t => Assert.Equal(WorkStatus.Review, t.Status));
+        Assert.Empty(await verifyDb.ActivityEvents.Where(e => e.EventType == "TaskStartOverridden").ToListAsync());
+    }
+
+    [Fact]
+    public async Task ApprovePlan_RejectsAnApproverOver100Characters_AndAPlanThatIsNowEmpty_WithoutStampingApproval()
+    {
+        using var f = new SqliteTestFactory();
+        var (_, _, taskId) = await SeedTaskAsync(
+            f, ReadinessPolicy.EnforceWithApproval,
+            impact: "Unblocks onboarding", plan: "1. Build the form (AC-1)", storyPoints: 5, criteriaCount: 1);
+        var svc = new TaskService(f);
+
+        async Task AssertNotApprovedAsync(int expectedApprovalEvents)
+        {
+            await using var db = await f.CreateDbContextAsync();
+            var task = await db.Tasks.AsNoTracking().SingleAsync(t => t.Id == taskId);
+            Assert.Null(task.PlanApprovedBy);
+            Assert.Null(task.PlanApprovedAt);
+            Assert.Equal(expectedApprovalEvents, await db.ActivityEvents.CountAsync(e => e.EntityId == taskId && e.EventType == "TaskPlanApproved"));
+        }
+
+        var tooLong = await Assert.ThrowsAsync<ValidationException>(() => svc.ApprovePlanAsync(taskId, new string('r', 101)));
+        Assert.Contains("100", tooLong.Message);
+        await AssertNotApprovedAsync(expectedApprovalEvents: 0);
+
+        // 100 characters is the documented limit, and the plan itself is approvable.
+        var approver = new string('r', 100);
+        var approved = await svc.ApprovePlanAsync(taskId, approver);
+        Assert.Equal(approver, approved.PlanApprovedBy);
+        Assert.NotNull(approved.PlanApprovedAt);
+
+        // Once the plan is cleared there is nothing to approve.
+        await svc.UpdateAsync(taskId, new TaskUpdate(ClearPlan: true), "alice");
+        var emptyPlan = await Assert.ThrowsAsync<ValidationException>(() => svc.ApprovePlanAsync(taskId, "Reviewer"));
+        Assert.Contains("empty plan", emptyPlan.Message);
+        await AssertNotApprovedAsync(expectedApprovalEvents: 1);
+    }
+
+    [Fact]
+    public async Task ClearingImpactOrStoryPoints_ClearsAnExistingPlanApproval()
+    {
+        using var f = new SqliteTestFactory();
+        var (_, _, taskId) = await SeedTaskAsync(
+            f, ReadinessPolicy.EnforceWithApproval,
+            impact: "Unblocks onboarding", plan: "1. Build the form (AC-1)", storyPoints: 5, criteriaCount: 1);
+        var svc = new TaskService(f);
+
+        async Task<TaskItem> ReloadAsync()
+        {
+            await using var db = await f.CreateDbContextAsync();
+            return await db.Tasks.AsNoTracking().SingleAsync(t => t.Id == taskId);
+        }
+
+        await svc.ApprovePlanAsync(taskId, "Reviewer");
+        Assert.True((await ReadinessAsync(f, taskId)).IsApproved);
+        await svc.UpdateAsync(taskId, new TaskUpdate(ClearImpact: true), "alice");
+        var afterImpactCleared = await ReloadAsync();
+        Assert.Null(afterImpactCleared.Impact);
+        Assert.Null(afterImpactCleared.PlanApprovedBy);
+        Assert.Null(afterImpactCleared.PlanApprovedAt);
+        Assert.False((await ReadinessAsync(f, taskId)).IsApproved);
+
+        await svc.ApprovePlanAsync(taskId, "Reviewer");
+        Assert.True((await ReadinessAsync(f, taskId)).IsApproved);
+        await svc.UpdateAsync(taskId, new TaskUpdate(ClearStoryPoints: true), "alice");
+        var afterPointsCleared = await ReloadAsync();
+        Assert.Null(afterPointsCleared.StoryPoints);
+        Assert.Null(afterPointsCleared.PlanApprovedBy);
+        Assert.Null(afterPointsCleared.PlanApprovedAt);
+        Assert.False((await ReadinessAsync(f, taskId)).IsApproved);
+    }
+
+    [Fact]
+    public async Task PlanApproval_SurvivesComments_ClaimAndRelease_TaskSortOrder_AndCriterionCompletionToggles()
+    {
+        using var f = new SqliteTestFactory();
+        var (_, _, taskId) = await SeedTaskAsync(
+            f, ReadinessPolicy.EnforceWithApproval,
+            impact: "Unblocks onboarding", plan: "1. Build the form (AC-1)", storyPoints: 5, criteriaCount: 1);
+        var svc = new TaskService(f);
+        var approvedAt = (await svc.ApprovePlanAsync(taskId, "Reviewer")).PlanApprovedAt;
+        Assert.NotNull(approvedAt);
+
+        async Task AssertApprovalKeptAsync(string afterWhat)
+        {
+            await using var db = await f.CreateDbContextAsync();
+            var task = await db.Tasks.AsNoTracking().SingleAsync(t => t.Id == taskId);
+            Assert.Equal("Reviewer", task.PlanApprovedBy);
+            Assert.Equal(approvedAt, task.PlanApprovedAt);
+            Assert.True((await ReadinessAsync(f, taskId)).IsApproved, $"Plan approval was lost after {afterWhat}.");
+        }
+
+        await svc.AddCommentAsync(taskId, "Looks right to me", "bob", CommentType.Comment, "bob");
+        await svc.AddCommentAsync(taskId, "Verified on staging", "qa", CommentType.Verification, "qa");
+        await AssertApprovalKeptAsync("adding comments");
+
+        Assert.Equal("alice", (await svc.ClaimAsync(taskId, "alice")).ClaimedBy);
+        await AssertApprovalKeptAsync("claiming");
+        Assert.Null((await svc.ReleaseAsync(taskId, "alice")).ClaimedBy);
+        await AssertApprovalKeptAsync("releasing");
+
+        Assert.Equal(42.5, (await svc.UpdateAsync(taskId, new TaskUpdate(SortOrder: 42.5), "alice")).SortOrder);
+        await AssertApprovalKeptAsync("changing the task's SortOrder");
+
+        int criterionId;
+        await using (var db = await f.CreateDbContextAsync())
+            criterionId = await db.AcceptanceCriteria.Where(c => c.TaskItemId == taskId).Select(c => c.Id).SingleAsync();
+        Assert.True((await svc.UpdateAcceptanceCriterionAsync(taskId, criterionId, completed: true, actor: "alice")).Completed);
+        await AssertApprovalKeptAsync("ticking a criterion");
+        Assert.False((await svc.UpdateAcceptanceCriterionAsync(taskId, criterionId, completed: false, actor: "alice")).Completed);
+        await AssertApprovalKeptAsync("reopening a criterion");
+    }
+
     private sealed class FakeTrackerClient(ProjectSyncProvider provider, IReadOnlyList<RemoteWorkItem> items) : IExternalTrackerClient
     {
         public ProjectSyncProvider Provider { get; } = provider;
