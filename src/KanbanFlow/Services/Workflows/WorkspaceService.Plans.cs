@@ -106,6 +106,9 @@ public sealed partial class WorkspaceService
                         ? previousDraft.Plan
                         : (!string.IsNullOrWhiteSpace(previousDraft.FileReferences) ? $"### Files & Scope\n{previousDraft.FileReferences.Trim()}" : null));
 
+                // Criterion plan references are board-owned: each one moves to the recreated criterion
+                // with the same text (in order, for repeated texts).
+                var previousPlanReferences = new Dictionary<string, Queue<string?>>(StringComparer.Ordinal);
                 if (item is null)
                 {
                     var task = await TaskService.CreateInContextAsync(db,
@@ -127,12 +130,30 @@ public sealed partial class WorkspaceService
                 else
                 {
                     item.SpecificationVersion++;
+                    foreach (var criterion in item.Task.AcceptanceCriteria.OrderBy(c => c.SortOrder).ThenBy(c => c.Id))
+                    {
+                        var text = criterion.Text.Trim();
+                        if (!previousPlanReferences.TryGetValue(text, out var references))
+                            previousPlanReferences[text] = references = new Queue<string?>();
+                        references.Enqueue(criterion.PlanReference);
+                    }
                     db.AcceptanceCriteria.RemoveRange(item.Task.AcceptanceCriteria);
                     item.Task.AcceptanceCriteria.Clear();
                 }
                 item.Plan = plan;
                 item.SpecificationHash = hash;
                 item.SpecificationJson = JsonSerializer.Serialize(draft);
+
+                // Impact, Plan and StoryPoints are board-owned once published; the draft only seeds them.
+                // A revised draft replaces one only while the board still holds what the previous
+                // publication wrote (or nothing), so edits made on the board survive a republish.
+                var board = item.Task;
+                var previousImpact = previousDraft is { Impact: { } draftImpact } && !string.IsNullOrWhiteSpace(draftImpact)
+                    ? draftImpact.Trim()
+                    : null;
+                var applyImpact = previousDraft is null || board.Impact is null || board.Impact == previousImpact;
+                var applyPlan = previousDraft is null || board.Plan is null || board.Plan == previousSeedPlan;
+                var applyStoryPoints = previousDraft is null || board.StoryPoints is null || board.StoryPoints == previousDraft.StoryPoints;
                 await TaskService.UpdateInContextAsync(db, item.Task.Id,
                     new TaskUpdate(
                         draft.Title,
@@ -141,17 +162,26 @@ public sealed partial class WorkspaceService
                         draft.Priority,
                         draft.Assignee,
                         index,
-                        StoryPoints: draft.StoryPoints,
-                        ClearStoryPoints: previousDraft?.StoryPoints is not null && draft.StoryPoints is null,
-                        Impact: draft.Impact,
-                        ClearImpact: previousDraft?.Impact is not null && draft.Impact is null,
-                        Plan: seedPlan,
-                        ClearPlan: previousSeedPlan is not null && seedPlan is null),
+                        StoryPoints: applyStoryPoints ? draft.StoryPoints : null,
+                        ClearStoryPoints: applyStoryPoints && previousDraft?.StoryPoints is not null && draft.StoryPoints is null,
+                        Impact: applyImpact ? draft.Impact : null,
+                        ClearImpact: applyImpact && previousDraft?.Impact is not null && draft.Impact is null,
+                        Plan: applyPlan ? seedPlan : null,
+                        ClearPlan: applyPlan && previousSeedPlan is not null && seedPlan is null),
                     actor, ct);
                 item.Task.PlanApprovedBy = null;
                 item.Task.PlanApprovedAt = null;
                 item.Task.AcceptanceCriteria.AddRange(draft.Acceptance.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
-                    .Select((text, order) => new AcceptanceCriterion { Text = text, SortOrder = order, CreatedAt = Now, UpdatedAt = Now }));
+                    .Select((text, order) => new AcceptanceCriterion
+                    {
+                        Text = text,
+                        SortOrder = order,
+                        PlanReference = previousPlanReferences.TryGetValue(text, out var references) && references.Count > 0
+                            ? references.Dequeue()
+                            : null,
+                        CreatedAt = Now,
+                        UpdatedAt = Now
+                    }));
                 changed.Add((item, previousDependencies.Except(draft.Dependencies).ToArray(),
                     draft.Dependencies.Where(dependency => !previousDependencies.Contains(dependency) || !mappedDraftIds.Contains(dependency)).ToArray()));
             }

@@ -151,7 +151,7 @@ Supplying a non-blank `overrideReason` (`<= 1000` chars) bypasses the refusal at
 
 ### Request Workflows & Project Plan Exports
 
-- **Request Workflows (`RequestPlanEditor` & `WorkspaceService.Plans`):** `TaskDraft` preserves optional `Impact`, `Plan`, and `StoryPoints` across `save_plan` and `publish_plan` into created/updated board tasks (falling back to `### Files & Scope` from `FileReferences` when `draft.Plan` is empty).
+- **Request Workflows (`RequestPlanEditor` & `WorkspaceService.Plans`):** `TaskDraft` preserves optional `Impact`, `Plan`, and `StoryPoints` across `save_plan` and `publish_plan` into created/updated board tasks (falling back to `### Files & Scope` from `FileReferences` when `draft.Plan` is empty). Once published, these fields are board-owned: republishing a revised draft replaces one only while the board still holds the value the previous publication wrote (or none), and recreated acceptance criteria keep the `PlanReference` of the previous criterion with the same text.
 - **Executive & Full Plan Exports (`GET /api/projects/{id}/export-plan` & `ExportPlanModal`):**
   - Renders a project-level **Readiness & Planning Coverage** summary (`readinessSummary=true` by default whenever readiness policy is active or tasks carry readiness metadata).
   - Includes task **Impact & Value** (`impact=true` by default) in executive and full reports, **`Implementation Plan`** (`plans=true` defaults `false` in `detail=executive`, `true` in `detail=full`), per-task `Readiness` + `Effort` line, and `[PlanReference]` tags beside **`AC-N`** criteria.
