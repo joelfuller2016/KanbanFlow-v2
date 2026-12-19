@@ -53,6 +53,21 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+- 2026-12-19 19:12Z — **Owner instruction: every project gets its organization (company) from a dropdown, every MCP tool that creates or edits a project can set it, agents can see which projects belong to which organization, Home filters by organization, and the database update keeps all data. KF-44 is open as draft PR #661.**
+  - **Head:** `42ef9c6a7e5e842028e61cd1a59c7d5af4c329d5` on `feat/kf-44-project-organizations` (feature `dac0d0254463f420932f2f8266ee1893e06d46bb`, docs `42ef9c6a7e5e842028e61cd1a59c7d5af4c329d5`).
+  - **What it adds:**
+    - An `Organizations` table and `Projects.OrganizationId`, added by the additive `OrganizationSchema` startup patcher. It links projects from their company names; `Company` stays as the organization's name, so master runs on the patched database and clients that read `company` keep working.
+    - REST `/api/organizations`; project create and update take `organizationId`, `organizationName` and `clearOrganization`.
+    - MCP, native and stdio: `list_organizations`, `create_organization`, `update_organization`, `delete_organization`, plus organization fields on the project tools.
+    - An Organization dropdown in New Project, Edit Project and quick settings; Home groups and filters by organization.
+  - **Gates:**
+    - `scripts/verify.ps1`: 0 warnings, 2465/2465.
+    - Stdio MCP: 40/40. The other script tests: 412/412 across 21 files; `trial-report.test.mjs` hangs on this PC, as on master.
+    - `home-company-cards` PASS; `npm run test:ui` 68/68.
+  - **Data check** on a copy of the newest TDesk backup (2026-12-16, 63.5 MB): master, KF-44, master, a master company edit, then KF-44 again. All 36 tables and 11,209 rows were kept, and master served the patched database unchanged. The copy was deleted.
+  - **Board and review:** card #966 (KF-44) in Review with a Verification comment; `@codex review` requested (issue comment 7873087181).
+  - **Live:** `f948081`, 13 projects, per `kanbanflow-deploy -Check` at 19:07Z. Not deployed.
+  - **Next:** the owner's review, UI test and merge; a deploy only on the owner's yes.
 - 2026-12-19 18:09Z — **Codex's fourth review: #654 and #655 clean; the P1 on #660 and two of its P2s are fixed; five P2s on #656, #657 and #658 are left open for the owner.**
   - **#660 KF-41** `e48af51337cbdea03099fa8d80350020dc8a9664`: folder listings read every page and fail clearly when they cannot complete (P1); the viewer falls back to the source's name and type when a cloud copy is gone; an attachment whose copy location's sign-in lapsed is read from the email. `scripts/verify.ps1` 2859/2859, 0 warnings; the Files and file viewer browser scenarios passed. Comment 7872128760 asks for a fifth review.
   - **Open, not fixed (P2):** #656 KF-40: a postponement batch lost on an insert conflict; postponed work on a summary that used up its attempts; a person's link decision between the AI's check and its write. #657 KF-43: folder labels when a known message moves between folders. #658 KF-39: a company split that keeps a subdomain.
