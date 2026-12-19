@@ -10,6 +10,14 @@ namespace KanbanFlow.Services.Mail;
 
 public sealed record MailParticipantView(string? Name, string Address);
 
+/// <summary>
+/// How an email stands in one project (KF-38): <c>Verified</c>, <c>Suggested</c>, <c>None</c> or
+/// <c>Rejected</c>; the source of that state (<c>User</c>, <c>Rule</c>, <c>Thread</c>, <c>Ai</c>,
+/// <c>Tie</c>); and the tasks it is linked to.
+/// </summary>
+public sealed record MailLinkInfo(string State, string? Source, double? Confidence, string? Evidence, IReadOnlyList<int> TaskIds,
+    IReadOnlyList<int> LinkIds);
+
 public sealed record MailMessageSummary(
     int Id,
     int? ConversationId,
@@ -25,7 +33,8 @@ public sealed record MailMessageSummary(
     string? ActorName,
     string? ActorAddress,
     string? ActorVia,
-    IReadOnlyList<int> AccountIds);
+    IReadOnlyList<int> AccountIds,
+    MailLinkInfo? Link = null);
 
 public sealed record MailAttachmentView(int Id, string FileName, string? ContentType, long Size, bool IsInline, string? ContentId, string DownloadUrl);
 
@@ -57,7 +66,21 @@ public sealed record MailConversationPage(IReadOnlyList<MailConversationSummary>
 public sealed record MailConversationDetail(int Id, string Subject, DateTime FirstMessageAt, DateTime LastMessageAt, int MessageCount,
     IReadOnlyList<MailMessageSummary> Messages);
 
+/// <summary>One email on the project timeline.</summary>
+public sealed record MailTimelinePoint(int MessageId, DateTime SentAt, string Direction, string Kind, string? FromName, string? FromAddress);
+
+/// <summary>One conversation on the project timeline: its span and its emails.</summary>
+public sealed record MailTimelineRow(int ConversationId, string Subject, DateTime FirstMessageAt, DateTime LastMessageAt,
+    IReadOnlyList<MailTimelinePoint> Points);
+
+public sealed record MailTimeline(IReadOnlyList<MailTimelineRow> Rows, int TotalConversations, DateTime? From, DateTime? To);
+
 /// <summary>Filters for a project's mail. Every filter is optional.</summary>
+/// <param name="Scope"><c>project</c> (default): the project's mail. <c>all</c>: every email in the project's accounts.</param>
+/// <param name="LinkState"><c>verified</c>, <c>suggested</c>, <c>unlinked</c> or <c>rejected</c>.</param>
+/// <param name="Participant">An address, or <c>@domain</c>, among the sender and recipients.</param>
+/// <param name="WaitingOnReply">Only emails that are the latest in their conversation, received, and not a notice.</param>
+/// <param name="TaskId">Only emails linked to this task, directly or through their conversation.</param>
 public sealed record MailMessageQuery(
     int? Limit = null,
     string? Cursor = null,
@@ -67,31 +90,44 @@ public sealed record MailMessageQuery(
     int? AccountId = null,
     string? Search = null,
     DateTime? SentFrom = null,
-    DateTime? SentTo = null);
+    DateTime? SentTo = null,
+    string? Scope = null,
+    string? LinkState = null,
+    string? Participant = null,
+    bool? WaitingOnReply = null,
+    bool? HasAttachments = null,
+    int? TaskId = null);
 
 public interface IMailQueryService
 {
-    /// <summary>The project's mail: emails from its bound accounts that pass each binding's filters, newest first.</summary>
+    /// <summary>A project's mail, newest first: the Project list by default, or All mail with <c>Scope = "all"</c>.</summary>
     Task<MailMessagePage> ListProjectMessagesAsync(int projectId, MailMessageQuery query, CancellationToken ct = default);
 
-    /// <summary>The conversations that hold at least one of the project's emails, most recent first.</summary>
-    Task<MailConversationPage> ListProjectConversationsAsync(int projectId, int? limit, string? cursor, CancellationToken ct = default);
+    /// <summary>The conversations holding a project's emails (Project or All mail), most recent first.</summary>
+    Task<MailConversationPage> ListProjectConversationsAsync(int projectId, int? limit, string? cursor, CancellationToken ct = default,
+        string? scope = null, MailMessageQuery? filters = null);
 
-    Task<MailMessageDetail> GetMessageAsync(int messageId, CancellationToken ct = default);
+    Task<MailMessageDetail> GetMessageAsync(int messageId, CancellationToken ct = default, int? projectId = null);
 
-    /// <summary>A conversation's emails in date order. With a project id, only that project's emails are listed.</summary>
-    Task<MailConversationDetail> GetConversationAsync(int conversationId, int? projectId, CancellationToken ct = default);
+    /// <summary>A conversation's emails in date order. With a project id, only that project's emails (or its All mail, by scope).</summary>
+    Task<MailConversationDetail> GetConversationAsync(int conversationId, int? projectId, CancellationToken ct = default, string? scope = null);
 
-    /// <summary>The stored original source of an email.</summary>
+    /// <summary>The emails linked to a task, directly or through their conversation, newest first.</summary>
+    Task<IReadOnlyList<MailMessageSummary>> ListTaskMessagesAsync(int taskId, CancellationToken ct = default);
+
+    /// <summary>The project timeline: one row per conversation, most recent first, at most <paramref name="limit"/> rows.</summary>
+    Task<MailTimeline> GetProjectTimelineAsync(int projectId, string? scope, int? limit, CancellationToken ct = default, MailMessageQuery? filters = null);
+
+    /// <summary>The addresses that appear most in a project's mail, for the people filter.</summary>
+    Task<IReadOnlyList<(MailParticipantView Participant, int Count)>> ListProjectParticipantsAsync(int projectId, string? scope, int limit,
+        CancellationToken ct = default);
+
     Task<(string FileName, string Path)> GetRawFileAsync(int messageId, CancellationToken ct = default);
 
     Task<(MailAttachment Attachment, string Path)> GetAttachmentFileAsync(int messageId, int attachmentId, CancellationToken ct = default);
-
-    /// <summary>The predicate for "this email belongs to the project", from the project's bindings.</summary>
-    Task<Expression<Func<MailMessage, bool>>?> ProjectMembershipAsync(AppDbContext db, int projectId, CancellationToken ct = default);
 }
 
-/// <summary>Reads mail for the REST API, MCP and the UI (KF-37). Membership is computed in SQL from the bindings.</summary>
+/// <summary>Reads mail for the REST API, MCP and the UI (KF-37, KF-38). The lists are computed in SQL from <see cref="MailProjectScope"/>.</summary>
 public sealed class MailQueryService(IDbContextFactory<AppDbContext> dbFactory, MailStorage storage) : IMailQueryService
 {
     public const int DefaultLimit = 50;
@@ -102,12 +138,32 @@ public sealed class MailQueryService(IDbContextFactory<AppDbContext> dbFactory, 
     {
         ArgumentNullException.ThrowIfNull(query);
         await using var db = await dbFactory.CreateDbContextAsync(ct);
-        if (!await db.Projects.AnyAsync(p => p.Id == projectId, ct)) throw new ProjectNotFoundException(projectId);
-        var membership = await ProjectMembershipAsync(db, projectId, ct);
-        if (membership is null) return new MailMessagePage([], 0, null);
-        var accountIds = await ProjectAccountIdsAsync(db, projectId, ct);
+        var scope = await ScopeAsync(db, projectId, ct);
+        if (scope.IsEmpty) return new MailMessagePage([], 0, null);
 
-        var messages = db.MailMessages.AsNoTracking().Where(membership);
+        var messages = FilteredMessages(db, scope, query);
+        var accountIds = scope.AccountIds;
+
+        var total = await messages.CountAsync(ct);
+        var limit = Math.Clamp(query.Limit ?? DefaultLimit, 1, MaxLimit);
+        if (DecodeCursor(query.Cursor) is var (cursorAt, cursorId) && cursorId > 0)
+            messages = messages.Where(m => m.SentAt < cursorAt || (m.SentAt == cursorAt && m.Id < cursorId));
+        var rows = await messages.OrderByDescending(m => m.SentAt).ThenByDescending(m => m.Id).Take(limit + 1)
+            .Include(m => m.Sources).ToListAsync(ct);
+        var page = rows.Take(limit).ToList();
+        var links = await LinkInfoAsync(db, scope, page, ct);
+        var items = page.Select(m => ToSummary(m, accountIds, links.GetValueOrDefault(m.Id))).ToList();
+        var next = rows.Count > limit ? EncodeCursor(page[^1].SentAt, page[^1].Id) : null;
+        return new MailMessagePage(items, total, next);
+    }
+
+    /// <summary>
+    /// The project's mail in the query's scope with every filter of the query applied. The Messages
+    /// list, and the Conversations list and timeline when they are filtered, use the same predicate.
+    /// </summary>
+    private IQueryable<MailMessage> FilteredMessages(AppDbContext db, MailProjectScope scope, MailMessageQuery query)
+    {
+        var messages = db.MailMessages.AsNoTracking().Where(ScopePredicate(db, scope, query.Scope));
         if (query.ConversationId is int conversationId) messages = messages.Where(m => m.ConversationId == conversationId);
         if (!string.IsNullOrWhiteSpace(query.Kind))
         {
@@ -115,6 +171,7 @@ public sealed class MailQueryService(IDbContextFactory<AppDbContext> dbFactory, 
             messages = messages.Where(m => m.Kind == kind);
         }
         if (query.AccountId is int accountId) messages = messages.Where(m => m.Sources.Any(s => s.MailAccountId == accountId));
+        var accountIds = scope.AccountIds;
         if (!string.IsNullOrWhiteSpace(query.Direction))
         {
             var direction = ParseEnum<MailDirection>(query.Direction, "direction");
@@ -132,27 +189,42 @@ public sealed class MailQueryService(IDbContextFactory<AppDbContext> dbFactory, 
         }
         if (query.SentFrom is DateTime from) messages = messages.Where(m => m.SentAt >= from);
         if (query.SentTo is DateTime to) messages = messages.Where(m => m.SentAt <= to);
-
-        var total = await messages.CountAsync(ct);
-        var limit = Math.Clamp(query.Limit ?? DefaultLimit, 1, MaxLimit);
-        if (DecodeCursor(query.Cursor) is var (cursorAt, cursorId) && cursorId > 0)
-            messages = messages.Where(m => m.SentAt < cursorAt || (m.SentAt == cursorAt && m.Id < cursorId));
-        var rows = await messages.OrderByDescending(m => m.SentAt).ThenByDescending(m => m.Id).Take(limit + 1)
-            .Include(m => m.Sources).ToListAsync(ct);
-        var page = rows.Take(limit).Select(m => ToSummary(m, accountIds)).ToList();
-        var next = rows.Count > limit ? EncodeCursor(page[^1].SentAt, page[^1].Id) : null;
-        return new MailMessagePage(page, total, next);
+        if (!string.IsNullOrWhiteSpace(query.LinkState)) messages = messages.Where(LinkStatePredicate(db, scope, query.LinkState));
+        if (!string.IsNullOrWhiteSpace(query.Participant))
+        {
+            var participant = query.Participant.Trim().ToLowerInvariant();
+            var fragment = participant.StartsWith('@') ? participant + "|" : "|" + participant + "|";
+            // The person behind a notice counts as its participant too, as the People list shows them.
+            messages = participant.StartsWith('@')
+                ? messages.Where(m => m.ParticipantsKey.Contains(fragment) || (m.ActorAddress != null && m.ActorAddress.EndsWith(participant)))
+                : messages.Where(m => m.ParticipantsKey.Contains(fragment) || m.ActorAddress == participant);
+        }
+        if (query.HasAttachments is bool withFiles)
+            messages = withFiles ? messages.Where(m => m.AttachmentCount > 0) : messages.Where(m => m.AttachmentCount == 0);
+        if (query.WaitingOnReply == true)
+        {
+            // A newer email counts only when the project's accounts hold it: mail in another account never
+            // hides the latest email this project sees.
+            var inAccounts = db.MailMessages.Where(scope.AccountScope);
+            messages = messages.Where(m => m.Kind == MailKind.Email
+                && !m.Sources.Any(s => accountIds.Contains(s.MailAccountId) && s.Direction == MailDirection.Outbound)
+                && !inAccounts.Any(o => o.ConversationId != null && o.ConversationId == m.ConversationId
+                    && (o.SentAt > m.SentAt || (o.SentAt == m.SentAt && o.Id > m.Id))));
+        }
+        if (query.TaskId is int taskId) messages = messages.Where(scope.LinkedToTask(db, taskId));
+        return messages;
     }
 
-    public async Task<MailConversationPage> ListProjectConversationsAsync(int projectId, int? limit, string? cursor, CancellationToken ct = default)
+    public async Task<MailConversationPage> ListProjectConversationsAsync(int projectId, int? limit, string? cursor, CancellationToken ct = default,
+        string? scope = null, MailMessageQuery? filters = null)
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct);
-        if (!await db.Projects.AnyAsync(p => p.Id == projectId, ct)) throw new ProjectNotFoundException(projectId);
-        var membership = await ProjectMembershipAsync(db, projectId, ct);
-        if (membership is null) return new MailConversationPage([], 0, null);
-        var accountIds = await ProjectAccountIdsAsync(db, projectId, ct);
+        var projectScope = await ScopeAsync(db, projectId, ct);
+        if (projectScope.IsEmpty) return new MailConversationPage([], 0, null);
+        // With filters, the conversations holding a matching email, each shown by its matching emails.
+        var inScope = FilteredMessages(db, projectScope, (filters ?? new MailMessageQuery()) with { Scope = scope, Limit = null, Cursor = null });
 
-        var grouped = db.MailMessages.AsNoTracking().Where(membership).Where(m => m.ConversationId != null)
+        var grouped = inScope.Where(m => m.ConversationId != null)
             .GroupBy(m => m.ConversationId!.Value)
             .Select(g => new { Id = g.Key, Last = g.Max(m => m.SentAt), First = g.Min(m => m.SentAt), Count = g.Count() });
         var total = await grouped.CountAsync(ct);
@@ -164,32 +236,36 @@ public sealed class MailQueryService(IDbContextFactory<AppDbContext> dbFactory, 
         var ids = pageRows.Select(r => r.Id).ToList();
         var subjects = await db.MailConversations.AsNoTracking().Where(c => ids.Contains(c.Id))
             .ToDictionaryAsync(c => c.Id, c => c.Subject, ct);
-        var projectMessages = await db.MailMessages.AsNoTracking().Where(membership)
+        var inPage = await inScope
             .Where(m => m.ConversationId != null && ids.Contains(m.ConversationId.Value))
             .Include(m => m.Sources).ToListAsync(ct);
+        var links = await LinkInfoAsync(db, projectScope, inPage, ct);
 
         var items = pageRows.Select(r =>
         {
-            var inConversation = projectMessages.Where(m => m.ConversationId == r.Id).OrderBy(m => m.SentAt).ThenBy(m => m.Id).ToList();
-            var participants = inConversation
-                .SelectMany(m => new[] { Participant(m.FromName, m.FromAddress) }.OfType<MailParticipantView>()
-                    .Concat(ReadParticipants(m.ToJson)).Concat(ReadParticipants(m.CcJson)))
-                .GroupBy(p => p.Address, StringComparer.OrdinalIgnoreCase)
-                .Select(g => g.FirstOrDefault(p => p.Name is not null) ?? g.First())
-                .ToList();
+            var inConversation = inPage.Where(m => m.ConversationId == r.Id).OrderBy(m => m.SentAt).ThenBy(m => m.Id).ToList();
+            var latest = inConversation[^1];
             return new MailConversationSummary(r.Id, subjects.GetValueOrDefault(r.Id, inConversation[0].Subject), r.First, r.Last, r.Count,
-                participants, ToSummary(inConversation[^1], accountIds));
+                Participants(inConversation), ToSummary(latest, projectScope.AccountIds, links.GetValueOrDefault(latest.Id)));
         }).ToList();
         var next = rows.Count > take ? EncodeCursor(pageRows[^1].Last, pageRows[^1].Id) : null;
         return new MailConversationPage(items, total, next);
     }
 
-    public async Task<MailMessageDetail> GetMessageAsync(int messageId, CancellationToken ct = default)
+    public async Task<MailMessageDetail> GetMessageAsync(int messageId, CancellationToken ct = default, int? projectId = null)
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var message = await db.MailMessages.AsNoTracking().Include(m => m.Sources).ThenInclude(s => s.MailAccount)
             .Include(m => m.Attachments).FirstOrDefaultAsync(m => m.Id == messageId, ct)
             ?? throw new MailMessageNotFoundException(messageId);
+        MailLinkInfo? link = null;
+        IReadOnlyCollection<int>? accountIds = null;
+        if (projectId is int project)
+        {
+            var scope = await ScopeAsync(db, project, ct);
+            accountIds = scope.AccountIds;
+            link = (await LinkInfoAsync(db, scope, [message], ct)).GetValueOrDefault(message.Id);
+        }
         JsonElement? details = null;
         if (!string.IsNullOrWhiteSpace(message.KindDetailsJson))
         {
@@ -197,7 +273,7 @@ public sealed class MailQueryService(IDbContextFactory<AppDbContext> dbFactory, 
             details = document.RootElement.Clone();
         }
         return new MailMessageDetail(
-            ToSummary(message, null),
+            ToSummary(message, accountIds, link),
             message.MessageIdHeader,
             message.InReplyTo,
             (message.References ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries),
@@ -214,25 +290,95 @@ public sealed class MailQueryService(IDbContextFactory<AppDbContext> dbFactory, 
             message.ImportedAt);
     }
 
-    public async Task<MailConversationDetail> GetConversationAsync(int conversationId, int? projectId, CancellationToken ct = default)
+    public async Task<MailConversationDetail> GetConversationAsync(int conversationId, int? projectId, CancellationToken ct = default,
+        string? scope = null)
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var conversation = await db.MailConversations.AsNoTracking().FirstOrDefaultAsync(c => c.Id == conversationId, ct)
             ?? throw new MailConversationNotFoundException(conversationId);
         var messages = db.MailMessages.AsNoTracking().Where(m => m.ConversationId == conversationId);
-        IReadOnlyCollection<int>? accountIds = null;
+        MailProjectScope? projectScope = null;
         if (projectId is int project)
         {
-            if (!await db.Projects.AnyAsync(p => p.Id == project, ct)) throw new ProjectNotFoundException(project);
-            var membership = await ProjectMembershipAsync(db, project, ct);
-            if (membership is null) return new MailConversationDetail(conversation.Id, conversation.Subject, conversation.FirstMessageAt,
-                conversation.LastMessageAt, 0, []);
-            messages = messages.Where(membership);
-            accountIds = await ProjectAccountIdsAsync(db, project, ct);
+            projectScope = await ScopeAsync(db, project, ct);
+            if (projectScope.IsEmpty)
+                return new MailConversationDetail(conversation.Id, conversation.Subject, conversation.FirstMessageAt, conversation.LastMessageAt, 0, []);
+            messages = messages.Where(ScopePredicate(db, projectScope, scope));
         }
         var rows = await messages.OrderBy(m => m.SentAt).ThenBy(m => m.Id).Include(m => m.Sources).ToListAsync(ct);
+        var links = projectScope is null ? new Dictionary<int, MailLinkInfo>() : await LinkInfoAsync(db, projectScope, rows, ct);
         return new MailConversationDetail(conversation.Id, conversation.Subject, conversation.FirstMessageAt, conversation.LastMessageAt,
-            rows.Count, rows.Select(m => ToSummary(m, accountIds)).ToList());
+            rows.Count, rows.Select(m => ToSummary(m, projectScope?.AccountIds, links.GetValueOrDefault(m.Id))).ToList());
+    }
+
+    public async Task<IReadOnlyList<MailMessageSummary>> ListTaskMessagesAsync(int taskId, CancellationToken ct = default)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        var projectId = await db.Tasks.AsNoTracking().Where(t => t.Id == taskId).Select(t => (int?)t.Feature.ProjectId).FirstOrDefaultAsync(ct)
+            ?? throw new TaskNotFoundException(taskId);
+        var scope = await ScopeAsync(db, projectId, ct);
+        var rows = await db.MailMessages.AsNoTracking().Where(scope.AccountScope).Where(scope.LinkedToTask(db, taskId))
+            .Where(MailProjectScope.Not(scope.Rejected(db)))
+            .OrderByDescending(m => m.SentAt).ThenByDescending(m => m.Id).Take(MaxLimit).Include(m => m.Sources).ToListAsync(ct);
+        var links = await LinkInfoAsync(db, scope, rows, ct);
+        return rows.Select(m => ToSummary(m, scope.AccountIds, links.GetValueOrDefault(m.Id))).ToList();
+    }
+
+    public async Task<MailTimeline> GetProjectTimelineAsync(int projectId, string? scope, int? limit, CancellationToken ct = default,
+        MailMessageQuery? filters = null)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        var projectScope = await ScopeAsync(db, projectId, ct);
+        if (projectScope.IsEmpty) return new MailTimeline([], 0, null, null);
+        var inScope = FilteredMessages(db, projectScope, (filters ?? new MailMessageQuery()) with { Scope = scope, Limit = null, Cursor = null });
+        var take = Math.Clamp(limit ?? 100, 1, 500);
+        var grouped = inScope.Where(m => m.ConversationId != null)
+            .GroupBy(m => m.ConversationId!.Value).Select(g => new { Id = g.Key, Last = g.Max(m => m.SentAt) });
+        var total = await grouped.CountAsync(ct);
+        var ids = await grouped.OrderByDescending(g => g.Last).ThenByDescending(g => g.Id).Take(take).Select(g => g.Id).ToListAsync(ct);
+        var subjects = await db.MailConversations.AsNoTracking().Where(c => ids.Contains(c.Id)).ToDictionaryAsync(c => c.Id, c => c.Subject, ct);
+        var messages = await inScope
+            .Where(m => m.ConversationId != null && ids.Contains(m.ConversationId.Value))
+            .Include(m => m.Sources).ToListAsync(ct);
+        var accountIds = projectScope.AccountIds;
+        var rows = ids.Select(id =>
+        {
+            var points = messages.Where(m => m.ConversationId == id).OrderBy(m => m.SentAt).ThenBy(m => m.Id)
+                .Select(m => new MailTimelinePoint(m.Id, m.SentAt,
+                    m.Sources.Any(s => accountIds.Contains(s.MailAccountId) && s.Direction == MailDirection.Outbound) ? "Outbound" : "Inbound",
+                    m.Kind.ToString(), m.ActorName ?? m.FromName, m.ActorAddress ?? m.FromAddress)).ToList();
+            return new MailTimelineRow(id, subjects.GetValueOrDefault(id, ""), points[0].SentAt, points[^1].SentAt, points);
+        }).ToList();
+        return new MailTimeline(rows, total, rows.Count == 0 ? null : rows.Min(r => r.FirstMessageAt), rows.Count == 0 ? null : rows.Max(r => r.LastMessageAt));
+    }
+
+    public async Task<IReadOnlyList<(MailParticipantView Participant, int Count)>> ListProjectParticipantsAsync(int projectId, string? scope, int limit,
+        CancellationToken ct = default)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        var projectScope = await ScopeAsync(db, projectId, ct);
+        if (projectScope.IsEmpty) return [];
+        var own = (await db.MailAccounts.AsNoTracking().Where(a => projectScope.AccountIds.Contains(a.Id)).ToListAsync(ct))
+            .SelectMany(MailAddressing.OwnAddresses).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var rows = await db.MailMessages.AsNoTracking().Where(ScopePredicate(db, projectScope, scope))
+            .Select(m => new { m.FromName, m.FromAddress, m.ToJson, m.CcJson, m.ActorName, m.ActorAddress, m.Kind })
+            .ToListAsync(ct);
+        var counts = new Dictionary<string, (string? Name, int Count)>(StringComparer.OrdinalIgnoreCase);
+        void Add(string? name, string? address)
+        {
+            if (string.IsNullOrWhiteSpace(address) || own.Contains(address)) return;
+            var current = counts.GetValueOrDefault(address);
+            counts[address] = (current.Name ?? (string.IsNullOrWhiteSpace(name) ? null : name), current.Count + 1);
+        }
+        foreach (var row in rows)
+        {
+            // A notice "via" an app counts as the person behind it, not the notification address.
+            if (row.ActorAddress is not null) Add(row.ActorName, row.ActorAddress);
+            else if (row.Kind == MailKind.Email || row.Kind == MailKind.Meeting) Add(row.FromName, row.FromAddress);
+            foreach (var p in ReadParticipants(row.ToJson).Concat(ReadParticipants(row.CcJson))) Add(p.Name, p.Address);
+        }
+        return counts.OrderByDescending(c => c.Value.Count).ThenBy(c => c.Key, StringComparer.Ordinal).Take(Math.Clamp(limit, 1, 200))
+            .Select(c => (new MailParticipantView(c.Value.Name, c.Key.ToLowerInvariant()), c.Value.Count)).ToList();
     }
 
     public async Task<(string FileName, string Path)> GetRawFileAsync(int messageId, CancellationToken ct = default)
@@ -257,57 +403,84 @@ public sealed class MailQueryService(IDbContextFactory<AppDbContext> dbFactory, 
         return (attachment, path);
     }
 
-    public async Task<Expression<Func<MailMessage, bool>>?> ProjectMembershipAsync(AppDbContext db, int projectId, CancellationToken ct = default)
+    private static async Task<MailProjectScope> ScopeAsync(AppDbContext db, int projectId, CancellationToken ct)
     {
-        var bindings = await db.ProjectMailAccounts.AsNoTracking().Where(b => b.ProjectId == projectId).ToListAsync(ct);
-        if (bindings.Count == 0) return null;
-        var source = Expression.Parameter(typeof(MailMessageSource), "s");
-        Expression? any = null;
-        foreach (var binding in bindings)
-        {
-            Expression clause = Expression.Equal(Expression.Property(source, nameof(MailMessageSource.MailAccountId)), Expression.Constant(binding.MailAccountId));
-            var message = Expression.Property(source, nameof(MailMessageSource.MailMessage));
-            if (binding.StartDate is DateTime start)
-                clause = Expression.AndAlso(clause, Expression.GreaterThanOrEqual(Expression.Property(message, nameof(MailMessage.SentAt)), Expression.Constant(start)));
-            var labels = MailAddressing.LabelsFromKey(binding.Labels);
-            if (labels.Count > 0)
-            {
-                var labelProperty = Expression.Property(source, nameof(MailMessageSource.Labels));
-                clause = Expression.AndAlso(clause, Expression.AndAlso(
-                    Expression.NotEqual(labelProperty, Expression.Constant(null, typeof(string))),
-                    AnyContains(labelProperty, labels.Select(l => "," + l + ","))));
-            }
-            var participants = MailAddressing.SplitList(binding.ParticipantFilter);
-            if (participants.Count > 0)
-            {
-                var key = Expression.Property(message, nameof(MailMessage.ParticipantsKey));
-                clause = Expression.AndAlso(clause, AnyContains(key, participants.Select(p => p.StartsWith('@') ? p + "|" : "|" + p + "|")));
-            }
-            any = any is null ? clause : Expression.OrElse(any, clause);
-        }
-        var sourcePredicate = Expression.Lambda<Func<MailMessageSource, bool>>(any!, source);
-        var mail = Expression.Parameter(typeof(MailMessage), "m");
-        var anyCall = Expression.Call(typeof(Enumerable), nameof(Enumerable.Any), [typeof(MailMessageSource)],
-            Expression.Property(mail, nameof(MailMessage.Sources)), sourcePredicate);
-        return Expression.Lambda<Func<MailMessage, bool>>(anyCall, mail);
+        if (!await db.Projects.AnyAsync(p => p.Id == projectId, ct)) throw new ProjectNotFoundException(projectId);
+        return await MailProjectScope.LoadAsync(db, projectId, ct);
     }
 
-    private static Expression AnyContains(Expression text, IEnumerable<string> fragments)
-    {
-        var contains = typeof(string).GetMethod(nameof(string.Contains), [typeof(string)])!;
-        Expression? result = null;
-        foreach (var fragment in fragments)
+    private static Expression<Func<MailMessage, bool>> ScopePredicate(AppDbContext db, MailProjectScope scope, string? value) =>
+        (value ?? "project").Trim().ToLowerInvariant() switch
         {
-            Expression test = Expression.Call(text, contains, Expression.Constant(fragment));
-            result = result is null ? test : Expression.OrElse(result, test);
-        }
-        return result ?? Expression.Constant(false);
+            "project" or "" => scope.ProjectMail(db),
+            "all" => scope.AccountScope,
+            _ => throw new ValidationException($"Invalid scope: {value}. Valid values: project, all.")
+        };
+
+    private static Expression<Func<MailMessage, bool>> LinkStatePredicate(AppDbContext db, MailProjectScope scope, string value)
+    {
+        var verified = MailProjectScope.Or(scope.Rule, scope.Linked(db, MailLinkState.Verified));
+        var suggested = MailProjectScope.Or(scope.Linked(db, MailLinkState.Suggested), scope.ThreadOfVerified(db));
+        var notRejected = MailProjectScope.Not(scope.Rejected(db));
+        return value.Trim().ToLowerInvariant() switch
+        {
+            "verified" => MailProjectScope.And(notRejected, verified),
+            "suggested" => MailProjectScope.And(notRejected, MailProjectScope.And(MailProjectScope.Not(verified), suggested)),
+            "unlinked" or "none" => MailProjectScope.And(notRejected, MailProjectScope.And(MailProjectScope.Not(verified),
+                MailProjectScope.Not(MailProjectScope.Or(suggested, scope.Linked(db, null))))),
+            "rejected" => scope.Rejected(db),
+            _ => throw new ValidationException($"Invalid linkState: {value}. Valid values: verified, suggested, unlinked, rejected.")
+        };
     }
 
-    private static async Task<List<int>> ProjectAccountIdsAsync(AppDbContext db, int projectId, CancellationToken ct) =>
-        await db.ProjectMailAccounts.AsNoTracking().Where(b => b.ProjectId == projectId).Select(b => b.MailAccountId).ToListAsync(ct);
+    /// <summary>Each email's state in the project, from its links, its conversation's links and the binding rules.</summary>
+    internal static async Task<Dictionary<int, MailLinkInfo>> LinkInfoAsync(AppDbContext db, MailProjectScope scope, IReadOnlyList<MailMessage> messages,
+        CancellationToken ct)
+    {
+        var result = new Dictionary<int, MailLinkInfo>();
+        if (messages.Count == 0) return result;
+        var ids = messages.Select(m => m.Id).ToList();
+        var conversationIds = messages.Select(m => m.ConversationId).OfType<int>().Distinct().ToList();
+        var links = await db.MailLinks.AsNoTracking()
+            .Where(l => l.ProjectId == scope.ProjectId
+                && ((l.MailMessageId != null && ids.Contains(l.MailMessageId.Value))
+                    || (l.MailConversationId != null && conversationIds.Contains(l.MailConversationId.Value))))
+            .ToListAsync(ct);
+        var verifiedInConversations = await db.MailLinks.AsNoTracking()
+            .Where(l => l.ProjectId == scope.ProjectId && l.State == MailLinkState.Verified && l.MailMessage != null
+                && l.MailMessage.ConversationId != null && conversationIds.Contains(l.MailMessage.ConversationId.Value))
+            .Select(l => new { MessageId = l.MailMessageId!.Value, ConversationId = l.MailMessage!.ConversationId!.Value })
+            .ToListAsync(ct);
+        var byRule = scope.IsEmpty ? [] : (await db.MailMessages.AsNoTracking().Where(m => ids.Contains(m.Id)).Where(scope.Rule)
+            .Select(m => m.Id).ToListAsync(ct)).ToHashSet();
 
-    internal static MailMessageSummary ToSummary(MailMessage message, IReadOnlyCollection<int>? accountIds)
+        foreach (var message in messages)
+        {
+            var applicable = links.Where(l => l.MailMessageId == message.Id
+                || (l.MailConversationId is int c && c == message.ConversationId)).ToList();
+            var taskIds = applicable.Where(l => l.State != MailLinkState.Rejected && l.TaskItemId is not null)
+                .Select(l => l.TaskItemId!.Value).Distinct().Order().ToList();
+            var linkIds = applicable.Select(l => l.Id).Order().ToList();
+            MailLink? Pick(MailLinkState state) => applicable.Where(l => l.State == state)
+                .OrderByDescending(l => l.MailMessageId is not null).ThenBy(l => l.Id).FirstOrDefault();
+            if (Pick(MailLinkState.Rejected) is { } rejected)
+                result[message.Id] = new MailLinkInfo("Rejected", rejected.Source.ToString(), rejected.Confidence, rejected.Evidence, [], linkIds);
+            else if (Pick(MailLinkState.Verified) is { } verified)
+                result[message.Id] = new MailLinkInfo("Verified", verified.Source.ToString(), verified.Confidence, verified.Evidence, taskIds, linkIds);
+            else if (byRule.Contains(message.Id))
+                result[message.Id] = new MailLinkInfo("Verified", nameof(MailLinkSource.Rule), null, null, taskIds, linkIds);
+            else if (Pick(MailLinkState.Suggested) is { } suggested)
+                result[message.Id] = new MailLinkInfo("Suggested", suggested.Source.ToString(), suggested.Confidence, suggested.Evidence, taskIds, linkIds);
+            else if (verifiedInConversations.Any(v => v.ConversationId == message.ConversationId && v.MessageId != message.Id))
+                result[message.Id] = new MailLinkInfo("Suggested", nameof(MailLinkSource.Thread), null,
+                    "Another email in this conversation is linked to the project.", taskIds, linkIds);
+            else
+                result[message.Id] = new MailLinkInfo("None", null, null, null, taskIds, linkIds);
+        }
+        return result;
+    }
+
+    internal static MailMessageSummary ToSummary(MailMessage message, IReadOnlyCollection<int>? accountIds, MailLinkInfo? link = null)
     {
         var sources = accountIds is null ? message.Sources : message.Sources.Where(s => accountIds.Contains(s.MailAccountId)).ToList();
         var outbound = sources.Any(s => s.Direction == MailDirection.Outbound);
@@ -326,8 +499,16 @@ public sealed class MailQueryService(IDbContextFactory<AppDbContext> dbFactory, 
             message.ActorName,
             message.ActorAddress,
             message.ActorVia,
-            message.Sources.Select(s => s.MailAccountId).Distinct().Order().ToList());
+            message.Sources.Select(s => s.MailAccountId).Distinct().Order().ToList(),
+            link);
     }
+
+    private static IReadOnlyList<MailParticipantView> Participants(IEnumerable<MailMessage> messages) =>
+        messages.SelectMany(m => new[] { Participant(m.FromName, m.FromAddress) }.OfType<MailParticipantView>()
+                .Concat(ReadParticipants(m.ToJson)).Concat(ReadParticipants(m.CcJson)))
+            .GroupBy(p => p.Address, StringComparer.OrdinalIgnoreCase)
+            .Select(g => g.FirstOrDefault(p => p.Name is not null) ?? g.First())
+            .ToList();
 
     private static MailParticipantView? Participant(string? name, string? address) =>
         string.IsNullOrWhiteSpace(address) ? null : new MailParticipantView(name, address);

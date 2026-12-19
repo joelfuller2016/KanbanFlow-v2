@@ -1,0 +1,462 @@
+using KanbanFlow.Models;
+using KanbanFlow.Services;
+using KanbanFlow.Services.Mail;
+using Microsoft.EntityFrameworkCore;
+
+namespace KanbanFlow.Tests.Mail;
+
+/// <summary>KF-38: the All mail and Project lists, email links, and the filters built on them.</summary>
+public sealed class MailLinkTests
+{
+    private const string Me = "projects@example.com";
+
+    private sealed class Setup : IDisposable
+    {
+        public MailTestKit Kit { get; } = new();
+        public MailLinkService Links { get; }
+        public int Project { get; private set; }
+        public int Account { get; private set; }
+        public int TaskId { get; private set; }
+
+        public Setup() => Links = new MailLinkService(Kit.Db, TimeProvider.System);
+
+        public static async Task<Setup> CreateAsync(bool allMail = false, string? participants = null)
+        {
+            var setup = new Setup();
+            setup.Project = await setup.Kit.CreateProjectAsync();
+            setup.Account = await setup.Kit.CreateAccountAsync(Me);
+            await setup.Kit.AddBindingAsync(setup.Project, setup.Account, participants: participants, allMail: allMail);
+            await using var db = setup.Kit.Db.CreateDbContext();
+            var feature = new Feature { ProjectId = setup.Project, Name = "Feature" };
+            db.Features.Add(feature);
+            await db.SaveChangesAsync();
+            var task = new TaskItem { FeatureId = feature.Id, Name = "Copy autoload rules" };
+            db.Tasks.Add(task);
+            await db.SaveChangesAsync();
+            setup.TaskId = task.Id;
+            return setup;
+        }
+
+        public Task<MailImportResult> ImportAsync(string from, string subject, DateTimeOffset? date = null, string? id = null, string? inReplyTo = null,
+            string to = Me, IEnumerable<(string, string, byte[])>? attachments = null) =>
+            Kit.ImportAsync(Account, SampleMail.Build(from, to, subject, date: date, messageId: id, inReplyTo: inReplyTo,
+                references: inReplyTo is null ? null : [inReplyTo], attachments: attachments));
+
+        public async Task<IReadOnlyList<MailMessageSummary>> ListAsync(string scope = "project", string? linkState = null, bool? waiting = null,
+            bool? files = null, string? participant = null, int? taskId = null) =>
+            (await Kit.Queries.ListProjectMessagesAsync(Project, new MailMessageQuery(Limit: 200, Scope: scope, LinkState: linkState,
+                WaitingOnReply: waiting, HasAttachments: files, Participant: participant, TaskId: taskId))).Items;
+
+        public void Dispose() => Kit.Dispose();
+    }
+
+    [Fact]
+    public async Task LinkingReadsTheEmailsLinksInsideItsWriteTransaction()
+    {
+        using var s = await Setup.CreateAsync();
+        var email = await s.ImportAsync("jordan.ellis@example.edu", "Scope", id: "scope@example.edu");
+        var probe = new LinkLookupProbe();
+        var links = new MailLinkService(new ProbedFactory(s.Kit.Db, probe), TimeProvider.System);
+
+        await links.SetLinkAsync(s.Project, new MailLinkInput(MessageId: email.MessageId), "test");
+        await links.RejectAsync(s.Project, email.MessageId, null, "test");
+
+        Assert.Equal(2, probe.Lookups.Count);
+        Assert.All(probe.Lookups, inTransaction => Assert.True(inTransaction, "the lookup of the email's links runs under the write lock"));
+    }
+
+    /// <summary>Records whether each read of an email's links ran inside a transaction (test double: test project only).</summary>
+    private sealed class LinkLookupProbe : Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor
+    {
+        public List<bool> Lookups { get; } = [];
+
+        public override ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<System.Data.Common.DbDataReader>> ReaderExecutingAsync(
+            System.Data.Common.DbCommand command, Microsoft.EntityFrameworkCore.Diagnostics.CommandEventData eventData,
+            Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<System.Data.Common.DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.StartsWith("SELECT", StringComparison.Ordinal) && command.CommandText.Contains("FROM \"MailLinks\" AS", StringComparison.Ordinal)
+                && command.CommandText.Contains("\"MailConversationId\" =", StringComparison.Ordinal) | command.CommandText.Contains("\"MailConversationId\" IS NULL", StringComparison.Ordinal))
+                Lookups.Add(command.Transaction is not null);
+            return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+        }
+    }
+
+    private sealed class ProbedFactory(SqliteTestFactory inner, Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor probe)
+        : Microsoft.EntityFrameworkCore.IDbContextFactory<KanbanFlow.Data.AppDbContext>
+    {
+        public KanbanFlow.Data.AppDbContext CreateDbContext() =>
+            new(new DbContextOptionsBuilder<KanbanFlow.Data.AppDbContext>(inner.Options).AddInterceptors(probe).Options);
+
+        public Task<KanbanFlow.Data.AppDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default) => Task.FromResult(CreateDbContext());
+    }
+
+    [Fact]
+    public async Task VerifyingASuggestion_KeepsItsConfidenceAndEvidence()
+    {
+        using var s = await Setup.CreateAsync();
+        var email = await s.ImportAsync("jordan.ellis@example.edu", "Scope", id: "scope@example.edu");
+        await s.Links.SetLinkAsync(s.Project, new MailLinkInput(MessageId: email.MessageId, State: "Suggested", Source: "Ai", Confidence: 0.7,
+            Evidence: "Mentions the autoload rules."), "Mail AI");
+
+        var verified = await s.Links.SetLinkAsync(s.Project, new MailLinkInput(MessageId: email.MessageId, State: "Verified"), "Alex Rivera");
+
+        Assert.Equal(("Verified", 0.7, "Mentions the autoload rules."), (verified.State, verified.Confidence, verified.Evidence));
+        Assert.Single(await s.Links.ListLinksAsync(s.Project, email.MessageId, null, null));
+    }
+
+    [Fact]
+    public async Task DeletingAnAccount_RemovesTheLinksOfItsOwnMail_InTheHistory()
+    {
+        using var s = await Setup.CreateAsync();
+        var email = await s.ImportAsync("jordan.ellis@example.edu", "Scope", id: "scope@example.edu");
+        var onMessage = await s.Links.SetLinkAsync(s.Project, new MailLinkInput(MessageId: email.MessageId, TaskId: s.TaskId), "test");
+        var onConversation = await s.Links.SetLinkAsync(s.Project, new MailLinkInput(ConversationId: email.ConversationId), "test");
+
+        await s.Kit.Accounts.DeleteAccountAsync(s.Account, "Alex Rivera");
+
+        await using var db = s.Kit.Db.CreateDbContext();
+        Assert.Empty(await db.MailLinks.ToListAsync());
+        var removed = await db.ActivityEvents.AsNoTracking().Where(e => e.EntityType == "MailLink" && e.EventType == "MailLinkDeleted").ToListAsync();
+        Assert.Equal([onMessage.Id, onConversation.Id], removed.Select(e => e.EntityId).Order());
+        Assert.All(removed, e => Assert.Equal("Alex Rivera", e.Actor));
+        Assert.Contains(removed, e => e.ProjectId == s.Project && e.TaskId == s.TaskId);
+    }
+
+    [Fact]
+    public async Task ChangingALinksState_KeepsItsTaskSourceConfidenceAndEvidence()
+    {
+        using var s = await Setup.CreateAsync();
+        var email = await s.ImportAsync("jordan.ellis@example.edu", "Scope", id: "scope@example.edu");
+        var link = await s.Links.SetLinkAsync(s.Project, new MailLinkInput(MessageId: email.MessageId, TaskId: s.TaskId, Source: "Ai",
+            Confidence: 0.82, Evidence: "Asks to copy the autoload rules."), "Alex Rivera");
+
+        var demoted = await s.Links.SetLinkStateAsync(s.Project, link.Id, "Suggested", "Sam Patel");
+
+        Assert.Equal(("Suggested", "Ai", 0.82, "Asks to copy the autoload rules.", s.TaskId), (demoted.State, demoted.Source, demoted.Confidence,
+            demoted.Evidence, demoted.TaskId));
+        await using var db = s.Kit.Db.CreateDbContext();
+        var change = await db.ActivityEvents.AsNoTracking().Where(e => e.EntityType == "MailLink" && e.EventType == "MailLinkUpdated").SingleAsync();
+        Assert.Equal("Sam Patel", change.Actor);
+        await Assert.ThrowsAsync<ValidationException>(() => s.Links.SetLinkStateAsync(s.Project, link.Id, "Rejected", "Sam Patel"));
+        await Assert.ThrowsAsync<MailLinkNotFoundException>(() => s.Links.SetLinkStateAsync(s.Project, link.Id + 100, "Verified", "Sam Patel"));
+    }
+
+    [Fact]
+    public async Task DeletingATaskOrFeature_TurnsItsEmailLinksIntoProjectLinks_InTheHistory()
+    {
+        using var s = await Setup.CreateAsync();
+        var first = await s.ImportAsync("jordan.ellis@example.edu", "Scope", id: "scope@example.edu");
+        var second = await s.ImportAsync("sam.patel@example.edu", "Budget", SampleMail.BaseDate.AddHours(1), id: "budget@example.edu");
+        int featureId;
+        await using (var db = s.Kit.Db.CreateDbContext())
+            featureId = await db.Tasks.Where(t => t.Id == s.TaskId).Select(t => t.FeatureId).SingleAsync();
+        var onTask = await s.Links.SetLinkAsync(s.Project, new MailLinkInput(MessageId: first.MessageId, TaskId: s.TaskId), "test");
+        var onFeature = await s.Links.SetLinkAsync(s.Project, new MailLinkInput(MessageId: second.MessageId, FeatureId: featureId), "test");
+
+        await new TaskService(s.Kit.Db).DeleteAsync(s.TaskId, "Alex Rivera");
+        await using (var db = s.Kit.Db.CreateDbContext())
+        {
+            await ProjectGraphDeleter.DeleteFeatureTreeAsync(db, featureId);
+            await db.SaveChangesWithAuditAsync("Sam Patel");
+        }
+
+        await using var after = s.Kit.Db.CreateDbContext();
+        var links = await after.MailLinks.AsNoTracking().OrderBy(l => l.Id).ToListAsync();
+        Assert.All(links, l => Assert.Null(l.TaskItemId));
+        Assert.All(links, l => Assert.Null(l.FeatureId));
+        var changes = await after.ActivityEvents.AsNoTracking().Where(e => e.EntityType == "MailLink" && e.EventType == "MailLinkUpdated")
+            .OrderBy(e => e.Id).ToListAsync();
+        Assert.Equal([(onTask.Id, "Alex Rivera"), (onFeature.Id, "Sam Patel")], changes.Select(e => (e.EntityId, e.Actor!)));
+        Assert.Contains($"\"taskItemId\":{s.TaskId}", changes[0].BeforeJson);
+        Assert.Contains($"\"featureId\":{featureId}", changes[1].BeforeJson);
+    }
+
+    [Fact]
+    public async Task WaitingOnReply_IgnoresNewerMailOnlyAnotherAccountHolds()
+    {
+        using var s = await Setup.CreateAsync(allMail: true);
+        var question = await s.ImportAsync("jordan.ellis@example.edu", "Question", id: "question@example.edu");
+        // A reply held only by an account this project does not read.
+        var elsewhere = await s.Kit.CreateAccountAsync("other@example.org");
+        await s.Kit.ImportAsync(elsewhere, SampleMail.Build("other@example.org", "jordan.ellis@example.edu", "Re: Question",
+            date: SampleMail.BaseDate.AddHours(1), messageId: "reply@example.org", inReplyTo: "question@example.edu", references: ["question@example.edu"]));
+
+        var waiting = await s.ListAsync(scope: "all", waiting: true);
+
+        Assert.Equal(question.MessageId, Assert.Single(waiting).Id);
+    }
+
+    [Fact]
+    public async Task ConversationMerges_MoveLinksThroughTheAuditedSave()
+    {
+        using var s = await Setup.CreateAsync();
+        var first = await s.ImportAsync("jordan.ellis@example.edu", "Scope", id: "scope@example.edu");
+        var second = await s.ImportAsync("sam.patel@example.edu", "Budget", SampleMail.BaseDate.AddHours(1), id: "budget@example.edu");
+        Assert.NotEqual(first.ConversationId, second.ConversationId);
+        var later = new[] { first.ConversationId!.Value, second.ConversationId!.Value }.Max();
+        await s.Links.SetLinkAsync(s.Project, new MailLinkInput(ConversationId: later, TaskId: s.TaskId), "Alex Rivera");
+
+        // One reply that references both emails joins their conversations.
+        var raw = SampleMail.Build("jordan.ellis@example.edu", Me, "Re: Scope and budget", date: SampleMail.BaseDate.AddHours(2),
+            messageId: "both@example.edu", inReplyTo: "scope@example.edu", references: ["scope@example.edu", "budget@example.edu"]);
+        var merged = await s.Kit.ImportAsync(s.Account, raw);
+
+        var link = Assert.Single(await s.Links.ListLinksAsync(s.Project, null, merged.ConversationId, null));
+        Assert.Equal(merged.ConversationId, link.ConversationId);
+        await using var db = s.Kit.Db.CreateDbContext();
+        var moved = await db.ActivityEvents.SingleAsync(e => e.EventType == "MailLinkUpdated");
+        Assert.Equal(MailImportService.SystemActor, moved.Actor);
+        Assert.Equal(s.TaskId, moved.TaskId);
+    }
+
+    [Fact]
+    public async Task TaskMail_ShowsOnlyMailInTheProjectsAccounts()
+    {
+        using var s = await Setup.CreateAsync();
+        var kickoff = await s.ImportAsync("jordan.ellis@example.edu", "Kickoff", id: "kickoff@example.edu");
+        await s.Links.SetLinkAsync(s.Project, new MailLinkInput(ConversationId: kickoff.ConversationId, TaskId: s.TaskId), "Alex Rivera");
+        // A reply in the same conversation, held only by an account the project does not use.
+        var elsewhere = await s.Kit.CreateAccountAsync("other@example.com");
+        await s.Kit.ImportAsync(elsewhere, SampleMail.Build("jordan.ellis@example.edu", "other@example.com", "Re: Kickoff",
+            date: SampleMail.BaseDate.AddHours(1), messageId: "elsewhere@example.edu", inReplyTo: "kickoff@example.edu", references: ["kickoff@example.edu"]));
+
+        var taskMail = await s.Kit.Queries.ListTaskMessagesAsync(s.TaskId);
+
+        Assert.Equal("Kickoff", Assert.Single(taskMail).Subject);
+    }
+
+    [Fact]
+    public async Task ParticipantFilter_FindsTheSenderBehindANotice_AndFiltersApplyToConversations()
+    {
+        using var s = await Setup.CreateAsync(allMail: true);
+        // An email from Jordan first, so the later notice's actor resolves to Jordan's address.
+        await s.ImportAsync("Jordan Ellis <jordan.ellis@example.edu>", "Hello", SampleMail.BaseDate.AddHours(-1), id: "hello@example.edu");
+        await s.Kit.ImportAsync(s.Account, SampleMail.Build("\"Jordan Ellis (via Google Drive)\" <drive-shares-dm-noreply@google.com>", Me,
+            "Document shared with you: \"Scope\"", "Jordan Ellis shared a document.", messageId: "share@example.edu"));
+        await s.ImportAsync("sam.patel@example.edu", "Budget", SampleMail.BaseDate.AddHours(1), id: "budget2@example.edu");
+
+        var fromJordan = await s.ListAsync(participant: "jordan.ellis@example.edu");
+        var conversations = await s.Kit.Queries.ListProjectConversationsAsync(s.Project, 50, null, default, "project",
+            new MailMessageQuery(Search: "budget"));
+        var timeline = await s.Kit.Queries.GetProjectTimelineAsync(s.Project, "project", 50, default, new MailMessageQuery(Search: "budget"));
+
+        Assert.Equal(2, fromJordan.Count);
+        Assert.Contains(fromJordan, m => m.Kind == "FileShare" && m.ActorAddress == "jordan.ellis@example.edu");
+        Assert.Equal("Budget", Assert.Single(conversations.Items).Subject);
+        Assert.Single(timeline.Rows);
+    }
+
+    [Fact]
+    public async Task AnAccountBoundWithoutARule_FillsAllMailOnlyUntilEmailsAreLinked()
+    {
+        using var s = await Setup.CreateAsync();
+        var a = await s.ImportAsync("jordan.ellis@example.edu", "Scope question");
+        var b = await s.ImportAsync("sam.patel@example.edu", "Lunch", SampleMail.BaseDate.AddHours(1));
+
+        Assert.Equal(2, (await s.ListAsync("all")).Count);
+        Assert.Empty(await s.ListAsync("project"));
+
+        var link = await s.Links.SetLinkAsync(s.Project, new MailLinkInput(MessageId: a.MessageId), "Alex Rivera");
+
+        var project = Assert.Single(await s.ListAsync("project"));
+        Assert.Equal(a.MessageId, project.Id);
+        Assert.Equal("Verified", project.Link!.State);
+        Assert.Equal("User", project.Link.Source);
+        var all = await s.ListAsync("all");
+        Assert.Equal("None", all.Single(m => m.Id == b.MessageId).Link!.State);
+        await using var db = s.Kit.Db.CreateDbContext();
+        var audit = await db.ActivityEvents.SingleAsync(e => e.EventType == "MailLinkCreated");
+        Assert.Equal(s.Project, audit.ProjectId);
+        Assert.Equal(link.Id, audit.EntityId);
+        Assert.Equal("Alex Rivera", audit.Actor);
+    }
+
+    [Fact]
+    public async Task Rules_PutMatchingMailInTheProjectAsVerified()
+    {
+        using var s = await Setup.CreateAsync(participants: "@example.edu");
+        await s.ImportAsync("jordan.ellis@example.edu", "From the school");
+        await s.ImportAsync("someone@elsewhere.org", "Unrelated", SampleMail.BaseDate.AddHours(1));
+
+        var project = Assert.Single(await s.ListAsync());
+        Assert.Equal("From the school", project.Subject);
+        Assert.Equal("Rule", project.Link!.Source);
+        Assert.Equal(2, (await s.ListAsync("all")).Count);
+        Assert.Single(await s.ListAsync("all", linkState: "unlinked"));
+        Assert.Single(await s.ListAsync("all", linkState: "verified"));
+    }
+
+    [Fact]
+    public async Task ConversationLinks_CoverLaterRepliesAndTaskLinksListTheTasksMail()
+    {
+        using var s = await Setup.CreateAsync();
+        var first = await s.ImportAsync("jordan.ellis@example.edu", "Autoload rules", id: "auto-1@example.edu");
+        await s.Links.SetLinkAsync(s.Project, new MailLinkInput(ConversationId: first.ConversationId, TaskId: s.TaskId), "test");
+
+        var reply = await s.ImportAsync(Me, "Re: Autoload rules", SampleMail.BaseDate.AddHours(2), "auto-2@example.com", "auto-1@example.edu",
+            to: "jordan.ellis@example.edu");
+
+        Assert.Equal(first.ConversationId, reply.ConversationId);
+        var project = await s.ListAsync();
+        Assert.Equal(2, project.Count);
+        Assert.All(project, m => Assert.Equal([s.TaskId], m.Link!.TaskIds));
+        Assert.Equal(2, (await s.Kit.Queries.ListTaskMessagesAsync(s.TaskId)).Count);
+        Assert.Equal(2, (await s.ListAsync("all", taskId: s.TaskId)).Count);
+        await using var db = s.Kit.Db.CreateDbContext();
+        Assert.Equal(s.TaskId, (await db.ActivityEvents.SingleAsync(e => e.EventType == "MailLinkCreated")).TaskId);
+    }
+
+    [Fact]
+    public async Task VerifiedEmails_SuggestTheRestOfTheirConversation()
+    {
+        using var s = await Setup.CreateAsync();
+        var first = await s.ImportAsync("jordan.ellis@example.edu", "Budget", id: "b-1@example.edu");
+        var second = await s.ImportAsync(Me, "Re: Budget", SampleMail.BaseDate.AddHours(1), "b-2@example.com", "b-1@example.edu",
+            to: "jordan.ellis@example.edu");
+        await s.Links.SetLinkAsync(s.Project, new MailLinkInput(MessageId: first.MessageId), "test");
+
+        var project = await s.ListAsync();
+        Assert.Equal(2, project.Count);
+        var suggested = project.Single(m => m.Id == second.MessageId).Link!;
+        Assert.Equal("Suggested", suggested.State);
+        Assert.Equal("Thread", suggested.Source);
+        Assert.Equal(second.MessageId, Assert.Single(await s.ListAsync("all", linkState: "suggested")).Id);
+    }
+
+    [Fact]
+    public async Task Rejection_RemovesMailFromTheProjectUntilUndoneOrLinkedAgain()
+    {
+        using var s = await Setup.CreateAsync(allMail: true);
+        var a = await s.ImportAsync("jordan.ellis@example.edu", "Newsletter");
+        await s.ImportAsync("sam.patel@example.edu", "Real work", SampleMail.BaseDate.AddHours(1));
+        await s.Links.SetLinkAsync(s.Project, new MailLinkInput(MessageId: a.MessageId, TaskId: s.TaskId), "test");
+
+        var rejection = await s.Links.RejectAsync(s.Project, a.MessageId, null, "test");
+
+        Assert.Equal("Rejected", rejection.State);
+        Assert.DoesNotContain(a.MessageId, (await s.ListAsync()).Select(m => m.Id));
+        Assert.Equal(a.MessageId, Assert.Single(await s.ListAsync("all", linkState: "rejected")).Id);
+        Assert.Empty(await s.Kit.Queries.ListTaskMessagesAsync(s.TaskId)); // the task link went with the rejection
+        Assert.Equal("Rejected", (await s.ListAsync("all")).Single(m => m.Id == a.MessageId).Link!.State);
+
+        await s.Links.RemoveLinkAsync(s.Project, rejection.Id, "test");
+        Assert.Contains(a.MessageId, (await s.ListAsync()).Select(m => m.Id)); // the rule applies again
+
+        await s.Links.RejectAsync(s.Project, a.MessageId, null, "test");
+        await s.Links.SetLinkAsync(s.Project, new MailLinkInput(MessageId: a.MessageId), "test");
+        Assert.Contains(a.MessageId, (await s.ListAsync()).Select(m => m.Id)); // linking clears the rejection
+        Assert.DoesNotContain((await s.Links.ListLinksAsync(s.Project, a.MessageId, null, null)), l => l.State == "Rejected");
+    }
+
+    [Fact]
+    public async Task Demote_TurnsAVerifiedLinkIntoASuggestionAndRelinkingUpdatesTheSameLink()
+    {
+        using var s = await Setup.CreateAsync();
+        var a = await s.ImportAsync("jordan.ellis@example.edu", "Maybe related");
+        var link = await s.Links.SetLinkAsync(s.Project, new MailLinkInput(MessageId: a.MessageId), "test");
+
+        var demoted = await s.Links.SetLinkAsync(s.Project, new MailLinkInput(MessageId: a.MessageId, State: "Suggested", Source: "Ai",
+            Confidence: 0.4, Evidence: "Mentions the budget."), "test");
+
+        Assert.Equal(link.Id, demoted.Id);
+        var state = Assert.Single(await s.ListAsync()).Link!;
+        Assert.Equal("Suggested", state.State);
+        Assert.Equal("Ai", state.Source);
+        Assert.Equal(0.4, state.Confidence);
+        Assert.Equal("Mentions the budget.", state.Evidence);
+        Assert.Single(await s.Links.ListLinksAsync(s.Project, a.MessageId, null, null));
+    }
+
+    [Fact]
+    public async Task Links_AreValidatedAgainstTheProject()
+    {
+        using var s = await Setup.CreateAsync();
+        var a = await s.ImportAsync("jordan.ellis@example.edu", "Ours");
+        var stranger = await s.Kit.CreateAccountAsync("other@example.org");
+        var foreign = await s.Kit.ImportAsync(stranger, SampleMail.Build("x@example.org", "other@example.org", "Not ours"));
+        var otherProject = await s.Kit.CreateProjectAsync("Other");
+
+        await Assert.ThrowsAsync<ValidationException>(() => s.Links.SetLinkAsync(s.Project, new MailLinkInput(MessageId: foreign.MessageId), "test"));
+        await Assert.ThrowsAsync<ValidationException>(() => s.Links.SetLinkAsync(s.Project, new MailLinkInput(), "test"));
+        await Assert.ThrowsAsync<ValidationException>(() => s.Links.SetLinkAsync(s.Project,
+            new MailLinkInput(MessageId: a.MessageId, ConversationId: a.ConversationId), "test"));
+        await Assert.ThrowsAsync<ValidationException>(() => s.Links.SetLinkAsync(otherProject, new MailLinkInput(MessageId: a.MessageId), "test"));
+        await Assert.ThrowsAsync<ValidationException>(() => s.Links.SetLinkAsync(s.Project, new MailLinkInput(MessageId: a.MessageId, State: "Rejected"), "test"));
+        await Assert.ThrowsAsync<ValidationException>(() => s.Links.SetLinkAsync(s.Project, new MailLinkInput(MessageId: a.MessageId, Confidence: 2), "test"));
+        await Assert.ThrowsAsync<MailMessageNotFoundException>(() => s.Links.SetLinkAsync(s.Project, new MailLinkInput(MessageId: 9999), "test"));
+        await Assert.ThrowsAsync<MailLinkNotFoundException>(() => s.Links.RemoveLinkAsync(s.Project, 9999, "test"));
+        await Assert.ThrowsAsync<ProjectNotFoundException>(() => s.Links.ListLinksAsync(9999, null, null, null));
+
+        int otherTask;
+        await using (var db = s.Kit.Db.CreateDbContext())
+        {
+            var feature = new Feature { ProjectId = otherProject, Name = "F" };
+            db.Features.Add(feature);
+            await db.SaveChangesAsync();
+            var task = new TaskItem { FeatureId = feature.Id, Name = "Other task" };
+            db.Tasks.Add(task);
+            await db.SaveChangesAsync();
+            otherTask = task.Id;
+        }
+        await Assert.ThrowsAsync<ValidationException>(() => s.Links.SetLinkAsync(s.Project, new MailLinkInput(MessageId: a.MessageId, TaskId: otherTask), "test"));
+    }
+
+    [Fact]
+    public async Task MergingConversations_MovesTheirLinks()
+    {
+        using var s = await Setup.CreateAsync();
+        var left = await s.ImportAsync("jordan.ellis@example.edu", "Alpha", id: "alpha@example.edu");
+        var right = await s.ImportAsync("sam.patel@example.edu", "Beta", SampleMail.BaseDate.AddHours(1), "beta@example.edu");
+        await s.Links.SetLinkAsync(s.Project, new MailLinkInput(ConversationId: right.ConversationId, TaskId: s.TaskId), "test");
+
+        await s.Kit.ImportAsync(s.Account, SampleMail.Build(Me, "jordan.ellis@example.edu", "Re: Alpha and Beta", date: SampleMail.BaseDate.AddHours(2),
+            references: ["alpha@example.edu", "beta@example.edu"]));
+
+        await using var db = s.Kit.Db.CreateDbContext();
+        var conversation = await db.MailConversations.SingleAsync();
+        Assert.Equal(conversation.Id, (await db.MailLinks.SingleAsync()).MailConversationId);
+        Assert.Equal(3, (await s.Kit.Queries.ListTaskMessagesAsync(s.TaskId)).Count);
+        Assert.Equal(Math.Min(left.ConversationId!.Value, right.ConversationId!.Value), conversation.Id);
+    }
+
+    [Fact]
+    public async Task Filters_FindMailWaitingOnAReplyAttachmentsAndParticipants()
+    {
+        using var s = await Setup.CreateAsync(allMail: true);
+        await s.ImportAsync("jordan.ellis@example.edu", "Answered", id: "q-1@example.edu");
+        await s.ImportAsync(Me, "Re: Answered", SampleMail.BaseDate.AddHours(1), "q-2@example.com", "q-1@example.edu", to: "jordan.ellis@example.edu");
+        await s.ImportAsync("sam.patel@example.edu", "Still open", SampleMail.BaseDate.AddHours(2), "open@example.edu",
+            attachments: [("plan.pdf", "application/pdf", "%PDF"u8.ToArray())]);
+        await s.ImportAsync("no-reply@example.com", "Automated", SampleMail.BaseDate.AddHours(3));
+
+        Assert.Equal("Still open", Assert.Single(await s.ListAsync(waiting: true)).Subject);
+        Assert.Equal("Still open", Assert.Single(await s.ListAsync(files: true)).Subject);
+        Assert.Equal(3, (await s.ListAsync(files: false)).Count);
+        Assert.Equal(2, (await s.ListAsync(participant: "jordan.ellis@example.edu")).Count);
+        Assert.Equal(3, (await s.ListAsync(participant: "@example.edu")).Count);
+    }
+
+    [Fact]
+    public async Task TimelineAndParticipants_DescribeTheProjectsConversations()
+    {
+        using var s = await Setup.CreateAsync(allMail: true);
+        await s.ImportAsync("Jordan Ellis <jordan.ellis@example.edu>", "Kickoff", id: "k-1@example.edu");
+        await s.ImportAsync(Me, "Re: Kickoff", SampleMail.BaseDate.AddDays(1), "k-2@example.com", "k-1@example.edu", to: "jordan.ellis@example.edu");
+        await s.ImportAsync("Sam Patel <sam.patel@example.edu>", "Invoice", SampleMail.BaseDate.AddDays(3));
+
+        var timeline = await s.Kit.Queries.GetProjectTimelineAsync(s.Project, "project", null);
+
+        Assert.Equal(2, timeline.TotalConversations);
+        Assert.Equal(["Invoice", "Kickoff"], timeline.Rows.Select(r => r.Subject));
+        var kickoff = timeline.Rows[1];
+        Assert.Equal(["Inbound", "Outbound"], kickoff.Points.Select(p => p.Direction));
+        Assert.Equal(SampleMail.BaseDate.UtcDateTime, timeline.From);
+        Assert.Equal(SampleMail.BaseDate.AddDays(3).UtcDateTime, timeline.To);
+
+        var people = await s.Kit.Queries.ListProjectParticipantsAsync(s.Project, "project", 10);
+        Assert.Equal("jordan.ellis@example.edu", people[0].Participant.Address);
+        Assert.Equal("Jordan Ellis", people[0].Participant.Name);
+        Assert.Equal(2, people[0].Count);
+        Assert.DoesNotContain(people, p => p.Participant.Address == Me); // the mailbox owner is not a "person" here
+    }
+}

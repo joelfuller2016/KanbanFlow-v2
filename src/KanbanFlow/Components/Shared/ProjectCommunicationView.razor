@@ -1,0 +1,934 @@
+@using System.Globalization
+@using System.Text.Json
+@using System.Text.RegularExpressions
+@using KanbanFlow.Models.Mail
+@using KanbanFlow.Services.Mail
+@inject IMailQueryService Mail
+@inject IMailLinkService Links
+@inject IMailAccountService Accounts
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+@* KF-38: the project's Communication view — All mail and Project lists, a reader with a clickable
+   conversation timeline and chat history, a project timeline, filters, and email links. *@
+<div class="comms-view" data-testid="comms-view">
+    <div class="comms-toolbar">
+        <div class="btn-group btn-group-sm" role="group" aria-label="Which mail">
+            <button type="button" class="btn @(scope == "project" ? "btn-primary" : "btn-outline-secondary")" data-testid="comms-scope-project"
+                    aria-pressed="@(scope == "project" ? "true" : "false")" @onclick='() => SetScopeAsync("project")'>
+                Project <span class="badge text-bg-light ms-1" data-testid="comms-count-project">@projectTotal</span>
+            </button>
+            <button type="button" class="btn @(scope == "all" ? "btn-primary" : "btn-outline-secondary")" data-testid="comms-scope-all"
+                    aria-pressed="@(scope == "all" ? "true" : "false")" @onclick='() => SetScopeAsync("all")'>
+                All mail <span class="badge text-bg-light ms-1" data-testid="comms-count-all">@allTotal</span>
+            </button>
+        </div>
+        <div class="btn-group btn-group-sm" role="group" aria-label="Show as">
+            @foreach (var (value, label) in Modes)
+            {
+                <button type="button" class="btn @(mode == value ? "btn-secondary" : "btn-outline-secondary")" data-testid="comms-mode-@value"
+                        aria-pressed="@(mode == value ? "true" : "false")" @onclick="() => SetModeAsync(value)">@label</button>
+            }
+        </div>
+        <form class="comms-search d-flex gap-1 ms-auto" role="search" @onsubmit="ApplyFiltersAsync" @onsubmit:preventDefault>
+            <label class="visually-hidden" for="comms-search-input">Search mail</label>
+            <input id="comms-search-input" type="search" class="form-control form-control-sm" placeholder="Search subject, sender, text"
+                   data-testid="comms-search" @bind="search" />
+            <button type="submit" class="btn btn-sm btn-outline-secondary">Search</button>
+        </form>
+    </div>
+
+    @if (notice is not null)
+    {
+        <div class="alert @(noticeIsError ? "alert-danger" : "alert-success") py-1 px-2 small mb-2" role="status" data-testid="comms-notice">
+            @notice
+            <button type="button" class="btn-close btn-close-sm float-end" aria-label="Dismiss" @onclick="() => notice = null"></button>
+        </div>
+    }
+
+    @if (bindings is not null && bindings.Count == 0)
+    {
+        <div class="comms-empty border rounded p-3 text-muted" data-testid="comms-no-accounts">
+            No email accounts are connected to this project. Add one in Project Settings, under Email accounts, or import .eml or .mbox files there.
+            <div class="mt-2">
+                <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="comms-check-again" @onclick="ReloadAllAsync">Check again</button>
+            </div>
+        </div>
+    }
+    else
+    {
+        <div class="comms-body @(mode == "timeline" ? "is-timeline" : null)">
+            <aside class="comms-filters" aria-label="Mail filters" data-testid="comms-filters">
+                <div class="comms-filter-group">
+                    <label class="form-label small text-muted mb-1" for="comms-filter-kind">Kind</label>
+                    <select id="comms-filter-kind" class="form-select form-select-sm" data-testid="comms-filter-kind" @bind="kind" @bind:after="ApplyFiltersAsync">
+                        <option value="">All kinds</option>
+                        <option value="Email">Email</option>
+                        <option value="Meeting">Meetings</option>
+                        <option value="FileShare">Shared files</option>
+                        <option value="Notification">Notifications</option>
+                    </select>
+                </div>
+                <div class="comms-filter-group">
+                    <label class="form-label small text-muted mb-1" for="comms-filter-direction">Direction</label>
+                    <select id="comms-filter-direction" class="form-select form-select-sm" data-testid="comms-filter-direction" @bind="direction" @bind:after="ApplyFiltersAsync">
+                        <option value="">Sent and received</option>
+                        <option value="Inbound">Received</option>
+                        <option value="Outbound">Sent</option>
+                    </select>
+                </div>
+                @if (bindings is { Count: > 1 })
+                {
+                    <div class="comms-filter-group">
+                        <label class="form-label small text-muted mb-1" for="comms-filter-account">Account</label>
+                        <select id="comms-filter-account" class="form-select form-select-sm" data-testid="comms-filter-account" @bind="accountFilter" @bind:after="ApplyFiltersAsync">
+                            <option value="">All accounts</option>
+                            @foreach (var binding in bindings)
+                            {
+                                <option value="@binding.Account.Id">@binding.Account.Address</option>
+                            }
+                        </select>
+                    </div>
+                }
+                @if (scope == "all")
+                {
+                    <div class="comms-filter-group">
+                        <label class="form-label small text-muted mb-1" for="comms-filter-link">In this project</label>
+                        <select id="comms-filter-link" class="form-select form-select-sm" data-testid="comms-filter-link" @bind="linkState" @bind:after="ApplyFiltersAsync">
+                            <option value="">Any</option>
+                            <option value="verified">Linked</option>
+                            <option value="suggested">Suggested</option>
+                            <option value="unlinked">Not linked</option>
+                            <option value="rejected">Not this project</option>
+                        </select>
+                    </div>
+                }
+                <div class="form-check small">
+                    <input id="comms-filter-waiting" class="form-check-input" type="checkbox" data-testid="comms-filter-waiting" @bind="waitingOnReply" @bind:after="ApplyFiltersAsync" />
+                    <label class="form-check-label" for="comms-filter-waiting">Waiting on a reply</label>
+                </div>
+                <div class="form-check small mb-2">
+                    <input id="comms-filter-files" class="form-check-input" type="checkbox" data-testid="comms-filter-files" @bind="hasAttachments" @bind:after="ApplyFiltersAsync" />
+                    <label class="form-check-label" for="comms-filter-files">With attachments</label>
+                </div>
+                @if (people.Count > 0)
+                {
+                    <div class="comms-filter-group" data-testid="comms-people">
+                        <div class="small text-muted mb-1">People</div>
+                        <ul class="list-unstyled mb-0">
+                            @foreach (var (person, count) in people)
+                            {
+                                <li>
+                                    <button type="button" class="btn btn-link btn-sm p-0 text-start comms-person @(participant == person.Address ? "fw-bold" : null)"
+                                            data-testid="comms-person" aria-pressed="@(participant == person.Address ? "true" : "false")"
+                                            title="@person.Address" @onclick="() => ToggleParticipantAsync(person.Address)">
+                                        @(person.Name ?? person.Address) <span class="text-muted">(@count)</span>
+                                    </button>
+                                </li>
+                            }
+                        </ul>
+                    </div>
+                }
+                @if (HasFilters)
+                {
+                    <button type="button" class="btn btn-sm btn-outline-secondary mt-2" data-testid="comms-clear-filters" @onclick="ClearFiltersAsync">Clear filters</button>
+                }
+            </aside>
+
+            <section class="comms-list" aria-label="@(mode == "timeline" ? "Project timeline" : "Mail list")" data-testid="comms-list">
+                @if (loading)
+                {
+                    <div class="small text-muted p-2">Loading...</div>
+                }
+                else if (mode == "messages")
+                {
+                    <div class="small text-muted px-1 mb-1" data-testid="comms-list-total">@total email(s)</div>
+                    @if (messages.Count == 0)
+                    {
+                        <div class="small text-muted p-2" data-testid="comms-list-empty">@EmptyListText</div>
+                    }
+                    <ul class="list-unstyled mb-0">
+                        @foreach (var message in messages)
+                        {
+                            <li @key="message.Id">
+                                <button type="button" class="comms-row @(selected?.Summary.Id == message.Id ? "is-selected" : null)"
+                                        data-testid="comms-row" data-message-id="@message.Id" aria-current="@(selected?.Summary.Id == message.Id ? "true" : null)"
+                                        @onclick="() => SelectAsync(message.Id)">
+                                    <span class="comms-row-top">
+                                        <span class="comms-row-from">@(message.Direction == "Outbound" ? "To " + FirstRecipient(message) : SenderName(message))</span>
+                                        <span class="comms-row-date">@Short(message.SentAt)</span>
+                                    </span>
+                                    <span class="comms-row-subject">@(string.IsNullOrWhiteSpace(message.Subject) ? "(no subject)" : message.Subject)</span>
+                                    <span class="comms-row-snippet">@message.Snippet</span>
+                                    <span class="comms-row-chips">
+                                        @if (message.Kind != "Email") { <span class="badge comms-kind">@KindLabel(message.Kind)</span> }
+                                        @if (message.AttachmentCount > 0) { <span class="badge text-bg-light border">@message.AttachmentCount file(s)</span> }
+                                        @if (message.Link is { } link && link.State != "None" && (scope == "all" || link.State != "Verified" || link.TaskIds.Count > 0))
+                                        {
+                                            <span class="badge @LinkBadge(link.State)" data-testid="comms-row-link">@LinkLabel(link)</span>
+                                        }
+                                    </span>
+                                </button>
+                            </li>
+                        }
+                    </ul>
+                    @if (nextCursor is not null)
+                    {
+                        <button type="button" class="btn btn-sm btn-outline-secondary w-100 mt-2" data-testid="comms-load-more" @onclick="LoadMoreAsync">Load more</button>
+                    }
+                }
+                else if (mode == "conversations")
+                {
+                    <div class="small text-muted px-1 mb-1" data-testid="comms-list-total">@conversationTotal conversation(s)</div>
+                    @if (conversations.Count == 0)
+                    {
+                        <div class="small text-muted p-2" data-testid="comms-list-empty">@EmptyListText</div>
+                    }
+                    <ul class="list-unstyled mb-0">
+                        @foreach (var conversation in conversations)
+                        {
+                            <li @key="conversation.Id">
+                                <button type="button" class="comms-row @(selected?.Summary.ConversationId == conversation.Id ? "is-selected" : null)"
+                                        data-testid="comms-conversation-row" @onclick="() => SelectAsync(conversation.LatestMessage.Id)">
+                                    <span class="comms-row-top">
+                                        <span class="comms-row-from">@string.Join(", ", conversation.Participants.Take(3).Select(p => p.Name ?? p.Address))</span>
+                                        <span class="comms-row-date">@Short(conversation.LastMessageAt)</span>
+                                    </span>
+                                    <span class="comms-row-subject">@conversation.Subject</span>
+                                    <span class="comms-row-snippet">@conversation.MessageCount email(s), @Short(conversation.FirstMessageAt) to @Short(conversation.LastMessageAt)</span>
+                                </button>
+                            </li>
+                        }
+                    </ul>
+                    @if (conversationCursor is not null)
+                    {
+                        <button type="button" class="btn btn-sm btn-outline-secondary w-100 mt-2" data-testid="comms-load-more" @onclick="LoadMoreAsync">Load more</button>
+                    }
+                }
+                else
+                {
+                    @RenderProjectTimeline()
+                }
+            </section>
+
+            <section class="comms-reader" aria-label="Email" data-testid="comms-reader" tabindex="0" @onkeydown="OnReaderKeyAsync">
+                @if (selected is null)
+                {
+                    <div class="small text-muted p-3" data-testid="comms-reader-empty">Select an email to read it. In a conversation, use the timeline or the arrow keys to step through it.</div>
+                }
+                else
+                {
+                    var summary = selected.Summary;
+                    var link = summary.Link;
+                    <header class="comms-reader-header">
+                        <h2 class="h6 mb-1" data-testid="comms-reader-subject">@(string.IsNullOrWhiteSpace(summary.Subject) ? "(no subject)" : summary.Subject)</h2>
+                        <div class="d-flex flex-wrap gap-1 mb-1">
+                            <span class="badge comms-kind" data-testid="comms-reader-kind">@KindLabel(summary.Kind)</span>
+                            <span class="badge @(summary.Direction == "Outbound" ? "comms-out" : "comms-in")">@(summary.Direction == "Outbound" ? "Sent" : "Received")</span>
+                            @if (link is not null)
+                            {
+                                <span class="badge @LinkBadge(link.State)" data-testid="comms-reader-link-state">@LinkLabel(link)</span>
+                            }
+                        </div>
+                    </header>
+
+                    @if (thread is { Messages.Count: > 1 })
+                    {
+                        var index = ThreadIndex;
+                        <div class="comms-thread" data-testid="comms-thread" aria-label="Conversation timeline">
+                            <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="comms-thread-older" disabled="@(index <= 0)"
+                                    aria-label="Older email in this conversation" @onclick="() => StepAsync(-1)">&lsaquo; Older</button>
+                            <ol class="comms-thread-dots">
+                                @for (var i = 0; i < thread.Messages.Count; i++)
+                                {
+                                    var item = thread.Messages[i];
+                                    var gap = i == 0 ? 0 : GapWidth(thread.Messages[i - 1].SentAt, item.SentAt);
+                                    <li style="margin-left:@(gap.ToString(CultureInfo.InvariantCulture))px">
+                                        <button type="button" class="comms-dot @(item.Direction == "Outbound" ? "is-out" : "is-in") @(item.Id == summary.Id ? "is-current" : null)"
+                                                data-testid="comms-thread-dot" aria-current="@(item.Id == summary.Id ? "step" : null)"
+                                                title="@($"{(item.Direction == "Outbound" ? "Sent" : "Received")}: {SenderName(item)}, {Long(item.SentAt)}")"
+                                                aria-label="@($"Email {i + 1} of {thread.Messages.Count}: {SenderName(item)}, {Long(item.SentAt)}")"
+                                                @onclick="() => SelectAsync(item.Id)"></button>
+                                    </li>
+                                }
+                            </ol>
+                            <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="comms-thread-newer" disabled="@(index >= thread.Messages.Count - 1)"
+                                    aria-label="Newer email in this conversation" @onclick="() => StepAsync(1)">Newer &rsaquo;</button>
+                            <span class="small text-muted" data-testid="comms-thread-position">@(index + 1) of @thread.Messages.Count</span>
+                        </div>
+                    }
+
+                    <dl class="comms-fields">
+                        <dt>From</dt>
+                        <dd data-testid="comms-reader-from">
+                            @if (summary.ActorName is not null)
+                            {
+                                <span>@summary.ActorName</span>
+                                @if (summary.ActorAddress is not null) { <span class="text-muted"> &lt;@summary.ActorAddress&gt;</span> }
+                                @if (summary.ActorVia is not null) { <span class="text-muted"> via @summary.ActorVia</span> }
+                                <div class="small text-muted">sent from @summary.From?.Address</div>
+                            }
+                            else
+                            {
+                                <span>@(summary.From?.Name ?? summary.From?.Address)</span>
+                                @if (summary.From?.Name is not null) { <span class="text-muted"> &lt;@summary.From.Address&gt;</span> }
+                            }
+                        </dd>
+                        <dt>To</dt><dd>@Addresses(summary.To)</dd>
+                        @if (summary.Cc.Count > 0) { <dt>Cc</dt><dd>@Addresses(summary.Cc)</dd> }
+                        <dt>Date</dt><dd>@Long(summary.SentAt)</dd>
+                    </dl>
+
+                    @RenderKindCard(selected)
+
+                    <div class="comms-body-tools d-flex flex-wrap gap-2 align-items-center mb-1">
+                        @if (!string.IsNullOrWhiteSpace(selected.BodyHtml))
+                        {
+                            <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="comms-plain-toggle" @onclick="() => showPlainText = !showPlainText">
+                                @(showPlainText ? "Show formatted" : "Show plain text")
+                            </button>
+                        }
+                        @if (HasQuotedText)
+                        {
+                            <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="comms-quote-toggle" @onclick="() => showQuoted = !showQuoted">
+                                @(showQuoted ? "Hide quoted text" : "Show quoted text")
+                            </button>
+                        }
+                    </div>
+                    @if (!string.IsNullOrWhiteSpace(selected.BodyHtml) && !showPlainText)
+                    {
+                        <iframe @key="selected.Summary.Id" @ref="frame" class="comms-frame" data-testid="comms-body-frame" title="Email body"
+                                sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox" srcdoc="@FrameDocument"></iframe>
+                    }
+                    else
+                    {
+                        <pre class="comms-text" data-testid="comms-body-text">@VisibleText</pre>
+                    }
+
+                    @if (selected.Attachments.Any(a => !a.IsInline))
+                    {
+                        <div class="comms-attachments" data-testid="comms-attachments">
+                            <div class="small text-muted mb-1">Attachments</div>
+                            <ul class="list-unstyled mb-0">
+                                @foreach (var attachment in selected.Attachments.Where(a => !a.IsInline))
+                                {
+                                    <li><a href="@attachment.DownloadUrl" download="@attachment.FileName">@attachment.FileName</a> <span class="text-muted small">(@Size(attachment.Size))</span></li>
+                                }
+                            </ul>
+                        </div>
+                    }
+
+                    <div class="comms-links border-top pt-2 mt-2" data-testid="comms-link-controls">
+                        <div class="small fw-semibold mb-1">In this project</div>
+                        @if (link?.Evidence is not null)
+                        {
+                            <div class="small text-muted mb-1" data-testid="comms-link-evidence">@link.Evidence</div>
+                        }
+                        <div class="form-check form-switch small mb-1">
+                            <input id="comms-whole-conversation" class="form-check-input" type="checkbox" data-testid="comms-whole-conversation"
+                                   disabled="@(summary.ConversationId is null)" @bind="wholeConversation" />
+                            <label class="form-check-label" for="comms-whole-conversation">Apply to the whole conversation</label>
+                        </div>
+                        <div class="d-flex flex-wrap gap-1 mb-2">
+                            @if (link?.State == "Rejected")
+                            {
+                                <button type="button" class="btn btn-sm btn-outline-primary" data-testid="comms-undo-reject" disabled="@busy" @onclick="UndoRejectAsync">Undo "not this project"</button>
+                            }
+                            else
+                            {
+                                @if (link?.State != "Verified")
+                                {
+                                    <button type="button" class="btn btn-sm btn-primary" data-testid="comms-link-project" disabled="@busy"
+                                            @onclick="() => LinkAsync(MailLinkState.Verified, null)">@(link?.State == "Suggested" ? "Verify" : "Add to project")</button>
+                                }
+                                else if (link.Source == nameof(MailLinkSource.User))
+                                {
+                                    <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="comms-link-demote" disabled="@busy"
+                                            @onclick="DemoteAsync">Demote to suggested</button>
+                                }
+                                <button type="button" class="btn btn-sm btn-outline-danger" data-testid="comms-link-reject" disabled="@busy" @onclick="RejectAsync">Not this project</button>
+                            }
+                        </div>
+                        @if (Tasks is { Count: > 0 })
+                        {
+                            <div class="d-flex gap-1 align-items-center mb-1">
+                                <label class="visually-hidden" for="comms-link-task">Task</label>
+                                <select id="comms-link-task" class="form-select form-select-sm" data-testid="comms-link-task" @bind="linkTaskId">
+                                    <option value="">Choose a task...</option>
+                                    @foreach (var task in Tasks.OrderBy(t => t.Name))
+                                    {
+                                        <option value="@task.Id">#@task.Id @task.Name</option>
+                                    }
+                                </select>
+                                <button type="button" class="btn btn-sm btn-outline-primary text-nowrap" data-testid="comms-link-task-submit"
+                                        disabled="@(busy || linkTaskId is null)" @onclick="() => LinkAsync(MailLinkState.Verified, linkTaskId)">Link to task</button>
+                            </div>
+                        }
+                        @if (selectedLinks.Any(l => l.TaskId is not null))
+                        {
+                            <ul class="list-unstyled small mb-0" data-testid="comms-task-links">
+                                @foreach (var taskLink in selectedLinks.Where(l => l.TaskId is not null))
+                                {
+                                    <li class="d-flex align-items-center gap-1">
+                                        <button type="button" class="btn btn-link btn-sm p-0" @onclick="() => OpenTaskAsync(taskLink.TaskId!.Value)">#@taskLink.TaskId @taskLink.TaskName</button>
+                                        <span class="text-muted">@(taskLink.ConversationId is null ? "this email" : "whole conversation"), @taskLink.State.ToLowerInvariant()</span>
+                                        <button type="button" class="btn btn-link btn-sm p-0 text-danger" aria-label="Remove link to task @taskLink.TaskId"
+                                                disabled="@busy" @onclick="() => RemoveLinkAsync(taskLink.Id)">remove</button>
+                                    </li>
+                                }
+                            </ul>
+                        }
+                    </div>
+
+                    <div class="comms-sources small mt-2" data-testid="comms-sources">
+                        @foreach (var source in selected.Sources.Where(s => s.WebLink is not null))
+                        {
+                            <a class="me-2" href="@source.WebLink" target="_blank" rel="noopener noreferrer">Open in @(source.WebLink!.Contains("mail.google.com") ? "Gmail" : "the mailbox") (@source.AccountAddress)</a>
+                        }
+                        <a href="@selected.RawUrl" download>Original (.eml)</a>
+                    </div>
+
+                    @if (thread is { Messages.Count: > 1 })
+                    {
+                        <div class="comms-history mt-3" data-testid="comms-history" aria-label="Conversation history">
+                            <div class="small fw-semibold mb-1">Conversation</div>
+                            @foreach (var item in thread.Messages)
+                            {
+                                <button type="button" class="comms-bubble @(item.Direction == "Outbound" ? "is-out" : "is-in") @(item.Id == summary.Id ? "is-current" : null)"
+                                        data-testid="comms-bubble" @onclick="() => SelectAsync(item.Id)">
+                                    <span class="comms-bubble-meta">@SenderName(item), @Long(item.SentAt)</span>
+                                    <span class="comms-bubble-text">@item.Snippet</span>
+                                </button>
+                            }
+                        </div>
+                    }
+                }
+            </section>
+        </div>
+    }
+</div>
+
+@code {
+    private static readonly (string Value, string Label)[] Modes = [("messages", "Messages"), ("conversations", "Conversations"), ("timeline", "Timeline")];
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+
+    [Parameter] public int ProjectId { get; set; }
+    [Parameter] public IReadOnlyList<TaskItem>? Tasks { get; set; }
+    [Parameter] public int? InitialMessageId { get; set; }
+    [Parameter] public EventCallback<int> OnOpenTask { get; set; }
+
+    private string scope = "project";
+    private string mode = "messages";
+    private string? search;
+    private string? kind;
+    private string? direction;
+    private string? linkState;
+    private string? participant;
+    private string? accountFilter;
+    private bool waitingOnReply;
+    private bool hasAttachments;
+
+    private IReadOnlyList<ProjectMailBindingView>? bindings;
+    private List<MailMessageSummary> messages = [];
+    private string? nextCursor;
+    private int total;
+    private int projectTotal;
+    private int allTotal;
+    private List<MailConversationSummary> conversations = [];
+    private string? conversationCursor;
+    private int conversationTotal;
+    private MailTimeline? timeline;
+    private IReadOnlyList<(MailParticipantView Participant, int Count)> people = [];
+
+    private MailMessageDetail? selected;
+    private MailConversationDetail? thread;
+    private IReadOnlyList<MailLinkView> selectedLinks = [];
+    private bool showPlainText;
+    private bool showQuoted;
+    private bool wholeConversation;
+    private int? linkTaskId;
+    private string? notice;
+    private bool noticeIsError;
+    private bool busy;
+    private bool loading;
+    private int loadedProjectId;
+    private int? appliedInitialMessageId;
+    private ElementReference frame;
+    private IJSObjectReference? module;
+    private bool fitFramePending;
+
+    private bool HasFilters => !string.IsNullOrWhiteSpace(search) || !string.IsNullOrEmpty(kind) || !string.IsNullOrEmpty(direction)
+        || !string.IsNullOrEmpty(linkState) || participant is not null || !string.IsNullOrEmpty(accountFilter) || waitingOnReply || hasAttachments;
+
+    private string EmptyListText => HasFilters ? "No email matches these filters."
+        : scope == "project" ? "No email belongs to this project yet. Open All mail to link some, or set a rule in Project Settings."
+        : "No email in this project's accounts yet. Sync or import mail in Project Settings.";
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (ProjectId <= 0) return;
+        if (ProjectId != loadedProjectId)
+        {
+            loadedProjectId = ProjectId;
+            selected = null;
+            thread = null;
+            await ReloadAllAsync();
+        }
+        if (InitialMessageId is int initial && initial != appliedInitialMessageId)
+        {
+            appliedInitialMessageId = initial;
+            await SelectAsync(initial);
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!fitFramePending || selected is null || string.IsNullOrWhiteSpace(selected.BodyHtml) || showPlainText) return;
+        fitFramePending = false;
+        try
+        {
+            module ??= await JS.InvokeAsync<IJSObjectReference>("import", "./Components/Shared/ProjectCommunicationView.razor.js");
+            await module.InvokeVoidAsync("fitFrame", frame);
+        }
+        catch (JSDisconnectedException)
+        {
+            // The circuit closed; nothing to size.
+        }
+        catch (InvalidOperationException)
+        {
+            // Prerendering: JS is not available yet.
+        }
+    }
+
+    private async Task ReloadAllAsync()
+    {
+        bindings = await Accounts.ListBindingsAsync(ProjectId);
+        if (bindings.Count == 0) return;
+        await LoadCountsAsync();
+        people = await Mail.ListProjectParticipantsAsync(ProjectId, scope, 12);
+        await ReloadListAsync();
+    }
+
+    private async Task LoadCountsAsync()
+    {
+        projectTotal = (await Mail.ListProjectMessagesAsync(ProjectId, new MailMessageQuery(Limit: 1, Scope: "project"))).Total;
+        allTotal = (await Mail.ListProjectMessagesAsync(ProjectId, new MailMessageQuery(Limit: 1, Scope: "all"))).Total;
+    }
+
+    private MailMessageQuery Query(string? cursor) => new(
+        Limit: 50,
+        Cursor: cursor,
+        Kind: string.IsNullOrEmpty(kind) ? null : kind,
+        Direction: string.IsNullOrEmpty(direction) ? null : direction,
+        AccountId: int.TryParse(accountFilter, out var account) ? account : null,
+        Search: string.IsNullOrWhiteSpace(search) ? null : search,
+        Scope: scope,
+        LinkState: scope == "all" && !string.IsNullOrEmpty(linkState) ? linkState : null,
+        Participant: participant,
+        WaitingOnReply: waitingOnReply ? true : null,
+        HasAttachments: hasAttachments ? true : null);
+
+    private async Task ReloadListAsync()
+    {
+        loading = true;
+        try
+        {
+            if (mode == "messages")
+            {
+                var page = await Mail.ListProjectMessagesAsync(ProjectId, Query(null));
+                messages = page.Items.ToList();
+                nextCursor = page.NextCursor;
+                total = page.Total;
+            }
+            else if (mode == "conversations")
+            {
+                var page = await Mail.ListProjectConversationsAsync(ProjectId, 50, null, default, scope, Query(null));
+                conversations = page.Items.ToList();
+                conversationCursor = page.NextCursor;
+                conversationTotal = page.Total;
+            }
+            else
+            {
+                timeline = await Mail.GetProjectTimelineAsync(ProjectId, scope, 60, default, Query(null));
+            }
+        }
+        catch (ValidationException ex)
+        {
+            Show(ex.Message, true);
+        }
+        finally
+        {
+            loading = false;
+        }
+    }
+
+    private async Task LoadMoreAsync()
+    {
+        if (mode == "messages" && nextCursor is not null)
+        {
+            var page = await Mail.ListProjectMessagesAsync(ProjectId, Query(nextCursor));
+            messages.AddRange(page.Items);
+            nextCursor = page.NextCursor;
+        }
+        else if (mode == "conversations" && conversationCursor is not null)
+        {
+            var page = await Mail.ListProjectConversationsAsync(ProjectId, 50, conversationCursor, default, scope, Query(null));
+            conversations.AddRange(page.Items);
+            conversationCursor = page.NextCursor;
+        }
+    }
+
+    private async Task SetScopeAsync(string value)
+    {
+        if (scope == value) return;
+        scope = value;
+        if (scope == "project") linkState = null;
+        people = await Mail.ListProjectParticipantsAsync(ProjectId, scope, 12);
+        await ReloadListAsync();
+        if (selected is not null) await SelectAsync(selected.Summary.Id);
+    }
+
+    private async Task SetModeAsync(string value)
+    {
+        if (mode == value) return;
+        mode = value;
+        await ReloadListAsync();
+    }
+
+    private Task ApplyFiltersAsync() => ReloadListAsync();
+
+    private async Task ToggleParticipantAsync(string address)
+    {
+        participant = participant == address ? null : address;
+        await ReloadListAsync();
+    }
+
+    private async Task ClearFiltersAsync()
+    {
+        search = kind = direction = linkState = participant = accountFilter = null;
+        waitingOnReply = hasAttachments = false;
+        await ReloadListAsync();
+    }
+
+    private async Task SelectAsync(int messageId)
+    {
+        try
+        {
+            var detail = await Mail.GetMessageAsync(messageId, default, ProjectId);
+            var conversation = detail.Summary.ConversationId is int conversationId
+                ? await Mail.GetConversationAsync(conversationId, ProjectId, default, scope)
+                : null;
+            // A message opened from a link may sit outside the current list's scope; show its whole thread in All mail then.
+            if (conversation is not null && conversation.Messages.All(m => m.Id != messageId))
+                conversation = await Mail.GetConversationAsync(conversation.Id, ProjectId, default, "all");
+            selected = detail;
+            thread = conversation;
+            selectedLinks = await Links.ListLinksAsync(ProjectId, messageId, null, null);
+            showPlainText = string.IsNullOrWhiteSpace(detail.BodyHtml);
+            showQuoted = false;
+            fitFramePending = true;
+        }
+        catch (MailMessageNotFoundException ex)
+        {
+            Show(ex.Message, true);
+        }
+    }
+
+    private int ThreadIndex => thread is null || selected is null ? 0 : Math.Max(0, thread.Messages.ToList().FindIndex(m => m.Id == selected.Summary.Id));
+
+    private async Task StepAsync(int delta)
+    {
+        if (thread is null || selected is null) return;
+        var next = ThreadIndex + delta;
+        if (next < 0 || next >= thread.Messages.Count) return;
+        await SelectAsync(thread.Messages[next].Id);
+    }
+
+    private async Task OnReaderKeyAsync(KeyboardEventArgs e)
+    {
+        if (e.CtrlKey || e.AltKey || e.MetaKey) return;
+        if (e.Key is "ArrowLeft" or "k") await StepAsync(-1);
+        else if (e.Key is "ArrowRight" or "j") await StepAsync(1);
+    }
+
+    private (int? MessageId, int? ConversationId) Target =>
+        wholeConversation && selected?.Summary.ConversationId is int conversationId ? (null, conversationId) : (selected!.Summary.Id, null);
+
+    /// <summary>
+    /// Demotes the verified links on this email (or its conversation) to suggested, keeping the task or
+    /// feature each one names, instead of adding a separate project suggestion beside them.
+    /// </summary>
+    private async Task DemoteAsync()
+    {
+        if (selected is null) return;
+        await RunAsync(async () =>
+        {
+            // The reader's links are the ones on this email and on its conversation.
+            var verified = selectedLinks.Where(l => l.State == nameof(MailLinkState.Verified)).ToList();
+            // Only the state changes: each link keeps its task, source, confidence and evidence.
+            foreach (var link in verified)
+                await Links.SetLinkStateAsync(ProjectId, link.Id, nameof(MailLinkState.Suggested), "User");
+            Show(verified.Count == 0 ? "Nothing verified to demote here." : "Marked as suggested.", verified.Count == 0);
+        });
+    }
+
+    private async Task LinkAsync(MailLinkState state, int? taskId)
+    {
+        if (selected is null) return;
+        var (messageId, conversationId) = Target;
+        await RunAsync(async () =>
+        {
+            await Links.SetLinkAsync(ProjectId, new MailLinkInput(messageId, conversationId, taskId, State: state.ToString()), "User");
+            Show(taskId is null
+                ? (state == MailLinkState.Verified ? "Added to the project." : "Marked as suggested.")
+                : $"Linked to task #{taskId}.", false);
+            linkTaskId = null;
+        });
+    }
+
+    private async Task RejectAsync()
+    {
+        if (selected is null) return;
+        var (messageId, conversationId) = Target;
+        await RunAsync(async () =>
+        {
+            await Links.RejectAsync(ProjectId, messageId, conversationId, "User");
+            Show("Marked as not this project's mail.", false);
+        });
+    }
+
+    private async Task UndoRejectAsync()
+    {
+        if (selected is null) return;
+        await RunAsync(async () =>
+        {
+            foreach (var rejection in selectedLinks.Where(l => l.State == nameof(MailLinkState.Rejected)))
+                await Links.RemoveLinkAsync(ProjectId, rejection.Id, "User");
+            Show("This email can belong to the project again.", false);
+        });
+    }
+
+    private async Task RemoveLinkAsync(int linkId) =>
+        await RunAsync(async () =>
+        {
+            await Links.RemoveLinkAsync(ProjectId, linkId, "User");
+            Show("Link removed.", false);
+        });
+
+    private async Task OpenTaskAsync(int taskId) => await OnOpenTask.InvokeAsync(taskId);
+
+    private async Task RunAsync(Func<Task> action)
+    {
+        busy = true;
+        try
+        {
+            await action();
+            var current = selected?.Summary.Id;
+            await LoadCountsAsync();
+            await ReloadListAsync();
+            if (current is int id) await SelectAsync(id);
+        }
+        catch (Exception ex) when (ex is ValidationException or MailLinkNotFoundException or MailMessageNotFoundException
+            or MailConversationNotFoundException or ProjectNotFoundException)
+        {
+            Show(ex.Message, true);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private void Show(string text, bool isError)
+    {
+        notice = text;
+        noticeIsError = isError;
+    }
+
+    // ── Body ──
+    private bool HasQuotedText => selected is not null && (showPlainText || string.IsNullOrWhiteSpace(selected.BodyHtml)
+        ? MailMessageParser.QuoteStart((selected.BodyText ?? "").Replace("\r", "").Split('\n')) is not null
+        : QuoteMarkup().IsMatch(selected.BodyHtml!));
+
+    private string VisibleText
+    {
+        get
+        {
+            var text = (selected?.BodyText ?? "").Replace("\r", "");
+            if (showQuoted) return text;
+            var lines = text.Split('\n');
+            return MailMessageParser.QuoteStart(lines) is int at ? string.Join('\n', lines.Take(at)).TrimEnd() + "\n..." : text;
+        }
+    }
+
+    private string FrameDocument
+    {
+        get
+        {
+            var html = selected?.BodyHtml ?? "";
+            foreach (var inline in selected?.Attachments.Where(a => a.IsInline && a.ContentId is not null) ?? [])
+                html = html.Replace("cid:" + inline.ContentId, inline.DownloadUrl + "/inline", StringComparison.OrdinalIgnoreCase);
+            var hideQuotes = showQuoted ? "" : ".gmail_quote,blockquote{display:none}";
+            return "<!doctype html><html><head><meta charset=\"utf-8\">"
+                + "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; font-src data:\">"
+                + "<base target=\"_blank\"><style>body{font:14px system-ui,-apple-system,Segoe UI,sans-serif;margin:8px;color:#212529;overflow-wrap:anywhere}"
+                + "img{max-width:100%;height:auto}table{max-width:100%}" + hideQuotes + "</style></head><body>" + html + "</body></html>";
+        }
+    }
+
+    [GeneratedRegex("gmail_quote|<blockquote", RegexOptions.IgnoreCase)]
+    private static partial Regex QuoteMarkup();
+
+    private RenderFragment RenderKindCard(MailMessageDetail detail) => builder =>
+    {
+        if (detail.KindDetails is not JsonElement details) return;
+        if (detail.Summary.Kind == nameof(MailKind.Meeting))
+        {
+            var meeting = details.Deserialize<MeetingDetails>(Json);
+            if (meeting is null) return;
+            builder.OpenElement(0, "div");
+            builder.AddAttribute(1, "class", "comms-card border rounded p-2 mb-2");
+            builder.AddAttribute(2, "data-testid", "comms-meeting-card");
+            builder.AddMarkupContent(3, $"<div class=\"fw-semibold\">{Html(meeting.Title ?? "Meeting")}</div>");
+            builder.AddMarkupContent(4, $"<div class=\"small\">{Html(MeetingTimeText(meeting))}</div>");
+            if (meeting.Organizer is not null) builder.AddMarkupContent(5, $"<div class=\"small text-muted\">Organizer: {Html(meeting.Organizer)}</div>");
+            if (meeting.Guests.Count > 0) builder.AddMarkupContent(6, $"<div class=\"small text-muted\">Guests: {Html(string.Join(", ", meeting.Guests))}</div>");
+            if (meeting.Link is not null && Uri.TryCreate(meeting.Link, UriKind.Absolute, out var link) && link.Scheme == Uri.UriSchemeHttps)
+                builder.AddMarkupContent(7, $"<a class=\"small\" href=\"{Html(meeting.Link)}\" target=\"_blank\" rel=\"noopener noreferrer\">Join meeting</a>");
+            builder.CloseElement();
+        }
+        else if (detail.Summary.Kind == nameof(MailKind.FileShare))
+        {
+            var share = details.Deserialize<SharedFileDetails>(Json);
+            if (share is null) return;
+            builder.OpenElement(10, "div");
+            builder.AddAttribute(11, "class", "comms-card border rounded p-2 mb-2");
+            builder.AddAttribute(12, "data-testid", "comms-share-card");
+            builder.AddMarkupContent(13, $"<div class=\"fw-semibold\">{Html(share.Title)}</div>");
+            builder.AddMarkupContent(14, $"<div class=\"small text-muted\">{Html(share.Type)}{(share.App is null ? "" : " in " + Html(share.App))}, shared by {Html(detail.Summary.ActorName ?? detail.Summary.From?.Address ?? "someone")}</div>");
+            if (share.Url is not null && Uri.TryCreate(share.Url, UriKind.Absolute, out var url) && url.Scheme == Uri.UriSchemeHttps)
+                builder.AddMarkupContent(15, $"<a class=\"small\" href=\"{Html(share.Url)}\" target=\"_blank\" rel=\"noopener noreferrer\">Open the file</a>");
+            builder.CloseElement();
+        }
+    };
+
+    private static string MeetingTimeText(MeetingDetails meeting)
+    {
+        static string Text(MeetingTime? time) => time is null ? "" : time.Utc is DateTime utc
+            ? utc.ToLocalTime().ToString("ddd, MMM d, yyyy h:mm tt", CultureInfo.InvariantCulture)
+            : (time.Local ?? "") + (time.TimeZone is null ? "" : $" ({time.TimeZone})");
+        var start = Text(meeting.Start);
+        var end = Text(meeting.End);
+        return end.Length == 0 ? start : $"{start} to {end}";
+    }
+
+    // ── Project timeline ──
+    private RenderFragment RenderProjectTimeline() => builder =>
+    {
+        if (timeline is null || timeline.Rows.Count == 0 || timeline.From is not DateTime from || timeline.To is not DateTime to)
+        {
+            builder.AddMarkupContent(0, $"<div class=\"small text-muted p-2\" data-testid=\"comms-list-empty\">{Html(EmptyListText)}</div>");
+            return;
+        }
+        const double left = 200, right = 980, top = 30, rowHeight = 26;
+        var span = Math.Max(1, (to - from).TotalSeconds);
+        double X(DateTime at) => left + (at - from).TotalSeconds / span * (right - left);
+        var height = top + timeline.Rows.Count * rowHeight + 10;
+        var seq = 0;
+        builder.OpenElement(seq++, "div");
+        builder.AddAttribute(seq++, "class", "comms-timeline");
+        builder.AddAttribute(seq++, "data-testid", "comms-project-timeline");
+        builder.AddMarkupContent(seq++, "<div class=\"comms-legend small\"><span class=\"comms-key is-in\"></span> Received <span class=\"comms-key is-out ms-2\"></span> Sent</div>");
+        builder.OpenElement(seq++, "svg");
+        builder.AddAttribute(seq++, "viewBox", $"0 0 1000 {height.ToString(CultureInfo.InvariantCulture)}");
+        builder.AddAttribute(seq++, "role", "img");
+        builder.AddAttribute(seq++, "aria-label", $"Project timeline: {timeline.Rows.Count} conversations from {Short(from)} to {Short(to)}");
+        builder.AddMarkupContent(seq++, $"<text x=\"{left}\" y=\"16\" class=\"comms-axis\">{Html(Short(from))}</text><text x=\"{right}\" y=\"16\" text-anchor=\"end\" class=\"comms-axis\">{Html(Short(to))}</text>");
+        for (var r = 0; r < timeline.Rows.Count; r++)
+        {
+            var row = timeline.Rows[r];
+            var y = top + r * rowHeight + rowHeight / 2;
+            var label = row.Subject.Length > 30 ? row.Subject[..29] + "..." : row.Subject;
+            builder.AddMarkupContent(seq++, $"<text x=\"4\" y=\"{(y + 4).ToString(CultureInfo.InvariantCulture)}\" class=\"comms-row-label\">{Html(label)}<title>{Html(row.Subject)}</title></text>");
+            builder.AddMarkupContent(seq++, $"<line x1=\"{X(row.FirstMessageAt).ToString("0.#", CultureInfo.InvariantCulture)}\" x2=\"{X(row.LastMessageAt).ToString("0.#", CultureInfo.InvariantCulture)}\" y1=\"{y.ToString(CultureInfo.InvariantCulture)}\" y2=\"{y.ToString(CultureInfo.InvariantCulture)}\" class=\"comms-span\"></line>");
+            foreach (var point in row.Points)
+            {
+                var messageId = point.MessageId;
+                var cx = X(point.SentAt).ToString("0.#", CultureInfo.InvariantCulture);
+                var tip = $"{(point.Direction == "Outbound" ? "Sent" : "Received")}: {point.FromName ?? point.FromAddress}, {Long(point.SentAt)}. {row.Subject}";
+                builder.OpenElement(seq++, "g");
+                builder.AddAttribute(seq++, "class", "comms-point");
+                builder.AddAttribute(seq++, "role", "button");
+                builder.AddAttribute(seq++, "tabindex", "0");
+                builder.AddAttribute(seq++, "aria-label", tip);
+                builder.AddAttribute(seq++, "data-testid", "comms-timeline-point");
+                builder.AddAttribute(seq++, "onclick", EventCallback.Factory.Create<MouseEventArgs>(this, () => SelectAsync(messageId)));
+                builder.AddAttribute(seq++, "onkeydown", EventCallback.Factory.Create<KeyboardEventArgs>(this, e => e.Key is "Enter" or " " ? SelectAsync(messageId) : Task.CompletedTask));
+                builder.AddMarkupContent(seq++, $"<title>{Html(tip)}</title><circle cx=\"{cx}\" cy=\"{y.ToString(CultureInfo.InvariantCulture)}\" r=\"11\" class=\"comms-hit\"></circle><circle cx=\"{cx}\" cy=\"{y.ToString(CultureInfo.InvariantCulture)}\" r=\"5\" class=\"comms-mark {(point.Direction == "Outbound" ? "is-out" : "is-in")} {(selected?.Summary.Id == messageId ? "is-current" : "")}\"></circle>");
+                builder.CloseElement();
+            }
+        }
+        builder.CloseElement();
+        if (timeline.TotalConversations > timeline.Rows.Count)
+            builder.AddMarkupContent(seq++, $"<div class=\"small text-muted\">Showing the {timeline.Rows.Count} most recent of {timeline.TotalConversations} conversations.</div>");
+        builder.CloseElement();
+    };
+
+    // ── Formatting ──
+    private static string Html(string? text) => System.Net.WebUtility.HtmlEncode(text ?? "");
+    private static string Short(DateTime utc) => DateTime.SpecifyKind(utc, DateTimeKind.Utc).ToLocalTime().ToString("MMM d", CultureInfo.InvariantCulture);
+    private static string Long(DateTime utc) => DateTime.SpecifyKind(utc, DateTimeKind.Utc).ToLocalTime().ToString("ddd, MMM d, yyyy h:mm tt", CultureInfo.InvariantCulture);
+    private static string SenderName(MailMessageSummary m) => m.ActorName ?? m.From?.Name ?? m.From?.Address ?? "(unknown sender)";
+    private static string FirstRecipient(MailMessageSummary m) =>
+        m.To.FirstOrDefault() is { } first ? (first.Name ?? first.Address) + (m.To.Count + m.Cc.Count > 1 ? $" +{m.To.Count + m.Cc.Count - 1}" : "") : "(no recipient)";
+    private static string Addresses(IReadOnlyList<MailParticipantView> people) =>
+        people.Count == 0 ? "-" : string.Join(", ", people.Select(p => p.Name is null ? p.Address : $"{p.Name} <{p.Address}>"));
+    private static string KindLabel(string kind) => kind switch
+    {
+        "Meeting" => "Meeting",
+        "FileShare" => "Shared file",
+        "Notification" => "Notification",
+        _ => "Email"
+    };
+    private static string LinkBadge(string state) => state switch
+    {
+        "Verified" => "text-bg-success",
+        "Suggested" => "text-bg-warning",
+        "Rejected" => "text-bg-secondary",
+        _ => "text-bg-light border"
+    };
+    private static string LinkLabel(MailLinkInfo link) => link.State switch
+    {
+        "Verified" => link.Source == nameof(MailLinkSource.Rule) ? "In project (rule)" : "In project",
+        "Suggested" => link.Source switch
+        {
+            nameof(MailLinkSource.Thread) => "Suggested (conversation)",
+            nameof(MailLinkSource.Ai) => "Suggested (AI)",
+            nameof(MailLinkSource.Tie) => "Suggested (contact)",
+            _ => "Suggested"
+        },
+        "Rejected" => "Not this project",
+        _ => "Not linked"
+    } + (link.TaskIds.Count > 0 ? $" · {link.TaskIds.Count} task(s)" : "");
+    private static string Size(long bytes) => bytes < 1024 ? $"{bytes} B" : bytes < 1024 * 1024 ? $"{bytes / 1024.0:0.#} KB" : $"{bytes / (1024.0 * 1024):0.#} MB";
+
+    /// <summary>Space between two dots of the conversation timeline: longer gaps, wider space, on a log scale.</summary>
+    private static double GapWidth(DateTime previous, DateTime next)
+    {
+        var hours = Math.Max(0, (next - previous).TotalHours);
+        return Math.Round(Math.Min(60, 6 + 10 * Math.Log10(1 + hours)), 1);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (module is null) return;
+        try
+        {
+            await module.DisposeAsync();
+        }
+        catch (JSDisconnectedException)
+        {
+            // The circuit is gone.
+        }
+    }
+}

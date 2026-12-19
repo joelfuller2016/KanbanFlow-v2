@@ -55,6 +55,9 @@ public sealed class MailImportService(
     IMailAccountService accounts,
     TimeProvider time) : IMailImportService
 {
+    /// <summary>The audit actor of changes the import makes on its own, such as moving links when conversations merge.</summary>
+    public const string SystemActor = "KanbanFlow";
+
     /// <summary>Messages with the same subject within this window may join a conversation without reply headers.</summary>
     private static readonly TimeSpan SubjectWindow = TimeSpan.FromDays(45);
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
@@ -357,6 +360,18 @@ public sealed class MailImportService(
             {
                 await db.MailMessages.Where(m => m.ConversationId != null && merged.Contains(m.ConversationId.Value))
                     .ExecuteUpdateAsync(u => u.SetProperty(m => m.ConversationId, target), ct);
+                // Links on a merged conversation now cover the conversation it joined (KF-38). They are
+                // project settings, so the move is recorded in the project's and task's history.
+                var moved = await db.MailLinks.Where(l => l.MailConversationId != null && merged.Contains(l.MailConversationId.Value)).ToListAsync(ct);
+                if (moved.Count > 0)
+                {
+                    foreach (var link in moved)
+                    {
+                        link.MailConversationId = target;
+                        link.UpdatedAt = DateTime.UtcNow;
+                    }
+                    await db.SaveChangesWithAuditAsync(SystemActor, ct);
+                }
                 await db.MailConversations.Where(c => merged.Contains(c.Id)).ExecuteDeleteAsync(ct);
             }
         }

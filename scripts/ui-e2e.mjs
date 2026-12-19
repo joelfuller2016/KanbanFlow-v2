@@ -23,6 +23,7 @@ import { verifyTaskExecutiveSummary } from "./task-executive-summary.browser.mjs
 import { verifyHomeCompanyCards } from "./home-company-cards.browser.mjs";
 import { verifyTaskAssignmentAndActiveWork } from "./task-assignments-active-work.browser.mjs";
 import { verifyProjectMailSettings } from "./project-mail-settings.browser.mjs";
+import { verifyProjectCommunicationView } from "./project-communication-view.browser.mjs";
 import { spawn, spawnSync, execSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
@@ -1026,6 +1027,8 @@ async function main() {
       () => verifyTaskAssignmentAndActiveWork(page, api, clickUntil, nativeMcpTool));
     await test("Project Settings email accounts: add, import .eml files, filter and remove (KF-37)",
       () => verifyProjectMailSettings(page, api, clickUntil));
+    await test("Communication view: All mail and Project lists, conversation timeline, task links, project timeline and rejection (KF-38)",
+      () => verifyProjectCommunicationView(page, api));
 
     // ── Scenario A: create a project through the Home "New Project" modal ──
     const modalProjectName = `E2E Modal ${stamp}`;

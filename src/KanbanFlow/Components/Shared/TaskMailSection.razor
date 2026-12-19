@@ -1,0 +1,61 @@
+@using System.Globalization
+@using KanbanFlow.Services.Mail
+@inject IMailQueryService Mail
+
+@* KF-38: the emails linked to this task, each opening in the project's Communication view. *@
+<section class="task-detail-disclosure mt-2" data-testid="task-mail-section" aria-labelledby="task-mail-heading-@TaskId">
+    <button type="button" class="task-detail-disclosure-trigger" aria-expanded="@(expanded ? "true" : "false")"
+            aria-controls="task-mail-body-@TaskId" @onclick="() => expanded = !expanded">
+        <span id="task-mail-heading-@TaskId" class="task-detail-disclosure-title">Communication</span>
+        <span class="badge text-bg-secondary ms-1" data-testid="task-mail-count">@(messages?.Count ?? 0)</span>
+    </button>
+    <div id="task-mail-body-@TaskId" class="pt-1" style="@(expanded ? null : "display:none;")">
+        @if (messages is null)
+        {
+            <div class="small text-muted">Loading...</div>
+        }
+        else if (messages.Count == 0)
+        {
+            <div class="small text-muted" data-testid="task-mail-empty">No emails are linked to this task. Link them from the project's Communication view.</div>
+        }
+        else
+        {
+            <ul class="list-unstyled small mb-0">
+                @foreach (var message in messages)
+                {
+                    <li @key="message.Id" class="mb-1" data-testid="task-mail-item">
+                        <a href="@($"/project/{ProjectId}?view=comms&email={message.Id}")">@(string.IsNullOrWhiteSpace(message.Subject) ? "(no subject)" : message.Subject)</a>
+                        <div class="text-muted">
+                            @(message.ActorName ?? message.From?.Name ?? message.From?.Address),
+                            @DateTime.SpecifyKind(message.SentAt, DateTimeKind.Utc).ToLocalTime().ToString("MMM d, yyyy", CultureInfo.InvariantCulture)
+                        </div>
+                    </li>
+                }
+            </ul>
+        }
+    </div>
+</section>
+
+@code {
+    [Parameter] public int TaskId { get; set; }
+    [Parameter] public int ProjectId { get; set; }
+
+    private IReadOnlyList<MailMessageSummary>? messages;
+    private bool expanded = true;
+    private int loadedTaskId;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (TaskId <= 0 || TaskId == loadedTaskId) return;
+        loadedTaskId = TaskId;
+        messages = null;
+        try
+        {
+            messages = await Mail.ListTaskMessagesAsync(TaskId);
+        }
+        catch (TaskNotFoundException)
+        {
+            messages = [];
+        }
+    }
+}

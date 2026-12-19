@@ -60,6 +60,20 @@ public static class MailModelConfiguration
             e.HasIndex(s => s.MailMessageId);
         });
 
+        modelBuilder.Entity<MailLink>(e =>
+        {
+            e.ToTable("MailLinks");
+            e.Property(l => l.Evidence).HasMaxLength(2000);
+            e.HasOne(l => l.Project).WithMany().HasForeignKey(l => l.ProjectId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne(l => l.MailMessage).WithMany().HasForeignKey(l => l.MailMessageId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne(l => l.MailConversation).WithMany().HasForeignKey(l => l.MailConversationId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne(l => l.Feature).WithMany().HasForeignKey(l => l.FeatureId).OnDelete(DeleteBehavior.SetNull);
+            e.HasOne(l => l.TaskItem).WithMany().HasForeignKey(l => l.TaskItemId).OnDelete(DeleteBehavior.SetNull);
+            e.HasIndex(l => new { l.ProjectId, l.MailMessageId });
+            e.HasIndex(l => new { l.ProjectId, l.MailConversationId });
+            e.HasIndex(l => l.TaskItemId);
+        });
+
         modelBuilder.Entity<MailAttachment>(e =>
         {
             e.ToTable("MailAttachments");

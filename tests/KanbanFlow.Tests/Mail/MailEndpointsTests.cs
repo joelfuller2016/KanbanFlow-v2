@@ -47,19 +47,8 @@ public sealed class MailEndpointsTests
             builder.Services.AddDbContextFactory<AppDbContext>(options => options.UseSqlite(db.ConnectionString));
             builder.Services.AddSingleton(TimeProvider.System);
             builder.Services.AddHttpClient();
-            builder.Services.AddSingleton(new MailStorage(root));
-            builder.Services.AddSingleton<MailHtmlSanitizer>();
-            builder.Services.AddSingleton(google ?? new GoogleMailOptions(null, null, null));
-            builder.Services.AddSingleton(new MailCredentialProtector(new EphemeralDataProtectionProvider()));
-            builder.Services.AddSingleton<GoogleOAuthClient>();
-            builder.Services.AddScoped<IMailAccountService, MailAccountService>();
-            builder.Services.AddScoped<IMailImportService, MailImportService>();
-            builder.Services.AddScoped<IMailQueryService, MailQueryService>();
-            builder.Services.AddScoped<GmailSyncProvider>();
-            builder.Services.AddScoped<GmailConnectionService>();
-            builder.Services.AddSingleton(MailSyncOptions.Default with { BackgroundEnabled = false });
-            builder.Services.AddSingleton<MailSyncLocks>();
-            builder.Services.AddScoped<IMailSyncService, MailSyncService>();
+            builder.Services.AddMailServices(new MailStorage(root), new MailCredentialProtector(new EphemeralDataProtectionProvider()),
+                google ?? new GoogleMailOptions(null, null, null), MailSyncOptions.Default with { BackgroundEnabled = false });
             var app = builder.Build();
             app.MapMailEndpoints();
             await app.StartAsync();
@@ -215,6 +204,102 @@ public sealed class MailEndpointsTests
         Assert.Equal("@example.edu", updatedBody.GetProperty("participantFilter")[0].GetString());
         Assert.Equal(HttpStatusCode.NoContent, (await server.Client.DeleteAsync($"/api/projects/{project}/mail/accounts/{bindingId}")).StatusCode);
         Assert.Empty(await server.Client.GetFromJsonAsync<JsonElement[]>($"/api/projects/{project}/mail/accounts") ?? []);
+    }
+
+    [Fact]
+    public async Task LinksTaskMailTimelineAndInlineImages_WorkOverHttp()
+    {
+        await using var server = await Server.StartAsync();
+        var project = await server.ProjectAsync();
+        int taskId;
+        await using (var db = server.Db.CreateDbContext())
+        {
+            var feature = new Feature { ProjectId = project, Name = "F" };
+            db.Features.Add(feature);
+            await db.SaveChangesAsync();
+            var task = new TaskItem { FeatureId = feature.Id, Name = "Review scope" };
+            db.Tasks.Add(task);
+            await db.SaveChangesAsync();
+            taskId = task.Id;
+        }
+        await server.Client.PostAsJsonAsync($"/api/projects/{project}/mail/accounts", new { address = Me, provider = "ImportOnly" });
+        var png = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2 };
+        var mail = SampleMail.Build("jordan.ellis@example.edu", Me, "Scope with logo", html: "<p>Hi <img src=\"cid:logo1\"></p>",
+            inlineImages: [("logo1", "image/png", png)]);
+        await server.Client.PostAsync($"/api/projects/{project}/mail/import", Upload(Me, ("a.eml", mail)));
+
+        var all = await server.Client.GetFromJsonAsync<JsonElement>($"/api/projects/{project}/mail/messages?scope=all");
+        var item = all.GetProperty("items")[0];
+        var messageId = item.GetProperty("id").GetInt32();
+        Assert.Equal("None", item.GetProperty("link").GetProperty("state").GetString());
+        Assert.Equal(0, (await server.Client.GetFromJsonAsync<JsonElement>($"/api/projects/{project}/mail/messages")).GetProperty("total").GetInt32());
+
+        using var linked = await server.Client.PostAsJsonAsync($"/api/projects/{project}/mail/links", new { messageId, taskId, actor = "Alex Rivera" });
+        Assert.Equal(HttpStatusCode.OK, linked.StatusCode);
+        var link = await linked.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("Review scope", link.GetProperty("taskName").GetString());
+        Assert.Equal(1, (await server.Client.GetFromJsonAsync<JsonElement>($"/api/projects/{project}/mail/messages")).GetProperty("total").GetInt32());
+        Assert.Single(await server.Client.GetFromJsonAsync<JsonElement[]>($"/api/tasks/{taskId}/mail") ?? []);
+        Assert.Single(await server.Client.GetFromJsonAsync<JsonElement[]>($"/api/projects/{project}/mail/links?messageId={messageId}") ?? []);
+        var timeline = await server.Client.GetFromJsonAsync<JsonElement>($"/api/projects/{project}/mail/timeline");
+        Assert.Equal(1, timeline.GetProperty("rows").GetArrayLength());
+        var people = await server.Client.GetFromJsonAsync<JsonElement[]>($"/api/projects/{project}/mail/participants?scope=all");
+        Assert.Equal("jordan.ellis@example.edu", people![0].GetProperty("address").GetString());
+
+        var detail = await server.Client.GetFromJsonAsync<JsonElement>($"/api/mail/messages/{messageId}?projectId={project}");
+        Assert.Equal("Verified", detail.GetProperty("summary").GetProperty("link").GetProperty("state").GetString());
+        var inline = detail.GetProperty("attachments")[0];
+        using var image = await server.Client.GetAsync(inline.GetProperty("downloadUrl").GetString() + "/inline");
+        Assert.Equal("image/png", image.Content.Headers.ContentType?.MediaType);
+        Assert.Equal("nosniff", image.Headers.GetValues("X-Content-Type-Options").Single());
+        Assert.Equal(png, await image.Content.ReadAsByteArrayAsync());
+
+        using var rejected = await server.Client.PostAsJsonAsync($"/api/projects/{project}/mail/links/reject", new { messageId });
+        var rejection = await rejected.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("Rejected", rejection.GetProperty("state").GetString());
+        Assert.Equal(0, (await server.Client.GetFromJsonAsync<JsonElement>($"/api/projects/{project}/mail/messages")).GetProperty("total").GetInt32());
+        Assert.Equal(HttpStatusCode.NoContent,
+            (await server.Client.DeleteAsync($"/api/projects/{project}/mail/links/{rejection.GetProperty("id").GetInt32()}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await server.Client.DeleteAsync($"/api/projects/{project}/mail/links/9999")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await server.Client.GetAsync("/api/tasks/9999/mail")).StatusCode);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await server.Client.GetAsync($"/api/projects/{project}/mail/messages?scope=everything")).StatusCode);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await server.Client.PostAsJsonAsync($"/api/projects/{project}/mail/links",
+            new { messageId, conversationId = 1 })).StatusCode);
+    }
+
+    [Fact]
+    public async Task McpTools_LinkRejectAndListTaskMail()
+    {
+        using var kit = new MailTestKit();
+        var links = new MailLinkService(kit.Db, TimeProvider.System);
+        var project = await kit.CreateProjectAsync();
+        int taskId;
+        await using (var db = kit.Db.CreateDbContext())
+        {
+            var feature = new Feature { ProjectId = project, Name = "F" };
+            db.Features.Add(feature);
+            await db.SaveChangesAsync();
+            var task = new TaskItem { FeatureId = feature.Id, Name = "T" };
+            db.Tasks.Add(task);
+            await db.SaveChangesAsync();
+            taskId = task.Id;
+        }
+        var account = await kit.CreateAccountAsync(Me);
+        await kit.AddBindingAsync(project, account);
+        var imported = await kit.ImportAsync(account, SampleMail.Build("jordan.ellis@example.edu", Me, "Via MCP"));
+
+        var link = await MailMcpTools.LinkProjectMail(links, project, messageId: imported.MessageId, taskId: taskId);
+        Assert.Equal("Verified", link.State);
+        Assert.Single(await MailMcpTools.ListTaskMail(kit.Queries, taskId));
+        Assert.Single((await MailMcpTools.ListProjectMail(kit.Queries, project, linkState: "verified", scope: "all")).Items);
+        Assert.Single(await MailMcpTools.ListProjectMailLinks(links, project, messageId: imported.MessageId));
+        Assert.Single((await MailMcpTools.GetProjectMailTimeline(kit.Queries, project)).Rows);
+        Assert.Single(await MailMcpTools.ListProjectMailParticipants(kit.Queries, project, "all"));
+        var rejection = await MailMcpTools.RejectProjectMail(links, project, messageId: imported.MessageId);
+        Assert.Empty((await MailMcpTools.ListProjectMail(kit.Queries, project)).Items);
+        await MailMcpTools.RemoveProjectMailLink(links, project, rejection.Id);
+        await Assert.ThrowsAsync<McpException>(() => MailMcpTools.RemoveProjectMailLink(links, project, rejection.Id));
+        await Assert.ThrowsAsync<McpException>(() => MailMcpTools.ListTaskMail(kit.Queries, 9999));
     }
 
     [Fact]
