@@ -28,6 +28,7 @@ import { verifyProjectMailAi } from "./project-mail-ai.browser.mjs";
 import { verifyProjectMailProviders } from "./project-mail-providers.browser.mjs";
 import { verifyPeopleAndCompanies } from "./people-companies.browser.mjs";
 import { verifyFileViewer } from "./file-viewer.browser.mjs";
+import { verifyProjectFiles } from "./project-files.browser.mjs";
 import { spawn, spawnSync, execSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
@@ -1041,6 +1042,8 @@ async function main() {
       () => verifyPeopleAndCompanies(page, api, clickUntil, nativeMcpTool));
     await test("Files open inside KanbanFlow in one viewer: PDF, Word, Excel, CSV, Markdown, image, code, PowerPoint, the large-file warning and docs assets (KF-42)",
       () => verifyFileViewer(page, api, clickUntil, nativeMcpTool));
+    await test("Files workspace: a server folder, gathered attachments and links, viewer, copy, task folder, upload, browse (KF-41)",
+      () => verifyProjectFiles(page, api));
 
     // ── Scenario A: create a project through the Home "New Project" modal ──
     const modalProjectName = `E2E Modal ${stamp}`;

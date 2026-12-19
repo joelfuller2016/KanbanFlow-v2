@@ -1,0 +1,610 @@
+@using System.Globalization
+@using KanbanFlow.Models
+@using KanbanFlow.Services.Files
+@using Microsoft.AspNetCore.Components.Forms
+@inject IProjectFileService Files
+
+@* KF-41: the project's Files workspace — its file locations (host folders, Google Drive, SharePoint
+   and OneDrive), every attachment and file link gathered from its mail and tasks, uploads, copies,
+   task links, and a browser for each location. Files open in the KF-42 viewer. *@
+
+<div class="files-view" data-testid="files-view">
+    <header class="files-header">
+        <div class="d-flex flex-wrap align-items-center gap-2">
+            <h2 class="h6 mb-0">Files</h2>
+            <span class="small text-muted" data-testid="files-count">@files.Count file(s)</span>
+            <div class="ms-auto d-flex flex-wrap gap-1">
+                <button type="button" class="btn btn-sm btn-outline-primary" data-testid="files-gather" disabled="@busy" @onclick="GatherAsync"
+                        title="Collect every attachment and Google or Microsoft file link in this project's mail and tasks">Gather from mail</button>
+                <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="files-refresh-all" disabled="@(busy || files.Count == 0)"
+                        @onclick="RefreshAllAsync" title="Check every file's name and access again">Check all</button>
+                <label class="btn btn-sm btn-outline-secondary mb-0 @(locations.Count == 0 ? "disabled" : null)" title="Upload into the default location">
+                    Upload
+                    <InputFile class="d-none" data-testid="files-upload-input" OnChange="UploadAsync" disabled="@(busy || locations.Count == 0)" />
+                </label>
+            </div>
+        </div>
+        @if (notice is not null)
+        {
+            <div class="small mt-1 @(noticeIsError ? "text-danger" : "text-success")" role="status" data-testid="files-notice">@notice</div>
+        }
+    </header>
+
+    <div class="files-body">
+        <aside class="files-locations" aria-label="File locations">
+            <div class="small fw-semibold mb-1">Locations</div>
+            @if (locations.Count == 0)
+            {
+                <div class="small text-muted mb-2" data-testid="files-locations-empty">Add a place for this project's files: a folder on the KanbanFlow server, a Google Drive folder, or a SharePoint or OneDrive folder.</div>
+            }
+            <ul class="list-unstyled mb-2">
+                @foreach (var location in locations)
+                {
+                    <li class="files-location border rounded p-2 mb-2" data-testid="files-location">
+                        <div class="d-flex flex-wrap align-items-center gap-1">
+                            <span class="fw-semibold small" data-testid="files-location-name">@location.Name</span>
+                            <span class="badge text-bg-light border" data-testid="files-location-kind">@KindLabel(location.Kind)</span>
+                            @if (location.IsDefault)
+                            {
+                                <span class="badge text-bg-primary" data-testid="files-location-default">Default</span>
+                            }
+                        </div>
+                        <div class="small text-muted">
+                            @if (location.Kind == "HostFolder")
+                            {
+                                <span>On the KanbanFlow server</span>
+                            }
+                            else if (location.Connected)
+                            {
+                                <span data-testid="files-location-account">Connected as @location.AccountAddress</span>
+                            }
+                            else
+                            {
+                                <span data-testid="files-location-not-connected">Not connected yet</span>
+                            }
+                        </div>
+                        @if (location.LastError is not null)
+                        {
+                            <div class="small text-danger">@location.LastError</div>
+                        }
+                        <div class="d-flex flex-wrap gap-1 mt-1">
+                            @if (location.Connected)
+                            {
+                                <button type="button" class="btn btn-link btn-sm p-0" data-testid="files-location-browse" @onclick="() => BrowseAsync(location, null)">Browse</button>
+                            }
+                            @if (location.ConnectUrl is not null)
+                            {
+                                <a class="btn btn-link btn-sm p-0" data-testid="files-location-connect"
+                                   href="@($"{location.ConnectUrl}?returnUrl={Uri.EscapeDataString($"/project/{ProjectId}?view=files")}")">@(location.Connected ? "Reconnect" : location.Kind == "GoogleDrive" ? "Connect Google" : "Connect Microsoft")</a>
+                            }
+                            @if (!location.IsDefault)
+                            {
+                                <button type="button" class="btn btn-link btn-sm p-0" data-testid="files-location-make-default" @onclick="() => MakeDefaultAsync(location)">Make default</button>
+                            }
+                            @if (location.WebUrl is not null)
+                            {
+                                <a class="btn btn-link btn-sm p-0" href="@location.WebUrl" target="_blank" rel="noopener noreferrer">Open</a>
+                            }
+                            <button type="button" class="btn btn-link btn-sm p-0 text-danger" data-testid="files-location-remove" @onclick="() => RemoveLocationAsync(location)">Remove</button>
+                        </div>
+                    </li>
+                }
+            </ul>
+
+            <details class="files-add-location small" data-testid="files-add-location" open="@(locations.Count == 0)">
+                <summary>Add a location</summary>
+                <label class="form-label small mb-0 mt-1" for="files-new-kind">Kind</label>
+                <select id="files-new-kind" class="form-select form-select-sm mb-1" data-testid="files-add-location-kind" @bind="newKind">
+                    <option value="HostFolder">Folder on the KanbanFlow server</option>
+                    <option value="GoogleDrive">Google Drive folder</option>
+                    <option value="Microsoft">SharePoint or OneDrive folder</option>
+                </select>
+                <label class="form-label small mb-0" for="files-new-name">Name</label>
+                <input id="files-new-name" class="form-control form-control-sm mb-1" data-testid="files-add-location-name" @bind="newName" @bind:event="oninput" maxlength="200" />
+                @if (newKind != "HostFolder")
+                {
+                    <label class="form-label small mb-0" for="files-new-folder">@(newKind == "GoogleDrive" ? "Folder link (empty for My Drive)" : "Folder sharing link (empty for your OneDrive)")</label>
+                    <input id="files-new-folder" class="form-control form-control-sm mb-1" data-testid="files-add-location-folder" @bind="newFolder" @bind:event="oninput" />
+                }
+                <div class="form-check mb-1">
+                    <input id="files-new-default" class="form-check-input" type="checkbox" data-testid="files-add-location-default" @bind="newDefault" />
+                    <label class="form-check-label" for="files-new-default">Make it the default place to save</label>
+                </div>
+                <button type="button" class="btn btn-sm btn-primary" data-testid="files-add-location-submit" disabled="@(busy || string.IsNullOrWhiteSpace(newName))"
+                        @onclick="AddLocationAsync">Add location</button>
+            </details>
+
+            <details class="files-add-link small mt-2" data-testid="files-add-link">
+                <summary>Add a link</summary>
+                <input class="form-control form-control-sm mt-1 mb-1" placeholder="https://..." aria-label="Link" data-testid="files-add-link-url" @bind="linkUrl" @bind:event="oninput" />
+                <input class="form-control form-control-sm mb-1" placeholder="Title (optional)" aria-label="Title" data-testid="files-add-link-title" @bind="linkTitle" @bind:event="oninput" />
+                <button type="button" class="btn btn-sm btn-outline-primary" data-testid="files-add-link-submit" disabled="@(busy || string.IsNullOrWhiteSpace(linkUrl))"
+                        @onclick="AddLinkAsync">Add link</button>
+            </details>
+        </aside>
+
+        <section class="files-main" aria-label="Project files">
+            @if (browsing is not null)
+            {
+                <div class="files-browse border rounded p-2 mb-2" data-testid="files-browse">
+                    <div class="d-flex flex-wrap align-items-center gap-1 mb-1">
+                        <span class="small fw-semibold">@browsing.Name</span>
+                        @foreach (var crumb in browsePath)
+                        {
+                            <span class="small text-muted">/ @crumb.Name</span>
+                        }
+                        <div class="ms-auto d-flex gap-1">
+                            <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="files-browse-up" disabled="@(browsePath.Count == 0)" @onclick="BrowseUpAsync">Up</button>
+                            <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="files-browse-close" @onclick="CloseBrowse">Close</button>
+                        </div>
+                    </div>
+                    @if (browseItems.Count == 0)
+                    {
+                        <div class="small text-muted" data-testid="files-browse-empty">This folder is empty.</div>
+                    }
+                    <ul class="list-unstyled mb-0 small">
+                        @foreach (var item in browseItems)
+                        {
+                            <li class="d-flex align-items-center gap-2 py-1 border-bottom" data-testid="files-browse-item">
+                                @if (item.IsFolder)
+                                {
+                                    <button type="button" class="btn btn-link btn-sm p-0" data-testid="files-browse-folder" @onclick="() => BrowseIntoAsync(item)">📁 @item.Name</button>
+                                }
+                                else
+                                {
+                                    <span data-testid="files-browse-file">@item.Name</span>
+                                }
+                                <span class="text-muted ms-auto">@(item.Size is long size ? Size(size) : null)</span>
+                                <span class="text-muted">@(item.ModifiedAt is DateTime at ? at.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : null)</span>
+                                @if (item.WebUrl is not null)
+                                {
+                                    <a href="@item.WebUrl" target="_blank" rel="noopener noreferrer">Open</a>
+                                }
+                            </li>
+                        }
+                    </ul>
+                </div>
+            }
+
+            <div class="d-flex flex-wrap gap-1 mb-2">
+                <select class="form-select form-select-sm files-filter" aria-label="Source" data-testid="files-filter-source" @bind="sourceFilter" @bind:after="LoadFilesAsync">
+                    <option value="">All sources</option>
+                    <option value="MailAttachment">Email attachments</option>
+                    <option value="GoogleLink">Google files</option>
+                    <option value="MicrosoftLink">SharePoint and OneDrive files</option>
+                    <option value="Upload">Uploads</option>
+                    <option value="WebLink">Web links</option>
+                </select>
+                <input class="form-control form-control-sm files-search" placeholder="Search title or who shared it" aria-label="Search files"
+                       data-testid="files-search" @bind="search" @bind:event="oninput" @bind:after="LoadFilesAsync" />
+            </div>
+
+            @if (files.Count == 0)
+            {
+                <div class="small text-muted" data-testid="files-empty">
+                    @(string.IsNullOrEmpty(sourceFilter) && string.IsNullOrWhiteSpace(search)
+                        ? "No files yet. Select Gather from mail to collect the attachments and file links in this project's email, or upload a file."
+                        : "No file matches these filters.")
+                </div>
+            }
+            else
+            {
+                <div class="table-responsive">
+                    <table class="table table-sm files-table">
+                        <thead>
+                            <tr>
+                                <th scope="col" class="files-col-file">File</th>
+                                <th scope="col" class="files-col-from">From</th>
+                                <th scope="col" class="files-col-saved">Saved in</th>
+                                <th scope="col" class="files-col-access">Access</th>
+                                <th scope="col"><span class="visually-hidden">Actions</span></th>
+                            </tr>
+                        </thead>
+                        @foreach (var file in files)
+                        {
+                            <tbody data-testid="files-row">
+                                <tr>
+                                    <td class="files-col-file">
+                                        <div class="fw-semibold small text-break" data-testid="files-row-title">@file.Title</div>
+                                        <div class="d-flex flex-wrap gap-1 small">
+                                            <span class="badge text-bg-light border" data-testid="files-row-source">@SourceLabel(file.SourceKind)</span>
+                                            @if (file.Size is long size)
+                                            {
+                                                <span class="text-muted">@Size(size)</span>
+                                            }
+                                            @if (file.IsFolder)
+                                            {
+                                                <span class="text-muted">Folder</span>
+                                            }
+                                        </div>
+                                    </td>
+                                    <td class="small files-col-from">
+                                        @if (file.MailMessageId is int messageId)
+                                        {
+                                            <a href="@($"/project/{ProjectId}?view=comms&email={messageId}")" data-testid="files-row-email">@(file.MailSubject ?? "(no subject)")</a>
+                                        }
+                                        <div class="text-muted">@(file.SharedByName ?? file.SharedByAddress)@(file.SharedAt is DateTime at ? $", {at:yyyy-MM-dd}" : null)</div>
+                                    </td>
+                                    <td class="small files-col-saved" data-testid="files-row-saved">
+                                        @if (file.FileLocationName is not null)
+                                        {
+                                            @if (file.StoredUrl is not null)
+                                            {
+                                                <a href="@file.StoredUrl" target="_blank" rel="noopener noreferrer">@file.FileLocationName</a>
+                                            }
+                                            else
+                                            {
+                                                <span>@file.FileLocationName</span>
+                                            }
+                                        }
+                                        else
+                                        {
+                                            <span class="text-muted">Not saved</span>
+                                        }
+                                    </td>
+                                    <td class="small files-col-access">
+                                        <span class="badge @AccessBadge(file.Access)" title="@file.AccessDetail" data-testid="files-row-access">@AccessLabel(file.Access)</span>
+                                    </td>
+                                    <td class="small files-actions">
+                                        <div class="d-flex flex-wrap gap-1 justify-content-end">
+                                            @if (CanView(file))
+                                            {
+                                                <button type="button" class="btn btn-link btn-sm p-0" data-testid="files-row-view" aria-label="@($"View {file.Title}")" @onclick="() => OpenViewer(file)">View</button>
+                                            }
+                                            @if (file.SourceUrl is not null)
+                                            {
+                                                <a class="btn btn-link btn-sm p-0" href="@file.SourceUrl" target="_blank" rel="noopener noreferrer" data-testid="files-row-open-source">Source</a>
+                                            }
+                                            @if (file.HasContent && !file.IsFolder)
+                                            {
+                                                <a class="btn btn-link btn-sm p-0" href="@($"{file.ContentUrl}?download=true")" data-testid="files-row-download">Download</a>
+                                            }
+                                            @if (file.SourceKind is "GoogleLink" or "MicrosoftLink")
+                                            {
+                                                <button type="button" class="btn btn-link btn-sm p-0" data-testid="files-row-check" @onclick="() => RefreshAsync(file)">Check</button>
+                                            }
+                                            <button type="button" class="btn btn-link btn-sm p-0" data-testid="files-row-actions" aria-expanded="@(expandedId == file.Id ? "true" : "false")"
+                                                    @onclick="() => ToggleActions(file)">@(expandedId == file.Id ? "Less" : "More")</button>
+                                        </div>
+                                    </td>
+                                </tr>
+                                @if (expandedId == file.Id)
+                                {
+                                    <tr class="files-more-row">
+                                        <td colspan="5">
+                                            <div class="files-more border rounded p-2" data-testid="files-row-more">
+                                                @if (!file.IsFolder && locations.Count > 0)
+                                                {
+                                                    <label class="form-label small mb-0" for="@($"files-copy-{file.Id}")">Save a copy in</label>
+                                                    <div class="d-flex flex-wrap gap-1 mb-1">
+                                                        <select id="@($"files-copy-{file.Id}")" class="form-select form-select-sm w-auto" data-testid="files-row-copy-location" @bind="copyLocationId">
+                                                            @foreach (var location in locations)
+                                                            {
+                                                                <option value="@location.Id">@location.Name@(location.IsDefault ? " (default)" : null)</option>
+                                                            }
+                                                        </select>
+                                                        @if (file.SourceKind is "GoogleLink" or "MicrosoftLink")
+                                                        {
+                                                            <select class="form-select form-select-sm w-auto" aria-label="Format" data-testid="files-row-copy-format" @bind="copyFormat">
+                                                                <option value="office">Office format (Word, Excel, PowerPoint)</option>
+                                                                <option value="pdf">PDF</option>
+                                                            </select>
+                                                        }
+                                                        <button type="button" class="btn btn-sm btn-outline-primary" data-testid="files-row-copy" disabled="@busy" @onclick="() => SaveCopyAsync(file)">Save copy</button>
+                                                    </div>
+                                                }
+                                                @if (taskOptions.Count > 0)
+                                                {
+                                                    <label class="form-label small mb-0" for="@($"files-task-{file.Id}")">Add to a task's folder</label>
+                                                    <div class="d-flex flex-wrap gap-1">
+                                                        <select id="@($"files-task-{file.Id}")" class="form-select form-select-sm w-auto files-task-select" data-testid="files-row-task" @bind="linkTaskId">
+                                                            <option value="">Choose a task</option>
+                                                            @foreach (var task in taskOptions)
+                                                            {
+                                                                <option value="@task.Id">#@task.Id @task.Name</option>
+                                                            }
+                                                        </select>
+                                                        <button type="button" class="btn btn-sm btn-outline-primary" data-testid="files-row-link-task" disabled="@(busy || linkTaskId is null)"
+                                                                @onclick="() => LinkToTaskAsync(file)">Add</button>
+                                                    </div>
+                                                }
+                                                @if (file.AccessDetail is not null)
+                                                {
+                                                    <div class="small text-muted mt-1" data-testid="files-row-access-detail">@file.AccessDetail</div>
+                                                }
+                                            </div>
+                                        </td>
+                                    </tr>
+                                }
+                            </tbody>
+                        }
+                    </table>
+                </div>
+            }
+        </section>
+    </div>
+</div>
+
+@* One viewer for the workspace's files (KF-42), outside the view's layout containers. *@
+<div data-testid="files-viewer">
+    <FileViewer Source="viewerSource" FileName="@viewerName" OnClose="CloseViewer" />
+</div>
+
+@code {
+    private const string Actor = "User";
+
+    [Parameter] public int ProjectId { get; set; }
+    [Parameter] public IReadOnlyList<TaskItem>? Tasks { get; set; }
+    [Parameter] public string? SignInResult { get; set; }
+    [Parameter] public string? SignInError { get; set; }
+    [Parameter] public EventCallback<int> OnOpenTask { get; set; }
+
+    private IReadOnlyList<FileLocationView> locations = [];
+    private IReadOnlyList<ProjectFileView> files = [];
+    private string? sourceFilter;
+    private string? search;
+    private string newKind = "HostFolder";
+    private string? newName;
+    private string? newFolder;
+    private bool newDefault;
+    private string? linkUrl;
+    private string? linkTitle;
+    private int? expandedId;
+    private int copyLocationId;
+    private string copyFormat = "office";
+    private int? linkTaskId;
+    private FileLocationView? browsing;
+    private readonly List<FileLocationItem> browsePath = [];
+    private IReadOnlyList<FileLocationItem> browseItems = [];
+    private FileViewerSource? viewerSource;
+    private string? viewerName;
+    private string? notice;
+    private bool noticeIsError;
+    private bool busy;
+    private int loadedProjectId;
+    private bool signInShown;
+
+    private IReadOnlyList<TaskItem> taskOptions => (Tasks ?? []).Where(t => t.Status != WorkStatus.Done).OrderBy(t => t.Id).ToList();
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (ProjectId <= 0) return;
+        if (ProjectId != loadedProjectId)
+        {
+            loadedProjectId = ProjectId;
+            browsing = null;
+            await LoadAsync();
+        }
+        if (!signInShown && (SignInResult is not null || SignInError is not null))
+        {
+            signInShown = true;
+            if (SignInError is not null) Show($"The location did not connect: {SignInError}", true);
+            else Show("The location is connected.", false);
+        }
+    }
+
+    private async Task LoadAsync()
+    {
+        locations = await Files.ListLocationsAsync(ProjectId);
+        copyLocationId = locations.FirstOrDefault(l => l.IsDefault)?.Id ?? locations.FirstOrDefault()?.Id ?? 0;
+        await LoadFilesAsync();
+    }
+
+    private async Task LoadFilesAsync() =>
+        files = await Files.ListFilesAsync(ProjectId, string.IsNullOrEmpty(sourceFilter) ? null : sourceFilter, string.IsNullOrWhiteSpace(search) ? null : search);
+
+    private Task GatherAsync() => RunAsync(async () =>
+    {
+        var result = await Files.GatherAsync(ProjectId);
+        await LoadFilesAsync();
+        return $"Gathered from {result.EmailsScanned} email(s) and {result.TaskLinksScanned} task link(s): {result.Added} new, {result.AlreadyListed} already listed"
+            + (result.Checked > 0 ? $", {result.Checked} checked." : ".");
+    });
+
+    private Task RefreshAllAsync() => RunAsync(async () =>
+    {
+        var result = await Files.RefreshAllAsync(ProjectId);
+        await LoadFilesAsync();
+        return $"Checked {result.Checked} file(s): {result.Available} available, {result.NoAccess} without access, {result.Missing} missing, {result.Unknown} not checked.";
+    });
+
+    private Task RefreshAsync(ProjectFileView file) => RunAsync(async () =>
+    {
+        var checkedFile = await Files.RefreshAsync(ProjectId, file.Id);
+        await LoadFilesAsync();
+        return $"{checkedFile.Title}: {AccessLabel(checkedFile.Access).ToLowerInvariant()}.";
+    });
+
+    private Task AddLocationAsync() => RunAsync(async () =>
+    {
+        var added = newKind switch
+        {
+            "GoogleDrive" => await Files.AddGoogleDriveAsync(ProjectId, newName, newFolder, newDefault ? true : null, Actor),
+            "Microsoft" => await Files.AddMicrosoftAsync(ProjectId, newName, newFolder, newDefault ? true : null, Actor),
+            _ => await Files.AddHostFolderAsync(ProjectId, newName, newDefault ? true : null, Actor)
+        };
+        newName = newFolder = null;
+        newDefault = false;
+        await LoadAsync();
+        return added.ConnectUrl is null ? $"Added {added.Name}." : $"Added {added.Name}. Connect it to sign in before use.";
+    });
+
+    private Task MakeDefaultAsync(FileLocationView location) => RunAsync(async () =>
+    {
+        await Files.UpdateLocationAsync(ProjectId, location.Id, null, true, Actor);
+        await LoadAsync();
+        return $"{location.Name} is the default place to save.";
+    });
+
+    private Task RemoveLocationAsync(FileLocationView location) => RunAsync(async () =>
+    {
+        await Files.RemoveLocationAsync(ProjectId, location.Id, Actor);
+        if (browsing?.Id == location.Id) CloseBrowse();
+        await LoadAsync();
+        return $"Removed {location.Name}. Copies saved there stay where they are.";
+    });
+
+    private Task AddLinkAsync() => RunAsync(async () =>
+    {
+        var added = await Files.AddLinkAsync(ProjectId, linkUrl, linkTitle, Actor);
+        linkUrl = linkTitle = null;
+        await LoadFilesAsync();
+        return $"Added {added.Title}.";
+    });
+
+    private async Task UploadAsync(InputFileChangeEventArgs e) => await RunAsync(async () =>
+    {
+        var file = e.File;
+        await using var stream = file.OpenReadStream(ProjectFileService.MaxCopyBytes);
+        var uploaded = await Files.UploadAsync(ProjectId, null, file.Name, file.ContentType, stream, Actor);
+        await LoadFilesAsync();
+        return $"Uploaded {uploaded.Title} to {uploaded.FileLocationName}.";
+    });
+
+    private Task SaveCopyAsync(ProjectFileView file) => RunAsync(async () =>
+    {
+        var saved = await Files.SaveCopyAsync(ProjectId, file.Id, copyLocationId == 0 ? null : copyLocationId,
+            file.SourceKind is "GoogleLink" or "MicrosoftLink" ? copyFormat : null, Actor);
+        await LoadFilesAsync();
+        return $"Saved a copy of {saved.Title} in {saved.FileLocationName}.";
+    });
+
+    private Task LinkToTaskAsync(ProjectFileView file) => RunAsync(async () =>
+    {
+        if (linkTaskId is not int taskId) return "Choose a task first.";
+        await Files.LinkToTaskAsync(ProjectId, file.Id, taskId, Actor);
+        return $"Added {file.Title} to task #{taskId}'s folder.";
+    });
+
+    private void ToggleActions(ProjectFileView file)
+    {
+        expandedId = expandedId == file.Id ? null : file.Id;
+        linkTaskId = null;
+    }
+
+    private async Task BrowseAsync(FileLocationView location, FileLocationItem? folder)
+    {
+        browsing = location;
+        browsePath.Clear();
+        if (folder is not null) browsePath.Add(folder);
+        await LoadBrowseAsync();
+    }
+
+    private async Task BrowseIntoAsync(FileLocationItem folder)
+    {
+        browsePath.Add(folder);
+        await LoadBrowseAsync();
+    }
+
+    private async Task BrowseUpAsync()
+    {
+        if (browsePath.Count > 0) browsePath.RemoveAt(browsePath.Count - 1);
+        await LoadBrowseAsync();
+    }
+
+    private async Task LoadBrowseAsync()
+    {
+        if (browsing is null) return;
+        try
+        {
+            browseItems = await Files.BrowseAsync(ProjectId, browsing.Id, browsePath.Count == 0 ? null : browsePath[^1].Reference);
+        }
+        catch (Exception ex) when (IsExpected(ex))
+        {
+            browseItems = [];
+            Show(ex.Message, true);
+        }
+    }
+
+    private void CloseBrowse()
+    {
+        browsing = null;
+        browsePath.Clear();
+        browseItems = [];
+    }
+
+    /// <summary>
+    /// A cloud file opens once a connected location has checked it, or from its saved copy even when its source
+    /// is gone or no longer shared; any other file when the viewer knows its type.
+    /// </summary>
+    internal static bool CanView(ProjectFileView file) =>
+        !file.IsFolder && (file.SourceKind is "GoogleLink" or "MicrosoftLink"
+            ? file.Access == "Available" || file.StoredReference is not null
+            : file.HasContent && file.Access != "Missing" && FileViewerCatalog.CanView(file.Title, file.MimeType));
+
+    private void OpenViewer(ProjectFileView file)
+    {
+        viewerName = file.Title;
+        viewerSource = FileViewerSource.ProjectFile(ProjectId, file.Id);
+    }
+
+    private void CloseViewer()
+    {
+        viewerSource = null;
+        viewerName = null;
+    }
+
+    private async Task RunAsync(Func<Task<string>> action)
+    {
+        busy = true;
+        try
+        {
+            Show(await action(), false);
+        }
+        catch (Exception ex) when (IsExpected(ex))
+        {
+            Show(ex.Message, true);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private static bool IsExpected(Exception ex) => ex is ValidationException or ProjectFileNotFoundException or FileLocationNotFoundException
+        or ProjectNotFoundException or TaskNotFoundException or Services.Mail.MailSyncException or GoogleDriveException or MicrosoftDriveException
+        or Services.Mail.GoogleOAuthException or Services.Mail.MicrosoftOAuthException or HttpRequestException or IOException;
+
+    private void Show(string message, bool isError)
+    {
+        notice = message;
+        noticeIsError = isError;
+    }
+
+    private static string KindLabel(string kind) => kind switch
+    {
+        "HostFolder" => "Server folder",
+        "GoogleDrive" => "Google Drive",
+        "SharePoint" => "SharePoint",
+        "OneDrive" => "OneDrive",
+        _ => kind
+    };
+
+    private static string SourceLabel(string source) => source switch
+    {
+        "MailAttachment" => "Email attachment",
+        "GoogleLink" => "Google",
+        "MicrosoftLink" => "SharePoint or OneDrive",
+        "WebLink" => "Web link",
+        "Upload" => "Upload",
+        _ => source
+    };
+
+    private static string AccessLabel(string access) => access switch
+    {
+        "Available" => "Available",
+        "NoAccess" => "No access",
+        "Missing" => "Missing",
+        _ => "Not checked"
+    };
+
+    private static string AccessBadge(string access) => access switch
+    {
+        "Available" => "text-bg-success",
+        "NoAccess" => "text-bg-warning",
+        "Missing" => "text-bg-danger",
+        _ => "text-bg-light border"
+    };
+
+    private static string Size(long bytes) => bytes < 1024 ? $"{bytes} B" : bytes < 1024 * 1024 ? $"{bytes / 1024.0:0.#} KB" : $"{bytes / (1024.0 * 1024):0.#} MB";
+}

@@ -42,6 +42,14 @@ public static class FileViewerEndpoints
         app.MapGet("/api/mail/attachments/{id:int}/pdf", (int id, HttpContext http, IFileViewerService viewer, CancellationToken ct) =>
             Run(async () => PdfFile(http, await viewer.GetPdfAsync(FileViewerSource.MailAttachment(id), ct))));
 
+        // GET /api/projects/{projectId}/files/{fileId}/viewer — which viewer opens a workspace file (KF-41)
+        app.MapGet("/api/projects/{projectId:int}/files/{fileId:int}/viewer", (int projectId, int fileId, IFileViewerService viewer, CancellationToken ct) =>
+            Run(async () => Results.Ok(await viewer.DescribeAsync(FileViewerSource.ProjectFile(projectId, fileId), ct))));
+
+        // GET /api/projects/{projectId}/files/{fileId}/pdf — a workspace file stored on this server as a PDF
+        app.MapGet("/api/projects/{projectId:int}/files/{fileId:int}/pdf", (int projectId, int fileId, HttpContext http, IFileViewerService viewer,
+            CancellationToken ct) => Run(async () => PdfFile(http, await viewer.GetPdfAsync(FileViewerSource.ProjectFile(projectId, fileId), ct))));
+
         return app;
     }
 

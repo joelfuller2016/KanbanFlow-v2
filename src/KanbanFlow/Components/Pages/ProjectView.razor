@@ -152,6 +152,19 @@ else
                 </svg>
                 <span class="project-rail-label">Comms</span>
             </button>
+
+            <button type="button"
+                    class="project-rail-btn @(activeView == "files" ? "is-active" : null)"
+                    data-testid="rail-files-tab"
+                    title="Files"
+                    aria-label="Files"
+                    aria-pressed="@(activeView == "files" ? "true" : "false")"
+                    @onclick='() => SwitchViewAsync("files")'>
+                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                    <path d="M9.828 3h3.982a2 2 0 0 1 1.992 2.181l-.637 7A2 2 0 0 1 13.174 14H2.825a2 2 0 0 1-1.991-1.819l-.637-7a2 2 0 0 1 .342-1.31L.5 3a2 2 0 0 1 2-2h3.672a2 2 0 0 1 1.414.586l.828.828A2 2 0 0 0 9.828 3m-8.322.12q.322-.119.684-.12h5.396l-.707-.707A1 1 0 0 0 6.172 2H2.5a1 1 0 0 0-1 .981zM2.19 4a1 1 0 0 0-.996 1.09l.637 7a1 1 0 0 0 .995.91h10.348a1 1 0 0 0 .995-.91l.637-7A1 1 0 0 0 13.81 4z"/>
+                </svg>
+                <span class="project-rail-label">Files</span>
+            </button>
         </aside>
 
         <ProjectOutline @key="Id" Project="project"
@@ -242,6 +255,12 @@ else
                                 data-testid="project-view-comms-tab"
                                 @onclick='() => SwitchViewAsync("comms")'>
                             Communication
+                        </button>
+                        <button type="button"
+                                class="btn @(activeView == "files" ? "btn-primary" : "btn-outline-secondary")"
+                                data-testid="project-view-files-tab"
+                                @onclick='() => SwitchViewAsync("files")'>
+                            Files
                         </button>
                     </div>
                     <a class="btn btn-sm btn-outline-secondary w-100 text-start" href="@($"/ideas/workspace/project/{project.Id}?view=plan")" data-testid="project-workspace-link">Open idea workspace and shared plan ↗</a>
@@ -909,6 +928,14 @@ else
                                           InitialMessageId="InitialEmailId"
                                           OnOpenTask="OpenTaskDetailById" />
             }
+            else if (activeView == "files")
+            {
+                <ProjectFilesView ProjectId="project.Id"
+                                  Tasks="allTasks"
+                                  SignInResult="@FilesSignInResult"
+                                  SignInError="@FilesSignInError"
+                                  OnOpenTask="OpenTaskDetailById" />
+            }
             else
             {
                 <ProjectDocsWiki Project="project"
@@ -1000,6 +1027,9 @@ else
     [SupplyParameterFromQuery(Name = "doc")] public int? InitialDocId { get; set; }
     [SupplyParameterFromQuery(Name = "mail")] public string? MailSignInResult { get; set; }
     [SupplyParameterFromQuery(Name = "mailError")] public string? MailSignInError { get; set; }
+    /// <summary>Back from a file location's Google or Microsoft sign-in (KF-41): <c>?view=files&amp;files=connected</c> or <c>&amp;filesError=...</c>.</summary>
+    [SupplyParameterFromQuery(Name = "files")] public string? FilesSignInResult { get; set; }
+    [SupplyParameterFromQuery(Name = "filesError")] public string? FilesSignInError { get; set; }
     /// <summary><c>?view=comms&amp;email={id}</c> opens that email in the Communication view (KF-38).</summary>
     [SupplyParameterFromQuery(Name = "email")] public int? InitialEmailId { get; set; }
     private bool mailSignInReturnApplied;
@@ -1821,6 +1851,8 @@ else
             return "calendar";
         if (string.Equals(view, "comms", StringComparison.OrdinalIgnoreCase))
             return "comms";
+        if (string.Equals(view, "files", StringComparison.OrdinalIgnoreCase))
+            return "files";
         return "board";
     }
 
@@ -1845,6 +1877,7 @@ else
                 "timeline" => Nav.GetUriWithQueryParameters(new Dictionary<string, object?> { ["view"] = "timeline", ["doc"] = null }),
                 "calendar" => Nav.GetUriWithQueryParameters(new Dictionary<string, object?> { ["view"] = "calendar", ["doc"] = null }),
                 "comms" => Nav.GetUriWithQueryParameters(new Dictionary<string, object?> { ["view"] = "comms", ["doc"] = null }),
+                "files" => Nav.GetUriWithQueryParameters(new Dictionary<string, object?> { ["view"] = "files", ["doc"] = null }),
                 _ => Nav.GetUriWithQueryParameters(new Dictionary<string, object?> { ["view"] = null, ["doc"] = null })
             };
             Nav.NavigateTo(nextUri, replace: true);
