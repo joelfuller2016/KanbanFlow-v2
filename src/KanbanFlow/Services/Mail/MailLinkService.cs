@@ -7,6 +7,8 @@ namespace KanbanFlow.Services.Mail;
 /// <summary>Links an email, or a whole conversation, to the project or to one of its features or tasks.</summary>
 /// <param name="State"><c>Verified</c> (default) or <c>Suggested</c>. Use <see cref="IMailLinkService.RejectAsync"/> for "not this project".</param>
 /// <param name="Source"><c>User</c> (default), <c>Rule</c>, <c>Thread</c>, <c>Ai</c> or <c>Tie</c>.</param>
+/// <param name="Confidence">Omitted, an existing link keeps its own (verifying a suggestion keeps why it was suggested).</param>
+/// <param name="Evidence">Omitted, an existing link keeps its own.</param>
 public sealed record MailLinkInput(
     int? MessageId = null,
     int? ConversationId = null,
@@ -66,6 +68,9 @@ public sealed class MailLinkService(IDbContextFactory<AppDbContext> dbFactory, T
             throw new ValidationException($"Feature {featureId} is not in project {projectId}.");
 
         var now = time.GetUtcNow().UtcDateTime;
+        // The write transaction comes before the lookup, so two requests linking the same email at once update
+        // one link instead of each adding its own.
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
         var sameTarget = await db.MailLinks.Where(l => l.ProjectId == projectId
             && l.MailMessageId == input.MessageId && l.MailConversationId == input.ConversationId).ToListAsync(ct);
         // Linking overrides an earlier "not this project" on the same email or conversation.
@@ -86,10 +91,11 @@ public sealed class MailLinkService(IDbContextFactory<AppDbContext> dbFactory, T
         }
         link.State = state;
         link.Source = source;
-        link.Confidence = input.Confidence;
-        link.Evidence = evidence;
+        link.Confidence = input.Confidence ?? link.Confidence;
+        link.Evidence = evidence ?? link.Evidence;
         link.UpdatedAt = now;
         await db.SaveChangesWithAuditAsync(actor, ct);
+        await transaction.CommitAsync(ct);
         return (await ToViewsAsync(db, [link], ct))[0];
     }
 
@@ -143,6 +149,7 @@ public sealed class MailLinkService(IDbContextFactory<AppDbContext> dbFactory, T
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         await ValidateTargetAsync(db, projectId, messageId, conversationId, ct);
         var now = time.GetUtcNow().UtcDateTime;
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
         var sameTarget = await db.MailLinks.Where(l => l.ProjectId == projectId
             && l.MailMessageId == messageId && l.MailConversationId == conversationId).ToListAsync(ct);
         var rejection = sameTarget.FirstOrDefault(l => l.State == MailLinkState.Rejected);
@@ -162,6 +169,7 @@ public sealed class MailLinkService(IDbContextFactory<AppDbContext> dbFactory, T
         }
         rejection.UpdatedAt = now;
         await db.SaveChangesWithAuditAsync(actor, ct);
+        await transaction.CommitAsync(ct);
         return (await ToViewsAsync(db, [rejection], ct))[0];
     }
 

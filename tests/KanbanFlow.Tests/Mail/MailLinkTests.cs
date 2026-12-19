@@ -51,6 +51,78 @@ public sealed class MailLinkTests
     }
 
     [Fact]
+    public async Task LinkingReadsTheEmailsLinksInsideItsWriteTransaction()
+    {
+        using var s = await Setup.CreateAsync();
+        var email = await s.ImportAsync("jordan.ellis@example.edu", "Scope", id: "scope@example.edu");
+        var probe = new LinkLookupProbe();
+        var links = new MailLinkService(new ProbedFactory(s.Kit.Db, probe), TimeProvider.System);
+
+        await links.SetLinkAsync(s.Project, new MailLinkInput(MessageId: email.MessageId), "test");
+        await links.RejectAsync(s.Project, email.MessageId, null, "test");
+
+        Assert.Equal(2, probe.Lookups.Count);
+        Assert.All(probe.Lookups, inTransaction => Assert.True(inTransaction, "the lookup of the email's links runs under the write lock"));
+    }
+
+    /// <summary>Records whether each read of an email's links ran inside a transaction (test double: test project only).</summary>
+    private sealed class LinkLookupProbe : Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor
+    {
+        public List<bool> Lookups { get; } = [];
+
+        public override ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<System.Data.Common.DbDataReader>> ReaderExecutingAsync(
+            System.Data.Common.DbCommand command, Microsoft.EntityFrameworkCore.Diagnostics.CommandEventData eventData,
+            Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<System.Data.Common.DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.StartsWith("SELECT", StringComparison.Ordinal) && command.CommandText.Contains("FROM \"MailLinks\" AS", StringComparison.Ordinal)
+                && command.CommandText.Contains("\"MailConversationId\" =", StringComparison.Ordinal) | command.CommandText.Contains("\"MailConversationId\" IS NULL", StringComparison.Ordinal))
+                Lookups.Add(command.Transaction is not null);
+            return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+        }
+    }
+
+    private sealed class ProbedFactory(SqliteTestFactory inner, Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor probe)
+        : Microsoft.EntityFrameworkCore.IDbContextFactory<KanbanFlow.Data.AppDbContext>
+    {
+        public KanbanFlow.Data.AppDbContext CreateDbContext() =>
+            new(new DbContextOptionsBuilder<KanbanFlow.Data.AppDbContext>(inner.Options).AddInterceptors(probe).Options);
+
+        public Task<KanbanFlow.Data.AppDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default) => Task.FromResult(CreateDbContext());
+    }
+
+    [Fact]
+    public async Task VerifyingASuggestion_KeepsItsConfidenceAndEvidence()
+    {
+        using var s = await Setup.CreateAsync();
+        var email = await s.ImportAsync("jordan.ellis@example.edu", "Scope", id: "scope@example.edu");
+        await s.Links.SetLinkAsync(s.Project, new MailLinkInput(MessageId: email.MessageId, State: "Suggested", Source: "Ai", Confidence: 0.7,
+            Evidence: "Mentions the autoload rules."), "Mail AI");
+
+        var verified = await s.Links.SetLinkAsync(s.Project, new MailLinkInput(MessageId: email.MessageId, State: "Verified"), "Alex Rivera");
+
+        Assert.Equal(("Verified", 0.7, "Mentions the autoload rules."), (verified.State, verified.Confidence, verified.Evidence));
+        Assert.Single(await s.Links.ListLinksAsync(s.Project, email.MessageId, null, null));
+    }
+
+    [Fact]
+    public async Task DeletingAnAccount_RemovesTheLinksOfItsOwnMail_InTheHistory()
+    {
+        using var s = await Setup.CreateAsync();
+        var email = await s.ImportAsync("jordan.ellis@example.edu", "Scope", id: "scope@example.edu");
+        var onMessage = await s.Links.SetLinkAsync(s.Project, new MailLinkInput(MessageId: email.MessageId, TaskId: s.TaskId), "test");
+        var onConversation = await s.Links.SetLinkAsync(s.Project, new MailLinkInput(ConversationId: email.ConversationId), "test");
+
+        await s.Kit.Accounts.DeleteAccountAsync(s.Account, "Alex Rivera");
+
+        await using var db = s.Kit.Db.CreateDbContext();
+        Assert.Empty(await db.MailLinks.ToListAsync());
+        var removed = await db.ActivityEvents.AsNoTracking().Where(e => e.EntityType == "MailLink" && e.EventType == "MailLinkDeleted").ToListAsync();
+        Assert.Equal([onMessage.Id, onConversation.Id], removed.Select(e => e.EntityId).Order());
+        Assert.All(removed, e => Assert.Equal("Alex Rivera", e.Actor));
+        Assert.Contains(removed, e => e.ProjectId == s.Project && e.TaskId == s.TaskId);
+    }
+
+    [Fact]
     public async Task ChangingALinksState_KeepsItsTaskSourceConfidenceAndEvidence()
     {
         using var s = await Setup.CreateAsync();
