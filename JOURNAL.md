@@ -53,6 +53,29 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+- 2026-12-19 12:16Z — **#653 (System Map) reviewed and worked through; cross-PR check; master gate.** Head `7a21a1e9b165b06ef29a71f1513374068d07af86`; 0 unresolved threads. Not merged.
+  - **Requirements:** S1–S13, taken from the PR description, its commits and its review threads. The companion system-map-studio repo is outside this session's access. All are implemented and none contradicted; 4 had untested parts.
+  - **Code review (high): 6 findings, 4 verified and fixed, each with a regression test seen failing first.**
+    - `88e52ea9ce3d368ea43e7c9f50d7f0cc99d24863`: a refused System Map quick-link replaced the whole project page, and a failed save ended the circuit. Both now show inline on the map view.
+    - `3cfde96324ecb32db240612038962067812218f4`: executive labels are now hydrated for views that exist only in viewOrder. A legacy map's dbmigration view keeps its migration slot when envsql is absent, as on master.
+    - `19592400a5d2a22ed0666a91fcf0d28b2ea75502`: the panel's node dropdown split option values on '::', although identifiers may contain ':'. Options now use '|'.
+    - Not changed: without ?view=, the summary groups null-view links under "" (a Studio-side contract whose consumer is not visible here). postMessage origin hardening is open access by design (#84).
+  - **Tests** `7a21a1e9b165b06ef29a71f1513374068d07af86`: 8 tests (13 cases) for S4, S8, S9 and S11/S12, written by a subagent and each caught by a src mutation.
+  - **Gate at `7a21a1e`:**
+    - Build: 0 warnings.
+    - `dotnet test`: 2478/2480; the 2 failures are the known host tests.
+    - Node suites: as on master.
+    - Playwright UI e2e: 69/69 at `1959240`, including the KF-36 System Map scenario.
+  - **Noted, not changed:**
+    - The new patcher lacks the `IsSqlite()` guard its siblings have.
+    - `IX_Tasks_SystemMapNodeId` is not declared with `HasIndex`; the patcher creates it on every startup.
+  - **Cross-PR:** #652 and #653 conflict in either merge order, in 8 files and 24 hunks, mostly side-by-side additions:
+    - `scripts/mcp-parity.test.mjs`, `scripts/mcp-server.mjs`, `scripts/ui-e2e.mjs`
+    - `ApiEndpoints.cs`, `KanbanMcpTools.cs`, `Program.cs`, `ITaskService.cs`, `TaskService.cs`
+
+    The PR merged second needs master merged in and those conflicts resolved.
+  - **Master `fef16bcb8ddb51c0e437946f746a5f73eb426640`:** build 0 warnings; tests 2453/2455 (the 2 known host failures).
+  - **Next:** the bots re-review both PRs. After the owner merges one, merge master into the other and resolve the conflicts.
 - 2026-12-19 11:32Z — **#652 (KF-34) reviewed and worked through, per the 10:44Z instruction.** Head `2fb1e5236e2d303ddc4c813a30fff161e569c33e`; mergeable/clean, 0 unresolved threads. Not merged.
   - **Requirements:** checklist R1–R25 taken from `docs/TASK-READINESS.md` (the hosted KF-34 task is blocked by this environment's network policy). All are implemented. R13 contradicted the spec, and 12 had untested sub-points.
   - **Code review (high): 5 findings, all verified and fixed, each with a regression test seen failing first.**
