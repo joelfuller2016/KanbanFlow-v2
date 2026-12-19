@@ -106,6 +106,26 @@ public sealed class MicrosoftSyncTests
     }
 
     [Fact]
+    public async Task AnItemListedTwiceInOneRound_IsTakenInItsLastState()
+    {
+        using var h = new Harness();
+        var (account, _, _) = await h.ConnectedAccountAsync();
+        var proposal = Mail("Proposal", "proposal");
+        h.Microsoft.Add("m1", "inbox", "conv-1", proposal, "<proposal@example.edu>", categories: ["Clients/Alpha"]);
+        await h.Sync.SyncAccountAsync(account);
+
+        // The next round lists the email with a new category, then once more, later, with another.
+        h.Microsoft.Add("m1", "inbox", "conv-1", proposal, "<proposal@example.edu>", categories: ["Clients/Beta"]);
+        h.Microsoft.RepeatAtEnd.Add(("m1", ["Clients/Gamma"]));
+        await h.Sync.SyncAccountAsync(account);
+
+        await using var db = h.Kit.Db.CreateDbContext();
+        var labels = MailAddressing.LabelsFromKey(Assert.Single(await db.MailMessageSources.AsNoTracking().ToListAsync()).Labels);
+        Assert.Contains("Clients/Gamma", labels);
+        Assert.DoesNotContain("Clients/Beta", labels);
+    }
+
+    [Fact]
     public async Task FirstSync_ListsInboxAndSentItemsWithDeltaQueriesAndOnlyReads()
     {
         using var h = new Harness();

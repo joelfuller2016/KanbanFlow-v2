@@ -227,22 +227,31 @@ public sealed class MailAiService(
         // Summaries come last, so a conversation's summary uses the readings of all its emails read now
         // (newest first above), not the short snippets of those read later in the same pass. Then the
         // summaries that failed before and are due again are retried, without reading their emails again.
-        if (!unavailable)
+        if (unavailable)
+        {
+            // The model went down while reading: the conversations of the emails read before it wait for the
+            // next pass, as those emails are not read again.
+            await PostponeSummariesAsync(conversations, ct);
+        }
+        else
         {
             var due = await DueConversationSummariesAsync(take, ct);
-            foreach (var conversation in conversations.Concat(due.Where(c => !conversations.Contains(c))))
+            var queue = conversations.Concat(due.Where(c => !conversations.Contains(c))).ToList();
+            for (var i = 0; i < queue.Count; i++)
             {
                 try
                 {
-                    if ((await SummarizeCoreAsync(conversation, ct)).ProviderDown)
+                    if ((await SummarizeCoreAsync(queue[i], ct)).ProviderDown)
                     {
                         unavailable = true;
-                        break; // The model is unreachable; the remaining summaries wait for the next pass.
+                        // The model is unreachable: the summaries not tried yet wait for the next pass.
+                        await PostponeSummariesAsync(queue.Skip(i + 1), ct);
+                        break;
                     }
                 }
                 catch (Exception ex) when (ex is ValidationException or MailConversationNotFoundException)
                 {
-                    logger.LogInformation(ex, "[mail-ai] Conversation {ConversationId} was not summarized.", conversation);
+                    logger.LogInformation(ex, "[mail-ai] Conversation {ConversationId} was not summarized.", queue[i]);
                 }
             }
         }
@@ -250,8 +259,40 @@ public sealed class MailAiService(
     }
 
     /// <summary>
-    /// Conversations whose summary failed and is due again: fewer attempts than the limit, the wait over,
-    /// and an email in the conversation that an account with AI reading on holds.
+    /// Keeps summaries the pass could not run for the next one: a conversation without a summary gets a
+    /// Pending one, and an existing summary stays as it is with a time to be written again. Neither counts
+    /// as a failed attempt.
+    /// </summary>
+    private async Task PostponeSummariesAsync(IEnumerable<int> conversationIds, CancellationToken ct)
+    {
+        var ids = conversationIds.Distinct().ToList();
+        if (ids.Count == 0) return;
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        var now = time.GetUtcNow().UtcDateTime;
+        var at = now + options.RetryDelay;
+        var existing = await db.MailInsights.Where(i => i.MailConversationId != null && ids.Contains(i.MailConversationId.Value)).ToListAsync(ct);
+        foreach (var insight in existing)
+        {
+            insight.NextAttemptAt = at;
+            insight.UpdatedAt = now;
+        }
+        foreach (var id in ids.Except(existing.Select(i => i.MailConversationId!.Value)))
+            db.MailInsights.Add(new MailInsight { MailConversationId = id, Status = MailInsightStatus.Pending, NextAttemptAt = at, CreatedAt = now, UpdatedAt = now });
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is Microsoft.Data.Sqlite.SqliteException { SqliteErrorCode: 19 })
+        {
+            // Another reader stored a summary for one of them meanwhile; it stands, and the rest wait for a later pass.
+            logger.LogInformation(ex, "[mail-ai] A postponed conversation summary was stored by another reader first.");
+        }
+    }
+
+    /// <summary>
+    /// Conversations whose summary is due again: failed with fewer attempts than the limit, or postponed
+    /// while the model was down (<see cref="PostponeSummariesAsync"/>), the wait over, and with an email in
+    /// the conversation that an account with AI reading on holds. A written summary has no next attempt.
     /// </summary>
     private async Task<List<int>> DueConversationSummariesAsync(int take, CancellationToken ct)
     {
@@ -259,8 +300,8 @@ public sealed class MailAiService(
         var now = time.GetUtcNow().UtcDateTime;
         var maxAttempts = options.MaxAttempts;
         return await db.MailInsights.AsNoTracking()
-            .Where(i => i.MailConversationId != null && i.Status == MailInsightStatus.Failed && i.Attempts < maxAttempts
-                && (i.NextAttemptAt == null || i.NextAttemptAt <= now)
+            .Where(i => i.MailConversationId != null && i.NextAttemptAt != null && i.NextAttemptAt <= now
+                && (i.Status != MailInsightStatus.Failed || i.Attempts < maxAttempts)
                 && db.MailMessages.Any(m => m.ConversationId == i.MailConversationId && m.Sources.Any(s => s.MailAccount.AiReadingEnabled)))
             .OrderBy(i => i.NextAttemptAt).ThenBy(i => i.Id)
             .Select(i => i.MailConversationId!.Value).Take(take).ToListAsync(ct);
