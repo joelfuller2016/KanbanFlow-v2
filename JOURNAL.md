@@ -53,6 +53,18 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+- 2026-12-19 17:59Z — **Codex's third review of the stack found 13 more items (2 P1, on #655); all are fixed from #654 up, and a fourth review is requested.**
+  - **Fixes** (new commits, no force push; each branch merges the one below):
+    - #654 KF-37 `761d28cce96757e26548a4450cb96719587b8cfa`: a deleted account's files are removed under a write transaction, only when no stored email has the same content.
+    - #655 KF-38 `7fa73b43d998c27e8017aac87628d4c82d7cd2b4` (merge `4e153b2ca663377885dcc515de404a024904635f`): Verify keeps a suggestion's confidence and evidence; account deletion removes its mail's links through the audited save (both P1); link writes read under their write transaction; a Check again button in the empty Communication view.
+    - #656 KF-40 `ff012c5433dcd192ec83360be49daf02e1ffb8b8` (merge `4541842647b8b93ad631a6c1358d0bc936d7db3a`): summaries a down model kept from running wait for the next pass.
+    - #657 KF-43 `6d360d0814d1bb70076b4c4a63d985ee29209f73` (merge `7a30011bc9f6835a9486e597bb94ba22d55dbc65`, one conflict in `DeleteAccountAsync` resolved keeping both changes): each delta item's last entry in a round is used.
+    - #658 KF-39 `500609b85642ca3cb757fcb6d371f492168391a6` (merge `281b024a2323771174c793c3b45c229723d765f2`): a split company leaves the original's aliases; ties suggest only mail stored after them; AI-added people resolve waiting notices.
+    - #659 KF-42: merge `1d643139a05802e444d5dc0d2144a0fe76d45e1c` only.
+    - #660 KF-41 `629607c776c911313438143f3f1785951c7d02b3` (merge `3389f43788739a6327b6f56471c77a161404ed66`): the whole file list; a saved copy opens instead of the source's PDF form; Check asks a cloud location about its copy.
+  - **Gates**, `scripts/verify.ps1` with 0 warnings at each head: 2522, 2549, 2574, 2631, 2719, 2799 and 2856 tests, all passing. `npm run test:ui` 75/75 on the top branch.
+  - **PR comments** with the fixes and `@codex review`: issue comments 7871933335, 7871933560, 7871933758, 7871933966, 7871934182, 7871934451.
+  - **Next:** the report to the owner; the fourth reviews' findings are listed there or left on the PRs. The PRs stay drafts for the owner's testing.
 - 2026-12-19 17:27Z — **Codex's second review of the stack found 15 more items (3 of them P1); all are fixed branch by branch from #654 up, and a third review is requested.** #659 (KF-42) came back clean and only takes the merges.
   - **Fixes**, as new commits (no force push):
     - #654 KF-37: `fe5df68513f537a0453977ce861bf4626da8310a`. Account deletion reads its own mail inside the write transaction; mail a Gmail label change makes eligible (moved out of spam) is downloaded. Then `b95fc95c63503150428b226359f48aa8aa5e02b6`: the per-account sync locks move from a static dictionary to an injected singleton, as KF-43 already had; a verify run showed parallel tests colliding on account 1.
