@@ -53,6 +53,24 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+- 2026-12-19 13:06Z — **Owner instruction "Build out all the features": KF-37 to KF-43 (KanbanFlow project 7, project mail and the files workspace). KF-37 is open as draft PR #654.**
+  - **Plan:** seven draft PRs, each built on the one before, in the order KF-37, KF-38, KF-39, KF-40, KF-42, KF-41, KF-43. Each is verified with `scripts/verify.ps1`, `npm run test:scripts`, `npm run test:ui`, and REST and MCP checks against a local instance. None is merged.
+  - **KF-37** (branch `feat/kf-37-mail-accounts`, head `0e5aeeda1e75dca64291294e67ca69d4f2558836`, draft #654):
+    - mail accounts and their project bindings
+    - read-only Gmail sync, ported from job-email-tracker's durable sync
+    - Google sign-in with `gmail.readonly`
+    - `.eml` and `.mbox` import
+    - one record per email, with Message-ID dedupe, kinds and conversations
+    - the Email accounts panel in Project Settings
+    - REST endpoints, and 17 native MCP tools mirrored in the stdio wrapper
+  - **Gate at `0e5aeed`** (Windows, .NET SDK 10.0.204):
+    - Build with warnings as errors: 0 warnings.
+    - `dotnet test`: 2515/2515.
+    - `npm run test:scripts`: 639 pass. `trial-report.test.mjs` had 1 failure and 31 cancelled, the same as master `fef16bc` on this host.
+    - `npm run test:ui`: 69/69.
+  - **Not verified live:** Google sign-in and sync. They need an OAuth client and the owner's sign-in; they are covered by tests against a fake Google server.
+  - **Attribution:** this session leaves the Co-Authored-By and "Generated with" lines out of commits and PRs, following the owner's global rule. That differs from the Attribution item above, and the owner has been told.
+  - **Next:** KF-38 (the Communication view), on top of `feat/kf-37-mail-accounts`.
 - 2026-12-19 12:16Z — **#653 (System Map) reviewed and worked through; cross-PR check; master gate.** Head `7a21a1e9b165b06ef29a71f1513374068d07af86`; 0 unresolved threads. Not merged.
   - **Requirements:** S1–S13, taken from the PR description, its commits and its review threads. The companion system-map-studio repo is outside this session's access. All are implemented and none contradicted; 4 had untested parts.
   - **Code review (high): 6 findings, 4 verified and fixed, each with a regression test seen failing first.**
