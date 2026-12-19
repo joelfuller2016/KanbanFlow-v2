@@ -51,6 +51,16 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+- 2026-12-19 10:37Z — **Owner instruction "Fix the issue on the server" after the 10:23Z PR monitor run: build gate restored again, #652's 3 new Codex threads fixed.**
+  - **Gate:** the 10:23Z run's SETUP still tries only the `dot.net` script, and `builds.dotnet.microsoft.com` is blocked, so it reported the gate down and merged nothing. Restored on this host with `apt-get install -y dotnet-sdk-10.0` (10.0.116). That does not carry over to a new container: the routine's SETUP line, or the environment's setup script, needs the apt fallback.
+  - **Master `2421dcc1b72562a1644a5b738199df8ca010bf22`:** `dotnet build KanbanFlow.slnx -warnaserror` green, 0 warnings. `dotnet test` 2453/2455; the 2 failures are the known host-specific creation-time tests (`DbPathResolverTests.Resolution_CarriesTheCopySignature_WhenTheBoardWasRestoredFromASeed`, `AdminHealthEndpointTests.Health_ReportsDegraded_WhenTheBoardWasLastWrittenBeforeItWasCreated`).
+  - **#653 at `18abe66e36cc3bec81f5ac9a736b36b927aedd6d`:** build green; tests 2461/2463 (the same 2). 0 unresolved threads and mergeable/clean, but there is no CodeRabbit review (its check was skipped) and Codex has not re-reviewed this head, so it does not meet the routine's merge criteria. Not merged.
+  - **#652 at `f214bda70160de0c0ca7b27598968e15e48b9223`:** fixes the 3 Codex threads raised on `e4b4a33`.
+    - P1: mappings published before `TaskDraft` gained Impact/Plan/StoryPoints were all treated as changed, so republishing reset completed tasks to Todo. The legacy nine-member hash now still matches while all three are unset.
+    - P2: untouched criterion plan-reference drafts in the task panel now follow task reloads; edited drafts are kept.
+    - P2: readiness graphs are indexed once per project (`TaskReadinessEvaluator.IndexProject`/`EvaluateInGraph`) in the task query, active work and the REST project task listing, instead of being rebuilt per task.
+    - A regression test for each; the first two fail without the fix. Build green; tests 2508/2510 (the same 2). All 3 threads replied to and resolved; mergeable/clean.
+  - **Next:** Codex/CodeRabbit re-review #652 and #653. The next monitor run can merge them once the criteria hold, provided its SETUP can install the SDK.
 - 2026-12-18 23:45Z — **Owner instruction "Fix it" after the PR monitor run: build gate restored, all open bot threads fixed.**
   - **Build gate restored:** `dot.net`/`builds.dotnet.microsoft.com` stay blocked, but Ubuntu's archive (allowed) ships `dotnet-sdk-10.0` (10.0.116): `apt-get install -y dotnet-sdk-10.0`. The routine's SETUP step should fall back to this.
   - **Master `e4125ef0360751af1ba72979d8b6343cb1993395`:** `dotnet build KanbanFlow.slnx -warnaserror` green. `dotnet test` 2453/2455; the 2 failures (`DbPathResolverTests.Resolution_CarriesTheCopySignature_WhenTheBoardWasRestoredFromASeed`, `AdminHealthEndpointTests.Health_ReportsDegraded_WhenTheBoardWasLastWrittenBeforeItWasCreated`) are host-specific: this Linux filesystem keeps no creation time independent of last-write, as the tests' own messages state. They are the same on both PR branches.
