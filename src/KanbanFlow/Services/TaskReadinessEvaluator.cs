@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using KanbanFlow.Models;
 
@@ -25,7 +26,8 @@ public sealed record ReadinessCheckResult(
 
 /// <summary>Full Definition-of-Ready evaluation for a task under a project's <see cref="ReadinessPolicy"/>.</summary>
 public sealed record TaskReadinessResult(
-    ReadinessPolicy Policy,
+    // Named, not numbered, in every REST and MCP payload, matching the top-level refusal "policy".
+    [property: JsonConverter(typeof(JsonStringEnumConverter<ReadinessPolicy>))] ReadinessPolicy Policy,
     bool IsReady,
     bool IsApproved,
     bool NeedsApproval,

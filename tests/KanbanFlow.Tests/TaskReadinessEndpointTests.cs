@@ -275,6 +275,8 @@ public sealed class TaskReadinessEndpointTests
         var readiness = body.GetProperty("readiness");
         Assert.False(readiness.GetProperty("isReady").GetBoolean());
         Assert.Equal(expectedMissing.Length, readiness.GetProperty("unmetCount").GetInt32());
+        // The nested readiness names its policy like the top level does (spec: "policy": "EnforceWithApproval").
+        Assert.Equal(expectedPolicy, readiness.GetProperty("policy").GetString());
     }
 
     [Fact]
@@ -755,6 +757,13 @@ public sealed class TaskReadinessEndpointTests
             Assert.Equal(HttpStatusCode.UnprocessableEntity, wfRefused.StatusCode);
             var wfProblem = await ReadJsonAsync(wfRefused);
             Assert.Contains("readiness", wfProblem.GetProperty("detail").GetString(), StringComparison.OrdinalIgnoreCase);
+            // The workflow's ProblemDetails carries the same structured refusal fields as the task API.
+            Assert.Equal(wfTaskId, wfProblem.GetProperty("taskId").GetInt32());
+            Assert.Equal("Enforce", wfProblem.GetProperty("policy").GetString());
+            var wfMissing = wfProblem.GetProperty("missing").EnumerateArray().Select(e => e.GetString()).ToList();
+            Assert.Equal(wfMissing.Count, wfProblem.GetProperty("unmetCount").GetInt32());
+            Assert.Contains("impact", wfMissing);
+            Assert.Equal("Enforce", wfProblem.GetProperty("readiness").GetProperty("policy").GetString());
         }
         await AssertNoStartSideEffectsAsync(factory, wfTaskId);
 
