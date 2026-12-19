@@ -84,6 +84,28 @@ public sealed class MicrosoftSyncTests
     }
 
     [Fact]
+    public async Task LaterSync_FollowsCategoryChangesOnStoredMail_AndKeepsItsFolderLabels()
+    {
+        using var h = new Harness();
+        var (account, _, _) = await h.ConnectedAccountAsync();
+        var proposal = Mail("Proposal", "proposal");
+        h.Microsoft.Add("m1", "inbox", "conv-1", proposal, "<proposal@example.edu>", categories: ["Clients/Alpha"]);
+        await h.Sync.SyncAccountAsync(account);
+
+        // A person moves the email from one category to another in Outlook; the delta returns it again.
+        h.Microsoft.Add("m1", "inbox", "conv-1", proposal, "<proposal@example.edu>", categories: ["Clients/Beta"]);
+        var result = await h.Sync.SyncAccountAsync(account);
+
+        Assert.Contains("categories changed on 1", result.Summary);
+        Assert.Equal(0, result.Downloaded);
+        await using var db = h.Kit.Db.CreateDbContext();
+        var labels = MailAddressing.LabelsFromKey(Assert.Single(await db.MailMessageSources.AsNoTracking().ToListAsync()).Labels);
+        Assert.Contains("INBOX", labels); // the folder's label and its display name, one label in any case
+        Assert.Contains("Clients/Beta", labels);
+        Assert.DoesNotContain("Clients/Alpha", labels);
+    }
+
+    [Fact]
     public async Task FirstSync_ListsInboxAndSentItemsWithDeltaQueriesAndOnlyReads()
     {
         using var h = new Harness();

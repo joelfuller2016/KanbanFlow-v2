@@ -1,13 +1,52 @@
+using System.Data.Common;
+using KanbanFlow.Data;
 using KanbanFlow.Models.Mail;
 using KanbanFlow.Services;
 using KanbanFlow.Services.Mail;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 
 namespace KanbanFlow.Tests.Mail;
 
 public sealed class MailAccountAndQueryTests
 {
     private const string Me = "projects@example.com";
+
+    [Fact]
+    public async Task DeletingAnAccount_ReadsTheMailOnlyItHoldsInsideTheDeletionTransaction()
+    {
+        using var kit = new MailTestKit();
+        var mine = await kit.CreateAccountAsync(Me);
+        await kit.ImportAsync(mine, SampleMail.Build("jordan.ellis@example.edu", Me, "Only mine", messageId: "only@example.edu"));
+        var probe = new CommandProbe();
+        var accounts = new MailAccountService(new ProbedFactory(kit.Db, probe), kit.Storage);
+
+        var deletion = await accounts.DeleteAccountAsync(mine, "test");
+
+        Assert.Equal(1, deletion.MessagesRemoved);
+        // The lookup of the account's own mail is the first query that reads RawPath.
+        var lookup = probe.Commands.First(c => c.Text.StartsWith("SELECT", StringComparison.Ordinal) && c.Text.Contains("\"RawPath\"", StringComparison.Ordinal));
+        Assert.True(lookup.InTransaction, "the account's own mail is read under the deletion's write transaction");
+    }
+
+    /// <summary>Records each command a context runs and whether it ran inside a transaction (test double: test project only).</summary>
+    private sealed class CommandProbe : DbCommandInterceptor
+    {
+        public List<(string Text, bool InTransaction)> Commands { get; } = [];
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command, CommandEventData eventData,
+            InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            Commands.Add((command.CommandText, command.Transaction is not null));
+            return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+        }
+    }
+
+    private sealed class ProbedFactory(SqliteTestFactory inner, CommandProbe probe) : IDbContextFactory<AppDbContext>
+    {
+        public AppDbContext CreateDbContext() => new(new DbContextOptionsBuilder<AppDbContext>(inner.Options).AddInterceptors(probe).Options);
+        public Task<AppDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default) => Task.FromResult(CreateDbContext());
+    }
 
     [Fact]
     public async Task ChangingOwnAddresses_ResortsTheMailAlreadyHeld()

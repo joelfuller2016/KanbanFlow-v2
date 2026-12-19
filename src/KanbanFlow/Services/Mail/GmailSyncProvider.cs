@@ -84,6 +84,9 @@ public sealed class GmailSyncProvider(
             try
             {
                 (candidates, labelChanges, nextHistory) = await ListChangesAsync(api, state.HistoryId, ct);
+                // Mail skipped before (in spam, say) shows up again only as a label change when it is moved out:
+                // it becomes a candidate too, and the checks below decide under its current labels and date.
+                candidates.AddRange(labelChanges.Where(c => !known.Contains(c.Id)).Select(c => new GmailMessageRef(c.Id, null)));
                 incremental = true;
             }
             catch (GmailApiException ex) when (ex.StatusCode == HttpStatusCode.NotFound)

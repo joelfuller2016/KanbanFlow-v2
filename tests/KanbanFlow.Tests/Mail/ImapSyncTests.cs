@@ -96,6 +96,27 @@ public sealed class ImapSyncTests
     }
 
     [Fact]
+    public async Task AnotherLoginOnTheSameServer_IsANewMailbox_EvenWhereItsUidsRepeat()
+    {
+        using var h = new Harness();
+        var (account, _, _) = await h.ConnectedAccountAsync();
+        h.Mailbox.Add(h.Mailbox.Inbox, Mail("Scope", "one"));
+        h.Mailbox.Sent = null;
+        await h.Sync.SyncAccountAsync(account);
+
+        // The settings now name another login whose INBOX has the same UIDVALIDITY and UID for another email.
+        h.Mailbox.Inbox.Messages.Clear();
+        h.Mailbox.Inbox.NextUid = 1;
+        h.Mailbox.Add(h.Mailbox.Inbox, Mail("Invoice", "two", SampleMail.BaseDate.AddHours(2)));
+        await h.Settings.SaveAsync(account, new ImapSettingsInput(Username: "pat", Password: h.Mailbox.Password), "Alex Rivera");
+        var result = await h.Sync.SyncAccountAsync(account);
+
+        Assert.Equal(("completed", 1), (result.Status, result.Downloaded));
+        Assert.Equal(["pat@imap.example.com:993/INBOX/1700000001/1", "projects%40example.com@imap.example.com:993/INBOX/1700000001/1"],
+            (await h.SourcesAsync()).Select(s => s.ProviderMessageId).Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
     public async Task FirstSync_ReadsInboxAndSentNewestFirstAndKeepsEachFoldersCursor()
     {
         using var h = new Harness();
@@ -114,7 +135,8 @@ public sealed class ImapSyncTests
                 "download INBOX 1", "examine Sent Items", "list Sent Items after 0", "download Sent Items 1", "logout"],
             h.Mailbox.Calls);
         var sources = await h.SourcesAsync();
-        Assert.Equal(["imap.example.com/INBOX/1700000001/2", "imap.example.com/INBOX/1700000001/1", "imap.example.com/Sent Items/1700000002/1"],
+        Assert.Equal(["projects%40example.com@imap.example.com:993/INBOX/1700000001/2", "projects%40example.com@imap.example.com:993/INBOX/1700000001/1",
+                "projects%40example.com@imap.example.com:993/Sent Items/1700000002/1"],
             sources.Select(s => s.ProviderMessageId));
         Assert.Equal(",INBOX,", sources[0].Labels);
         Assert.Equal(",SENT,Sent Items,", sources[2].Labels);
@@ -185,7 +207,7 @@ public sealed class ImapSyncTests
         Assert.Contains("connection reset", result.Error);
         var saved = await h.AccountAsync(account);
         Assert.Null(saved.SyncState);
-        Assert.Equal([$"imap.example.com/INBOX/1700000001/{second}"], (await h.SourcesAsync()).Select(s => s.ProviderMessageId));
+        Assert.Equal([$"projects%40example.com@imap.example.com:993/INBOX/1700000001/{second}"], (await h.SourcesAsync()).Select(s => s.ProviderMessageId));
 
         h.Mailbox.FailingDownloads.Clear();
         var retry = await h.Sync.SyncAccountAsync(account);
