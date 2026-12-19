@@ -25,6 +25,24 @@ public sealed record StudioDiscoveryResult(
     IReadOnlyList<StudioSystemOption> Systems,
     string? Error);
 
+public sealed record StudioNodeOption(
+    string ViewSlug,
+    string ViewTitle,
+    string NodeId,
+    string Title,
+    string Sub,
+    string Zone,
+    string Type,
+    string Status);
+
+public sealed record StudioCatalogResult(
+    bool Success,
+    string? SystemSlug,
+    string? SystemTitle,
+    string? DefaultViewSlug,
+    List<StudioNodeOption> Nodes,
+    string? Error);
+
 /// <summary>
 /// Validates, normalizes, and resolves project-level System Map Studio URLs, system slugs,
 /// and custom file/folder/HTTP map sources.
@@ -265,6 +283,50 @@ public static partial class SystemMapSourceHelper
         return (true, resolved);
     }
 
+    public const int MaxNodeIdentifierLength = 120;
+
+    public static bool TryNormalizeMapIdentifier(
+        string? raw,
+        string fieldName,
+        out string? normalized,
+        out string? error)
+    {
+        normalized = null;
+        error = null;
+
+        if (string.IsNullOrWhiteSpace(raw))
+            return true;
+
+        var trimmed = raw.Trim();
+        if (ContainsControlCharacter(trimmed))
+        {
+            error = $"{fieldName} cannot contain control characters.";
+            return false;
+        }
+
+        if (trimmed.Length > MaxNodeIdentifierLength)
+        {
+            error = $"{fieldName} must be {MaxNodeIdentifierLength} characters or fewer.";
+            return false;
+        }
+
+        foreach (var ch in trimmed)
+        {
+            var isValid = (ch >= 'A' && ch <= 'Z')
+                || (ch >= 'a' && ch <= 'z')
+                || (ch >= '0' && ch <= '9')
+                || ch is '.' or '_' or ':' or '-';
+            if (!isValid)
+            {
+                error = $"{fieldName} may only contain letters, digits, '.', '_', ':', and '-'.";
+                return false;
+            }
+        }
+
+        normalized = trimmed;
+        return true;
+    }
+
     public static string? ResolveEffectiveStudioUrl(string? projectStudioUrl, IConfiguration? config)
     {
         if (TryNormalizeStudioUrl(projectStudioUrl, out var normalizedProjectUrl, out _)
@@ -273,7 +335,9 @@ public static partial class SystemMapSourceHelper
             return normalizedProjectUrl;
         }
 
-        var configuredDefault = config?["KANBANFLOW_SYSTEM_MAP_STUDIO_URL"] ?? config?["SystemMapStudio:BaseUrl"];
+        var configuredDefault = config?["KANBANFLOW_SYSTEM_MAP_STUDIO_URL"]
+            ?? config?["SYSTEM_MAP_STUDIO_URL"]
+            ?? config?["SystemMapStudio:BaseUrl"];
         if (TryNormalizeStudioUrl(configuredDefault, out var normalizedDefault, out _)
             && !string.IsNullOrWhiteSpace(normalizedDefault))
         {
@@ -283,11 +347,63 @@ public static partial class SystemMapSourceHelper
         return null;
     }
 
+    public static string? ResolveBrowserStudioUrl(string? projectStudioUrl, IConfiguration? config)
+    {
+        if (TryNormalizeStudioUrl(projectStudioUrl, out var normalizedProjectUrl, out _)
+            && !string.IsNullOrWhiteSpace(normalizedProjectUrl))
+        {
+            return normalizedProjectUrl;
+        }
+
+        var publicOverride = config?["KANBANFLOW_SYSTEM_MAP_PUBLIC_URL"];
+        if (TryNormalizeStudioUrl(publicOverride, out var normalizedPublic, out _)
+            && !string.IsNullOrWhiteSpace(normalizedPublic))
+        {
+            return normalizedPublic;
+        }
+
+        return ResolveEffectiveStudioUrl(projectStudioUrl, config);
+    }
+
     public static Uri BuildStudioBundleUri(string studioBaseUrl, string slug)
         => new($"{studioBaseUrl.TrimEnd('/')}/api/systems/{Uri.EscapeDataString(slug.Trim())}/bundle", UriKind.Absolute);
 
     public static Uri BuildStudioSystemsListUri(string studioBaseUrl)
         => new($"{studioBaseUrl.TrimEnd('/')}/api/systems", UriKind.Absolute);
+
+    private static string BuildStudioHashFragment(string slug, string? viewSlug, string? nodeId)
+    {
+        var hash = $"/{Uri.EscapeDataString(slug.Trim())}";
+        if (!string.IsNullOrWhiteSpace(viewSlug))
+            hash += $"/{Uri.EscapeDataString(viewSlug.Trim())}";
+        if (!string.IsNullOrWhiteSpace(nodeId))
+            hash += $"?node={Uri.EscapeDataString(nodeId.Trim())}";
+        return hash;
+    }
+
+    public static Uri BuildStudioOpenUri(string studioBaseUrl, string slug, string? viewSlug = null, string? nodeId = null)
+    {
+        var hash = BuildStudioHashFragment(slug, viewSlug, nodeId);
+        return new Uri($"{studioBaseUrl.TrimEnd('/')}/#{hash}", UriKind.Absolute);
+    }
+
+    public static Uri BuildStudioEmbedUri(
+        string studioBaseUrl,
+        string slug,
+        string? viewSlug = null,
+        string? nodeId = null,
+        int? kanbanProjectId = null,
+        string? kanbanOrigin = null)
+    {
+        var queryParams = new List<string> { "embed=1" };
+        if (kanbanProjectId is > 0)
+            queryParams.Add($"kfProject={kanbanProjectId.Value}");
+        if (!string.IsNullOrWhiteSpace(kanbanOrigin))
+            queryParams.Add($"kfOrigin={Uri.EscapeDataString(kanbanOrigin.Trim())}");
+
+        var hash = BuildStudioHashFragment(slug, viewSlug, nodeId);
+        return new Uri($"{studioBaseUrl.TrimEnd('/')}/?{string.Join("&", queryParams)}#{hash}", UriKind.Absolute);
+    }
 
     public static bool TryValidateProjectMapConfig(
         string? studioUrl,

@@ -54,7 +54,7 @@ public static class KanbanMcpTools
         try
         {
             var task = await service.UpdateAsync(taskId, update, NormalizeActor(actor), cancellationToken);
-            return new(task.Id, task.FeatureId, task.Name, task.Description, task.Status.ToString(), task.Priority.ToString(), task.Assignee, task.SortOrder, "Task updated", task.CompletionOrder, task.ParentTaskId, task.StoryPoints, task.ExecutiveSummary);
+            return new(task.Id, task.FeatureId, task.Name, task.Description, task.Status.ToString(), task.Priority.ToString(), task.Assignee, task.SortOrder, "Task updated", task.CompletionOrder, task.ParentTaskId, task.StoryPoints, task.ExecutiveSummary, task.SystemMapViewSlug, task.SystemMapNodeId);
         }
         catch (TaskNotFoundException ex) { throw new McpException(ex.Message); }
         catch (DefinitionOfDoneNotMetException ex) { throw new McpException(ex.Message); }
@@ -640,7 +640,9 @@ public static class KanbanMcpTools
             task.ParentTaskId,
             task.StoryPoints,
             task.ExecutiveSummary,
-            task.ClaimedAt);
+            task.ClaimedAt,
+            task.SystemMapViewSlug,
+            task.SystemMapNodeId);
     }
 
     [McpServerTool(Name = "query_tasks")]
@@ -907,6 +909,8 @@ public static class KanbanMcpTools
         [Description("Optional parent task id in the same feature for nested child subtasks.")] int? parentTaskId = null,
         [Description("Optional developer story points estimate (minimum 3; defaults to 3).")] int? storyPoints = null,
         [Description("Optional short non-technical summary (<= 1000 chars) exported to Executive Project Plans.")] string? executiveSummary = null,
+        [Description("Optional System Map Studio view slug linking this task to a diagram view.")] string? systemMapViewSlug = null,
+        [Description("Optional System Map Studio node id linking this task to a node on the diagram.")] string? systemMapNodeId = null,
         CancellationToken cancellationToken = default)
     {
         WorkStatus? parsedStatus = null;
@@ -930,7 +934,7 @@ public static class KanbanMcpTools
         try
         {
             var created = await taskService.CreateAsync(
-                new TaskCreate(featureId, name, description, parsedStatus, parsedPriority, assignee, sortOrder, completionOrder, parentTaskId, storyPoints, ExecutiveSummary: executiveSummary),
+                new TaskCreate(featureId, name, description, parsedStatus, parsedPriority, assignee, sortOrder, completionOrder, parentTaskId, storyPoints, ExecutiveSummary: executiveSummary, SystemMapViewSlug: systemMapViewSlug, SystemMapNodeId: systemMapNodeId),
                 string.IsNullOrWhiteSpace(actor) ? DefaultActor : actor.Trim(),
                 cancellationToken);
             return new TaskDetailResult(
@@ -941,7 +945,9 @@ public static class KanbanMcpTools
                 created.CompletionOrder,
                 created.ParentTaskId,
                 created.StoryPoints,
-                created.ExecutiveSummary);
+                created.ExecutiveSummary,
+                created.SystemMapViewSlug,
+                created.SystemMapNodeId);
         }
         catch (FeatureNotFoundException)
         {
@@ -2028,11 +2034,11 @@ public sealed record ProjectDocDeleteResult(int Id, bool Deleted, string Message
 /// <summary>A complete current memory version with its stable reference and source metadata.</summary>
 public sealed record ProjectMemoryContext(int Id, string Reference, string Type, string Content, string? Source, DateTime ValidFrom);
 public sealed record ChecklistItem(int Id, string Text, bool Completed);
-public sealed record TaskDetail(int Id, int FeatureId, string Name, string? Description, string Status, string Priority, string? Assignee, string? ClaimedBy, IReadOnlyList<ChecklistItem> AcceptanceCriteria, IReadOnlyList<ChecklistItem> Subtasks, IReadOnlyList<int> DependsOnTaskIds, IReadOnlyList<TaskCommentDetail>? Comments = null, double? CompletionOrder = null, int? ParentTaskId = null, int? StoryPoints = null, string? ExecutiveSummary = null, DateTime? ClaimedAt = null);
+public sealed record TaskDetail(int Id, int FeatureId, string Name, string? Description, string Status, string Priority, string? Assignee, string? ClaimedBy, IReadOnlyList<ChecklistItem> AcceptanceCriteria, IReadOnlyList<ChecklistItem> Subtasks, IReadOnlyList<int> DependsOnTaskIds, IReadOnlyList<TaskCommentDetail>? Comments = null, double? CompletionOrder = null, int? ParentTaskId = null, int? StoryPoints = null, string? ExecutiveSummary = null, DateTime? ClaimedAt = null, string? SystemMapViewSlug = null, string? SystemMapNodeId = null);
 public sealed record TaskCommentDetail(int Id, string Text, string? Author, string Type, DateTime CreatedAt);
 public sealed record NextTask(int Id, string Name, string Status, string Priority, string? ClaimedBy, string Reason);
 public sealed record TaskStatusResult(int Id, string Name, string Status, string Message);
-public sealed record TaskDetailResult(int Id, int FeatureId, string Name, string? Description, string Status, string Priority, string? Assignee, double SortOrder, string Message, double? CompletionOrder = null, int? ParentTaskId = null, int? StoryPoints = null, string? ExecutiveSummary = null);
+public sealed record TaskDetailResult(int Id, int FeatureId, string Name, string? Description, string Status, string Priority, string? Assignee, double SortOrder, string Message, double? CompletionOrder = null, int? ParentTaskId = null, int? StoryPoints = null, string? ExecutiveSummary = null, string? SystemMapViewSlug = null, string? SystemMapNodeId = null);
 public sealed record TaskDeleteResult(int Id, bool Deleted, string Message);
 public sealed record AcceptanceCriterionResult(int Id, int TaskItemId, string Text, bool Completed, int SortOrder, string Message);
 public sealed record TaskCommentResult(int Id, int TaskItemId, string Text, string? Author, string Type, DateTime CreatedAt);

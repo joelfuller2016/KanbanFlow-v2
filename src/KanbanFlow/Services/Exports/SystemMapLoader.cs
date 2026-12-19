@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using KanbanFlow.Models;
 using KanbanFlow.Services.ExternalSync;
 using Microsoft.Extensions.Configuration;
 
@@ -264,6 +265,126 @@ public sealed class SystemMapLoader(
         }
     }
 
+    public async Task<StudioCatalogResult> LoadNodeCatalogAsync(Project project, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+
+        var slug = string.IsNullOrWhiteSpace(project.SystemMapSlug) ? null : project.SystemMapSlug.Trim();
+        var studioBaseUrl = SystemMapSourceHelper.ResolveEffectiveStudioUrl(project.SystemMapStudioUrl, _configuration);
+        SystemMapData? data = null;
+        string? loadError = null;
+
+        if (!string.IsNullOrWhiteSpace(slug) && !string.IsNullOrWhiteSpace(studioBaseUrl))
+        {
+            var bundleUri = SystemMapSourceHelper.BuildStudioBundleUri(studioBaseUrl, slug);
+            try
+            {
+                var raw = await FetchRemoteTextAsync(bundleUri, ct);
+                data = JsonSerializer.Deserialize<SystemMapData>(raw, JsonOptions);
+                if (data is null)
+                    loadError = "System Map Studio returned an empty bundle.";
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                loadError = $"Could not load system '{slug}' from System Map Studio ({studioBaseUrl}): {ex.Message}";
+            }
+        }
+
+        if (data is null)
+        {
+            var hasManagedAsset = ResolveManagedAssetPath(project.Id) is not null;
+            if (!string.IsNullOrWhiteSpace(project.SystemMapSourcePath)
+                || !string.IsNullOrWhiteSpace(project.LocalDocsRootPath)
+                || hasManagedAsset)
+            {
+                var config = new SystemMapSourceConfig(
+                    project.Id,
+                    null,
+                    null,
+                    project.SystemMapSourcePath,
+                    project.LocalDocsRootPath);
+                var (resolvedData, availability) = await LoadResolvedAsync(config, ct);
+                if (resolvedData is not null)
+                {
+                    data = resolvedData;
+                    loadError = null;
+                }
+                else
+                {
+                    loadError ??= availability.DiagnosticError ?? "System map data is unavailable.";
+                }
+            }
+            else if (string.IsNullOrWhiteSpace(loadError))
+            {
+                return new StudioCatalogResult(false, slug, null, null, [], "System Map is not configured for this project.");
+            }
+        }
+
+        if (data is null)
+            return new StudioCatalogResult(false, slug, null, null, [], loadError ?? "Unable to load System Map catalog.");
+
+        var orderedViews = new List<(string Slug, SystemMapView View, string? FallbackTitle, string? FallbackTabLabel)>();
+        var seenViews = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var ordered in data.ViewOrder)
+        {
+            var vKey = string.IsNullOrWhiteSpace(ordered.Id) ? null : ordered.Id.Trim();
+            if (string.IsNullOrWhiteSpace(vKey) || !seenViews.Add(vKey))
+                continue;
+
+            SystemMapView? canonical = data.Views.TryGetValue(vKey, out var fromDict) && fromDict.Nodes.Count > 0
+                ? fromDict
+                : ordered;
+            orderedViews.Add((vKey, canonical, ordered.Title, ordered.TabLabel));
+        }
+
+        foreach (var kv in data.Views.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            var vKey = string.IsNullOrWhiteSpace(kv.Key) ? kv.Value.Id?.Trim() : kv.Key.Trim();
+            if (string.IsNullOrWhiteSpace(vKey) || !seenViews.Add(vKey))
+                continue;
+            orderedViews.Add((vKey, kv.Value, kv.Value.Title, kv.Value.TabLabel));
+        }
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var options = new List<StudioNodeOption>();
+        foreach (var (viewSlug, view, fallbackTitle, fallbackTab) in orderedViews)
+        {
+            var viewTitle = !string.IsNullOrWhiteSpace(view.TabLabel)
+                ? view.TabLabel.Trim()
+                : (!string.IsNullOrWhiteSpace(fallbackTab)
+                    ? fallbackTab.Trim()
+                    : (!string.IsNullOrWhiteSpace(view.Title)
+                        ? view.Title.Trim()
+                        : (!string.IsNullOrWhiteSpace(fallbackTitle) ? fallbackTitle.Trim() : viewSlug)));
+
+            foreach (var node in view.Nodes)
+            {
+                if (string.IsNullOrWhiteSpace(node.Id))
+                    continue;
+                var key = $"{viewSlug}\u001f{node.Id}";
+                if (!seen.Add(key))
+                    continue;
+
+                options.Add(new StudioNodeOption(
+                    viewSlug,
+                    viewTitle,
+                    node.Id,
+                    string.IsNullOrWhiteSpace(node.Title) ? node.Id : node.Title,
+                    node.Sub ?? string.Empty,
+                    node.Zone ?? string.Empty,
+                    node.Type ?? string.Empty,
+                    node.Status ?? string.Empty));
+            }
+        }
+
+        var defaultView = !string.IsNullOrWhiteSpace(data.DefaultViewSlug)
+            ? data.DefaultViewSlug
+            : orderedViews.FirstOrDefault().Slug;
+
+        return new StudioCatalogResult(true, slug, data.Title, defaultView, options, null);
+    }
+
     public async Task<(SystemMapData? Data, SystemMapAvailability Availability)> LoadResolvedAsync(
         SystemMapSourceConfig source,
         CancellationToken ct = default)
@@ -287,20 +408,18 @@ public sealed class SystemMapLoader(
                 {
                     var raw = await FetchRemoteTextAsync(bundleUri, ct);
                     var data = ParseContent(raw, bundleUri.ToString());
-                    var (mainCount, migCount) = CountRelevantNodes(data);
-                    if (mainCount > 0 || migCount > 0)
+                    if (TryBuildAvailability(
+                        data,
+                        bundleUri.ToString(),
+                        sourceKind: "studio",
+                        sourceDisplay: $"System Map Studio ({slug})",
+                        fallbackDiagnostic: null,
+                        out var studioAvail))
                     {
-                        return (data, new SystemMapAvailability(
-                            true,
-                            bundleUri.ToString(),
-                            mainCount,
-                            migCount,
-                            SourceKind: "studio",
-                            SourceDisplay: $"System Map Studio ({slug})",
-                            DiagnosticError: null));
+                        return (data, studioAvail);
                     }
 
-                    studioError = $"System '{slug}' in System Map Studio ({studioBaseUrl}) does not contain any 'envsql' or 'dbmigration' nodes.";
+                    studioError = $"System '{slug}' in System Map Studio ({studioBaseUrl}) does not contain any diagram views with nodes.";
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
                 {
@@ -330,20 +449,18 @@ public sealed class SystemMapLoader(
                     {
                         var raw = await FetchRemoteTextAsync(remoteUri, ct);
                         var data = ParseContent(raw, remoteUri.ToString());
-                        var (mainCount, migCount) = CountRelevantNodes(data);
-                        if (mainCount > 0 || migCount > 0)
+                        if (TryBuildAvailability(
+                            data,
+                            remoteUri.ToString(),
+                            sourceKind: "url",
+                            sourceDisplay: $"Remote URL ({remoteUri.Host})",
+                            fallbackDiagnostic: CombineFallbackDiagnostic(studioError),
+                            out var urlAvail))
                         {
-                            return (data, new SystemMapAvailability(
-                                true,
-                                remoteUri.ToString(),
-                                mainCount,
-                                migCount,
-                                SourceKind: "url",
-                                SourceDisplay: $"Remote URL ({remoteUri.Host})",
-                                DiagnosticError: CombineFallbackDiagnostic(studioError)));
+                            return (data, urlAvail);
                         }
 
-                        customError = $"Remote map URL '{remoteUri}' does not contain any 'envsql' or 'dbmigration' nodes.";
+                        customError = $"Remote map URL '{remoteUri}' does not contain any diagram views with nodes.";
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
                     {
@@ -423,17 +540,15 @@ public sealed class SystemMapLoader(
         try
         {
             var data = await LoadAsync(filePath, ct);
-            var (mainCount, migCount) = CountRelevantNodes(data);
-            if (mainCount > 0 || migCount > 0)
+            if (TryBuildAvailability(
+                data,
+                filePath,
+                sourceKind: sourceKind,
+                sourceDisplay: sourceDisplay,
+                fallbackDiagnostic: fallbackDiagnostic,
+                out var fileAvail))
             {
-                return (data, new SystemMapAvailability(
-                    true,
-                    filePath,
-                    mainCount,
-                    migCount,
-                    SourceKind: sourceKind,
-                    SourceDisplay: sourceDisplay,
-                    DiagnosticError: fallbackDiagnostic));
+                return (data, fileAvail);
             }
 
             return (null, new SystemMapAvailability(
@@ -441,7 +556,7 @@ public sealed class SystemMapLoader(
                 filePath,
                 0,
                 0,
-                DiagnosticError: $"System map file '{Path.GetFileName(filePath)}' does not contain any 'envsql' or 'dbmigration' nodes."));
+                DiagnosticError: $"System map file '{Path.GetFileName(filePath)}' does not contain any diagram views with nodes."));
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
@@ -545,11 +660,140 @@ public sealed class SystemMapLoader(
             or HttpStatusCode.TemporaryRedirect
             or HttpStatusCode.PermanentRedirect;
 
-    private static (int MainCount, int MigCount) CountRelevantNodes(SystemMapData data)
+    public static SystemMapExportViewSelection ResolveExportViews(SystemMapData data)
     {
-        var mainCount = data.Views.TryGetValue("envsql", out var mainView) ? mainView.Nodes.Count : 0;
-        var migCount = data.Views.TryGetValue("dbmigration", out var migView) ? migView.Nodes.Count : 0;
-        return (mainCount, migCount);
+        ArgumentNullException.ThrowIfNull(data);
+
+        var candidates = new List<(string Key, SystemMapView View, string Title, string? Hint)>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void TryAddCandidate(string? rawKey, SystemMapView? fallbackView)
+        {
+            var key = string.IsNullOrWhiteSpace(rawKey) ? fallbackView?.Id?.Trim() : rawKey.Trim();
+            if (string.IsNullOrWhiteSpace(key) || !seen.Add(key))
+                return;
+
+            SystemMapView? canonical = null;
+            if (data.Views.TryGetValue(key, out var fromDict))
+                canonical = fromDict;
+
+            var resolved = canonical is { Nodes.Count: > 0 }
+                ? canonical
+                : (fallbackView ?? canonical);
+            if (resolved is null)
+                return;
+
+            if (string.Equals(resolved.ViewKind, "directory", StringComparison.OrdinalIgnoreCase)
+                || resolved.Nodes.Count == 0)
+            {
+                return;
+            }
+
+            var displayTitle = !string.IsNullOrWhiteSpace(resolved.Title)
+                ? resolved.Title.Trim()
+                : (!string.IsNullOrWhiteSpace(fallbackView?.Title)
+                    ? fallbackView.Title.Trim()
+                    : (!string.IsNullOrWhiteSpace(resolved.TabLabel)
+                        ? resolved.TabLabel.Trim()
+                        : (!string.IsNullOrWhiteSpace(fallbackView?.TabLabel)
+                            ? fallbackView.TabLabel.Trim()
+                            : key)));
+            var hint = !string.IsNullOrWhiteSpace(resolved.HintText)
+                ? resolved.HintText.Trim()
+                : (!string.IsNullOrWhiteSpace(fallbackView?.HintText) ? fallbackView.HintText.Trim() : null);
+
+            candidates.Add((key, resolved, displayTitle, hint));
+        }
+
+        foreach (var ordered in data.ViewOrder)
+            TryAddCandidate(ordered.Id, ordered);
+
+        foreach (var kv in data.Views.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase))
+            TryAddCandidate(kv.Key, kv.Value);
+
+        if (candidates.Count == 0)
+            return new SystemMapExportViewSelection(null, null, null, 0, null, null, null, 0);
+
+        int mainIdx = candidates.FindIndex(c => string.Equals(c.Key, "envsql", StringComparison.OrdinalIgnoreCase));
+        if (mainIdx < 0 && !string.IsNullOrWhiteSpace(data.DefaultViewSlug))
+        {
+            var def = data.DefaultViewSlug.Trim();
+            mainIdx = candidates.FindIndex(c => string.Equals(c.Key, def, StringComparison.OrdinalIgnoreCase));
+        }
+        if (mainIdx < 0)
+        {
+            // A legacy map keeps 'dbmigration' in the migration slot even without 'envsql'; it takes
+            // the main slot only when the map names it as the default view.
+            mainIdx = candidates.FindIndex(c => !string.Equals(c.Key, "dbmigration", StringComparison.OrdinalIgnoreCase));
+            if (mainIdx < 0)
+            {
+                var migration = candidates[0];
+                return new SystemMapExportViewSelection(null, null, null, 0,
+                    migration.Key, migration.Title, migration.Hint, migration.View.Nodes.Count);
+            }
+        }
+
+        var primary = candidates[mainIdx];
+
+        int secIdx = candidates.FindIndex(c =>
+            string.Equals(c.Key, "dbmigration", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(c.Key, primary.Key, StringComparison.OrdinalIgnoreCase));
+        if (secIdx < 0)
+            secIdx = candidates.FindIndex(c => !string.Equals(c.Key, primary.Key, StringComparison.OrdinalIgnoreCase));
+
+        if (secIdx >= 0)
+        {
+            var secondary = candidates[secIdx];
+            return new SystemMapExportViewSelection(
+                primary.Key,
+                primary.Title,
+                primary.Hint,
+                primary.View.Nodes.Count,
+                secondary.Key,
+                secondary.Title,
+                secondary.Hint,
+                secondary.View.Nodes.Count);
+        }
+
+        return new SystemMapExportViewSelection(
+            primary.Key,
+            primary.Title,
+            primary.Hint,
+            primary.View.Nodes.Count,
+            null,
+            null,
+            null,
+            0);
+    }
+
+    private static bool TryBuildAvailability(
+        SystemMapData data,
+        string resolvedPath,
+        string sourceKind,
+        string sourceDisplay,
+        string? fallbackDiagnostic,
+        out SystemMapAvailability availability)
+    {
+        var selection = ResolveExportViews(data);
+        if (selection.MainNodeCount == 0 && selection.SecondaryNodeCount == 0)
+        {
+            availability = new SystemMapAvailability(false, resolvedPath, 0, 0);
+            return false;
+        }
+
+        availability = new SystemMapAvailability(
+            true,
+            resolvedPath,
+            selection.MainNodeCount,
+            selection.SecondaryNodeCount,
+            SourceKind: sourceKind,
+            SourceDisplay: sourceDisplay,
+            DiagnosticError: fallbackDiagnostic,
+            MainDiagramViewKey: selection.MainViewKey,
+            MainDiagramTitle: selection.MainViewTitle,
+            SecondaryDiagramViewKey: selection.SecondaryViewKey,
+            SecondaryDiagramTitle: selection.SecondaryViewTitle);
+        return true;
     }
 
     private static string? CombineFallbackDiagnostic(string? studioError, string? customError = null)
@@ -566,7 +810,9 @@ public sealed class SystemMapLoader(
 
     private static void HydrateExecutiveMetadata(SystemMapData data)
     {
-        foreach (var view in data.Views.Values)
+        // Exports render views from either collection (a populated viewOrder entry wins over an
+        // empty dictionary stub), so lift executive labels in both, once per view object.
+        foreach (var view in data.Views.Values.Concat(data.ViewOrder).Distinct(ReferenceEqualityComparer.Instance).Cast<SystemMapView>())
         {
             for (var i = 0; i < view.Zones.Count; i++)
             {

@@ -596,3 +596,36 @@ test("stdio list_projects, create_project, and update_project forward company", 
     }
   );
 });
+
+test("stdio create_task and update_task forward systemMapViewSlug, systemMapNodeId, and clearSystemMapLink", async () => {
+  await withTransport(200, { id: 88, featureId: 3, name: "Map Task", systemMapViewSlug: "overview", systemMapNodeId: "api-svc" }, async (rpc, requests) => {
+    await callTool(rpc, "create_task", {
+      featureId: 3,
+      name: "Map Task",
+      systemMapViewSlug: "overview",
+      systemMapNodeId: "api-svc"
+    });
+    assert.equal(requests[0].method, "POST");
+    assert.equal(requests[0].body.systemMapViewSlug, "overview");
+    assert.equal(requests[0].body.systemMapNodeId, "api-svc");
+
+    await callTool(rpc, "update_task", {
+      taskId: 88,
+      name: "Map Task",
+      systemMapViewSlug: "data",
+      systemMapNodeId: "orders-db"
+    });
+    assert.equal(requests[1].method, "PUT");
+    assert.equal(requests[1].body.systemMapViewSlug, "data");
+    assert.equal(requests[1].body.systemMapNodeId, "orders-db");
+    assert.equal(requests[1].body.clearSystemMapLink, undefined);
+
+    await callTool(rpc, "update_task", {
+      taskId: 88,
+      name: "Map Task",
+      clearSystemMapLink: true
+    });
+    assert.equal(requests[2].method, "PUT");
+    assert.equal(requests[2].body.clearSystemMapLink, true);
+  });
+});

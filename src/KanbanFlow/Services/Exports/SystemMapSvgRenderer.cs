@@ -130,7 +130,13 @@ public static class SystemMapSvgRenderer
         bool executiveMode = true)
     {
         ArgumentNullException.ThrowIfNull(data);
-        if (!data.Views.TryGetValue(viewKey, out var view))
+        // Same nodes-aware resolution as SystemMapLoader.ResolveExportViews: a populated
+        // dictionary entry wins, otherwise fall back to the populated ordered view, so an
+        // empty metadata stub under the same key never renders an empty diagram.
+        data.Views.TryGetValue(viewKey, out var fromDict);
+        var ordered = data.ViewOrder.FirstOrDefault(v => string.Equals(v.Id?.Trim(), viewKey, StringComparison.OrdinalIgnoreCase));
+        var view = fromDict is { Nodes.Count: > 0 } ? fromDict : (ordered ?? fromDict);
+        if (view is null)
             return null;
 
         var nodeW = data.NodeW > 0 ? data.NodeW : 244;

@@ -599,6 +599,8 @@ const tools = [
         parentTaskId: { type: "integer", minimum: 1, description: "Optional parent task id in the same feature for nested child subtasks." },
         storyPoints: { type: "integer", minimum: 3, description: "Optional developer story points estimate (minimum 3; defaults to 3)." },
         executiveSummary: { type: "string", maxLength: 1000, description: "Optional short non-technical summary (<= 1000 chars) exported to Executive Project Plans." },
+        systemMapViewSlug: { type: "string", maxLength: 120, description: "Optional System Map Studio view slug linking this task to a diagram view." },
+        systemMapNodeId: { type: "string", maxLength: 120, description: "Optional System Map Studio node id linking this task to a node on the diagram." },
         actor: { type: "string", description: "Optional actor label recorded in the audit trail (default 'mcp-agent')." }
       },
       required: ["featureId", "name"]
@@ -632,7 +634,10 @@ const tools = [
         parentTaskId: { type: "integer", minimum: 0, description: "Optional parent task id to nest under (0 removes parent)." },
         clearParentTask: { type: "boolean", description: "Set true to promote a nested subtask back to top level." },
         storyPoints: { type: "integer", minimum: 3, description: "Optional developer story points estimate (minimum 3)." },
-        clearStoryPoints: { type: "boolean", description: "Set true to clear explicit story points back to baseline/child rollup." }
+        clearStoryPoints: { type: "boolean", description: "Set true to clear explicit story points back to baseline/child rollup." },
+        systemMapViewSlug: { type: ["string", "null"], maxLength: 120, description: "System Map Studio view slug: omit or null to preserve, empty/whitespace to clear." },
+        systemMapNodeId: { type: ["string", "null"], maxLength: 120, description: "System Map Studio node id: omit or null to preserve, empty/whitespace to clear." },
+        clearSystemMapLink: { type: "boolean", description: "Set true to clear both systemMapViewSlug and systemMapNodeId." }
       },
       required: ["taskId", "name"]
     }
@@ -1927,6 +1932,8 @@ async function callTool(toolName, args) {
           parentTaskId: optionalInt(args, "parentTaskId", { min: 1 }),
           storyPoints: optionalInt(args, "storyPoints", { min: 3 }),
           executiveSummary: optionalNonEmptyString(args, "executiveSummary"),
+          systemMapViewSlug: optionalNonEmptyString(args, "systemMapViewSlug"),
+          systemMapNodeId: optionalNonEmptyString(args, "systemMapNodeId"),
           // Actor is optional and defaults to "mcp-agent", mirroring the native tool (F2 parity fix).
           actor: optionalString(args, "actor")?.trim() || "mcp-agent"
         }
@@ -1952,7 +1959,10 @@ async function callTool(toolName, args) {
           parentTaskId: optionalInt(args, "parentTaskId", { min: 0 }),
           clearParentTask: args.clearParentTask === true ? true : undefined,
           storyPoints: optionalInt(args, "storyPoints", { min: 3 }),
-          clearStoryPoints: args.clearStoryPoints === true ? true : undefined
+          clearStoryPoints: args.clearStoryPoints === true ? true : undefined,
+          systemMapViewSlug: optionalString(args, "systemMapViewSlug"),
+          systemMapNodeId: optionalString(args, "systemMapNodeId"),
+          clearSystemMapLink: args.clearSystemMapLink === true ? true : undefined
         }
       });
     case "delete_task": {

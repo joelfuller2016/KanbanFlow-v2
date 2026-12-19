@@ -1,3 +1,4 @@
+using System.Data;
 using System.Data.Common;
 using KanbanFlow.Services;
 using Microsoft.EntityFrameworkCore;
@@ -328,6 +329,45 @@ public static class SchemaPatcher
 
         using var transaction = connection.BeginTransaction();
         AddColumnIfMissing(connection, transaction, "Tasks", "ExecutiveSummary", "TEXT NULL");
+        transaction.Commit();
+    }
+
+    /// <summary>
+    /// Adds <c>Tasks.SystemMapViewSlug</c>, <c>Tasks.SystemMapNodeId</c>, and index
+    /// <c>IX_Tasks_SystemMapNodeId</c> idempotently on pre-existing databases.
+    /// </summary>
+    public static void EnsureTaskSystemMapColumns(AppDbContext db)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        var connection = db.Database.GetDbConnection();
+        var shouldClose = connection.State != ConnectionState.Open;
+        if (shouldClose)
+            db.Database.OpenConnection();
+        try
+        {
+            EnsureTaskSystemMapColumns(connection);
+        }
+        finally
+        {
+            if (shouldClose)
+                db.Database.CloseConnection();
+        }
+    }
+
+    /// <summary>Connection-level worker for <see cref="EnsureTaskSystemMapColumns(AppDbContext)"/>.</summary>
+    public static void EnsureTaskSystemMapColumns(DbConnection connection)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+
+        using var transaction = connection.BeginTransaction();
+        AddColumnIfMissing(connection, transaction, "Tasks", "SystemMapViewSlug", "TEXT NULL");
+        AddColumnIfMissing(connection, transaction, "Tasks", "SystemMapNodeId", "TEXT NULL");
+        using (var cmd = connection.CreateCommand())
+        {
+            cmd.Transaction = transaction;
+            cmd.CommandText = """CREATE INDEX IF NOT EXISTS "IX_Tasks_SystemMapNodeId" ON "Tasks" ("SystemMapNodeId");""";
+            cmd.ExecuteNonQuery();
+        }
         transaction.Commit();
     }
 

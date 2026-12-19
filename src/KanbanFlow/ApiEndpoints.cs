@@ -309,6 +309,8 @@ public static class ApiEndpoints
                     task.SortOrder,
                     task.CompletionOrder,
                     task.StoryPoints,
+                    task.SystemMapViewSlug,
+                    task.SystemMapNodeId,
                     task.CreatedAt,
                     task.UpdatedAt,
                     task.CompletedAt,
@@ -2933,6 +2935,8 @@ public static class ApiEndpoints
                     t.SortOrder,
                     t.CompletionOrder,
                     t.StoryPoints,
+                    t.SystemMapViewSlug,
+                    t.SystemMapNodeId,
                     t.CreatedAt,
                     t.UpdatedAt,
                     t.CompletedAt,
@@ -2985,6 +2989,8 @@ public static class ApiEndpoints
                             t.SortOrder,
                             t.CompletionOrder,
                             t.StoryPoints,
+                            t.SystemMapViewSlug,
+                            t.SystemMapNodeId,
                             t.CreatedAt,
                             t.UpdatedAt,
                             t.CompletedAt,
@@ -2998,6 +3004,216 @@ public static class ApiEndpoints
                 );
 
             return Results.Ok(board);
+        });
+
+        // GET /api/projects/{projectId}/system-map/tickets — linked Kanban tickets for System Map Studio popovers/inspector
+        app.MapGet("/api/projects/{projectId:int}/system-map/tickets", async (
+            int projectId,
+            string? view,
+            string? nodeId,
+            bool? includeDone,
+            string? taskIds,
+            AppDbContext db,
+            CancellationToken ct) =>
+        {
+            var project = await db.Projects
+                .AsNoTracking()
+                .Where(p => p.Id == projectId)
+                .Select(p => new { p.Id, p.Name, p.SystemMapSlug })
+                .FirstOrDefaultAsync(ct);
+            if (project is null)
+                return Results.NotFound(new { message = $"Project {projectId} not found." });
+
+            var explicitIds = new HashSet<int>();
+            if (!string.IsNullOrWhiteSpace(taskIds))
+            {
+                foreach (var token in taskIds.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    if (!int.TryParse(token, out var parsedId) || parsedId <= 0)
+                        return Results.BadRequest(new { message = "taskIds must be comma-separated positive integers." });
+                    explicitIds.Add(parsedId);
+                }
+            }
+
+            var includeCompleted = includeDone ?? true;
+            var trimmedView = string.IsNullOrWhiteSpace(view) ? null : view.Trim();
+            var trimmedNodeId = string.IsNullOrWhiteSpace(nodeId) ? null : nodeId.Trim();
+
+            var query = db.Tasks
+                .AsNoTracking()
+                .Where(t => t.Feature.ProjectId == projectId);
+
+            if (!includeCompleted)
+                query = query.Where(t => t.Status != WorkStatus.Done);
+
+            if (trimmedNodeId is not null && explicitIds.Count > 0)
+            {
+                query = query.Where(t =>
+                    (t.SystemMapNodeId == trimmedNodeId
+                        && (trimmedView == null || t.SystemMapViewSlug == trimmedView || t.SystemMapViewSlug == null))
+                    || explicitIds.Contains(t.Id));
+            }
+            else if (trimmedNodeId is not null)
+            {
+                query = query.Where(t =>
+                    t.SystemMapNodeId == trimmedNodeId
+                    && (trimmedView == null || t.SystemMapViewSlug == trimmedView || t.SystemMapViewSlug == null));
+            }
+            else if (explicitIds.Count > 0)
+            {
+                query = query.Where(t => explicitIds.Contains(t.Id));
+            }
+            else
+            {
+                query = query.Where(t =>
+                    t.SystemMapNodeId != null
+                    && (trimmedView == null || t.SystemMapViewSlug == trimmedView || t.SystemMapViewSlug == null));
+            }
+
+            var rows = await query
+                .Select(t => new
+                {
+                    t.Id,
+                    t.Name,
+                    t.Status,
+                    t.Priority,
+                    t.Assignee,
+                    t.ClaimedBy,
+                    t.FeatureId,
+                    FeatureName = t.Feature.Name,
+                    t.SystemMapViewSlug,
+                    t.SystemMapNodeId,
+                    t.UpdatedAt
+                })
+                .ToListAsync(ct);
+
+            var tickets = rows
+                .OrderBy(t => t.Status == WorkStatus.Done ? 1 : 0)
+                .ThenByDescending(t => t.Priority)
+                .ThenBy(t => t.Id)
+                .Select(t => new
+                {
+                    t.Id,
+                    t.Name,
+                    Status = t.Status.ToString(),
+                    Priority = t.Priority.ToString(),
+                    t.Assignee,
+                    t.ClaimedBy,
+                    t.FeatureId,
+                    t.FeatureName,
+                    t.SystemMapViewSlug,
+                    t.SystemMapNodeId,
+                    t.UpdatedAt,
+                    Url = $"/project/{projectId}?task={t.Id}"
+                })
+                .ToList();
+
+            return Results.Ok(new
+            {
+                ProjectId = project.Id,
+                ProjectName = project.Name,
+                project.SystemMapSlug,
+                Count = tickets.Count,
+                Tickets = tickets
+            });
+        });
+
+        // GET /api/projects/{projectId}/system-map/summary — per-node ticket counts & sample tickets for Studio badges
+        app.MapGet("/api/projects/{projectId:int}/system-map/summary", async (
+            int projectId,
+            string? view,
+            bool? includeDone,
+            AppDbContext db,
+            CancellationToken ct) =>
+        {
+            var project = await db.Projects
+                .AsNoTracking()
+                .Where(p => p.Id == projectId)
+                .Select(p => new { p.Id, p.Name, p.SystemMapSlug })
+                .FirstOrDefaultAsync(ct);
+            if (project is null)
+                return Results.NotFound(new { message = $"Project {projectId} not found." });
+
+            var includeCompleted = includeDone ?? true;
+            var trimmedView = string.IsNullOrWhiteSpace(view) ? null : view.Trim();
+
+            var query = db.Tasks
+                .AsNoTracking()
+                .Where(t => t.Feature.ProjectId == projectId && t.SystemMapNodeId != null);
+
+            if (!includeCompleted)
+                query = query.Where(t => t.Status != WorkStatus.Done);
+            if (trimmedView is not null)
+                query = query.Where(t => t.SystemMapViewSlug == trimmedView || t.SystemMapViewSlug == null);
+
+            var rows = await query
+                .Select(t => new
+                {
+                    t.Id,
+                    t.Name,
+                    t.Status,
+                    t.Priority,
+                    t.Assignee,
+                    t.ClaimedBy,
+                    t.FeatureId,
+                    FeatureName = t.Feature.Name,
+                    t.SystemMapViewSlug,
+                    t.SystemMapNodeId,
+                    t.UpdatedAt,
+                    IsBlocked = t.Status != WorkStatus.Done
+                        && t.Dependencies.Any(d => d.DependsOnTaskItem != null && d.DependsOnTaskItem.Status != WorkStatus.Done)
+                })
+                .ToListAsync(ct);
+
+            var nodes = rows
+                .GroupBy(
+                    r => (ViewSlug: r.SystemMapViewSlug ?? trimmedView ?? string.Empty, NodeId: r.SystemMapNodeId!),
+                    (key, group) =>
+                    {
+                        var ordered = group
+                            .OrderBy(t => t.Status == WorkStatus.Done ? 1 : 0)
+                            .ThenByDescending(t => t.Priority)
+                            .ThenBy(t => t.Id)
+                            .ToList();
+
+                        return new
+                        {
+                            key.ViewSlug,
+                            key.NodeId,
+                            TotalCount = ordered.Count,
+                            OpenCount = ordered.Count(t => t.Status is WorkStatus.Backlog or WorkStatus.Todo),
+                            InProgressCount = ordered.Count(t => t.Status is WorkStatus.InProgress or WorkStatus.Review),
+                            BlockedCount = ordered.Count(t => t.IsBlocked),
+                            DoneCount = ordered.Count(t => t.Status == WorkStatus.Done),
+                            SampleTickets = ordered.Take(5).Select(t => new
+                            {
+                                t.Id,
+                                t.Name,
+                                Status = t.Status.ToString(),
+                                Priority = t.Priority.ToString(),
+                                t.Assignee,
+                                t.ClaimedBy,
+                                t.FeatureId,
+                                t.FeatureName,
+                                t.SystemMapViewSlug,
+                                t.SystemMapNodeId,
+                                t.UpdatedAt,
+                                Url = $"/project/{projectId}?task={t.Id}"
+                            }).ToList()
+                        };
+                    })
+                .OrderBy(n => n.ViewSlug, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(n => n.NodeId, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            return Results.Ok(new
+            {
+                ProjectId = project.Id,
+                ProjectName = project.Name,
+                project.SystemMapSlug,
+                TotalLinkedTasks = rows.Count,
+                Nodes = nodes
+            });
         });
 
         // GET /api/tasks/{id} — get one with subtasks
@@ -3032,6 +3248,8 @@ public static class ApiEndpoints
                 task.SortOrder,
                 task.CompletionOrder,
                 task.StoryPoints,
+                task.SystemMapViewSlug,
+                task.SystemMapNodeId,
                 task.CreatedAt,
                 task.UpdatedAt,
                 task.CompletedAt,
@@ -3212,6 +3430,8 @@ public static class ApiEndpoints
                     task.SortOrder,
                     task.CompletionOrder,
                     task.StoryPoints,
+                    task.SystemMapViewSlug,
+                    task.SystemMapNodeId,
                     task.CreatedAt,
                     task.UpdatedAt,
                     task.CompletedAt,
@@ -3293,7 +3513,9 @@ public static class ApiEndpoints
                     ParentTaskId: dto.ParentTaskId,
                     StoryPoints: dto.StoryPoints,
                     CompletedAt: dto.CompletedAt,
-                    ExecutiveSummary: dto.ExecutiveSummary);
+                    ExecutiveSummary: dto.ExecutiveSummary,
+                    SystemMapViewSlug: dto.SystemMapViewSlug,
+                    SystemMapNodeId: dto.SystemMapNodeId);
                 var task = await taskSvc.CreateAsync(create, dto.Actor, ct);
 
                 return Results.Created($"/api/tasks/{task.Id}", new
@@ -3312,6 +3534,8 @@ public static class ApiEndpoints
                     task.SortOrder,
                     task.CompletionOrder,
                     task.StoryPoints,
+                    task.SystemMapViewSlug,
+                    task.SystemMapNodeId,
                     task.CreatedAt,
                     task.UpdatedAt,
                     task.CompletedAt
@@ -3381,7 +3605,9 @@ public static class ApiEndpoints
                     CompletionOrder: dto.CompletionOrder,
                     ParentTaskId: parentTaskId,
                     StoryPoints: dto.StoryPoints,
-                    ExecutiveSummary: dto.ExecutiveSummary), dto.Actor, ct);
+                    ExecutiveSummary: dto.ExecutiveSummary,
+                    SystemMapViewSlug: dto.SystemMapViewSlug,
+                    SystemMapNodeId: dto.SystemMapNodeId), dto.Actor, ct);
 
                 return Results.Created($"/api/tasks/{task.Id}", new
                 {
@@ -3399,6 +3625,8 @@ public static class ApiEndpoints
                     task.SortOrder,
                     task.CompletionOrder,
                     task.StoryPoints,
+                    task.SystemMapViewSlug,
+                    task.SystemMapNodeId,
                     task.CreatedAt,
                     task.UpdatedAt,
                     task.CompletedAt
@@ -3514,7 +3742,10 @@ public static class ApiEndpoints
                     ClearStoryPoints: dto.ClearStoryPoints,
                     CompletedAt: dto.CompletedAt,
                     ExecutiveSummary: dto.ExecutiveSummary,
-                    ClearExecutiveSummary: dto.ClearExecutiveSummary);
+                    ClearExecutiveSummary: dto.ClearExecutiveSummary,
+                    SystemMapViewSlug: dto.SystemMapViewSlug,
+                    SystemMapNodeId: dto.SystemMapNodeId,
+                    ClearSystemMapLink: dto.ClearSystemMapLink);
                 var task = await taskSvc.UpdateAsync(id, update, dto.Actor, ct);
 
                 return Results.Ok(new
@@ -3533,6 +3764,8 @@ public static class ApiEndpoints
                     task.SortOrder,
                     task.CompletionOrder,
                     task.StoryPoints,
+                    task.SystemMapViewSlug,
+                    task.SystemMapNodeId,
                     task.CreatedAt,
                     task.UpdatedAt,
                     task.CompletedAt
@@ -6044,7 +6277,10 @@ public record TaskDto(
     bool ClearStoryPoints = false,
     DateTime? CompletedAt = null,
     string? ExecutiveSummary = null,
-    bool ClearExecutiveSummary = false);
+    bool ClearExecutiveSummary = false,
+    string? SystemMapViewSlug = null,
+    string? SystemMapNodeId = null,
+    bool ClearSystemMapLink = false);
 
 public sealed record UpdateAttachmentDto(
     bool? IsInline = null,
