@@ -13,7 +13,7 @@ namespace KanbanFlow.Mcp;
 public static class KanbanMcpGuide
 {
     public static readonly IReadOnlyList<string> AvailableTopics =
-        ["all", "app", "planning", "tasks", "rules", "board", "wiki", "sync", "mail", "workspaces", "workflows", "ideas", "memory"];
+        ["all", "app", "planning", "tasks", "rules", "board", "wiki", "sync", "mail", "people", "workspaces", "workflows", "ideas", "memory"];
 
     /// <summary>
     /// Sent automatically in the MCP <c>initialize</c> response so any newly connected AI client
@@ -27,7 +27,7 @@ public static class KanbanMcpGuide
         - Call `get_project_context(projectId)` before planning or making board edits: it loads project docs summary, ordered features, tasks, and the first 200 current memory nodes (loop `memoryCursor: memoryNextCursor` while `memoryTruncated` is true).
         - Query & Fleet coordination: use `query_tasks(...)` to filter tasks across ALL projects or one project by `assignee`, `claimedBy`, `worker`, `status`, `priority`, `externalNumber`, `isBlocked`, or `q`, and use `get_active_work(projectId?, worker?)` to see who (person or AI session) is actively working on or assigned to every task.
         - Use `get_next_tasks(projectId, actor?, limit?)`, `list_project_docs(projectId)`, `list_workspaces`, `list_requests`, and `list_ideas` for deeper domain views.
-        - Built-in Documentation Section: call `get_kanbanflow_guide(topic?)` for `app`, `planning`, `tasks`, `rules`, `board`, `wiki`, `sync`, `mail`, `workspaces`, `workflows`, `ideas`, or `memory`, OR read MCP resources `kanbanflow://docs/app`, `kanbanflow://docs/tasks`, `kanbanflow://docs/planning`, `kanbanflow://guide`, and `kanbanflow://guide/{topic}`.
+        - Built-in Documentation Section: call `get_kanbanflow_guide(topic?)` for `app`, `planning`, `tasks`, `rules`, `board`, `wiki`, `sync`, `mail`, `people`, `workspaces`, `workflows`, `ideas`, or `memory`, OR read MCP resources `kanbanflow://docs/app`, `kanbanflow://docs/tasks`, `kanbanflow://docs/planning`, `kanbanflow://guide`, and `kanbanflow://guide/{topic}`.
 
         2. ATTRIBUTION, ENUMS & OPERATING RULES
         - Always pass `actor` on every mutation and comment (use the human owner's name, e.g. `"Alex Rivera"`, when acting on their behalf — never label actions as AI).
@@ -56,6 +56,7 @@ public static class KanbanMcpGuide
         5. EXTERNAL SYNC (AZURE DEVOPS / GITHUB)
         - `sync_project(projectId, actor?)` pulls work items, attachments, images, and history according to Project Settings. Sync is read-only inbound unless outbound sync is explicitly implemented and requested; local tasks without an external link are never touched or pushed outbound.
         - Project mail: bind email accounts with `add_project_mail_account`, read with `list_project_mail` (`scope` project or all) / `get_mail_message` / `list_project_conversations`, link email to tasks with `link_project_mail`, and sync a connected Gmail, Microsoft 365 or IMAP account with `sync_mail_account` (read-only; see `get_kanbanflow_guide("mail")`).
+        - People and companies: every sender and recipient is matched to a person (`list_people`, `get_person_timeline`) and, by work domain, a company (`list_companies`, `get_company_timeline`); merge, split and confirm them, and tie them to projects (see `get_kanbanflow_guide("people")`).
 
         6. IDEA INBOX, VISUAL WORKSPACES, REQUEST WORKFLOWS & MEMORY
         - Ideas: capture and triage via `create_idea`, `list_ideas` (`1..500`), `get_idea`, `update_idea`, and `promote_idea`.
@@ -193,10 +194,20 @@ public static class KanbanMcpGuide
                 - **Project bindings:** `list_project_mail_accounts(projectId)`, `add_project_mail_account(projectId, mailAccountId | address, labels?, startDate?, participantFilter?, allMailBelongsToProject?, syncEnabled?)`, `update_project_mail_account`, `remove_project_mail_account`. A project's mail is each bound account's mail on or after `startDate`, carrying one of `labels` when set, and involving one of `participantFilter` (addresses or `@domains`) when set.
                 - **Sync & import:** `sync_mail_account(accountId)` reads a connected account, read-only: nothing is marked read, moved, labeled or sent. Gmail lists all mail, then reads its history; Microsoft 365 reads Inbox and Sent Items with Graph delta queries; IMAP reads INBOX and the Sent folder by UID. `import_project_mail_message(projectId, accountAddress, rawEmail)` stores one email from its RFC 822 source; humans import `.eml`/`.mbox` files in Project Settings.
                 - **Two lists:** `scope=project` (default) is the project's mail; `scope=all` is every email in the project's accounts. An email belongs to the project by a binding rule (every email, or matching labels or participants), a verified or suggested link on it or its conversation, or as a reply in a conversation with a verified email, unless it was marked not this project.
-                - **Reading:** `list_project_mail(projectId, scope?, limit?, cursor?, conversationId?, kind?, direction?, accountId?, query?, sentFrom?, sentTo?, linkState?, participant?, waitingOnReply?, hasAttachments?, taskId?)` (newest first; follow `nextCursor`; each item carries `link.state` Verified/Suggested/None/Rejected and its source), `list_project_conversations(projectId, scope?)`, `get_mail_message(messageId, projectId?)`, `get_mail_conversation(conversationId, projectId?, scope?)`, `get_project_mail_timeline(projectId, scope?)`, `list_project_mail_participants(projectId, scope?)`, `list_task_mail(taskId)`, `get_mail_message_source(messageId)` (up to 5 MB).
+                - **Reading:** `list_project_mail(projectId, scope?, limit?, cursor?, conversationId?, kind?, direction?, accountId?, query?, sentFrom?, sentTo?, linkState?, participant?, waitingOnReply?, hasAttachments?, taskId?, personId?, companyId?)` (newest first; follow `nextCursor`; each item carries `link.state` Verified/Suggested/None/Rejected and its source), `list_project_conversations(projectId, scope?)`, `get_mail_message(messageId, projectId?)`, `get_mail_conversation(conversationId, projectId?, scope?)`, `get_project_mail_timeline(projectId, scope?)`, `list_project_mail_participants(projectId, scope?)`, `list_task_mail(taskId)`, `get_mail_message_source(messageId)` (up to 5 MB).
                 - **Linking:** `link_project_mail(projectId, messageId | conversationId, taskId?, featureId?, state?, source?, confidence?, evidence?)` (Verified by default; a conversation link covers later replies), `list_project_mail_links`, `remove_project_mail_link`, `reject_project_mail(projectId, messageId | conversationId)` for not this project. Every link change is audited.
                 - **AI reading:** each new email (not notifications) is read once per instructions version through KanbanFlow's LLM client into a schema-checked result: summary, kind, importance, needsReply, nextStep, people, companies, requests (who asked whom for what, by when), decisions, dates, files, and project and task suggestions with confidence and evidence. Suggestions above the threshold become suggested links (source `Ai`); a person's own link or rejection is never overwritten. Read with `get_mail_insight(messageId)`, `get_conversation_insight(conversationId)`; run with `read_mail_with_ai(messageId)`, `summarize_conversation_with_ai(conversationId)`, `run_mail_ai(max?)`; instructions with `get_mail_ai_prompt` and `update_mail_ai_prompt(text)` (a new version); switch an account off with `update_mail_account(accountId, aiReadingEnabled: false)`.
                 - **Model:** each email is its own record, stored once even when several accounts hold it. Kinds are `Email`, `Meeting`, `FileShare` and `Notification`; direction is `Outbound` when the sender is one of the account's own addresses. Inbox and sent mail carry the labels `INBOX` and `SENT` with every provider, plus the folder name or Outlook categories.
+                """,
+
+            ["people"] = """
+                ## People & Companies (Directory from the Mail)
+                - **Matching:** every sender and recipient of stored mail is matched as each email arrives. An exact address is a person; a work domain is a company (a domain covers its subdomains); free-mail domains such as gmail.com, outlook.com and yahoo.com never become a company. A notice sent for someone, such as "Name (via Google Sheets)" or a calendar notice, resolves to the person behind it, not the notification address. A match is made only when exactly one candidate fits; otherwise the person or company shows as `Suggested` (made by sync, waiting for review) or, for a notice, `SuggestedNew`.
+                - **People:** `list_people(query?, status?, companyId?, projectId?, limit?, cursor?)`, `get_person(personId)`, `create_person(name, title?, companyId?, aliases?, addresses?)`, `update_person(personId, name?, title?, companyId?, clearCompany?, aliases?, status?)`, `merge_people(personId, mergePersonIds)`, `split_person(personId, addresses, name?, title?)`, `get_person_timeline(personId, projectId?, accountId?, limit?, cursor?)`.
+                - **Companies:** `list_companies(query?, status?, projectId?, limit?, cursor?)`, `get_company(companyId)`, `create_company(name, aliases?, domains?)`, `update_company(companyId, name?, aliases?, domains?, status?)`, `merge_companies(companyId, mergeCompanyIds)`, `split_company(companyId, domains, name?)`, `get_company_timeline(companyId, ...)`.
+                - **Never overwrite:** saving a change confirms the entry and marks the value as saved (`nameSetByUser`, `titleSetByUser`, `companySetByUser`); later syncs and AI runs never overwrite it, and merges and splits stay through later syncs. To confirm without changes, call `update_person` or `update_company` with only `status: "Confirmed"`.
+                - **Projects:** `get_project_directory(projectId)` lists the people and companies in a project's mail, its ties, and its free-text Company matched to one company by name or alias (the project's text is never changed). `tie_to_project(projectId, personId | companyId)` and `untie_from_project(projectId, tieId)` manage ties.
+                - **Mail:** `list_mail_participants(messageIds)` gives each email's senders and recipients with their person and company. `match_mail_directory(messageId?)` matches stored mail on demand; it is idempotent. `get_directory_suggestions()` lists what waits for review.
                 """,
 
             ["workspaces"] = """
@@ -258,7 +269,7 @@ public static class KanbanMcpGuide
             sb.AppendLine("# KanbanFlow MCP Server Guide");
             sb.AppendLine();
             sb.AppendLine("Use KanbanFlow as the single authoritative source of truth for boards, wiki docs, workspaces, request workflows, ideas, and knowledge-graph memory.");
-            foreach (var key in new[] { "app", "planning", "tasks", "rules", "board", "wiki", "sync", "mail", "workspaces", "workflows", "ideas", "memory" })
+            foreach (var key in new[] { "app", "planning", "tasks", "rules", "board", "wiki", "sync", "mail", "people", "workspaces", "workflows", "ideas", "memory" })
             {
                 sb.AppendLine();
                 sb.AppendLine(TopicSections[key].Trim());

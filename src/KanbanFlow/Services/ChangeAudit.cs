@@ -145,6 +145,9 @@ public static class ChangeAudit
         return entry.Entity is Project or ProjectDocument or Feature or TaskItem or Subtask or AcceptanceCriterion or Requirement or TaskDependency or TaskComment
             // A project's mail account bindings are project settings (KF-37); synced mail content is not a board edit.
             || entry.Entity is Models.Mail.ProjectMailAccount or Models.Mail.MailLink
+            // People and companies a person edits, merges or splits, and project ties (KF-39). Sync writes these with a
+            // plain save, so only a person's changes are audited.
+            || entry.Entity is Models.Mail.Person or Models.Mail.Company or Models.Mail.PersonAddress or Models.Mail.ProjectTie
             || (entry.Entity is ExternalWorkItemLink && entry.State == EntityState.Deleted)
             || (entry.Entity is Idea && entry.State == EntityState.Modified && entry.Property("PromotedProjectId").IsModified)
             || (entry.State == EntityState.Deleted && entry.Metadata.ClrType.Namespace == "KanbanFlow.Models.Workflows")

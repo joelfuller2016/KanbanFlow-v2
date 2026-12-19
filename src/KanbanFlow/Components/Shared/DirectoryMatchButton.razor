@@ -1,0 +1,41 @@
+@using KanbanFlow.Services.Mail
+@inject IMailDirectoryMatcher Matcher
+
+@* KF-39: matches the stored mail to people and companies on demand. Safe to repeat: a second run adds nothing. *@
+<div class="d-flex flex-column align-items-end gap-1">
+    <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="directory-match" disabled="@busy" @onclick="MatchAsync"
+            title="Match every stored email to people and companies again. Safe to repeat; values a person saved stay.">
+        @(busy ? "Matching..." : "Match stored mail")
+    </button>
+    @if (result is not null)
+    {
+        <span class="small text-muted text-end" role="status" data-testid="directory-match-result">@result</span>
+    }
+</div>
+
+@code {
+    [Parameter] public EventCallback OnMatched { get; set; }
+
+    private bool busy;
+    private string? result;
+
+    private async Task MatchAsync()
+    {
+        busy = true;
+        try
+        {
+            var run = await Matcher.MatchStoredMailAsync();
+            result = $"{run.MessagesScanned} emails checked: {run.ParticipantsAdded} senders and recipients matched, "
+                + $"{run.PeopleCreated} new people, {run.CompaniesCreated} new companies, {run.NoticesResolved} notices resolved.";
+            await OnMatched.InvokeAsync();
+        }
+        catch (MailDirectoryBusyException ex)
+        {
+            result = ex.Message;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+}

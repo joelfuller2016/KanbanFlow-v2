@@ -1,0 +1,352 @@
+@page "/people/{Id:int}"
+@rendermode InteractiveServer
+@using KanbanFlow.Services.Mail
+@inject IMailDirectoryService Directory
+@inject NavigationManager Navigation
+
+<PageTitle>@(person?.Name ?? "Person") - KanbanFlow</PageTitle>
+<span hidden data-testid="directory-ready" data-page="@($"person-{Id}")" data-interactive="@(interactive ? "true" : "false")"></span>
+
+@* KF-39: one person — confirm, rename, merge and split them, the projects they appear in, and their timeline. *@
+<nav aria-label="Breadcrumb" class="small mb-2"><a href="/people" data-testid="person-back">People</a></nav>
+
+@if (loadError is not null)
+{
+    <div class="alert alert-warning" role="alert" data-testid="person-missing">@loadError</div>
+}
+else if (person is null)
+{
+    <div class="text-muted">Loading...</div>
+}
+else
+{
+    <header class="d-flex flex-wrap align-items-center gap-2 mb-3">
+        <h1 class="mb-0" data-testid="person-name">@person.Name</h1>
+        @if (person.Status == "Suggested")
+        {
+            <span class="badge text-bg-warning" data-testid="person-status" title="Made by sync from the mail; nobody has confirmed this person yet.">Suggested</span>
+            <button type="button" class="btn btn-sm btn-success" data-testid="person-confirm" disabled="@busy" @onclick="ConfirmAsync">Confirm</button>
+        }
+        else
+        {
+            <span class="badge text-bg-success" data-testid="person-status">Confirmed</span>
+        }
+        @if (person.Company is { } company)
+        {
+            <a class="badge text-bg-light border text-decoration-none" href="@($"/companies/{company.Id}")" data-testid="person-company">@company.Name</a>
+        }
+        <span class="small text-muted ms-auto">@person.MessageCount email@(person.MessageCount == 1 ? "" : "s")@(person.LastMessageAt is DateTime last ? $", last {Local(last):d MMM yyyy}" : "")</span>
+    </header>
+
+    @if (notice is not null)
+    {
+        <div class="alert @(noticeIsError ? "alert-danger" : "alert-success") py-2 small" role="status" data-testid="person-notice">@notice</div>
+    }
+
+    <div class="row g-3">
+        <div class="col-12 col-lg-5">
+            <section class="card mb-3" aria-labelledby="person-details-heading">
+                <div class="card-header"><h2 class="h6 mb-0" id="person-details-heading">Details</h2></div>
+                <div class="card-body">
+                    <form @onsubmit="SaveAsync" @onsubmit:preventDefault data-testid="person-details">
+                        <div class="mb-2">
+                            <label class="form-label small mb-1" for="person-edit-name">Name</label>
+                            <input id="person-edit-name" class="form-control form-control-sm" data-testid="person-edit-name" @bind="editName" maxlength="200" />
+                            @if (person.NameSetByUser)
+                            {
+                                <div class="form-text">Saved by a person; sync keeps it.</div>
+                            }
+                        </div>
+                        <div class="mb-2">
+                            <label class="form-label small mb-1" for="person-edit-title">Title or role</label>
+                            <input id="person-edit-title" class="form-control form-control-sm" @bind="editTitle" maxlength="200" />
+                        </div>
+                        <div class="mb-2">
+                            <label class="form-label small mb-1" for="person-edit-company">Company</label>
+                            <select id="person-edit-company" class="form-select form-select-sm" data-testid="person-edit-company" @bind="editCompanyId">
+                                <option value="0">No company</option>
+                                @foreach (var option in companies)
+                                {
+                                    <option value="@option.Id">@option.Name</option>
+                                }
+                            </select>
+                            @if (person.CompanySetByUser)
+                            {
+                                <div class="form-text">Chosen by a person; sync keeps it.</div>
+                            }
+                        </div>
+                        <div class="mb-2">
+                            <label class="form-label small mb-1" for="person-edit-aliases">Other names, one per line</label>
+                            <textarea id="person-edit-aliases" class="form-control form-control-sm" rows="2" @bind="editAliases"></textarea>
+                        </div>
+                        <button type="submit" class="btn btn-sm btn-primary" data-testid="person-save" disabled="@busy">Save</button>
+                    </form>
+                </div>
+            </section>
+
+            <section class="card mb-3" aria-labelledby="person-addresses-heading">
+                <div class="card-header"><h2 class="h6 mb-0" id="person-addresses-heading">Addresses</h2></div>
+                <div class="card-body">
+                    <ul class="list-unstyled small mb-2" data-testid="person-addresses">
+                        @foreach (var address in person.Addresses)
+                        {
+                            var id = $"split-{address.Address}";
+                            <li @key="address.Address" class="form-check" data-testid="person-address">
+                                <input class="form-check-input" type="checkbox" id="@id" checked="@splitting.Contains(address.Address)"
+                                       @onchange="e => ToggleSplit(address.Address, e.Value is true)" />
+                                <label class="form-check-label" for="@id">@address.Address</label>
+                                <span class="badge text-bg-light border">@(address.Source == "User" ? "merged or split" : "from the mail")</span>
+                                @if (address.IsFreeMail)
+                                {
+                                    <span class="badge text-bg-light border">free mail</span>
+                                }
+                            </li>
+                        }
+                    </ul>
+                    @if (person.Addresses.Count == 0)
+                    {
+                        <div class="small text-muted mb-2">No addresses. This person is known from notices sent for them.</div>
+                    }
+                    else
+                    {
+                        <div class="input-group input-group-sm">
+                            <label class="input-group-text" for="person-split-name">New person's name</label>
+                            <input id="person-split-name" class="form-control" data-testid="person-split-name" @bind="splitName" placeholder="The name in the mail" />
+                            <button type="button" class="btn btn-outline-primary" data-testid="person-split" disabled="@(busy || splitting.Count == 0)" @onclick="SplitAsync">Split off</button>
+                        </div>
+                        <div class="form-text">Tick the addresses that belong to someone else, then split them into a new person with their emails.</div>
+                    }
+                </div>
+            </section>
+
+            <section class="card mb-3" aria-labelledby="person-merge-heading">
+                <div class="card-header"><h2 class="h6 mb-0" id="person-merge-heading">Merge</h2></div>
+                <div class="card-body">
+                    @if (person.PossibleDuplicates.Count > 0)
+                    {
+                        <div class="small mb-2" data-testid="person-duplicates">Possibly the same person:</div>
+                        <ul class="list-unstyled small">
+                            @foreach (var duplicate in person.PossibleDuplicates)
+                            {
+                                <li @key="duplicate.Id" class="d-flex align-items-center gap-2 mb-1">
+                                    <a href="@($"/people/{duplicate.Id}")">@duplicate.Name</a>
+                                    @if (duplicate.Company is { } duplicateCompany)
+                                    {
+                                        <span class="text-muted">@duplicateCompany.Name</span>
+                                    }
+                                    @MergeButton(duplicate.Id, duplicate.Name)
+                                </li>
+                            }
+                        </ul>
+                    }
+                    <form class="input-group input-group-sm mb-2" @onsubmit="SearchMergeAsync" @onsubmit:preventDefault>
+                        <label class="input-group-text" for="person-merge-search">Find</label>
+                        <input id="person-merge-search" class="form-control" data-testid="person-merge-search" @bind="mergeSearch" placeholder="Name or address" />
+                        <button type="submit" class="btn btn-outline-secondary" data-testid="person-merge-find">Search</button>
+                    </form>
+                    @if (mergeResults is not null)
+                    {
+                        @if (mergeResults.Count == 0)
+                        {
+                            <div class="small text-muted">Nobody else matches.</div>
+                        }
+                        <ul class="list-unstyled small mb-0" data-testid="person-merge-results">
+                            @foreach (var result in mergeResults)
+                            {
+                                <li @key="result.Id" class="d-flex flex-wrap align-items-center gap-2 mb-1" data-testid="person-merge-result">
+                                    <a href="@($"/people/{result.Id}")">@result.Name</a>
+                                    <span class="text-muted">@string.Join(", ", result.Addresses)</span>
+                                    @MergeButton(result.Id, result.Name)
+                                </li>
+                            }
+                        </ul>
+                    }
+                    <div class="form-text">Merging moves the other person's addresses, emails and ties here, keeps their name as another name, and removes them. Later syncs keep the merge.</div>
+                </div>
+            </section>
+
+            <DirectoryProjects Projects="person.Projects" PersonId="person.Id" OnChanged="ReloadAsync" />
+        </div>
+        <div class="col-12 col-lg-7">
+            <DirectoryTimeline Loader="LoadTimeline" Version="@version" />
+        </div>
+    </div>
+}
+
+@code {
+    private bool interactive;
+
+    protected override void OnAfterRender(bool firstRender)
+    {
+        // Only runs once the circuit is live (not while prerendering), so tests can wait for it.
+        if (!firstRender) return;
+        interactive = true;
+        StateHasChanged();
+    }
+
+    [Parameter] public int Id { get; set; }
+
+    private PersonDetail? person;
+    private string? loadError;
+    private string? notice;
+    private bool noticeIsError;
+    private bool busy;
+    private string version = "";
+    private List<(int Id, string Name)> companies = [];
+
+    private string? editName;
+    private string? editTitle;
+    private int editCompanyId;
+    private string? editAliases;
+    private readonly HashSet<string> splitting = new(StringComparer.Ordinal);
+    private string? splitName;
+    private string? mergeSearch;
+    private List<PersonSummary>? mergeResults;
+    private int? mergeConfirmId;
+    private int loadedId;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (Id == loadedId) return;
+        loadedId = Id;
+        notice = null;
+        mergeResults = null;
+        await ReloadAsync();
+    }
+
+    private async Task ReloadAsync()
+    {
+        try
+        {
+            person = await Directory.GetPersonAsync(Id);
+            loadError = null;
+            editName = person.Name;
+            editTitle = person.Title;
+            editCompanyId = person.Company?.Id ?? 0;
+            editAliases = string.Join('\n', person.Aliases);
+            splitting.Clear();
+            splitName = null;
+            mergeConfirmId = null;
+            version = $"{person.Id}:{person.UpdatedAt.Ticks}:{person.MessageCount}";
+            // Every company, page by page, for the company picker.
+            companies = [];
+            string? cursor = null;
+            do
+            {
+                var page = await Directory.ListCompaniesAsync(new CompanyQuery(Limit: MailDirectoryService.MaxLimit, Cursor: cursor));
+                companies.AddRange(page.Items.Select(c => (c.Id, c.Name)));
+                cursor = page.NextCursor;
+            }
+            while (cursor is not null);
+            if (person.Company is { } current && companies.All(c => c.Id != current.Id)) companies.Insert(0, (current.Id, current.Name));
+        }
+        catch (PersonNotFoundException)
+        {
+            person = null;
+            loadError = $"Person {Id} is not in the directory. They may have been merged into someone else.";
+        }
+    }
+
+    private Task<DirectoryTimelinePage> LoadTimeline(TimelineQuery query) => Directory.GetPersonTimelineAsync(Id, query);
+
+    private RenderFragment MergeButton(int otherId, string otherName) => __builder =>
+    {
+        if (mergeConfirmId == otherId)
+        {
+            <button type="button" class="btn btn-sm btn-danger" data-testid="person-merge-confirm" disabled="@busy" @onclick="() => MergeAsync(otherId, otherName)">Merge into @person!.Name</button>
+            <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => mergeConfirmId = null">Keep</button>
+        }
+        else
+        {
+            <button type="button" class="btn btn-sm btn-outline-primary" data-testid="person-merge" @onclick="() => mergeConfirmId = otherId">Merge here</button>
+        }
+    };
+
+    private async Task ConfirmAsync() => await RunAsync(async () =>
+    {
+        await Directory.UpdatePersonAsync(Id, new PersonUpdate(Status: "Confirmed"), "User");
+        Show("Confirmed.", false);
+    });
+
+    private async Task SaveAsync() => await RunAsync(async () =>
+    {
+        // Only changed values are saved, so an untouched field stays free for sync to fill.
+        var current = person!;
+        var name = (editName ?? "").Trim();
+        var title = (editTitle ?? "").Trim();
+        var aliases = MailDirectoryRules.SplitLines(editAliases);
+        var companyChanged = editCompanyId != (current.Company?.Id ?? 0);
+        var update = new PersonUpdate(
+            Name: name != current.Name ? name : null,
+            Title: title != (current.Title ?? "") ? title : null,
+            CompanyId: companyChanged && editCompanyId > 0 ? editCompanyId : null,
+            ClearCompany: companyChanged && editCompanyId == 0,
+            Aliases: aliases.SequenceEqual(current.Aliases) ? null : aliases);
+        if (update == new PersonUpdate())
+        {
+            Show("Nothing changed.", false);
+            return;
+        }
+        await Directory.UpdatePersonAsync(Id, update, "User");
+        Show("Saved. Later syncs keep these values.", false);
+    });
+
+    private void ToggleSplit(string address, bool on)
+    {
+        if (on) splitting.Add(address);
+        else splitting.Remove(address);
+    }
+
+    private async Task SplitAsync() => await RunAsync(async () =>
+    {
+        var result = await Directory.SplitPersonAsync(Id, new PersonSplit(splitting.ToList(), splitName), "User");
+        Show($"Split off {result.Created.Name}.", false);
+        Navigation.NavigateTo($"/people/{result.Created.Id}");
+    });
+
+    private async Task SearchMergeAsync()
+    {
+        if (string.IsNullOrWhiteSpace(mergeSearch))
+        {
+            mergeResults = null;
+            return;
+        }
+        var page = await Directory.ListPeopleAsync(new PersonQuery(Search: mergeSearch, Limit: 20));
+        mergeResults = page.Items.Where(p => p.Id != Id).ToList();
+        mergeConfirmId = null;
+    }
+
+    private async Task MergeAsync(int otherId, string otherName) => await RunAsync(async () =>
+    {
+        await Directory.MergePeopleAsync(Id, [otherId], "User");
+        mergeResults = null;
+        mergeSearch = null;
+        Show($"{otherName} merged into {person!.Name}.", false);
+    });
+
+    private async Task RunAsync(Func<Task> action)
+    {
+        busy = true;
+        try
+        {
+            await action();
+        }
+        catch (Exception ex) when (ex is ValidationException or PersonNotFoundException or CompanyNotFoundException)
+        {
+            Show(ex.Message, true);
+        }
+        finally
+        {
+            busy = false;
+            if (loadedId == Id) await ReloadAsync();
+        }
+    }
+
+    private void Show(string text, bool isError)
+    {
+        notice = text;
+        noticeIsError = isError;
+    }
+
+    private static DateTime Local(DateTime utc) => DateTime.SpecifyKind(utc, DateTimeKind.Utc).ToLocalTime();
+}

@@ -97,6 +97,7 @@ public sealed class MailAiService(
     ILlmClient llm,
     IMailLinkService links,
     IMailQueryService queries,
+    IMailDirectoryMatcher directory,
     MailAiOptions options,
     TimeProvider time,
     ILogger<MailAiService> logger) : IMailAiService
@@ -392,6 +393,15 @@ public sealed class MailAiService(
         if (result is not null)
         {
             await ApplySuggestionsAsync(message, result, candidates, ct);
+            try
+            {
+                // KF-39: the people the model found fill the directory's blanks, second to the rules.
+                await directory.ApplyAiFindingsAsync(message.Id, result.People ?? [], ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogInformation(ex, "[mail-ai] The people found in email {MessageId} were not added to the directory.", message.Id);
+            }
             if (summarize && message.ConversationId is int conversation && await IsLatestInConversationAsync(db, message, ct))
             {
                 try
