@@ -925,7 +925,7 @@ else
     InitialDescription="@editModalDescription"
     InitialGoals="@editModalGoals"
     InitialReadme="@editModalReadme"
-    InitialCompany="@editModalCompany"
+    InitialOrganizationId="@editModalOrganizationId"
     InitialRepositoryName="@editModalRepositoryName"
     InitialRepositoryUrl="@editModalRepositoryUrl"
     InitialSystemMapStudioUrl="@editModalSystemMapStudioUrl"
@@ -1253,7 +1253,7 @@ else
     private string? editModalDescription;
     private string? editModalGoals;
     private string? editModalReadme;
-    private string? editModalCompany;
+    private int? editModalOrganizationId;
     private string? editModalRepositoryName;
     private string? editModalRepositoryUrl;
     private string? editModalSystemMapStudioUrl;
@@ -2034,7 +2034,7 @@ else
         editModalDescription = project.Description;
         editModalGoals = project.Goals;
         editModalReadme = project.Readme;
-        editModalCompany = project.Company;
+        editModalOrganizationId = project.OrganizationId;
         editModalRepositoryName = project.RepositoryName;
         editModalRepositoryUrl = project.RepositoryUrl;
         editModalSystemMapStudioUrl = project.SystemMapStudioUrl;

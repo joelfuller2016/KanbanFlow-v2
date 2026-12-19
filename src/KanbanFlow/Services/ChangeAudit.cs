@@ -142,7 +142,7 @@ public static class ChangeAudit
         // methods. They remain the only production writers for those operations.
         if (entry.Entity is TaskItem && entry.State == EntityState.Added) return false;
         if (entry.Entity is TaskComment && entry.State != EntityState.Deleted) return false;
-        return entry.Entity is Project or ProjectDocument or Feature or TaskItem or Subtask or AcceptanceCriterion or Requirement or TaskDependency or TaskComment
+        return entry.Entity is Project or Organization or ProjectDocument or Feature or TaskItem or Subtask or AcceptanceCriterion or Requirement or TaskDependency or TaskComment
             || (entry.Entity is ExternalWorkItemLink && entry.State == EntityState.Deleted)
             || (entry.Entity is Idea && entry.State == EntityState.Modified && entry.Property("PromotedProjectId").IsModified)
             || (entry.State == EntityState.Deleted && entry.Metadata.ClrType.Namespace == "KanbanFlow.Models.Workflows")
