@@ -210,6 +210,10 @@ public sealed partial class MailDirectoryService
         };
         company.Domains = MailDirectoryRules.JoinLines(remaining);
         company.DomainKeys = MailDirectoryRules.KeysOf(remaining);
+        // A merge kept the split-off company's name as an alias; it leaves with the company, as a person split does.
+        var keptAliases = MailDirectoryRules.SplitLines(company.Aliases).Where(a => MailDirectoryRules.NameKey(a) != created.NameKey).ToList();
+        company.Aliases = MailDirectoryRules.JoinLines(keptAliases);
+        company.AliasKeys = MailDirectoryRules.AliasKeysOf(keptAliases);
         company.UpdatedAt = now;
         db.Companies.Add(created);
         await db.SaveChangesWithAuditAsync(actor, ct);

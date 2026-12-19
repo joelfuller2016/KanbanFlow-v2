@@ -17,6 +17,46 @@ public sealed class MailDirectoryIntegrationTests
     private const string Actor = "Alex Rivera";
 
     [Fact]
+    public async Task AnotherAccountsCopyOfMailStoredBeforeATie_IsNotSuggested()
+    {
+        using var kit = new MailTestKit();
+        var project = await kit.CreateProjectAsync("Registrar systems");
+        var first = await kit.CreateAccountAsync(Me);
+        var second = await kit.CreateAccountAsync("owner@example.org");
+        await kit.AddBindingAsync(project, first);
+        await kit.AddBindingAsync(project, second);
+        var raw = SampleMail.Build("Jordan Ellis <jordan.ellis@example.edu>", $"{Me}, owner@example.org", "Hello", messageId: "hello@example.edu");
+        var stored = await kit.ImportAsync(first, raw, "f-1");
+        var jordan = (await kit.Directory.ListPeopleAsync(new PersonQuery(Search: "Jordan"))).Items.Single();
+        await kit.Directory.TieAsync(project, jordan.Id, null, Actor);
+
+        // The second account's sync brings its copy of the same email after the tie.
+        var copy = await kit.ImportAsync(second, raw, "s-1");
+
+        Assert.Equal(stored.MessageId, copy.MessageId);
+        Assert.Empty(await new MailLinkService(kit.Db, TimeProvider.System).ListLinksAsync(project, stored.MessageId, null, null));
+    }
+
+    [Fact]
+    public async Task APersonTheAiAdds_ResolvesTheNoticesWaitingForThatName()
+    {
+        using var kit = new MailTestKit();
+        var project = await kit.CreateProjectAsync();
+        var account = await kit.CreateAccountAsync(Me);
+        await kit.AddBindingAsync(project, account, allMail: true);
+        var notice = await kit.ImportAsync(account, SampleMail.Build("\"Sam Lee (via Google Docs)\" <comments-noreply@docs.google.com>", Me,
+            "Comment on Budget", "Sam Lee commented."));
+        Assert.Null(Assert.Single(await kit.Directory.ListParticipantsAsync([notice.MessageId])).Participants.Single(p => p.Role == "From").Person);
+        var email = await kit.ImportAsync(account, SampleMail.Build("Jordan Ellis <jordan.ellis@example.edu>", Me, "Contacts",
+            "For the budget, write to Sam Lee <sam.lee@example.edu>.", date: SampleMail.BaseDate.AddHours(1)));
+
+        await kit.Matcher.ApplyAiFindingsAsync(email.MessageId, [new MailAiPerson("Sam Lee", "sam.lee@example.edu", null, null)]);
+
+        var from = Assert.Single(await kit.Directory.ListParticipantsAsync([notice.MessageId])).Participants.Single(p => p.Role == "From");
+        Assert.Equal("Sam Lee", from.Person!.Name);
+    }
+
+    [Fact]
     public async Task NewMailFromATiedPersonOrCompanyIsSuggestedForTheProject()
     {
         using var kit = new MailTestKit();

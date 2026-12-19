@@ -91,8 +91,9 @@ public sealed class MicrosoftSyncProvider(
             folderLabels.Add(folder.DisplayName);
             var (entries, deltaLink, fromSaved) = await ListChangesAsync(graph, folderName, savedLinks.GetValueOrDefault(folderName), ct);
             incremental &= fromSaved;
-            // An entry that left the folder stays stored: sync never removes mail.
-            var candidates = entries.Where(e => !e.Removed).DistinctBy(e => e.Id).ToList();
+            // An item can come back anywhere in a delta round, and its last entry is its current state; an entry
+            // that left the folder stays stored, as sync never removes mail.
+            var candidates = entries.GroupBy(e => e.Id).Select(g => g.Last()).Where(e => !e.Removed).ToList();
             listed += candidates.Count;
             foreach (var message in candidates)
             {

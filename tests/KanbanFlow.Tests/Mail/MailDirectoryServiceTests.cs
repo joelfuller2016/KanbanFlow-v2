@@ -204,6 +204,27 @@ public sealed class MailDirectoryServiceTests
     }
 
     [Fact]
+    public async Task Companies_SplittingOffAMergedCompanyAgain_TakesItsNameFromTheOriginalsAliases()
+    {
+        using var kit = new MailTestKit();
+        var account = await kit.CreateAccountAsync(Me);
+        await kit.ImportAsync(account, SampleMail.Build("Jordan Ellis <jordan.ellis@example.edu>", Me, "One"));
+        await kit.ImportAsync(account, SampleMail.Build("Sam Patel <sam.patel@example-university.edu>", Me, "Two", date: SampleMail.BaseDate.AddHours(1)));
+        var companies = (await kit.Directory.ListCompaniesAsync(new CompanyQuery())).Items;
+        var target = companies.Single(c => c.Domains.Contains("example.edu")).Id;
+        var source = companies.Single(c => c.Domains.Contains("example-university.edu"));
+        var merged = await kit.Directory.MergeCompaniesAsync(target, [source.Id], Actor);
+        Assert.Contains(source.Name, merged.Aliases);
+
+        var split = await kit.Directory.SplitCompanyAsync(target, new CompanySplit(["example-university.edu"], source.Name), Actor);
+
+        Assert.Equal(source.Name, split.Created.Name);
+        Assert.DoesNotContain(source.Name, split.Original.Aliases);
+        var named = (await kit.Directory.ListCompaniesAsync(new CompanyQuery(Search: source.Name))).Items;
+        Assert.DoesNotContain(named, c => c.Id == target && c.Name != source.Name && c.Aliases.Contains(source.Name));
+    }
+
+    [Fact]
     public async Task Companies_AMergeRecordsThePeopleItMoves()
     {
         using var kit = new MailTestKit();
