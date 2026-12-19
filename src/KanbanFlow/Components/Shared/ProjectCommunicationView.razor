@@ -417,7 +417,14 @@
                             <ul class="list-unstyled mb-0">
                                 @foreach (var attachment in selected.Attachments.Where(a => !a.IsInline))
                                 {
-                                    <li><a href="@attachment.DownloadUrl" download="@attachment.FileName">@attachment.FileName</a> <span class="text-muted small">(@Size(attachment.Size))</span></li>
+                                    <li>
+                                        <a href="@attachment.DownloadUrl" download="@attachment.FileName">@attachment.FileName</a> <span class="text-muted small">(@Size(attachment.Size))</span>
+                                        @if (FileViewerCatalog.CanView(attachment.FileName, attachment.ContentType))
+                                        {
+                                            <button type="button" class="btn btn-link btn-sm p-0 ms-1 align-baseline" data-testid="comms-attachment-view"
+                                                    aria-label="@($"View {attachment.FileName}")" @onclick="() => OpenViewer(attachment)">View</button>
+                                        }
+                                    </li>
                                 }
                             </ul>
                         </div>
@@ -513,6 +520,11 @@
     }
 </div>
 
+@* One viewer for the reader's attachments (KF-42), outside the view's layout containers. *@
+<div data-testid="comms-viewer">
+    <FileViewer Source="viewerSource" FileName="@viewerName" OnClose="CloseViewer" />
+</div>
+
 @code {
     private static readonly (string Value, string Label)[] Modes = [("messages", "Messages"), ("conversations", "Conversations"), ("timeline", "Timeline")];
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
@@ -548,6 +560,8 @@
     private IReadOnlyList<(MailParticipantView Participant, int Count)> people = [];
     private ProjectDirectoryView? directory;
     private IReadOnlyList<MessageParticipantView> selectedParticipants = [];
+    private FileViewerSource? viewerSource;
+    private string? viewerName;
 
     private MailMessageDetail? selected;
     private MailInsightView? insight;
@@ -755,6 +769,18 @@
         {
             Show(ex.Message, true);
         }
+    }
+
+    private void OpenViewer(MailAttachmentView attachment)
+    {
+        viewerName = attachment.FileName;
+        viewerSource = FileViewerSource.MailAttachment(attachment.Id);
+    }
+
+    private void CloseViewer()
+    {
+        viewerSource = null;
+        viewerName = null;
     }
 
     private async Task LoadInsightAsync(MailMessageDetail detail)

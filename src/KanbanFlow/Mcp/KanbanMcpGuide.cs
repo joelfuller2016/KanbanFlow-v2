@@ -13,7 +13,7 @@ namespace KanbanFlow.Mcp;
 public static class KanbanMcpGuide
 {
     public static readonly IReadOnlyList<string> AvailableTopics =
-        ["all", "app", "planning", "tasks", "rules", "board", "wiki", "sync", "mail", "people", "workspaces", "workflows", "ideas", "memory"];
+        ["all", "app", "planning", "tasks", "rules", "board", "wiki", "files", "sync", "mail", "people", "workspaces", "workflows", "ideas", "memory"];
 
     /// <summary>
     /// Sent automatically in the MCP <c>initialize</c> response so any newly connected AI client
@@ -27,7 +27,7 @@ public static class KanbanMcpGuide
         - Call `get_project_context(projectId)` before planning or making board edits: it loads project docs summary, ordered features, tasks, and the first 200 current memory nodes (loop `memoryCursor: memoryNextCursor` while `memoryTruncated` is true).
         - Query & Fleet coordination: use `query_tasks(...)` to filter tasks across ALL projects or one project by `assignee`, `claimedBy`, `worker`, `status`, `priority`, `externalNumber`, `isBlocked`, or `q`, and use `get_active_work(projectId?, worker?)` to see who (person or AI session) is actively working on or assigned to every task.
         - Use `get_next_tasks(projectId, actor?, limit?)`, `list_project_docs(projectId)`, `list_workspaces`, `list_requests`, and `list_ideas` for deeper domain views.
-        - Built-in Documentation Section: call `get_kanbanflow_guide(topic?)` for `app`, `planning`, `tasks`, `rules`, `board`, `wiki`, `sync`, `mail`, `people`, `workspaces`, `workflows`, `ideas`, or `memory`, OR read MCP resources `kanbanflow://docs/app`, `kanbanflow://docs/tasks`, `kanbanflow://docs/planning`, `kanbanflow://guide`, and `kanbanflow://guide/{topic}`.
+        - Built-in Documentation Section: call `get_kanbanflow_guide(topic?)` for `app`, `planning`, `tasks`, `rules`, `board`, `wiki`, `files`, `sync`, `mail`, `people`, `workspaces`, `workflows`, `ideas`, or `memory`, OR read MCP resources `kanbanflow://docs/app`, `kanbanflow://docs/tasks`, `kanbanflow://docs/planning`, `kanbanflow://guide`, and `kanbanflow://guide/{topic}`.
 
         2. ATTRIBUTION, ENUMS & OPERATING RULES
         - Always pass `actor` on every mutation and comment (use the human owner's name, e.g. `"Alex Rivera"`, when acting on their behalf — never label actions as AI).
@@ -52,6 +52,7 @@ public static class KanbanMcpGuide
         - Folders (`isFolder: true`), nested sub-folders, pages (`isFolder: false`), and child sub-pages use `parentDocumentId` (`clearParent: true` returns to root; self/descendant cycles are rejected; deleting any folder/page removes its whole subtree leaf-first).
         - Format documentation in outline style: top-level bold bullet points (`- **Topic**`) with indented explanations underneath (`  - Explanation...`).
         - Link targets must resolve cleanly inside KanbanFlow: internal pages use `/project/{projectId}?view=docs&doc={docId}`, same-page sections use GitHub-style `#heading-slug`, and local images/HTML/PDFs under a project's configured `LocalDocsRootPath` use `/api/projects/{projectId}/docs/assets/{encodedRelPath}` (never leave raw relative paths or `file:///` links).
+        - File viewer: task attachments, email attachments and uploaded docs assets open inside KanbanFlow (PDF, Word, spreadsheets and CSV, Markdown, images, text and code; presentations as PDF when LibreOffice is installed). Use `get_file_viewer(attachmentId | projectId + assetPath)`, `convert_file_to_pdf`, and `get_file_viewer_capabilities` (see `get_kanbanflow_guide("files")`).
 
         5. EXTERNAL SYNC (AZURE DEVOPS / GITHUB)
         - `sync_project(projectId, actor?)` pulls work items, attachments, images, and history according to Project Settings. Sync is read-only inbound unless outbound sync is explicitly implemented and requested; local tasks without an external link are never touched or pushed outbound.
@@ -182,6 +183,13 @@ public static class KanbanMcpGuide
                   - Local files/images under a project's configured `LocalDocsRootPath`: `/api/projects/{projectId}/docs/assets/{urlEncodedRelativePath}`. Path traversal (`..`) and non-allow-listed binary executables/databases are blocked.
                 """,
 
+            ["files"] = """
+                ## File Viewer (Attachments, Task Folders & Docs Assets)
+                - **Viewers:** PDF in the prebuilt PDF.js viewer, Word `.docx` (docx-preview), Excel/OpenDocument/CSV (SheetJS, sanitized with DOMPurify), Markdown (Markdig with the description sanitizer), images (viewer.js), text and code (highlight.js) and video. Presentations (`.pptx`, `.ppt`, `.ppsx`, `.pps`, `.odp`) show as PDF only when LibreOffice (`soffice`) is installed on the server; otherwise they offer a download, like every type without a viewer.
+                - **Tools:** `get_file_viewer_capabilities` -> viewers, extensions, every library with its pinned version and license, the large-file warning size and whether LibreOffice is available. `get_file_viewer(attachmentId)`, `get_file_viewer(mailAttachmentId)` (an email attachment) or `get_file_viewer(projectId, assetPath)` -> `viewer`, `language`, `largeFile`, `contentUrl`, `downloadUrl`, `pdfUrl`. `convert_file_to_pdf` -> the cached PDF form (`pdfUrl`) of a PDF or presentation.
+                - **REST:** `GET /api/file-viewer`, `GET /api/attachments/{id}/viewer`, `GET /api/attachments/{id}/pdf`, `GET /api/projects/{id}/docs/asset-viewer/{path}`, `GET /api/projects/{id}/docs/asset-pdf/{path}`, `GET /api/mail/attachments/{id}/viewer` and `/pdf`. The bytes come from the same-origin `/api/attachments/{id}` and `/api/projects/{id}/docs/assets/{path}` routes.
+                """,
+
             ["sync"] = """
                 ## External Work Tracker Synchronization (`sync_project`)
                 - **Command:** `sync_project(projectId, actor?)` triggers inbound sync using the project's saved settings (`SyncProvider`, `SyncOrganization`, `SyncProject`, `SyncAssigneeFilter`, `SyncDirection`).
@@ -269,7 +277,7 @@ public static class KanbanMcpGuide
             sb.AppendLine("# KanbanFlow MCP Server Guide");
             sb.AppendLine();
             sb.AppendLine("Use KanbanFlow as the single authoritative source of truth for boards, wiki docs, workspaces, request workflows, ideas, and knowledge-graph memory.");
-            foreach (var key in new[] { "app", "planning", "tasks", "rules", "board", "wiki", "sync", "mail", "people", "workspaces", "workflows", "ideas", "memory" })
+            foreach (var key in new[] { "app", "planning", "tasks", "rules", "board", "wiki", "files", "sync", "mail", "people", "workspaces", "workflows", "ideas", "memory" })
             {
                 sb.AppendLine();
                 sb.AppendLine(TopicSections[key].Trim());
@@ -289,9 +297,9 @@ public static class KanbanMcpGuide
 public static class KanbanMcpGuideTools
 {
     [McpServerTool(Name = "get_kanbanflow_guide")]
-    [Description("Read the complete KanbanFlow MCP documentation and operating handbook, or pass a focused topic (all, app, planning, tasks, rules, board, wiki, sync, workspaces, workflows, ideas, memory).")]
+    [Description("Read the complete KanbanFlow MCP documentation and operating handbook, or pass a focused topic (all, app, planning, tasks, rules, board, wiki, files, sync, workspaces, workflows, ideas, memory).")]
     public static KanbanMcpGuideResult GetKanbanFlowGuide(
-        [Description("Optional topic filter: all | app | planning | tasks | rules | board | wiki | sync | workspaces | workflows | ideas | memory (defaults to 'all').")]
+        [Description("Optional topic filter: all | app | planning | tasks | rules | board | wiki | files | sync | workspaces | workflows | ideas | memory (defaults to 'all').")]
         string? topic = null)
     {
         var normalized = KanbanMcpGuide.NormalizeTopic(topic);
@@ -340,7 +348,7 @@ public static class KanbanMcpGuideResources
         Name = "kanbanflow_guide_topic",
         Title = "KanbanFlow MCP Topic Guide",
         MimeType = "text/markdown")]
-    [Description("Focused KanbanFlow MCP guide section: app, planning, tasks, rules, board, wiki, sync, workspaces, workflows, ideas, or memory.")]
+    [Description("Focused KanbanFlow MCP guide section: app, planning, tasks, rules, board, wiki, files, sync, workspaces, workflows, ideas, or memory.")]
     public static string ReadTopicGuide(string topic) => KanbanMcpGuide.GetGuide(topic);
 }
 

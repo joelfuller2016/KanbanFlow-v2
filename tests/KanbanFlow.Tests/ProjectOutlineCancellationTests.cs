@@ -8,6 +8,7 @@ using KanbanFlow.Services;
 using KanbanFlow.Services.Exports;
 using KanbanFlow.Services.ExternalSync;
 using KanbanFlow.Services.Mail;
+using KanbanFlow.Services.Files;
 using KanbanFlow.Services.Workflows;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.HtmlRendering.Infrastructure;
@@ -293,6 +294,8 @@ public sealed class ProjectOutlineCancellationTests
         });
     }
 
+    // TaskDetailPanel renders the file viewer (KF-42), which injects IFileViewerService: hence the
+    // docs-asset storage and AddFileViewer registrations below.
     private static ServiceProvider CreateProjectViewServices(
         SqliteTestFactory sqlFactory,
         IDbContextFactory<AppDbContext> deferredFactory,
@@ -313,6 +316,8 @@ public sealed class ProjectOutlineCancellationTests
             .AddSingleton<IProjectSyncService>(new DummyProjectSyncService())
             .AddSingleton<IHttpClientFactory>(new DummyHttpClientFactory())
             .AddSingleton<IMarkdownRenderer, MarkdownRenderer>()
+            .AddSingleton(_ => new ProjectDocAssetStorage(Path.Combine(Path.GetTempPath(), "kf-outline-cancel-tests")))
+            .AddFileViewer(new FileViewerOptions(Path.Combine(Path.GetTempPath(), "kf-outline-cancel-tests", "viewer-cache"), SofficePath: "off"))
             .AddSingleton<SystemMapLoader>()
             .AddSingleton<ProjectPlanReportBuilder>()
             .AddSingleton<IHeadlessPdfRenderer, HeadlessBrowserPdfRenderer>()
