@@ -508,6 +508,66 @@ public sealed class SystemMapIntegrationTests
     }
 
     [Fact]
+    public void ParseContent_HydratesExecutiveLabels_OnViewsThatExistOnlyInViewOrder()
+    {
+        var data = SystemMapLoader.ParseContent("""
+            {
+              "viewOrder": [{
+                "id": "overview", "title": "Overview", "worldW": 800, "worldH": 400,
+                "zones": [{ "id": "z1", "title": "Core tier", "sub": "", "x": 10, "y": 10, "w": 300, "h": 150, "accent": "#2563eb",
+                            "extra": { "executiveTitle": "Customer services" } }],
+                "nodes": [{ "id": "api-node", "zone": "z1", "x": 20, "y": 40, "title": "orders-api (k8s)", "sub": "Core", "type": "Service", "status": "Live",
+                            "extra": { "executiveTitle": "Order processing", "executiveSummary": "Takes customer orders." } }],
+                "edges": []
+              }],
+              "views": {}
+            }
+            """);
+
+        var node = Assert.Single(Assert.Single(data.ViewOrder).Nodes);
+        Assert.Equal("Order processing", node.ExecutiveTitle);
+        Assert.Equal("Takes customer orders.", node.ExecutiveSummary);
+        Assert.Equal("Customer services", Assert.Single(data.ViewOrder[0].Zones).ExecutiveTitle);
+
+        // The executive export renders this view, so it must show the executive labels.
+        var diagram = SystemMapSvgRenderer.RenderView(data, "overview", "Overview", "Overview", executiveMode: true);
+        Assert.NotNull(diagram);
+        Assert.Equal("Order processing", Assert.Single(Assert.Single(diagram.LegendZones).Entries).Title);
+    }
+
+    [Fact]
+    public void ResolveExportViews_KeepsLegacyDbMigrationInItsOwnSlot_WhenEnvSqlIsAbsent()
+    {
+        const string migrationOnly = """
+            {
+              "views": {
+                "dbmigration": { "id": "dbmigration", "title": "dbmigration",
+                  "nodes": [{ "id": "mig-1", "zone": "z1", "x": 20, "y": 40, "title": "Schema move", "sub": "", "type": "Step", "status": "Live" }] }
+              }
+            }
+            """;
+        var onlyMigration = SystemMapLoader.ResolveExportViews(SystemMapLoader.ParseContent(migrationOnly));
+        Assert.Null(onlyMigration.MainViewKey);
+        Assert.Equal(0, onlyMigration.MainNodeCount);
+        Assert.Equal("dbmigration", onlyMigration.SecondaryViewKey);
+        Assert.Equal(1, onlyMigration.SecondaryNodeCount);
+
+        // With another populated view, that view takes the main slot and dbmigration keeps the migration slot.
+        var withOverview = SystemMapLoader.ResolveExportViews(SystemMapLoader.ParseContent("""
+            {
+              "views": {
+                "dbmigration": { "id": "dbmigration", "title": "dbmigration",
+                  "nodes": [{ "id": "mig-1", "zone": "z1", "x": 20, "y": 40, "title": "Schema move", "sub": "", "type": "Step", "status": "Live" }] },
+                "overview": { "id": "overview", "title": "Overview",
+                  "nodes": [{ "id": "svc-1", "zone": "z1", "x": 20, "y": 40, "title": "Orders API", "sub": "", "type": "Service", "status": "Live" }] }
+              }
+            }
+            """));
+        Assert.Equal("overview", withOverview.MainViewKey);
+        Assert.Equal("dbmigration", withOverview.SecondaryViewKey);
+    }
+
+    [Fact]
     public async Task LoadNodeCatalogAsync_ResolvesViewsDictionaryAndManagedUploadFallback()
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });

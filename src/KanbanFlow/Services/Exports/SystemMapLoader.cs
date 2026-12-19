@@ -721,7 +721,17 @@ public sealed class SystemMapLoader(
             mainIdx = candidates.FindIndex(c => string.Equals(c.Key, def, StringComparison.OrdinalIgnoreCase));
         }
         if (mainIdx < 0)
-            mainIdx = 0;
+        {
+            // A legacy map keeps 'dbmigration' in the migration slot even without 'envsql'; it takes
+            // the main slot only when the map names it as the default view.
+            mainIdx = candidates.FindIndex(c => !string.Equals(c.Key, "dbmigration", StringComparison.OrdinalIgnoreCase));
+            if (mainIdx < 0)
+            {
+                var migration = candidates[0];
+                return new SystemMapExportViewSelection(null, null, null, 0,
+                    migration.Key, migration.Title, migration.Hint, migration.View.Nodes.Count);
+            }
+        }
 
         var primary = candidates[mainIdx];
 
@@ -800,7 +810,9 @@ public sealed class SystemMapLoader(
 
     private static void HydrateExecutiveMetadata(SystemMapData data)
     {
-        foreach (var view in data.Views.Values)
+        // Exports render views from either collection (a populated viewOrder entry wins over an
+        // empty dictionary stub), so lift executive labels in both, once per view object.
+        foreach (var view in data.Views.Values.Concat(data.ViewOrder).Distinct(ReferenceEqualityComparer.Instance).Cast<SystemMapView>())
         {
             for (var i = 0; i < view.Zones.Count; i++)
             {
