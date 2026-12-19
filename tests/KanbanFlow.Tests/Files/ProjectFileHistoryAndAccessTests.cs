@@ -338,6 +338,68 @@ public sealed class ProjectFileHistoryAndAccessTests
     }
 
     [Fact]
+    public async Task TheFileList_HoldsEveryFile_PastAThousand()
+    {
+        using var kit = new FileTestKit();
+        var (project, _) = await kit.ProjectWithMailAsync();
+        await using (var db = kit.Mail.Db.CreateDbContext())
+        {
+            db.ProjectFiles.AddRange(Enumerable.Range(1, 1001).Select(i => new ProjectFile
+            {
+                ProjectId = project,
+                Title = $"Page {i}",
+                SourceKind = ProjectFileSource.WebLink,
+                SourceReference = $"web:https://example.com/page/{i}",
+                SourceUrl = $"https://example.com/page/{i}"
+            }));
+            await db.SaveChangesAsync();
+        }
+
+        Assert.Equal(1001, (await kit.Files.ListFilesAsync(project, null, null)).Count);
+    }
+
+    [Fact]
+    public async Task CheckingAnUploadInTheCloud_AsksItsLocation()
+    {
+        using var kit = new FileTestKit();
+        var (project, _) = await kit.ProjectWithMailAsync();
+        kit.Google.Add("folder1234567890", "Registrar", "application/vnd.google-apps.folder");
+        var drive = await kit.Files.AddGoogleDriveAsync(project, "Project Drive", "https://drive.google.com/drive/u/0/folders/folder1234567890", true);
+        await kit.ConnectAsync(project, drive.Id);
+        var upload = await kit.Files.UploadAsync(project, drive.Id, "notes.md", "text/markdown", new MemoryStream("# Notes"u8.ToArray()), "Alex Rivera");
+        Assert.Equal("Available", (await kit.Files.RefreshAsync(project, upload.Id)).Access);
+
+        kit.Google.Forbidden.Add(upload.StoredReference!);
+        Assert.Equal("NoAccess", (await kit.Files.RefreshAsync(project, upload.Id)).Access);
+        kit.Google.Forbidden.Clear();
+        kit.Google.Items.Remove(upload.StoredReference!);
+        var gone = await kit.Files.RefreshAsync(project, upload.Id);
+
+        Assert.Equal("Missing", gone.Access);
+        Assert.Contains("File not found", gone.AccessDetail);
+    }
+
+    [Fact]
+    public async Task AnAttachmentWhoseCloudCopyIsGone_StillComesFromTheEmail()
+    {
+        using var kit = new FileTestKit();
+        var (project, account) = await kit.ProjectWithMailAsync();
+        kit.Google.Add("folder1234567890", "Registrar", "application/vnd.google-apps.folder");
+        var drive = await kit.Files.AddGoogleDriveAsync(project, "Project Drive", "https://drive.google.com/drive/u/0/folders/folder1234567890", true);
+        await kit.ConnectAsync(project, drive.Id);
+        await kit.Mail.ImportAsync(account, SampleMail.Build("Jordan Ellis <jordan.ellis@example.edu>", Me, "Scope draft", "Draft attached.",
+            attachments: [("scope-draft.txt", "text/plain", "Draft scope"u8.ToArray())]));
+        await kit.Files.GatherAsync(project);
+        var attachment = Assert.Single(await kit.Files.ListFilesAsync(project, "MailAttachment", null));
+        var saved = await kit.Files.SaveCopyAsync(project, attachment.Id, drive.Id, null, "Alex Rivera");
+
+        kit.Google.Items.Remove(saved.StoredReference!);
+
+        Assert.Equal("Available", (await kit.Files.RefreshAsync(project, attachment.Id)).Access);
+        Assert.Equal("Draft scope", Encoding.UTF8.GetString((await kit.Files.GetContentAsync(project, attachment.Id)).Content));
+    }
+
+    [Fact]
     public async Task NamesAndTitlesAPersonGives_AreNeverShortened_TooLongIsRefused()
     {
         using var kit = new FileTestKit();

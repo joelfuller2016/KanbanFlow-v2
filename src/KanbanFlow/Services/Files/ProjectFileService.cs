@@ -425,7 +425,8 @@ public sealed class ProjectFileService(
                 || (f.SharedByName != null && f.SharedByName.ToLower().Contains(term))
                 || (f.SharedByAddress != null && f.SharedByAddress.ToLower().Contains(term)));
         }
-        var rows = await files.OrderByDescending(f => f.SharedAt ?? f.CreatedAt).ThenByDescending(f => f.Id).Take(1000).ToListAsync(ct);
+        // Every matching file: the list, its count and the MCP answer never leave older files out.
+        var rows = await files.OrderByDescending(f => f.SharedAt ?? f.CreatedAt).ThenByDescending(f => f.Id).ToListAsync(ct);
         return await ToViewsAsync(db, rows, ct);
     }
 
@@ -642,8 +643,7 @@ public sealed class ProjectFileService(
                 file.AccessDetail = "A web link opens at its source.";
                 break;
             default:
-                file.Access = await HasStoredContentAsync(db, file, ct) ? ProjectFileAccess.Available : ProjectFileAccess.Missing;
-                file.AccessDetail = file.Access == ProjectFileAccess.Missing ? "The stored file is no longer on disk." : null;
+                (file.Access, file.AccessDetail) = await StoredContentAccessAsync(db, file, ct);
                 break;
         }
         file.LastCheckedAt = now;
@@ -743,7 +743,15 @@ public sealed class ProjectFileService(
         var file = await FindFileAsync(db, projectId, fileId, ct, tracked: false);
         if (asPdf) return await PdfFormAsync(db, file, ct);
         // The project's own saved copy comes first.
-        return await ReadSavedCopyAsync(db, file, ct) ?? await ReadSourceAsync(db, file, asPdf: false, ct);
+        try
+        {
+            if (await ReadSavedCopyAsync(db, file, ct) is { } copy) return copy;
+        }
+        catch (Exception ex) when (ex is GoogleDriveException or MicrosoftDriveException && file.SourceKind != ProjectFileSource.Upload)
+        {
+            // The cloud copy is gone or no longer shared; the file's own source still has it.
+        }
+        return await ReadSourceAsync(db, file, asPdf: false, ct);
     }
 
     public async Task<ProjectFileViewerInfo> GetViewerInfoAsync(int projectId, int fileId, CancellationToken ct = default)
@@ -776,7 +784,7 @@ public sealed class ProjectFileService(
             size = file.Size ?? 0;
         }
         return new ProjectFileViewerInfo(projectId, fileId, fileName, contentType, size, localPath, view.HasContent && !view.IsFolder,
-            localPath is null && (googleNative || microsoftOffice), null);
+            localPath is null && copy is null && (googleNative || microsoftOffice), null);
     }
 
     public async Task<TaskAttachment> LinkToTaskAsync(int projectId, int fileId, int taskId, string? actor, CancellationToken ct = default)
@@ -1089,16 +1097,46 @@ public sealed class ProjectFileService(
             .OrderByDescending(a => a.MailMessageId == file.MailMessageId).ThenBy(a => a.Id).FirstOrDefaultAsync(ct);
     }
 
-    private async Task<bool> HasStoredContentAsync(AppDbContext db, ProjectFile file, CancellationToken ct)
+    /// <summary>
+    /// Whether a file KanbanFlow keeps itself can be read: an email attachment from mail storage, or the saved
+    /// copy, on disk or asked of its cloud location, so a copy deleted or unshared there is not reported available.
+    /// </summary>
+    private async Task<(ProjectFileAccess Access, string? Detail)> StoredContentAccessAsync(AppDbContext db, ProjectFile file, CancellationToken ct)
     {
+        if (file.SourceKind == ProjectFileSource.MailAttachment && await FindAttachmentAsync(db, file, ct) is { } attachment
+            && mailStorage.Exists(attachment.StoredPath))
+            return (ProjectFileAccess.Available, null);
         if (file.FileLocationId is int locationId && file.StoredReference is not null
             && await db.ProjectFileLocations.AsNoTracking().FirstOrDefaultAsync(l => l.Id == locationId, ct) is { } location)
         {
-            if (location.Kind != FileLocationKind.HostFolder) return true;
-            if (File.Exists(storage.Resolve(file.ProjectId, location.RootReference, file.StoredReference))) return true;
+            try
+            {
+                switch (location.Kind)
+                {
+                    case FileLocationKind.HostFolder:
+                        if (File.Exists(storage.Resolve(file.ProjectId, location.RootReference, file.StoredReference))) return (ProjectFileAccess.Available, null);
+                        break;
+                    case FileLocationKind.GoogleDrive when location.ProtectedCredential is not null:
+                        await DriveFor(location).GetItemAsync(file.StoredReference, ct);
+                        return (ProjectFileAccess.Available, $"Saved in {location.Name}.");
+                    case FileLocationKind.SharePoint or FileLocationKind.OneDrive when location.ProtectedCredential is not null && file.StoredReference.Contains('/'):
+                        var parts = file.StoredReference.Split('/', 2);
+                        await MicrosoftDriveFor(location).GetItemAsync(parts[0], parts[1], ct);
+                        return (ProjectFileAccess.Available, $"Saved in {location.Name}.");
+                    default:
+                        return (ProjectFileAccess.Unknown, $"Connect {location.Name} to check the copy saved there.");
+                }
+            }
+            catch (GoogleDriveException ex)
+            {
+                return (ex.StatusCode == System.Net.HttpStatusCode.NotFound ? ProjectFileAccess.Missing : ProjectFileAccess.NoAccess, ex.Message);
+            }
+            catch (MicrosoftDriveException ex)
+            {
+                return (ex.StatusCode == System.Net.HttpStatusCode.NotFound ? ProjectFileAccess.Missing : ProjectFileAccess.NoAccess, ex.Message);
+            }
         }
-        return file.SourceKind == ProjectFileSource.MailAttachment
-            && await FindAttachmentAsync(db, file, ct) is { } attachment && mailStorage.Exists(attachment.StoredPath);
+        return (ProjectFileAccess.Missing, "The stored file is no longer on disk.");
     }
 
     private static ProjectFile NewLink(int projectId, FoundFileLink link, string? title, int? messageId, string? sharedByName, string? sharedByAddress,

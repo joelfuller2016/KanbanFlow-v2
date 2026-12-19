@@ -278,7 +278,8 @@ public sealed class ProjectFileServiceTests
         var pdf = await kit.Files.GetContentAsync(project, doc.Id, asPdf: true);
         Assert.Equal("exported Budget plan as application/pdf", Encoding.UTF8.GetString(pdf.Content));
         var info = await kit.Files.GetViewerInfoAsync(project, doc.Id);
-        Assert.Equal(("Budget plan.docx", true), (info.FileName, info.HasProviderPdf));
+        // The Word copy saved in Drive supplies the bytes, so the viewer opens it rather than the source's PDF form.
+        Assert.Equal(("Budget plan.docx", false), (info.FileName, info.HasProviderPdf));
         await Assert.ThrowsAsync<ValidationException>(() => kit.Files.SaveCopyAsync(project, doc.Id, null, "rtf"));
     }
 
