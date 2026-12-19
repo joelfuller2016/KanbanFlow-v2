@@ -122,11 +122,26 @@ public sealed class MailAccountService(IDbContextFactory<AppDbContext> dbFactory
             ?? throw new MailAccountNotFoundException(accountId);
         if (update.DisplayName is not null)
             account.DisplayName = NormalizeDisplayName(update.DisplayName);
+        var ownChanged = false;
         if (update.OwnAddresses is not null)
-            account.OwnAddresses = MailAddressing.NormalizeOwnAddresses(update.OwnAddresses);
+        {
+            var normalized = MailAddressing.NormalizeOwnAddresses(update.OwnAddresses);
+            ownChanged = normalized != account.OwnAddresses;
+            account.OwnAddresses = normalized;
+        }
         if (update.AiReadingEnabled is bool aiReading)
             account.AiReadingEnabled = aiReading;
         account.UpdatedAt = DateTime.UtcNow;
+        if (ownChanged)
+        {
+            // Direction is stored per source when mail arrives; a changed alias list re-sorts the mail already held.
+            var own = MailAddressing.OwnAddresses(account);
+            foreach (var source in await db.MailMessageSources.Include(s => s.MailMessage).Where(s => s.MailAccountId == accountId).ToListAsync(ct))
+            {
+                var direction = source.MailMessage.FromAddress is { } from && own.Contains(from) ? MailDirection.Outbound : MailDirection.Inbound;
+                if (source.Direction != direction) source.Direction = direction;
+            }
+        }
         await db.SaveChangesWithAuditAsync(actor, ct);
         return (await ToViewsAsync(db, [account], ct))[0];
     }

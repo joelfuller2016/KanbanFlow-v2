@@ -118,6 +118,42 @@ public sealed class GmailSyncTests
     }
 
     [Fact]
+    public async Task LaterSync_FollowsLabelChangesOnStoredMail_SoLabelRulesMatch()
+    {
+        using var h = new Harness();
+        var project = await h.Kit.CreateProjectAsync("Alpha");
+        await using (var db = h.Kit.Db.CreateDbContext())
+        {
+            var account = new MailAccount
+            {
+                Address = Me,
+                Provider = MailProvider.Gmail,
+                ProtectedCredential = h.Protector.ProtectCredential(new StoredMailCredential("refresh-1", GoogleMailOptions.GmailReadOnlyScope, DateTime.UtcNow))
+            };
+            db.MailAccounts.Add(account);
+            await db.SaveChangesAsync();
+            await h.Kit.AddBindingAsync(project, account.Id, labels: "Clients/Alpha");
+        }
+        var accountId = (await h.Kit.Accounts.ListAccountsAsync()).Single().Id;
+        h.Google.Add("m1", "t1", Mail("Proposal", "proposal"));
+        await h.Sync.SyncAccountAsync(accountId);
+        Assert.Empty((await h.Kit.Queries.ListProjectMessagesAsync(project, new MailMessageQuery())).Items);
+
+        h.Google.HistoryLabelChanges.Add(("m1", ["INBOX", "Label_7"]));
+        var result = await h.Sync.SyncAccountAsync(accountId);
+
+        Assert.True(result.Incremental);
+        Assert.Contains("labels changed on 1", result.Summary);
+        Assert.Single((await h.Kit.Queries.ListProjectMessagesAsync(project, new MailMessageQuery())).Items);
+        Assert.Contains(h.Google.GmailRequests, r => r.Uri.Query.Contains("historyTypes=labelAdded", StringComparison.Ordinal));
+
+        h.Google.HistoryLabelChanges.Clear();
+        h.Google.HistoryLabelChanges.Add(("m1", ["INBOX"]));
+        await h.Sync.SyncAccountAsync(accountId);
+        Assert.Empty((await h.Kit.Queries.ListProjectMessagesAsync(project, new MailMessageQuery())).Items);
+    }
+
+    [Fact]
     public async Task ExpiredHistory_FallsBackToAFullListingAndStillDownloadsOnlyWhatIsMissing()
     {
         using var h = new Harness();
@@ -247,6 +283,30 @@ public sealed class GmailSyncTests
         // Just synced, so not due again within the interval.
         Assert.Equal(0, await h.Sync.SyncDueAccountsAsync());
         Assert.NotNull((await h.AccountAsync(account)).LastSyncedAtUtc);
+    }
+
+    [Fact]
+    public async Task BurstPasses_CheckAccountsThatJustReceivedMail_UntilTheyGoQuiet()
+    {
+        using var h = new Harness();
+        var account = await h.ConnectedAccountAsync();
+        h.Google.Add("m1", "t1", Mail("One", "one"));
+        var active = new HashSet<int>();
+
+        Assert.Equal(1, await h.Sync.SyncDueAccountsAsync(active));
+        Assert.Equal([account], active);
+
+        // Not due yet, but it just received mail, so the burst pass checks it again.
+        h.Google.Add("m2", "t2", Mail("Two", "two"));
+        h.Google.HistoryAdded.Add("m2");
+        Assert.Equal(1, await h.Sync.SyncDueAccountsAsync(active));
+        Assert.Equal([account], active);
+
+        // Nothing new: the account leaves the burst.
+        h.Google.HistoryAdded.Clear();
+        Assert.Equal(0, await h.Sync.SyncDueAccountsAsync(active));
+        Assert.Empty(active);
+        Assert.Equal(0, await h.Sync.SyncDueAccountsAsync(active));
     }
 
     [Fact]

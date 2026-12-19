@@ -358,7 +358,18 @@
         });
     }
 
-    private void OnFilesChosen(InputFileChangeEventArgs e) => chosenFiles = e.GetMultipleFiles(50);
+    private const int MaxImportFiles = 50;
+
+    private void OnFilesChosen(InputFileChangeEventArgs e)
+    {
+        if (e.FileCount > MaxImportFiles)
+        {
+            chosenFiles = [];
+            Show($"Choose at most {MaxImportFiles} files at a time; {e.FileCount} were chosen. An .mbox file can hold many emails.", true);
+            return;
+        }
+        chosenFiles = e.GetMultipleFiles(MaxImportFiles);
+    }
 
     private async Task ImportAsync()
     {

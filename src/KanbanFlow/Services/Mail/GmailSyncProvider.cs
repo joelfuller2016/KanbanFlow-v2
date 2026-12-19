@@ -73,13 +73,15 @@ public sealed class GmailSyncProvider(
         }
 
         List<GmailMessageRef>? candidates = null;
+        IReadOnlyList<GmailLabelChange> labelChanges = [];
+        var storedBefore = known.ToHashSet(StringComparer.Ordinal);
         var nextHistory = profile.HistoryId;
         var incremental = false;
         if (state.HistoryId is not null && state.Query == query)
         {
             try
             {
-                (candidates, nextHistory) = await ListChangesAsync(api, state.HistoryId, ct);
+                (candidates, labelChanges, nextHistory) = await ListChangesAsync(api, state.HistoryId, ct);
                 incremental = true;
             }
             catch (GmailApiException ex) when (ex.StatusCode == HttpStatusCode.NotFound)
@@ -122,12 +124,20 @@ public sealed class GmailSyncProvider(
             downloaded++;
         }
 
+        // Labels added or removed on mail stored before this run (KF-37 review): binding label rules read
+        // the stored labels, so they follow Gmail. Mail downloaded now already has its current labels.
+        var relabel = labelChanges.Where(c => storedBefore.Contains(c.Id)).GroupBy(c => c.Id)
+            .ToDictionary(g => g.Key, g => (IReadOnlyList<string>)g.Last().LabelIds.Select(id => labels.GetValueOrDefault(id, id)).ToList(),
+                StringComparer.Ordinal);
+        var relabeled = relabel.Count == 0 ? 0 : await importer.UpdateSourceLabelsAsync(account.Id, relabel, ct);
+
         // Checkpoint only now that every download succeeded. A full listing keeps the history id
         // read before it started, so mail that arrived while it ran is caught by the next sync.
         var newState = JsonSerializer.Serialize(new GmailSyncState(nextHistory, query), Json);
         var summary = $"{(incremental ? "Checked new mail" : "Listed all mail")}: {downloaded} downloaded, {alreadyStored} already stored"
             + (gone > 0 ? $", {gone} removed from Gmail during sync" : "")
-            + (skipped > 0 ? $", {skipped} drafts, spam or before the start date skipped" : "") + ".";
+            + (skipped > 0 ? $", {skipped} drafts, spam or before the start date skipped" : "")
+            + (relabeled > 0 ? $", labels changed on {relabeled}" : "") + ".";
         return new MailSyncOutcome(candidates.Count, downloaded, alreadyStored, gone, skipped, incremental, newState, summary);
     }
 
@@ -147,9 +157,11 @@ public sealed class GmailSyncProvider(
         return messages;
     }
 
-    private async Task<(List<GmailMessageRef>, string?)> ListChangesAsync(GmailApiClient api, string historyId, CancellationToken ct)
+    private async Task<(List<GmailMessageRef>, List<GmailLabelChange>, string?)> ListChangesAsync(GmailApiClient api, string historyId,
+        CancellationToken ct)
     {
         var messages = new List<GmailMessageRef>();
+        var labelChanges = new List<GmailLabelChange>();
         var seenPages = new HashSet<string>(StringComparer.Ordinal);
         string? page = null;
         string? next = null;
@@ -157,12 +169,13 @@ public sealed class GmailSyncProvider(
         {
             var result = await Request(() => api.ListHistoryAsync(historyId, page, ct), ct);
             messages.AddRange(result.MessagesAdded);
+            labelChanges.AddRange(result.LabelChanges ?? []);
             next = result.HistoryId ?? next;
             page = result.NextPageToken;
             if (page is not null && !seenPages.Add(page))
                 throw new MailSyncException("Gmail repeated a page of the mailbox history; the sync is incomplete. Try again.");
         } while (page is not null);
-        return (messages, next ?? historyId);
+        return (messages, labelChanges, next ?? historyId);
     }
 
     private Task<T> Request<T>(Func<Task<T>> call, CancellationToken ct) =>
