@@ -22,10 +22,11 @@ disagrees with the code, the code wins — re-derive it with the commands below.
 - [Entity model](#entity-model)
 - [The write path & audit boundary](#the-write-path--audit-boundary)
 - [REST surface](#rest-surface)
-- [MCP surface (127 native / 144 wrapper)](#mcp-surface-127-native--144-wrapper)
+- [MCP surface (140 native / 157 wrapper)](#mcp-surface-140-native--157-wrapper)
 - [Project mail (KF-37, KF-43)](#project-mail-kf-37-kf-43)
 - [People and companies (KF-39)](#people-and-companies-kf-39)
 - [File viewer (KF-42)](#file-viewer-kf-42)
+- [Project Files workspace (KF-41)](#project-files-workspace-kf-41)
 - [Who owns what](#who-owns-what)
 - [Running it locally](#running-it-locally)
   - [Keeping it running: the scheduled task](#keeping-it-running-the-scheduled-task)
@@ -498,9 +499,9 @@ Plus `GET /openapi.json` in `Program.cs`, which 302s to `/openapi/v1.json`.
 
 ---
 
-## MCP surface (127 native / 144 wrapper)
+## MCP surface (140 native / 157 wrapper)
 
-The current build exposes **127 native `[McpServerTool]` tools** (plus **5 `[McpServerResource]` URI templates** under `kanbanflow://`) via `POST /mcp` across `src/KanbanFlow/Mcp/`, and **144 Node stdio wrapper tools** in `scripts/mcp-server.mjs` (measured live with `tools/list`; the 32 project-mail tools, the 20 people-and-companies tools and the 3 file-viewer tools are in both). Both expose `query_tasks`, `get_active_work`, `assign_task`, `create_project`, `update_project`, `list_requests`, `get_request_context`, `get_task_workflow`, `workflow_command`, and the 24 Idea/Project Workspace tools. See the [workflow contract](request-workflow.md#mcp-and-rest-reference) and [workspace guide](idea-workspaces.md).
+The current build exposes **140 native `[McpServerTool]` tools** (plus **5 `[McpServerResource]` URI templates** under `kanbanflow://`) via `POST /mcp` across `src/KanbanFlow/Mcp/`, and **157 Node stdio wrapper tools** in `scripts/mcp-server.mjs` (measured live with `tools/list`; the 32 project-mail tools, the 20 people-and-companies tools, the 3 file-viewer tools and the 13 Files workspace tools are in both). Both expose `query_tasks`, `get_active_work`, `assign_task`, `create_project`, `update_project`, `list_requests`, `get_request_context`, `get_task_workflow`, `workflow_command`, and the 24 Idea/Project Workspace tools. See the [workflow contract](request-workflow.md#mcp-and-rest-reference) and [workspace guide](idea-workspaces.md).
 
 Two MCP servers ship, and while major gaps have closed, leaf-entity parity gaps remain (tracked in [#231](https://github.com/joelfuller2016/KanbanFlow-v2/issues/231)):
 
@@ -765,7 +766,7 @@ flowchart LR
   unless PDF.js used it.
 - **Extension points.** A new file source is one more `IFileSourceResolver` registration.
   - `MailAttachmentFileSourceResolver` (KF-38) opens email attachments from the Communication view: the bytes come from the attachment's download route, or its `/inline` route for raster images, and it has no `OpenUrl`, because outside content never opens as a page on this origin. Routes: `GET /api/mail/attachments/{id}/viewer` and `/pdf`; MCP takes `mailAttachmentId`.
-  - KF-41 adds the project Files workspace the same way. A resolver that returns `ProviderPreviewUrl` makes the viewer `ExternalPreview` (an iframe on the provider's own origin); one that returns `ProviderPdfUrl` (a same-origin PDF export) makes it `Pdf`.
+  - `ProjectFileSourceResolver` (KF-41) opens the Files workspace's files from their content route; a Google Doc, Sheet or Slides file, or an Office file in SharePoint or OneDrive, returns `ProviderPdfUrl` (`/content?format=pdf`, a same-origin PDF export), which makes the viewer `Pdf`. A resolver that returns `ProviderPreviewUrl` instead makes it `ExternalPreview` (an iframe on the provider's own origin).
 - **Access.** The routes follow the app's open-access design (#169/#170) like the rest of `/api`;
   the ticket's "authenticated endpoint" is the same-origin route with no separate login.
 
@@ -775,6 +776,41 @@ flowchart LR
 | Native MCP | `get_file_viewer_capabilities`, `get_file_viewer(attachmentId \| projectId + assetPath)`, `convert_file_to_pdf` in `FileViewerMcpTools`. |
 | Stdio MCP | The same three tools, forwarded to native `/mcp` (`scripts/file-viewer-tools.mjs`). |
 | Tests | `tests/KanbanFlow.Tests/Files/*` (catalog, vendoring and notices guards, service, converter with a stand-in `soffice`, REST and native MCP on Kestrel, component rendering), `scripts/file-viewer-tools.test.mjs`, `scripts/file-viewer-module.test.mjs`, and the UI scenario `scripts/file-viewer.browser.mjs`. |
+
+---
+
+## Project Files workspace (KF-41)
+
+Each project gathers the files in its mail and tasks and keeps file locations. `ProjectFilesView.razor` (`?view=files`) is the UI; `ProjectFileService` does the work.
+
+- **Tables** (additive, `ProjectFileSchema.EnsureTables`, the EF DDL with `IF NOT EXISTS`):
+  - `ProjectFileLocations`: project, kind (`HostFolder`, `GoogleDrive`, `SharePoint`, `OneDrive`), name, root reference (a folder name, a Drive folder id, or `driveId/itemId`), web URL, account, the protected sign-in, and the default flag.
+  - `ProjectFiles`: project, title, type, size, source kind (`MailAttachment`, `GoogleLink`, `MicrosoftLink`, `WebLink`, `Upload`) and reference (unique per project), source URL, the email and person that shared it, the saved copy's location and reference, and access (`Unknown`, `Available`, `NoAccess`, `Missing`) with when it was last checked.
+  - Locations hold a sign-in, so, like mail accounts, they are not change-history candidates. Task links go through `ITaskResourceService`.
+- **Gathering** reads the Project list's mail oldest first, so a file shared twice keeps its first email and sharer. It also reads the Google or Microsoft links on the project's tasks.
+  - Attachments are keyed by their SHA-256, so the same file under two names is one entry.
+  - `FileLinkFinder` keys Google links by file id and Microsoft links by URL without query.
+  - A share notice's title names its own link.
+  - New cloud links are checked when a location for their provider is connected (at most 25 per run).
+- **Host folders** (`ProjectFileStorage`) live under `attachments/workspaces/{projectId}/{folder}`. Every path is resolved inside its folder, and a taken name gets ` (2)`. Copies and uploads are capped at 100 MB (task attachments stay at 25 MB).
+- **Google Drive** (`GoogleDriveClient`, REST over the KF-37 `GoogleOAuthClient`):
+  - Scope `https://www.googleapis.com/auth/drive`, so shared files and folders can be read and copies saved.
+  - Calls: `about`, `files.get`, `files.list` children, `alt=media`, `files.export` (Docs to `.docx`, Sheets to `.xlsx`, Slides to `.pptx`, Drawings and `format=pdf` to PDF), and multipart upload.
+  - A 401 refreshes the token once; 429 and 5xx are retried.
+- **SharePoint and OneDrive** (`MicrosoftDriveClient` over the KF-43 `MicrosoftOAuthClient`):
+  - Delegated `Files.ReadWrite.All`, with PKCE.
+  - Calls:
+    - `/me/drive/root` and `/shares/{u!base64url}/driveItem` resolve the folder when the location connects; the drive type picks SharePoint or OneDrive.
+    - `children`, `/content` (and `?format=pdf` for Office types), and `PUT .../content` with `conflictBehavior=rename` (simple upload, up to 250 MB).
+    - `/preview`.
+  - Only `graph.microsoft.com` is called with the token. Rotated refresh tokens are saved unless the location was reconnected meanwhile.
+- **Sign-in round trips** reuse `MailCredentialProtector` with their own state purpose (`KanbanFlow.Files.OAuthState.v1`). The callbacks are `/api/files/oauth/google/callback` and `/api/files/oauth/microsoft/callback`, and they return to `?view=files&files=connected` or `&filesError=`.
+- **Content** (`GET /api/projects/{id}/files/{fileId}/content`): only PDFs and raster images are served as themselves, with `nosniff`. Everything else downloads, and `?format=pdf` returns the provider's PDF form.
+- **REST:**
+  - `/api/projects/{id}/files/locations`: GET and POST; PUT and DELETE by id; `/browse`, `/connect/google` and `/connect/microsoft`.
+  - `/api/projects/{id}/files`: GET; `/gather`, `/refresh`, `/links` and `/upload` (multipart, 100 MB).
+  - Per file: `/copy` (`locationId`, `format`), `/tasks` (`taskId`), `/refresh`, `/content`, `/viewer` and `/pdf`.
+- **MCP:** `ProjectFileMcpTools` holds 13 tools, mirrored in `scripts/project-file-tools.mjs` and forwarded by the stdio wrapper; the `files` guide topic covers them. `upload_project_file` takes base64 up to 20 MB.
 
 ---
 

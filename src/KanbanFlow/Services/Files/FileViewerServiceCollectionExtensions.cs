@@ -17,6 +17,7 @@ public static class FileViewerServiceCollectionExtensions
         services.AddSingleton<IFileSourceResolver, TaskAttachmentFileSourceResolver>();
         services.AddSingleton<IFileSourceResolver, DocAssetFileSourceResolver>();
         services.AddSingleton<IFileSourceResolver, MailAttachmentFileSourceResolver>();
+        services.AddSingleton<IFileSourceResolver, ProjectFileSourceResolver>();
         services.AddSingleton<IFileViewerService, FileViewerService>();
         return services;
     }

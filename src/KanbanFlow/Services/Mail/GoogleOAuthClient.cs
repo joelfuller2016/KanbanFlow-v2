@@ -12,10 +12,10 @@ public sealed class GoogleOAuthException(string error, string message) : Excepti
     public string Error { get; } = error;
 }
 
-/// <summary>The Google OAuth 2.0 web-server flow for Gmail read access (KF-37).</summary>
+/// <summary>The Google OAuth 2.0 web-server flow: Gmail read access (KF-37) and Drive file locations (KF-41).</summary>
 public sealed class GoogleOAuthClient(IHttpClientFactory httpFactory, GoogleMailOptions options)
 {
-    public string BuildAuthorizationUrl(string redirectUri, string state, string? loginHint)
+    public string BuildAuthorizationUrl(string redirectUri, string state, string? loginHint, string? scope = null)
     {
         RequireConfigured();
         var query = new Dictionary<string, string?>
@@ -23,7 +23,7 @@ public sealed class GoogleOAuthClient(IHttpClientFactory httpFactory, GoogleMail
             ["client_id"] = options.ClientId,
             ["redirect_uri"] = redirectUri,
             ["response_type"] = "code",
-            ["scope"] = GoogleMailOptions.GmailReadOnlyScope,
+            ["scope"] = scope ?? GoogleMailOptions.GmailReadOnlyScope,
             // offline + consent: Google returns a refresh token, which sync needs between visits.
             ["access_type"] = "offline",
             ["prompt"] = "consent",

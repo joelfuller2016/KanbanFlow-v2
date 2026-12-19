@@ -28,12 +28,35 @@ public sealed class MailCredentialProtector
     private readonly IDataProtector _imapPasswords;
     private readonly ITimeLimitedDataProtector _state;
 
+    private readonly IDataProtectionProvider _provider;
+
     public MailCredentialProtector(IDataProtectionProvider provider)
     {
         ArgumentNullException.ThrowIfNull(provider);
+        _provider = provider;
         _credentials = provider.CreateProtector("KanbanFlow.Mail.Credentials.v1");
         _imapPasswords = provider.CreateProtector("KanbanFlow.Mail.ImapPasswords.v1");
         _state = provider.CreateProtector("KanbanFlow.Mail.OAuthState.v1").ToTimeLimitedDataProtector();
+    }
+
+    /// <summary>
+    /// Protects another sign-in round trip's state under its own purpose (KF-41 file locations), so a
+    /// state made for one flow cannot be used at another flow's callback.
+    /// </summary>
+    public string ProtectState<T>(T state, string purpose) =>
+        _provider.CreateProtector(purpose).ToTimeLimitedDataProtector().Protect(JsonSerializer.Serialize(state, Json), StateLifetime);
+
+    public T? UnprotectState<T>(string? protectedText, string purpose) where T : class
+    {
+        if (string.IsNullOrWhiteSpace(protectedText)) return null;
+        try
+        {
+            return JsonSerializer.Deserialize<T>(_provider.CreateProtector(purpose).ToTimeLimitedDataProtector().Unprotect(protectedText), Json);
+        }
+        catch (Exception ex) when (ex is CryptographicException or JsonException)
+        {
+            return null;
+        }
     }
 
     public static TimeSpan StateLifetime { get; } = TimeSpan.FromMinutes(15);

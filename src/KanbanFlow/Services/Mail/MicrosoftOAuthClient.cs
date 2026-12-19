@@ -32,7 +32,7 @@ public sealed class MicrosoftOAuthException(string error, string message) : Exce
 /// </summary>
 public sealed class MicrosoftOAuthClient(IHttpClientFactory httpFactory, MicrosoftMailOptions options)
 {
-    public string BuildAuthorizationUrl(string redirectUri, string state, string? loginHint, string codeChallenge)
+    public string BuildAuthorizationUrl(string redirectUri, string state, string? loginHint, string codeChallenge, string? scopes = null)
     {
         RequireConfigured();
         var query = new Dictionary<string, string?>
@@ -41,7 +41,7 @@ public sealed class MicrosoftOAuthClient(IHttpClientFactory httpFactory, Microso
             ["response_type"] = "code",
             ["redirect_uri"] = redirectUri,
             ["response_mode"] = "query",
-            ["scope"] = MicrosoftMailOptions.Scopes,
+            ["scope"] = scopes ?? MicrosoftMailOptions.Scopes,
             ["state"] = state,
             // The person picks the mailbox; the hint pre-fills the account's address.
             ["prompt"] = "select_account",
