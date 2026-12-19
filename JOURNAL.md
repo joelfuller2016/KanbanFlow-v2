@@ -53,6 +53,19 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+- 2026-12-19 15:18Z — **KF-42 (file viewers) is open as draft PR #659, built on #658.**
+  - **Head:** `4f096fd` on `feat/kf-42-file-viewers`. A helper built it on master; the lead moved it onto KF-39.
+  - **What it adds:**
+    - One `FileViewer` for task attachments, the task folder and docs assets: PDF.js 6.5.438, docx-preview 0.4.1, SheetJS CE 0.20.3, Markdig, viewer.js 1.15.2, highlight.js 11.13.0 and DOMPurify 3.5.1, served from `wwwroot/lib`.
+    - PowerPoint as PDF through LibreOffice when `soffice` is found.
+    - Email attachments of the Communication view (`MailAttachmentFileSourceResolver`), which never open as a page of this origin.
+  - **Gate at `4f096fd`:**
+    - Build with warnings as errors: 0 warnings.
+    - `dotnet test`: 2756/2756.
+    - `npm run test:scripts`: 651 pass. The 32 others are all in `trial-report.test.mjs`, as on master here.
+    - `npm run test:ui`: 74/74.
+  - **Not verified:** a real LibreOffice, which is not installed here.
+  - **Next:** KF-41 (Files workspace) on KF-42.
 - 2026-12-19 15:05Z — **KF-39 (people and companies) is open as draft PR #658, built on #657.**
   - **Head:** `084954d` on `feat/kf-39-people-companies`. A helper built the feature on KF-37; the lead moved it onto KF-43 and connected it to KF-38 and KF-40:
     - new mail with a tied person or company becomes a Suggested link with source `Tie`
