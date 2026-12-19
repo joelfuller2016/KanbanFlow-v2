@@ -30,8 +30,12 @@ export async function verifyProjectMailAi(page, api) {
 
     await page.goto(`${origin}/project/${project.id}?view=comms`);
     await page.getByTestId("comms-view").waitFor({ state: "visible", timeout: 15000 });
-    await page.getByTestId("comms-row").first().click();
-    await page.getByTestId("comms-ai").waitFor({ state: "visible" });
+    // The page is drawn before Blazor connects, and a click before that is lost: select until the reader opens.
+    for (let attempt = 1; !(await page.getByTestId("comms-ai").isVisible()); attempt++) {
+      if (attempt > 10) throw new Error("The reader never opened the email.");
+      await page.getByTestId("comms-row").first().click();
+      await page.getByTestId("comms-ai").waitFor({ state: "visible", timeout: 1500 }).catch(() => {});
+    }
     await page.getByTestId("comms-ai-read").click();
     await page.getByTestId("comms-ai-error").waitFor({ state: "visible", timeout: 30000 });
     assert.match(await page.getByTestId("comms-ai-error").innerText(), /did not finish/);
