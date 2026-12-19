@@ -77,6 +77,9 @@ public sealed class MicrosoftSyncProvider(
         var savedLinks = state.Since == since ? state.DeltaLinks ?? [] : [];
         var (known, held) = await MailSyncKit.HeldAsync(dbFactory, account.Id, ct);
         var alsoLabeled = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        // Stored mail the delta returns again (its categories changed, say), and the labels of the synced folders.
+        var recategorized = new Dictionary<string, IReadOnlyCollection<string>>(StringComparer.Ordinal);
+        var folderLabels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         int listed = 0, downloaded = 0, alreadyStored = 0, gone = 0, skipped = 0, unreadable = 0;
         var incremental = true;
@@ -84,6 +87,8 @@ public sealed class MicrosoftSyncProvider(
         foreach (var (folderName, label) in Folders)
         {
             var folder = await Request(() => graph.GetFolderAsync(folderName, ct), ct);
+            folderLabels.Add(label);
+            folderLabels.Add(folder.DisplayName);
             var (entries, deltaLink, fromSaved) = await ListChangesAsync(graph, folderName, savedLinks.GetValueOrDefault(folderName), ct);
             incremental &= fromSaved;
             // An entry that left the folder stays stored: sync never removes mail.
@@ -99,6 +104,8 @@ public sealed class MicrosoftSyncProvider(
                     // record; that record also takes this folder's labels, so label rules see both.
                     if (!known.Contains(message.Id) && messageId is not null)
                         AddLabels(alsoLabeled, messageId, [label, folder.DisplayName, .. message.Categories]);
+                    // The delta returns stored mail again when it changed: its categories follow Outlook.
+                    if (known.Contains(message.Id)) recategorized[message.Id] = message.Categories.ToList();
                     alreadyStored++;
                     continue;
                 }
@@ -140,10 +147,12 @@ public sealed class MicrosoftSyncProvider(
 
         if (alsoLabeled.Count > 0)
             await importer.AddSourceLabelsAsync(account.Id, alsoLabeled.ToDictionary(p => p.Key, p => (IReadOnlyCollection<string>)p.Value), ct);
+        var categoriesChanged = recategorized.Count == 0 ? 0 : await importer.ReplaceSourceCategoriesAsync(account.Id, recategorized, folderLabels, ct);
 
         // Checkpoint only now that every download succeeded.
         var newState = JsonSerializer.Serialize(new MicrosoftSyncState(since, newLinks), Json);
         var summary = MailSyncKit.Summary(incremental, downloaded, alreadyStored, gone, skipped, unreadable, "Microsoft 365");
+        if (categoriesChanged > 0) summary = summary.TrimEnd('.') + $", categories changed on {categoriesChanged}.";
         return new MailSyncOutcome(listed, downloaded, alreadyStored, gone, skipped + unreadable, incremental, newState, summary);
     }
 
