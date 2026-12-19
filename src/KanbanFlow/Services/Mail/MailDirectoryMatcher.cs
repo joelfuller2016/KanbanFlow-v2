@@ -138,6 +138,8 @@ public sealed partial class MailDirectoryMatcher(
                 filled++;
             }
         }
+        // Notices waiting for a person of a name the AI has now added are resolved, as the rules' matching does.
+        await MailDirectoryStore.ResolveNoticesAsync(db, counts.NewNameKeys, Now, ct);
         await transaction.CommitAsync(ct);
         return filled + counts.PeopleCreated;
 
@@ -160,7 +162,10 @@ public sealed partial class MailDirectoryMatcher(
     internal async Task<int> SuggestForTiedProjectsAsync(int messageId, CancellationToken ct)
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct);
-        var conversationId = await db.MailMessages.AsNoTracking().Where(m => m.Id == messageId).Select(m => m.ConversationId).FirstOrDefaultAsync(ct);
+        var stored = await db.MailMessages.AsNoTracking().Where(m => m.Id == messageId).Select(m => new { m.ConversationId, m.ImportedAt })
+            .FirstOrDefaultAsync(ct);
+        if (stored is null) return 0;
+        var conversationId = stored.ConversationId;
         var people = await db.MessageParticipants.AsNoTracking().Where(p => p.MailMessageId == messageId && p.PersonId != null)
             .Select(p => new { PersonId = p.PersonId!.Value, PersonName = p.Person!.Name, p.Person.CompanyId,
                 CompanyName = p.Person.Company != null ? p.Person.Company.Name : null })
@@ -168,8 +173,11 @@ public sealed partial class MailDirectoryMatcher(
         if (people.Count == 0) return 0;
         var personIds = people.Select(p => p.PersonId).Distinct().ToList();
         var companyIds = people.Select(p => p.CompanyId).OfType<int>().Distinct().ToList();
+        // Only ties made before the email was first stored: mail stored before a tie stays as it was, even when
+        // another account's copy of it arrives later.
         var ties = await db.ProjectTies.AsNoTracking()
-            .Where(t => (t.PersonId != null && personIds.Contains(t.PersonId.Value)) || (t.CompanyId != null && companyIds.Contains(t.CompanyId.Value)))
+            .Where(t => ((t.PersonId != null && personIds.Contains(t.PersonId.Value)) || (t.CompanyId != null && companyIds.Contains(t.CompanyId.Value)))
+                && t.CreatedAt <= stored.ImportedAt)
             .OrderBy(t => t.Id).ToListAsync(ct);
         var now = Now;
         var added = 0;
