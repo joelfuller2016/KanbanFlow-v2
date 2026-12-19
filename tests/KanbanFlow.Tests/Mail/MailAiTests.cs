@@ -130,6 +130,61 @@ public sealed class MailAiTests
     }
 
     [Fact]
+    public async Task AFailedConversationSummary_IsRetriedWhenDue_WithoutReadingItsEmailsAgain()
+    {
+        using var s = await Setup.CreateAsync();
+        var email = await s.ImportAsync(date: s.Clock.GetUtcNow().AddDays(-1));
+        var summaryUp = false;
+        s.Llm.Responder = messages => FakeLlmClient.IsConversation(messages)
+            ? summaryUp
+                ? LlmResult.Success("{\"summary\":\"A request to copy the rules.\",\"openQuestions\":[],\"decisions\":[]}", "test-model")
+                : LlmResult.Success("not json", "test-model")
+            : LlmResult.Success(s.Reply(), "test-model");
+
+        await s.Ai.ReadPendingAsync();
+        var conversationId = email.ConversationId!.Value;
+        Assert.Equal("Failed", (await s.Ai.GetConversationInsightAsync(conversationId))!.Status);
+        var emailCalls = s.Llm.Calls.Count(c => !FakeLlmClient.IsConversation(c));
+
+        // Before the wait is over nothing is retried; after it, the summary is, and the email is not read again.
+        summaryUp = true;
+        await s.Ai.ReadPendingAsync();
+        Assert.Equal("Failed", (await s.Ai.GetConversationInsightAsync(conversationId))!.Status);
+        s.Clock.Advance(TimeSpan.FromHours(2));
+        await s.Ai.ReadPendingAsync();
+
+        var insight = await s.Ai.GetConversationInsightAsync(conversationId);
+        Assert.Equal(("Done", "A request to copy the rules."), (insight!.Status, insight.Summary));
+        Assert.Equal(emailCalls, s.Llm.Calls.Count(c => !FakeLlmClient.IsConversation(c)));
+    }
+
+    [Fact]
+    public async Task AnAnswerWrittenAfterAQuotedQuestion_ReachesTheModel()
+    {
+        using var s = await Setup.CreateAsync();
+        await s.Kit.ImportAsync(s.Account, SampleMail.Build("Jordan Ellis <jordan.ellis@example.edu>", Me, "Re: Budget",
+            "Answers below.\n\nOn Mon, Dec 14, 2026 at 9:00 AM Sam Patel <sam.patel@example.edu> wrote:\n> Can we approve the budget?\n\nApproved; ship Friday.\n",
+            date: s.Clock.GetUtcNow().AddDays(-1)));
+        s.Answer(s.Reply());
+
+        await s.Ai.ReadPendingAsync();
+
+        var userPrompt = s.Llm.Calls.First(c => !FakeLlmClient.IsConversation(c))[1].Text!;
+        Assert.Contains("Answers below.", userPrompt);
+        Assert.Contains("Approved; ship Friday.", userPrompt);
+        Assert.DoesNotContain("Can we approve the budget?", userPrompt);
+        Assert.DoesNotContain("wrote:", userPrompt);
+    }
+
+    [Theory]
+    [InlineData("Answers below.\n> Can we approve?\nApproved.\n> And the date?\nFriday.", "Answers below.\nApproved.\nFriday.")]
+    [InlineData("Sounds good.\n\n-----Original Message-----\nFrom: Sam\nSent: Monday\n\nCan we approve?", "Sounds good.")]
+    [InlineData("Sounds good.\n\nFrom: Sam Patel\nSent: Monday\nSubject: Budget\n\nCan we approve?", "Sounds good.")]
+    [InlineData("> only quoted\n> nothing new", "> only quoted\n> nothing new")]
+    public void WithoutQuotedText_KeepsTheEmailsOwnText(string body, string expected) =>
+        Assert.Equal(expected, MailMessageParser.WithoutQuotedText(body));
+
+    [Fact]
     public async Task ABadReplyIsRepairedOnceAndTwoBadRepliesFailAndWaitToRetry()
     {
         using var s = await Setup.CreateAsync();
