@@ -1,3 +1,4 @@
+using System.Text;
 using KanbanFlow.Models.Mail;
 using KanbanFlow.Services.Mail;
 using Microsoft.EntityFrameworkCore;
@@ -135,6 +136,26 @@ public sealed class MailDirectoryMatchingTests
         Assert.Equal("Person", after.Match);
         Assert.Equal("Morgan Diaz", after.Person!.Name);
         Assert.Empty((await kit.Directory.GetSuggestionsAsync()).Notices);
+    }
+
+    [Fact]
+    public async Task ABccRecipientOfSentMail_IsAParticipant_AndTheirMailIsOnTheirTimeline()
+    {
+        using var kit = new MailTestKit();
+        var account = await kit.CreateAccountAsync(Me);
+        var raw = Encoding.UTF8.GetString(SampleMail.Build(Me, "jordan.ellis@example.edu", "Budget", "The budget is attached."));
+        var sent = await kit.ImportAsync(account, Encoding.UTF8.GetBytes("Bcc: Sam Patel <sam.patel@example.edu>\r\n" + raw));
+
+        var participants = Assert.Single(await kit.Directory.ListParticipantsAsync([sent.MessageId])).Participants;
+
+        var bcc = Assert.Single(participants, p => p.Role == "Bcc");
+        Assert.Equal("sam.patel@example.edu", bcc.Address);
+        var sam = (await kit.Directory.ListPeopleAsync(new PersonQuery(Search: "sam.patel"))).Items.Single();
+        Assert.Equal(1, (await kit.Directory.GetPersonAsync(sam.Id)).MessageCount);
+
+        // The stored-mail pass adds it to mail matched before too, once.
+        await kit.Matcher.MatchStoredMailAsync();
+        Assert.Single((await kit.Directory.ListParticipantsAsync([sent.MessageId]))[0].Participants, p => p.Role == "Bcc");
     }
 
     [Fact]

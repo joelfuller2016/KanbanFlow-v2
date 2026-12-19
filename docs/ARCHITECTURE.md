@@ -689,7 +689,7 @@ Every sender and recipient of stored mail is matched to a person and, by work do
   - Additive: `MailDirectorySchema.EnsureTables`, the EF-generated DDL with `IF NOT EXISTS`, run after `MailSchema`. `MailDirectorySchemaTests` checks that the two still match.
   - `Companies`: name, aliases and domains, each kept as text plus a `|key|` column for matching in SQL. A domain belongs to one company (checked by the service) and covers its subdomains.
   - `People`: name, title, aliases and company. `PersonAddresses`: one row per address, unique, with where its owner came from (`Mail`, or `User` after a merge, split or edit).
-  - `MessageParticipants`: each email's From, To and Cc, with the person. For a notice sent for someone, the row keeps the notification address with the person behind it (`Name`, `Via`); `IsAutomated` marks no-reply and notification addresses.
+  - `MessageParticipants`: each email's From, To, Cc and Bcc (from the stored participants key, as sent mail keeps its Bcc header), with the person. For a notice sent for someone, the row keeps the notification address with the person behind it (`Name`, `Via`); `IsAutomated` marks no-reply and notification addresses.
   - `ProjectTies`: a person or a company tied to a project (a check constraint allows exactly one).
   - `Status` is `Suggested` (made by sync) or `Confirmed`. `NameSetByUser`, `TitleSetByUser` and `CompanySetByUser` mark values a person saved; `NameMadeFromAddress` marks a placeholder name.
 - **Matching:** `MailDirectoryMatcher`, ported from video-review's `match_roster` (an id only when exactly one candidate fits) and job-email-tracker's domain-to-company rule.
