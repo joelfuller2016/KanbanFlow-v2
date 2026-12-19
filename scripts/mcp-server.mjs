@@ -5,6 +5,7 @@ import { workspaceReadTools, workspaceWriteTools, workspaceWriteActions } from "
 import { workflowTools } from "./workflow-tools.mjs";
 import { mailTools, mailToolNames } from "./mail-tools.mjs";
 import { directoryTools, directoryToolNames } from "./directory-tools.mjs";
+import { fileViewerTools, fileViewerToolNames } from "./file-viewer-tools.mjs";
 
 const apiBaseUrl = (process.env.KANBANFLOW_API_URL || "http://127.0.0.1:5123").replace(/\/$/, "");
 const defaultRestTimeoutMs = 10000;
@@ -54,7 +55,7 @@ const inFlightRequestIds = new Set();
 // call. Construction and record() are both non-throwing by contract in usage-log.mjs.
 const usageLogger = createUsageLogger();
 
-const AVAILABLE_GUIDE_TOPICS = ["all", "app", "planning", "tasks", "rules", "board", "wiki", "sync", "mail", "people", "workspaces", "workflows", "ideas", "memory"];
+const AVAILABLE_GUIDE_TOPICS = ["all", "app", "planning", "tasks", "rules", "board", "wiki", "files", "sync", "mail", "people", "workspaces", "workflows", "ideas", "memory"];
 
 const SERVER_INSTRUCTIONS = `KanbanFlow is a shared human + AI visual project board, documentation wiki, idea workspace, workflow manager, and knowledge-graph memory server backed by SQLite + EF Core.
 
@@ -63,7 +64,7 @@ const SERVER_INSTRUCTIONS = `KanbanFlow is a shared human + AI visual project bo
 - Call \`get_project_context(projectId)\` before planning or making board edits: it loads project docs summary, ordered features, tasks, and current project memory nodes (paginate \`memoryNextCursor\` if \`memoryTruncated\` is true).
 - Query & Fleet coordination: use \`query_tasks(...)\` to filter tasks across ALL projects or one project by \`assignee\`, \`claimedBy\`, \`worker\`, \`status\`, \`priority\`, \`externalNumber\`, \`isBlocked\`, or \`q\`, and use \`get_active_work(projectId?, worker?)\` to see who (person or AI session) is actively working on or assigned to every task.
 - Use \`get_next_tasks\`, \`list_project_docs\`, \`list_workspaces\`, \`list_requests\`, and \`list_ideas\` for deeper domain views.
-- Built-in Documentation Section: call \`get_kanbanflow_guide(topic?)\` for \`app\`, \`planning\`, \`tasks\`, \`rules\`, \`board\`, \`wiki\`, \`sync\`, \`mail\`, \`people\`, \`workspaces\`, \`workflows\`, \`ideas\`, or \`memory\`, OR read MCP resources \`kanbanflow://docs/app\`, \`kanbanflow://docs/tasks\`, \`kanbanflow://docs/planning\`, \`kanbanflow://guide\`, and \`kanbanflow://guide/{topic}\`.
+- Built-in Documentation Section: call \`get_kanbanflow_guide(topic?)\` for \`app\`, \`planning\`, \`tasks\`, \`rules\`, \`board\`, \`wiki\`, \`files\`, \`sync\`, \`mail\`, \`people\`, \`workspaces\`, \`workflows\`, \`ideas\`, or \`memory\`, OR read MCP resources \`kanbanflow://docs/app\`, \`kanbanflow://docs/tasks\`, \`kanbanflow://docs/planning\`, \`kanbanflow://guide\`, and \`kanbanflow://guide/{topic}\`.
 
 2. ATTRIBUTION, ENUMS & OPERATING RULES
 - Always pass \`actor\` on every mutation and comment (use the human owner's name, e.g. "Alex Rivera", when acting on their behalf — never label actions as AI).
@@ -88,6 +89,7 @@ const SERVER_INSTRUCTIONS = `KanbanFlow is a shared human + AI visual project bo
 - Folders (\`isFolder: true\`), nested sub-folders, pages (\`isFolder: false\`), and child sub-pages use \`parentDocumentId\` (\`clearParent: true\` returns to root; self/descendant cycles are rejected; deleting a parent deletes its whole subtree leaf-first).
 - Format wiki docs in outline style: top-level bold bullet points (\`- **Topic**\`) with indented explanations underneath (\`  - Explanation...\`).
 - Links must resolve inside KanbanFlow: internal pages use \`/project/{projectId}?view=docs&doc={docId}\`, same-page anchors use GitHub-style \`#heading-slug\`, and local assets under \`LocalDocsRootPath\` use \`/api/projects/{projectId}/docs/assets/{encodedRelPath}\`.
+- File viewer: task attachments, email attachments and uploaded docs assets open inside KanbanFlow (PDF, Word, spreadsheets and CSV, Markdown, images, text and code; presentations as PDF when LibreOffice is installed). Use \`get_file_viewer(attachmentId | projectId + assetPath)\`, \`convert_file_to_pdf\`, and \`get_file_viewer_capabilities\` (see \`get_kanbanflow_guide("files")\`).
 
 5. EXTERNAL SYNC (AZURE DEVOPS / GITHUB)
 - \`sync_project(projectId, actor?)\` pulls work items, attachments, images, and history according to Project Settings. Sync is read-only inbound unless outbound sync is explicitly implemented and requested; local tasks without an external link are never pushed outbound.
@@ -186,6 +188,11 @@ const GUIDE_SECTIONS = {
   - Author wiki docs in scannable outline format: bold outline bullets (\`- **Topic**\`) with indented explanations (\`  - Explanation...\`).
   - Use \`/project/{projectId}?view=docs&doc={docId}\`, \`#heading-slug\`, or \`/api/projects/{projectId}/docs/assets/{encodedRelPath}\`. Never leave raw relative paths or \`file:///\` links.`,
 
+  files: `## File Viewer (Attachments, Task Folders & Docs Assets)
+- **Viewers:** PDF in the prebuilt PDF.js viewer, Word \`.docx\` (docx-preview), Excel/OpenDocument/CSV (SheetJS, sanitized with DOMPurify), Markdown (Markdig with the description sanitizer), images (viewer.js), text and code (highlight.js) and video. Presentations (\`.pptx\`, \`.ppt\`, \`.ppsx\`, \`.pps\`, \`.odp\`) show as PDF only when LibreOffice (\`soffice\`) is installed on the server; otherwise they offer a download, like every type without a viewer.
+- **Tools:** \`get_file_viewer_capabilities\` -> viewers, extensions, every library with its pinned version and license, the large-file warning size and whether LibreOffice is available. \`get_file_viewer(attachmentId)\`, \`get_file_viewer(mailAttachmentId)\` (an email attachment) or \`get_file_viewer(projectId, assetPath)\` -> \`viewer\`, \`language\`, \`largeFile\`, \`contentUrl\`, \`downloadUrl\`, \`pdfUrl\`. \`convert_file_to_pdf\` -> the cached PDF form (\`pdfUrl\`) of a PDF or presentation.
+- **REST:** \`GET /api/file-viewer\`, \`GET /api/attachments/{id}/viewer\`, \`GET /api/attachments/{id}/pdf\`, \`GET /api/projects/{id}/docs/asset-viewer/{path}\`, \`GET /api/projects/{id}/docs/asset-pdf/{path}\`, \`GET /api/mail/attachments/{id}/viewer\` and \`/pdf\`. The bytes come from the same-origin \`/api/attachments/{id}\` and \`/api/projects/{id}/docs/assets/{path}\` routes.`,
+
   sync: `## External Work Tracker Synchronization (\`sync_project\`)
 - Call \`sync_project(projectId, actor?)\` to pull Azure DevOps / GitHub items, attachments, images, and history according to Project Settings.
 - Sync is strictly inbound unless outbound sync is explicitly requested and built; locally created tasks without an external link are never touched or pushed outbound.`,
@@ -230,7 +237,7 @@ function getGuideContent(rawTopic) {
     : "all";
 
   if (normalized === "all") {
-    const sections = ["app", "planning", "tasks", "rules", "board", "wiki", "sync", "mail", "people", "workspaces", "workflows", "ideas", "memory"]
+    const sections = ["app", "planning", "tasks", "rules", "board", "wiki", "files", "sync", "mail", "people", "workspaces", "workflows", "ideas", "memory"]
       .map(key => GUIDE_SECTIONS[key]);
     return {
       topic: "all",
@@ -262,6 +269,7 @@ const tools = [
   ...workflowTools,
   ...mailTools,
   ...directoryTools,
+  ...fileViewerTools,
   {
     name: "list_projects",
     description: "List all projects with feature and task counts. Optionally filter by company name (case-insensitive).",
@@ -1177,11 +1185,11 @@ const tools = [
   },
   {
     name: "get_kanbanflow_guide",
-    description: "Read the complete KanbanFlow MCP onboarding guide and documentation, or pass a focused topic (all, app, planning, tasks, rules, board, wiki, sync, workspaces, workflows, ideas, memory).",
+    description: "Read the complete KanbanFlow MCP onboarding guide and documentation, or pass a focused topic (all, app, planning, tasks, rules, board, wiki, files, sync, workspaces, workflows, ideas, memory).",
     inputSchema: {
       type: "object",
       properties: {
-        topic: { type: "string", description: "Optional topic filter: all | app | planning | tasks | rules | board | wiki | sync | workspaces | workflows | ideas | memory (defaults to 'all')." }
+        topic: { type: "string", description: "Optional topic filter: all | app | planning | tasks | rules | board | wiki | files | sync | workspaces | workflows | ideas | memory (defaults to 'all')." }
       }
     }
   },
@@ -1549,7 +1557,7 @@ async function handleMessage(message) {
           uriTemplate: "kanbanflow://guide/{topic}",
           name: "kanbanflow_guide_topic",
           title: "KanbanFlow MCP Topic Guide",
-          description: "Focused KanbanFlow MCP guide section: app, planning, tasks, rules, board, wiki, sync, workspaces, workflows, ideas, or memory.",
+          description: "Focused KanbanFlow MCP guide section: app, planning, tasks, rules, board, wiki, files, sync, workspaces, workflows, ideas, or memory.",
           mimeType: "text/markdown"
         }
       ]
@@ -1697,8 +1705,8 @@ function isPlainObject(value) {
 }
 
 async function callTool(toolName, args) {
-  // Project mail (KF-37) and people and companies (KF-39) run in the native MCP server; forward them unchanged.
-  if (mailToolNames.has(toolName) || directoryToolNames.has(toolName)) return nativeMcpToolCall(toolName, args);
+  // Project mail (KF-37), people and companies (KF-39) and the file viewer (KF-42) run in the native MCP server; forward them unchanged.
+  if (mailToolNames.has(toolName) || directoryToolNames.has(toolName) || fileViewerToolNames.has(toolName)) return nativeMcpToolCall(toolName, args);
   switch (toolName) {
     case "list_requests":
     case "get_request_context":

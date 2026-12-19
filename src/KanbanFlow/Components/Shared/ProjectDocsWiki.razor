@@ -594,6 +594,16 @@
                                                     Markdown: <code>@markdownSnippet</code>
                                                 </div>
                                             </div>
+                                            @if (FileViewerCatalog.CanView(asset.RelativePath, asset.ContentType))
+                                            {
+                                                <button type="button"
+                                                        class="btn btn-sm btn-outline-primary flex-shrink-0"
+                                                        aria-label="@($"View asset {asset.RelativePath}")"
+                                                        data-testid="@($"wiki-asset-view-{idx}")"
+                                                        @onclick="() => OpenAssetViewer(asset.RelativePath)">
+                                                    View
+                                                </button>
+                                            }
                                             <button type="button"
                                                     class="btn btn-sm btn-outline-danger flex-shrink-0"
                                                     disabled="@(saving || uploadingAsset)"
@@ -612,6 +622,9 @@
             </article>
         }
     </section>
+
+    @* One file viewer for uploaded docs assets (KF-42), shared with task attachments. *@
+    <FileViewer Source="assetViewerSource" FileName="@assetViewerName" OnClose="CloseAssetViewer" />
 
     <datalist id="wiki-category-presets">
         <option value="Links" />
@@ -682,6 +695,20 @@
     private string? assetFolderInput;
     private bool uploadingAsset;
     private IReadOnlyList<ProjectDocAssetInfo> managedAssets = [];
+    private FileViewerSource? assetViewerSource;
+    private string? assetViewerName;
+
+    private void OpenAssetViewer(string relativePath)
+    {
+        assetViewerName = Path.GetFileName(relativePath);
+        assetViewerSource = FileViewerSource.DocAsset(Project.Id, relativePath);
+    }
+
+    private void CloseAssetViewer()
+    {
+        assetViewerSource = null;
+        assetViewerName = null;
+    }
 
     private ProjectDocAssetStorage? ManagedAssetStorage =>
         Services.GetService(typeof(ProjectDocAssetStorage)) as ProjectDocAssetStorage;
@@ -737,6 +764,7 @@
             statusMessage = null;
             statusIsError = false;
             expandedFolderIds.Clear();
+            CloseAssetViewer();
             RefreshManagedAssets();
         }
 

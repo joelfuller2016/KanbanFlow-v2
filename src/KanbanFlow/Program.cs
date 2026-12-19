@@ -6,6 +6,7 @@ using KanbanFlow.Data;
 using KanbanFlow.Services;
 using KanbanFlow.Services.Exports;
 using KanbanFlow.Services.ExternalSync;
+using KanbanFlow.Services.Files;
 using KanbanFlow.Services.IdeaWorkspaces;
 using KanbanFlow.Services.Mail;
 using KanbanFlow.Services.Workflows;
@@ -76,6 +77,9 @@ var attachmentsRoot = Path.Combine(
     "attachments");
 builder.Services.AddSingleton(new TaskAttachmentStorage(attachmentsRoot));
 builder.Services.AddSingleton(new ProjectDocAssetStorage(attachmentsRoot));
+// File viewer (KF-42): one viewer for task attachments, task folders and docs assets. Libraries are
+// served from wwwroot/lib; PowerPoint converts to PDF only when LibreOffice (soffice) is installed.
+builder.Services.AddFileViewer(FileViewerOptions.FromConfiguration(builder.Configuration, attachmentsRoot));
 builder.Services.AddScoped<ITaskResourceService, TaskResourceService>();
 builder.Services.AddScoped<IExternalTrackerClient, AzureDevOpsTrackerClient>();
 builder.Services.AddScoped<IExternalTrackerClient, GitHubTrackerClient>();
@@ -297,6 +301,7 @@ app.MapGet("/openapi.json", (HttpContext ctx) =>
 });
 
 app.MapApiEndpoints();
+app.MapFileViewerEndpoints();
 app.MapIdeaWorkspaceEndpoints();
 app.MapWorkflowEndpoints();
 app.MapAdminEndpoints();

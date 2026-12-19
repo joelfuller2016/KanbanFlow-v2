@@ -735,6 +735,16 @@
                                                         else
                                                         {
                                                             <span class="text-muted flex-shrink-0">@FormatFileSize(att.SizeBytes)</span>
+                                                            @if (FileViewerCatalog.CanView(att.FileName, att.ContentType))
+                                                            {
+                                                                <button type="button"
+                                                                        class="btn btn-link btn-sm p-0 text-decoration-none flex-shrink-0"
+                                                                        data-testid="task-inherited-attachment-view-@att.Id"
+                                                                        aria-label="@($"View {att.FileName}")"
+                                                                        @onclick="() => OpenFileViewer(att)">
+                                                                    View
+                                                                </button>
+                                                            }
                                                             @if (KanbanFlow.Services.ExternalSync.TaskAttachmentStorage.IsSafeInlineContentType(att.ContentType))
                                                             {
                                                                 <a href="@url" target="_blank" rel="noopener noreferrer" class="link-primary text-decoration-none flex-shrink-0">Open</a>
@@ -1009,6 +1019,10 @@
             </div>
         </div>
     }
+
+    @* One file viewer for this panel's attachments (KF-42). It sits inside the panel so the panel's
+       focus trap contains it; its own trap stops Tab and Escape from reaching the panel's. *@
+    <FileViewer Source="fileViewerSource" FileName="@fileViewerName" OnClose="CloseFileViewer" />
 </div>
 
 @* Backdrop *@
@@ -1039,6 +1053,8 @@
 
     private ElementReference panelRoot;
     private ElementReference folderTreeElement;
+    private FileViewerSource? fileViewerSource;
+    private string? fileViewerName;
     private bool wasOpen;
     private bool fullPage;
     private DotNetObjectReference<TaskDetailPanel>? _selfRef;
@@ -1153,6 +1169,9 @@
 
         var taskId = IsOpen ? Task?.Id : null;
         var taskChanged = taskId != loadedCommentsTaskId;
+
+        if (freshOpen || taskChanged || !IsOpen)
+            CloseFileViewer();
 
         if (freshOpen || taskChanged)
         {
@@ -2627,6 +2646,16 @@
                 @if (!isLink)
                 {
                     <span class="text-muted flex-shrink-0">@FormatFileSize(att.SizeBytes)</span>
+                    @if (FileViewerCatalog.CanView(att.FileName, att.ContentType))
+                    {
+                        <button type="button"
+                                class="btn btn-link btn-sm p-0 text-decoration-none flex-shrink-0"
+                                data-testid="task-attachment-view-@att.Id"
+                                aria-label="@($"View {att.FileName}")"
+                                @onclick="() => OpenFileViewer(att)">
+                            View
+                        </button>
+                    }
                     @if (KanbanFlow.Services.ExternalSync.TaskAttachmentStorage.IsSafeInlineContentType(att.ContentType))
                     {
                         <a href="@url" target="_blank" rel="noopener noreferrer" class="link-primary text-decoration-none flex-shrink-0">Open</a>
@@ -3529,6 +3558,18 @@
         .OrderByDescending(comment => comment.CreatedAt)
         .ThenByDescending(comment => comment.Id)
         .FirstOrDefault();
+
+    private void OpenFileViewer(TaskAttachment attachment)
+    {
+        fileViewerName = attachment.FileName;
+        fileViewerSource = FileViewerSource.Attachment(attachment.Id);
+    }
+
+    private void CloseFileViewer()
+    {
+        fileViewerSource = null;
+        fileViewerName = null;
+    }
 
     private static string FormatFileSize(long bytes)
     {
