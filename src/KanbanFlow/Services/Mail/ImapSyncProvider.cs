@@ -37,6 +37,7 @@ public sealed class ImapSyncProvider(
         var state = ReadState(account.SyncState);
         var savedFolders = state.Scope == scope ? state.Folders ?? [] : [];
         var (known, held) = await MailSyncKit.HeldAsync(dbFactory, account.Id, ct);
+        var alsoLabeled = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
 
         int listed = 0, downloaded = 0, alreadyStored = 0, gone = 0, skipped = 0, unreadable = 0;
         var incremental = true;
@@ -62,10 +63,17 @@ public sealed class ImapSyncProvider(
             {
                 ct.ThrowIfCancellationRequested();
                 lastUid = Math.Max(lastUid, message.Uid);
-                var providerId = ProviderMessageId(folder.Role, open.UidValidity, message.Uid);
+                var providerId = ProviderMessageId(settings.Host, open.FullName, open.UidValidity, message.Uid);
                 var messageId = MailSyncKit.NormalizeMessageId(message.MessageId);
                 if (known.Contains(providerId) || (messageId is not null && held.Contains(messageId)))
                 {
+                    // The same email in INBOX and Sent keeps one record, which takes both folders' labels.
+                    if (!known.Contains(providerId) && messageId is not null)
+                    {
+                        if (!alsoLabeled.TryGetValue(messageId, out var set))
+                            alsoLabeled[messageId] = set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        set.UnionWith(labels);
+                    }
                     alreadyStored++;
                     continue;
                 }
@@ -99,15 +107,22 @@ public sealed class ImapSyncProvider(
             newFolders[folder.Role] = new ImapFolderState(open.FullName, open.UidValidity, lastUid);
         }
 
+        if (alsoLabeled.Count > 0)
+            await importer.AddSourceLabelsAsync(account.Id, alsoLabeled.ToDictionary(p => p.Key, p => (IReadOnlyCollection<string>)p.Value), ct);
+
         // Checkpoint only now that every download succeeded.
         var newState = JsonSerializer.Serialize(new ImapSyncState(scope, newFolders), Json);
         var summary = MailSyncKit.Summary(incremental, downloaded, alreadyStored, gone, skipped, unreadable, "the mailbox");
         return new MailSyncOutcome(listed, downloaded, alreadyStored, gone, skipped + unreadable, incremental, newState, summary);
     }
 
-    /// <summary>The account's id for one message: its folder role, the folder's UIDVALIDITY and its UID.</summary>
-    internal static string ProviderMessageId(string role, uint uidValidity, uint uid) =>
-        string.Create(CultureInfo.InvariantCulture, $"{role}/{uidValidity}/{uid}");
+    /// <summary>
+    /// The account's id for one message: the server, the folder's full name, its UIDVALIDITY and the UID.
+    /// IMAP promises a UID only within one named mailbox on one server (RFC 3501, 2.3.1.1), so a moved
+    /// account or a different Sent folder never reuses another mailbox's ids.
+    /// </summary>
+    internal static string ProviderMessageId(string host, string folder, uint uidValidity, uint uid) =>
+        string.Create(CultureInfo.InvariantCulture, $"{host.ToLowerInvariant()}/{folder}/{uidValidity}/{uid}");
 
     /// <summary>
     /// The conversation an IMAP email belongs to, which IMAP does not say (ported from job-email-tracker's

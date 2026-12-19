@@ -9,23 +9,23 @@ public sealed partial class MailDirectoryService
     /// <summary>How many people and companies the project directory lists; the totals count them all.</summary>
     public const int ProjectDirectoryLimit = 100;
 
-    public async Task<ProjectDirectoryView> GetProjectDirectoryAsync(int projectId, CancellationToken ct = default)
+    public async Task<ProjectDirectoryView> GetProjectDirectoryAsync(int projectId, CancellationToken ct = default, string? scope = null)
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var project = await db.Projects.AsNoTracking().Where(p => p.Id == projectId).Select(p => new { p.Id, p.Name, p.Company })
             .FirstOrDefaultAsync(ct) ?? throw new ProjectNotFoundException(projectId);
         var company = await MatchProjectCompanyAsync(db, project.Company, ct);
         var ties = await TiesAsync(db, projectId, ct);
-        var scope = await ProjectMessageIdsAsync(db, projectId, ct);
+        var inScope = await ProjectMessageIdsAsync(db, projectId, ct, scope);
 
         var personRows = await (from p in db.MessageParticipants.AsNoTracking()
-                                where p.PersonId != null && scope.Contains(p.MailMessageId)
+                                where p.PersonId != null && inScope.Contains(p.MailMessageId)
                                 join m in db.MailMessages on p.MailMessageId equals m.Id
                                 group new { p.MailMessageId, m.SentAt } by p.PersonId!.Value into g
                                 select new { Id = g.Key, Count = g.Select(x => x.MailMessageId).Distinct().Count(), Last = g.Max(x => x.SentAt) })
             .ToListAsync(ct);
         var companyRows = await (from p in db.MessageParticipants.AsNoTracking()
-                                 where p.Person != null && p.Person.CompanyId != null && scope.Contains(p.MailMessageId)
+                                 where p.Person != null && p.Person.CompanyId != null && inScope.Contains(p.MailMessageId)
                                  join m in db.MailMessages on p.MailMessageId equals m.Id
                                  group new { p.MailMessageId, m.SentAt } by p.Person!.CompanyId!.Value into g
                                  select new { Id = g.Key, Count = g.Select(x => x.MailMessageId).Distinct().Count(), Last = g.Max(x => x.SentAt) })

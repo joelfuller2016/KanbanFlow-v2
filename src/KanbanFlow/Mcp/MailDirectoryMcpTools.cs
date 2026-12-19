@@ -143,8 +143,10 @@ public static class MailDirectoryMcpTools
     [McpServerTool(Name = "get_project_directory")]
     [Description("The people and companies of a project: those in its mail with email counts (the first 100 of each, with totals), the people and companies tied to it, and its free-text Company matched to a directory company by name or alias (state Matched, Ambiguous, NotFound or None; the project's text is never changed).")]
     public static Task<ProjectDirectoryView> GetProjectDirectory(IMailDirectoryService directory,
-        [Description("The project id (from list_projects).")] int projectId, CancellationToken cancellationToken = default) =>
-        Run(() => directory.GetProjectDirectoryAsync(projectId, cancellationToken));
+        [Description("The project id (from list_projects).")] int projectId,
+        [Description("project (default: the project's mail) or all (every email in the project's accounts).")] string? scope = null,
+        CancellationToken cancellationToken = default) =>
+        Run(() => directory.GetProjectDirectoryAsync(projectId, cancellationToken, scope));
 
     [McpServerTool(Name = "tie_to_project")]
     [Description("Tie a person or a company to a project, so their new mail can be linked to it as suggested. Give personId or companyId.")]

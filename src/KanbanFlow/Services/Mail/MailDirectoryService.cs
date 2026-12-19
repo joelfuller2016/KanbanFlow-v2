@@ -38,7 +38,11 @@ public interface IMailDirectoryService
     Task<DirectoryTimelinePage> GetCompanyTimelineAsync(int companyId, TimelineQuery query, CancellationToken ct = default);
 
     // Projects
-    Task<ProjectDirectoryView> GetProjectDirectoryAsync(int projectId, CancellationToken ct = default);
+    /// <summary>
+    /// A project's people and companies, with their email counts. <paramref name="scope"/> is <c>project</c>
+    /// (default: the project's mail) or <c>all</c> (every email in the project's accounts), as the Communication view's lists.
+    /// </summary>
+    Task<ProjectDirectoryView> GetProjectDirectoryAsync(int projectId, CancellationToken ct = default, string? scope = null);
     Task<ProjectTieView> TieAsync(int projectId, int? personId, int? companyId, string? actor, CancellationToken ct = default);
     Task UntieAsync(int projectId, int tieId, string? actor, CancellationToken ct = default);
 
@@ -118,10 +122,23 @@ public sealed partial class MailDirectoryService(IDbContextFactory<AppDbContext>
         return scope.IsEmpty ? null : scope.ProjectMail(db);
     }
 
-    private async Task<IQueryable<int>> ProjectMessageIdsAsync(AppDbContext db, int projectId, CancellationToken ct)
+    /// <summary>The All mail list's predicate: every email in the project's accounts after each binding's start date.</summary>
+    private static async Task<Expression<Func<MailMessage, bool>>?> AccountScopeAsync(AppDbContext db, int projectId, CancellationToken ct)
+    {
+        var scope = await MailProjectScope.LoadAsync(db, projectId, ct);
+        return scope.IsEmpty ? null : scope.AccountScope;
+    }
+
+    private async Task<IQueryable<int>> ProjectMessageIdsAsync(AppDbContext db, int projectId, CancellationToken ct, string? scope = null)
     {
         await EnsureProjectAsync(db, projectId, ct);
-        var membership = await ProjectMailAsync(db, projectId, ct);
+        var all = (scope ?? "project").Trim().ToLowerInvariant() switch
+        {
+            "project" => false,
+            "all" => true,
+            _ => throw new ValidationException($"Invalid scope: {scope}. Valid values: project, all.")
+        };
+        var membership = all ? await AccountScopeAsync(db, projectId, ct) : await ProjectMailAsync(db, projectId, ct);
         return membership is null
             ? db.MailMessages.Where(m => false).Select(m => m.Id)
             : db.MailMessages.Where(membership).Select(m => m.Id);

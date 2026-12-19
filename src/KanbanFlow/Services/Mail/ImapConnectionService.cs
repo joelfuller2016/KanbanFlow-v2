@@ -62,6 +62,7 @@ public sealed class ImapConnectionService(
                 throw new ValidationException($"Enter the password or app password for {settings.Username}.");
             }
 
+            var before = MailAccountAudit.Snapshot(account);
             if (account.Provider != MailProvider.Imap)
             {
                 account.Provider = MailProvider.Imap;
@@ -72,6 +73,9 @@ public sealed class ImapConnectionService(
             account.ConnectedAtUtc ??= now;
             account.LastSyncError = null;
             account.UpdatedAt = now;
+            await MailAccountAudit.RecordAsync(db, account, "MailAccountImapSaved", before, actor,
+                $"IMAP settings of {account.Address} saved ({settings.Host}:{settings.Port}, {settings.Username})"
+                + (string.IsNullOrEmpty(input.Password) ? "" : " with a new password"), ct);
             await db.SaveChangesWithAuditAsync(actor, ct);
         }
         return await accounts.GetAccountAsync(accountId, ct);

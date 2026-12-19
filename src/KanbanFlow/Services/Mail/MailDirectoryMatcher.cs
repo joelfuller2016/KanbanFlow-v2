@@ -54,7 +54,7 @@ public sealed class MailDirectoryRunLock
 /// </list>
 /// AI suggestions (KF-40) come second and follow the same never-overwrite flags.
 /// </summary>
-public sealed class MailDirectoryMatcher(
+public sealed partial class MailDirectoryMatcher(
     IDbContextFactory<AppDbContext> dbFactory,
     MailDirectoryRunLock runLock,
     TimeProvider time,
@@ -97,6 +97,8 @@ public sealed class MailDirectoryMatcher(
         if (mail is null) return 0;
         // Only an address that is in the email itself: the model must not invent people.
         var text = string.Join('\n', mail.Subject, mail.BodyText, mail.FromAddress, mail.ToJson, mail.CcJson).ToLowerInvariant();
+        // Whole addresses only: "ann@example.edu" is not in "joann@example.edu".
+        var addressesInText = AddressToken().Matches(text).Select(m => m.Value.TrimEnd('.')).ToHashSet(StringComparer.Ordinal);
         var counts = new Counts();
         var filled = 0;
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
@@ -111,7 +113,7 @@ public sealed class MailDirectoryMatcher(
             {
                 continue;
             }
-            if (!text.Contains(address, StringComparison.Ordinal) || MailClassifier.IsAutomatedAddress(address)) continue;
+            if (!addressesInText.Contains(address) || MailClassifier.IsAutomatedAddress(address)) continue;
             var personId = await PersonForAddressAsync(db, address, found.Name, counts, ct);
             var person = await db.People.FirstAsync(p => p.Id == personId, ct);
             var changed = false;
@@ -502,4 +504,7 @@ public sealed class MailDirectoryMatcher(
         public MailDirectoryMatchResult ToResult() =>
             new(MessagesScanned, ParticipantsAdded, PeopleCreated, CompaniesCreated, PeopleUpdated, NoticesResolved);
     }
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"(?<![a-z0-9._%+-])[a-z0-9._%+-]+@[a-z0-9-]+(\.[a-z0-9-]+)+")]
+    private static partial System.Text.RegularExpressions.Regex AddressToken();
 }

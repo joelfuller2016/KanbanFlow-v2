@@ -623,6 +623,14 @@ export const directoryTools = [
         "projectId": {
           "description": "The project id (from list_projects).",
           "type": "integer"
+        },
+        "scope": {
+          "description": "project (default: the project's mail) or all (every email in the project's accounts).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         }
       },
       "required": [
