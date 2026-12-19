@@ -780,9 +780,9 @@
         {
             // The reader's links are the ones on this email and on its conversation.
             var verified = selectedLinks.Where(l => l.State == nameof(MailLinkState.Verified)).ToList();
+            // Only the state changes: each link keeps its task, source, confidence and evidence.
             foreach (var link in verified)
-                await Links.SetLinkAsync(ProjectId, new MailLinkInput(link.MessageId, link.ConversationId, link.TaskId, link.FeatureId,
-                    State: nameof(MailLinkState.Suggested), Source: link.Source), "User");
+                await Links.SetLinkStateAsync(ProjectId, link.Id, nameof(MailLinkState.Suggested), "User");
             Show(verified.Count == 0 ? "Nothing verified to demote here." : "Marked as suggested.", verified.Count == 0);
         });
     }

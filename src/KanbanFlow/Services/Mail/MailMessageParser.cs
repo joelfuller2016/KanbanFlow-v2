@@ -162,6 +162,37 @@ public static partial class MailMessageParser
         return collapsed.Length <= 200 ? collapsed : collapsed[..200].TrimEnd() + "...";
     }
 
+    /// <summary>
+    /// An email's own text, for reading it: quoted lines ("&gt;") and the "On ... wrote:" line that introduces
+    /// them are left out, but text written between or after quoted passages (an inline reply) stays. An
+    /// Outlook-style or forwarded original ("-----Original Message-----", or From: followed by Sent: or
+    /// Date:) ends the text, as nothing after it is new. When nothing of its own is left, the whole body is
+    /// kept, as the boundaries were not certain.
+    /// </summary>
+    public static string WithoutQuotedText(string? body)
+    {
+        if (string.IsNullOrEmpty(body)) return "";
+        var lines = body.Replace("\r", "").Split('\n');
+        var kept = new List<string>(lines.Length);
+        for (var i = 0; i < lines.Length; i++)
+        {
+            var line = lines[i].Trim();
+            if (OriginalMessage().IsMatch(line)
+                || (HeaderFrom().IsMatch(line) && lines.Skip(i + 1).Take(3).Any(next => HeaderNext().IsMatch(next.Trim()))))
+                break;
+            if (line.StartsWith('>') || Wrote().IsMatch(line)) continue;
+            // "On <date>, <name>" with "wrote:" on the next line.
+            if (line.StartsWith("On ", StringComparison.Ordinal) && i + 1 < lines.Length && lines[i + 1].Trim().EndsWith("wrote:", StringComparison.Ordinal))
+            {
+                i++;
+                continue;
+            }
+            kept.Add(lines[i]);
+        }
+        var own = string.Join('\n', kept).Trim();
+        return own.Length > 0 ? own : body;
+    }
+
     /// <summary>The index of the first line of quoted earlier mail in a reply, if any.</summary>
     public static int? QuoteStart(IReadOnlyList<string> lines)
     {
