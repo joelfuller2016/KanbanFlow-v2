@@ -125,16 +125,36 @@ public sealed class MailAccountService(IDbContextFactory<AppDbContext> dbFactory
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var account = await db.MailAccounts.FirstOrDefaultAsync(a => a.Id == accountId, ct)
             ?? throw new MailAccountNotFoundException(accountId);
+        var before = MailAccountAudit.Snapshot(account);
         if (update.DisplayName is not null)
             account.DisplayName = NormalizeDisplayName(update.DisplayName);
+        var ownChanged = false;
         if (update.OwnAddresses is not null)
-            account.OwnAddresses = MailAddressing.NormalizeOwnAddresses(update.OwnAddresses);
+        {
+            var normalized = MailAddressing.NormalizeOwnAddresses(update.OwnAddresses);
+            ownChanged = normalized != account.OwnAddresses;
+            account.OwnAddresses = normalized;
+        }
         if (update.AiReadingEnabled is bool aiReading)
             account.AiReadingEnabled = aiReading;
         account.UpdatedAt = DateTime.UtcNow;
+        if (ownChanged)
+        {
+            // Direction is stored per source when mail arrives; a changed alias list re-sorts the mail already held.
+            var own = MailAddressing.OwnAddresses(account);
+            foreach (var source in await db.MailMessageSources.Include(s => s.MailMessage).Where(s => s.MailAccountId == accountId).ToListAsync(ct))
+            {
+                var direction = source.MailMessage.FromAddress is { } from && own.Contains(from) ? MailDirection.Outbound : MailDirection.Inbound;
+                if (source.Direction != direction) source.Direction = direction;
+            }
+        }
+        if (JsonSnapshot(before) != JsonSnapshot(MailAccountAudit.Snapshot(account)))
+            await MailAccountAudit.RecordAsync(db, account, "MailAccountUpdated", before, actor, $"Mail account {account.Address} updated", ct);
         await db.SaveChangesWithAuditAsync(actor, ct);
         return (await ToViewsAsync(db, [account], ct))[0];
     }
+
+    private static string JsonSnapshot(object snapshot) => System.Text.Json.JsonSerializer.Serialize(snapshot);
 
     public async Task<MailAccountDeletion> DeleteAccountAsync(int accountId, string? actor, CancellationToken ct = default)
     {
@@ -148,6 +168,9 @@ public sealed class MailAccountService(IDbContextFactory<AppDbContext> dbFactory
             .ToListAsync(ct);
 
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        // The account's deletion goes in the history of the projects it was bound to, before the bindings go.
+        await MailAccountAudit.RecordAsync(db, account, "MailAccountDeleted", MailAccountAudit.Snapshot(account), actor,
+            $"Mail account {account.Address} deleted with {orphans.Count} email(s) only it held", ct);
         // Remove bindings through the audited boundary so the project history records them.
         db.ProjectMailAccounts.RemoveRange(account.ProjectBindings);
         await db.SaveChangesWithAuditAsync(actor, ct);
@@ -175,9 +198,11 @@ public sealed class MailAccountService(IDbContextFactory<AppDbContext> dbFactory
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var account = await db.MailAccounts.FirstOrDefaultAsync(a => a.Id == accountId, ct)
             ?? throw new MailAccountNotFoundException(accountId);
+        var before = MailAccountAudit.Snapshot(account);
         account.ProtectedCredential = null;
         account.ConnectedAtUtc = null;
         account.UpdatedAt = DateTime.UtcNow;
+        await MailAccountAudit.RecordAsync(db, account, "MailAccountDisconnected", before, actor, $"Mail account {account.Address} disconnected", ct);
         await db.SaveChangesWithAuditAsync(actor, ct);
         return (await ToViewsAsync(db, [account], ct))[0];
     }

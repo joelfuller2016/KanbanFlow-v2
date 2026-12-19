@@ -76,6 +76,7 @@ public sealed class MicrosoftSyncProvider(
         var state = ReadState(account.SyncState);
         var savedLinks = state.Since == since ? state.DeltaLinks ?? [] : [];
         var (known, held) = await MailSyncKit.HeldAsync(dbFactory, account.Id, ct);
+        var alsoLabeled = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
 
         int listed = 0, downloaded = 0, alreadyStored = 0, gone = 0, skipped = 0, unreadable = 0;
         var incremental = true;
@@ -94,6 +95,10 @@ public sealed class MicrosoftSyncProvider(
                 var messageId = MailSyncKit.NormalizeMessageId(message.InternetMessageId);
                 if (known.Contains(message.Id) || (messageId is not null && held.Contains(messageId)))
                 {
+                    // The same email in a second folder (a note to self in Inbox and Sent Items) keeps one
+                    // record; that record also takes this folder's labels, so label rules see both.
+                    if (!known.Contains(message.Id) && messageId is not null)
+                        AddLabels(alsoLabeled, messageId, [label, folder.DisplayName, .. message.Categories]);
                     alreadyStored++;
                     continue;
                 }
@@ -132,6 +137,9 @@ public sealed class MicrosoftSyncProvider(
             }
             newLinks[folderName] = deltaLink;
         }
+
+        if (alsoLabeled.Count > 0)
+            await importer.AddSourceLabelsAsync(account.Id, alsoLabeled.ToDictionary(p => p.Key, p => (IReadOnlyCollection<string>)p.Value), ct);
 
         // Checkpoint only now that every download succeeded.
         var newState = JsonSerializer.Serialize(new MicrosoftSyncState(since, newLinks), Json);
@@ -221,4 +229,10 @@ public sealed class MicrosoftSyncProvider(
     }
 
     internal sealed record MicrosoftSyncState(string? Since, Dictionary<string, string>? DeltaLinks);
+
+    private static void AddLabels(Dictionary<string, HashSet<string>> labels, string messageId, IEnumerable<string> add)
+    {
+        if (!labels.TryGetValue(messageId, out var set)) labels[messageId] = set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        set.UnionWith(add.Where(l => !string.IsNullOrWhiteSpace(l)));
+    }
 }

@@ -60,6 +60,42 @@ public sealed class ImapSyncTests
             inReplyTo: inReplyTo is null ? null : inReplyTo + "@example.edu", references: references?.Select(r => r + "@example.edu"));
 
     [Fact]
+    public async Task ANoteToSelfInInboxAndSent_IsOneEmailWithBothFoldersLabels()
+    {
+        using var h = new Harness();
+        var (account, _, _) = await h.ConnectedAccountAsync();
+        var note = Mail("Note to self", "note", from: Me, to: Me);
+        h.Mailbox.Add(h.Mailbox.Inbox, note);
+        h.Mailbox.Add(h.Mailbox.Sent!, note);
+
+        await h.Sync.SyncAccountAsync(account);
+
+        var source = Assert.Single(await h.SourcesAsync());
+        var labels = MailAddressing.LabelsFromKey(source.Labels);
+        Assert.Contains("INBOX", labels);
+        Assert.Contains("SENT", labels);
+        Assert.Contains("Sent Items", labels);
+    }
+
+    [Fact]
+    public async Task SavingImapSettings_IsRecordedInTheProjectHistoryWithoutThePassword()
+    {
+        using var h = new Harness();
+        var (account, project, _) = await h.ConnectedAccountAsync();
+
+        await h.Settings.SaveAsync(account, new ImapSettingsInput(Username: "pat", Password: "app-password-9"), "Alex Rivera");
+
+        await using var db = h.Kit.Db.CreateDbContext();
+        var saved = await db.ActivityEvents.AsNoTracking().Where(e => e.ProjectId == project && e.EventType == "MailAccountImapSaved").ToListAsync();
+        var latest = Assert.Single(saved);
+        Assert.Equal("Alex Rivera", latest.Actor);
+        Assert.Contains("pat", latest.AfterJson);
+        Assert.Contains("with a new password", latest.Message);
+        Assert.DoesNotContain("app-password-9", latest.AfterJson + latest.BeforeJson + latest.Message);
+        Assert.DoesNotContain("protectedCredential", latest.AfterJson, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public async Task FirstSync_ReadsInboxAndSentNewestFirstAndKeepsEachFoldersCursor()
     {
         using var h = new Harness();
@@ -78,7 +114,8 @@ public sealed class ImapSyncTests
                 "download INBOX 1", "examine Sent Items", "list Sent Items after 0", "download Sent Items 1", "logout"],
             h.Mailbox.Calls);
         var sources = await h.SourcesAsync();
-        Assert.Equal(["INBOX/1700000001/2", "INBOX/1700000001/1", "SENT/1700000002/1"], sources.Select(s => s.ProviderMessageId));
+        Assert.Equal(["imap.example.com/INBOX/1700000001/2", "imap.example.com/INBOX/1700000001/1", "imap.example.com/Sent Items/1700000002/1"],
+            sources.Select(s => s.ProviderMessageId));
         Assert.Equal(",INBOX,", sources[0].Labels);
         Assert.Equal(",SENT,Sent Items,", sources[2].Labels);
         Assert.Equal(MailDirection.Outbound, sources[2].Direction);
@@ -148,7 +185,7 @@ public sealed class ImapSyncTests
         Assert.Contains("connection reset", result.Error);
         var saved = await h.AccountAsync(account);
         Assert.Null(saved.SyncState);
-        Assert.Equal([$"INBOX/1700000001/{second}"], (await h.SourcesAsync()).Select(s => s.ProviderMessageId));
+        Assert.Equal([$"imap.example.com/INBOX/1700000001/{second}"], (await h.SourcesAsync()).Select(s => s.ProviderMessageId));
 
         h.Mailbox.FailingDownloads.Clear();
         var retry = await h.Sync.SyncAccountAsync(account);

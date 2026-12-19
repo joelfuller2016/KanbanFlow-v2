@@ -51,6 +51,66 @@ public sealed class MailLinkTests
     }
 
     [Fact]
+    public async Task ConversationMerges_MoveLinksThroughTheAuditedSave()
+    {
+        using var s = await Setup.CreateAsync();
+        var first = await s.ImportAsync("jordan.ellis@example.edu", "Scope", id: "scope@example.edu");
+        var second = await s.ImportAsync("sam.patel@example.edu", "Budget", SampleMail.BaseDate.AddHours(1), id: "budget@example.edu");
+        Assert.NotEqual(first.ConversationId, second.ConversationId);
+        var later = new[] { first.ConversationId!.Value, second.ConversationId!.Value }.Max();
+        await s.Links.SetLinkAsync(s.Project, new MailLinkInput(ConversationId: later, TaskId: s.TaskId), "Alex Rivera");
+
+        // One reply that references both emails joins their conversations.
+        var raw = SampleMail.Build("jordan.ellis@example.edu", Me, "Re: Scope and budget", date: SampleMail.BaseDate.AddHours(2),
+            messageId: "both@example.edu", inReplyTo: "scope@example.edu", references: ["scope@example.edu", "budget@example.edu"]);
+        var merged = await s.Kit.ImportAsync(s.Account, raw);
+
+        var link = Assert.Single(await s.Links.ListLinksAsync(s.Project, null, merged.ConversationId, null));
+        Assert.Equal(merged.ConversationId, link.ConversationId);
+        await using var db = s.Kit.Db.CreateDbContext();
+        var moved = await db.ActivityEvents.SingleAsync(e => e.EventType == "MailLinkUpdated");
+        Assert.Equal(MailImportService.SystemActor, moved.Actor);
+        Assert.Equal(s.TaskId, moved.TaskId);
+    }
+
+    [Fact]
+    public async Task TaskMail_ShowsOnlyMailInTheProjectsAccounts()
+    {
+        using var s = await Setup.CreateAsync();
+        var kickoff = await s.ImportAsync("jordan.ellis@example.edu", "Kickoff", id: "kickoff@example.edu");
+        await s.Links.SetLinkAsync(s.Project, new MailLinkInput(ConversationId: kickoff.ConversationId, TaskId: s.TaskId), "Alex Rivera");
+        // A reply in the same conversation, held only by an account the project does not use.
+        var elsewhere = await s.Kit.CreateAccountAsync("other@example.com");
+        await s.Kit.ImportAsync(elsewhere, SampleMail.Build("jordan.ellis@example.edu", "other@example.com", "Re: Kickoff",
+            date: SampleMail.BaseDate.AddHours(1), messageId: "elsewhere@example.edu", inReplyTo: "kickoff@example.edu", references: ["kickoff@example.edu"]));
+
+        var taskMail = await s.Kit.Queries.ListTaskMessagesAsync(s.TaskId);
+
+        Assert.Equal("Kickoff", Assert.Single(taskMail).Subject);
+    }
+
+    [Fact]
+    public async Task ParticipantFilter_FindsTheSenderBehindANotice_AndFiltersApplyToConversations()
+    {
+        using var s = await Setup.CreateAsync(allMail: true);
+        // An email from Jordan first, so the later notice's actor resolves to Jordan's address.
+        await s.ImportAsync("Jordan Ellis <jordan.ellis@example.edu>", "Hello", SampleMail.BaseDate.AddHours(-1), id: "hello@example.edu");
+        await s.Kit.ImportAsync(s.Account, SampleMail.Build("\"Jordan Ellis (via Google Drive)\" <drive-shares-dm-noreply@google.com>", Me,
+            "Document shared with you: \"Scope\"", "Jordan Ellis shared a document.", messageId: "share@example.edu"));
+        await s.ImportAsync("sam.patel@example.edu", "Budget", SampleMail.BaseDate.AddHours(1), id: "budget2@example.edu");
+
+        var fromJordan = await s.ListAsync(participant: "jordan.ellis@example.edu");
+        var conversations = await s.Kit.Queries.ListProjectConversationsAsync(s.Project, 50, null, default, "project",
+            new MailMessageQuery(Search: "budget"));
+        var timeline = await s.Kit.Queries.GetProjectTimelineAsync(s.Project, "project", 50, default, new MailMessageQuery(Search: "budget"));
+
+        Assert.Equal(2, fromJordan.Count);
+        Assert.Contains(fromJordan, m => m.Kind == "FileShare" && m.ActorAddress == "jordan.ellis@example.edu");
+        Assert.Equal("Budget", Assert.Single(conversations.Items).Subject);
+        Assert.Single(timeline.Rows);
+    }
+
+    [Fact]
     public async Task AnAccountBoundWithoutARule_FillsAllMailOnlyUntilEmailsAreLinked()
     {
         using var s = await Setup.CreateAsync();

@@ -20,10 +20,12 @@ public sealed class MailSyncHostedService(IServiceScopeFactory scopeFactory, Mai
         try
         {
             if (options.StartupDelay > TimeSpan.Zero) await Task.Delay(options.StartupDelay, stoppingToken);
+            // Accounts that just received mail are checked again after the burst interval, though not yet due.
+            var active = new HashSet<int>();
             while (!stoppingToken.IsCancellationRequested)
             {
-                var newMail = await RunPassAsync(stoppingToken);
-                await Task.Delay(newMail > 0 ? options.BurstInterval : Tick, stoppingToken);
+                await RunPassAsync(active, stoppingToken);
+                await Task.Delay(active.Count > 0 ? options.BurstInterval : Tick, stoppingToken);
             }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -32,12 +34,12 @@ public sealed class MailSyncHostedService(IServiceScopeFactory scopeFactory, Mai
         }
     }
 
-    private async Task<int> RunPassAsync(CancellationToken ct)
+    private async Task<int> RunPassAsync(ISet<int> active, CancellationToken ct)
     {
         try
         {
             await using var scope = scopeFactory.CreateAsyncScope();
-            return await scope.ServiceProvider.GetRequiredService<IMailSyncService>().SyncDueAccountsAsync(ct);
+            return await scope.ServiceProvider.GetRequiredService<IMailSyncService>().SyncDueAccountsAsync(active, ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -46,6 +48,7 @@ public sealed class MailSyncHostedService(IServiceScopeFactory scopeFactory, Mai
         catch (Exception ex)
         {
             logger.LogWarning(ex, "[mail] Background mail sync pass failed.");
+            active.Clear();
             return 0;
         }
     }
