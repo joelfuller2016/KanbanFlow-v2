@@ -53,6 +53,10 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+- 2026-12-19 18:09Z — **Codex's fourth review: #654 and #655 clean; the P1 on #660 and two of its P2s are fixed; five P2s on #656, #657 and #658 are left open for the owner.**
+  - **#660 KF-41** `e48af51337cbdea03099fa8d80350020dc8a9664`: folder listings read every page and fail clearly when they cannot complete (P1); the viewer falls back to the source's name and type when a cloud copy is gone; an attachment whose copy location's sign-in lapsed is read from the email. `scripts/verify.ps1` 2859/2859, 0 warnings; the Files and file viewer browser scenarios passed. Comment 7872128760 asks for a fifth review.
+  - **Open, not fixed (P2):** #656 KF-40: a postponement batch lost on an insert conflict; postponed work on a summary that used up its attempts; a person's link decision between the AI's check and its write. #657 KF-43: folder labels when a known message moves between folders. #658 KF-39: a company split that keeps a subdomain.
+  - **Next:** the owner decides on the open items and tests the drafts.
 - 2026-12-19 17:59Z — **Codex's third review of the stack found 13 more items (2 P1, on #655); all are fixed from #654 up, and a fourth review is requested.**
   - **Fixes** (new commits, no force push; each branch merges the one below):
     - #654 KF-37 `761d28cce96757e26548a4450cb96719587b8cfa`: a deleted account's files are removed under a write transaction, only when no stored email has the same content.
