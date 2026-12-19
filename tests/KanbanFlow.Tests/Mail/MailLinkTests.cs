@@ -51,6 +51,70 @@ public sealed class MailLinkTests
     }
 
     [Fact]
+    public async Task ChangingALinksState_KeepsItsTaskSourceConfidenceAndEvidence()
+    {
+        using var s = await Setup.CreateAsync();
+        var email = await s.ImportAsync("jordan.ellis@example.edu", "Scope", id: "scope@example.edu");
+        var link = await s.Links.SetLinkAsync(s.Project, new MailLinkInput(MessageId: email.MessageId, TaskId: s.TaskId, Source: "Ai",
+            Confidence: 0.82, Evidence: "Asks to copy the autoload rules."), "Alex Rivera");
+
+        var demoted = await s.Links.SetLinkStateAsync(s.Project, link.Id, "Suggested", "Sam Patel");
+
+        Assert.Equal(("Suggested", "Ai", 0.82, "Asks to copy the autoload rules.", s.TaskId), (demoted.State, demoted.Source, demoted.Confidence,
+            demoted.Evidence, demoted.TaskId));
+        await using var db = s.Kit.Db.CreateDbContext();
+        var change = await db.ActivityEvents.AsNoTracking().Where(e => e.EntityType == "MailLink" && e.EventType == "MailLinkUpdated").SingleAsync();
+        Assert.Equal("Sam Patel", change.Actor);
+        await Assert.ThrowsAsync<ValidationException>(() => s.Links.SetLinkStateAsync(s.Project, link.Id, "Rejected", "Sam Patel"));
+        await Assert.ThrowsAsync<MailLinkNotFoundException>(() => s.Links.SetLinkStateAsync(s.Project, link.Id + 100, "Verified", "Sam Patel"));
+    }
+
+    [Fact]
+    public async Task DeletingATaskOrFeature_TurnsItsEmailLinksIntoProjectLinks_InTheHistory()
+    {
+        using var s = await Setup.CreateAsync();
+        var first = await s.ImportAsync("jordan.ellis@example.edu", "Scope", id: "scope@example.edu");
+        var second = await s.ImportAsync("sam.patel@example.edu", "Budget", SampleMail.BaseDate.AddHours(1), id: "budget@example.edu");
+        int featureId;
+        await using (var db = s.Kit.Db.CreateDbContext())
+            featureId = await db.Tasks.Where(t => t.Id == s.TaskId).Select(t => t.FeatureId).SingleAsync();
+        var onTask = await s.Links.SetLinkAsync(s.Project, new MailLinkInput(MessageId: first.MessageId, TaskId: s.TaskId), "test");
+        var onFeature = await s.Links.SetLinkAsync(s.Project, new MailLinkInput(MessageId: second.MessageId, FeatureId: featureId), "test");
+
+        await new TaskService(s.Kit.Db).DeleteAsync(s.TaskId, "Alex Rivera");
+        await using (var db = s.Kit.Db.CreateDbContext())
+        {
+            await ProjectGraphDeleter.DeleteFeatureTreeAsync(db, featureId);
+            await db.SaveChangesWithAuditAsync("Sam Patel");
+        }
+
+        await using var after = s.Kit.Db.CreateDbContext();
+        var links = await after.MailLinks.AsNoTracking().OrderBy(l => l.Id).ToListAsync();
+        Assert.All(links, l => Assert.Null(l.TaskItemId));
+        Assert.All(links, l => Assert.Null(l.FeatureId));
+        var changes = await after.ActivityEvents.AsNoTracking().Where(e => e.EntityType == "MailLink" && e.EventType == "MailLinkUpdated")
+            .OrderBy(e => e.Id).ToListAsync();
+        Assert.Equal([(onTask.Id, "Alex Rivera"), (onFeature.Id, "Sam Patel")], changes.Select(e => (e.EntityId, e.Actor!)));
+        Assert.Contains($"\"taskItemId\":{s.TaskId}", changes[0].BeforeJson);
+        Assert.Contains($"\"featureId\":{featureId}", changes[1].BeforeJson);
+    }
+
+    [Fact]
+    public async Task WaitingOnReply_IgnoresNewerMailOnlyAnotherAccountHolds()
+    {
+        using var s = await Setup.CreateAsync(allMail: true);
+        var question = await s.ImportAsync("jordan.ellis@example.edu", "Question", id: "question@example.edu");
+        // A reply held only by an account this project does not read.
+        var elsewhere = await s.Kit.CreateAccountAsync("other@example.org");
+        await s.Kit.ImportAsync(elsewhere, SampleMail.Build("other@example.org", "jordan.ellis@example.edu", "Re: Question",
+            date: SampleMail.BaseDate.AddHours(1), messageId: "reply@example.org", inReplyTo: "question@example.edu", references: ["question@example.edu"]));
+
+        var waiting = await s.ListAsync(scope: "all", waiting: true);
+
+        Assert.Equal(question.MessageId, Assert.Single(waiting).Id);
+    }
+
+    [Fact]
     public async Task ConversationMerges_MoveLinksThroughTheAuditedSave()
     {
         using var s = await Setup.CreateAsync();
