@@ -51,6 +51,9 @@
     {
         <div class="comms-empty border rounded p-3 text-muted" data-testid="comms-no-accounts">
             No email accounts are connected to this project. Add one in Project Settings, under Email accounts, or import .eml or .mbox files there.
+            <div class="mt-2">
+                <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="comms-check-again" @onclick="ReloadAllAsync">Check again</button>
+            </div>
         </div>
     }
     else
