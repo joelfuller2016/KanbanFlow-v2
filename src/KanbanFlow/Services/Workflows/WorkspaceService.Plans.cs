@@ -56,7 +56,7 @@ public sealed partial class WorkspaceService
             var affectedTaskIds = request.WorkItems.Where(item =>
             {
                 var draft = drafts.Single(d => d.Id == item.DraftId);
-                return item.SpecificationHash != Hash(draft) || draft.Dependencies.Any(dependency => !mappedDraftIds.Contains(dependency));
+                return !SpecificationUnchanged(item, draft) || draft.Dependencies.Any(dependency => !mappedDraftIds.Contains(dependency));
             }).Select(item => item.TaskItemId).ToHashSet();
             var taskSnapshot = await TaskSnapshot.LoadAsync(db, affectedTaskIds, ct);
             foreach (var item in request.WorkItems)
@@ -82,7 +82,7 @@ public sealed partial class WorkspaceService
                 {
                     if (!affectedTaskIds.Contains(item.TaskItemId)) { item.Task.SortOrder = index; continue; }
                     if (item.Task.Status == WorkStatus.InProgress) throw Invalid("Move active work out of In progress before adopting a changed specification or restoring a prerequisite.");
-                    if (item.SpecificationHash == hash)
+                    if (SpecificationUnchanged(item, draft))
                     {
                         // The draft is unchanged, but the replacement prerequisite invalidates prior work.
                         item.Task.SortOrder = index;
@@ -194,6 +194,19 @@ public sealed partial class WorkspaceService
             }
             plan.PublishedAt = Now;
         }, ct);
+
+    // Mappings published before TaskDraft gained Impact, Plan and StoryPoints stored a SpecificationHash over the
+    // original nine members. While all three are unset that legacy hash still names the same specification, so an
+    // upgrade alone never reads as a change that would reset completed tasks and their checks. Any value set is a
+    // change, because only the full draft hash can match it.
+    private static bool SpecificationUnchanged(PlannedTask item, TaskDraft draft) =>
+        item.SpecificationHash == Hash(draft)
+        || (draft is { Impact: null, Plan: null, StoryPoints: null }
+            && item.SpecificationHash == Hash(new
+            {
+                draft.Id, draft.Title, draft.Description, draft.Acceptance, draft.RepositoryId, draft.FileReferences,
+                draft.Priority, draft.Assignee, draft.Dependencies
+            }));
 
     public static void ValidatePlan(TaskDraft[]? drafts)
     {

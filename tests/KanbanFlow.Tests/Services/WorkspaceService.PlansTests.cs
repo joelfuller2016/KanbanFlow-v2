@@ -724,4 +724,62 @@ public sealed partial class WorkspaceServiceTests
         Assert.Null(afterRepublish.PlanApprovedAt);
         Assert.Equal("Updated AC-1 check", Assert.Single(afterRepublish.AcceptanceCriteria).Text);
     }
+
+    // TaskDraft as it was before Impact, Plan and StoryPoints were added: the shape every
+    // SpecificationHash and SpecificationJson published before that upgrade was computed from.
+    private sealed record LegacyTaskDraft(Guid Id, string Title, string Description, string Acceptance,
+        int? RepositoryId, string FileReferences, TaskPriority Priority, string Assignee, Guid[] Dependencies);
+
+    [Fact]
+    public async Task Replan_LegacySpecificationHashKeepsAcceptedTaskWhenReadinessFieldsAreUnset()
+    {
+        using var f = new WorkflowSqliteTestFactory();
+        var draft = Draft();
+        var request = await f.PublishedAsync(draft);
+        var itemId = request.WorkItems.Single().Id;
+        request = await f.ReportAsync(request, itemId);
+        request = await f.AcceptAsync(request, itemId);
+
+        // Put the mapping and its evidence back in the form the pre-upgrade code persisted.
+        var legacy = new LegacyTaskDraft(draft.Id, draft.Title, draft.Description, draft.Acceptance, draft.RepositoryId,
+            draft.FileReferences, draft.Priority, draft.Assignee, draft.Dependencies);
+        var legacyHash = WorkspaceService.Hash(legacy);
+        Assert.NotEqual(WorkspaceService.Hash(draft), legacyHash);
+        await using (var db = f.CreateDbContext())
+        {
+            await db.PlannedTasks.Where(w => w.Id == itemId).ExecuteUpdateAsync(s => s
+                .SetProperty(w => w.SpecificationHash, legacyHash)
+                .SetProperty(w => w.SpecificationJson, JsonSerializer.Serialize(legacy)));
+            await db.TaskEvidence.Where(e => e.WorkItemId == itemId)
+                .ExecuteUpdateAsync(s => s.SetProperty(e => e.SpecificationHash, legacyHash));
+        }
+        request = await f.LoadAsync(request.Id);
+        var before = request.WorkItems.Single();
+        Assert.Equal(WorkStatus.Done, before.Task.Status);
+
+        // Saving and publishing the unchanged plan after the upgrade must not revise completed work.
+        await f.Service.SavePlanAsync(request.Id, request.Version, [draft], Actor, "legacy-same-spec",
+            expectedTaskStates: await f.ReadTaskTokensAsync(request.Id));
+        request = await f.LoadAsync(request.Id);
+        await f.Service.PublishPlanAsync(request.Id, request.Version, request.Plans.MaxBy(p => p.Number)!.Id, Actor, "legacy-same-publish");
+        request = await f.LoadAsync(request.Id);
+        var after = request.WorkItems.Single();
+        Assert.Equal(before.SpecificationVersion, after.SpecificationVersion);
+        Assert.Equal(legacyHash, after.SpecificationHash);
+        Assert.Equal(WorkStatus.Done, after.Task.Status);
+        Assert.Equal(before.Task.CompletedAt, after.Task.CompletedAt);
+        Assert.Equal(before.Evidence.Single().Id, after.Evidence.Single().Id);
+        Assert.Equal(before.Task.AcceptanceCriteria.Select(c => c.Id).Order(), after.Task.AcceptanceCriteria.Select(c => c.Id).Order());
+        Assert.All(after.Task.AcceptanceCriteria, c => Assert.True(c.Completed));
+
+        // Setting a readiness field is still a specification change for a legacy mapping.
+        await f.Service.SavePlanAsync(request.Id, request.Version, [draft with { Impact = "Cuts deployment risk" }], Actor, "legacy-impact",
+            expectedTaskStates: await f.ReadTaskTokensAsync(request.Id));
+        request = await f.LoadAsync(request.Id);
+        await f.Service.PublishPlanAsync(request.Id, request.Version, request.Plans.MaxBy(p => p.Number)!.Id, Actor, "legacy-impact-publish");
+        var revised = (await f.LoadAsync(request.Id)).WorkItems.Single();
+        Assert.Equal(before.SpecificationVersion + 1, revised.SpecificationVersion);
+        Assert.Equal(WorkStatus.Todo, revised.Task.Status);
+        Assert.Equal("Cuts deployment risk", revised.Task.Impact);
+    }
 }

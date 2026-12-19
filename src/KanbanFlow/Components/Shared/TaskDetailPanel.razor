@@ -1393,6 +1393,8 @@
     private string? highlightedCriterionCode;
     private string? criteriaError;
     private readonly Dictionary<int, string> criterionPlanRefDrafts = [];
+    // The PlanReference each draft was last rendered from; a draft equal to it has not been edited.
+    private readonly Dictionary<int, string> criterionPlanRefBaselines = [];
     private ElementReference _storyPointsInputRef;
     private ElementReference _impactInputRef;
     private ElementReference _planInputRef;
@@ -1538,6 +1540,7 @@
             criteriaError = null;
             highlightedCriterionCode = null;
             criterionPlanRefDrafts.Clear();
+            criterionPlanRefBaselines.Clear();
             editingDescription = Task?.Description;
             descriptionResetToken++;   // a new editing session always starts in read mode (#357)
         }
@@ -3921,6 +3924,7 @@
         if (Task is null)
         {
             criterionPlanRefDrafts.Clear();
+            criterionPlanRefBaselines.Clear();
             return;
         }
 
@@ -3928,13 +3932,35 @@
         foreach (var c in Task.AcceptanceCriteria)
         {
             activeIds.Add(c.Id);
-            if (!criterionPlanRefDrafts.ContainsKey(c.Id))
-                criterionPlanRefDrafts[c.Id] = c.PlanReference ?? string.Empty;
+            var current = c.PlanReference ?? string.Empty;
+            // A draft still equal to the reference it was rendered from is untouched: it follows a reloaded
+            // criterion, so leaving the input cannot write a stale cached reference over a newer one saved
+            // elsewhere. A draft the user has edited is kept.
+            if (!criterionPlanRefDrafts.TryGetValue(c.Id, out var draft)
+                || (criterionPlanRefBaselines.TryGetValue(c.Id, out var baseline) && string.Equals(draft, baseline, StringComparison.Ordinal)))
+                criterionPlanRefDrafts[c.Id] = current;
+            criterionPlanRefBaselines[c.Id] = current;
         }
 
-        var staleKeys = criterionPlanRefDrafts.Keys.Where(id => !activeIds.Contains(id)).ToList();
+        var staleKeys = criterionPlanRefDrafts.Keys.Concat(criterionPlanRefBaselines.Keys)
+            .Where(id => !activeIds.Contains(id)).Distinct().ToList();
         foreach (var k in staleKeys)
+        {
             criterionPlanRefDrafts.Remove(k);
+            criterionPlanRefBaselines.Remove(k);
+        }
+    }
+
+    private void SetCriterionPlanRefSaved(int criterionId, string? planReference)
+    {
+        criterionPlanRefDrafts[criterionId] = planReference ?? string.Empty;
+        criterionPlanRefBaselines[criterionId] = planReference ?? string.Empty;
+    }
+
+    private void ForgetCriterionPlanRef(int criterionId)
+    {
+        criterionPlanRefDrafts.Remove(criterionId);
+        criterionPlanRefBaselines.Remove(criterionId);
     }
 
     private string GetCriterionPlanRefDraft(AcceptanceCriterion criterion) =>
@@ -3973,7 +3999,7 @@
                 actor: "User");
             criterion.PlanReference = updated.PlanReference;
             criterion.UpdatedAt = updated.UpdatedAt;
-            criterionPlanRefDrafts[criterion.Id] = updated.PlanReference ?? string.Empty;
+            SetCriterionPlanRefSaved(criterion.Id, updated.PlanReference);
             Task.PlanApprovedBy = null;
             Task.PlanApprovedAt = null;
             activityRefreshToken++;
@@ -4014,7 +4040,7 @@
                 sortOrder: nextSort,
                 actor: "User");
             Task.AcceptanceCriteria.Add(criterion);
-            criterionPlanRefDrafts[criterion.Id] = criterion.PlanReference ?? string.Empty;
+            SetCriterionPlanRefSaved(criterion.Id, criterion.PlanReference);
             Task.PlanApprovedBy = null;
             Task.PlanApprovedAt = null;
             newAcceptanceCriterionText = null;
@@ -4069,7 +4095,7 @@
         {
             await TaskSvc.DeleteAcceptanceCriterionAsync(Task.Id, criterion.Id, actor: "User");
             Task.AcceptanceCriteria.Remove(criterion);
-            criterionPlanRefDrafts.Remove(criterion.Id);
+            ForgetCriterionPlanRef(criterion.Id);
             Task.PlanApprovedBy = null;
             Task.PlanApprovedAt = null;
             activityRefreshToken++;
@@ -4079,7 +4105,7 @@
         catch (AcceptanceCriterionNotFoundException)
         {
             Task.AcceptanceCriteria.Remove(criterion);
-            criterionPlanRefDrafts.Remove(criterion.Id);
+            ForgetCriterionPlanRef(criterion.Id);
             await OnTaskUpdated.InvokeAsync();
         }
     }

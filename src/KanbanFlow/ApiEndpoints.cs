@@ -2944,14 +2944,16 @@ public static class ApiEndpoints
             }
 
             var tasks = await query.ToListAsync(ct);
-            var hierarchyTasks = await LoadProjectHierarchyTasksAsync(db, projectId, ct);
+            // Index the hierarchy once; rebuilding it for every listed task is O(N²) on large boards.
+            var hierarchyGraph = Services.TaskReadinessEvaluator.IndexProject(
+                await LoadProjectHierarchyTasksAsync(db, projectId, ct));
             var readinessByTaskId = new Dictionary<int, Services.TaskReadinessResult>(tasks.Count);
             foreach (var t in tasks)
             {
-                readinessByTaskId[t.Id] = Services.TaskReadinessEvaluator.Evaluate(
+                readinessByTaskId[t.Id] = Services.TaskReadinessEvaluator.EvaluateInGraph(
                     t,
                     project.ReadinessPolicy,
-                    hierarchyTasks);
+                    hierarchyGraph);
             }
             var now = DateTime.UtcNow;
             var claimTtl = http.RequestServices.GetService<Services.ClaimTtlSetting>()?.Value ?? Services.ClaimPolicy.DefaultTtl;

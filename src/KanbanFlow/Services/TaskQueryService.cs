@@ -268,7 +268,7 @@ public sealed class TaskQueryService(
 
         var rawTasks = await query.ToListAsync(ct);
         var now = _clock();
-        var hierarchyByProject = await LoadHierarchyByProjectAsync(
+        var graphByProject = await LoadReadinessGraphsAsync(
             db,
             rawTasks.Select(t => t.Feature?.ProjectId ?? 0),
             ct);
@@ -278,10 +278,10 @@ public sealed class TaskQueryService(
             {
                 var projectId = t.Feature?.ProjectId ?? 0;
                 var policy = t.Feature?.Project?.ReadinessPolicy ?? ReadinessPolicy.Off;
-                var readiness = TaskReadinessEvaluator.Evaluate(
+                var readiness = TaskReadinessEvaluator.EvaluateInGraph(
                     t,
                     policy,
-                    hierarchyByProject.GetValueOrDefault(projectId));
+                    graphByProject.GetValueOrDefault(projectId));
                 return (Task: t, Item: ProjectTask(t, now, _claimTtl, filter.IncludeDescription, readiness));
             })
             .Where(pair => MatchesPostFilters(pair.Item, filter, pair.Task.Description))
@@ -329,7 +329,7 @@ public sealed class TaskQueryService(
 
         var rawTasks = await query.ToListAsync(ct);
         var now = _clock();
-        var hierarchyByProject = await LoadHierarchyByProjectAsync(
+        var graphByProject = await LoadReadinessGraphsAsync(
             db,
             rawTasks.Select(t => t.Feature?.ProjectId ?? 0),
             ct);
@@ -339,10 +339,10 @@ public sealed class TaskQueryService(
             {
                 var pid = t.Feature?.ProjectId ?? 0;
                 var policy = t.Feature?.Project?.ReadinessPolicy ?? ReadinessPolicy.Off;
-                var readiness = TaskReadinessEvaluator.Evaluate(
+                var readiness = TaskReadinessEvaluator.EvaluateInGraph(
                     t,
                     policy,
-                    hierarchyByProject.GetValueOrDefault(pid));
+                    graphByProject.GetValueOrDefault(pid));
                 return ProjectTask(t, now, _claimTtl, includeDescription: false, readiness);
             })
             .OrderByDescending(i => i.IsClaimActive)
@@ -523,6 +523,14 @@ public sealed class TaskQueryService(
                 task,
                 task.Feature?.Project?.ReadinessPolicy ?? ReadinessPolicy.Off));
     }
+
+    // One readiness graph per project, built once and shared by every task the query evaluates.
+    private static async Task<Dictionary<int, TaskReadinessEvaluator.ProjectGraph?>> LoadReadinessGraphsAsync(
+        AppDbContext db,
+        IEnumerable<int> projectIds,
+        CancellationToken ct) =>
+        (await LoadHierarchyByProjectAsync(db, projectIds, ct))
+            .ToDictionary(p => p.Key, p => TaskReadinessEvaluator.IndexProject(p.Value));
 
     private static async Task<Dictionary<int, List<TaskItem>>> LoadHierarchyByProjectAsync(
         AppDbContext db,

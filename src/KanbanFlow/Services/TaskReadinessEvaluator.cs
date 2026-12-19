@@ -222,6 +222,37 @@ public static class TaskReadinessEvaluator
         return EvaluateCore(task, policy, byId, childrenByParent, criteria, comments);
     }
 
+    /// <summary>
+    /// A project hierarchy indexed once, so a query that evaluates many tasks of one project reuses a
+    /// single graph instead of rebuilding it for every task (which is O(N²) for a project-wide query).
+    /// </summary>
+    public sealed class ProjectGraph
+    {
+        internal ProjectGraph(IReadOnlyCollection<TaskItem> projectTasks) => (ById, ChildrenByParent) = BuildGraph(projectTasks);
+
+        internal Dictionary<int, TaskItem> ById { get; }
+        internal Dictionary<int, List<TaskItem>> ChildrenByParent { get; }
+    }
+
+    /// <summary>Indexes <paramref name="projectTasks"/> for <see cref="EvaluateInGraph"/>; null when there is no hierarchy.</summary>
+    public static ProjectGraph? IndexProject(IReadOnlyCollection<TaskItem>? projectTasks) =>
+        projectTasks is { Count: > 0 } ? new ProjectGraph(projectTasks) : null;
+
+    /// <summary>
+    /// Evaluates <paramref name="task"/> against a graph built once by <see cref="IndexProject"/>. Gives the
+    /// same result as <c>Evaluate(task, policy, projectTasks)</c> over the same hierarchy: evaluation reads
+    /// the task's own instance, and only its ancestors and descendants from the graph, so the per-call
+    /// overlay of <paramref name="task"/> onto the graph is not needed. A null graph falls back to the task's
+    /// navigation properties, as <c>Evaluate</c> does without a hierarchy.
+    /// </summary>
+    public static TaskReadinessResult EvaluateInGraph(TaskItem task, ReadinessPolicy policy, ProjectGraph? graph)
+    {
+        ArgumentNullException.ThrowIfNull(task);
+        return graph is null
+            ? Evaluate(task, policy)
+            : EvaluateCore(task, policy, graph.ById, graph.ChildrenByParent, criteriaOverride: null, commentsOverride: null);
+    }
+
     private static void CollectNavigationDescendants(
         TaskItem parent,
         HashSet<int> visited,

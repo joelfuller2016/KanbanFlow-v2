@@ -1,3 +1,4 @@
+using System.Text.Json;
 using KanbanFlow.Models;
 using KanbanFlow.Services;
 using Microsoft.EntityFrameworkCore;
@@ -171,6 +172,67 @@ public sealed class TaskReadinessEvaluatorTests
         var ready = TaskReadinessEvaluator.Evaluate(subtaskMissingOwn, ReadinessPolicy.EnforceWithApproval, [parent, subtaskMissingOwn]);
         Assert.True(ready.IsReady);
         Assert.Empty(ready.Missing);
+    }
+
+    [Theory]
+    [InlineData(ReadinessPolicy.Off)]
+    [InlineData(ReadinessPolicy.Enforce)]
+    [InlineData(ReadinessPolicy.EnforceWithApproval)]
+    public void EvaluateInGraph_MatchesPerTaskEvaluation_ForEveryTaskOfTheProject(ReadinessPolicy policy)
+    {
+        var now = new DateTime(2026, 12, 19, 12, 0, 0, DateTimeKind.Utc);
+        // Query rows: full instances that carry their own criteria, as the task queries load them.
+        TaskItem Row(int id, int? parentId, string? impact = null, string? plan = null, int? points = null, bool approved = false, int criteria = 0) => new()
+        {
+            Id = id,
+            FeatureId = 1,
+            ParentTaskId = parentId,
+            Name = $"T{id}",
+            Impact = impact,
+            Plan = plan,
+            PlanUpdatedAt = plan is null ? null : now.AddMinutes(-5),
+            PlanApprovedBy = approved ? "Reviewer" : null,
+            PlanApprovedAt = approved ? now : null,
+            StoryPoints = points,
+            AcceptanceCriteria = Enumerable.Range(1, criteria)
+                .Select(i => new AcceptanceCriterion { Id = id * 10 + i, TaskItemId = id, Text = $"Check {i}", SortOrder = i })
+                .ToList()
+        };
+        TaskItem[] rows =
+        [
+            Row(1, null, impact: "Root impact", plan: "Root plan", approved: true, criteria: 2),
+            Row(2, 1, points: 3, criteria: 1),     // inherits impact, plan and approval
+            Row(3, 1, criteria: 1),                // effort rolls up from its children
+            Row(4, 3, points: 5),
+            Row(5, 3, plan: "Own plan", points: 8, criteria: 1),
+            Row(6, 5, criteria: 1),                // unsized leaf under a sized parent
+            Row(7, 8, points: 3), Row(8, 7)        // corrupt parent cycle
+        ];
+        // Hierarchy rows: the lighter per-project projection (no criteria), loaded separately.
+        var hierarchy = rows.Select(t => new TaskItem
+        {
+            Id = t.Id, FeatureId = t.FeatureId, ParentTaskId = t.ParentTaskId, Name = t.Name, Impact = t.Impact, Plan = t.Plan,
+            PlanUpdatedAt = t.PlanUpdatedAt, PlanApprovedBy = t.PlanApprovedBy, PlanApprovedAt = t.PlanApprovedAt,
+            StoryPoints = t.StoryPoints, Status = t.Status
+        }).ToList();
+
+        var graph = TaskReadinessEvaluator.IndexProject(hierarchy);
+        Assert.NotNull(graph);
+        var expected = rows.Select(t => TaskReadinessEvaluator.Evaluate(t, policy, hierarchy)).ToList();
+        var actual = rows.Select(t => TaskReadinessEvaluator.EvaluateInGraph(t, policy, graph)).ToList();
+        Assert.Equal(expected.Select(r => JsonSerializer.Serialize(r)), actual.Select(r => JsonSerializer.Serialize(r)));
+
+        // The fixture reaches the graph-dependent paths, so the equality above is not vacuous.
+        Assert.Contains(expected, r => r.IsReady);
+        Assert.Contains(expected, r => !r.IsReady);
+        Assert.True(expected[1].Checks.Single(c => c.Key == "impact").InheritedFromParent);
+        Assert.Equal("Effort rolled up from sized child tasks.", expected[2].Checks.Single(c => c.Key == "effort").Detail);
+
+        // Without a hierarchy both fall back to the task's navigation properties.
+        Assert.Null(TaskReadinessEvaluator.IndexProject([]));
+        Assert.Null(TaskReadinessEvaluator.IndexProject(null));
+        Assert.Equal(JsonSerializer.Serialize(TaskReadinessEvaluator.Evaluate(rows[1], policy)),
+            JsonSerializer.Serialize(TaskReadinessEvaluator.EvaluateInGraph(rows[1], policy, null)));
     }
 
     [Fact]
