@@ -53,6 +53,22 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+- 2026-12-19 13:45Z — **KF-38 (the Communication view) is open as draft PR #655, built on #654.**
+  - **Head:** `82739c619b2897dea8f768d2b3dab7d1d4162705` on `feat/kf-38-communication-view`.
+  - **What it adds:**
+    - email and conversation links (`MailLinks`, audited)
+    - the All mail and Project lists with each email's link state
+    - the Communication view in the left rail, with a clickable conversation timeline, chat history, the project timeline, filters and task links
+    - the task panel's Communication section
+    - 7 more MCP tools, 24 mail tools in all
+  - **Gate at `82739c6`:**
+    - Build with warnings as errors: 0 warnings.
+    - `dotnet test`: 2533/2533.
+    - `npm run test:scripts`: 639 pass. The 32 others are all in `trial-report.test.mjs`, the same as master on this host.
+    - `npm run test:ui`: 70/70.
+  - **Fixed before push:** the suite caught the reader collapsing to 26px when the outline pane is open. The layout now uses container queries.
+  - **Running in parallel:** helpers are building KF-39 (`feat/kf-39-people-companies`), KF-42 (`feat/kf-42-file-viewers`, from master) and KF-43 (`feat/kf-43-m365-imap`). Each works in its own worktree and commits locally; the lead reviews, pushes and opens the PRs.
+  - **Next:** KF-40 (AI reading), on top of KF-38 and KF-39.
 - 2026-12-19 13:06Z — **Owner instruction "Build out all the features": KF-37 to KF-43 (KanbanFlow project 7, project mail and the files workspace). KF-37 is open as draft PR #654.**
   - **Plan:** seven draft PRs, each built on the one before, in the order KF-37, KF-38, KF-39, KF-40, KF-42, KF-41, KF-43. Each is verified with `scripts/verify.ps1`, `npm run test:scripts`, `npm run test:ui`, and REST and MCP checks against a local instance. None is merged.
   - **KF-37** (branch `feat/kf-37-mail-accounts`, head `0e5aeeda1e75dca64291294e67ca69d4f2558836`, draft #654):
