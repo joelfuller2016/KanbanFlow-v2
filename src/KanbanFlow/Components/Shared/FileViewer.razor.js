@@ -227,6 +227,13 @@ async function renderWord(host, options, current) {
 
     const doc = frame.contentDocument;
     doc.body.style.margin = "0";
+    // Keys pressed inside the frame do not bubble to this page. The frame runs no script of its own,
+    // so this page listens on its document and passes Escape on to the dialog.
+    doc.addEventListener("keydown", keyEvent => {
+        if (keyEvent.key !== "Escape" || !frame.isConnected) return;
+        keyEvent.preventDefault();
+        frame.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
     await window.docx.renderAsync(buffer, doc.body, doc.head, {
         className: "docx",
         inWrapper: true,
@@ -252,6 +259,19 @@ async function renderWord(host, options, current) {
     frame.dataset.kfDocx = "rendered";
 }
 
+/**
+ * Text of a delimited file. A byte-order mark names the encoding (UTF-8, UTF-16 little or big
+ * endian, as spreadsheet programs export Unicode text); without one the file is read as UTF-8.
+ */
+export function decodeText(buffer) {
+    const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+    let encoding = "utf-8";
+    if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) encoding = "utf-16le";
+    else if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) encoding = "utf-16be";
+    // TextDecoder drops the byte-order mark itself.
+    return new TextDecoder(encoding).decode(bytes);
+}
+
 // ── Spreadsheets and CSV: SheetJS, sanitized with DOMPurify, paged ───────────────────────────
 async function renderSpreadsheet(host, options, current) {
     const [buffer, , purify] = await Promise.all([
@@ -266,7 +286,7 @@ async function renderSpreadsheet(host, options, current) {
 
     const delimited = options.extension === ".csv" || options.extension === ".tsv";
     const workbook = delimited
-        ? XLSX.read(new TextDecoder("utf-8").decode(buffer), {
+        ? XLSX.read(decodeText(buffer), {
             type: "string",
             raw: true,
             FS: options.extension === ".tsv" ? "\t" : undefined
