@@ -1,0 +1,436 @@
+using System.Text.Json;
+using KanbanFlow.Models;
+using KanbanFlow.Models.Mail;
+using KanbanFlow.Services;
+using KanbanFlow.Services.Mail;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
+
+namespace KanbanFlow.Tests.Mail;
+
+/// <summary>A scripted ILlmClient for tests (test double: test project only). It records every call.</summary>
+internal sealed class FakeLlmClient : ILlmClient
+{
+    public List<IReadOnlyList<ChatMessage>> Calls { get; } = [];
+    public Func<IReadOnlyList<ChatMessage>, LlmResult> Responder { get; set; } = _ => LlmResult.Failure("No reply scripted.");
+
+    public Task<LlmResult> CompleteAsync(string? systemPrompt, string userPrompt, CancellationToken ct = default) =>
+        CompleteAsync([new ChatMessage(ChatRole.System, systemPrompt ?? ""), new ChatMessage(ChatRole.User, userPrompt)], null, ct);
+
+    public Task<LlmResult> CompleteAsync(IReadOnlyList<ChatMessage> messages, LlmCompleteOptions? options, CancellationToken ct = default)
+    {
+        Calls.Add(messages.ToList());
+        return Task.FromResult(Responder(messages));
+    }
+
+    public static bool IsConversation(IReadOnlyList<ChatMessage> messages) =>
+        messages[0].Text?.Contains("summarize an email conversation", StringComparison.OrdinalIgnoreCase) == true;
+}
+
+public sealed class MailAiTests
+{
+    private const string Me = "projects@example.com";
+
+    private sealed class Setup : IDisposable
+    {
+        public MailTestKit Kit { get; } = new();
+        public FakeLlmClient Llm { get; } = new();
+        public FakeTimeProvider Clock { get; } = new(new DateTimeOffset(2026, 12, 19, 12, 0, 0, TimeSpan.Zero));
+        public MailLinkService Links { get; }
+        public MailAiService Ai { get; }
+        public int Project { get; private set; }
+        public int Account { get; private set; }
+        public int TaskId { get; private set; }
+
+        private Setup()
+        {
+            Links = new MailLinkService(Kit.Db, Clock);
+            Ai = new MailAiService(Kit.Db, Llm, Links, Kit.Queries, MailAiOptions.Default, Clock, NullLogger<MailAiService>.Instance);
+        }
+
+        public static async Task<Setup> CreateAsync(bool allMail = false)
+        {
+            var s = new Setup();
+            s.Project = await s.Kit.CreateProjectAsync("Financial aid automation");
+            s.Account = await s.Kit.CreateAccountAsync(Me);
+            await s.Kit.AddBindingAsync(s.Project, s.Account, allMail: allMail);
+            await using var db = s.Kit.Db.CreateDbContext();
+            var feature = new Feature { ProjectId = s.Project, Name = "Delivery" };
+            db.Features.Add(feature);
+            await db.SaveChangesAsync();
+            var task = new TaskItem { FeatureId = feature.Id, Name = "Copy the autoload rules forward" };
+            db.Tasks.Add(task);
+            await db.SaveChangesAsync();
+            s.TaskId = task.Id;
+            return s;
+        }
+
+        public string Reply(double projectConfidence = 0.9, double taskConfidence = 0.8, bool needsReply = true) => JsonSerializer.Serialize(new
+        {
+            summary = "Jordan asks to copy the autoload rules to next year by Friday.",
+            kind = "request",
+            importance = "high",
+            needsReply,
+            nextStep = "Confirm the copy plan.",
+            requests = new[] { new { from = "Jordan Ellis", to = "Project Inbox", what = "Copy the autoload rules", due = "2026-12-24" } },
+            decisions = new[] { "Use the test environment first." },
+            projects = new[] { new { projectId = Project, confidence = projectConfidence, evidence = "Mentions the autoload rules." } },
+            tasks = new[] { new { taskId = TaskId, confidence = taskConfidence, evidence = "Asks for the copy." } }
+        });
+
+        public void Answer(string emailJson, string? conversationJson = null) =>
+            Llm.Responder = messages => LlmResult.Success(FakeLlmClient.IsConversation(messages)
+                ? conversationJson ?? "{\"summary\":\"A request to copy the rules.\",\"openQuestions\":[],\"decisions\":[]}"
+                : emailJson, "test-model");
+
+        public Task<MailImportResult> ImportAsync(string subject = "Autoload rules", DateTimeOffset? date = null, string from = "Jordan Ellis <jordan.ellis@example.edu>") =>
+            Kit.ImportAsync(Account, SampleMail.Build(from, Me, subject, "Please copy the autoload rules to next year by Friday.", date: date));
+
+        public void Dispose() => Kit.Dispose();
+    }
+
+    [Fact]
+    public async Task ReadsAnEmailIntoAStoredResultAndSuggestsItsProjectAndTask()
+    {
+        using var s = await Setup.CreateAsync();
+        var email = await s.ImportAsync(date: s.Clock.GetUtcNow().AddDays(-1));
+        s.Answer(s.Reply());
+
+        var batch = await s.Ai.ReadPendingAsync();
+
+        Assert.Equal(new MailAiBatchResult(1, 1, 0, false), batch);
+        var insight = await s.Ai.GetMessageInsightAsync(email.MessageId);
+        Assert.Equal("Done", insight!.Status);
+        Assert.Equal("test-model", insight.Model);
+        Assert.Equal(1, insight.PromptVersion);
+        var result = insight.Result!.Value;
+        Assert.Equal("Jordan asks to copy the autoload rules to next year by Friday.", insight.Summary);
+        Assert.True(result.GetProperty("needsReply").GetBoolean());
+        Assert.Equal(0, result.GetProperty("people").GetArrayLength()); // missing lists are stored empty
+        Assert.Equal("2026-12-24", result.GetProperty("requests")[0].GetProperty("due").GetString());
+
+        var userPrompt = s.Llm.Calls[0][1].Text!;
+        Assert.Contains($"Project {s.Project}: Financial aid automation", userPrompt);
+        Assert.Contains($"Task {s.TaskId}: Copy the autoload rules forward", userPrompt);
+        Assert.Contains("Please copy the autoload rules", userPrompt);
+
+        var links = await s.Links.ListLinksAsync(s.Project, email.MessageId, null, null);
+        Assert.Equal(2, links.Count);
+        Assert.All(links, l => Assert.Equal(("Suggested", "Ai"), (l.State, l.Source)));
+        Assert.Equal(0.9, links.Single(l => l.TaskId is null).Confidence);
+        Assert.Equal("Asks for the copy.", links.Single(l => l.TaskId == s.TaskId).Evidence);
+        var listed = Assert.Single((await s.Kit.Queries.ListProjectMessagesAsync(s.Project, new MailMessageQuery())).Items);
+        Assert.Equal(("Suggested", "Ai"), (listed.Link!.State, listed.Link.Source));
+        await using var db = s.Kit.Db.CreateDbContext();
+        Assert.All(await db.ActivityEvents.Where(e => e.EventType == "MailLinkCreated").ToListAsync(), e => Assert.Equal(MailAiService.AiActor, e.Actor));
+        // The email was the latest of its conversation, so the conversation got its summary too.
+        Assert.Equal("A request to copy the rules.", (await s.Ai.GetConversationInsightAsync(email.ConversationId!.Value))!.Summary);
+    }
+
+    [Fact]
+    public async Task AFailedConversationSummary_IsRetriedWhenDue_WithoutReadingItsEmailsAgain()
+    {
+        using var s = await Setup.CreateAsync();
+        var email = await s.ImportAsync(date: s.Clock.GetUtcNow().AddDays(-1));
+        var summaryUp = false;
+        s.Llm.Responder = messages => FakeLlmClient.IsConversation(messages)
+            ? summaryUp
+                ? LlmResult.Success("{\"summary\":\"A request to copy the rules.\",\"openQuestions\":[],\"decisions\":[]}", "test-model")
+                : LlmResult.Success("not json", "test-model")
+            : LlmResult.Success(s.Reply(), "test-model");
+
+        await s.Ai.ReadPendingAsync();
+        var conversationId = email.ConversationId!.Value;
+        Assert.Equal("Failed", (await s.Ai.GetConversationInsightAsync(conversationId))!.Status);
+        var emailCalls = s.Llm.Calls.Count(c => !FakeLlmClient.IsConversation(c));
+
+        // Before the wait is over nothing is retried; after it, the summary is, and the email is not read again.
+        summaryUp = true;
+        await s.Ai.ReadPendingAsync();
+        Assert.Equal("Failed", (await s.Ai.GetConversationInsightAsync(conversationId))!.Status);
+        s.Clock.Advance(TimeSpan.FromHours(2));
+        await s.Ai.ReadPendingAsync();
+
+        var insight = await s.Ai.GetConversationInsightAsync(conversationId);
+        Assert.Equal(("Done", "A request to copy the rules."), (insight!.Status, insight.Summary));
+        Assert.Equal(emailCalls, s.Llm.Calls.Count(c => !FakeLlmClient.IsConversation(c)));
+    }
+
+    [Fact]
+    public async Task SummariesTheModelWasDownFor_WaitForTheNextPass()
+    {
+        using var s = await Setup.CreateAsync();
+        var first = await s.ImportAsync("Autoload rules", s.Clock.GetUtcNow().AddDays(-1));
+        var second = await s.ImportAsync("Budget review", s.Clock.GetUtcNow().AddDays(-2), "Sam Patel <sam.patel@example.edu>");
+        Assert.NotEqual(first.ConversationId, second.ConversationId);
+        var modelUp = false;
+        s.Llm.Responder = messages => FakeLlmClient.IsConversation(messages)
+            ? modelUp ? LlmResult.Success("{\"summary\":\"A request.\",\"openQuestions\":[],\"decisions\":[]}", "test-model")
+                : LlmResult.Failure("The model is unavailable.")
+            : LlmResult.Success(s.Reply(), "test-model");
+
+        var down = await s.Ai.ReadPendingAsync();
+
+        Assert.True(down.ProviderUnavailable);
+        var statuses = new List<string>();
+        foreach (var email in new[] { first, second })
+            statuses.Add((await s.Ai.GetConversationInsightAsync(email.ConversationId!.Value))!.Status);
+        Assert.Contains("Failed", statuses);  // the summary the model was down for
+        Assert.Contains("Pending", statuses); // the one not tried, kept for later
+        modelUp = true;
+        s.Clock.Advance(TimeSpan.FromHours(2));
+        await s.Ai.ReadPendingAsync();
+
+        foreach (var email in new[] { first, second })
+            Assert.Equal(("Done", "A request."), ((await s.Ai.GetConversationInsightAsync(email.ConversationId!.Value))!.Status,
+                (await s.Ai.GetConversationInsightAsync(email.ConversationId!.Value))!.Summary));
+    }
+
+    [Fact]
+    public async Task AnAnswerWrittenAfterAQuotedQuestion_ReachesTheModel()
+    {
+        using var s = await Setup.CreateAsync();
+        await s.Kit.ImportAsync(s.Account, SampleMail.Build("Jordan Ellis <jordan.ellis@example.edu>", Me, "Re: Budget",
+            "Answers below.\n\nOn Mon, Dec 14, 2026 at 9:00 AM Sam Patel <sam.patel@example.edu> wrote:\n> Can we approve the budget?\n\nApproved; ship Friday.\n",
+            date: s.Clock.GetUtcNow().AddDays(-1)));
+        s.Answer(s.Reply());
+
+        await s.Ai.ReadPendingAsync();
+
+        var userPrompt = s.Llm.Calls.First(c => !FakeLlmClient.IsConversation(c))[1].Text!;
+        Assert.Contains("Answers below.", userPrompt);
+        Assert.Contains("Approved; ship Friday.", userPrompt);
+        Assert.DoesNotContain("Can we approve the budget?", userPrompt);
+        Assert.DoesNotContain("wrote:", userPrompt);
+    }
+
+    [Theory]
+    [InlineData("Answers below.\n> Can we approve?\nApproved.\n> And the date?\nFriday.", "Answers below.\nApproved.\nFriday.")]
+    [InlineData("Sounds good.\n\n-----Original Message-----\nFrom: Sam\nSent: Monday\n\nCan we approve?", "Sounds good.")]
+    [InlineData("Sounds good.\n\nFrom: Sam Patel\nSent: Monday\nSubject: Budget\n\nCan we approve?", "Sounds good.")]
+    [InlineData("> only quoted\n> nothing new", "> only quoted\n> nothing new")]
+    public void WithoutQuotedText_KeepsTheEmailsOwnText(string body, string expected) =>
+        Assert.Equal(expected, MailMessageParser.WithoutQuotedText(body));
+
+    [Fact]
+    public async Task ABadReplyIsRepairedOnceAndTwoBadRepliesFailAndWaitToRetry()
+    {
+        using var s = await Setup.CreateAsync();
+        var email = await s.ImportAsync(date: s.Clock.GetUtcNow().AddDays(-1));
+        var replies = new Queue<string>(["I think it is about autoload rules.", s.Reply()]);
+        s.Llm.Responder = messages => FakeLlmClient.IsConversation(messages)
+            ? LlmResult.Success("{\"summary\":\"x\"}", "m")
+            : LlmResult.Success(replies.Dequeue(), "m");
+
+        var repaired = await s.Ai.ReadMessageAsync(email.MessageId, force: true);
+        Assert.Equal("Done", repaired.Status);
+        var emailCalls = s.Llm.Calls.Where(c => !FakeLlmClient.IsConversation(c)).ToList();
+        Assert.Equal(2, emailCalls.Count);
+        Assert.Contains("does not match the requested JSON", emailCalls[1].Last().Text);
+
+        // Two bad replies: the email fails, and the background pass waits before trying again.
+        s.Llm.Responder = messages => FakeLlmClient.IsConversation(messages) ? LlmResult.Success("{\"summary\":\"x\"}", "m")
+            : LlmResult.Success("{\"summary\":\"\"}", "m");
+        var failed = await s.Ai.ReadMessageAsync(email.MessageId, force: true);
+        Assert.Equal("Failed", failed.Status);
+        Assert.Equal(1, failed.Attempts);
+        Assert.Contains("summary", failed.Error);
+        Assert.Equal(0, (await s.Ai.ReadPendingAsync()).Attempted);
+        s.Clock.Advance(TimeSpan.FromMinutes(11));
+        Assert.Equal(1, (await s.Ai.ReadPendingAsync()).Attempted);
+    }
+
+    [Fact]
+    public async Task UnknownProjectIdsAreRefusedAndAnUnreachableModelStopsTheBatch()
+    {
+        using var s = await Setup.CreateAsync();
+        var first = await s.ImportAsync("One", s.Clock.GetUtcNow().AddDays(-1));
+        await s.ImportAsync("Two", s.Clock.GetUtcNow().AddDays(-2));
+        var bogus = s.Reply().Replace($"\"projectId\":{s.Project}", "\"projectId\":9999");
+        s.Answer(bogus);
+        var refused = await s.Ai.ReadMessageAsync(first.MessageId, force: true);
+        Assert.Equal("Failed", refused.Status);
+        Assert.Contains("9999", refused.Error);
+
+        s.Llm.Responder = _ => LlmResult.Failure("Connection refused (localhost:5256)");
+        var batch = await s.Ai.ReadPendingAsync();
+        Assert.True(batch.ProviderUnavailable);
+        Assert.Equal(1, batch.Failed); // stopped after the first unreachable call
+    }
+
+    [Fact]
+    public async Task APersonsChoiceIsNeverOverwritten()
+    {
+        using var s = await Setup.CreateAsync();
+        var rejected = await s.ImportAsync("Rejected", s.Clock.GetUtcNow().AddDays(-1));
+        var verified = await s.ImportAsync("Verified", s.Clock.GetUtcNow().AddDays(-2));
+        await s.Links.RejectAsync(s.Project, rejected.MessageId, null, "Alex Rivera");
+        await s.Links.SetLinkAsync(s.Project, new MailLinkInput(MessageId: verified.MessageId), "Alex Rivera");
+        s.Answer(s.Reply());
+
+        await s.Ai.ReadMessageAsync(rejected.MessageId, force: true);
+        await s.Ai.ReadMessageAsync(verified.MessageId, force: true);
+
+        Assert.Equal("Rejected", Assert.Single(await s.Links.ListLinksAsync(s.Project, rejected.MessageId, null, null)).State);
+        var kept = await s.Links.ListLinksAsync(s.Project, verified.MessageId, null, null);
+        Assert.Equal(("Verified", "User"), (kept.Single(l => l.TaskId is null).State, kept.Single(l => l.TaskId is null).Source));
+        // A task suggestion may still be added beside the person's project link.
+        Assert.Equal(("Suggested", "Ai"), (kept.Single(l => l.TaskId == s.TaskId).State, kept.Single(l => l.TaskId == s.TaskId).Source));
+    }
+
+    [Fact]
+    public async Task MailAlreadyInTheProjectByARuleGetsNoProjectSuggestion()
+    {
+        using var s = await Setup.CreateAsync(allMail: true);
+        var email = await s.ImportAsync(date: s.Clock.GetUtcNow().AddDays(-1));
+        s.Answer(s.Reply());
+
+        await s.Ai.ReadMessageAsync(email.MessageId, force: true);
+
+        var link = Assert.Single(await s.Links.ListLinksAsync(s.Project, email.MessageId, null, null));
+        Assert.Equal(s.TaskId, link.TaskId);
+    }
+
+    [Fact]
+    public async Task LowConfidenceSuggestionsAreNotLinked()
+    {
+        using var s = await Setup.CreateAsync();
+        var email = await s.ImportAsync(date: s.Clock.GetUtcNow().AddDays(-1));
+        s.Answer(s.Reply(projectConfidence: 0.3, taskConfidence: 0.2));
+
+        await s.Ai.ReadMessageAsync(email.MessageId, force: true);
+
+        Assert.Empty(await s.Links.ListLinksAsync(s.Project, email.MessageId, null, null));
+    }
+
+    [Fact]
+    public async Task SwitchedOffAccountsAndNotificationsAreLeftAlone()
+    {
+        using var s = await Setup.CreateAsync();
+        var email = await s.ImportAsync(date: s.Clock.GetUtcNow().AddDays(-1));
+        await s.ImportAsync("Your account is ready", s.Clock.GetUtcNow().AddDays(-2), "Account Team <no-reply@example.com>");
+        s.Answer(s.Reply());
+        await s.Kit.Accounts.UpdateAccountAsync(s.Account, new MailAccountUpdate(AiReadingEnabled: false), "test");
+
+        Assert.Equal(0, (await s.Ai.ReadPendingAsync()).Attempted);
+        await Assert.ThrowsAsync<ValidationException>(() => s.Ai.ReadMessageAsync(email.MessageId, force: false));
+        Assert.Empty(s.Llm.Calls);
+
+        await s.Kit.Accounts.UpdateAccountAsync(s.Account, new MailAccountUpdate(AiReadingEnabled: true), "test");
+        var batch = await s.Ai.ReadPendingAsync();
+        Assert.Equal(1, batch.Attempted); // the no-reply notice is not read automatically
+    }
+
+    [Fact]
+    public async Task UnchangedMailIsNotReadTwiceAndANewPromptVersionRereadsRecentMail()
+    {
+        using var s = await Setup.CreateAsync();
+        var recent = await s.ImportAsync("Recent", s.Clock.GetUtcNow().AddDays(-2));
+        var old = await s.ImportAsync("Old", s.Clock.GetUtcNow().AddDays(-60));
+        s.Answer(s.Reply());
+        Assert.Equal(2, (await s.Ai.ReadPendingAsync()).Read);
+        var calls = s.Llm.Calls.Count;
+
+        Assert.Equal(0, (await s.Ai.ReadPendingAsync()).Attempted);
+        await s.Ai.ReadMessageAsync(recent.MessageId, force: false); // same input and version: answered from the stored result
+        Assert.Equal(calls, s.Llm.Calls.Count);
+
+        var prompt = await s.Ai.UpdatePromptAsync("Read the email and reply with JSON.", "Alex Rivera");
+        Assert.Equal(2, prompt.Version);
+        Assert.Equal(prompt.Version, (await s.Ai.UpdatePromptAsync(" Read the email and reply with JSON. ", "x")).Version); // unchanged text adds no version
+        var reread = await s.Ai.ReadPendingAsync();
+        Assert.Equal(1, reread.Attempted);
+        Assert.Equal(2, (await s.Ai.GetMessageInsightAsync(recent.MessageId))!.PromptVersion);
+        Assert.Equal(1, (await s.Ai.GetMessageInsightAsync(old.MessageId))!.PromptVersion);
+        await Assert.ThrowsAsync<ValidationException>(() => s.Ai.UpdatePromptAsync("  ", "x"));
+    }
+
+    [Fact]
+    public async Task ConversationSummaries_LeaveOutMailOnlyAnAiOffAccountHolds()
+    {
+        using var s = await Setup.CreateAsync();
+        var quiet = await s.Kit.CreateAccountAsync("quiet@example.com");
+        await s.Kit.Accounts.UpdateAccountAsync(quiet, new MailAccountUpdate(AiReadingEnabled: false), "test");
+        await s.Kit.ImportAsync(quiet, SampleMail.Build("jordan.ellis@example.edu", "quiet@example.com", "Budget", "The private budget figure is 42.",
+            date: s.Clock.GetUtcNow().AddDays(-2), messageId: "private@example.edu"));
+        var reply = await s.Kit.ImportAsync(s.Account, SampleMail.Build("jordan.ellis@example.edu", Me, "Re: Budget", "Please confirm.",
+            date: s.Clock.GetUtcNow().AddDays(-1), messageId: "public@example.edu", inReplyTo: "private@example.edu", references: ["private@example.edu"]));
+        s.Answer(s.Reply());
+
+        await s.Ai.ReadMessageAsync(reply.MessageId, force: true);
+
+        var conversationCall = Assert.Single(s.Llm.Calls, FakeLlmClient.IsConversation);
+        Assert.DoesNotContain("42", conversationCall.Last().Text);
+        Assert.Contains("Jordan asks to copy the autoload rules", conversationCall.Last().Text);
+    }
+
+    [Fact]
+    public async Task EmptyEntriesAndOverlongEvidenceFailValidationAndAreRepaired()
+    {
+        using var s = await Setup.CreateAsync();
+        var email = await s.ImportAsync(date: s.Clock.GetUtcNow().AddDays(-1));
+        var replies = new Queue<string>([
+            "{\"summary\":\"An update\",\"projects\":[null]}",
+            "{\"summary\":\"An update\",\"projects\":[{\"projectId\":" + s.Project + ",\"confidence\":0.9,\"evidence\":\"" + new string('x', 2001) + "\"}]}",
+            s.Reply()]);
+        s.Llm.Responder = messages => FakeLlmClient.IsConversation(messages) ? LlmResult.Success("{\"summary\":\"x\"}", "m")
+            : LlmResult.Success(replies.Dequeue(), "m");
+
+        var first = await s.Ai.ReadMessageAsync(email.MessageId, force: true);
+        Assert.Equal("Failed", first.Status); // null entry, then the long evidence: both refused, nothing thrown
+        Assert.Contains("evidence", first.Error);
+        var second = await s.Ai.ReadMessageAsync(email.MessageId, force: true);
+        Assert.Equal("Done", second.Status);
+        Assert.Equal("Mentions the autoload rules.", (await s.Links.ListLinksAsync(s.Project, email.MessageId, null, null)).Single(l => l.TaskId is null).Evidence);
+    }
+
+    [Fact]
+    public async Task NewInstructionsGiveFailedRecentMailAnotherTry()
+    {
+        using var s = await Setup.CreateAsync();
+        var email = await s.ImportAsync(date: s.Clock.GetUtcNow().AddDays(-1));
+        s.Answer("{\"summary\":\"\"}");
+        for (var i = 0; i < MailAiOptions.Default.MaxAttempts; i++)
+        {
+            await s.Ai.ReadPendingAsync();
+            s.Clock.Advance(TimeSpan.FromHours(2));
+        }
+        Assert.Equal(MailAiOptions.Default.MaxAttempts, (await s.Ai.GetMessageInsightAsync(email.MessageId))!.Attempts);
+        Assert.Equal(0, (await s.Ai.ReadPendingAsync()).Attempted); // out of attempts under these instructions
+
+        await s.Ai.UpdatePromptAsync("Read the email carefully and reply with JSON.", "Alex Rivera");
+        s.Answer(s.Reply());
+        var batch = await s.Ai.ReadPendingAsync();
+
+        Assert.Equal((1, 1), (batch.Attempted, batch.Read));
+        Assert.Equal("Done", (await s.Ai.GetMessageInsightAsync(email.MessageId))!.Status);
+    }
+
+    [Fact]
+    public async Task ABatchSummarizesEachConversationOnceAfterReadingItsEmails()
+    {
+        using var s = await Setup.CreateAsync();
+        await s.Kit.ImportAsync(s.Account, SampleMail.Build("jordan.ellis@example.edu", Me, "Rules", "First question.",
+            date: s.Clock.GetUtcNow().AddDays(-2), messageId: "rules1@example.edu"));
+        await s.Kit.ImportAsync(s.Account, SampleMail.Build("jordan.ellis@example.edu", Me, "Re: Rules", "Second question.",
+            date: s.Clock.GetUtcNow().AddDays(-1), messageId: "rules2@example.edu", inReplyTo: "rules1@example.edu", references: ["rules1@example.edu"]));
+        s.Answer(s.Reply());
+
+        Assert.Equal(2, (await s.Ai.ReadPendingAsync()).Read);
+
+        var conversationCall = Assert.Single(s.Llm.Calls, FakeLlmClient.IsConversation);
+        // Both emails appear by their readings, not by snippets.
+        Assert.Equal(2, conversationCall.Last().Text!.Split("Jordan asks to copy the autoload rules").Length - 1);
+    }
+
+    [Fact]
+    public void ExtractJsonObject_FindsTheObjectInsideFencesOrProse()
+    {
+        Assert.Equal("{\"a\":1}", MailAiService.ExtractJsonObject("```json\n{\"a\":1}\n```"));
+        Assert.Equal("{\"a\":{\"b\":2}}", MailAiService.ExtractJsonObject("Here: {\"a\":{\"b\":2}} done"));
+        Assert.Null(MailAiService.ExtractJsonObject("no object"));
+        Assert.Null(MailAiService.ExtractJsonObject(null));
+    }
+}

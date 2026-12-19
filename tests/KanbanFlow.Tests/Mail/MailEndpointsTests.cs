@@ -23,6 +23,9 @@ public sealed class MailEndpointsTests
 
     private sealed class Server : IAsyncDisposable
     {
+        /// <summary>The scripted model behind the AI endpoints (test double).</summary>
+        public static FakeLlmClient Llm { get; } = new();
+
         private Server(SqliteFileTestFactory db, string root, WebApplication app)
         {
             Db = db;
@@ -49,6 +52,8 @@ public sealed class MailEndpointsTests
             builder.Services.AddHttpClient();
             builder.Services.AddMailServices(new MailStorage(root), new MailCredentialProtector(new EphemeralDataProtectionProvider()),
                 google ?? new GoogleMailOptions(null, null, null), MailSyncOptions.Default with { BackgroundEnabled = false });
+            builder.Services.AddSingleton(Llm);
+            builder.Services.AddSingleton<ILlmClient>(Llm);
             var app = builder.Build();
             app.MapMailEndpoints();
             await app.StartAsync();
@@ -265,6 +270,44 @@ public sealed class MailEndpointsTests
         Assert.Equal(HttpStatusCode.UnprocessableEntity, (await server.Client.GetAsync($"/api/projects/{project}/mail/messages?scope=everything")).StatusCode);
         Assert.Equal(HttpStatusCode.UnprocessableEntity, (await server.Client.PostAsJsonAsync($"/api/projects/{project}/mail/links",
             new { messageId, conversationId = 1 })).StatusCode);
+    }
+
+    [Fact]
+    public async Task AiReadingEndpoints_ReadStoreAndVersionThePrompt()
+    {
+        await using var server = await Server.StartAsync();
+        var project = await server.ProjectAsync();
+        await server.Client.PostAsJsonAsync($"/api/projects/{project}/mail/accounts", new { address = Me, provider = "ImportOnly" });
+        await server.Client.PostAsync($"/api/projects/{project}/mail/import",
+            Upload(Me, ("a.eml", SampleMail.Build("jordan.ellis@example.edu", Me, "Question", "Can you check the totals?"))));
+        var messageId = (await server.Client.GetFromJsonAsync<JsonElement>($"/api/projects/{project}/mail/messages?scope=all"))
+            .GetProperty("items")[0].GetProperty("id").GetInt32();
+        Server.Llm.Responder = messages => LlmResult.Success(FakeLlmClient.IsConversation(messages)
+            ? "{\"summary\":\"A question about totals.\"}"
+            : $"{{\"summary\":\"Jordan asks to check the totals.\",\"needsReply\":true,\"projects\":[{{\"projectId\":{project},\"confidence\":0.8,\"evidence\":\"About totals.\"}}]}}", "m");
+
+        Assert.Equal(HttpStatusCode.NotFound, (await server.Client.GetAsync($"/api/mail/messages/{messageId}/insight")).StatusCode);
+        using var read = await server.Client.PostAsync($"/api/mail/messages/{messageId}/insight", null);
+        var insight = await read.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("Done", insight.GetProperty("status").GetString());
+        Assert.True(insight.GetProperty("result").GetProperty("needsReply").GetBoolean());
+        Assert.Equal("Jordan asks to check the totals.", (await server.Client.GetFromJsonAsync<JsonElement>($"/api/mail/messages/{messageId}/insight"))
+            .GetProperty("summary").GetString());
+        var listed = (await server.Client.GetFromJsonAsync<JsonElement>($"/api/projects/{project}/mail/messages")).GetProperty("items")[0];
+        Assert.Equal("Ai", listed.GetProperty("link").GetProperty("source").GetString());
+
+        var settings = await server.Client.GetFromJsonAsync<JsonElement>("/api/mail/ai/settings");
+        Assert.Equal(1, settings.GetProperty("promptVersion").GetInt32());
+        using var saved = await server.Client.PutAsJsonAsync("/api/mail/ai/prompt", new { text = "New instructions.", actor = "Alex Rivera" });
+        Assert.Equal(2, (await saved.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("version").GetInt32());
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await server.Client.PutAsJsonAsync("/api/mail/ai/prompt", new { text = "" })).StatusCode);
+        var run = await (await server.Client.PostAsJsonAsync("/api/mail/ai/run", new { max = 5 })).Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(1, run.GetProperty("attempted").GetInt32()); // read again for the new instructions
+        var account = (await server.Client.GetFromJsonAsync<JsonElement>("/api/mail/accounts"))[0];
+        Assert.True(account.GetProperty("aiReadingEnabled").GetBoolean());
+        using var off = await server.Client.PutAsJsonAsync($"/api/mail/accounts/{account.GetProperty("id").GetInt32()}", new { aiReadingEnabled = false });
+        Assert.False((await off.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("aiReadingEnabled").GetBoolean());
+        Assert.Equal(HttpStatusCode.NotFound, (await server.Client.PostAsync("/api/mail/messages/9999/insight", null)).StatusCode);
     }
 
     [Fact]

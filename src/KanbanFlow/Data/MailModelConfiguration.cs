@@ -13,6 +13,7 @@ public static class MailModelConfiguration
             e.ToTable("MailAccounts");
             e.Property(a => a.Address).HasMaxLength(320);
             e.Property(a => a.DisplayName).HasMaxLength(200);
+            e.Property(a => a.AiReadingEnabled).HasDefaultValueSql("1").ValueGeneratedNever();
             e.HasIndex(a => a.Address).IsUnique();
         });
 
@@ -72,6 +73,23 @@ public static class MailModelConfiguration
             e.HasIndex(l => new { l.ProjectId, l.MailMessageId });
             e.HasIndex(l => new { l.ProjectId, l.MailConversationId });
             e.HasIndex(l => l.TaskItemId);
+        });
+
+        modelBuilder.Entity<MailInsight>(e =>
+        {
+            e.ToTable("MailInsights");
+            e.Property(i => i.Summary).HasMaxLength(2000);
+            e.HasOne(i => i.MailMessage).WithMany().HasForeignKey(i => i.MailMessageId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne(i => i.MailConversation).WithMany().HasForeignKey(i => i.MailConversationId).OnDelete(DeleteBehavior.Cascade);
+            e.HasIndex(i => i.MailMessageId).IsUnique().HasFilter("\"MailMessageId\" IS NOT NULL");
+            e.HasIndex(i => i.MailConversationId).IsUnique().HasFilter("\"MailConversationId\" IS NOT NULL");
+            e.HasIndex(i => new { i.Status, i.NextAttemptAt });
+        });
+
+        modelBuilder.Entity<MailAiPrompt>(e =>
+        {
+            e.ToTable("MailAiPrompts");
+            e.HasIndex(p => p.Version).IsUnique();
         });
 
         modelBuilder.Entity<MailAttachment>(e =>

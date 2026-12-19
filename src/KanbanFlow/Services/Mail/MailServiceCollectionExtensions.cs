@@ -4,13 +4,14 @@ namespace KanbanFlow.Services.Mail;
 public static class MailServiceCollectionExtensions
 {
     public static IServiceCollection AddMailServices(this IServiceCollection services, MailStorage storage, MailCredentialProtector protector,
-        GoogleMailOptions google, MailSyncOptions syncOptions)
+        GoogleMailOptions google, MailSyncOptions syncOptions, MailAiOptions? aiOptions = null)
     {
         ArgumentNullException.ThrowIfNull(services);
         services.AddSingleton(storage);
         services.AddSingleton(protector);
         services.AddSingleton(google);
         services.AddSingleton(syncOptions);
+        services.AddSingleton(aiOptions ?? MailAiOptions.Default);
         services.AddSingleton<MailSyncLocks>();
         services.AddSingleton<MailHtmlSanitizer>();
         services.AddHttpClient(GoogleMailOptions.HttpClientName, client =>
@@ -26,6 +27,7 @@ public static class MailServiceCollectionExtensions
         services.AddScoped<GmailSyncProvider>();
         services.AddScoped<GmailConnectionService>();
         services.AddScoped<IMailSyncService, MailSyncService>();
+        services.AddScoped<IMailAiService, MailAiService>();
         return services;
     }
 }

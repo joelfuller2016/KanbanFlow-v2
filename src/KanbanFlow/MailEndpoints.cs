@@ -5,7 +5,7 @@ using Microsoft.AspNetCore.Mvc;
 namespace KanbanFlow;
 
 public record MailAccountCreateDto(string? Address, string? Provider, string? DisplayName, string? OwnAddresses, string? Actor);
-public record MailAccountUpdateDto(string? DisplayName, string? OwnAddresses, string? Actor);
+public record MailAccountUpdateDto(string? DisplayName, string? OwnAddresses, bool? AiReadingEnabled, string? Actor);
 public record MailBindingCreateDto(int? MailAccountId, string? Address, string? Provider, string? DisplayName, string? OwnAddresses,
     string? Labels, DateTime? StartDate, string? ParticipantFilter, bool? AllMailBelongsToProject, bool? SyncEnabled, string? Actor);
 public record MailBindingUpdateDto(string? Labels, DateTime? StartDate, bool? ClearStartDate, string? ParticipantFilter,
@@ -14,6 +14,8 @@ public record MailActorDto(string? Actor);
 public record MailLinkDto(int? MessageId, int? ConversationId, int? TaskId, int? FeatureId, string? State, string? Source, double? Confidence,
     string? Evidence, string? Actor);
 public record MailRejectDto(int? MessageId, int? ConversationId, string? Actor);
+public record MailAiPromptDto(string? Text, string? Actor);
+public record MailAiRunDto(int? Max);
 
 /// <summary>REST surface for mail accounts, project bindings, sync, import and reading mail (KF-37).</summary>
 public static class MailEndpoints
@@ -46,7 +48,7 @@ public static class MailEndpoints
             Run(async () => Results.Ok(await accounts.GetAccountAsync(id, ct))));
 
         app.MapPut("/api/mail/accounts/{id:int}", (int id, MailAccountUpdateDto dto, HttpContext http, IMailAccountService accounts, CancellationToken ct) =>
-            Run(async () => Results.Ok(await accounts.UpdateAccountAsync(id, new MailAccountUpdate(dto.DisplayName, dto.OwnAddresses), Actor(http, dto.Actor), ct))));
+            Run(async () => Results.Ok(await accounts.UpdateAccountAsync(id, new MailAccountUpdate(dto.DisplayName, dto.OwnAddresses, dto.AiReadingEnabled), Actor(http, dto.Actor), ct))));
 
         app.MapDelete("/api/mail/accounts/{id:int}", (int id, string? actor, HttpContext http, IMailAccountService accounts, CancellationToken ct) =>
             Run(async () => Results.Ok(await accounts.DeleteAccountAsync(id, Actor(http, actor), ct))));
@@ -211,6 +213,30 @@ public static class MailEndpoints
 
         app.MapGet("/api/mail/conversations/{id:int}", (int id, int? projectId, string? scope, IMailQueryService mail, CancellationToken ct) =>
             Run(async () => Results.Ok(await mail.GetConversationAsync(id, projectId, ct, scope))));
+
+        // ── AI reading (KF-40) ───────────────────────────────────────────
+        app.MapGet("/api/mail/ai/settings", (IMailAiService ai, CancellationToken ct) => Run(async () =>
+            Results.Ok(ai.Settings((await ai.GetPromptAsync(ct)).Version))));
+
+        app.MapGet("/api/mail/ai/prompt", (IMailAiService ai, CancellationToken ct) => Run(async () => Results.Ok(await ai.GetPromptAsync(ct))));
+
+        app.MapPut("/api/mail/ai/prompt", (MailAiPromptDto dto, HttpContext http, IMailAiService ai, CancellationToken ct) =>
+            Run(async () => Results.Ok(await ai.UpdatePromptAsync(dto.Text ?? "", Actor(http, dto.Actor), ct))));
+
+        app.MapPost("/api/mail/ai/run", (MailAiRunDto? dto, IMailAiService ai, CancellationToken ct) =>
+            Run(async () => Results.Ok(await ai.ReadPendingAsync(dto?.Max, ct))));
+
+        app.MapGet("/api/mail/messages/{id:int}/insight", (int id, IMailAiService ai, CancellationToken ct) => Run(async () =>
+            await ai.GetMessageInsightAsync(id, ct) is { } insight ? Results.Ok(insight) : Results.NotFound(new { message = $"Email {id} has not been read by AI yet." })));
+
+        app.MapPost("/api/mail/messages/{id:int}/insight", (int id, IMailAiService ai, CancellationToken ct) =>
+            Run(async () => Results.Ok(await ai.ReadMessageAsync(id, force: true, ct))));
+
+        app.MapGet("/api/mail/conversations/{id:int}/insight", (int id, IMailAiService ai, CancellationToken ct) => Run(async () =>
+            await ai.GetConversationInsightAsync(id, ct) is { } insight ? Results.Ok(insight) : Results.NotFound(new { message = $"Conversation {id} has no AI summary yet." })));
+
+        app.MapPost("/api/mail/conversations/{id:int}/insight", (int id, IMailAiService ai, CancellationToken ct) =>
+            Run(async () => Results.Ok(await ai.SummarizeConversationAsync(id, ct))));
 
         // Inline images for the reader's sandboxed frame: raster images only, shown inline, never sniffed.
         app.MapGet("/api/mail/messages/{id:int}/attachments/{attachmentId:int}/inline", (int id, int attachmentId, HttpContext http,
