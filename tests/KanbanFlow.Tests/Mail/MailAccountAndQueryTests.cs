@@ -29,6 +29,51 @@ public sealed class MailAccountAndQueryTests
         Assert.True(lookup.InTransaction, "the account's own mail is read under the deletion's write transaction");
     }
 
+    [Fact]
+    public async Task DeletingAnAccount_KeepsTheFilesOfAnEmailAnotherAccountStoredAgainMeanwhile()
+    {
+        using var kit = new MailTestKit();
+        var mine = await kit.CreateAccountAsync(Me);
+        var other = await kit.CreateAccountAsync("owner@example.org");
+        var raw = SampleMail.Build("jordan.ellis@example.edu", $"{Me}, owner@example.org", "Shared", messageId: "shared@example.edu",
+            attachments: [("a.txt", "text/plain", "abc"u8.ToArray())]);
+        await kit.ImportAsync(mine, raw, "m-1");
+        string rawPath;
+        await using (var db = kit.Db.CreateDbContext())
+            rawPath = (await db.MailMessages.SingleAsync()).RawPath;
+        // Right after the deletion commits, and before its files are removed, the other account stores the email again.
+        var hook = new SecondTransactionHook(() => kit.ImportAsync(other, raw, "o-1"));
+        var accounts = new MailAccountService(new ProbedFactory(kit.Db, hook), kit.Storage);
+
+        var deletion = await accounts.DeleteAccountAsync(mine, "test");
+
+        Assert.Equal(1, deletion.MessagesRemoved);
+        Assert.True(hook.Ran);
+        await using var after = kit.Db.CreateDbContext();
+        var kept = await after.MailMessages.Include(m => m.Attachments).SingleAsync();
+        Assert.True(kit.Storage.Exists(kept.RawPath));
+        Assert.All(kept.Attachments, a => Assert.True(kit.Storage.Exists(a.StoredPath)));
+        Assert.Equal(rawPath, kept.RawPath);
+    }
+
+    /// <summary>Runs an action just before a context begins its second transaction (test double: test project only).</summary>
+    private sealed class SecondTransactionHook(Func<Task> action) : DbTransactionInterceptor
+    {
+        private int _starts;
+        public bool Ran { get; private set; }
+
+        public override async ValueTask<InterceptionResult<DbTransaction>> TransactionStartingAsync(DbConnection connection,
+            TransactionStartingEventData eventData, InterceptionResult<DbTransaction> result, CancellationToken cancellationToken = default)
+        {
+            if (++_starts == 2)
+            {
+                await action();
+                Ran = true;
+            }
+            return result;
+        }
+    }
+
     /// <summary>Records each command a context runs and whether it ran inside a transaction (test double: test project only).</summary>
     private sealed class CommandProbe : DbCommandInterceptor
     {
@@ -42,7 +87,7 @@ public sealed class MailAccountAndQueryTests
         }
     }
 
-    private sealed class ProbedFactory(SqliteTestFactory inner, CommandProbe probe) : IDbContextFactory<AppDbContext>
+    private sealed class ProbedFactory(SqliteTestFactory inner, IInterceptor probe) : IDbContextFactory<AppDbContext>
     {
         public AppDbContext CreateDbContext() => new(new DbContextOptionsBuilder<AppDbContext>(inner.Options).AddInterceptors(probe).Options);
         public Task<AppDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default) => Task.FromResult(CreateDbContext());
