@@ -24,6 +24,7 @@ import { verifyHomeCompanyCards } from "./home-company-cards.browser.mjs";
 import { verifyTaskAssignmentAndActiveWork } from "./task-assignments-active-work.browser.mjs";
 import { verifyProjectMailSettings } from "./project-mail-settings.browser.mjs";
 import { verifyProjectCommunicationView } from "./project-communication-view.browser.mjs";
+import { verifyProjectMailAi } from "./project-mail-ai.browser.mjs";
 import { spawn, spawnSync, execSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
@@ -1029,6 +1030,8 @@ async function main() {
       () => verifyProjectMailSettings(page, api, clickUntil));
     await test("Communication view: All mail and Project lists, conversation timeline, task links, project timeline and rejection (KF-38)",
       () => verifyProjectCommunicationView(page, api));
+    await test("AI reading: a failed read is reported, instructions are versioned, and an account can be switched off (KF-40)",
+      () => verifyProjectMailAi(page, api));
 
     // ── Scenario A: create a project through the Home "New Project" modal ──
     const modalProjectName = `E2E Modal ${stamp}`;

@@ -8,7 +8,7 @@ namespace KanbanFlow.Tests.Mail;
 public sealed class MailSchemaTests
 {
     private static readonly string[] MailTables =
-        ["MailAccounts", "ProjectMailAccounts", "MailConversations", "MailMessages", "MailMessageSources", "MailAttachments", "MailLinks"];
+        ["MailAccounts", "ProjectMailAccounts", "MailConversations", "MailMessages", "MailMessageSources", "MailAttachments", "MailLinks", "MailInsights", "MailAiPrompts"];
 
     [Fact]
     public void Statements_AreTheEfModelsOwnDdlWithIfNotExists()
@@ -36,7 +36,7 @@ public sealed class MailSchemaTests
             projectId = await db.Projects.Select(p => p.Id).SingleAsync();
             // A database created before KF-37 has none of the mail tables.
             await db.Database.ExecuteSqlRawAsync("""
-                DROP TABLE "MailLinks"; DROP TABLE "MailAttachments"; DROP TABLE "MailMessageSources"; DROP TABLE "MailMessages";
+                DROP TABLE "MailInsights"; DROP TABLE "MailAiPrompts"; DROP TABLE "MailLinks"; DROP TABLE "MailAttachments"; DROP TABLE "MailMessageSources"; DROP TABLE "MailMessages";
                 DROP TABLE "MailConversations"; DROP TABLE "ProjectMailAccounts"; DROP TABLE "MailAccounts";
                 """);
         }
@@ -67,6 +67,32 @@ public sealed class MailSchemaTests
         {
             Assert.Equal(0, await db.ProjectMailAccounts.CountAsync());
             Assert.Equal(1, await db.MailAccounts.CountAsync());
+        }
+    }
+
+    [Fact]
+    public async Task EnsureTables_AddsColumnsThatAnEarlierMailBuildLacked()
+    {
+        using var factory = new SqliteFileTestFactory();
+        await using (var db = factory.CreateDbContext())
+        {
+            db.MailAccounts.Add(new MailAccount { Address = "kept@example.com" });
+            await db.SaveChangesAsync();
+            // A KF-37 database: MailAccounts without the AI switch.
+            await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"MailAccounts\" DROP COLUMN \"AiReadingEnabled\"");
+        }
+
+        await using (var db = factory.CreateDbContext())
+        {
+            MailSchema.EnsureTables(db);
+            MailSchema.EnsureTables(db);
+        }
+
+        await using (var db = factory.CreateDbContext())
+        {
+            var account = await db.MailAccounts.SingleAsync();
+            Assert.Equal("kept@example.com", account.Address);
+            Assert.True(account.AiReadingEnabled);
         }
     }
 

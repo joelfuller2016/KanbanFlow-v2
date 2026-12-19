@@ -22,7 +22,7 @@ disagrees with the code, the code wins — re-derive it with the commands below.
 - [Entity model](#entity-model)
 - [The write path & audit boundary](#the-write-path--audit-boundary)
 - [REST surface](#rest-surface)
-- [MCP surface (96 native / 113 wrapper)](#mcp-surface-96-native--113-wrapper)
+- [MCP surface (103 native / 120 wrapper)](#mcp-surface-103-native--120-wrapper)
 - [Project mail (KF-37)](#project-mail-kf-37)
 - [Who owns what](#who-owns-what)
 - [Running it locally](#running-it-locally)
@@ -495,9 +495,9 @@ Plus `GET /openapi.json` in `Program.cs`, which 302s to `/openapi/v1.json`.
 
 ---
 
-## MCP surface (96 native / 113 wrapper)
+## MCP surface (103 native / 120 wrapper)
 
-The current build exposes **96 native `[McpServerTool]` tools** (plus **5 `[McpServerResource]` URI templates** under `kanbanflow://`) via `POST /mcp` across `src/KanbanFlow/Mcp/`, and **113 Node stdio wrapper tools** in `scripts/mcp-server.mjs` (measured live with `tools/list`; the 24 project-mail tools are in both). Both expose `query_tasks`, `get_active_work`, `assign_task`, `create_project`, `update_project`, `list_requests`, `get_request_context`, `get_task_workflow`, `workflow_command`, and the 24 Idea/Project Workspace tools. See the [workflow contract](request-workflow.md#mcp-and-rest-reference) and [workspace guide](idea-workspaces.md).
+The current build exposes **103 native `[McpServerTool]` tools** (plus **5 `[McpServerResource]` URI templates** under `kanbanflow://`) via `POST /mcp` across `src/KanbanFlow/Mcp/`, and **120 Node stdio wrapper tools** in `scripts/mcp-server.mjs` (measured live with `tools/list`; the 31 project-mail tools are in both). Both expose `query_tasks`, `get_active_work`, `assign_task`, `create_project`, `update_project`, `list_requests`, `get_request_context`, `get_task_workflow`, `workflow_command`, and the 24 Idea/Project Workspace tools. See the [workflow contract](request-workflow.md#mcp-and-rest-reference) and [workspace guide](idea-workspaces.md).
 
 Two MCP servers ship, and while major gaps have closed, leaf-entity parity gaps remain (tracked in [#231](https://github.com/joelfuller2016/KanbanFlow-v2/issues/231)):
 
@@ -641,7 +641,24 @@ Projects read email accounts. Each email is kept once, as its own record, with t
   - `GET /api/projects/{id}/mail/timeline` and `GET /api/projects/{id}/mail/participants`
   - `GET|POST /api/projects/{id}/mail/links`, `POST /api/projects/{id}/mail/links/reject` and `DELETE /api/projects/{id}/mail/links/{linkId}`
   - `GET /api/tasks/{taskId}/mail`
-- **MCP:** `MailMcpTools` holds 24 tools, all in the stdio wrapper too. `scripts/mail-tools.mjs` mirrors the native schemas, and the wrapper forwards those calls to `POST /mcp`. Connecting Gmail stays a browser sign-in; `get_mail_account` returns its path.
+- **AI reading (KF-40):** `MailAiService` uses `ILlmClient`; the result is checked against a schema with one repair retry.
+  - `MailInsights` keeps one row per email or conversation: status, prompt version, model, input hash, the normalized JSON result, the summary, the error, attempts and the next attempt.
+  - `MailAiPrompts` holds versioned instructions; version 1 is `MailAiService.DefaultPrompt`.
+  - `MailAccounts.AiReadingEnabled` is added to existing databases by `MailSchema.AddedColumns`.
+  - **What gets read:**
+    - `MailAiHostedService` reads 10 waiting emails every 30 seconds, newest first.
+    - Notifications and switched-off accounts are skipped.
+    - Mail from the last 30 days is read again when the instructions version changes.
+    - Failures wait 10, 20 and 30 minutes, and the job pauses five minutes when the provider is down.
+  - **Suggestions:** those of `Mail:AiSuggestThreshold` (0.6) or more become `MailLinks` rows with Suggested state and source `Ai` (actor `KanbanFlow AI`). Skipped targets:
+    - a user link, a verified link or a rejection on the same target;
+    - project suggestions for mail a rule already verified.
+  - **Config:** `Mail:AiReadingEnabled` turns it off.
+  - **REST:**
+    - `GET /api/mail/ai/settings`, `GET|PUT /api/mail/ai/prompt` and `POST /api/mail/ai/run`
+    - `GET|POST /api/mail/messages/{id}/insight` and `GET|POST /api/mail/conversations/{id}/insight`
+    - `PUT /api/mail/accounts/{id}` takes `aiReadingEnabled`.
+- **MCP:** `MailMcpTools` holds 31 tools, all in the stdio wrapper too. `scripts/mail-tools.mjs` mirrors the native schemas, and the wrapper forwards those calls to `POST /mcp`. Connecting Gmail stays a browser sign-in; `get_mail_account` returns its path.
 
 ## Who owns what
 

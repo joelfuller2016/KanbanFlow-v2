@@ -6,7 +6,7 @@ namespace KanbanFlow.Services.Mail;
 
 public sealed record MailAccountInput(string Address, string? Provider = null, string? DisplayName = null, string? OwnAddresses = null);
 
-public sealed record MailAccountUpdate(string? DisplayName = null, string? OwnAddresses = null);
+public sealed record MailAccountUpdate(string? DisplayName = null, string? OwnAddresses = null, bool? AiReadingEnabled = null);
 
 /// <summary>Binds an account to a project: by <see cref="MailAccountId"/>, or by <see cref="Address"/> (created when missing).</summary>
 public sealed record MailBindingInput(
@@ -44,7 +44,8 @@ public sealed record MailAccountView(
     int MessageCount,
     IReadOnlyList<int> ProjectIds,
     DateTime CreatedAt,
-    DateTime UpdatedAt);
+    DateTime UpdatedAt,
+    bool AiReadingEnabled = true);
 
 public sealed record ProjectMailBindingView(
     int Id,
@@ -123,6 +124,8 @@ public sealed class MailAccountService(IDbContextFactory<AppDbContext> dbFactory
             account.DisplayName = NormalizeDisplayName(update.DisplayName);
         if (update.OwnAddresses is not null)
             account.OwnAddresses = MailAddressing.NormalizeOwnAddresses(update.OwnAddresses);
+        if (update.AiReadingEnabled is bool aiReading)
+            account.AiReadingEnabled = aiReading;
         account.UpdatedAt = DateTime.UtcNow;
         await db.SaveChangesWithAuditAsync(actor, ct);
         return (await ToViewsAsync(db, [account], ct))[0];
@@ -334,7 +337,8 @@ public sealed class MailAccountService(IDbContextFactory<AppDbContext> dbFactory
             counts.GetValueOrDefault(a.Id),
             projects.Where(p => p.MailAccountId == a.Id).Select(p => p.ProjectId).Order().ToList(),
             a.CreatedAt,
-            a.UpdatedAt)).ToList();
+            a.UpdatedAt,
+            a.AiReadingEnabled)).ToList();
     }
 
     private static async Task<List<ProjectMailBindingView>> ToBindingViewsAsync(AppDbContext db, IReadOnlyList<ProjectMailAccount> bindings,

@@ -29,6 +29,9 @@ public class MailAccount
     public DateTime? LastSyncedAtUtc { get; set; }
     public string? LastSyncError { get; set; }
     public string? LastSyncSummary { get; set; }
+
+    /// <summary>AI reads this account's mail (KF-40). Switch it off to keep the account's mail away from the model.</summary>
+    public bool AiReadingEnabled { get; set; } = true;
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 

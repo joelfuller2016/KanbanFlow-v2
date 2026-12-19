@@ -129,6 +129,11 @@
                                     </button>
                                 }
                                 <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="project-mail-edit" @onclick="() => StartEdit(binding)">Filters</button>
+                                <button type="button" class="btn btn-sm @(account.AiReadingEnabled ? "btn-outline-success" : "btn-outline-secondary")"
+                                        data-testid="project-mail-ai-toggle" aria-pressed="@(account.AiReadingEnabled ? "true" : "false")"
+                                        title="Whether AI reads this account's mail" disabled="@busy" @onclick="() => ToggleAiAsync(account)">
+                                    AI reading: @(account.AiReadingEnabled ? "on" : "off")
+                                </button>
                                 @if (removingId == binding.Id)
                                 {
                                     <button type="button" class="btn btn-sm btn-danger" data-testid="project-mail-remove-confirm" disabled="@busy"
@@ -342,6 +347,15 @@
             Show(result.Error is null ? $"{account.Address}: {result.Summary}" : $"{account.Address}: {result.Error}", result.Error is not null);
         });
         syncingId = null;
+    }
+
+    private async Task ToggleAiAsync(MailAccountView account)
+    {
+        await RunAsync(async () =>
+        {
+            var updated = await MailAccounts.UpdateAccountAsync(account.Id, new MailAccountUpdate(AiReadingEnabled: !account.AiReadingEnabled), "User");
+            Show(updated.AiReadingEnabled ? $"AI reads {account.Address}'s mail." : $"AI no longer reads {account.Address}'s mail.", false);
+        });
     }
 
     private void OnFilesChosen(InputFileChangeEventArgs e) => chosenFiles = e.GetMultipleFiles(50);

@@ -1,0 +1,540 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using KanbanFlow.Data;
+using KanbanFlow.Models.Mail;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.AI;
+
+namespace KanbanFlow.Services.Mail;
+
+/// <summary>Settings for AI reading of mail (KF-40).</summary>
+public sealed record MailAiOptions(
+    bool Enabled,
+    double SuggestThreshold,
+    int BatchSize,
+    int MaxAttempts,
+    TimeSpan RetryDelay,
+    int BodyCharacterLimit,
+    TimeSpan RereadWindow)
+{
+    public static MailAiOptions Default { get; } = new(true, 0.6, 10, 3, TimeSpan.FromMinutes(10), 8000, TimeSpan.FromDays(30));
+}
+
+/// <summary>What AI read in one email. Every list is present (possibly empty); ids refer to the projects and tasks offered.</summary>
+public sealed record MailAiResult(
+    string Summary,
+    string? Kind,
+    string? Importance,
+    bool NeedsReply,
+    string? NextStep,
+    IReadOnlyList<MailAiPerson> People,
+    IReadOnlyList<MailAiCompany> Companies,
+    IReadOnlyList<MailAiRequest> Requests,
+    IReadOnlyList<string> Decisions,
+    IReadOnlyList<MailAiDate> Dates,
+    IReadOnlyList<MailAiFile> Files,
+    IReadOnlyList<MailAiProjectSuggestion> Projects,
+    IReadOnlyList<MailAiTaskSuggestion> Tasks);
+
+public sealed record MailAiPerson(string? Name, string? Email, string? Role, string? Company);
+public sealed record MailAiCompany(string? Name, string? Domain);
+public sealed record MailAiRequest(string? From, string? To, string? What, string? Due);
+public sealed record MailAiDate(string? What, string? When);
+public sealed record MailAiFile(string? Title, string? Url);
+public sealed record MailAiProjectSuggestion(int ProjectId, double Confidence, string? Evidence);
+public sealed record MailAiTaskSuggestion(int TaskId, double Confidence, string? Evidence);
+
+/// <summary>A conversation's running summary.</summary>
+public sealed record MailAiConversationResult(string Summary, IReadOnlyList<string> OpenQuestions, IReadOnlyList<string> Decisions);
+
+/// <summary>An insight as the API returns it: the parsed result (when done) and how it was made.</summary>
+public sealed record MailInsightView(int Id, int? MessageId, int? ConversationId, string Status, int PromptVersion, string? Model,
+    string? Summary, JsonElement? Result, string? Error, int Attempts, DateTime? NextAttemptAt, DateTime UpdatedAt);
+
+public sealed record MailAiPromptView(int Version, string Text, string? Actor, DateTime CreatedAt);
+
+public sealed record MailAiSettingsView(bool Enabled, double SuggestThreshold, int PromptVersion, int BatchSize, int MaxAttempts, int RereadWindowDays);
+
+public interface IMailAiService
+{
+    MailAiSettingsView Settings(int promptVersion);
+    Task<MailAiPromptView> GetPromptAsync(CancellationToken ct = default);
+
+    /// <summary>Saves new instructions as the next prompt version. Mail read by an older version is read again within the re-read window.</summary>
+    Task<MailAiPromptView> UpdatePromptAsync(string text, string? actor, CancellationToken ct = default);
+
+    Task<MailInsightView?> GetMessageInsightAsync(int messageId, CancellationToken ct = default);
+    Task<MailInsightView?> GetConversationInsightAsync(int conversationId, CancellationToken ct = default);
+
+    /// <summary>Reads one email now (and refreshes its conversation summary). With <paramref name="force"/>, reads it again even if nothing changed.</summary>
+    Task<MailInsightView> ReadMessageAsync(int messageId, bool force, CancellationToken ct = default);
+
+    Task<MailInsightView> SummarizeConversationAsync(int conversationId, CancellationToken ct = default);
+
+    /// <summary>Reads up to <paramref name="max"/> waiting emails, newest first. Returns how many were read successfully.</summary>
+    Task<MailAiBatchResult> ReadPendingAsync(int? max = null, CancellationToken ct = default);
+}
+
+public sealed record MailAiBatchResult(int Attempted, int Read, int Failed, bool ProviderUnavailable);
+
+/// <summary>
+/// AI reading of mail (KF-40), ported from job-email-tracker's analyzer and video-review's
+/// schema-checked results. It uses KanbanFlow's <see cref="ILlmClient"/>: each email is read once per
+/// prompt version into a validated JSON result, a conversation keeps a running summary, and project
+/// and task suggestions become suggested links that a person verifies. A person's choice is never
+/// overwritten: an email or conversation that already has a user link, a verified link or a
+/// rejection in a project gets no AI suggestion there.
+/// </summary>
+public sealed class MailAiService(
+    IDbContextFactory<AppDbContext> dbFactory,
+    ILlmClient llm,
+    IMailLinkService links,
+    IMailQueryService queries,
+    MailAiOptions options,
+    TimeProvider time,
+    ILogger<MailAiService> logger) : IMailAiService
+{
+    public const string AiActor = "KanbanFlow AI";
+
+    public const string DefaultPrompt = """
+        You read one email for a project-management app. Reply with only a JSON object and no other text.
+        The object has these fields:
+        - "summary": one or two plain sentences on what the email says and what it wants.
+        - "kind": one of "request", "update", "question", "answer", "meeting", "file", "notification", "other".
+        - "importance": "high", "normal" or "low".
+        - "needsReply": true when the email asks the mailbox owner for an answer or an action that is still open.
+        - "nextStep": the owner's sensible next step in one short sentence, or null.
+        - "people": [{"name", "email", "role", "company"}] for the people the email involves; give role and company only when the email states them.
+        - "companies": [{"name", "domain"}].
+        - "requests": [{"from", "to", "what", "due"}] for each thing someone asks someone to do; "due" is YYYY-MM-DD or null.
+        - "decisions": ["..."] for anything decided, one short sentence each.
+        - "dates": [{"what", "when"}] for dates and meetings mentioned; "when" is ISO 8601 when known, otherwise the words used.
+        - "files": [{"title", "url"}] for documents, files or links to them.
+        - "projects": [{"projectId", "confidence", "evidence"}] for the listed projects this email belongs to; confidence is from 0 to 1 and evidence is one sentence.
+        - "tasks": [{"taskId", "confidence", "evidence"}] for the listed tasks this email is about.
+        Use only project and task ids from the lists given. Do not add facts the email does not contain.
+        """;
+
+    public const string ConversationPrompt = """
+        You summarize an email conversation for a project log. Reply with only a JSON object and no other text:
+        {"summary": "two to four plain sentences: what the conversation is about, what was asked and decided, and what is still open",
+         "openQuestions": ["..."], "decisions": ["..."]}
+        Do not add facts the emails do not contain.
+        """;
+
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
+    {
+        NumberHandling = JsonNumberHandling.AllowReadingFromString,
+        PropertyNameCaseInsensitive = true
+    };
+
+    public MailAiSettingsView Settings(int promptVersion) => new(options.Enabled, options.SuggestThreshold, promptVersion, options.BatchSize,
+        options.MaxAttempts, (int)options.RereadWindow.TotalDays);
+
+    public async Task<MailAiPromptView> GetPromptAsync(CancellationToken ct = default)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        var prompt = await CurrentPromptAsync(db, ct);
+        return new MailAiPromptView(prompt.Version, prompt.Text, prompt.Actor, prompt.CreatedAt);
+    }
+
+    public async Task<MailAiPromptView> UpdatePromptAsync(string text, string? actor, CancellationToken ct = default)
+    {
+        var trimmed = text?.Trim();
+        if (string.IsNullOrEmpty(trimmed)) throw new ValidationException("The instructions are empty.");
+        if (trimmed.Length > 20000) throw new ValidationException("The instructions are at most 20000 characters.");
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        var current = await CurrentPromptAsync(db, ct);
+        if (string.Equals(current.Text, trimmed, StringComparison.Ordinal))
+            return new MailAiPromptView(current.Version, current.Text, current.Actor, current.CreatedAt);
+        var next = new MailAiPrompt { Version = current.Version + 1, Text = trimmed, Actor = string.IsNullOrWhiteSpace(actor) ? null : actor.Trim(),
+            CreatedAt = time.GetUtcNow().UtcDateTime };
+        db.MailAiPrompts.Add(next);
+        await db.SaveChangesAsync(ct);
+        return new MailAiPromptView(next.Version, next.Text, next.Actor, next.CreatedAt);
+    }
+
+    public async Task<MailInsightView?> GetMessageInsightAsync(int messageId, CancellationToken ct = default)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        if (!await db.MailMessages.AnyAsync(m => m.Id == messageId, ct)) throw new MailMessageNotFoundException(messageId);
+        var insight = await db.MailInsights.AsNoTracking().FirstOrDefaultAsync(i => i.MailMessageId == messageId, ct);
+        return insight is null ? null : ToView(insight);
+    }
+
+    public async Task<MailInsightView?> GetConversationInsightAsync(int conversationId, CancellationToken ct = default)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        if (!await db.MailConversations.AnyAsync(c => c.Id == conversationId, ct)) throw new MailConversationNotFoundException(conversationId);
+        var insight = await db.MailInsights.AsNoTracking().FirstOrDefaultAsync(i => i.MailConversationId == conversationId, ct);
+        return insight is null ? null : ToView(insight);
+    }
+
+    public async Task<MailInsightView> ReadMessageAsync(int messageId, bool force, CancellationToken ct = default)
+    {
+        var (insight, _) = await ReadCoreAsync(messageId, force, ct);
+        return insight;
+    }
+
+    public async Task<MailAiBatchResult> ReadPendingAsync(int? max = null, CancellationToken ct = default)
+    {
+        if (!options.Enabled) return new MailAiBatchResult(0, 0, 0, false);
+        var take = Math.Clamp(max ?? options.BatchSize, 1, 100);
+        List<int> ids;
+        await using (var db = await dbFactory.CreateDbContextAsync(ct))
+        {
+            var version = (await CurrentPromptAsync(db, ct)).Version;
+            var now = time.GetUtcNow().UtcDateTime;
+            var rereadAfter = now - options.RereadWindow;
+            var maxAttempts = options.MaxAttempts;
+            ids = await db.MailMessages.AsNoTracking()
+                .Where(m => m.Kind != MailKind.Notification && m.Sources.Any(s => s.MailAccount.AiReadingEnabled))
+                .Where(m => !db.MailInsights.Any(i => i.MailMessageId == m.Id
+                    && ((i.Status == MailInsightStatus.Done && (i.PromptVersion >= version || m.SentAt < rereadAfter))
+                        || (i.Status == MailInsightStatus.Failed && (i.Attempts >= maxAttempts || (i.NextAttemptAt != null && i.NextAttemptAt > now))))))
+                .OrderByDescending(m => m.SentAt).ThenByDescending(m => m.Id)
+                .Select(m => m.Id).Take(take).ToListAsync(ct);
+        }
+
+        int read = 0, failed = 0;
+        var unavailable = false;
+        foreach (var id in ids)
+        {
+            ct.ThrowIfCancellationRequested();
+            var (insight, providerDown) = await ReadCoreAsync(id, force: false, ct);
+            if (insight.Status == nameof(MailInsightStatus.Done)) read++;
+            else failed++;
+            if (providerDown)
+            {
+                unavailable = true;
+                break; // The model is unreachable; the background job waits before the next pass.
+            }
+        }
+        return new MailAiBatchResult(ids.Count, read, failed, unavailable);
+    }
+
+    public async Task<MailInsightView> SummarizeConversationAsync(int conversationId, CancellationToken ct = default)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        var conversation = await db.MailConversations.AsNoTracking().FirstOrDefaultAsync(c => c.Id == conversationId, ct)
+            ?? throw new MailConversationNotFoundException(conversationId);
+        var version = (await CurrentPromptAsync(db, ct)).Version;
+        var messages = await db.MailMessages.AsNoTracking().Where(m => m.ConversationId == conversationId)
+            .OrderBy(m => m.SentAt).ThenBy(m => m.Id)
+            .Select(m => new { m.Id, m.SentAt, m.FromName, m.FromAddress, m.ActorName, m.Subject, m.Snippet, m.BodyText })
+            .ToListAsync(ct);
+        var summaries = await db.MailInsights.AsNoTracking()
+            .Where(i => i.MailMessageId != null && i.Status == MailInsightStatus.Done && i.MailMessage!.ConversationId == conversationId)
+            .ToDictionaryAsync(i => i.MailMessageId!.Value, i => i.Summary, ct);
+
+        var input = new StringBuilder();
+        input.AppendLine($"Subject: {conversation.Subject}");
+        foreach (var message in messages.TakeLast(30))
+        {
+            var text = summaries.GetValueOrDefault(message.Id) ?? Trim(MailMessageParser.Snippet(message.BodyText), 600);
+            input.AppendLine($"- {message.SentAt:yyyy-MM-dd HH:mm} UTC, {message.ActorName ?? message.FromName ?? message.FromAddress}: {text}");
+        }
+        var inputText = input.ToString();
+        var insight = await db.MailInsights.FirstOrDefaultAsync(i => i.MailConversationId == conversationId, ct);
+        if (insight is null)
+        {
+            insight = new MailInsight { MailConversationId = conversationId, CreatedAt = time.GetUtcNow().UtcDateTime };
+            db.MailInsights.Add(insight);
+        }
+
+        var (ok, json, model, error, _) = await CompleteJsonAsync(ConversationPrompt, inputText, ValidateConversation, ct);
+        var summary = ok ? JsonSerializer.Deserialize<MailAiConversationResult>(json!, Json)! : null;
+        if (summary is not null)
+            summary = summary with { OpenQuestions = summary.OpenQuestions ?? [], Decisions = summary.Decisions ?? [] };
+        Record(insight, version, model, Hash(inputText), ok, summary is null ? null : JsonSerializer.Serialize(summary, Json), summary?.Summary, error);
+        await db.SaveChangesAsync(ct);
+        return ToView(insight);
+    }
+
+    private async Task<(MailInsightView Insight, bool ProviderDown)> ReadCoreAsync(int messageId, bool force, CancellationToken ct)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        var message = await db.MailMessages.AsNoTracking().Include(m => m.Sources).ThenInclude(s => s.MailAccount)
+            .FirstOrDefaultAsync(m => m.Id == messageId, ct) ?? throw new MailMessageNotFoundException(messageId);
+        if (!force && !message.Sources.Any(s => s.MailAccount.AiReadingEnabled))
+            throw new ValidationException("AI reading is switched off for every account that holds this email.");
+        var prompt = await CurrentPromptAsync(db, ct);
+        var candidates = await CandidatesAsync(db, message, ct);
+        string? conversationSummary = message.ConversationId is int conversationId
+            ? await db.MailInsights.AsNoTracking().Where(i => i.MailConversationId == conversationId && i.Status == MailInsightStatus.Done)
+                .Select(i => i.Summary).FirstOrDefaultAsync(ct)
+            : null;
+        var input = BuildInput(message, candidates, conversationSummary);
+        // The hash covers the email, the projects offered and the prompt version, not the conversation
+        // summary: that summary is rewritten after each read, and an unchanged email is not read again.
+        var hash = Hash(prompt.Version + "\n" + BuildInput(message, candidates, null));
+
+        var insight = await db.MailInsights.FirstOrDefaultAsync(i => i.MailMessageId == messageId, ct);
+        if (!force && insight is { Status: MailInsightStatus.Done } && insight.InputHash == hash && insight.PromptVersion == prompt.Version)
+            return (ToView(insight), false);
+        if (insight is null)
+        {
+            insight = new MailInsight { MailMessageId = messageId, CreatedAt = time.GetUtcNow().UtcDateTime };
+            db.MailInsights.Add(insight);
+        }
+        if (force) insight.Attempts = 0;
+
+        var (ok, json, model, error, providerDown) = await CompleteJsonAsync(prompt.Text, input, r => Validate(r, candidates), ct);
+        MailAiResult? result = ok ? Normalize(JsonSerializer.Deserialize<MailAiResult>(json!, Json)!) : null;
+        Record(insight, prompt.Version, model, hash, ok, result is null ? null : JsonSerializer.Serialize(result, Json), result?.Summary, error);
+        await db.SaveChangesAsync(ct);
+
+        if (result is not null)
+        {
+            await ApplySuggestionsAsync(message, result, candidates, ct);
+            if (message.ConversationId is int conversation && await IsLatestInConversationAsync(db, message, ct))
+            {
+                try
+                {
+                    await SummarizeConversationAsync(conversation, ct);
+                }
+                catch (Exception ex) when (ex is ValidationException or MailConversationNotFoundException)
+                {
+                    logger.LogInformation(ex, "[mail-ai] Conversation {ConversationId} was not summarized.", conversation);
+                }
+            }
+        }
+        return (ToView(insight), providerDown);
+    }
+
+    private void Record(MailInsight insight, int version, string? model, string hash, bool ok, string? json, string? summary, string? error)
+    {
+        var now = time.GetUtcNow().UtcDateTime;
+        insight.PromptVersion = version;
+        insight.Model = model;
+        insight.InputHash = hash;
+        insight.UpdatedAt = now;
+        if (ok)
+        {
+            insight.Status = MailInsightStatus.Done;
+            insight.ResultJson = json;
+            insight.Summary = Trim(summary, 2000);
+            insight.Error = null;
+            insight.Attempts = 0;
+            insight.NextAttemptAt = null;
+        }
+        else
+        {
+            insight.Status = MailInsightStatus.Failed;
+            insight.Error = Trim(error, 1000);
+            insight.Attempts++;
+            insight.NextAttemptAt = now + options.RetryDelay * insight.Attempts;
+        }
+    }
+
+    /// <summary>
+    /// Calls the model, checks the reply against the schema, and on a bad reply asks once more with
+    /// the problem stated. Provider errors never throw (the ILlmClient contract); they come back as a failure.
+    /// </summary>
+    private async Task<(bool Ok, string? Json, string? Model, string? Error, bool ProviderDown)> CompleteJsonAsync(string system, string user,
+        Func<string, string?> validate, CancellationToken ct)
+    {
+        var messages = new List<ChatMessage> { new(ChatRole.System, system), new(ChatRole.User, user) };
+        var callOptions = new LlmCompleteOptions(Temperature: 0.1f, MaxOutputTokens: 1600);
+        string? lastError = null;
+        string? model = null;
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            var reply = await llm.CompleteAsync(messages, callOptions, ct);
+            model = reply.Model ?? model;
+            if (!reply.Ok)
+                return (false, null, model, reply.Error ?? "The model did not answer.", true);
+            var json = ExtractJsonObject(reply.Text);
+            var problem = json is null ? "The reply holds no JSON object." : validate(json);
+            if (problem is null) return (true, json, model, null, false);
+            lastError = problem;
+            messages.Add(new ChatMessage(ChatRole.Assistant, reply.Text ?? ""));
+            messages.Add(new ChatMessage(ChatRole.User, $"That reply does not match the requested JSON: {problem} Reply again with only the corrected JSON object."));
+        }
+        return (false, null, model, "The model's reply did not match the schema: " + lastError, false);
+    }
+
+    internal static string? ExtractJsonObject(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        var start = text.IndexOf('{');
+        var end = text.LastIndexOf('}');
+        return start >= 0 && end > start ? text[start..(end + 1)] : null;
+    }
+
+    /// <summary>Null when the result is usable; otherwise what is wrong with it.</summary>
+    internal static string? Validate(string json, Candidates candidates)
+    {
+        MailAiResult? result;
+        try
+        {
+            result = JsonSerializer.Deserialize<MailAiResult>(json, Json);
+        }
+        catch (JsonException ex)
+        {
+            return "It is not valid JSON for the schema (" + ex.Message + ")";
+        }
+        if (result is null || string.IsNullOrWhiteSpace(result.Summary)) return "\"summary\" is missing.";
+        if (result.Summary.Length > 2000) return "\"summary\" is longer than 2000 characters.";
+        foreach (var project in result.Projects ?? [])
+        {
+            if (!candidates.Projects.ContainsKey(project.ProjectId)) return $"projectId {project.ProjectId} is not one of the listed projects.";
+            if (project.Confidence is < 0 or > 1 || double.IsNaN(project.Confidence)) return "A project confidence is outside 0 to 1.";
+        }
+        foreach (var task in result.Tasks ?? [])
+        {
+            if (!candidates.TaskProjects.ContainsKey(task.TaskId)) return $"taskId {task.TaskId} is not one of the listed tasks.";
+            if (task.Confidence is < 0 or > 1 || double.IsNaN(task.Confidence)) return "A task confidence is outside 0 to 1.";
+        }
+        return null;
+    }
+
+    private static string? ValidateConversation(string json)
+    {
+        try
+        {
+            var result = JsonSerializer.Deserialize<MailAiConversationResult>(json, Json);
+            return result is null || string.IsNullOrWhiteSpace(result.Summary) ? "\"summary\" is missing." : null;
+        }
+        catch (JsonException ex)
+        {
+            return "It is not valid JSON for the schema (" + ex.Message + ")";
+        }
+    }
+
+    internal sealed record Candidates(IReadOnlyDictionary<int, string> Projects, IReadOnlyDictionary<int, int> TaskProjects, string Text);
+
+    /// <summary>The projects whose accounts hold the email, with their open tasks, offered to the model.</summary>
+    private static async Task<Candidates> CandidatesAsync(AppDbContext db, MailMessage message, CancellationToken ct)
+    {
+        var accountIds = message.Sources.Select(s => s.MailAccountId).ToList();
+        var projects = await db.ProjectMailAccounts.AsNoTracking().Where(b => accountIds.Contains(b.MailAccountId))
+            .Select(b => new { b.Project.Id, b.Project.Name, b.Project.Description }).Distinct().ToListAsync(ct);
+        var projectIds = projects.Select(p => p.Id).ToList();
+        var tasks = await db.Tasks.AsNoTracking()
+            .Where(t => projectIds.Contains(t.Feature.ProjectId) && t.Status != Models.WorkStatus.Done)
+            .OrderByDescending(t => t.UpdatedAt).Select(t => new { t.Id, t.Name, t.Feature.ProjectId }).Take(200).ToListAsync(ct);
+        var text = new StringBuilder();
+        foreach (var project in projects.OrderBy(p => p.Id))
+        {
+            text.AppendLine($"Project {project.Id}: {project.Name}" + (string.IsNullOrWhiteSpace(project.Description) ? "" : $" — {Trim(project.Description, 300)}"));
+            foreach (var task in tasks.Where(t => t.ProjectId == project.Id).Take(50))
+                text.AppendLine($"  Task {task.Id}: {Trim(task.Name, 160)}");
+        }
+        return new Candidates(projects.ToDictionary(p => p.Id, p => p.Name), tasks.ToDictionary(t => t.Id, t => t.ProjectId), text.ToString());
+    }
+
+    private string BuildInput(MailMessage message, Candidates candidates, string? conversationSummary)
+    {
+        var body = message.BodyText ?? "";
+        var lines = body.Replace("\r", "").Split('\n');
+        if (MailMessageParser.QuoteStart(lines) is int quote) body = string.Join('\n', lines.Take(quote));
+        var input = new StringBuilder();
+        input.AppendLine("Email:");
+        input.AppendLine($"From: {message.FromName} <{message.FromAddress}>" + (message.ActorName is null ? "" : $" (on behalf of {message.ActorName} via {message.ActorVia})"));
+        input.AppendLine($"To: {Participants(message.ToJson)}");
+        if (message.CcJson != "[]") input.AppendLine($"Cc: {Participants(message.CcJson)}");
+        input.AppendLine($"Date: {message.SentAt:yyyy-MM-dd HH:mm} UTC");
+        input.AppendLine($"Subject: {message.Subject}");
+        input.AppendLine($"Kind: {message.Kind}");
+        if (message.KindDetailsJson is not null) input.AppendLine($"Details: {Trim(message.KindDetailsJson, 1500)}");
+        input.AppendLine();
+        input.AppendLine(Trim(body.Trim(), options.BodyCharacterLimit));
+        if (!string.IsNullOrWhiteSpace(conversationSummary))
+        {
+            input.AppendLine();
+            input.AppendLine("The conversation so far: " + conversationSummary);
+        }
+        input.AppendLine();
+        input.AppendLine(candidates.Projects.Count == 0 ? "No projects are listed." : "Projects and their open tasks:");
+        input.Append(candidates.Text);
+        return input.ToString();
+    }
+
+    /// <summary>Suggested links from the result, never over a person's own decision in that project.</summary>
+    private async Task ApplySuggestionsAsync(MailMessage message, MailAiResult result, Candidates candidates, CancellationToken ct)
+    {
+        foreach (var project in (result.Projects ?? []).Where(p => p.Confidence >= options.SuggestThreshold))
+        {
+            if (!await MaySuggestAsync(project.ProjectId, message.Id, null, ct)) continue;
+            await SuggestAsync(project.ProjectId, message.Id, null, project.Confidence, project.Evidence, ct);
+        }
+        foreach (var task in (result.Tasks ?? []).Where(t => t.Confidence >= options.SuggestThreshold))
+        {
+            var projectId = candidates.TaskProjects[task.TaskId];
+            if (!await MaySuggestAsync(projectId, message.Id, task.TaskId, ct)) continue;
+            await SuggestAsync(projectId, message.Id, task.TaskId, task.Confidence, task.Evidence, ct);
+        }
+    }
+
+    private async Task<bool> MaySuggestAsync(int projectId, int messageId, int? taskId, CancellationToken ct)
+    {
+        var existing = await links.ListLinksAsync(projectId, messageId, null, null, ct);
+        if (existing.Any(l => l.State == nameof(MailLinkState.Rejected))) return false;
+        var relevant = existing.Where(l => l.TaskId == taskId).ToList();
+        if (relevant.Any(l => l.Source == nameof(MailLinkSource.User) || l.State == nameof(MailLinkState.Verified))) return false;
+        if (taskId is null)
+        {
+            // Already in the project by a rule: nothing to suggest.
+            var state = (await queries.GetMessageAsync(messageId, ct, projectId)).Summary.Link;
+            if (state is { State: "Verified" }) return false;
+        }
+        return true;
+    }
+
+    private async Task SuggestAsync(int projectId, int messageId, int? taskId, double confidence, string? evidence, CancellationToken ct)
+    {
+        try
+        {
+            await links.SetLinkAsync(projectId, new MailLinkInput(MessageId: messageId, TaskId: taskId, State: nameof(MailLinkState.Suggested),
+                Source: nameof(MailLinkSource.Ai), Confidence: Math.Round(confidence, 2), Evidence: Trim(evidence, 2000)), AiActor, ct);
+        }
+        catch (ValidationException ex)
+        {
+            logger.LogInformation(ex, "[mail-ai] Suggestion for email {MessageId} in project {ProjectId} was not saved.", messageId, projectId);
+        }
+    }
+
+    /// <summary>Every list present, so readers never meet a missing field.</summary>
+    internal static MailAiResult Normalize(MailAiResult result) => result with
+    {
+        People = result.People ?? [],
+        Companies = result.Companies ?? [],
+        Requests = result.Requests ?? [],
+        Decisions = result.Decisions ?? [],
+        Dates = result.Dates ?? [],
+        Files = result.Files ?? [],
+        Projects = result.Projects ?? [],
+        Tasks = result.Tasks ?? []
+    };
+
+    private static async Task<bool> IsLatestInConversationAsync(AppDbContext db, MailMessage message, CancellationToken ct) =>
+        !await db.MailMessages.AnyAsync(o => o.ConversationId == message.ConversationId
+            && (o.SentAt > message.SentAt || (o.SentAt == message.SentAt && o.Id > message.Id)), ct);
+
+    private static async Task<MailAiPrompt> CurrentPromptAsync(AppDbContext db, CancellationToken ct) =>
+        await db.MailAiPrompts.AsNoTracking().OrderByDescending(p => p.Version).FirstOrDefaultAsync(ct)
+        ?? new MailAiPrompt { Version = 1, Text = DefaultPrompt.Trim(), Actor = null, CreatedAt = DateTime.UnixEpoch };
+
+    private static MailInsightView ToView(MailInsight insight)
+    {
+        JsonElement? result = null;
+        if (!string.IsNullOrWhiteSpace(insight.ResultJson))
+        {
+            using var document = JsonDocument.Parse(insight.ResultJson);
+            result = document.RootElement.Clone();
+        }
+        return new MailInsightView(insight.Id, insight.MailMessageId, insight.MailConversationId, insight.Status.ToString(), insight.PromptVersion,
+            insight.Model, insight.Summary, result, insight.Error, insight.Attempts, insight.NextAttemptAt, insight.UpdatedAt);
+    }
+
+    private static string Participants(string json) =>
+        string.Join(", ", MailQueryService.ReadParticipants(json).Select(p => p.Name is null ? p.Address : $"{p.Name} <{p.Address}>"));
+
+    private static string Hash(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+
+    private static string Trim(string? text, int max) =>
+        string.IsNullOrEmpty(text) ? "" : text.Length <= max ? text : text[..max] + "...";
+}

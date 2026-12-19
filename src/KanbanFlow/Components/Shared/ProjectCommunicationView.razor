@@ -6,6 +6,7 @@
 @inject IMailQueryService Mail
 @inject IMailLinkService Links
 @inject IMailAccountService Accounts
+@inject IMailAiService Ai
 @inject IJSRuntime JS
 @implements IAsyncDisposable
 
@@ -130,6 +131,16 @@
                 {
                     <button type="button" class="btn btn-sm btn-outline-secondary mt-2" data-testid="comms-clear-filters" @onclick="ClearFiltersAsync">Clear filters</button>
                 }
+                <details class="mt-3 small" data-testid="comms-ai-prompt" @ontoggle="LoadPromptAsync">
+                    <summary>AI reading instructions</summary>
+                    @if (prompt is not null)
+                    {
+                        <div class="text-muted my-1">Version @prompt.Version. Saving adds a version; mail from the last 30 days is read again.</div>
+                        <label class="visually-hidden" for="comms-ai-prompt-text">Instructions AI follows when it reads an email</label>
+                        <textarea id="comms-ai-prompt-text" class="form-control form-control-sm" rows="8" data-testid="comms-ai-prompt-text" @bind="promptDraft"></textarea>
+                        <button type="button" class="btn btn-sm btn-outline-primary mt-1" data-testid="comms-ai-prompt-save" disabled="@busy" @onclick="SavePromptAsync">Save instructions</button>
+                    }
+                </details>
             </aside>
 
             <section class="comms-list" aria-label="@(mode == "timeline" ? "Project timeline" : "Mail list")" data-testid="comms-list">
@@ -229,6 +240,12 @@
                         </div>
                     </header>
 
+                    @if (conversationInsight is { Status: "Done" })
+                    {
+                        <div class="comms-conversation-summary small mb-1" data-testid="comms-conversation-summary">
+                            <strong>Conversation:</strong> @conversationInsight.Summary
+                        </div>
+                    }
                     @if (thread is { Messages.Count: > 1 })
                     {
                         var index = ThreadIndex;
@@ -277,6 +294,53 @@
                     </dl>
 
                     @RenderKindCard(selected)
+
+                    <div class="comms-ai border rounded p-2 mb-2" data-testid="comms-ai">
+                        <div class="d-flex flex-wrap align-items-center gap-1 mb-1">
+                            <span class="small fw-semibold">AI reading</span>
+                            @if (aiResult is not null)
+                            {
+                                @if (aiResult.NeedsReply) { <span class="badge text-bg-warning" data-testid="comms-ai-needs-reply">Needs a reply</span> }
+                                @if (aiResult.Importance == "high") { <span class="badge text-bg-danger">High importance</span> }
+                            }
+                            <button type="button" class="btn btn-sm btn-outline-secondary ms-auto" data-testid="comms-ai-read" disabled="@(busy || aiBusy)"
+                                    @onclick="ReadWithAiAsync">@(aiBusy ? "Reading..." : insight is null ? "Read with AI" : "Read again")</button>
+                        </div>
+                        @if (insight is null)
+                        {
+                            <div class="small text-muted" data-testid="comms-ai-none">Not read by AI yet.</div>
+                        }
+                        else if (insight.Status == "Failed")
+                        {
+                            <div class="small text-danger" data-testid="comms-ai-error">AI reading did not finish: @insight.Error</div>
+                        }
+                        else if (aiResult is not null)
+                        {
+                            <p class="small mb-1" data-testid="comms-ai-summary">@aiResult.Summary</p>
+                            @if (!string.IsNullOrWhiteSpace(aiResult.NextStep)) { <div class="small"><strong>Next step:</strong> @aiResult.NextStep</div> }
+                            @if (aiResult.Requests.Count > 0)
+                            {
+                                <div class="small mt-1"><strong>Requests</strong></div>
+                                <ul class="small mb-1" data-testid="comms-ai-requests">
+                                    @foreach (var request in aiResult.Requests)
+                                    {
+                                        <li>@(request.From ?? "Someone") asks @(request.To ?? "the owner"): @request.What@(string.IsNullOrWhiteSpace(request.Due) ? "" : $" (by {request.Due})")</li>
+                                    }
+                                </ul>
+                            }
+                            @if (aiResult.Decisions.Count > 0)
+                            {
+                                <div class="small"><strong>Decisions</strong></div>
+                                <ul class="small mb-1" data-testid="comms-ai-decisions">@foreach (var decision in aiResult.Decisions) { <li>@decision</li> }</ul>
+                            }
+                            @if (aiResult.Dates.Count > 0)
+                            {
+                                <div class="small"><strong>Dates</strong></div>
+                                <ul class="small mb-1">@foreach (var date in aiResult.Dates) { <li>@date.What: @date.When</li> }</ul>
+                            }
+                            <div class="text-muted" style="font-size:.75rem">Read by @(insight.Model ?? "the model") with instructions version @insight.PromptVersion, @Long(insight.UpdatedAt).</div>
+                        }
+                    </div>
 
                     <div class="comms-body-tools d-flex flex-wrap gap-2 align-items-center mb-1">
                         @if (!string.IsNullOrWhiteSpace(selected.BodyHtml))
@@ -438,6 +502,12 @@
     private IReadOnlyList<(MailParticipantView Participant, int Count)> people = [];
 
     private MailMessageDetail? selected;
+    private MailInsightView? insight;
+    private MailAiResult? aiResult;
+    private MailInsightView? conversationInsight;
+    private MailAiPromptView? prompt;
+    private string? promptDraft;
+    private bool aiBusy;
     private MailConversationDetail? thread;
     private IReadOnlyList<MailLinkView> selectedLinks = [];
     private bool showPlainText;
@@ -621,6 +691,7 @@
             selected = detail;
             thread = conversation;
             selectedLinks = await Links.ListLinksAsync(ProjectId, messageId, null, null);
+            await LoadInsightAsync(detail);
             showPlainText = string.IsNullOrWhiteSpace(detail.BodyHtml);
             showQuoted = false;
             fitFramePending = true;
@@ -629,6 +700,53 @@
         {
             Show(ex.Message, true);
         }
+    }
+
+    private async Task LoadInsightAsync(MailMessageDetail detail)
+    {
+        insight = await Ai.GetMessageInsightAsync(detail.Summary.Id);
+        aiResult = insight?.Result is JsonElement result && insight.Status == "Done" ? result.Deserialize<MailAiResult>(Json) : null;
+        if (aiResult is not null) aiResult = MailAiService.Normalize(aiResult);
+        conversationInsight = detail.Summary.ConversationId is int conversationId ? await Ai.GetConversationInsightAsync(conversationId) : null;
+    }
+
+    private async Task ReadWithAiAsync()
+    {
+        if (selected is null) return;
+        aiBusy = true;
+        try
+        {
+            var read = await Ai.ReadMessageAsync(selected.Summary.Id, force: true);
+            Show(read.Status == "Done" ? "AI read this email." : $"AI reading did not finish: {read.Error}", read.Status != "Done");
+            await LoadCountsAsync();
+            await ReloadListAsync();
+            await SelectAsync(selected.Summary.Id);
+        }
+        catch (Exception ex) when (ex is ValidationException or MailMessageNotFoundException)
+        {
+            Show(ex.Message, true);
+        }
+        finally
+        {
+            aiBusy = false;
+        }
+    }
+
+    private async Task LoadPromptAsync()
+    {
+        if (prompt is not null) return;
+        prompt = await Ai.GetPromptAsync();
+        promptDraft = prompt.Text;
+    }
+
+    private async Task SavePromptAsync()
+    {
+        await RunAsync(async () =>
+        {
+            prompt = await Ai.UpdatePromptAsync(promptDraft ?? "", "User");
+            promptDraft = prompt.Text;
+            Show($"Saved as instructions version {prompt.Version}.", false);
+        });
     }
 
     private int ThreadIndex => thread is null || selected is null ? 0 : Math.Max(0, thread.Messages.ToList().FindIndex(m => m.Id == selected.Summary.Id));
