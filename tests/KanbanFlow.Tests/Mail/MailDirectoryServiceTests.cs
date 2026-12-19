@@ -145,6 +145,65 @@ public sealed class MailDirectoryServiceTests
     }
 
     [Fact]
+    public async Task People_SplitTakesTheCalendarNoticesTheMovedAddressOrganized()
+    {
+        using var kit = new MailTestKit();
+        var account = await kit.CreateAccountAsync(Me);
+        await kit.ImportAsync(account, SampleMail.Build("Office <office@example.edu>", Me, "Hours"));
+        await kit.ImportAsync(account, SampleMail.Build("Pat Lee <pat.lee@example.edu>", Me, "Hello", date: SampleMail.BaseDate.AddHours(1)));
+        var office = await PersonIdAsync(kit, "office@example.edu");
+        await kit.Directory.MergePeopleAsync(office, [await PersonIdAsync(kit, "pat.lee@example.edu")], Actor);
+        var invite = await kit.ImportAsync(account, SampleMail.Build("Google Calendar <calendar-notification@google.com>", Me,
+            "Notification: Kickoff @ Thu Dec 17", "Reminder.", date: SampleMail.BaseDate.AddHours(2), calendar: SampleMail.Calendar()));
+        var before = Assert.Single(await kit.Directory.ListParticipantsAsync([invite.MessageId])).Participants.Single(p => p.Role == "From");
+        Assert.Equal(office, before.Person!.Id);
+
+        var split = await kit.Directory.SplitPersonAsync(office, new PersonSplit(["pat.lee@example.edu"]), Actor);
+
+        var after = Assert.Single(await kit.Directory.ListParticipantsAsync([invite.MessageId])).Participants.Single(p => p.Role == "From");
+        Assert.Equal(split.Created.Id, after.Person!.Id);
+        Assert.Equal(2, split.Created.MessageCount);
+    }
+
+    [Fact]
+    public async Task People_AMergeKeepsATitleThePersonCleared()
+    {
+        using var kit = new MailTestKit();
+        var account = await kit.CreateAccountAsync(Me);
+        await kit.ImportAsync(account, SampleMail.Build("Pat Lee <pat.lee@example.edu>", Me, "One"));
+        await kit.ImportAsync(account, SampleMail.Build("Pat Lee <pat@example.org>", Me, "Two", date: SampleMail.BaseDate.AddHours(1)));
+        var work = await PersonIdAsync(kit, "pat.lee@example.edu");
+        var other = await PersonIdAsync(kit, "pat@example.org");
+        await kit.Directory.UpdatePersonAsync(other, new PersonUpdate(Title: "Registrar"), Actor);
+        await kit.Directory.UpdatePersonAsync(work, new PersonUpdate(Title: "Dean"), Actor);
+        await kit.Directory.UpdatePersonAsync(work, new PersonUpdate(Title: ""), Actor); // cleared by a person
+
+        var merged = await kit.Directory.MergePeopleAsync(work, [other], Actor);
+
+        Assert.Null(merged.Title);
+    }
+
+    [Fact]
+    public async Task Companies_AMergeRecordsThePeopleItMoves()
+    {
+        using var kit = new MailTestKit();
+        var account = await kit.CreateAccountAsync(Me);
+        await kit.ImportAsync(account, SampleMail.Build("Jordan Ellis <jordan.ellis@example.edu>", Me, "One"));
+        await kit.ImportAsync(account, SampleMail.Build("Sam Patel <sam.patel@example-university.edu>", Me, "Two", date: SampleMail.BaseDate.AddHours(1)));
+        var companies = (await kit.Directory.ListCompaniesAsync(new CompanyQuery())).Items;
+        var target = companies.Single(c => c.Domains.Contains("example.edu")).Id;
+        var source = companies.Single(c => c.Domains.Contains("example-university.edu")).Id;
+        var sam = await PersonIdAsync(kit, "sam.patel@example-university.edu");
+
+        await kit.Directory.MergeCompaniesAsync(target, [source], Actor);
+
+        Assert.Equal(target, (await kit.Directory.GetPersonAsync(sam)).Company!.Id);
+        await using var db = kit.Db.CreateDbContext();
+        var moved = await db.ActivityEvents.AsNoTracking().Where(e => e.EventType == "PersonUpdated" && e.EntityId == sam).ToListAsync();
+        Assert.Contains(moved, e => e.Actor == Actor && e.AfterJson!.Contains($"\"companyId\":{target}"));
+    }
+
+    [Fact]
     public async Task People_SplitMovesAddressesAndTheirEmails_AndAnotherSyncKeepsTheSplit()
     {
         using var kit = new MailTestKit();

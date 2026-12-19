@@ -619,7 +619,7 @@
         if (bindings.Count == 0) return;
         await LoadCountsAsync();
         people = await Mail.ListProjectParticipantsAsync(ProjectId, scope, 12);
-        directory = await Directory.GetProjectDirectoryAsync(ProjectId);
+        directory = await Directory.GetProjectDirectoryAsync(ProjectId, default, scope);
         await ReloadListAsync();
     }
 
@@ -700,6 +700,7 @@
         scope = value;
         if (scope == "project") linkState = null;
         people = await Mail.ListProjectParticipantsAsync(ProjectId, scope, 12);
+        directory = await Directory.GetProjectDirectoryAsync(ProjectId, default, scope);
         await ReloadListAsync();
         if (selected is not null) await SelectAsync(selected.Summary.Id);
     }

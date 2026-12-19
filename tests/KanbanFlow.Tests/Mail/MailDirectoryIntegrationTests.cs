@@ -110,6 +110,39 @@ public sealed class MailDirectoryIntegrationTests
     }
 
     [Fact]
+    public async Task TheProjectDirectoryCanFollowTheAllMailList()
+    {
+        using var kit = new MailTestKit();
+        var project = await kit.CreateProjectAsync();
+        var account = await kit.CreateAccountAsync(Me);
+        await kit.AddBindingAsync(project, account); // no rule: the mail is in All mail only
+        await kit.ImportAsync(account, SampleMail.Build("Jordan Ellis <jordan.ellis@example.edu>", Me, "Hello"));
+
+        Assert.Empty((await kit.Directory.GetProjectDirectoryAsync(project)).People);
+        var all = await kit.Directory.GetProjectDirectoryAsync(project, default, "all");
+        Assert.Contains(all.People, p => p.Name == "Jordan Ellis");
+        await Assert.ThrowsAsync<ValidationException>(() => kit.Directory.GetProjectDirectoryAsync(project, default, "everything"));
+    }
+
+    [Fact]
+    public async Task TheAiMustNameAWholeAddressOfTheEmail()
+    {
+        using var kit = new MailTestKit();
+        var project = await kit.CreateProjectAsync();
+        var account = await kit.CreateAccountAsync(Me);
+        await kit.AddBindingAsync(project, account, allMail: true);
+        var email = await kit.ImportAsync(account, SampleMail.Build("Jordan Ellis <jordan.ellis@example.edu>", Me, "Contacts",
+            "Write to joann@example.edu about the records."));
+
+        var added = await kit.Matcher.ApplyAiFindingsAsync(email.MessageId,
+            [new MailAiPerson("Ann", "ann@example.edu", "Clerk", null), new MailAiPerson("Joann", "joann@example.edu", "Records", null)]);
+
+        Assert.Equal(2, added); // Joann added, and her blank title filled; Ann never
+        Assert.Empty((await kit.Directory.ListPeopleAsync(new PersonQuery(Search: "ann@example.edu"))).Items.Where(p => p.Addresses.Contains("ann@example.edu")));
+        Assert.Contains((await kit.Directory.ListPeopleAsync(new PersonQuery(Search: "joann"))).Items, p => p.Title == "Records");
+    }
+
+    [Fact]
     public async Task PeopleTheAiFindsFillBlanksAndNeverOverwriteSavedValues()
     {
         using var kit = new MailTestKit();

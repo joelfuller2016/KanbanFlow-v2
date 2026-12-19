@@ -2366,7 +2366,8 @@ let nativeMcpNextId = 1;
 // A mail sync downloads a whole mailbox page by page, and an AI read waits on the model, in one native
 // call, so they get a longer budget than ordinary calls (KF-37 and KF-40 reviews). KANBANFLOW_MCP_TIMEOUT_MS still raises it when set higher.
 const longRunningTimeoutMs = Math.max(restTimeoutMs, 10 * 60 * 1000);
-const longRunningNativeTools = new Set(["sync_mail_account", "run_mail_ai", "read_mail_with_ai", "summarize_conversation_with_ai"]);
+const longRunningNativeTools = new Set(["sync_mail_account", "run_mail_ai", "read_mail_with_ai", "summarize_conversation_with_ai",
+  "match_mail_directory"]);
 
 function nativeTimeoutFor(toolName) {
   return longRunningNativeTools.has(toolName) ? longRunningTimeoutMs : restTimeoutMs;

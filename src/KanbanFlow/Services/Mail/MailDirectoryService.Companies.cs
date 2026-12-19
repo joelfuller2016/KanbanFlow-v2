@@ -157,8 +157,12 @@ public sealed partial class MailDirectoryService
         target.Status = DirectoryStatus.Confirmed;
         target.UpdatedAt = now;
 
-        await db.People.Where(p => p.CompanyId != null && sourceIds.Contains(p.CompanyId.Value))
-            .ExecuteUpdateAsync(u => u.SetProperty(p => p.CompanyId, companyId).SetProperty(p => p.UpdatedAt, now), ct);
+        // The merged companies' people move with them, tracked, so each move is in their history.
+        foreach (var person in await db.People.Where(p => p.CompanyId != null && sourceIds.Contains(p.CompanyId.Value)).ToListAsync(ct))
+        {
+            person.CompanyId = companyId;
+            person.UpdatedAt = now;
+        }
         var tiedProjects = await db.ProjectTies.Where(t => t.CompanyId == companyId).Select(t => t.ProjectId).ToListAsync(ct);
         foreach (var tie in await db.ProjectTies.Where(t => t.CompanyId != null && sourceIds.Contains(t.CompanyId.Value)).ToListAsync(ct))
         {
