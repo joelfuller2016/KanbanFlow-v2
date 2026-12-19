@@ -105,6 +105,11 @@ internal static class ProjectGraphDeleter
                 requirement.TaskItemId = null;
         }
 
+        // Email links to these features become project links, as the foreign key's SET NULL would make them,
+        // but tracked, so the change is in the history (KF-38). Task links are handled in DeleteTaskLinksAsync.
+        foreach (var link in await db.MailLinks.Where(l => l.FeatureId != null && featureIds.Contains(l.FeatureId.Value)).ToListAsync(ct).ConfigureAwait(false))
+            link.FeatureId = null;
+
         if (taskIds.Count > 0)
         {
             await DeleteSubtasksForTasksAsync(db, taskIds, ct).ConfigureAwait(false);
@@ -204,6 +209,9 @@ internal static class ProjectGraphDeleter
             .Where(d => taskIds.Contains(d.TaskItemId) || taskIds.Contains(d.DependsOnTaskItemId)).ToListAsync(ct).ConfigureAwait(false));
         foreach (var requirement in await db.Requirements.Where(r => r.TaskItemId != null && taskIds.Contains(r.TaskItemId.Value)).ToListAsync(ct).ConfigureAwait(false))
             requirement.TaskItemId = null;
+        // Email links to these tasks become links to the project, tracked so the history records the change (KF-38).
+        foreach (var link in await db.MailLinks.Where(l => l.TaskItemId != null && taskIds.Contains(l.TaskItemId.Value)).ToListAsync(ct).ConfigureAwait(false))
+            link.TaskItemId = null;
         var mappings = await db.PlannedTasks.Include(w => w.Evidence).Where(w => taskIds.Contains(w.TaskItemId)).ToListAsync(ct).ConfigureAwait(false);
         db.TaskEvidence.RemoveRange(mappings.SelectMany(w => w.Evidence));
         db.PlannedTasks.RemoveRange(mappings);

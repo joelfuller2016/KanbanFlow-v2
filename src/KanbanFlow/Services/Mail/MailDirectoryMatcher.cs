@@ -245,7 +245,7 @@ public sealed partial class MailDirectoryMatcher(
             {
                 var rows = await db.MailMessages.AsNoTracking().Where(m => ids.Contains(m.Id))
                     .OrderBy(m => m.SentAt).ThenBy(m => m.Id)
-                    .Select(m => new MessageRow(m.Id, m.FromAddress, m.FromName, m.ToJson, m.CcJson, m.Kind, m.KindDetailsJson,
+                    .Select(m => new MessageRow(m.Id, m.FromAddress, m.FromName, m.ToJson, m.CcJson, m.ParticipantsKey, m.Kind, m.KindDetailsJson,
                         m.ActorName, m.ActorAddress, m.ActorVia))
                     .ToListAsync(ct);
                 foreach (var row in rows)
@@ -394,7 +394,7 @@ public sealed partial class MailDirectoryMatcher(
         return newPerson.Id;
     }
 
-    /// <summary>Every sender and recipient: From, then To, then Cc, each address once per role.</summary>
+    /// <summary>Every sender and recipient: From, then To, then Cc, then Bcc, each address once per role.</summary>
     private static List<(MailParticipantRole Role, string Address, string? Name)> Wanted(MessageRow row)
     {
         var wanted = new List<(MailParticipantRole, string, string?)>();
@@ -408,6 +408,11 @@ public sealed partial class MailDirectoryMatcher(
         Add(MailParticipantRole.From, row.FromAddress, row.FromName);
         foreach (var to in MailQueryService.ReadParticipants(row.ToJson)) Add(MailParticipantRole.To, to.Address, to.Name);
         foreach (var cc in MailQueryService.ReadParticipants(row.CcJson)) Add(MailParticipantRole.Cc, cc.Address, cc.Name);
+        // The participants key holds every address of the email, Bcc included (sent mail keeps its Bcc header):
+        // an address that is not the sender or a To or Cc recipient is a Bcc recipient.
+        var named = wanted.Select(w => w.Item2).ToHashSet(StringComparer.Ordinal);
+        foreach (var address in row.ParticipantsKey.Split('|', StringSplitOptions.RemoveEmptyEntries))
+            if (!named.Contains(address)) Add(MailParticipantRole.Bcc, address, null);
         return wanted;
     }
 
@@ -475,7 +480,7 @@ public sealed partial class MailDirectoryMatcher(
 
     private DateTime Now => time.GetUtcNow().UtcDateTime;
 
-    private sealed record MessageRow(int Id, string? FromAddress, string? FromName, string ToJson, string CcJson, MailKind Kind,
+    private sealed record MessageRow(int Id, string? FromAddress, string? FromName, string ToJson, string CcJson, string ParticipantsKey, MailKind Kind,
         string? KindDetailsJson, string? ActorName, string? ActorAddress, string? ActorVia);
 
     /// <summary>The person behind a notice. <c>AddressIsAuthoritative</c>: the address comes from the notice itself (a calendar organizer), not from a name.</summary>

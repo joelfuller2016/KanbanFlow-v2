@@ -63,7 +63,7 @@ public sealed class ImapSyncProvider(
             {
                 ct.ThrowIfCancellationRequested();
                 lastUid = Math.Max(lastUid, message.Uid);
-                var providerId = ProviderMessageId(settings.Host, open.FullName, open.UidValidity, message.Uid);
+                var providerId = ProviderMessageId(settings, open.FullName, open.UidValidity, message.Uid);
                 var messageId = MailSyncKit.NormalizeMessageId(message.MessageId);
                 if (known.Contains(providerId) || (messageId is not null && held.Contains(messageId)))
                 {
@@ -121,8 +121,14 @@ public sealed class ImapSyncProvider(
     /// IMAP promises a UID only within one named mailbox on one server (RFC 3501, 2.3.1.1), so a moved
     /// account or a different Sent folder never reuses another mailbox's ids.
     /// </summary>
-    internal static string ProviderMessageId(string host, string folder, uint uidValidity, uint uid) =>
-        string.Create(CultureInfo.InvariantCulture, $"{host.ToLowerInvariant()}/{folder}/{uidValidity}/{uid}");
+    /// <summary>
+    /// An IMAP email's id for the account: the login, server and port, the folder's full name, UIDVALIDITY and
+    /// UID, as IMAP promises a UID only within one named mailbox of one login on one server. Changing the
+    /// login or server in the settings therefore never makes another mailbox's mail look already stored.
+    /// </summary>
+    internal static string ProviderMessageId(ImapConnectionSettings settings, string folder, uint uidValidity, uint uid) =>
+        string.Create(CultureInfo.InvariantCulture,
+            $"{Uri.EscapeDataString(settings.Username.ToLowerInvariant())}@{settings.Host.ToLowerInvariant()}:{settings.Port}/{folder}/{uidValidity}/{uid}");
 
     /// <summary>
     /// The conversation an IMAP email belongs to, which IMAP does not say (ported from job-email-tracker's
@@ -168,7 +174,7 @@ public sealed class ImapSyncProvider(
 
     /// <summary>The mailbox and start date a cursor was taken with; a different one lists the folders again.</summary>
     internal static string ScopeKey(ImapConnectionSettings settings, DateTime? earliestStartDate) =>
-        $"{settings.Host}|{settings.Username.ToLowerInvariant()}|{earliestStartDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "all"}";
+        $"{settings.Host}:{settings.Port}|{settings.Username.ToLowerInvariant()}|{earliestStartDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "all"}";
 
     internal static ImapSyncState ReadState(string? json)
     {

@@ -165,7 +165,7 @@ public class PersistedEnumOrdinalTests
 
     private static readonly Dictionary<string, int> MailParticipantRoleLock = new()
     {
-        ["From"] = 0, ["To"] = 1, ["Cc"] = 2,
+        ["From"] = 0, ["To"] = 1, ["Cc"] = 2, ["Bcc"] = 3,
     };
 
     // The project Files workspace (KF-41).

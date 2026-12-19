@@ -225,14 +225,20 @@ public sealed class MailAiService(
             }
         }
         // Summaries come last, so a conversation's summary uses the readings of all its emails read now
-        // (newest first above), not the short snippets of those read later in the same pass.
+        // (newest first above), not the short snippets of those read later in the same pass. Then the
+        // summaries that failed before and are due again are retried, without reading their emails again.
         if (!unavailable)
         {
-            foreach (var conversation in conversations)
+            var due = await DueConversationSummariesAsync(take, ct);
+            foreach (var conversation in conversations.Concat(due.Where(c => !conversations.Contains(c))))
             {
                 try
                 {
-                    await SummarizeConversationAsync(conversation, ct);
+                    if ((await SummarizeCoreAsync(conversation, ct)).ProviderDown)
+                    {
+                        unavailable = true;
+                        break; // The model is unreachable; the remaining summaries wait for the next pass.
+                    }
                 }
                 catch (Exception ex) when (ex is ValidationException or MailConversationNotFoundException)
                 {
@@ -243,7 +249,27 @@ public sealed class MailAiService(
         return new MailAiBatchResult(ids.Count, read, failed, unavailable);
     }
 
-    public async Task<MailInsightView> SummarizeConversationAsync(int conversationId, CancellationToken ct = default)
+    /// <summary>
+    /// Conversations whose summary failed and is due again: fewer attempts than the limit, the wait over,
+    /// and an email in the conversation that an account with AI reading on holds.
+    /// </summary>
+    private async Task<List<int>> DueConversationSummariesAsync(int take, CancellationToken ct)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        var now = time.GetUtcNow().UtcDateTime;
+        var maxAttempts = options.MaxAttempts;
+        return await db.MailInsights.AsNoTracking()
+            .Where(i => i.MailConversationId != null && i.Status == MailInsightStatus.Failed && i.Attempts < maxAttempts
+                && (i.NextAttemptAt == null || i.NextAttemptAt <= now)
+                && db.MailMessages.Any(m => m.ConversationId == i.MailConversationId && m.Sources.Any(s => s.MailAccount.AiReadingEnabled)))
+            .OrderBy(i => i.NextAttemptAt).ThenBy(i => i.Id)
+            .Select(i => i.MailConversationId!.Value).Take(take).ToListAsync(ct);
+    }
+
+    public async Task<MailInsightView> SummarizeConversationAsync(int conversationId, CancellationToken ct = default) =>
+        (await SummarizeCoreAsync(conversationId, ct)).Insight;
+
+    private async Task<(MailInsightView Insight, bool ProviderDown)> SummarizeCoreAsync(int conversationId, CancellationToken ct)
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var conversation = await db.MailConversations.AsNoTracking().FirstOrDefaultAsync(c => c.Id == conversationId, ct)
@@ -276,14 +302,14 @@ public sealed class MailAiService(
             db.MailInsights.Add(insight);
         }
 
-        var (ok, json, model, error, _) = await CompleteJsonAsync(ConversationPrompt, inputText, ValidateConversation, ct);
+        var (ok, json, model, error, providerDown) = await CompleteJsonAsync(ConversationPrompt, inputText, ValidateConversation, ct);
         var summary = ok ? JsonSerializer.Deserialize<MailAiConversationResult>(json!, Json)! : null;
         if (summary is not null)
             summary = summary with { OpenQuestions = summary.OpenQuestions ?? [], Decisions = summary.Decisions ?? [] };
         Record(insight, version, model, Hash(inputText), ok, summary is null ? null : JsonSerializer.Serialize(summary, Json), summary?.Summary, error);
         if (!await TrySaveAsync(db, isNew, ct))
-            return ToView(await StoredInsightAsync(i => i.MailConversationId == conversationId, ct));
-        return ToView(insight);
+            return (ToView(await StoredInsightAsync(i => i.MailConversationId == conversationId, ct)), providerDown);
+        return (ToView(insight), providerDown);
     }
 
     private async Task<(MailInsightView Insight, bool ProviderDown)> ReadCoreAsync(int messageId, bool force, CancellationToken ct,
@@ -508,9 +534,8 @@ public sealed class MailAiService(
 
     private string BuildInput(MailMessage message, Candidates candidates, string? conversationSummary)
     {
-        var body = message.BodyText ?? "";
-        var lines = body.Replace("\r", "").Split('\n');
-        if (MailMessageParser.QuoteStart(lines) is int quote) body = string.Join('\n', lines.Take(quote));
+        // Quoted earlier mail is left out, but an answer written after a quoted question stays.
+        var body = MailMessageParser.WithoutQuotedText(message.BodyText);
         var input = new StringBuilder();
         input.AppendLine("Email:");
         input.AppendLine($"From: {message.FromName} <{message.FromAddress}>" + (message.ActorName is null ? "" : $" (on behalf of {message.ActorName} via {message.ActorVia})"));
