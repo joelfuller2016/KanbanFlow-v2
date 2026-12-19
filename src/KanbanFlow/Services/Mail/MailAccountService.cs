@@ -174,8 +174,16 @@ public sealed class MailAccountService(IDbContextFactory<AppDbContext> dbFactory
         }
         await transaction.CommitAsync(ct);
 
-        foreach (var orphan in orphans)
-            storage.DeleteMessageFiles(orphan.ContentHash, orphan.RawPath);
+        // The files go under the write lock too, and only when no stored email has the same content: an import
+        // writes its files inside its own write transaction, so one that stored this email again since the
+        // commit keeps them, and one that comes later writes them afresh.
+        await using (var cleanup = await db.Database.BeginTransactionAsync(ct))
+        {
+            foreach (var orphan in orphans)
+                if (!await db.MailMessages.AnyAsync(m => m.ContentHash == orphan.ContentHash, ct))
+                    storage.DeleteMessageFiles(orphan.ContentHash, orphan.RawPath);
+            await cleanup.CommitAsync(ct);
+        }
         return new(accountId, bindings, orphans.Count);
     }
 
