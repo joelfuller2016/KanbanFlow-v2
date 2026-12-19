@@ -154,6 +154,32 @@ public sealed class GmailSyncTests
     }
 
     [Fact]
+    public async Task LaterSync_DownloadsMailALabelChangeMakesEligible_SuchAsMailMovedOutOfSpam()
+    {
+        using var h = new Harness();
+        var account = await h.ConnectedAccountAsync();
+        h.Google.Add("m1", "t1", Mail("Proposal", "proposal"), labels: ["SPAM"]);
+        var first = await h.Sync.SyncAccountAsync(account);
+        Assert.Equal((0, 1), (first.Downloaded, first.Skipped));
+
+        h.Google.Messages["m1"] = h.Google.Messages["m1"] with { Labels = ["INBOX"] };
+        h.Google.HistoryLabelChanges.Add(("m1", ["INBOX"]));
+        var result = await h.Sync.SyncAccountAsync(account);
+
+        Assert.True(result.Incremental);
+        Assert.Equal(1, result.Downloaded);
+        await using var db = h.Kit.Db.CreateDbContext();
+        Assert.Equal("Proposal", (await db.MailMessages.SingleAsync()).Subject);
+
+        // Moved into spam instead, an email not stored stays out.
+        h.Google.Add("m2", "t2", Mail("Offer", "offer"), labels: ["SPAM"]);
+        h.Google.HistoryLabelChanges.Clear();
+        h.Google.HistoryLabelChanges.Add(("m2", ["SPAM"]));
+        var again = await h.Sync.SyncAccountAsync(account);
+        Assert.Equal((0, 1), (again.Downloaded, again.Skipped));
+    }
+
+    [Fact]
     public async Task ExpiredHistory_FallsBackToAFullListingAndStillDownloadsOnlyWhatIsMissing()
     {
         using var h = new Harness();

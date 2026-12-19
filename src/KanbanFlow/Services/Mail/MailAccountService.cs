@@ -149,6 +149,9 @@ public sealed class MailAccountService(IDbContextFactory<AppDbContext> dbFactory
     public async Task<MailAccountDeletion> DeleteAccountAsync(int accountId, string? actor, CancellationToken ct = default)
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct);
+        // The write transaction comes first: the mail only this account holds is read under it, so an email
+        // another account imports meanwhile is never taken for this account's own and deleted with it.
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
         var account = await db.MailAccounts.Include(a => a.ProjectBindings).FirstOrDefaultAsync(a => a.Id == accountId, ct)
             ?? throw new MailAccountNotFoundException(accountId);
         var bindings = account.ProjectBindings.Count;
@@ -157,7 +160,6 @@ public sealed class MailAccountService(IDbContextFactory<AppDbContext> dbFactory
             .Select(m => new { m.Id, m.ContentHash, m.RawPath, m.ConversationId })
             .ToListAsync(ct);
 
-        await using var transaction = await db.Database.BeginTransactionAsync(ct);
         // Remove bindings through the audited boundary so the project history records them.
         db.ProjectMailAccounts.RemoveRange(account.ProjectBindings);
         await db.SaveChangesWithAuditAsync(actor, ct);
