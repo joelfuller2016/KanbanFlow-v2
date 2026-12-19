@@ -72,6 +72,7 @@ public sealed class MicrosoftConnectionService(
         if (signIn is null || !signIn.Matches(account.Address))
             throw new MailSyncException($"You signed in as {signIn?.Display ?? "an unknown account"}, but this account is {account.Address}. Connect again with {account.Address}.");
 
+        var before = MailAccountAudit.Snapshot(account);
         var now = time.GetUtcNow().UtcDateTime;
         account.ProtectedCredential = protector.ProtectCredential(new StoredMailCredential(tokens.RefreshToken, tokens.Scope, now));
         if (account.Provider != MailProvider.Microsoft365)
@@ -82,6 +83,8 @@ public sealed class MicrosoftConnectionService(
         account.ConnectedAtUtc = now;
         account.LastSyncError = null;
         account.UpdatedAt = now;
+        await MailAccountAudit.RecordAsync(db, account, "MailAccountConnected", before, "Microsoft sign-in",
+            $"{account.Address} connected to Microsoft", ct);
         await db.SaveChangesAsync(ct);
     }
 }

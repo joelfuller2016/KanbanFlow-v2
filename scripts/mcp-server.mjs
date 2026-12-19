@@ -2382,9 +2382,20 @@ async function callTool(toolName, args) {
 
 let nativeMcpNextId = 1;
 
+// A mail sync downloads a whole mailbox page by page, and an AI read waits on the model, in one native
+// call, so they get a longer budget than ordinary calls (KF-37 and KF-40 reviews). KANBANFLOW_MCP_TIMEOUT_MS still raises it when set higher.
+const longRunningTimeoutMs = Math.max(restTimeoutMs, 10 * 60 * 1000);
+const longRunningNativeTools = new Set(["sync_mail_account", "run_mail_ai", "read_mail_with_ai", "summarize_conversation_with_ai",
+  "match_mail_directory", "convert_file_to_pdf"]);
+
+function nativeTimeoutFor(toolName) {
+  return longRunningNativeTools.has(toolName) ? longRunningTimeoutMs : restTimeoutMs;
+}
+
 async function nativeMcpToolCall(toolName, args) {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), restTimeoutMs);
+  const timeoutMs = nativeTimeoutFor(toolName);
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
   const requestId = nativeMcpNextId++;
 
   let response;
@@ -2408,7 +2419,7 @@ async function nativeMcpToolCall(toolName, args) {
     text = await response.text();
   } catch (error) {
     if (error.name === "AbortError") {
-      throw new McpError(-32000, `Native MCP request timed out after ${restTimeoutMs}ms.`, { tool: toolName, timeoutMs: restTimeoutMs });
+      throw new McpError(-32000, `Native MCP request timed out after ${timeoutMs}ms.`, { tool: toolName, timeoutMs });
     }
     throw new McpError(-32000, `Native MCP request failed: ${error.message}`, { tool: toolName });
   } finally {

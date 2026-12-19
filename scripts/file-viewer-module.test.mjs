@@ -6,10 +6,10 @@ import { Script, createContext } from "node:vm";
 // KF-42: the pure helpers of the collocated file viewer module, run outside a browser. The
 // rendering itself is covered against the real app by scripts/file-viewer.browser.mjs.
 const sourceUrl = new URL("../src/KanbanFlow/Components/Shared/FileViewer.razor.js", import.meta.url);
-const context = createContext({ URL, WeakMap, Map, Set, Promise, Error });
+const context = createContext({ URL, WeakMap, Map, Set, Promise, Error, TextDecoder, Uint8Array, ArrayBuffer });
 new Script(readFileSync(sourceUrl, "utf8").replace(/^export /gm, "")
-  + "\nglobalThis.viewerModule = { safeLinkTarget, pageRange };", { filename: sourceUrl.pathname }).runInContext(context);
-const { safeLinkTarget, pageRange } = context.viewerModule;
+  + "\nglobalThis.viewerModule = { safeLinkTarget, pageRange, decodeText };", { filename: sourceUrl.pathname }).runInContext(context);
+const { safeLinkTarget, pageRange, decodeText } = context.viewerModule;
 
 test("Word links keep web and mail targets and open them outside the viewer", () => {
   assert.deepEqual({ ...safeLinkTarget("https://example.com/plan?x=1") }, { href: "https://example.com/plan?x=1", external: true });
@@ -49,4 +49,14 @@ test("sheet paging clamps to the first and last page and honours a range that st
   assert.deepEqual({ ...pageRange(range, -3, 4) }, { page: 0, pageCount: 2, totalRows: 6, first: 4, last: 7 });
   assert.deepEqual({ ...pageRange(range, 99, 4) }, { page: 1, pageCount: 2, totalRows: 6, first: 8, last: 9 });
   assert.deepEqual({ ...pageRange({ s: { r: 0, c: 0 }, e: { r: 0, c: 0 } }, 0, 500) }, { page: 0, pageCount: 1, totalRows: 1, first: 0, last: 0 });
+});
+
+test("delimited text is decoded by its byte-order mark", () => {
+  const text = "Name\tAmount\r\nCafé\t42\r\n";
+  const utf16le = new Uint8Array([0xff, 0xfe, ...Buffer.from(text, "utf16le")]);
+  const utf16be = new Uint8Array([0xfe, 0xff, ...Buffer.from(text, "utf16le").swap16()]);
+  const utf8 = new Uint8Array([0xef, 0xbb, 0xbf, ...Buffer.from(text, "utf8")]);
+  for (const bytes of [utf16le, utf16be, utf8, new Uint8Array(Buffer.from(text, "utf8"))]) {
+    assert.equal(decodeText(bytes.buffer), text);
+  }
 });

@@ -68,7 +68,7 @@ public sealed class MicrosoftGraphClient(HttpClient http, Func<bool, Cancellatio
     {
         using var response = await SendAsync(new Uri(MicrosoftMailOptions.GraphApiBase, $"messages/{Uri.EscapeDataString(messageId)}/$value"),
             pageSize: false, ct);
-        var raw = await response.Content.ReadAsByteArrayAsync(ct);
+        var raw = await ReadBodyAsync(token => response.Content.ReadAsByteArrayAsync(token), ct);
         if (raw.Length == 0)
             throw new GraphApiException(HttpStatusCode.OK, "emptyMime", $"Microsoft 365 returned no content for message {messageId}.");
         return raw;
@@ -84,10 +84,31 @@ public sealed class MicrosoftGraphClient(HttpClient http, Func<bool, Cancellatio
     public static bool IsGraphUri(Uri? url) => url is { IsAbsoluteUri: true } && url.Scheme == Uri.UriSchemeHttps
         && string.Equals(url.Host, MicrosoftMailOptions.GraphApiBase.Host, StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// How long a response body may take once its headers arrived. Responses are read with
+    /// ResponseHeadersRead, which ends the HttpClient timeout at the headers, so the body needs its own.
+    /// </summary>
+    public static TimeSpan BodyTimeout { get; } = TimeSpan.FromSeconds(100);
+
+    private static async Task<T> ReadBodyAsync<T>(Func<CancellationToken, Task<T>> read, CancellationToken ct)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(BodyTimeout);
+        try
+        {
+            return await read(limit.Token);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new GraphApiException(HttpStatusCode.RequestTimeout, "bodyTimeout",
+                $"Microsoft 365 stopped sending the response for {BodyTimeout.TotalSeconds:0} seconds.");
+        }
+    }
+
     private async Task<T> GetJsonAsync<T>(Uri url, bool pageSize, CancellationToken ct)
     {
         using var response = await SendAsync(url, pageSize, ct);
-        var body = await response.Content.ReadAsStringAsync(ct);
+        var body = await ReadBodyAsync(token => response.Content.ReadAsStringAsync(token), ct);
         try
         {
             return JsonSerializer.Deserialize<T>(body)
@@ -121,7 +142,7 @@ public sealed class MicrosoftGraphClient(HttpClient http, Func<bool, Cancellatio
 
     private static async Task<GraphApiException> ToExceptionAsync(HttpResponseMessage response, CancellationToken ct)
     {
-        var body = await response.Content.ReadAsStringAsync(ct);
+        var body = await ReadBodyAsync(token => response.Content.ReadAsStringAsync(token), ct);
         string? code = null;
         var message = $"Microsoft 365 returned {(int)response.StatusCode} {response.StatusCode}.";
         try

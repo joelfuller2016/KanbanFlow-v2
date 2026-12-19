@@ -42,6 +42,9 @@ public static class MailModelConfiguration
             e.HasOne(m => m.Conversation).WithMany(c => c.Messages).HasForeignKey(m => m.ConversationId).OnDelete(DeleteBehavior.SetNull);
             e.HasIndex(m => m.MessageIdHeader).IsUnique().HasFilter("\"MessageIdHeader\" IS NOT NULL");
             e.HasIndex(m => m.ContentHash);
+            // An email without a Message-ID is one record per content hash, so two accounts importing it
+            // at once cannot both insert it: the second write fails and the import's retry finds the first.
+            e.HasIndex(m => m.ContentHash, "IX_MailMessages_ContentHash_NoMessageId").IsUnique().HasFilter("\"MessageIdHeader\" IS NULL");
             e.HasIndex(m => m.ConversationId);
             e.HasIndex(m => m.SentAt);
         });

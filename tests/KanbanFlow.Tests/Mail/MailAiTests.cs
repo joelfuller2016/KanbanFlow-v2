@@ -263,6 +263,84 @@ public sealed class MailAiTests
     }
 
     [Fact]
+    public async Task ConversationSummaries_LeaveOutMailOnlyAnAiOffAccountHolds()
+    {
+        using var s = await Setup.CreateAsync();
+        var quiet = await s.Kit.CreateAccountAsync("quiet@example.com");
+        await s.Kit.Accounts.UpdateAccountAsync(quiet, new MailAccountUpdate(AiReadingEnabled: false), "test");
+        await s.Kit.ImportAsync(quiet, SampleMail.Build("jordan.ellis@example.edu", "quiet@example.com", "Budget", "The private budget figure is 42.",
+            date: s.Clock.GetUtcNow().AddDays(-2), messageId: "private@example.edu"));
+        var reply = await s.Kit.ImportAsync(s.Account, SampleMail.Build("jordan.ellis@example.edu", Me, "Re: Budget", "Please confirm.",
+            date: s.Clock.GetUtcNow().AddDays(-1), messageId: "public@example.edu", inReplyTo: "private@example.edu", references: ["private@example.edu"]));
+        s.Answer(s.Reply());
+
+        await s.Ai.ReadMessageAsync(reply.MessageId, force: true);
+
+        var conversationCall = Assert.Single(s.Llm.Calls, FakeLlmClient.IsConversation);
+        Assert.DoesNotContain("42", conversationCall.Last().Text);
+        Assert.Contains("Jordan asks to copy the autoload rules", conversationCall.Last().Text);
+    }
+
+    [Fact]
+    public async Task EmptyEntriesAndOverlongEvidenceFailValidationAndAreRepaired()
+    {
+        using var s = await Setup.CreateAsync();
+        var email = await s.ImportAsync(date: s.Clock.GetUtcNow().AddDays(-1));
+        var replies = new Queue<string>([
+            "{\"summary\":\"An update\",\"projects\":[null]}",
+            "{\"summary\":\"An update\",\"projects\":[{\"projectId\":" + s.Project + ",\"confidence\":0.9,\"evidence\":\"" + new string('x', 2001) + "\"}]}",
+            s.Reply()]);
+        s.Llm.Responder = messages => FakeLlmClient.IsConversation(messages) ? LlmResult.Success("{\"summary\":\"x\"}", "m")
+            : LlmResult.Success(replies.Dequeue(), "m");
+
+        var first = await s.Ai.ReadMessageAsync(email.MessageId, force: true);
+        Assert.Equal("Failed", first.Status); // null entry, then the long evidence: both refused, nothing thrown
+        Assert.Contains("evidence", first.Error);
+        var second = await s.Ai.ReadMessageAsync(email.MessageId, force: true);
+        Assert.Equal("Done", second.Status);
+        Assert.Equal("Mentions the autoload rules.", (await s.Links.ListLinksAsync(s.Project, email.MessageId, null, null)).Single(l => l.TaskId is null).Evidence);
+    }
+
+    [Fact]
+    public async Task NewInstructionsGiveFailedRecentMailAnotherTry()
+    {
+        using var s = await Setup.CreateAsync();
+        var email = await s.ImportAsync(date: s.Clock.GetUtcNow().AddDays(-1));
+        s.Answer("{\"summary\":\"\"}");
+        for (var i = 0; i < MailAiOptions.Default.MaxAttempts; i++)
+        {
+            await s.Ai.ReadPendingAsync();
+            s.Clock.Advance(TimeSpan.FromHours(2));
+        }
+        Assert.Equal(MailAiOptions.Default.MaxAttempts, (await s.Ai.GetMessageInsightAsync(email.MessageId))!.Attempts);
+        Assert.Equal(0, (await s.Ai.ReadPendingAsync()).Attempted); // out of attempts under these instructions
+
+        await s.Ai.UpdatePromptAsync("Read the email carefully and reply with JSON.", "Alex Rivera");
+        s.Answer(s.Reply());
+        var batch = await s.Ai.ReadPendingAsync();
+
+        Assert.Equal((1, 1), (batch.Attempted, batch.Read));
+        Assert.Equal("Done", (await s.Ai.GetMessageInsightAsync(email.MessageId))!.Status);
+    }
+
+    [Fact]
+    public async Task ABatchSummarizesEachConversationOnceAfterReadingItsEmails()
+    {
+        using var s = await Setup.CreateAsync();
+        await s.Kit.ImportAsync(s.Account, SampleMail.Build("jordan.ellis@example.edu", Me, "Rules", "First question.",
+            date: s.Clock.GetUtcNow().AddDays(-2), messageId: "rules1@example.edu"));
+        await s.Kit.ImportAsync(s.Account, SampleMail.Build("jordan.ellis@example.edu", Me, "Re: Rules", "Second question.",
+            date: s.Clock.GetUtcNow().AddDays(-1), messageId: "rules2@example.edu", inReplyTo: "rules1@example.edu", references: ["rules1@example.edu"]));
+        s.Answer(s.Reply());
+
+        Assert.Equal(2, (await s.Ai.ReadPendingAsync()).Read);
+
+        var conversationCall = Assert.Single(s.Llm.Calls, FakeLlmClient.IsConversation);
+        // Both emails appear by their readings, not by snippets.
+        Assert.Equal(2, conversationCall.Last().Text!.Split("Jordan asks to copy the autoload rules").Length - 1);
+    }
+
+    [Fact]
     public void ExtractJsonObject_FindsTheObjectInsideFencesOrProse()
     {
         Assert.Equal("{\"a\":1}", MailAiService.ExtractJsonObject("```json\n{\"a\":1}\n```"));

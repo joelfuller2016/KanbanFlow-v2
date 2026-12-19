@@ -15,7 +15,11 @@ public sealed class GmailApiException(HttpStatusCode statusCode, string? reason,
 public sealed record GmailProfile(string EmailAddress, string? HistoryId);
 public sealed record GmailMessageRef(string Id, string? ThreadId);
 public sealed record GmailMessagePage(IReadOnlyList<GmailMessageRef> Messages, string? NextPageToken);
-public sealed record GmailHistoryPage(IReadOnlyList<GmailMessageRef> MessagesAdded, string? HistoryId, string? NextPageToken);
+public sealed record GmailHistoryPage(IReadOnlyList<GmailMessageRef> MessagesAdded, string? HistoryId, string? NextPageToken,
+    IReadOnlyList<GmailLabelChange>? LabelChanges = null);
+
+/// <summary>A message whose labels changed, with all its labels after the change.</summary>
+public sealed record GmailLabelChange(string Id, IReadOnlyList<string> LabelIds);
 public sealed record GmailLabel(string Id, string Name);
 public sealed record GmailRawMessage(string Id, string? ThreadId, IReadOnlyList<string> LabelIds, DateTime? InternalDateUtc, byte[] Raw);
 
@@ -48,13 +52,17 @@ public sealed class GmailApiClient(HttpClient http, Func<bool, CancellationToken
 
     public async Task<GmailHistoryPage> ListHistoryAsync(string startHistoryId, string? pageToken, CancellationToken ct)
     {
-        var path = $"history?maxResults=500&historyTypes=messageAdded&startHistoryId={Uri.EscapeDataString(startHistoryId)}"
+        var path = $"history?maxResults=500&historyTypes=messageAdded&historyTypes=labelAdded&historyTypes=labelRemoved&startHistoryId={Uri.EscapeDataString(startHistoryId)}"
             + (pageToken is null ? "" : "&pageToken=" + Uri.EscapeDataString(pageToken));
         var page = await GetAsync<HistoryListDto>(path, ct);
         var added = (page.History ?? []).SelectMany(h => h.MessagesAdded ?? [])
             .Select(a => a.Message).OfType<MessageRefDto>().Where(m => m.Id is not null)
             .Select(m => new GmailMessageRef(m.Id!, m.ThreadId)).ToList();
-        return new GmailHistoryPage(added, page.HistoryId, page.NextPageToken);
+        // Each label record carries the message's labels after the change; the last one per message wins.
+        var labels = (page.History ?? []).SelectMany(h => (h.LabelsAdded ?? []).Concat(h.LabelsRemoved ?? []))
+            .Select(l => l.Message).OfType<MessageRefDto>().Where(m => m.Id is not null && m.LabelIds is not null)
+            .Select(m => new GmailLabelChange(m.Id!, m.LabelIds!)).ToList();
+        return new GmailHistoryPage(added, page.HistoryId, page.NextPageToken, labels);
     }
 
     public async Task<GmailRawMessage> GetRawMessageAsync(string id, CancellationToken ct)
@@ -134,6 +142,7 @@ public sealed class GmailApiClient(HttpClient http, Func<bool, CancellationToken
     {
         [JsonPropertyName("id")] public string? Id { get; set; }
         [JsonPropertyName("threadId")] public string? ThreadId { get; set; }
+        [JsonPropertyName("labelIds")] public List<string>? LabelIds { get; set; }
     }
 
     private sealed class HistoryListDto
@@ -146,6 +155,8 @@ public sealed class GmailApiClient(HttpClient http, Func<bool, CancellationToken
     private sealed class HistoryDto
     {
         [JsonPropertyName("messagesAdded")] public List<HistoryMessageDto>? MessagesAdded { get; set; }
+        [JsonPropertyName("labelsAdded")] public List<HistoryMessageDto>? LabelsAdded { get; set; }
+        [JsonPropertyName("labelsRemoved")] public List<HistoryMessageDto>? LabelsRemoved { get; set; }
     }
 
     private sealed class HistoryMessageDto

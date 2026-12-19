@@ -10,6 +10,41 @@ public sealed class MailAccountAndQueryTests
     private const string Me = "projects@example.com";
 
     [Fact]
+    public async Task ChangingOwnAddresses_ResortsTheMailAlreadyHeld()
+    {
+        using var kit = new MailTestKit();
+        var project = await kit.CreateProjectAsync();
+        var account = await kit.CreateAccountAsync(Me);
+        await kit.AddBindingAsync(project, account, allMail: true);
+        await kit.ImportAsync(account, SampleMail.Build("Alex Rivera <alex.alias@example.com>", "jordan.ellis@example.edu", "From my alias"));
+        async Task<string> DirectionAsync() => (await kit.Queries.ListProjectMessagesAsync(project, new MailMessageQuery())).Items.Single().Direction;
+        Assert.Equal("Inbound", await DirectionAsync());
+
+        await kit.Accounts.UpdateAccountAsync(account, new MailAccountUpdate(OwnAddresses: "alex.alias@example.com"), "test");
+        Assert.Equal("Outbound", await DirectionAsync());
+        Assert.Single((await kit.Queries.ListProjectMessagesAsync(project, new MailMessageQuery(Direction: "Outbound"))).Items);
+
+        await kit.Accounts.UpdateAccountAsync(account, new MailAccountUpdate(OwnAddresses: ""), "test");
+        Assert.Equal("Inbound", await DirectionAsync());
+    }
+
+    [Fact]
+    public async Task BccRecipients_CountForParticipantRules()
+    {
+        using var kit = new MailTestKit();
+        var project = await kit.CreateProjectAsync();
+        var account = await kit.CreateAccountAsync(Me);
+        await kit.AddBindingAsync(project, account, participants: "@client.example");
+        var raw = System.Text.Encoding.UTF8.GetBytes(string.Join("\r\n",
+            $"From: {Me}", "To: jordan.ellis@example.edu", "Bcc: Sam Patel <sam.patel@client.example>", "Subject: Quote",
+            "Date: Tue, 01 Dec 2026 15:00:00 +0000", "Message-ID: <quote@example.com>", "MIME-Version: 1.0", "Content-Type: text/plain", "", "Hello.", ""));
+
+        await kit.ImportAsync(account, raw);
+
+        Assert.Equal("Quote", Assert.Single((await kit.Queries.ListProjectMessagesAsync(project, new MailMessageQuery())).Items).Subject);
+    }
+
+    [Fact]
     public async Task AddBinding_ByAddressCreatesTheAccountAndRecordsItInProjectHistory()
     {
         using var kit = new MailTestKit();

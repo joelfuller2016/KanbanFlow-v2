@@ -85,8 +85,8 @@ public static class MailDirectoryEndpoints
             Run(async () => Results.Ok(await directory.GetCompanyTimelineAsync(id, new TimelineQuery(projectId, accountId, limit, cursor), ct))));
 
         // ── Projects ─────────────────────────────────────────────────────
-        app.MapGet("/api/projects/{projectId:int}/directory", (int projectId, IMailDirectoryService directory, CancellationToken ct) =>
-            Run(async () => Results.Ok(await directory.GetProjectDirectoryAsync(projectId, ct))));
+        app.MapGet("/api/projects/{projectId:int}/directory", (int projectId, string? scope, IMailDirectoryService directory, CancellationToken ct) =>
+            Run(async () => Results.Ok(await directory.GetProjectDirectoryAsync(projectId, ct, scope))));
 
         app.MapPost("/api/projects/{projectId:int}/ties", (int projectId, ProjectTieDto dto, HttpContext http, IMailDirectoryService directory,
             CancellationToken ct) => Run(async () =>

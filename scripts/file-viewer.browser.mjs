@@ -297,6 +297,8 @@ export async function verifyFileViewer(page, api, clickUntil, nativeMcpTool) {
     assert.ok(!word.sandbox.includes("allow-scripts"), "the Word iframe cannot run scripts");
     assert.deepEqual(word.links.find(link => link.text === "Safe link"), { text: "Safe link", href: "https://example.com/kf42", target: "_blank" });
     assert.equal(word.links.find(link => link.text === "Script link")?.href ?? null, null);
+    // Escape pressed inside the document itself still closes the viewer.
+    await page.locator(`${host} iframe`).contentFrame().locator("body").click();
     await closeWithEscape(ids.docx);
 
     // Excel: two sheets, HTML-looking cell text stays text.
