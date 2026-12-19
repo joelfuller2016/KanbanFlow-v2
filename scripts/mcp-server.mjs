@@ -601,7 +601,8 @@ const tools = [
         priority: { type: "string", enum: ["Low", "Medium", "High", "Critical"] },
         assignee: { type: "string" },
         sortOrder: { type: "number" },
-        actor: { type: "string" }
+        actor: { type: "string" },
+        overrideReason: { type: "string", maxLength: 1000, description: "Optional override reason when projecting straight into InProgress under an enforced ReadinessPolicy; recorded as an audited Verification comment." }
       },
       required: ["featureId", "name", "repositoryExternalId", "repositoryOwner", "repositoryName", "externalNodeId", "externalNumber", "url"]
     }
@@ -1966,7 +1967,8 @@ async function callTool(toolName, args) {
           priority: optionalString(args, "priority"),
           assignee: optionalString(args, "assignee"),
           sortOrder: optionalFiniteNumber(args, "sortOrder"),
-          actor: optionalString(args, "actor") ?? "mcp-agent"
+          actor: optionalString(args, "actor") ?? "mcp-agent",
+          overrideReason: optionalString(args, "overrideReason")
         }
       });
     case "create_task":

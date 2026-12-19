@@ -1051,13 +1051,14 @@ public static class KanbanMcpTools
         string repositoryName, string externalNodeId, int externalNumber, string url,
         string? description = null, string? status = null, string? priority = null,
         string? assignee = null, double? sortOrder = null, string? actor = null,
+        [Description("Optional override reason when projecting straight into InProgress under an enforced ReadinessPolicy; recorded as an audited Verification comment.")] string? overrideReason = null,
         CancellationToken cancellationToken = default)
     {
         try
         {
             var dto = new ProjectInboundGitHubIssueDto(name, repositoryExternalId, repositoryOwner,
                 repositoryName, externalNodeId, externalNumber, url, description, status, priority,
-                assignee, sortOrder, actor ?? DefaultActor);
+                assignee, sortOrder, actor ?? DefaultActor, overrideReason);
             var result = await service.ProjectInboundGitHubIssueAsync(
                 ApiEndpoints.ToInboundGitHubIssueRequest(featureId, dto), dto.Actor, cancellationToken);
             return ApiEndpoints.MapExternalWorkItemProjection(result);
@@ -1066,6 +1067,7 @@ public static class KanbanMcpTools
         {
             throw new McpException($"{ex.ConflictCode}: {ex.Message}");
         }
+        catch (DefinitionOfReadyNotMetException ex) { throw new McpException(FormatReadinessRefusal(ex)); }
         catch (FeatureNotFoundException ex) { throw new McpException(ex.Message); }
         catch (ValidationException ex) { throw new McpException(ex.Message); }
     }

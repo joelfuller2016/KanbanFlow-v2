@@ -5429,7 +5429,7 @@ public static class ApiEndpoints
             priority = parsed;
         }
         return new(new Services.TaskCreate(featureId, dto.Name!, dto.Description, status,
-            priority, dto.Assignee, dto.SortOrder), dto.RepositoryExternalId!, dto.RepositoryOwner!,
+            priority, dto.Assignee, dto.SortOrder, OverrideReason: dto.OverrideReason), dto.RepositoryExternalId!, dto.RepositoryOwner!,
             dto.RepositoryName!, dto.ExternalNodeId!, dto.ExternalNumber!.Value, dto.Url!);
     }
 
@@ -5462,6 +5462,11 @@ public static class ApiEndpoints
         catch (Services.ExternalWorkItemConflictException ex)
         {
             return MapExternalWorkItemConflict(ex);
+        }
+        catch (Services.DefinitionOfReadyNotMetException ex)
+        {
+            // Projecting straight into InProgress under an enforced ReadinessPolicy.
+            return MapDefinitionOfReadyNotMet(ex);
         }
         catch (Services.ValidationException ex)
         {
@@ -6474,7 +6479,8 @@ public sealed record ProjectInboundGitHubIssueDto(
     string? Priority = null,
     string? Assignee = null,
     double? SortOrder = null,
-    string? Actor = null);
+    string? Actor = null,
+    string? OverrideReason = null);
 
 /// <summary>Current task fields returned without exposing tracked navigation graphs.</summary>
 public sealed record ProjectedTaskResponse(int Id, int FeatureId, string Name, string? Description,

@@ -86,7 +86,7 @@ All state-changing entry points share this single gate:
 
 - Board card drag (`MoveOnBoardAsync`)
 - Task detail status dropdown / `PATCH /api/tasks/{id}/status` / `PUT /api/tasks/{id}` / MCP `update_task_status` / MCP `update_task`
-- Task creation directly into `InProgress` (`POST /api/features/{id}/tasks`, `POST /api/tasks/{id}/child-tasks`, MCP `create_task`)
+- Task creation directly into `InProgress` (`POST /api/features/{id}/tasks`, `POST /api/tasks/{id}/child-tasks`, MCP `create_task`, and GitHub issue projection via `POST /api/features/{id}/external-work-item-projections/github` / MCP `project_github_issue`, which also accept `overrideReason`)
 - Assign + start work (`Assign & Start Work` button, `PATCH /api/tasks/{id}/assignee` with `startWork: true`, MCP `assign_task(..., startWork: true)`)
 - Request workflow transitions (`workflow_command` `set_task_state`)
 
