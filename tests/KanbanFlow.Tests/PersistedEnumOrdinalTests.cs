@@ -121,6 +121,22 @@ public class PersistedEnumOrdinalTests
         ["ManualRetryAuthorized"] = 5,
     };
 
+    // Mail (KF-37).
+    private static readonly Dictionary<string, int> MailProviderLock = new()
+    {
+        ["Gmail"] = 0, ["Microsoft365"] = 1, ["Imap"] = 2, ["ImportOnly"] = 3,
+    };
+
+    private static readonly Dictionary<string, int> MailKindLock = new()
+    {
+        ["Email"] = 0, ["Meeting"] = 1, ["FileShare"] = 2, ["Notification"] = 3,
+    };
+
+    private static readonly Dictionary<string, int> MailDirectionLock = new()
+    {
+        ["Inbound"] = 0, ["Outbound"] = 1,
+    };
+
     /// <summary>Every enum that reaches a database column, with its frozen ordinals.</summary>
     public static TheoryData<string, Type, Dictionary<string, int>> PersistedEnums() => new()
     {
@@ -138,6 +154,9 @@ public class PersistedEnumOrdinalTests
         { nameof(ProjectSyncDirection), typeof(ProjectSyncDirection), ProjectSyncDirectionLock },
         { nameof(ExternalLinkState), typeof(ExternalLinkState), ExternalLinkStateLock },
         { nameof(ExternalWriteState), typeof(ExternalWriteState), ExternalWriteStateLock },
+        { nameof(KanbanFlow.Models.Mail.MailProvider), typeof(KanbanFlow.Models.Mail.MailProvider), MailProviderLock },
+        { nameof(KanbanFlow.Models.Mail.MailKind), typeof(KanbanFlow.Models.Mail.MailKind), MailKindLock },
+        { nameof(KanbanFlow.Models.Mail.MailDirection), typeof(KanbanFlow.Models.Mail.MailDirection), MailDirectionLock },
     };
 
     /// <summary>

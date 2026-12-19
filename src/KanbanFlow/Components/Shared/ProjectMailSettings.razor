@@ -1,0 +1,434 @@
+@using KanbanFlow.Models.Mail
+@using KanbanFlow.Services.Mail
+@inject IMailAccountService MailAccounts
+@inject IMailSyncService MailSync
+@inject IMailImportService MailImport
+@inject GoogleMailOptions GoogleOptions
+@inject NavigationManager Navigation
+
+@* KF-37: the project's email accounts — connect, filter, sync and import. *@
+<div class="card border bg-light-subtle mb-3" data-testid="project-mail-settings">
+    <div class="card-header py-2 d-flex align-items-center justify-content-between">
+        <span class="small fw-semibold">Email accounts</span>
+        <span class="badge text-bg-secondary" title="Sync only reads mail: nothing is marked read, moved, labeled or sent.">Read-only</span>
+    </div>
+    <div class="card-body py-2">
+        @if (notice is not null)
+        {
+            <div class="alert @(noticeIsError ? "alert-danger" : "alert-success") py-1 px-2 small mb-2" role="status" data-testid="project-mail-notice">
+                @notice
+                <button type="button" class="btn-close btn-close-sm float-end" aria-label="Dismiss" @onclick="() => notice = null"></button>
+            </div>
+        }
+
+        @if (bindings is null)
+        {
+            <div class="small text-muted">Loading email accounts...</div>
+        }
+        else if (bindings.Count == 0)
+        {
+            <div class="small text-muted mb-2" data-testid="project-mail-empty">No email accounts yet. Add one below, or import .eml or .mbox files.</div>
+        }
+        else
+        {
+            <ul class="list-unstyled mb-2" data-testid="project-mail-accounts">
+                @foreach (var binding in bindings)
+                {
+                    var account = binding.Account;
+                    <li @key="binding.Id" class="border rounded bg-white p-2 mb-2" data-testid="project-mail-account">
+                        <div class="d-flex flex-wrap align-items-center gap-2">
+                            <span class="fw-semibold small" data-testid="project-mail-account-address">@account.Address</span>
+                            <span class="badge text-bg-light border">@ProviderLabel(account.Provider)</span>
+                            @if (account.Provider == nameof(MailProvider.ImportOnly))
+                            {
+                                <span class="badge text-bg-secondary">Import only</span>
+                            }
+                            else if (account.Connected)
+                            {
+                                <span class="badge text-bg-success" data-testid="project-mail-connected">Connected</span>
+                            }
+                            else
+                            {
+                                <span class="badge text-bg-warning" data-testid="project-mail-not-connected">Not connected</span>
+                            }
+                            <span class="small text-muted ms-auto" data-testid="project-mail-count">@account.MessageCount emails</span>
+                        </div>
+                        <div class="small text-muted mt-1">
+                            @if (account.LastSyncedAtUtc is DateTime synced)
+                            {
+                                <span>Last sync @synced.ToLocalTime().ToString("g"): </span>
+                                @if (!string.IsNullOrWhiteSpace(account.LastSyncError))
+                                {
+                                    <span class="text-danger" data-testid="project-mail-sync-error">@account.LastSyncError</span>
+                                }
+                                else
+                                {
+                                    <span>@account.LastSyncSummary</span>
+                                }
+                            }
+                            else
+                            {
+                                <span>Not synced yet.</span>
+                            }
+                        </div>
+                        <div class="small mt-1">@FilterText(binding)</div>
+
+                        @if (editingId == binding.Id)
+                        {
+                            <div class="row g-2 mt-1">
+                                <div class="col-12 col-md-4">
+                                    <label class="form-label small text-muted mb-1" for="mail-edit-labels-@binding.Id">Labels or folders</label>
+                                    <input id="mail-edit-labels-@binding.Id" class="form-control form-control-sm" @bind="editLabels" placeholder="All mail" />
+                                </div>
+                                <div class="col-12 col-md-3">
+                                    <label class="form-label small text-muted mb-1" for="mail-edit-start-@binding.Id">Start date</label>
+                                    <input id="mail-edit-start-@binding.Id" type="date" class="form-control form-control-sm" @bind="editStartDate" />
+                                </div>
+                                <div class="col-12 col-md-5">
+                                    <label class="form-label small text-muted mb-1" for="mail-edit-participants-@binding.Id">Only mail with these addresses or @@domains</label>
+                                    <input id="mail-edit-participants-@binding.Id" class="form-control form-control-sm" @bind="editParticipants" placeholder="Everyone" />
+                                </div>
+                                <div class="col-12 d-flex flex-wrap gap-3">
+                                    <div class="form-check form-switch small">
+                                        <input id="mail-edit-all-@binding.Id" class="form-check-input" type="checkbox" @bind="editAllMail" />
+                                        <label class="form-check-label" for="mail-edit-all-@binding.Id">Every email in this account belongs to this project</label>
+                                    </div>
+                                    <div class="form-check form-switch small">
+                                        <input id="mail-edit-sync-@binding.Id" class="form-check-input" type="checkbox" @bind="editSyncEnabled" />
+                                        <label class="form-check-label" for="mail-edit-sync-@binding.Id">Sync in the background</label>
+                                    </div>
+                                </div>
+                                <div class="col-12 d-flex gap-2">
+                                    <button type="button" class="btn btn-sm btn-primary" disabled="@busy" @onclick="() => SaveEditAsync(binding)">Save</button>
+                                    <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => editingId = null">Cancel</button>
+                                </div>
+                            </div>
+                        }
+                        else
+                        {
+                            <div class="d-flex flex-wrap gap-2 mt-2">
+                                @if (account.Provider == nameof(MailProvider.Gmail) && !account.Connected)
+                                {
+                                    @if (GoogleOptions.IsConfigured)
+                                    {
+                                        <a class="btn btn-sm btn-outline-primary" data-testid="project-mail-connect-google"
+                                           href="@ConnectUrl(account.Id)">Connect Google</a>
+                                    }
+                                    else
+                                    {
+                                        <span class="small text-muted" data-testid="project-mail-google-not-configured">
+                                            Google sign-in is not set up on this server (@GoogleMailOptions.ClientIdVariable and @GoogleMailOptions.ClientSecretVariable).
+                                        </span>
+                                    }
+                                }
+                                @if (account.Provider == nameof(MailProvider.Gmail) && account.Connected)
+                                {
+                                    <button type="button" class="btn btn-sm btn-outline-primary" data-testid="project-mail-sync-now"
+                                            disabled="@(busy || MailSync.IsRunning(account.Id))" @onclick="() => SyncNowAsync(account)">
+                                        @(syncingId == account.Id ? "Syncing..." : "Sync now")
+                                    </button>
+                                }
+                                <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="project-mail-edit" @onclick="() => StartEdit(binding)">Filters</button>
+                                @if (removingId == binding.Id)
+                                {
+                                    <button type="button" class="btn btn-sm btn-danger" data-testid="project-mail-remove-confirm" disabled="@busy"
+                                            @onclick="() => RemoveAsync(binding)">Remove from project</button>
+                                    <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => removingId = null">Keep</button>
+                                }
+                                else
+                                {
+                                    <button type="button" class="btn btn-sm btn-outline-danger" data-testid="project-mail-remove" @onclick="() => removingId = binding.Id">Remove</button>
+                                }
+                            </div>
+                        }
+                    </li>
+                }
+            </ul>
+        }
+
+        <details class="mb-2" data-testid="project-mail-add">
+            <summary class="small fw-semibold">Add an email account</summary>
+            <div class="row g-2 mt-1">
+                <div class="col-12 col-md-6">
+                    <label class="form-label small text-muted mb-1" for="mail-add-address">Mailbox address</label>
+                    <input id="mail-add-address" type="email" class="form-control form-control-sm" data-testid="project-mail-add-address" @bind="addAddress" placeholder="name@example.com" />
+                </div>
+                <div class="col-12 col-md-6">
+                    <label class="form-label small text-muted mb-1" for="mail-add-provider">Provider</label>
+                    <select id="mail-add-provider" class="form-select form-select-sm" data-testid="project-mail-add-provider" @bind="addProvider">
+                        <option value="@nameof(MailProvider.Gmail)">Gmail or Google Workspace</option>
+                        <option value="@nameof(MailProvider.ImportOnly)">Import only (.eml or .mbox files)</option>
+                    </select>
+                </div>
+                <div class="col-12 col-md-6">
+                    <label class="form-label small text-muted mb-1" for="mail-add-own">Your other addresses (count as sent mail)</label>
+                    <input id="mail-add-own" class="form-control form-control-sm" @bind="addOwnAddresses" placeholder="Optional" />
+                </div>
+                <div class="col-12 col-md-3">
+                    <label class="form-label small text-muted mb-1" for="mail-add-start">Start date</label>
+                    <input id="mail-add-start" type="date" class="form-control form-control-sm" @bind="addStartDate" />
+                </div>
+                <div class="col-12 col-md-3">
+                    <label class="form-label small text-muted mb-1" for="mail-add-labels">Labels or folders</label>
+                    <input id="mail-add-labels" class="form-control form-control-sm" @bind="addLabels" placeholder="All mail" />
+                </div>
+                <div class="col-12">
+                    <label class="form-label small text-muted mb-1" for="mail-add-participants">Only mail with these addresses or @@domains (for an account shared by several projects)</label>
+                    <input id="mail-add-participants" class="form-control form-control-sm" @bind="addParticipants" placeholder="Everyone" />
+                </div>
+                <div class="col-12 d-flex flex-wrap align-items-center gap-3">
+                    <div class="form-check form-switch small">
+                        <input id="mail-add-all" class="form-check-input" type="checkbox" @bind="addAllMail" />
+                        <label class="form-check-label" for="mail-add-all">Every email in this account belongs to this project</label>
+                    </div>
+                    <button type="button" class="btn btn-sm btn-primary ms-auto" data-testid="project-mail-add-submit" disabled="@busy" @onclick="AddAsync">Add account</button>
+                </div>
+            </div>
+        </details>
+
+        <details data-testid="project-mail-import">
+            <summary class="small fw-semibold">Import .eml or .mbox files</summary>
+            <div class="row g-2 mt-1">
+                <div class="col-12 col-md-6">
+                    <label class="form-label small text-muted mb-1" for="mail-import-address">The mailbox they came from</label>
+                    <input id="mail-import-address" type="email" class="form-control form-control-sm" data-testid="project-mail-import-address"
+                           list="mail-import-addresses" @bind="importAddress" placeholder="name@example.com" />
+                    <datalist id="mail-import-addresses">
+                        @foreach (var binding in bindings ?? [])
+                        {
+                            <option value="@binding.Account.Address"></option>
+                        }
+                    </datalist>
+                </div>
+                <div class="col-12 col-md-6">
+                    <label class="form-label small text-muted mb-1" for="mail-import-files">Files</label>
+                    <InputFile id="mail-import-files" class="form-control form-control-sm" data-testid="project-mail-import-files"
+                               multiple accept=".eml,.mbox,message/rfc822" OnChange="OnFilesChosen" />
+                </div>
+                <div class="col-12 d-flex align-items-center gap-2">
+                    <span class="small text-muted">@(chosenFiles.Count == 0 ? "No files chosen." : $"{chosenFiles.Count} file(s) chosen.")</span>
+                    <button type="button" class="btn btn-sm btn-primary ms-auto" data-testid="project-mail-import-submit"
+                            disabled="@(busy || chosenFiles.Count == 0)" @onclick="ImportAsync">Import</button>
+                </div>
+            </div>
+        </details>
+    </div>
+</div>
+
+@code {
+    /// <summary>Largest single file read from the browser for an import.</summary>
+    private const long MaxImportFileBytes = 100L * 1024 * 1024;
+
+    [Parameter] public int ProjectId { get; set; }
+
+    private IReadOnlyList<ProjectMailBindingView>? bindings;
+    private string? notice;
+    private bool noticeIsError;
+    private bool busy;
+    private int? editingId;
+    private int? removingId;
+    private int? syncingId;
+
+    private string? editLabels;
+    private DateTime? editStartDate;
+    private string? editParticipants;
+    private bool editAllMail;
+    private bool editSyncEnabled;
+
+    private string? addAddress;
+    private string addProvider = nameof(MailProvider.Gmail);
+    private string? addOwnAddresses;
+    private DateTime? addStartDate;
+    private string? addLabels;
+    private string? addParticipants;
+    private bool addAllMail;
+
+    private string? importAddress;
+    private IReadOnlyList<IBrowserFile> chosenFiles = [];
+    private int loadedProjectId;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (ProjectId <= 0 || ProjectId == loadedProjectId) return;
+        loadedProjectId = ProjectId;
+        ReadSignInResult();
+        await ReloadAsync();
+    }
+
+    private async Task ReloadAsync()
+    {
+        try
+        {
+            bindings = await MailAccounts.ListBindingsAsync(ProjectId);
+            if (string.IsNullOrWhiteSpace(importAddress) && bindings.Count > 0)
+                importAddress = bindings[0].Account.Address;
+        }
+        catch (ProjectNotFoundException ex)
+        {
+            Show(ex.Message, true);
+            bindings = [];
+        }
+    }
+
+    private void ReadSignInResult()
+    {
+        var query = new Uri(Navigation.Uri).Query;
+        var values = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(query);
+        if (values.TryGetValue("mail", out var mail) && mail == "connected")
+            Show("Google account connected. Select Sync now to download its mail.", false);
+        else if (values.TryGetValue("mailError", out var error))
+            Show($"Google sign-in did not finish: {error}", true);
+    }
+
+    private string ConnectUrl(int accountId)
+    {
+        var returnPath = "/" + Navigation.ToBaseRelativePath(Navigation.Uri).Split('?')[0];
+        return $"/api/mail/accounts/{accountId}/connect/google?returnUrl={Uri.EscapeDataString(returnPath)}";
+    }
+
+    private async Task AddAsync()
+    {
+        await RunAsync(async () =>
+        {
+            var added = await MailAccounts.AddBindingAsync(ProjectId, new MailBindingInput(
+                Address: addAddress, Provider: addProvider, OwnAddresses: addOwnAddresses, Labels: addLabels,
+                StartDate: addStartDate, ParticipantFilter: addParticipants, AllMailBelongsToProject: addAllMail), "User");
+            Show($"{added.Account.Address} added to this project.", false);
+            addAddress = addOwnAddresses = addLabels = addParticipants = null;
+            addStartDate = null;
+            addAllMail = false;
+        });
+    }
+
+    private void StartEdit(ProjectMailBindingView binding)
+    {
+        editingId = binding.Id;
+        removingId = null;
+        editLabels = string.Join(", ", binding.Labels);
+        editStartDate = binding.StartDate;
+        editParticipants = string.Join(", ", binding.ParticipantFilter);
+        editAllMail = binding.AllMailBelongsToProject;
+        editSyncEnabled = binding.SyncEnabled;
+    }
+
+    private async Task SaveEditAsync(ProjectMailBindingView binding)
+    {
+        await RunAsync(async () =>
+        {
+            await MailAccounts.UpdateBindingAsync(ProjectId, binding.Id, new MailBindingUpdate(
+                Labels: editLabels ?? "", StartDate: editStartDate, ClearStartDate: editStartDate is null,
+                ParticipantFilter: editParticipants ?? "", AllMailBelongsToProject: editAllMail, SyncEnabled: editSyncEnabled), "User");
+            editingId = null;
+            Show($"Filters saved for {binding.Account.Address}.", false);
+        });
+    }
+
+    private async Task RemoveAsync(ProjectMailBindingView binding)
+    {
+        await RunAsync(async () =>
+        {
+            await MailAccounts.UnbindAsync(ProjectId, binding.Id, "User");
+            removingId = null;
+            Show($"{binding.Account.Address} removed from this project. Its stored mail stays.", false);
+        });
+    }
+
+    private async Task SyncNowAsync(MailAccountView account)
+    {
+        syncingId = account.Id;
+        await RunAsync(async () =>
+        {
+            var result = await MailSync.SyncAccountAsync(account.Id);
+            Show(result.Error is null ? $"{account.Address}: {result.Summary}" : $"{account.Address}: {result.Error}", result.Error is not null);
+        });
+        syncingId = null;
+    }
+
+    private const int MaxImportFiles = 50;
+
+    private void OnFilesChosen(InputFileChangeEventArgs e)
+    {
+        if (e.FileCount > MaxImportFiles)
+        {
+            chosenFiles = [];
+            Show($"Choose at most {MaxImportFiles} files at a time; {e.FileCount} were chosen. An .mbox file can hold many emails.", true);
+            return;
+        }
+        chosenFiles = e.GetMultipleFiles(MaxImportFiles);
+    }
+
+    private async Task ImportAsync()
+    {
+        await RunAsync(async () =>
+        {
+            var streams = new List<Stream>();
+            try
+            {
+                var uploads = new List<MailUploadFile>();
+                foreach (var file in chosenFiles)
+                {
+                    var buffer = new MemoryStream();
+                    await using (var read = file.OpenReadStream(MaxImportFileBytes))
+                        await read.CopyToAsync(buffer);
+                    buffer.Position = 0;
+                    streams.Add(buffer);
+                    uploads.Add(new MailUploadFile(file.Name, buffer));
+                }
+                var result = await MailImport.ImportFilesAsync(ProjectId, importAddress ?? "", uploads, "User");
+                var text = $"Imported {result.Imported} email(s); {result.AlreadyStored} were already stored.";
+                if (result.Failed > 0) text += $" {result.Failed} could not be read: {string.Join("; ", result.Errors.Take(3))}";
+                Show(text, result.Failed > 0 && result.Imported == 0);
+                chosenFiles = [];
+            }
+            finally
+            {
+                foreach (var stream in streams) await stream.DisposeAsync();
+            }
+        });
+    }
+
+    private async Task RunAsync(Func<Task> action)
+    {
+        busy = true;
+        try
+        {
+            await action();
+        }
+        catch (Exception ex) when (ex is ValidationException or ProjectNotFoundException or MailAccountNotFoundException
+            or MailBindingNotFoundException or MailSyncBusyException or MailSyncException or IOException)
+        {
+            Show(ex.Message, true);
+        }
+        finally
+        {
+            busy = false;
+            await ReloadAsync();
+        }
+    }
+
+    private void Show(string text, bool isError)
+    {
+        notice = text;
+        noticeIsError = isError;
+    }
+
+    private static string ProviderLabel(string provider) => provider switch
+    {
+        nameof(MailProvider.Gmail) => "Gmail",
+        nameof(MailProvider.ImportOnly) => "Files",
+        nameof(MailProvider.Microsoft365) => "Microsoft 365",
+        nameof(MailProvider.Imap) => "IMAP",
+        _ => provider
+    };
+
+    private static string FilterText(ProjectMailBindingView binding)
+    {
+        var parts = new List<string>();
+        parts.Add(binding.AllMailBelongsToProject ? "Every email belongs to this project" : "Mail from this account");
+        if (binding.StartDate is DateTime start) parts.Add($"from {start:yyyy-MM-dd}");
+        if (binding.Labels.Count > 0) parts.Add("labels " + string.Join(", ", binding.Labels));
+        if (binding.ParticipantFilter.Count > 0) parts.Add("only with " + string.Join(", ", binding.ParticipantFilter));
+        if (!binding.SyncEnabled) parts.Add("background sync off");
+        return string.Join("; ", parts) + ".";
+    }
+}

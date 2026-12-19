@@ -7,6 +7,7 @@ using KanbanFlow.Models.Workflows;
 using KanbanFlow.Services;
 using KanbanFlow.Services.Exports;
 using KanbanFlow.Services.ExternalSync;
+using KanbanFlow.Services.Mail;
 using KanbanFlow.Services.Workflows;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.HtmlRendering.Infrastructure;
@@ -316,6 +317,10 @@ public sealed class ProjectOutlineCancellationTests
             .AddSingleton<ProjectPlanReportBuilder>()
             .AddSingleton<IHeadlessPdfRenderer, HeadlessBrowserPdfRenderer>()
             .AddScoped<ProjectPlanExportService>()
+            // KF-37: the project settings modal holds the Email accounts panel.
+            .AddMailServices(new MailStorage(Path.Combine(Path.GetTempPath(), "kf-outline-cancel-tests")),
+                new MailCredentialProtector(new Microsoft.AspNetCore.DataProtection.EphemeralDataProtectionProvider()),
+                new GoogleMailOptions(null, null, null), MailSyncOptions.Default with { BackgroundEnabled = false })
             .BuildServiceProvider();
 
     private const BindingFlags InstanceMembers = BindingFlags.Instance | BindingFlags.NonPublic;

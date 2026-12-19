@@ -1,0 +1,199 @@
+using System.Data;
+using System.Data.Common;
+using Microsoft.EntityFrameworkCore;
+
+namespace KanbanFlow.Data;
+
+/// <summary>
+/// Additive startup schema for the mail tables (KF-37) on databases created before them. The DDL is
+/// the EF-generated DDL for <see cref="MailModelConfiguration"/> with IF NOT EXISTS added, so fresh and
+/// upgraded databases get identical tables. It creates tables and indexes only; it never alters or
+/// rewrites existing rows.
+/// </summary>
+public static class MailSchema
+{
+    internal static readonly string[] Statements =
+    [
+        """
+        CREATE TABLE IF NOT EXISTS "MailAccounts" (
+            "Id" INTEGER NOT NULL CONSTRAINT "PK_MailAccounts" PRIMARY KEY AUTOINCREMENT,
+            "Provider" INTEGER NOT NULL,
+            "Address" TEXT NOT NULL,
+            "DisplayName" TEXT NULL,
+            "OwnAddresses" TEXT NULL,
+            "ProtectedCredential" TEXT NULL,
+            "ConnectedAtUtc" TEXT NULL,
+            "SyncState" TEXT NULL,
+            "LastSyncedAtUtc" TEXT NULL,
+            "LastSyncError" TEXT NULL,
+            "LastSyncSummary" TEXT NULL,
+            "CreatedAt" TEXT NOT NULL,
+            "UpdatedAt" TEXT NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS "MailConversations" (
+            "Id" INTEGER NOT NULL CONSTRAINT "PK_MailConversations" PRIMARY KEY AUTOINCREMENT,
+            "Subject" TEXT NOT NULL,
+            "SubjectKey" TEXT NOT NULL,
+            "FirstMessageAt" TEXT NOT NULL,
+            "LastMessageAt" TEXT NOT NULL,
+            "MessageCount" INTEGER NOT NULL,
+            "CreatedAt" TEXT NOT NULL,
+            "UpdatedAt" TEXT NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS "MailMessages" (
+            "Id" INTEGER NOT NULL CONSTRAINT "PK_MailMessages" PRIMARY KEY AUTOINCREMENT,
+            "MessageIdHeader" TEXT NULL,
+            "ContentHash" TEXT NOT NULL,
+            "InReplyTo" TEXT NULL,
+            "References" TEXT NULL,
+            "Subject" TEXT NOT NULL,
+            "FromAddress" TEXT NULL,
+            "FromName" TEXT NULL,
+            "SenderAddress" TEXT NULL,
+            "ToJson" TEXT NOT NULL,
+            "CcJson" TEXT NOT NULL,
+            "ReplyToJson" TEXT NULL,
+            "ParticipantsKey" TEXT NOT NULL,
+            "SentAt" TEXT NOT NULL,
+            "Snippet" TEXT NULL,
+            "BodyText" TEXT NULL,
+            "BodyHtml" TEXT NULL,
+            "Kind" INTEGER NOT NULL,
+            "KindDetailsJson" TEXT NULL,
+            "ActorName" TEXT NULL,
+            "ActorAddress" TEXT NULL,
+            "ActorVia" TEXT NULL,
+            "AttachmentCount" INTEGER NOT NULL,
+            "RawPath" TEXT NOT NULL,
+            "RawSize" INTEGER NOT NULL,
+            "ConversationId" INTEGER NULL,
+            "ImportedAt" TEXT NOT NULL,
+            CONSTRAINT "FK_MailMessages_MailConversations_ConversationId" FOREIGN KEY ("ConversationId") REFERENCES "MailConversations" ("Id") ON DELETE SET NULL
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS "ProjectMailAccounts" (
+            "Id" INTEGER NOT NULL CONSTRAINT "PK_ProjectMailAccounts" PRIMARY KEY AUTOINCREMENT,
+            "ProjectId" INTEGER NOT NULL,
+            "MailAccountId" INTEGER NOT NULL,
+            "Labels" TEXT NULL,
+            "StartDate" TEXT NULL,
+            "ParticipantFilter" TEXT NULL,
+            "AllMailBelongsToProject" INTEGER NOT NULL,
+            "SyncEnabled" INTEGER NOT NULL,
+            "CreatedAt" TEXT NOT NULL,
+            "UpdatedAt" TEXT NOT NULL,
+            CONSTRAINT "FK_ProjectMailAccounts_MailAccounts_MailAccountId" FOREIGN KEY ("MailAccountId") REFERENCES "MailAccounts" ("Id") ON DELETE CASCADE,
+            CONSTRAINT "FK_ProjectMailAccounts_Projects_ProjectId" FOREIGN KEY ("ProjectId") REFERENCES "Projects" ("Id") ON DELETE CASCADE
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS "MailAttachments" (
+            "Id" INTEGER NOT NULL CONSTRAINT "PK_MailAttachments" PRIMARY KEY AUTOINCREMENT,
+            "MailMessageId" INTEGER NOT NULL,
+            "FileName" TEXT NOT NULL,
+            "ContentType" TEXT NULL,
+            "Size" INTEGER NOT NULL,
+            "ContentId" TEXT NULL,
+            "IsInline" INTEGER NOT NULL,
+            "StoredPath" TEXT NOT NULL,
+            "Sha256" TEXT NOT NULL,
+            CONSTRAINT "FK_MailAttachments_MailMessages_MailMessageId" FOREIGN KEY ("MailMessageId") REFERENCES "MailMessages" ("Id") ON DELETE CASCADE
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS "MailMessageSources" (
+            "Id" INTEGER NOT NULL CONSTRAINT "PK_MailMessageSources" PRIMARY KEY AUTOINCREMENT,
+            "MailMessageId" INTEGER NOT NULL,
+            "MailAccountId" INTEGER NOT NULL,
+            "ProviderMessageId" TEXT NOT NULL,
+            "ProviderThreadId" TEXT NULL,
+            "Labels" TEXT NULL,
+            "WebLink" TEXT NULL,
+            "Direction" INTEGER NOT NULL,
+            "ImportedAt" TEXT NOT NULL,
+            CONSTRAINT "FK_MailMessageSources_MailAccounts_MailAccountId" FOREIGN KEY ("MailAccountId") REFERENCES "MailAccounts" ("Id") ON DELETE CASCADE,
+            CONSTRAINT "FK_MailMessageSources_MailMessages_MailMessageId" FOREIGN KEY ("MailMessageId") REFERENCES "MailMessages" ("Id") ON DELETE CASCADE
+        )
+        """,
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS "IX_MailAccounts_Address" ON "MailAccounts" ("Address")
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS "IX_MailAttachments_MailMessageId" ON "MailAttachments" ("MailMessageId")
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS "IX_MailConversations_LastMessageAt" ON "MailConversations" ("LastMessageAt")
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS "IX_MailConversations_SubjectKey" ON "MailConversations" ("SubjectKey")
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS "IX_MailMessages_ContentHash" ON "MailMessages" ("ContentHash")
+        """,
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS "IX_MailMessages_ContentHash_NoMessageId" ON "MailMessages" ("ContentHash") WHERE "MessageIdHeader" IS NULL
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS "IX_MailMessages_ConversationId" ON "MailMessages" ("ConversationId")
+        """,
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS "IX_MailMessages_MessageIdHeader" ON "MailMessages" ("MessageIdHeader") WHERE "MessageIdHeader" IS NOT NULL
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS "IX_MailMessages_SentAt" ON "MailMessages" ("SentAt")
+        """,
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS "IX_MailMessageSources_MailAccountId_ProviderMessageId" ON "MailMessageSources" ("MailAccountId", "ProviderMessageId")
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS "IX_MailMessageSources_MailAccountId_ProviderThreadId" ON "MailMessageSources" ("MailAccountId", "ProviderThreadId")
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS "IX_MailMessageSources_MailMessageId" ON "MailMessageSources" ("MailMessageId")
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS "IX_ProjectMailAccounts_MailAccountId" ON "ProjectMailAccounts" ("MailAccountId")
+        """,
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS "IX_ProjectMailAccounts_ProjectId_MailAccountId" ON "ProjectMailAccounts" ("ProjectId", "MailAccountId")
+        """,
+    ];
+
+    public static void EnsureTables(AppDbContext db)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        if (!db.Database.IsSqlite())
+            return;
+        var wasOpen = db.Database.GetDbConnection().State == ConnectionState.Open;
+        if (!wasOpen)
+            db.Database.OpenConnection();
+        try
+        {
+            EnsureTables(db.Database.GetDbConnection());
+        }
+        finally
+        {
+            if (!wasOpen)
+                db.Database.CloseConnection();
+        }
+    }
+
+    public static void EnsureTables(DbConnection connection)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        using var transaction = connection.BeginTransaction();
+        foreach (var sql in Statements)
+        {
+            using var command = connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText = sql;
+            command.ExecuteNonQuery();
+        }
+        transaction.Commit();
+    }
+}
