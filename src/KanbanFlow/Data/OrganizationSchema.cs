@@ -1,5 +1,7 @@
 using System.Data;
 using System.Data.Common;
+using System.Globalization;
+using System.Text.Json;
 using KanbanFlow.Services;
 using Microsoft.EntityFrameworkCore;
 
@@ -23,6 +25,9 @@ namespace KanbanFlow.Data;
 /// an older build cleared leaves the organization in place and the copy is restored, so a link is
 /// never dropped by this step. No <c>UpdatedAt</c> changes: linking is not an edit of the
 /// project.</para>
+/// <para>Every organization the step creates and every project it changes gets an ActivityEvents
+/// row ("System" actor, before and after values) in the same transaction, so the data and its
+/// history commit together as AGENTS.md requires of every saved change.</para>
 /// </remarks>
 public static class OrganizationSchema
 {
@@ -95,16 +100,17 @@ public static class OrganizationSchema
             }
         }
 
-        var projects = new List<(long Id, string? Company, long? OrganizationId)>();
-        using (var read = Command(connection, transaction, "SELECT Id, Company, OrganizationId FROM Projects ORDER BY Id"))
+        var projects = new List<StoredProject>();
+        using (var read = Command(connection, transaction, "SELECT Id, Name, Company, OrganizationId FROM Projects ORDER BY Id"))
         using (var reader = read.ExecuteReader())
         {
             while (reader.Read())
             {
-                projects.Add((
+                projects.Add(new StoredProject(
                     reader.GetInt64(0),
-                    reader.IsDBNull(1) ? null : reader.GetString(1),
-                    reader.IsDBNull(2) ? null : reader.GetInt64(2)));
+                    reader.GetString(1),
+                    reader.IsDBNull(2) ? null : reader.GetString(2),
+                    reader.IsDBNull(3) ? null : reader.GetInt64(3)));
             }
         }
 
@@ -112,7 +118,7 @@ public static class OrganizationSchema
         // organization takes the spelling most of its projects use (the first one on a tie), the
         // same label the Home page has always shown for the group.
         var pending = new Dictionary<string, List<(long ProjectId, string Label)>>(StringComparer.Ordinal);
-        var updates = new List<(long ProjectId, string? Key, long? OrganizationId, string? Company)>();
+        var updates = new List<(StoredProject Project, string? Key, long? OrganizationId, string? Company, string Why)>();
 
         foreach (var project in projects)
         {
@@ -126,12 +132,13 @@ public static class OrganizationSchema
                 if (current is { } kept)
                 {
                     // An older build cleared the copy; keep the link and restore the copy.
-                    updates.Add((project.Id, null, project.OrganizationId, kept.Name));
+                    updates.Add((project, null, project.OrganizationId, kept.Name,
+                        "kept in its organization and its company copy restored"));
                 }
                 else if (project.OrganizationId is not null)
                 {
                     // Points at an organization that no longer exists (foreign keys were off).
-                    updates.Add((project.Id, null, null, null));
+                    updates.Add((project, null, null, null, "taken out of an organization that no longer exists"));
                 }
                 continue;
             }
@@ -140,25 +147,28 @@ public static class OrganizationSchema
             if (current is { } same && string.Equals(same.Key, key, StringComparison.Ordinal))
             {
                 if (!string.Equals(project.Company, same.Name, StringComparison.Ordinal))
-                    updates.Add((project.Id, null, project.OrganizationId, same.Name));
+                    updates.Add((project, null, project.OrganizationId, same.Name, "company copy set to its organization's name"));
                 continue;
             }
 
             if (organizations.TryGetValue(key, out var existing))
             {
-                updates.Add((project.Id, null, existing.Id, existing.Name));
+                updates.Add((project, null, existing.Id, existing.Name, "linked to the organization its company names"));
                 continue;
             }
 
             if (!pending.TryGetValue(key, out var group))
                 pending[key] = group = [];
             group.Add((project.Id, company));
-            updates.Add((project.Id, key, null, null));
+            updates.Add((project, key, null, null, "linked to the organization its company names"));
         }
 
         if (updates.Count == 0)
             return;
 
+        // Every change below is audited in this same transaction, so data and history commit
+        // together (AGENTS.md), as the audited save boundary does for ordinary writes.
+        var audit = AuditWriter.TryCreate(connection, transaction);
         var now = DateTime.UtcNow;
         foreach (var (key, members) in pending)
         {
@@ -178,7 +188,20 @@ public static class OrganizationSchema
             insert.ExecuteNonQuery();
 
             using var lastId = Command(connection, transaction, "SELECT last_insert_rowid()");
-            organizations[key] = ((long)lastId.ExecuteScalar()!, label);
+            var id = (long)lastId.ExecuteScalar()!;
+            organizations[key] = (id, label);
+            audit?.Write(projectId: 0, "Organization", id, "OrganizationCreated",
+                before: null,
+                after: new Dictionary<string, object?>
+                {
+                    ["id"] = id,
+                    ["name"] = label,
+                    ["nameKey"] = key,
+                    ["description"] = null,
+                    ["createdAt"] = now,
+                    ["updatedAt"] = now
+                },
+                $"Organization '{label}' created from the company names of existing projects (KF-44 startup link)", now);
         }
 
         foreach (var update in updates)
@@ -190,8 +213,79 @@ public static class OrganizationSchema
                 "UPDATE Projects SET OrganizationId = $organizationId, Company = $company WHERE Id = $id");
             AddParameter(write, "$organizationId", organizationId);
             AddParameter(write, "$company", company);
-            AddParameter(write, "$id", update.ProjectId);
+            AddParameter(write, "$id", update.Project.Id);
             write.ExecuteNonQuery();
+
+            var project = update.Project;
+            audit?.Write(project.Id, "Project", project.Id, "ProjectUpdated",
+                before: new Dictionary<string, object?>
+                {
+                    ["id"] = project.Id,
+                    ["name"] = project.Name,
+                    ["organizationId"] = project.OrganizationId,
+                    ["company"] = project.Company
+                },
+                after: new Dictionary<string, object?>
+                {
+                    ["id"] = project.Id,
+                    ["name"] = project.Name,
+                    ["organizationId"] = organizationId,
+                    ["company"] = company
+                },
+                $"Project '{project.Name}' {update.Why} (KF-44 startup link)", now);
+        }
+    }
+
+    private sealed record StoredProject(long Id, string Name, string? Company, long? OrganizationId);
+
+    /// <summary>
+    /// Writes ActivityEvents rows inside the patch's transaction, in the shape
+    /// <see cref="Services.ChangeAudit"/> writes them, with the "System" actor. Null when the
+    /// database has no ActivityEvents table (only a bare test schema), so the link still runs.
+    /// </summary>
+    private sealed class AuditWriter
+    {
+        private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+        private readonly DbConnection connection;
+        private readonly DbTransaction transaction;
+        private readonly bool hasEntityKey;
+
+        private AuditWriter(DbConnection connection, DbTransaction transaction, bool hasEntityKey)
+        {
+            this.connection = connection;
+            this.transaction = transaction;
+            this.hasEntityKey = hasEntityKey;
+        }
+
+        public static AuditWriter? TryCreate(DbConnection connection, DbTransaction transaction)
+        {
+            if (!ColumnExists(connection, transaction, "ActivityEvents", "EventType"))
+                return null;
+            return new AuditWriter(connection, transaction, ColumnExists(connection, transaction, "ActivityEvents", "EntityKey"));
+        }
+
+        public void Write(long projectId, string entityType, long entityId, string eventType,
+            Dictionary<string, object?>? before, Dictionary<string, object?>? after, string message, DateTime now)
+        {
+            var columns = hasEntityKey
+                ? "ProjectId, EntityType, EntityId, EntityKey, Actor, EventType, BeforeJson, AfterJson, Message, CreatedAt"
+                : "ProjectId, EntityType, EntityId, Actor, EventType, BeforeJson, AfterJson, Message, CreatedAt";
+            var values = hasEntityKey
+                ? "$projectId, $entityType, $entityId, $entityKey, $actor, $eventType, $before, $after, $message, $now"
+                : "$projectId, $entityType, $entityId, $actor, $eventType, $before, $after, $message, $now";
+            using var insert = Command(connection, transaction, $"INSERT INTO ActivityEvents ({columns}) VALUES ({values})");
+            AddParameter(insert, "$projectId", projectId);
+            AddParameter(insert, "$entityType", entityType);
+            AddParameter(insert, "$entityId", entityId);
+            if (hasEntityKey)
+                AddParameter(insert, "$entityKey", entityId.ToString(CultureInfo.InvariantCulture));
+            AddParameter(insert, "$actor", "System");
+            AddParameter(insert, "$eventType", eventType);
+            AddParameter(insert, "$before", before is null ? null : JsonSerializer.Serialize(before, Json));
+            AddParameter(insert, "$after", after is null ? null : JsonSerializer.Serialize(after, Json));
+            AddParameter(insert, "$message", message);
+            AddParameter(insert, "$now", now);
+            insert.ExecuteNonQuery();
         }
     }
 

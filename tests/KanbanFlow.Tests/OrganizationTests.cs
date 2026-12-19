@@ -126,6 +126,54 @@ public sealed class OrganizationTests
     }
 
     [Fact]
+    public async Task Schema_AuditsEveryOrganizationItCreatesAndEveryProjectItLinks_Once()
+    {
+        using var factory = new SqliteTestFactory();
+        await using (var db = await factory.CreateDbContextAsync())
+        {
+            // Company without an organization: what a build from before KF-44 leaves behind.
+            db.Projects.AddRange(
+                new Project { Name = "Payroll", Company = "Acme" },
+                new Project { Name = "Fleet", Company = "acme" },
+                new Project { Name = "Scratch" });
+            await db.SaveChangesAsync();
+        }
+
+        await using (var db = await factory.CreateDbContextAsync())
+        {
+            db.Database.OpenConnection();
+            OrganizationSchema.EnsureSchema(db.Database.GetDbConnection());
+            OrganizationSchema.EnsureSchema(db.Database.GetDbConnection());
+        }
+
+        await using (var db = await factory.CreateDbContextAsync())
+        {
+            var organization = await db.Organizations.AsNoTracking().SingleAsync();
+            Assert.Equal("Acme", organization.Name);
+            var events = await db.ActivityEvents.AsNoTracking().OrderBy(e => e.Id).ToListAsync();
+
+            var created = Assert.Single(events, e => e.EventType == "OrganizationCreated");
+            Assert.Equal(("Organization", organization.Id, "System", 0), (created.EntityType, created.EntityId, created.Actor, created.ProjectId));
+            Assert.Null(created.BeforeJson);
+            Assert.Contains("\"name\":\"Acme\"", created.AfterJson);
+
+            var linked = events.Where(e => e.EventType == "ProjectUpdated").ToList();
+            Assert.Equal(2, linked.Count);
+            Assert.All(linked, e =>
+            {
+                Assert.Equal(("Project", "System"), (e.EntityType, e.Actor));
+                Assert.Equal(e.EntityId, e.ProjectId);
+                Assert.Equal(e.EntityId.ToString(System.Globalization.CultureInfo.InvariantCulture), e.EntityKey);
+                Assert.Contains("\"organizationId\":null", e.BeforeJson);
+                Assert.Contains($"\"organizationId\":{organization.Id}", e.AfterJson);
+                Assert.Contains("KF-44 startup link", e.Message);
+            });
+            Assert.Contains(linked, e => e.BeforeJson!.Contains("\"company\":\"acme\"") && e.AfterJson!.Contains("\"company\":\"Acme\""));
+            Assert.Equal(3, events.Count);
+        }
+    }
+
+    [Fact]
     public void Schema_IsANoOpOnAFreshDatabase()
     {
         using var factory = new SqliteTestFactory();
