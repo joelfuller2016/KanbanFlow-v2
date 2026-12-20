@@ -53,6 +53,10 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+- 2026-12-20 01:05Z — **Every PR in the KF-37 to KF-43 stack now has a clean latest Codex code review.**
+  - #657 at `b789eefb3eced9b106b9efdefdee1cfe55a65f14` and #658 at `741270c0a298c6a134f5d58f26f70b4abe269311`: no code findings. Earlier clean code reviews stand for #654 (`761d28c`), #655 (`7fa73b4`), #656 (`ca3a533`), #659 (`7ddfbec`, merges only since) and #660 (`90b3f53`, merges only since).
+  - Codex's automatic security review left advisory notes on #656, #657 and #658; they are not acted on, following the owner's rule on security items, and are listed for the owner.
+  - **Next:** the owner tests the drafts and decides the merge order with #652, #653 and #661.
 - 2026-12-20 01:03Z — **Owner instruction "Continue" (KF-44/KF-45): follow-ups held; a preview of #662 (with #661) runs on a snapshot of the live board, rehearsing the deploy's patch and the approved mapping.**
   - **Held by the owner:** organizations on Ideas, because the inbox has 2 ideas, both promoted. Also an explicit link from KF-39's mail companies to organizations: KF-39 already finds a project's company by the organization's name, so the link waits until both stacks merge.
   - **Snapshot:** a read-only SQLite backup of the live database on TDesk (integrity ok, 13 projects), copied to the session's machine with a matching SHA-256. The temporary file on TDesk was deleted and nothing live changed. The preview runs `3b346b6aefd3c020472eab18e11fe57a1d2ca388` with the background sync off.
