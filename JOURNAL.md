@@ -54,6 +54,17 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
 
 ## Entries (newest first)
 
+- 2026-12-20 15:44Z — **#661 (KF-44) merged: squash commit `825bbeda663ed04bc7f6891dd1e90eb38c950092`. #662 (KF-45) now targets master.**
+  - **Merge of master** in `8efb510`, after #652 and #653. The 8 conflicting files each paired KF-34's `ReadinessPolicy` with the organizations:
+    - Shared parameter lists take master's members first and the organization members after them, and positional constructors follow that order.
+    - The Edit Project dialog shows the Organization picker beside the Definition of Ready Policy select and saves both.
+    - The real merge's 8 files are identical to the scratch merge rehearsed first.
+  - **Gates at `8efb510`:** build with 0 warnings; 2577/2577 tests; script tests 419/419; `npm run test:ui` 70/70. The first browser run failed one KF-34 scenario only because the worktree's packages predated `@axe-core/playwright`; after `npm ci` the suite passed in full.
+  - **Codex** code and security reviews of `8efb510` are clean. The security review needed its own `@codex security review` request.
+  - **Card:** KF-44 (#966) has comment #3662 and is in Done. Not deployed. The approved organization mapping goes onto the live board after the deploy.
+  - **#662:** base moved to master. `9b6d01b` merged #661's final head, and `3e079c8` merged master. Only OrganizationService.cs and OrganizationTests.cs met; master's copies equal #661's final versions, so KF-45's copies were kept. The code matches the gated `9b6d01b` (2578/2578 tests, 419 script tests, 71/71 browser tests).
+  - **Housekeeping:** the scratch merge's `-c rerere.enabled=true` created the shared `rr-cache` folder, which switches rerere on for every worktree. It is removed when no merge is in progress.
+
 - 2026-12-20 15:23Z — **#653 (System Map) reviewed, fixed and merged: squash commit `960739e36a262ee8cdf01192049c1d1e42ac2694`.**
   - **Review of `7a21a1e`** (a code review found three issues; Codex found none):
     - `5c4cd12`: the Project Plan export skips Studio nodes with no id or a repeated id instead of failing.
