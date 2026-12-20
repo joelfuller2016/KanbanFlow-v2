@@ -90,10 +90,12 @@ export async function verifyOrganizationsPage(page, api) {
     await until(() => focusIs("organization-new-name"), "focus to return to the name box after an add");
 
     // 3. A duplicate name (case and spacing fold to the same key) and a blank name are refused.
+    //    The duplicate is sent with Enter: the form must submit through the page, not reload it.
     const countBefore = (await api("GET", "/api/organizations")).length;
     await page.getByTestId("organization-new-name").fill(`  ${betaName.toUpperCase().replace(" ", "   ")} `);
-    await page.getByTestId("organization-add").click();
+    await page.getByTestId("organization-new-name").press("Enter");
     await page.getByTestId("organization-add-error").getByText("already has this name").waitFor();
+    await waitForInteractive();
     await page.getByTestId("organization-new-name").fill("   ");
     await page.getByTestId("organization-add").click();
     await page.getByTestId("organization-add-error").getByText("Organization name is required.", { exact: true }).waitFor();
@@ -128,7 +130,7 @@ export async function verifyOrganizationsPage(page, api) {
     //    box; Cancel keeps the old name and hands focus back to Edit.
     await betaRow.getByTestId("organization-edit").click();
     await page.getByTestId("organization-edit-name").fill(alphaRenamed.toLowerCase());
-    await page.getByTestId("organization-edit-save").click();
+    await page.getByTestId("organization-edit-name").press("Enter");
     await page.getByTestId("organization-edit-error").getByText("already has this name").waitFor();
     await until(() => focusIs("organization-edit-name"), "focus to return to the name box after a refused save");
     await page.getByTestId("organization-edit-cancel").click();
@@ -164,7 +166,26 @@ export async function verifyOrganizationsPage(page, api) {
     await until(() => focusIs("organization-delete", alphaId), "focus to return to the Delete button");
     assert.equal((await api("GET", `/api/organizations/${alphaId}`)).projectCount, 1);
 
-    // 8. The empty organization is deleted after a confirmation; focus moves to the list heading.
+    // 8. A project that joins after the dialog opened makes the service refuse the delete; the
+    //    dialog switches to its refusal, keeps focus inside, and nothing is deleted.
+    await betaRow.getByTestId("organization-delete").click();
+    await modal.getByTestId("organization-delete-confirm").waitFor();
+    const latecomer = await api("POST", "/api/projects", { name: `KF45 Latecomer ${stamp}`, organizationId: beta.id });
+    try {
+      await modal.getByTestId("organization-delete-confirm").click();
+      await modal.getByTestId("organization-delete-blocked").waitFor();
+      assert.ok((await modal.getByTestId("organization-delete-blocked").innerText()).includes("still has 1 project."));
+      assert.equal(await modal.getByTestId("organization-delete-confirm").count(), 0);
+      await until(() => page.evaluate(() => !!document.activeElement?.closest('[data-testid="organization-delete-modal"]')),
+        "focus to stay inside the dialog after the refusal");
+      assert.equal((await api("GET", `/api/organizations/${beta.id}`)).projectCount, 1, "the refused delete must keep the organization");
+      await modal.getByTestId("organization-delete-cancel").click();
+      await modal.waitFor({ state: "detached" });
+    } finally {
+      await api("DELETE", `/api/projects/${latecomer.id}`);
+    }
+
+    // 9. The empty organization is deleted after a confirmation; focus moves to the list heading.
     await betaRow.getByTestId("organization-delete").click();
     await modal.getByTestId("organization-delete-confirm").click();
     await status.getByText(`Deleted ${betaName}.`, { exact: true }).waitFor();
@@ -173,7 +194,7 @@ export async function verifyOrganizationsPage(page, api) {
     await until(() => focusIs("organizations-list-heading"), "focus to move to the list heading after a delete");
     await assert.rejects(api("GET", `/api/organizations/${beta.id}`), /-> 404/);
 
-    // 9. A phone-width screen does not scroll sideways.
+    // 10. A phone-width screen does not scroll sideways.
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`${origin}/organizations`);
     await waitForInteractive();
