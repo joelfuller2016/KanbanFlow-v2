@@ -54,6 +54,11 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
 
 ## Entries (newest first)
 
+- 2026-12-20 21:04Z — **Owner instruction to the PR session: "We are working on the apps in the hub.heystack.studio, any other repos let me know before you work on them. finish what you are doing and commit and push a PR and review the hub.heystack.studio".** (PR session)
+  - **Scope:** the PR session works only on the hub's apps (KanbanFlow among them) and asks the owner before touching any other repository. The two items already in flight in other repositories were finished, and nothing else was started.
+  - **KanbanFlow in the hub (read-only review):** the hub records KanbanFlow as "master at c42f016, deployed 2026-12-15" with "264 commits the app does not run yet". The live build is `51f338c`, deployed with the `kanbanflow-deploy` skill outside the hub. The KF-37 to KF-43 stack is on `master` and not deployed; the deploy waits for the owner's go.
+  - **Hub-wide findings** went to the session doing the hub's write work: Cloudflare publishing is not connected (the API token is not set), Fleet's latest deployment shows Failed, and ntfy alerts are not set up.
+
 - 2026-12-20 19:58Z — **Owner decision at 19:43Z on the 10 Codex security-review threads of #655 to #660: "Resolve them as they are". All 106 review threads on the KF-37 to KF-43 stack were answered and resolved, which cleared `master`'s conversation rule for the merges.** (stack session)
   - **Why it came up:** `master` requires every review conversation to be resolved, and GitHub refused #654's merge with 106 open threads. The PR session asked the stack session to answer them. The 10 security-review threads went to the owner, who had decided earlier to leave the security notes as they are.
   - **Code-review threads (96), 19:36Z to 19:42Z:** each got a reply naming the commit that fixed it, then was resolved. The commit is the first fix commit on its PR after the head Codex reviewed, checked against that commit's list of fixes. Per PR: #654 13, #655 17, #656 17, #657 9, #658 15, #659 2, #660 23.
