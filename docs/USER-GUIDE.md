@@ -275,7 +275,7 @@ A project keeps its own copy of its email (KF-37, KF-43). Open **Project Setting
 - **Import:** choose the mailbox the files came from, then one or more `.eml` or `.mbox` files. Importing the same email again adds nothing.
 - **What is kept**
   - Each email is its own record: sender, recipients, date, subject, text and cleaned HTML body, attachments, and the original source.
-  - An email held by two accounts is stored once.
+  - An email held by two accounts is stored once, and so is an email Outlook keeps twice in one mailbox, such as a note to self in Inbox and Sent Items.
   - Emails are grouped into conversations by the provider's thread (Gmail's thread, Outlook's conversation, or for IMAP the reply chain), then by reply headers, then by subject plus a shared participant other than you.
   - Inbox and sent mail carry the labels `INBOX` and `SENT` with every provider, so one label filter works for all of them. Microsoft 365 mail also carries its folder name and Outlook categories, and IMAP mail its folder name.
   - Each email is classified as an email, a meeting invite (with its time, organizer, guests and meeting link), a shared-file notice (with the file and the person who shared it), or a notification.
