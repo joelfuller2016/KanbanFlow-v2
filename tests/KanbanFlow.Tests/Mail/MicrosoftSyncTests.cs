@@ -77,9 +77,36 @@ public sealed class MicrosoftSyncTests
         await h.Sync.SyncAccountAsync(account);
 
         await using var db = h.Kit.Db.CreateDbContext();
-        var source = Assert.Single(await db.MailMessageSources.AsNoTracking().ToListAsync());
-        var labels = MailAddressing.LabelsFromKey(source.Labels);
-        Assert.Contains("INBOX", labels);
+        Assert.Single(await db.MailMessages.AsNoTracking().ToListAsync());
+        // One email; each Outlook copy is a source of it with its own folder's labels, and nothing was downloaded twice.
+        var sources = await db.MailMessageSources.AsNoTracking().OrderBy(s => s.ProviderMessageId).ToListAsync();
+        Assert.Equal(["n-in", "n-sent"], sources.Select(s => s.ProviderMessageId));
+        Assert.Contains("INBOX", MailAddressing.LabelsFromKey(sources[0].Labels));
+        Assert.Contains("SENT", MailAddressing.LabelsFromKey(sources[1].Labels));
+        Assert.Equal(sources[0].MailMessageId, sources[1].MailMessageId);
+        Assert.Single(h.Microsoft.GraphRequests, r => r.Uri.AbsolutePath.EndsWith("/$value", StringComparison.Ordinal));
+        Assert.Equal(1, (await h.Kit.Accounts.GetAccountAsync(account)).MessageCount);
+    }
+
+    [Fact]
+    public async Task ACategoryChangeOnTheSecondCopyOfANoteToSelf_ReplacesThatCopysCategories()
+    {
+        using var h = new Harness();
+        var (account, _, _) = await h.ConnectedAccountAsync();
+        var note = Mail("Note to self", "note", from: Me, to: Me);
+        h.Microsoft.Add("n-in", "inbox", "conv-n", note, "<note@example.edu>");
+        h.Microsoft.Add("n-sent", "sentitems", "conv-n", note, "<note@example.edu>", categories: ["Clients/Alpha"]);
+        await h.Sync.SyncAccountAsync(account);
+
+        // A person moves the Sent Items copy from one category to another; the delta lists only that copy.
+        h.Microsoft.Add("n-sent", "sentitems", "conv-n", note, "<note@example.edu>", categories: ["Clients/Beta"]);
+        var result = await h.Sync.SyncAccountAsync(account);
+
+        Assert.Contains("labels changed on 1", result.Summary);
+        await using var db = h.Kit.Db.CreateDbContext();
+        var labels = (await db.MailMessageSources.AsNoTracking().ToListAsync()).SelectMany(s => MailAddressing.LabelsFromKey(s.Labels)).ToList();
+        Assert.Contains("Clients/Beta", labels);
+        Assert.DoesNotContain("Clients/Alpha", labels);
         Assert.Contains("SENT", labels);
     }
 
@@ -342,7 +369,10 @@ public sealed class MicrosoftSyncTests
         Assert.Equal(1, result.Downloaded);
         Assert.Equal(1, result.AlreadyStored);
         await using var db = h.Kit.Db.CreateDbContext();
-        Assert.Equal("in-1", (await db.MailMessageSources.SingleAsync()).ProviderMessageId);
+        var message = await db.MailMessages.SingleAsync();
+        // Each Outlook copy is a source of the one email.
+        Assert.Equal(["in-1", "sent-1"], await db.MailMessageSources.Where(s => s.MailMessageId == message.Id).OrderBy(s => s.ProviderMessageId)
+            .Select(s => s.ProviderMessageId).ToListAsync());
     }
 
     [Fact]
