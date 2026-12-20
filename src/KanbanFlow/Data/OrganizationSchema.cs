@@ -27,10 +27,19 @@ namespace KanbanFlow.Data;
 /// project.</para>
 /// <para>Every organization the step creates and every project it changes gets an ActivityEvents
 /// row ("System" actor, before and after values) in the same transaction, so the data and its
-/// history commit together as AGENTS.md requires of every saved change.</para>
+/// history commit together as AGENTS.md requires of every saved change. A project's row has the
+/// event type <see cref="ProjectLinkedEventType"/>, which a project's last activity leaves out, so
+/// an upgrade does not make every linked project look active.</para>
 /// </remarks>
 public static class OrganizationSchema
 {
+    /// <summary>
+    /// The event type of the link step's project rows. Linking is not an edit of the project, so
+    /// <see cref="Services.ProjectSummaryService"/> leaves these rows out of a project's last
+    /// activity.
+    /// </summary>
+    public const string ProjectLinkedEventType = "ProjectOrganizationLinked";
+
     public static void EnsureSchema(AppDbContext db)
     {
         ArgumentNullException.ThrowIfNull(db);
@@ -217,7 +226,7 @@ public static class OrganizationSchema
             write.ExecuteNonQuery();
 
             var project = update.Project;
-            audit?.Write(project.Id, "Project", project.Id, "ProjectUpdated",
+            audit?.Write(project.Id, "Project", project.Id, ProjectLinkedEventType,
                 before: new Dictionary<string, object?>
                 {
                     ["id"] = project.Id,
