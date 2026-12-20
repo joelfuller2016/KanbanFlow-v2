@@ -135,7 +135,8 @@
                 {
                     <div class="comms-filter-group" data-testid="comms-directory">
                         <label class="small text-muted mb-1" for="comms-filter-person">Person</label>
-                        <select id="comms-filter-person" class="form-select form-select-sm mb-2" data-testid="comms-filter-person"
+                        @* Rebuilt with each new list, so the browser shows the chosen entry, not the one now at its old place. *@
+                        <select @key="@($"person-{directoryVersion}")" id="comms-filter-person" class="form-select form-select-sm mb-2" data-testid="comms-filter-person"
                                 @bind="personFilter" @bind:after="ApplyFiltersAsync">
                             <option value="">Anyone</option>
                             @foreach (var entry in dir.People)
@@ -149,7 +150,7 @@
                             }
                         </select>
                         <label class="small text-muted mb-1" for="comms-filter-company">Company</label>
-                        <select id="comms-filter-company" class="form-select form-select-sm mb-2" data-testid="comms-filter-company"
+                        <select @key="@($"company-{directoryVersion}")" id="comms-filter-company" class="form-select form-select-sm mb-2" data-testid="comms-filter-company"
                                 @bind="companyFilter" @bind:after="ApplyFiltersAsync">
                             <option value="">Any company</option>
                             @foreach (var entry in dir.Companies)
@@ -566,6 +567,7 @@
     private MailTimeline? timeline;
     private IReadOnlyList<(MailParticipantView Participant, int Count)> people = [];
     private ProjectDirectoryView? directory;
+    private int directoryVersion;
     private IReadOnlyList<MessageParticipantView> selectedParticipants = [];
 
     private MailMessageDetail? selected;
@@ -643,6 +645,7 @@
         await LoadCountsAsync();
         people = await Mail.ListProjectParticipantsAsync(ProjectId, scope, 12);
         directory = await Directory.GetProjectDirectoryAsync(ProjectId, default, scope);
+        directoryVersion++;
         await ReloadListAsync();
     }
 
@@ -724,6 +727,7 @@
         if (scope == "project") linkState = null;
         people = await Mail.ListProjectParticipantsAsync(ProjectId, scope, 12);
         directory = await Directory.GetProjectDirectoryAsync(ProjectId, default, scope);
+        directoryVersion++;
         await ReloadListAsync();
         if (selected is not null) await SelectAsync(selected.Summary.Id);
     }
