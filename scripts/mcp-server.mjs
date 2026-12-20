@@ -62,8 +62,8 @@ const SERVER_INSTRUCTIONS = `KanbanFlow is a shared human + AI visual project bo
 1. STARTUP ORIENTATION (READ FIRST)
 - Call \`list_projects\` first to discover projects, counts, and IDs.
 - Call \`get_project_context(projectId)\` before planning or making board edits: it loads project docs summary, ordered features, tasks, and current project memory nodes (paginate \`memoryNextCursor\` if \`memoryTruncated\` is true).
-- Query & Fleet coordination: use \`query_tasks(...)\` to filter tasks across ALL projects or one project by \`assignee\`, \`claimedBy\`, \`worker\`, \`status\`, \`priority\`, \`externalNumber\`, \`isBlocked\`, or \`q\`, and use \`get_active_work(projectId?, worker?)\` to see who (person or AI session) is actively working on or assigned to every task.
-- Use \`get_next_tasks\`, \`list_project_docs\`, \`list_workspaces\`, \`list_requests\`, and \`list_ideas\` for deeper domain views.
+- Query & Fleet coordination: use \`query_tasks(...)\` to filter tasks across ALL projects or one project by \`assignee\`, \`claimedBy\`, \`worker\`, \`status\`, \`priority\`, \`externalNumber\`, \`isBlocked\`, \`ready\`, \`estimated\`, \`planApproved\`, or \`q\`, and use \`get_active_work(projectId?, worker?)\` to see who (person or AI session) is actively working on or assigned to every task.
+- Use \`get_next_tasks\` (supports \`ready\`, \`estimated\`, \`planApproved\` filters), \`get_step_context\`, \`list_project_docs\`, \`list_workspaces\`, \`list_requests\`, and \`list_ideas\` for deeper domain views.
 - Built-in Documentation Section: call \`get_kanbanflow_guide(topic?)\` for \`app\`, \`planning\`, \`tasks\`, \`rules\`, \`board\`, \`wiki\`, \`files\`, \`sync\`, \`mail\`, \`people\`, \`workspaces\`, \`workflows\`, \`ideas\`, or \`memory\`, OR read MCP resources \`kanbanflow://docs/app\`, \`kanbanflow://docs/tasks\`, \`kanbanflow://docs/planning\`, \`kanbanflow://guide\`, and \`kanbanflow://guide/{topic}\`.
 
 2. ATTRIBUTION, ENUMS & OPERATING RULES
@@ -76,13 +76,18 @@ const SERVER_INSTRUCTIONS = `KanbanFlow is a shared human + AI visual project bo
   * Comment type (CommentType): Note, Decision, Question, Blocked, Handoff, Verification, Comment
   * Idea status (IdeaStatus): New, Triaging, Promoted, Archived, Rejected
 
-3. BOARD, TASKS, FILE-EXPLORER SUBTASKS, ACCEPTANCE CRITERIA & ACTIVITY
+3. BOARD, TASKS, FILE-EXPLORER SUBTASKS, READINESS, ACCEPTANCE CRITERIA & ACTIVITY
 - Hierarchy: Project -> Feature (Phase, nestable) -> Task -> Unlimited-depth Child Tasks (parentTaskId) / File-Explorer Attachments, Web Links & Linked Docs / AcceptanceCriteria / Comments / Dependencies.
-- Task summary & description standard: populate \`executiveSummary\` (1–2 plain-English non-technical sentences, <= 1000 chars) on every task/subtask for leadership Project Plan exports, and structure \`description\` with \`### Overview\` (fallback plain-English summary) followed by \`### Technical Details & Workflow\` (exact commands, systems, configs, and verification steps).
+- Task summary, impact, plan & estimation standard:
+  * \`executiveSummary\` (1–2 plain-English non-technical sentences, <= 1000 chars) summarizes business value; \`description\` uses \`### Overview\` and \`### Technical Details & Workflow\`.
+  * \`impact\` captures the plain-English problem/why/affected users/expected outcome; \`plan\` captures concrete implementation steps (files/components, DB/API changes, test & verification steps) that reference numbered acceptance criteria (\`AC-1\`, \`AC-2\`, ...).
+  * Approve concrete plans with \`approve_task_plan(taskId, actor)\` (sets \`planApprovedBy\`/\`planApprovedAt\` and detects drift via \`planDrift\` if \`plan\` or acceptance criteria change after approval).
+  * Estimate leaf tasks with \`storyPoints\` (\`3, 5, 8, 13, 21\`, or \`3..1000\`); \`null\` means \`Unestimated\` (not defaulted to 3).
 - Ordering separation: \`completionOrder\` sequences the Outline \`Order\` mode, card \`#step\` badges, and Executive Plan Exports independently of Kanban column \`sortOrder\`.
 - File-Explorer subtasks (\`parentTaskId\`): nested child tasks stay hidden off main board columns unless \`Subtasks\` (\`?showSubtasks=true\`) is toggled, support 3-zone drag-and-drop reorder/nesting (\`PATCH /api/tasks/{id}/move-in-folder\`), and inherit parent attachments (\`<= 25 MB\`), validated \`http\`/\`https\` links (\`/api/tasks/{id}/links\`), and linked Wiki docs downward.
+- Definition-of-Ready gate (\`ReadinessPolicy\`): Projects configure \`readinessPolicy\` (\`Off\` | \`Warn\` | \`Enforce\` | \`EnforceWithApproval\`; new projects default to \`Warn\`, existing migrated boards default to \`Off\`). \`Readiness\` checks four core items: \`impact\`, \`plan\`, Effort (\`storyPoints\`, \`Unestimated\` when null), and \`acceptanceCriteria\` (>= 1), plus \`plan_approval\` (\`approve_task_plan\`) under \`EnforceWithApproval\`. Subtasks inherit \`impact\`, \`plan\`, and ancestor plan approval while requiring their own \`storyPoints\` and acceptance criteria. Starting work (any move into \`InProgress\` from \`Backlog\`, \`Todo\`, \`Review\` or \`Done\`, via \`update_task_status\`, \`assign_task(..., startWork: true)\`, \`update_task\`, \`workflow_command\`, or board drag) under \`Enforce\` / \`EnforceWithApproval\` blocks with 422 unless readiness passes (including plan approval under \`EnforceWithApproval\`) or an explicit \`overrideReason\` is supplied (audit-logged).
 - Definition-of-Done gate: tasks with incomplete acceptance criteria cannot transition to \`Done\` without checking them off (\`list_acceptance_criteria\` -> \`mark_acceptance_criterion_done\`) or passing an explicit \`overrideReason\` (\`update_task_status\`).
-- Coordinate active work with \`assign_task\` (\`claim: true, startWork: true\` atomically assigns, claims, and moves to \`InProgress\`), \`claim_task\` (automatically assigns unassigned tasks while preserving existing assignees unless \`assignToActor: true\`), and \`release_task\`; log updates with \`add_task_comment\`, attach GitHub issues atomically with \`project_github_issue\`, and inspect history via \`list_project_activity\` / \`list_task_activity\`.
+- Coordinate active work with \`assign_task\` (\`claim: true, startWork: true\` atomically assigns, claims, and moves to \`InProgress\`), \`claim_task\` (automatically assigns unassigned tasks while preserving existing assignees unless \`assignToActor: true\`), and \`release_task\`; inspect full execution context with \`get_step_context(taskId)\`; log updates with \`add_task_comment\`, attach GitHub issues atomically with \`project_github_issue\`, and inspect history via \`list_project_activity\` / \`list_task_activity\`.
 
 4. PROJECT WIKI DOCUMENTATION (HIERARCHY, OUTLINE FORMAT & ASSETS)
 - Manage wiki nodes via \`list_project_docs\`, \`get_project_doc\`, \`create_project_doc\`, \`update_project_doc\`, and \`delete_project_doc\`.
@@ -130,7 +135,7 @@ const GUIDE_SECTIONS = {
   - **4. Dependency DAG (\`create_dependency\`)**: Wire only true hard prerequisites (\`B depends on A\`) so \`Blocked\` badges, \`get_next_tasks\` prioritization, and Export blocker callouts stay accurate without stifling parallel work.
   - **5. Unlimited-Depth Subtask Breakdown (\`parentTaskId\`)**: Decompose complex milestones into child tasks and sub-subtasks inside the File-Explorer tree (level 1 = work step/component, level 2+ = sub-deliverable or verification check); reorder or re-nest anytime via drag-and-drop or \`PATCH /api/tasks/{id}/move-in-folder\`.
   - **6. Shared Context & Folder Inheritance**: Place specs/runbooks in nested Wiki folders (\`isFolder: true\`); attach shared files, web links, and docs at the highest milestone parent where they apply so child/grandchild subtasks inherit them automatically.
-  - **7. Verification Gates & Executive Export**: Guard milestones with crisp binary Acceptance Criteria and verify stakeholders can read \`GET /api/projects/{id}/export-plan?format=html&order=completion&detail=executive\` cleanly (plain-English summaries, % complete without static bars, phase rollups, blockers, and optional numbered diagram legends).`,
+  - **7. Verification Gates, Readiness & Executive Export**: Guard milestones with crisp binary Acceptance Criteria (\`AC-1\`, \`AC-2\`, ...) referenced by concrete implementation \`plan\`s, enforce or warn via \`ReadinessPolicy\` (\`Off\`/\`Warn\`/\`Enforce\`/\`EnforceWithApproval\`), approve plans with \`approve_task_plan\`, and verify stakeholders can read \`GET /api/projects/{id}/export-plan?format=html&order=completion&detail=executive\` cleanly (plain-English summaries, impact, readiness summary, % complete without static bars, phase rollups, blockers, and optional numbered diagram legends).`,
 
   tasks: `## How to Fill Out Projects, Tasks & Subtasks Correctly
 - **Title, Executive Summary & Two-Part Description**
@@ -146,10 +151,15 @@ const GUIDE_SECTIONS = {
   - \`Low\` (**Gray pill**): optional improvement or future cleanup.
 - **Subtasks (\`ParentTaskId\`) vs. Acceptance Criteria vs. Legacy Checklists**
   - **Full Nested Subtask (\`create_task(..., parentTaskId)\` / \`POST /api/tasks/{id}/child-tasks\`)**: Any concrete work step or sub-deliverable needing status, priority, description, files, web links, wiki docs, comments, or nested children (still 1-click checkable and draggable in the File-Explorer tree).
-  - **Acceptance Criterion (\`create_acceptance_criterion\`)**: Binary pass/fail Definition-of-Done condition that blocks moving the task to \`Done\` until checked off or explicitly overridden.
+  - **Acceptance Criterion (\`create_acceptance_criterion\`)**: Binary pass/fail Definition-of-Done condition (\`AC-1\`, \`AC-2\`, ...) that supports optional \`planReference\` linking back to plan steps and blocks moving the task to \`Done\` until checked off or explicitly overridden.
   - **Legacy Checklist (\`Subtask\` rows)**: Upgrade existing legacy checklist items into full nested tasks via \`POST /api/tasks/{id}/promote-subtasks\` or \`POST /api/projects/{id}/promote-subtasks\`.
 - **Story Points (\`storyPoints\`, min \`3\`) & Velocity Estimation**
-  - Assign Fibonacci estimates (\`3, 5, 8, 13, 21\`, or \`3..1000\`) to leaf tasks/subtasks (unset leaves default to \`3\` pts). Parent tasks roll up child subtasks automatically without double counting.
+  - Assign Fibonacci estimates (\`3, 5, 8, 13, 21\`, or \`3..1000\`) to leaf tasks/subtasks. Unset leaf tasks are \`Unestimated\` (\`null\`) rather than defaulted to \`3\` pts. Parent tasks roll up estimated child subtasks automatically without double counting.
+- **Task Impact, Plan, Approval & Definition of Ready (\`ReadinessPolicy\`)**
+  - Projects configure \`readinessPolicy\` (\`Off\`, \`Warn\`, \`Enforce\`, or \`EnforceWithApproval\`; new projects default to \`Warn\`).
+  - Readiness checks four core items: \`impact\`, \`plan\`, Effort (\`storyPoints\`, \`Unestimated\` when null), and \`acceptanceCriteria\` (>= 1), plus \`plan_approval\` under \`EnforceWithApproval\`. Subtasks inherit \`impact\`, \`plan\`, and parent approval while requiring their own \`storyPoints\` and acceptance criteria.
+  - Use \`approve_task_plan(taskId, actor)\` to sign off on a concrete \`plan\`; any post-approval edit to \`plan\` or acceptance criteria surfaces \`planDrift\` (and edits to \`impact\`, \`plan\`, \`storyPoints\`, or structural acceptance criteria invalidate prior approval).
+  - Under \`Enforce\` / \`EnforceWithApproval\`, starting work (any move into \`InProgress\` from \`Backlog\`, \`Todo\`, \`Review\` or \`Done\`) fails with 422 unless readiness checks pass (plus plan approval under \`EnforceWithApproval\`) or an explicit \`overrideReason\` is provided.
 - **File-Explorer Folder Resources, Ordering, Claims & Comments**
   - Upload files via \`POST /api/tasks/{id}/attachments\` (\`<= 25 MB\`), attach validated \`http\`/\`https\` links via \`POST /api/tasks/{id}/links\`, and link Wiki pages via \`POST /api/tasks/{id}/documents\`; attach shared items on the parent folder so descendants inherit automatically via \`GET /api/tasks/{id}/folder\`.
   - Keep \`Assignee\` as durable owner and use \`assign_task(..., claim: true, startWork: true)\` / \`claim_task\` / \`release_task\` when actively working on a task (claiming an unassigned task automatically assigns the actor without overwriting existing assignees unless \`assignToActor: true\`); query status across workers via \`query_tasks\` or \`get_active_work\`, set \`completionOrder\` for roadmap sequence vs. \`sortOrder\` for board/folder order, and log updates with \`Note\`, \`Decision\`, \`Question\`, \`Blocked\`, \`Handoff\`, or \`Verification\` comments.`,
@@ -167,17 +177,18 @@ const GUIDE_SECTIONS = {
 
   board: `## Board, Tasks, File-Explorer Subtasks, Acceptance Criteria & Activity
 - **Orientation, Cross-Project Filtering & Fleet Workload**
-  - \`list_projects\`, \`get_project\`, \`get_project_context(projectId)\`, \`get_project_board(projectId)\`, \`get_next_tasks(projectId, limit?)\` (clamped 1..50).
-  - \`query_tasks(...)\` (\`GET /api/tasks\`) -> cross-project or scoped task filter across \`projectId\`/\`projectIds\`, \`featureId\`, \`assignee\`, \`claimedBy\`, \`worker\`, \`status\`, \`priority\`, \`unassignedOnly\`, \`claimedOnly\`, \`activeWorkOnly\`, \`isBlocked\`, \`externalNumber\`/\`externalProvider\`/\`externalRepo\`, and free-text \`q\`, with status/priority/worker summary counts.
+  - \`list_projects\`, \`get_project\`, \`get_project_context(projectId)\`, \`get_project_board(projectId)\`, \`get_next_tasks(projectId, limit?, ready?, estimated?, planApproved?)\` (clamped 1..50), \`get_step_context(taskId)\`.
+  - \`query_tasks(...)\` (\`GET /api/tasks\`) -> cross-project or scoped task filter across \`projectId\`/\`projectIds\`, \`featureId\`, \`assignee\`, \`claimedBy\`, \`worker\`, \`status\`, \`priority\`, \`unassignedOnly\`, \`claimedOnly\`, \`activeWorkOnly\`, \`isBlocked\`, \`ready\`, \`estimated\`, \`planApproved\`, \`externalNumber\`/\`externalProvider\`/\`externalRepo\`, and free-text \`q\`, with status/priority/worker/readiness summary counts.
   - \`get_active_work(projectId?, worker?, exactMatch?, includeDone?)\` (\`GET /api/tasks/active-work\` & \`GET /api/projects/{id}/active-work\`) -> Fleet-ready active-worker summary grouped by worker with status breakdowns, \`unclaimedInProgress\`, and \`staleClaims\`.
 - **Task & Folder Hierarchy Mutations**
-  - \`create_feature\`, \`create_task\` (supports \`completionOrder\`, \`parentTaskId\`, \`storyPoints\`, \`executiveSummary\`), \`update_task\` (supports \`executiveSummary\`, \`clearExecutiveSummary\`, \`storyPoints\`, \`clearStoryPoints\`), \`reassign_task\`, \`delete_task\`, \`create_subtask\`, \`create_dependency\`, \`project_github_issue\`.
+  - \`create_project\` / \`update_project\` (support \`readinessPolicy\`: \`Off\` | \`Warn\` | \`Enforce\` | \`EnforceWithApproval\`).
+  - \`create_feature\`, \`create_task\` (supports \`completionOrder\`, \`parentTaskId\`, \`storyPoints\`, \`executiveSummary\`, \`impact\`, \`plan\`), \`update_task\` (supports \`executiveSummary\`, \`clearExecutiveSummary\`, \`impact\`, \`clearImpact\`, \`plan\`, \`clearPlan\`, \`storyPoints\`, \`clearStoryPoints\`, \`overrideReason\`), \`approve_task_plan(taskId, actor)\`, \`reassign_task\`, \`delete_task\`, \`create_subtask\`, \`create_dependency\`, \`project_github_issue\`.
   - Velocity & Schedule REST endpoints: \`GET /api/projects/{id}/velocity\`, \`PATCH /api/projects/{id}/velocity\`, and \`GET\`/\`POST\`/\`DELETE /api/projects/{id}/time-off\`.
-  - REST Folder & Tree operations: \`POST /api/tasks/{id}/child-tasks\`, \`PATCH /api/tasks/{id}/move-in-folder\`, \`POST /api/tasks/{id}/links\`, \`/api/tasks/{id}/attachments\`, \`/api/tasks/{id}/documents\`, \`/api/tasks/{id}/folder\`, and \`POST /api/projects/{id}/promote-subtasks\`.
+  - REST Folder & Tree & Readiness operations: \`PATCH /api/tasks/{id}/impact\`, \`PATCH /api/tasks/{id}/plan\`, \`POST /api/tasks/{id}/plan/approve\`, \`POST /api/tasks/{id}/child-tasks\`, \`PATCH /api/tasks/{id}/move-in-folder\`, \`POST /api/tasks/{id}/links\`, \`/api/tasks/{id}/attachments\`, \`/api/tasks/{id}/documents\`, \`/api/tasks/{id}/folder\`, and \`POST /api/projects/{id}/promote-subtasks\`.
 - **Definition of Done & Acceptance Criteria**
-  - \`list_acceptance_criteria\`, \`create_acceptance_criterion\` (<= 1000 chars), \`update_acceptance_criterion\`, \`mark_acceptance_criterion_done\`. Tasks with open criteria require completion or an explicit \`overrideReason\` in \`update_task_status\`.
+  - \`list_acceptance_criteria\`, \`create_acceptance_criterion\` (<= 1000 chars, optional \`completed\`, \`planReference\`), \`update_acceptance_criterion\` (supports \`planReference\`, \`clearPlanReference\`), \`mark_acceptance_criterion_done\`. Under \`Enforce\`/\`EnforceWithApproval\` \`readinessPolicy\`, moving into \`InProgress\` from any other status requires Definition of Ready (Impact, Plan, Effort, >= 1 Acceptance Criterion, plus \`approve_task_plan\` under \`EnforceWithApproval\`) or an explicit \`overrideReason\`. Tasks with open criteria require completion or an explicit \`overrideReason\` in \`update_task_status\` before moving to \`Done\`.
 - **Assignments, Claims, Comments & Activity**
-  - \`assign_task(taskId, assignee?, actor?, claim?, startWork?)\`, \`claim_task(taskId, actor, assignToActor?)\`, \`release_task(taskId, actor?)\`, \`add_task_comment\`, \`list_project_activity\`, \`list_task_activity\`.`,
+  - \`assign_task(taskId, assignee?, actor?, claim?, startWork?, overrideReason?)\`, \`claim_task(taskId, actor, assignToActor?)\`, \`release_task(taskId, actor?)\`, \`add_task_comment\`, \`list_project_activity\`, \`list_task_activity\`.`,
 
   wiki: `## Project Wiki Documentation & Visual Assets
 - **Wiki Tools**
@@ -343,7 +354,10 @@ const tools = [
         sortBy: { type: "string", description: "Sort field: updatedAt, createdAt, priority, status, completionOrder, sortOrder, name, id, claimedAt." },
         sortDir: { type: "string", enum: ["asc", "desc"], description: "Sort direction." },
         limit: { type: "integer", description: "Max items to return (clamped 1-500, default 100)." },
-        offset: { type: "integer", minimum: 0, description: "Pagination offset (default 0)." }
+        offset: { type: "integer", minimum: 0, description: "Pagination offset (default 0)." },
+        ready: { type: "boolean", description: "True for Definition-of-Ready tasks only; false for unready tasks only." },
+        estimated: { type: "boolean", description: "True for tasks with explicit StoryPoints (>= 3); false for unestimated tasks." },
+        planApproved: { type: "boolean", description: "True for tasks whose current plan revision is approved; false otherwise." }
       }
     }
   },
@@ -362,7 +376,7 @@ const tools = [
   },
   {
     name: "assign_task",
-    description: "Assign or unassign a task atomically, optionally claiming it (claim=true) and moving Backlog/Todo tasks to InProgress (startWork=true) so AI agents, humans, and Fleet know who owns and is working on the task.",
+    description: "Assign or unassign a task atomically, optionally claiming it (claim=true) and moving Backlog/Todo tasks to InProgress (startWork=true) so AI agents, humans, and Fleet know who owns and is working on the task. Pass overrideReason if startWork=true triggers an enforced ReadinessPolicy.",
     inputSchema: {
       type: "object",
       properties: {
@@ -370,7 +384,20 @@ const tools = [
         assignee: { type: ["string", "null"], description: "Person or AI session name, or empty/null to clear Assignee." },
         actor: { type: "string", description: "Optional actor label recorded in the audit trail (default 'mcp-agent')." },
         claim: { type: "boolean", description: "Also claim/renew an active worker lease on this task atomically." },
-        startWork: { type: "boolean", description: "Move Backlog or Todo tasks to InProgress atomically." }
+        startWork: { type: "boolean", description: "Move Backlog or Todo tasks to InProgress atomically." },
+        overrideReason: { type: "string", description: "Optional override reason when startWork=true transitions Backlog/Todo -> InProgress under an enforced ReadinessPolicy." }
+      },
+      required: ["taskId"]
+    }
+  },
+  {
+    name: "approve_task_plan",
+    description: "Approve a task's current non-empty implementation plan revision for Definition-of-Ready enforcement (EnforceWithApproval). Emits a TaskPlanApproved activity event.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        taskId: { type: "integer", minimum: 1, description: "Task id whose plan to approve." },
+        actor: { type: "string", description: "Optional actor label recorded as planApprovedBy (default 'mcp-agent')." }
       },
       required: ["taskId"]
     }
@@ -410,12 +437,15 @@ const tools = [
   },
   {
     name: "get_next_tasks",
-    description: "Get ranked next-task recommendations for a project.",
+    description: "Get ranked next-task recommendations for a project, including storyPoints and readiness evaluation.",
     inputSchema: {
       type: "object",
       properties: {
         projectId: { type: "integer", description: "Project id to inspect." },
-        limit: { type: "integer", description: "Optional maximum number of recommendations (clamped to 1-50). Matches the REST clamp (#151) and the native tool." }
+        limit: { type: "integer", description: "Optional maximum number of recommendations (clamped to 1-50). Matches the REST clamp (#151) and the native tool." },
+        ready: { type: "boolean", description: "Optional filter: true for Definition-of-Ready tasks only; false for unready tasks only." },
+        estimated: { type: "boolean", description: "Optional filter: true for tasks with explicit StoryPoints (>= 3); false for unestimated tasks." },
+        planApproved: { type: "boolean", description: "Optional filter: true for tasks whose current plan revision is approved; false otherwise." }
       },
       required: ["projectId"]
     }
@@ -447,7 +477,7 @@ const tools = [
   },
   {
     name: "update_task_status",
-    description: "Move a task to a different Kanban status. Moving to Done is refused (HTTP 422) while the task has unmet acceptance criteria; pass overrideReason to record why it is done anyway.",
+    description: "Move a task to a different Kanban status. Moving into InProgress from any other status under Enforce/EnforceWithApproval ReadinessPolicy refuses unready tasks (HTTP 422), and moving to Done refuses unmet acceptance criteria (HTTP 422); pass overrideReason to record an audited bypass.",
     inputSchema: {
       type: "object",
       properties: {
@@ -463,7 +493,7 @@ const tools = [
         },
         overrideReason: {
           type: "string",
-          description: "Optional. Only needed when moving to Done with unmet acceptance criteria: a short reason why the task is done anyway. Recorded as an audited Verification comment plus a TaskDoneOverridden activity event."
+          description: "Optional. Needed only to bypass an enforced Definition-of-Ready gate (any move into InProgress) or Definition-of-Done gate (-> Done) with a short explanation recorded as an audited Verification comment."
         }
       },
       required: ["taskId", "status"]
@@ -492,7 +522,7 @@ const tools = [
 
   {
     name: "create_project",
-    description: "Create a new project. Optional fields populate company grouping (company), first-class documentation surfaces (description, goals, readme markdown), repository metadata (repositoryName, repositoryUrl), and System Map integration (systemMapStudioUrl, systemMapSlug, systemMapSourcePath).",
+    description: "Create a new project. Optional fields populate company grouping (company), first-class documentation surfaces (description, goals, readme markdown), repository metadata (repositoryName, repositoryUrl), readinessPolicy (Off | Warn | Enforce | EnforceWithApproval), and System Map integration.",
     inputSchema: {
       type: "object",
       properties: {
@@ -503,6 +533,7 @@ const tools = [
         readme: { type: "string", description: "Optional living README for the project (markdown). Primary documentation surface for agents." },
         repositoryName: { type: "string", description: "Optional short source repository name (e.g., owner/repo, ≤200 chars)." },
         repositoryUrl: { type: "string", description: "Optional clickable http/https URL of the source repository (≤2048 chars)." },
+        readinessPolicy: { type: "string", enum: ["Off", "Warn", "Enforce", "EnforceWithApproval"], description: "Optional Definition-of-Ready policy: Off | Warn | Enforce | EnforceWithApproval (defaults to Warn)." },
         systemMapStudioUrl: { type: "string", description: "Optional System Map Studio base URL (e.g., http://127.0.0.1:5130 or https://systemmap.heystack.studio)." },
         systemMapSlug: { type: "string", description: "Optional System Map Studio system slug (e.g., sbe) for live export diagrams." },
         systemMapSourcePath: { type: "string", description: "Optional custom server file/directory path or direct http/https URL to a *-map-data.js/.json file." }
@@ -512,7 +543,7 @@ const tools = [
   },
   {
     name: "update_project",
-    description: "Update project metadata, company, repository metadata, forecast schedule settings, System Map configuration, and living documentation. For optional fields: omit or null to preserve, empty/whitespace to clear, non-empty text to replace.",
+    description: "Update project metadata, company, repository metadata, readinessPolicy, forecast schedule settings, System Map configuration, and living documentation. For optional fields: omit or null to preserve, empty/whitespace to clear, non-empty text to replace.",
     inputSchema: {
       type: "object",
       properties: {
@@ -526,6 +557,7 @@ const tools = [
         readme: { type: ["string", "null"], description: "Markdown README: omit or null to preserve, empty/whitespace to clear, non-empty text to replace." },
         repositoryName: { type: ["string", "null"], description: "Short source repository name: omit or null to preserve, empty/whitespace to clear, non-empty text to replace." },
         repositoryUrl: { type: ["string", "null"], description: "Source repository URL (http/https): omit or null to preserve, empty/whitespace to clear, non-empty text to replace." },
+        readinessPolicy: { type: ["string", "null"], description: "Optional Definition-of-Ready policy: Off | Warn | Enforce | EnforceWithApproval." },
         targetVelocityPointsPerDay: { type: ["number", "null"], description: "Optional planned velocity in Story Points per workday (> 0 and <= 500)." },
         clearTargetVelocity: { type: "boolean", description: "Set true to clear targetVelocityPointsPerDay back to automatic measured velocity." },
         includeWeekendsInForecast: { type: ["boolean", "null"], description: "Optional flag to count weekends (7-day weeks) in timeline forecasts." },
@@ -600,7 +632,8 @@ const tools = [
         priority: { type: "string", enum: ["Low", "Medium", "High", "Critical"] },
         assignee: { type: "string" },
         sortOrder: { type: "number" },
-        actor: { type: "string" }
+        actor: { type: "string" },
+        overrideReason: { type: "string", maxLength: 1000, description: "Optional override reason when projecting straight into InProgress under an enforced ReadinessPolicy; recorded as an audited Verification comment." }
       },
       required: ["featureId", "name", "repositoryExternalId", "repositoryOwner", "repositoryName", "externalNodeId", "externalNumber", "url"]
     }
@@ -628,8 +661,11 @@ const tools = [
         sortOrder: { type: "number", description: "Optional finite task rank within the column; may be fractional." },
         completionOrder: { type: "number", description: "Optional finite execution/completion order rank (decoupled from board sortOrder)." },
         parentTaskId: { type: "integer", minimum: 1, description: "Optional parent task id in the same feature for nested child subtasks." },
-        storyPoints: { type: "integer", minimum: 3, description: "Optional developer story points estimate (minimum 3; defaults to 3)." },
+        storyPoints: { type: "integer", minimum: 3, description: "Optional developer story points estimate (minimum 3; omit for null/Unestimated)." },
         executiveSummary: { type: "string", maxLength: 1000, description: "Optional short non-technical summary (<= 1000 chars) exported to Executive Project Plans." },
+        impact: { type: "string", maxLength: 2000, description: "Optional why/value & blast-radius statement (<= 2000 chars)." },
+        plan: { type: "string", description: "Optional markdown execution & verification plan mapped to acceptance criteria (AC-1..N)." },
+        overrideReason: { type: "string", description: "Optional override reason if creating directly in InProgress under an enforced ReadinessPolicy." },
         actor: { type: "string", description: "Optional actor label recorded in the audit trail (default 'mcp-agent')." }
       },
       required: ["featureId", "name"]
@@ -637,7 +673,7 @@ const tools = [
   },
   {
     name: "update_task",
-    description: "Update task fields (name, description, status, priority, assignee). For description/assignee: omit or null to preserve, empty/whitespace to clear, non-empty text to replace. Use update_task_status for status-only or reassign_task to move between features.",
+    description: "Update task fields (name, description, impact, plan, storyPoints, status, priority, assignee). For optional text fields: omit or null to preserve, empty/whitespace to clear, non-empty text to replace. Use update_task_status for status-only or reassign_task to move between features.",
     inputSchema: {
       type: "object",
       properties: {
@@ -645,6 +681,10 @@ const tools = [
         name: { type: "string", description: "New name (required by API; must be non-empty)." },
         executiveSummary: { type: ["string", "null"], maxLength: 1000, description: "Short non-technical summary (<= 1000 chars) for Executive Project Plans: omit or null to preserve, empty/whitespace to clear, non-empty text to replace." },
         clearExecutiveSummary: { type: "boolean", description: "Set true to clear executiveSummary back to unset." },
+        impact: { type: ["string", "null"], maxLength: 2000, description: "Why/value & blast-radius statement (<= 2000 chars): omit or null to preserve, empty/whitespace to clear, non-empty text to replace." },
+        clearImpact: { type: "boolean", description: "Set true to clear impact back to unset." },
+        plan: { type: ["string", "null"], description: "Markdown execution & verification plan: omit or null to preserve, empty/whitespace to clear, non-empty text to replace. Changing plan clears prior approval." },
+        clearPlan: { type: "boolean", description: "Set true to clear plan (and plan approval) back to unset." },
         description: { type: ["string", "null"], description: "Markdown description: omit or null to preserve, empty/whitespace to clear, non-empty text to replace." },
         status: {
           type: "string",
@@ -663,7 +703,8 @@ const tools = [
         parentTaskId: { type: "integer", minimum: 0, description: "Optional parent task id to nest under (0 removes parent)." },
         clearParentTask: { type: "boolean", description: "Set true to promote a nested subtask back to top level." },
         storyPoints: { type: "integer", minimum: 3, description: "Optional developer story points estimate (minimum 3)." },
-        clearStoryPoints: { type: "boolean", description: "Set true to clear explicit story points back to baseline/child rollup." }
+        clearStoryPoints: { type: "boolean", description: "Set true to clear explicit story points back to unset." },
+        overrideReason: { type: "string", description: "Optional override reason when moving into InProgress under an enforced ReadinessPolicy (use update_task_status for Done overrides)." }
       },
       required: ["taskId", "name"]
     }
@@ -694,7 +735,7 @@ const tools = [
   },
   {
     name: "get_step_context",
-    description: "AI agent's primary entry point: returns one task plus everything needed to act on it — feature breadcrumb, acceptance criteria, recursive subtasks, resolved dependencies (with names + status + IsComplete), recent comments (latest first), related requirements (linked to this task or its feature), and recent activity events. One call instead of five round-trips.",
+    description: "AI agent's primary entry point: returns one task (including impact, plan, approval, readiness evaluation, storyPoints) plus feature breadcrumb, numbered acceptance criteria (AC-N + planReference), recursive subtasks, resolved dependencies (with names + status + IsComplete), recent comments (latest first), related requirements, and recent activity events. One call instead of five round-trips.",
     inputSchema: {
       type: "object",
       properties: {
@@ -791,21 +832,25 @@ const tools = [
       properties: {
         taskId: { type: "integer", minimum: 1, description: "Task id this acceptance criterion belongs to." },
         text: { type: "string", description: "Acceptance criterion text (required, non-empty)." },
-        sortOrder: { type: "integer", minimum: 0, description: "Optional sort order within the task's criteria list." }
+        sortOrder: { type: "integer", minimum: 0, description: "Optional sort order within the task's criteria list." },
+        completed: { type: "boolean", description: "Optional initial completion state (default false)." },
+        planReference: { type: "string", maxLength: 64, description: "Optional reference into the task's Plan (<= 64 chars, e.g. 'Step 2')." }
       },
       required: ["taskId", "text"]
     }
   },
   {
     name: "update_acceptance_criterion",
-    description: "Update an acceptance criterion's text, completed flag, and/or sort order.",
+    description: "Update an acceptance criterion's text, completed flag, sort order, and/or planReference.",
     inputSchema: {
       type: "object",
       properties: {
         acId: { type: "integer", minimum: 1, description: "Acceptance criterion id to update." },
         text: { type: "string", description: "New text. If omitted, text is left unchanged." },
         completed: { type: "boolean", description: "New completed flag." },
-        sortOrder: { type: "integer", minimum: 0, description: "New sort order." }
+        sortOrder: { type: "integer", minimum: 0, description: "New sort order." },
+        planReference: { type: ["string", "null"], maxLength: 64, description: "Optional reference into the task's Plan (<= 64 chars). Omit to leave unchanged." },
+        clearPlanReference: { type: "boolean", description: "Set true to clear planReference back to null." }
       },
       required: ["acId"]
     }
@@ -1758,7 +1803,8 @@ async function callTool(toolName, args) {
       for (const key of [
         "includeSubfeatures", "includeSubtasks", "exactMatch", "unassignedOnly",
         "claimedOnly", "activeWorkOnly", "includeStaleClaims", "excludeDone",
-        "isBlocked", "hasExternalLink", "includeDescription"
+        "isBlocked", "hasExternalLink", "includeDescription",
+        "ready", "estimated", "planApproved"
       ]) {
         const flag = optionalBool(args, key);
         if (flag !== undefined) qp.set(key, String(flag));
@@ -1790,16 +1836,23 @@ async function callTool(toolName, args) {
       const claim = optionalBool(args, "claim") ?? false;
       const startWork = optionalBool(args, "startWork") ?? false;
       const assignee = optionalString(args, "assignee");
+      const overrideReason = optionalNonEmptyString(args, "overrideReason");
       return restJson(`/api/tasks/${taskId}/assignee`, {
         method: "PATCH",
         body: {
           assignee: assignee ?? null,
           actor: optionalString(args, "actor")?.trim() || "mcp-agent",
           claim,
-          startWork
+          startWork,
+          ...(overrideReason !== undefined ? { overrideReason } : {})
         }
       });
     }
+    case "approve_task_plan":
+      return restJson(`/api/tasks/${requiredInt(args, "taskId", { min: 1 })}/plan/approve`, {
+        method: "POST",
+        body: { actor: optionalString(args, "actor")?.trim() || "mcp-agent" }
+      });
     case "get_task": {
       const taskId = requiredInt(args, "taskId", { min: 1 });
       const task = await restJson(`/api/tasks/${taskId}`);
@@ -1814,9 +1867,15 @@ async function callTool(toolName, args) {
       const projectId = requiredInt(args, "projectId");
       // Clamped, not rejected: matches TaskRanking.cs's Math.Clamp(limit, 1, 50), which both REST
       // and the native tool run through (F5 parity fix).
+      const qp = new URLSearchParams();
       const limit = optionalClampedInt(args, "limit", { min: 1, max: 50 });
-      const query = limit === undefined ? "" : `?limit=${encodeURIComponent(limit)}`;
-      return restJson(`/api/projects/${projectId}/next-tasks${query}`);
+      if (limit !== undefined) qp.set("limit", String(limit));
+      for (const key of ["ready", "estimated", "planApproved"]) {
+        const flag = optionalBool(args, key);
+        if (flag !== undefined) qp.set(key, String(flag));
+      }
+      const qs = qp.toString();
+      return restJson(`/api/projects/${projectId}/next-tasks${qs ? `?${qs}` : ""}`);
     }
     case "claim_task": {
       const assignToActor = optionalBool(args, "assignToActor");
@@ -1869,6 +1928,7 @@ async function callTool(toolName, args) {
           readme: optionalNonEmptyString(args, "readme"),
           repositoryName: optionalNonEmptyString(args, "repositoryName"),
           repositoryUrl: optionalNonEmptyString(args, "repositoryUrl"),
+          readinessPolicy: optionalNonEmptyString(args, "readinessPolicy"),
           systemMapStudioUrl: optionalNonEmptyString(args, "systemMapStudioUrl"),
           systemMapSlug: optionalNonEmptyString(args, "systemMapSlug"),
           systemMapSourcePath: optionalNonEmptyString(args, "systemMapSourcePath")
@@ -1889,6 +1949,7 @@ async function callTool(toolName, args) {
           readme: optionalString(args, "readme"),
           repositoryName: optionalString(args, "repositoryName"),
           repositoryUrl: optionalString(args, "repositoryUrl"),
+          readinessPolicy: optionalNonEmptyString(args, "readinessPolicy"),
           targetVelocityPointsPerDay: clearTargetVelocity === true ? undefined : optionalFiniteNumber(args, "targetVelocityPointsPerDay"),
           clearTargetVelocity: clearTargetVelocity === true ? true : undefined,
           includeWeekendsInForecast: optionalBool(args, "includeWeekendsInForecast"),
@@ -1939,7 +2000,8 @@ async function callTool(toolName, args) {
           priority: optionalString(args, "priority"),
           assignee: optionalString(args, "assignee"),
           sortOrder: optionalFiniteNumber(args, "sortOrder"),
-          actor: optionalString(args, "actor") ?? "mcp-agent"
+          actor: optionalString(args, "actor") ?? "mcp-agent",
+          overrideReason: optionalString(args, "overrideReason")
         }
       });
     case "create_task":
@@ -1960,6 +2022,9 @@ async function callTool(toolName, args) {
           parentTaskId: optionalInt(args, "parentTaskId", { min: 1 }),
           storyPoints: optionalInt(args, "storyPoints", { min: 3 }),
           executiveSummary: optionalNonEmptyString(args, "executiveSummary"),
+          impact: optionalNonEmptyString(args, "impact"),
+          plan: optionalNonEmptyString(args, "plan"),
+          overrideReason: optionalNonEmptyString(args, "overrideReason"),
           // Actor is optional and defaults to "mcp-agent", mirroring the native tool (F2 parity fix).
           actor: optionalString(args, "actor")?.trim() || "mcp-agent"
         }
@@ -1975,6 +2040,10 @@ async function callTool(toolName, args) {
           name: requiredString(args, "name"),
           executiveSummary: optionalString(args, "executiveSummary"),
           clearExecutiveSummary: args.clearExecutiveSummary === true ? true : undefined,
+          impact: optionalString(args, "impact"),
+          clearImpact: args.clearImpact === true ? true : undefined,
+          plan: optionalString(args, "plan"),
+          clearPlan: args.clearPlan === true ? true : undefined,
           description: optionalString(args, "description"),
           status: optionalString(args, "status"),
           priority: optionalString(args, "priority"),
@@ -1985,7 +2054,8 @@ async function callTool(toolName, args) {
           parentTaskId: optionalInt(args, "parentTaskId", { min: 0 }),
           clearParentTask: args.clearParentTask === true ? true : undefined,
           storyPoints: optionalInt(args, "storyPoints", { min: 3 }),
-          clearStoryPoints: args.clearStoryPoints === true ? true : undefined
+          clearStoryPoints: args.clearStoryPoints === true ? true : undefined,
+          overrideReason: optionalNonEmptyString(args, "overrideReason")
         }
       });
     case "delete_task": {
@@ -2043,7 +2113,9 @@ async function callTool(toolName, args) {
         method: "POST",
         body: {
           text: requiredString(args, "text"),
-          sortOrder: optionalInt(args, "sortOrder", { min: 0 })
+          sortOrder: optionalInt(args, "sortOrder", { min: 0 }),
+          completed: optionalBool(args, "completed"),
+          planReference: optionalNonEmptyString(args, "planReference")
         }
       });
     case "update_acceptance_criterion":
@@ -2052,7 +2124,9 @@ async function callTool(toolName, args) {
         body: {
           text: optionalString(args, "text"),
           completed: optionalBool(args, "completed"),
-          sortOrder: optionalInt(args, "sortOrder", { min: 0 })
+          sortOrder: optionalInt(args, "sortOrder", { min: 0 }),
+          planReference: optionalString(args, "planReference"),
+          clearPlanReference: args.clearPlanReference === true ? true : undefined
         }
       });
     case "mark_acceptance_criterion_done":

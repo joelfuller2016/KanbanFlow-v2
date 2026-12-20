@@ -661,4 +661,205 @@ public sealed partial class WorkspaceServiceTests
         Assert.Empty(await verify.Tasks.ToListAsync());
         Assert.False(await verify.WorkflowReceipts.AnyAsync(r => r.Key == "stale-repository-publish"));
     }
+
+    [Fact]
+    public async Task SaveAndPublishPlan_SeedsImpactPlanAndStoryPoints_ValidatesBounds_AndClearsApprovalOnRepublish()
+    {
+        using var f = new WorkflowSqliteTestFactory();
+        var request = await f.BriefedAsync();
+        var repoPath = Path.Combine(f.ScratchDirectory, "repo");
+        Directory.CreateDirectory(Path.Combine(repoPath, ".git"));
+        var repoId = await f.Service.RegisterRepositoryAsync(request.ProjectId!.Value, "Repo", repoPath, f.ScratchDirectory, Actor, "repo");
+
+        // Validation rejects Impact > 2000 and StoryPoints < 3 or > 1000
+        await RejectAsync("invalid", () => f.Service.SavePlanAsync(request.Id, request.Version,
+            [Draft("Over-impact") with { Impact = new string('x', 2001) }], Actor, "bad-impact"));
+        await RejectAsync("invalid", () => f.Service.SavePlanAsync(request.Id, request.Version,
+            [Draft("Under-sp") with { StoryPoints = 2 }], Actor, "bad-sp-low"));
+        await RejectAsync("invalid", () => f.Service.SavePlanAsync(request.Id, request.Version,
+            [Draft("Over-sp") with { StoryPoints = 1001 }], Actor, "bad-sp-high"));
+
+        var explicitDraft = Draft("Explicit Plan") with
+        {
+            Impact = "Cuts deployment risk",
+            Plan = "1. Add readiness gate (AC-1)\n2. Run tests",
+            StoryPoints = 8
+        };
+        var fileRefFallbackDraft = Draft("FileRefs Fallback") with
+        {
+            RepositoryId = repoId,
+            FileReferences = "src/Gate.cs\ntests/GateTests.cs"
+        };
+
+        await f.Service.SavePlanAsync(request.Id, request.Version, [explicitDraft, fileRefFallbackDraft], Actor, "save-readiness");
+        request = await f.LoadAsync(request.Id);
+        await f.Service.PublishPlanAsync(request.Id, request.Version, request.Plans.Single().Id, Actor, "pub-readiness");
+        request = await f.LoadAsync(request.Id);
+
+        var explicitTask = request.WorkItems.Single(w => w.DraftId == explicitDraft.Id).Task;
+        var fallbackTask = request.WorkItems.Single(w => w.DraftId == fileRefFallbackDraft.Id).Task;
+        Assert.Equal("Cuts deployment risk", explicitTask.Impact);
+        Assert.Equal("1. Add readiness gate (AC-1)\n2. Run tests", explicitTask.Plan);
+        Assert.NotNull(explicitTask.PlanUpdatedAt);
+        Assert.Equal(8, explicitTask.StoryPoints);
+
+        Assert.Null(fallbackTask.Impact);
+        Assert.Equal("### Files & Scope\nsrc/Gate.cs\ntests/GateTests.cs", fallbackTask.Plan);
+        Assert.Null(fallbackTask.StoryPoints);
+
+        // Approve the published task's plan, then re-publish a changed specification -> approval is cleared.
+        var taskSvc = new TaskService(f);
+        await taskSvc.ApprovePlanAsync(explicitTask.Id, "Joel Fuller");
+        request = await f.LoadAsync(request.Id);
+        Assert.NotNull(request.WorkItems.Single(w => w.DraftId == explicitDraft.Id).Task.PlanApprovedAt);
+
+        await f.Service.SavePlanAsync(request.Id, request.Version,
+            [explicitDraft with { Acceptance = "Updated AC-1 check" }, fileRefFallbackDraft],
+            Actor, "resave-readiness", expectedTaskStates: await f.ReadTaskTokensAsync(request.Id));
+        request = await f.LoadAsync(request.Id);
+        await f.Service.PublishPlanAsync(request.Id, request.Version, request.Plans.MaxBy(p => p.Number)!.Id, Actor, "repub-readiness");
+
+        var afterRepublish = (await f.LoadAsync(request.Id)).WorkItems.Single(w => w.DraftId == explicitDraft.Id).Task;
+        Assert.Null(afterRepublish.PlanApprovedBy);
+        Assert.Null(afterRepublish.PlanApprovedAt);
+        Assert.Equal("Updated AC-1 check", Assert.Single(afterRepublish.AcceptanceCriteria).Text);
+    }
+
+    [Fact]
+    public async Task Replan_ChangedSpecification_KeepsBoardPlanReferencesOnCriteriaWhoseTextSurvives()
+    {
+        using var f = new WorkflowSqliteTestFactory();
+        var draft = Draft() with { Acceptance = "First check\nSecond check" };
+        var request = await f.PublishedAsync(draft);
+        var task = request.WorkItems.Single().Task;
+        var criteria = task.AcceptanceCriteria.OrderBy(c => c.SortOrder).ToList();
+        var taskService = new TaskService(f);
+        await taskService.UpdateAcceptanceCriterionAsync(task.Id, criteria[0].Id, planReference: "Step 1", actor: "alice");
+        await taskService.UpdateAcceptanceCriterionAsync(task.Id, criteria[1].Id, planReference: "Step 2", actor: "alice");
+
+        // Reword the first check and add a third; the second survives unchanged.
+        request = await f.LoadAsync(request.Id);
+        await f.Service.SavePlanAsync(request.Id, request.Version,
+            [draft with { Acceptance = "First check, reworded\nSecond check\nThird check" }], Actor, "replan-refs",
+            expectedTaskStates: await f.ReadTaskTokensAsync(request.Id));
+        request = await f.LoadAsync(request.Id);
+        await f.Service.PublishPlanAsync(request.Id, request.Version, request.Plans.MaxBy(p => p.Number)!.Id, Actor, "republish-refs");
+
+        var after = (await f.LoadAsync(request.Id)).WorkItems.Single().Task.AcceptanceCriteria.OrderBy(c => c.SortOrder).ToList();
+        Assert.Equal(["First check, reworded", "Second check", "Third check"], after.Select(c => c.Text));
+        Assert.Equal([null, "Step 2", null], after.Select(c => c.PlanReference));
+        Assert.All(after, c => Assert.False(c.Completed));
+    }
+
+    [Fact]
+    public async Task Replan_ChangedSpecification_KeepsImpactPlanAndPointsEditedOnTheBoard()
+    {
+        using var f = new WorkflowSqliteTestFactory();
+        var request = await f.BriefedAsync();
+        var repoPath = Path.Combine(f.ScratchDirectory, "repo");
+        Directory.CreateDirectory(Path.Combine(repoPath, ".git"));
+        var repoId = await f.Service.RegisterRepositoryAsync(request.ProjectId!.Value, "Repo", repoPath, f.ScratchDirectory, Actor, "repo");
+        var draft = Draft("Seeded") with { RepositoryId = repoId, FileReferences = "src/Gate.cs", Impact = "Draft impact", StoryPoints = 5 };
+        await f.Service.SavePlanAsync(request.Id, request.Version, [draft], Actor, "seed");
+        request = await f.LoadAsync(request.Id);
+        await f.Service.PublishPlanAsync(request.Id, request.Version, request.Plans.Single().Id, Actor, "seed-publish");
+        request = await f.LoadAsync(request.Id);
+        var task = request.WorkItems.Single().Task;
+        Assert.Equal("### Files & Scope\nsrc/Gate.cs", task.Plan);
+
+        // A person replaces all three seeds on the board.
+        await new TaskService(f).UpdateAsync(task.Id,
+            new TaskUpdate(Plan: "1. Real plan (AC-1)", Impact: "Board impact", StoryPoints: 8), "alice");
+
+        // The request is revised (title) and the draft drops its points; the board edits must survive.
+        request = await f.LoadAsync(request.Id);
+        await f.Service.SavePlanAsync(request.Id, request.Version, [draft with { Title = "Seeded, renamed", StoryPoints = null }], Actor,
+            "rename", expectedTaskStates: await f.ReadTaskTokensAsync(request.Id));
+        request = await f.LoadAsync(request.Id);
+        await f.Service.PublishPlanAsync(request.Id, request.Version, request.Plans.MaxBy(p => p.Number)!.Id, Actor, "rename-publish");
+
+        var after = (await f.LoadAsync(request.Id)).WorkItems.Single().Task;
+        Assert.Equal("Seeded, renamed", after.Name);
+        Assert.Equal("1. Real plan (AC-1)", after.Plan);
+        Assert.Equal("Board impact", after.Impact);
+        Assert.Equal(8, after.StoryPoints);
+    }
+
+    [Fact]
+    public async Task Replan_ChangedSpecification_AppliesDraftReadinessChangesWhileTheBoardStillHoldsTheSeed()
+    {
+        using var f = new WorkflowSqliteTestFactory();
+        var draft = Draft("Seeded") with { Impact = "Draft impact", Plan = "1. Draft plan (AC-1)", StoryPoints = 5 };
+        var request = await f.PublishedAsync(draft);
+
+        request = await f.LoadAsync(request.Id);
+        await f.Service.SavePlanAsync(request.Id, request.Version,
+            [draft with { Impact = "Revised impact", Plan = "1. Revised plan (AC-1)", StoryPoints = null }], Actor, "revise",
+            expectedTaskStates: await f.ReadTaskTokensAsync(request.Id));
+        request = await f.LoadAsync(request.Id);
+        await f.Service.PublishPlanAsync(request.Id, request.Version, request.Plans.MaxBy(p => p.Number)!.Id, Actor, "revise-publish");
+
+        var after = (await f.LoadAsync(request.Id)).WorkItems.Single().Task;
+        Assert.Equal("Revised impact", after.Impact);
+        Assert.Equal("1. Revised plan (AC-1)", after.Plan);
+        Assert.Null(after.StoryPoints);
+    }
+
+    // TaskDraft as it was before Impact, Plan and StoryPoints were added: the shape every
+    // SpecificationHash and SpecificationJson published before that upgrade was computed from.
+    private sealed record LegacyTaskDraft(Guid Id, string Title, string Description, string Acceptance,
+        int? RepositoryId, string FileReferences, TaskPriority Priority, string Assignee, Guid[] Dependencies);
+
+    [Fact]
+    public async Task Replan_LegacySpecificationHashKeepsAcceptedTaskWhenReadinessFieldsAreUnset()
+    {
+        using var f = new WorkflowSqliteTestFactory();
+        var draft = Draft();
+        var request = await f.PublishedAsync(draft);
+        var itemId = request.WorkItems.Single().Id;
+        request = await f.ReportAsync(request, itemId);
+        request = await f.AcceptAsync(request, itemId);
+
+        // Put the mapping and its evidence back in the form the pre-upgrade code persisted.
+        var legacy = new LegacyTaskDraft(draft.Id, draft.Title, draft.Description, draft.Acceptance, draft.RepositoryId,
+            draft.FileReferences, draft.Priority, draft.Assignee, draft.Dependencies);
+        var legacyHash = WorkspaceService.Hash(legacy);
+        Assert.NotEqual(WorkspaceService.Hash(draft), legacyHash);
+        await using (var db = f.CreateDbContext())
+        {
+            await db.PlannedTasks.Where(w => w.Id == itemId).ExecuteUpdateAsync(s => s
+                .SetProperty(w => w.SpecificationHash, legacyHash)
+                .SetProperty(w => w.SpecificationJson, JsonSerializer.Serialize(legacy)));
+            await db.TaskEvidence.Where(e => e.WorkItemId == itemId)
+                .ExecuteUpdateAsync(s => s.SetProperty(e => e.SpecificationHash, legacyHash));
+        }
+        request = await f.LoadAsync(request.Id);
+        var before = request.WorkItems.Single();
+        Assert.Equal(WorkStatus.Done, before.Task.Status);
+
+        // Saving and publishing the unchanged plan after the upgrade must not revise completed work.
+        await f.Service.SavePlanAsync(request.Id, request.Version, [draft], Actor, "legacy-same-spec",
+            expectedTaskStates: await f.ReadTaskTokensAsync(request.Id));
+        request = await f.LoadAsync(request.Id);
+        await f.Service.PublishPlanAsync(request.Id, request.Version, request.Plans.MaxBy(p => p.Number)!.Id, Actor, "legacy-same-publish");
+        request = await f.LoadAsync(request.Id);
+        var after = request.WorkItems.Single();
+        Assert.Equal(before.SpecificationVersion, after.SpecificationVersion);
+        Assert.Equal(legacyHash, after.SpecificationHash);
+        Assert.Equal(WorkStatus.Done, after.Task.Status);
+        Assert.Equal(before.Task.CompletedAt, after.Task.CompletedAt);
+        Assert.Equal(before.Evidence.Single().Id, after.Evidence.Single().Id);
+        Assert.Equal(before.Task.AcceptanceCriteria.Select(c => c.Id).Order(), after.Task.AcceptanceCriteria.Select(c => c.Id).Order());
+        Assert.All(after.Task.AcceptanceCriteria, c => Assert.True(c.Completed));
+
+        // Setting a readiness field is still a specification change for a legacy mapping.
+        await f.Service.SavePlanAsync(request.Id, request.Version, [draft with { Impact = "Cuts deployment risk" }], Actor, "legacy-impact",
+            expectedTaskStates: await f.ReadTaskTokensAsync(request.Id));
+        request = await f.LoadAsync(request.Id);
+        await f.Service.PublishPlanAsync(request.Id, request.Version, request.Plans.MaxBy(p => p.Number)!.Id, Actor, "legacy-impact-publish");
+        var revised = (await f.LoadAsync(request.Id)).WorkItems.Single();
+        Assert.Equal(before.SpecificationVersion + 1, revised.SpecificationVersion);
+        Assert.Equal(WorkStatus.Todo, revised.Task.Status);
+        Assert.Equal("Cuts deployment risk", revised.Task.Impact);
+    }
 }

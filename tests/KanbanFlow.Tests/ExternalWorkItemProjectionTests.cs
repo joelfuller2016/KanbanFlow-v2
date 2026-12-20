@@ -352,6 +352,50 @@ public sealed class ExternalWorkItemProjectionTests
         await AssertOneProjection(factory, first.Task.Id, actor: "mcp-agent");
     }
 
+    [Theory]
+    [InlineData(ReadinessPolicy.Enforce)]
+    [InlineData(ReadinessPolicy.EnforceWithApproval)]
+    public async Task InProgressProjection_UnderEnforcedReadiness_IsRefusedWithoutAnyWrite_UnlessOverridden(ReadinessPolicy policy)
+    {
+        using var factory = new SqliteTestFactory();
+        var feature = await SeedFeature(factory);
+        await using (var db = await factory.CreateDbContextAsync())
+        {
+            (await db.Features.Include(f => f.Project).SingleAsync(f => f.Id == feature)).Project.ReadinessPolicy = policy;
+            await db.SaveChangesAsync();
+        }
+        var service = new ExternalWorkItemService(factory);
+        var before = await ProjectionRows(factory);
+
+        // REST answers with the standard readiness refusal, not an unhandled 500.
+        var refused = await ApiEndpoints.ProjectInboundGitHubIssueEndpointAsync(
+            feature, Dto() with { Status = "InProgress" }, service, default);
+        Assert.Equal(StatusCodes.Status422UnprocessableEntity, Assert.IsAssignableFrom<IStatusCodeHttpResult>(refused).StatusCode);
+        var payload = JsonSerializer.SerializeToElement(Assert.IsAssignableFrom<IValueHttpResult>(refused).Value,
+            new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        Assert.Equal(policy.ToString(), payload.GetProperty("policy").GetString());
+        Assert.Contains("impact", payload.GetProperty("missing").EnumerateArray().Select(m => m.GetString()));
+
+        // Native MCP surfaces the same refusal instead of a generic tool error.
+        var mcp = await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => KanbanMcpTools.ProjectGitHubIssue(
+            service, feature, "Imported issue", "R_board", "octo", "board", "I_issue", 42,
+            "https://github.com/octo/board/issues/42", Description, status: "InProgress"));
+        Assert.Contains("readiness requirements", mcp.Message, StringComparison.Ordinal);
+        Assert.Equal(before, await ProjectionRows(factory));
+
+        // An audited override projects the issue straight into InProgress, as other creation paths allow.
+        var overridden = await ApiEndpoints.ProjectInboundGitHubIssueEndpointAsync(
+            feature, Dto() with { Status = "InProgress", OverrideReason = "Mirrors an assigned GitHub issue" }, service, default);
+        Assert.Equal(StatusCodes.Status201Created, Assert.IsAssignableFrom<IStatusCodeHttpResult>(overridden).StatusCode);
+        await using var verify = await factory.CreateDbContextAsync();
+        var task = Assert.Single(await verify.Tasks.AsNoTracking().ToListAsync());
+        Assert.Equal(WorkStatus.InProgress, task.Status);
+        Assert.Single(await verify.ExternalWorkItemLinks.AsNoTracking().Where(l => l.TaskId == task.Id).ToListAsync());
+        var audit = Assert.Single(await verify.ActivityEvents.AsNoTracking()
+            .Where(e => e.EventType == "TaskStartOverridden" && e.EntityId == task.Id).ToListAsync());
+        Assert.Contains("Mirrors an assigned GitHub issue", audit.AfterJson, StringComparison.Ordinal);
+    }
+
     private static ProjectInboundGitHubIssueRequest Request(int feature) => new(
         new TaskCreate(feature, "Imported issue", Description), "R_board", "octo", "board", "I_issue", 42,
         "https://github.com/octo/board/issues/42");

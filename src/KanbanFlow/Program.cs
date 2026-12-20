@@ -266,6 +266,7 @@ using (var scope = app.Services.CreateScope())
     SchemaPatcher.EnsureEstimationAndVelocitySchema(db);
     SchemaPatcher.EnsureCalendarScheduleSchema(db);
     SchemaPatcher.EnsureTaskExecutiveSummaryColumn(db);
+    SchemaPatcher.EnsureReadinessSchema(db);
     IdeaWorkspaceSchema.EnsureTables(db);
     MailSchema.EnsureTables(db);
     MailDirectorySchema.EnsureTables(db);
@@ -376,6 +377,7 @@ CREATE TABLE IF NOT EXISTS AcceptanceCriteria (
     Text TEXT NOT NULL,
     Completed INTEGER NOT NULL,
     SortOrder INTEGER NOT NULL,
+    PlanReference TEXT NULL,
     CreatedAt TEXT NOT NULL,
     UpdatedAt TEXT NOT NULL,
     CONSTRAINT FK_AcceptanceCriteria_Tasks_TaskItemId FOREIGN KEY (TaskItemId) REFERENCES Tasks (Id) ON DELETE CASCADE

@@ -50,6 +50,12 @@ public class Project
     /// When true, observed US Federal Holidays are blocked out with zero capacity on forecasts and calendar views.
     /// </summary>
     public bool ExcludeUsHolidaysInForecast { get; set; } = true;
+    /// <summary>
+    /// Governs Definition-of-Ready evaluation and enforcement when tasks enter <see cref="WorkStatus.InProgress"/>.
+    /// Existing SQLite databases default to <see cref="ReadinessPolicy.Off"/> via <c>SchemaPatcher</c>;
+    /// newly created projects default to <see cref="ReadinessPolicy.Warn"/>.
+    /// </summary>
+    public ReadinessPolicy ReadinessPolicy { get; set; } = ReadinessPolicy.Warn;
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 
@@ -58,6 +64,16 @@ public class Project
     public List<TaskDependency> TaskDependencies { get; set; } = [];
     public List<ProjectDocument> Documents { get; set; } = [];
     public List<ProjectTimeOff> TimeOffEntries { get; set; } = [];
+}
+
+// ON-DISK CONTRACT: persisted as a raw ordinal int. Append only; never reorder/remove.
+/// <summary>Governs Definition-of-Ready evaluation and enforcement when tasks enter InProgress.</summary>
+public enum ReadinessPolicy
+{
+    Off = 0,
+    Warn = 1,
+    Enforce = 2,
+    EnforceWithApproval = 3
 }
 
 // ON-DISK CONTRACT: persisted as a raw ordinal int. Append only; never reorder/remove.
