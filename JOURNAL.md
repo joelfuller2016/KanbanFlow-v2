@@ -54,6 +54,15 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
 
 ## Entries (newest first)
 
+- 2026-12-20 14:24Z — **The owner's split of "Review fix and when green merge. Work through all PRs" for this session: the KanbanFlow-linked PRs in other repositories, three board text fixes and one deploy.**
+  - **Left to the other sessions:** #663, #652, #653, #661 and #662 stay with the 14:04Z session, and #654 to #660 with the session fixing the stack. This session touches no KanbanFlow-v2 PR or branch.
+  - **PRs in other repositories:** system-map-studio #17 (the Studio half of #653), claude-skills #201 (the `kanbanflow-deploy` skill) and brewtopia-fleet #1. Each gets a code review and a Codex review, fixes as new commits and its own gate before a squash merge.
+  - **Board text fixes:**
+    - the three API paths in KF-46 and KF-48 (project 7) shown as code, so the board stops dropping `{id}` and `{name}`;
+    - a one-line decision summary on each of the 11 D cards of projects 11 and 15;
+    - "(UTC)" on the decision heading of project 11's plan page.
+  - **One deploy:** the owner gave this session one deploy of `master` to TDesk after the last merge of this round, through the `kanbanflow-deploy` skill, with a backup first and a UI check after. The 14:04Z session says when its last merge is in, and it applies the KF-44 organization mapping once the deploy is healthy.
+
 - 2026-12-20 14:04Z — **Owner instruction "Review fix and when green merge. Work through all PRs": the owner authorizes merging this round, in the order #663, #652, #653, #661, #662.**
   - **Scope:** the five open PRs outside the KF-37 to KF-43 stack, one at a time:
     - #663, Playwright 1.66.1;
