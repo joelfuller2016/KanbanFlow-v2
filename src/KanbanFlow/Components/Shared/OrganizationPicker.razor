@@ -1,0 +1,63 @@
+@* KF-44: choose a project's organization from a dropdown, or name a new one. The owning form reads
+   Choice when it saves; this component only edits it, the way an input edits an EditForm model. *@
+
+<select id="@Id"
+        class="form-select form-select-sm"
+        data-testid="@TestId"
+        @ref="selectElement"
+        @bind="Choice.SelectValue"
+        @bind:after="OnSelectionChanged">
+    <option value="">No organization</option>
+    @foreach (var organization in Organizations)
+    {
+        <option value="@organization.Id.ToString(System.Globalization.CultureInfo.InvariantCulture)">@organization.Name</option>
+    }
+    <option value="@OrganizationChoice.NewValue">New organization…</option>
+</select>
+@if (Choice.IsNew)
+{
+    <input type="text"
+           class="form-control form-control-sm mt-1"
+           aria-label="New organization name"
+           placeholder="New organization name"
+           maxlength="@OrganizationService.MaxNameLength"
+           data-testid="@($"{TestId}-new-name")"
+           @ref="newNameInput"
+           @bind="Choice.NewName" />
+}
+
+@code {
+    /// <summary>The organizations to offer, in the order to show them.</summary>
+    [Parameter, EditorRequired] public IReadOnlyList<OrganizationOption> Organizations { get; set; } = [];
+
+    /// <summary>The choice this picker edits.</summary>
+    [Parameter, EditorRequired] public OrganizationChoice Choice { get; set; } = new();
+
+    /// <summary>Element id of the dropdown, for its label's <c>for</c>.</summary>
+    [Parameter] public string Id { get; set; } = "organization-picker";
+
+    /// <summary>The dropdown's <c>data-testid</c>; the new-name box gets the same with <c>-new-name</c>.</summary>
+    [Parameter] public string TestId { get; set; } = "organization-picker";
+
+    private ElementReference selectElement;
+    private ElementReference newNameInput;
+    private bool focusNewName;
+
+    /// <summary>Moves focus to the dropdown, for a form that opens with it as its first field.</summary>
+    public ValueTask FocusAsync(bool preventScroll = false) => selectElement.FocusAsync(preventScroll);
+
+    private void OnSelectionChanged()
+    {
+        focusNewName = Choice.IsNew;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!focusNewName)
+            return;
+        focusNewName = false;
+        try { await newNameInput.FocusAsync(); }
+        catch (JSDisconnectedException) { }
+        catch (InvalidOperationException) { }
+    }
+}

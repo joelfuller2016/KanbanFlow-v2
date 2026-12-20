@@ -904,6 +904,24 @@ public sealed class TestRunnerService(
                 throw new Exception("Settings page HTML missing the 'Run Tests' panel header");
         }));
 
+        results.Add(await RunTest("Organizations page renders the new-organization form and the organization list", "UI:Organizations", async () =>
+        {
+            var resp = await http.GetAsync("/organizations", ct);
+            if (!resp.IsSuccessStatusCode)
+                throw new Exception($"GET /organizations returned {(int)resp.StatusCode}");
+            var html = await resp.Content.ReadAsStringAsync(ct);
+
+            // Home's header links to this page with the same word, so assert the page's own heading
+            // and panels rather than the word alone.
+            if (!html.Contains(">Organizations</h1>", StringComparison.Ordinal))
+                throw new Exception("Organizations page HTML missing its 'Organizations' <h1> heading");
+            foreach (var testId in new[] { "organizations-add-form", "organizations-list" })
+            {
+                if (!html.Contains($"data-testid=\"{testId}\"", StringComparison.Ordinal))
+                    throw new Exception($"Organizations page missing the '{testId}' panel (data-testid=\"{testId}\")");
+            }
+        }));
+
         results.Add(await RunTest("Idea gallery and preserved status board render a seeded idea", "UI:Ideas", async () =>
         {
             // IdeaService.ListAsync returns newest-first, so the idea we just created is

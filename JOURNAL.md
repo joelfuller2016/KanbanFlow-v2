@@ -54,6 +54,143 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
 
 ## Entries (newest first)
 
+- 2026-12-20 16:22Z — **Seventh-review fixes on the KF-37 to KF-43 stack pushed, with master (#652, #653) merged in; Codex reviews requested.** The owner chose at 14:01Z to fix all findings.
+  - **Fixes** (new commits per branch, merged up with merge commits; each new test fails on the code before it):
+    - **KF-37 #654** `271d29504c3766825c5264ff85f115336c6f9a74`:
+      - Sync now keeps the binding start dates when background sync is off.
+      - Any sync failure is saved on the account, and the background pass goes on.
+      - Attachment names are stored whole.
+      - Reconnect Google.
+      - Project deletion records binding removals.
+    - **KF-38 #655** `c5c0926848019d7ed024dce3686a8e16c1aa6943`:
+      - The latest decision wins between an email and its conversation.
+      - The reader's task list keeps its keys.
+      - No wrong thread position.
+      - The task email list pages with a total.
+      - Project deletion records link removals.
+    - **KF-40 #656** `edf6b026b282b6fd34a115cf533e41fff0f372e4`:
+      - The AI switch holds for reads by hand, and only AI-on accounts' projects are offered.
+      - Summaries reset when an account opts out.
+      - Outages use no attempts.
+      - Summaries and errors are not shortened.
+      - Summaries are queued per email.
+    - **KF-43 #657** `5d5ad9438ce4fe9e75426940127ac0023ba4db78`:
+      - Reconnect per provider.
+      - Whole Microsoft error lines.
+      - The IMAP id docs.
+    - **KF-39 #658** `bf0e3fa5f20d1968e2d71ed7582025c184a1e26a`:
+      - Person and Company filters.
+      - Show more.
+      - Long names refused, not cut.
+      - A merge resolves notices.
+      - AI roles and companies only when stated.
+      - Deletion records ties.
+      - The address label.
+    - **KF-39 follow-up** `65ad7f2a52672143f2aec868b875a51ef1679adf`: the Person and Company boxes are rebuilt with each new list, so the chosen entry is selected. The browser retest found the gap.
+    - **KF-42 #659**: no findings.
+    - **KF-41 #660** `80d52fa97e0b81aceabff6209d26291012d2cd03`:
+      - A lapsed cloud sign-in is checked as No access.
+      - Upload names whole.
+      - PDFs by type.
+      - Click-word link titles.
+      - A failed save removes the server-folder copy.
+      - Deletion records files and locations.
+      - The MCP guide.
+  - **Browser retest** of the fixes on the top of the stack, in a real Chrome window against a local instance:
+    - the Sync now start date (3 of 4 downloaded);
+    - linking in a rejected conversation (now in task #7);
+    - reader keys;
+    - the AI off switch;
+    - Reconnect links only for their provider;
+    - upload names;
+    - "Shared file" instead of "here";
+    - Show more with 64 people;
+    - the Person filter after a scope switch.
+  - **Gates before master:**
+    - `scripts/verify.ps1` exit 0 with 0 warnings on all seven branches.
+    - The browser suite 75/75.
+  - **Master merged into the stack** (owner's standing yes for merge prep): #652 (`5140f11`) and #653 (`960739e`).
+    - Conflicts were resolved by keeping both sides: docs, MCP guide topics, the suite test list, enum ordinal locks, `ProjectView.razor` (Communication and Files beside System Map), `app.css` and one test file.
+    - The ARCHITECTURE.md counts were measured again on the merged builds.
+  - **Heads:**
+    - #654 `a25f9b4c5f3a827c227ea09a0db3eb811d2e8a39`
+    - #655 `ca4a2e74f4aaed9da86992daae0c870d4958f43d`
+    - #656 `6bf1a4a3a3b9fff3128e2e6fb1d2b5e82f97308b`
+    - #657 `4a7a0e2ba4a9f73f51b7775cbf17497329634a5b`
+    - #658 `f87f0554dad6c167d93fde0990766d64c62111ab`
+    - #659 `f901062ae0a6563413273e7db763bf03cca698a4`
+    - #660 `11465947cb64b6d7bb82ad811546ac04ce909d7b`
+  - **Gates after the merge:**
+    - `scripts/verify.ps1` exit 0 with 0 warnings: 2636, 2667, 2704, 2764, 2858, 2938 and 3004 tests.
+    - Script tests: 663 pass. The 1 fail and 31 cancelled are the known `trial-report.test.mjs` baseline.
+    - Browser suite: 75 of 77 on installed Chrome. Another session's Playwright update removed the 1.66.0 headless build from the shared cache.
+      - All stack tests and the System Map test pass.
+      - The KF-34 test needs `@axe-core/playwright`, which is not installed in this worktree.
+      - #641 saw Chrome's own `/favicon.ico` request.
+  - **Records:** PR comments with `@codex review` on #654 to #660; board notes 3672 to 3678.
+  - **Still to do:**
+    - #661 (KF-44) landed on master at 15:40Z, after these gates started. It is merged in next, with the gates rerun.
+    - Codex's results are to be read.
+  - Merging stays the owner's.
+
+- 2026-12-20 16:08Z — **Owner's "Yes continue reviewing and completing", for this session: the findings of the browser check after the c0161f1 deploy are filed as KF-51 to KF-53 in project 7, and KF-51 and KF-53 are fixed in one PR.**
+  - **KF-51:** seven user-visible attributes in the Razor files spell an ampersand as `&amp;`: three Plan placeholders from #652, the docs filter placeholder, a folder badge's title and two docs labels. An element attribute shows the entity as text.
+  - **KF-53:** a Markdown heading in a project's description shows at heading size in its Home card. This is older than the deploy.
+  - **KF-52,** project 7's System Map Studio URL of `http://127.0.0.1:5130`, is the owner's call and is not changed.
+  - **The PR:** a code review and a Codex review, `scripts/verify.ps1`, the script tests and `npm run test:ui`, then a squash merge. A deploy waits for the owner's yes.
+
+- 2026-12-20 16:08Z — **Owner decisions, then #663 merged: squash commit `4ff9da0788dccab528702b20cc8f012b7c377266`. This round's five PRs are all on master.**
+  - **Owner's choices:** download Playwright's Chrome Headless Shell 161.0.8219.4 (build 1260, 139 MB, from cdn.playwright.dev) and merge #663 when green; stop the KF-45 preview and delete its copy.
+  - **#663 (Playwright 1.66.1):** `df325c4` merged master after #662.
+    - Gates: build with 0 warnings; 2578/2578 tests; script tests 419/419; `npm run test:ui` 71/71 on the new browser.
+    - Codex code and security reviews are clean, with no open threads.
+    - It is a dev-only dependency, so the deployed app is unchanged.
+  - **Live board:** the Home page shows the Organizations button and the pills All 13, BrewTopia 2, Heystack 5, RCU 1 and SBE 5, grouped by organization (read-only screenshot).
+  - **Cleanup:**
+    - The preview on port 5310 is stopped, and its 70.6 MB copy of the board and its app folder are deleted.
+    - The worktrees and local branches for #652, #653, #661, #662 and #663 are removed. Their remote branches are deleted except #663's, which Heystack Hub created.
+    - The shared `rr-cache` folder is removed (60 entries, all from today), so rerere is off again.
+  - **Still open:** #654 to #660 (KF-37 to KF-43), with the stack session under the owner's 14:01Z decision.
+
+- 2026-12-20 15:58Z — **KF-44's approved organization mapping is applied on the live board, after the Fleet session's deploy of `c0161f1`.** That deploy is live and healthy since 15:53:17Z, per that session.
+  - Applied through MCP `update_project` with actor `kf44-organizations`:
+    - SBE (organization 1): projects 5, 6, 8, 12 and 13;
+    - BrewTopia (organization 2): projects 10 and 11;
+    - Heystack (organization 3): projects 2, 3, 7, 9 and 15;
+    - RCU (organization 4): project 14.
+  - **Checked:** `GET /api/projects` shows all 13 projects with an organization and none without, and `list_organizations` lists the four. Each project has a `ProjectUpdated` audit row by `kf44-organizations`.
+  - **Card:** KF-44 (#966) has comment #3667.
+
+- 2026-12-20 15:55Z — **Deployed c0161f1 to TDesk on the owner's go, with the `kanbanflow-deploy` skill (this session, per the owner's split).**
+  - **Brings,** from the live f948081: #652 (KF-34), #653 (the System Map view and task-node links), #661 (KF-44) and #662 (KF-45). #663 only bumps a dev dependency and was not waited for.
+  - **The run:**
+    - the build check passed in 32 s;
+    - the window ran from 15:52:53Z to 15:53:23Z, 30 s of downtime;
+    - backup `kanbanflow-20261220-155254Z-before-c0161f1.db`, 74,321,920 bytes, SHA256 matched;
+    - health ok on the pinned database with a start at 15:53:17Z, `KanbanFlow.dll` naming c0161f1, all 13 project ids kept, and the tailnet address showing the same start.
+  - **Checked in a browser afterwards, read-only:** Home's organization search and grouping, the Organizations page (no organizations yet), a card's readiness chips with its Impact and Plan fields, and the left-rail System Map view. The plan data of projects 7, 11 and 15 reads back unchanged.
+  - **Seen in that check:**
+    - the Plan box's placeholder shows `&amp;` where it means `&`;
+    - the System Map view embeds Studio from `http://127.0.0.1:5130`, so it loads only on a PC that runs Studio locally.
+  - **Next:** the 14:04Z session applies the owner's organization mapping through the API.
+
+- 2026-12-20 15:52Z — **#662 (KF-45) merged: squash commit `7e3a2d57f4940c5a46560e61e09104989751ba2e`. #652, #653, #661 and #662 are all on master; #663 waits on the owner.**
+  - **#662:** `3e079c8` merged master after #661's squash. Its code matches `9b6d01b`, which passed every gate: build with 0 warnings, 2578/2578 tests, 419 script tests and 71/71 browser tests. `scripts/verify.ps1` passed again at `3e079c8`. Codex code and security reviews of `3e079c8` are clean, with no open threads.
+  - **Card:** KF-45 (#969) has comment #3665 and is in Done.
+  - **Deploy:** the Fleet session has the owner's one deploy of master for this round and was told the merges are done. After it, this session applies the owner's approved project-to-organization mapping on the live board.
+  - **#663 (Playwright 1.66.1):** `c2a2a5f` merged master. The lock was rewritten from master's manifests with only the Playwright bump, with the same integrity hashes as the PR's own lock. Its browser suite needs Playwright's Chromium build 1260, which is not on this machine. Downloading it waits for the owner's yes.
+
+- 2026-12-20 15:44Z — **#661 (KF-44) merged: squash commit `825bbeda663ed04bc7f6891dd1e90eb38c950092`. #662 (KF-45) now targets master.**
+  - **Merge of master** in `8efb510`, after #652 and #653. The 8 conflicting files each paired KF-34's `ReadinessPolicy` with the organizations:
+    - Shared parameter lists take master's members first and the organization members after them, and positional constructors follow that order.
+    - The Edit Project dialog shows the Organization picker beside the Definition of Ready Policy select and saves both.
+    - The real merge's 8 files are identical to the scratch merge rehearsed first.
+  - **Gates at `8efb510`:** build with 0 warnings; 2577/2577 tests; script tests 419/419; `npm run test:ui` 70/70. The first browser run failed one KF-34 scenario only because the worktree's packages predated `@axe-core/playwright`; after `npm ci` the suite passed in full.
+  - **Codex** code and security reviews of `8efb510` are clean. The security review needed its own `@codex security review` request.
+  - **Card:** KF-44 (#966) has comment #3662 and is in Done. Not deployed. The approved organization mapping goes onto the live board after the deploy.
+  - **#662:** base moved to master. `9b6d01b` merged #661's final head, and `3e079c8` merged master. Only OrganizationService.cs and OrganizationTests.cs met; master's copies equal #661's final versions, so KF-45's copies were kept. The code matches the gated `9b6d01b` (2578/2578 tests, 419 script tests, 71/71 browser tests).
+  - **Housekeeping:** the scratch merge's `-c rerere.enabled=true` created the shared `rr-cache` folder, which switches rerere on for every worktree. It is removed when no merge is in progress.
+
 - 2026-12-20 15:23Z — **#653 (System Map) reviewed, fixed and merged: squash commit `960739e36a262ee8cdf01192049c1d1e42ac2694`.**
   - **Review of `7a21a1e`** (a code review found three issues; Codex found none):
     - `5c4cd12`: the Project Plan export skips Studio nodes with no id or a repeated id instead of failing.
