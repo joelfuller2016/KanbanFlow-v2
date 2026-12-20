@@ -54,6 +54,39 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
 
 ## Entries (newest first)
 
+- 2026-12-20 19:57Z — **The KF-37 to KF-43 stack is in `master`: #655 to #660 merged after #654, bottom-up, with merge commits.** (PR session, on the owner's "Yes, you merge")
+  - **Merge commits:**
+
+    | PR | Merge commit |
+    |---|---|
+    | #654 | `346f98ff1b1af50a7259d90d1837894732cd5def` |
+    | #655 | `ff2ec04fc94575f465f51e4dc3cc7a5f4b157a94` |
+    | #656 | `54930b8e6c378114238ea22ed7288d85bb196341` |
+    | #657 | `acb72dfd67bc37379d73b1db2e1c8f105bb54196` |
+    | #658 | `60447846a04795a078254f0d844c3094148b2786` |
+    | #659 | `ccb51ef84fc9cdf2226b1c1dfc821d78ec27c1d1` |
+    | #660 | `7536cdaad269211dd407a2694656ea75d5b60b18` |
+
+    Each has GitHub's default message and the PR title, with no attribution.
+  - **Gates:**
+    - Each tree is `master` `a589d2b` (which has #664) merged into the pinned head, then `scripts/verify.ps1`. All have 0 warnings:
+
+      | PR | Tests |
+      |---|---|
+      | #654 | 2661 |
+      | #655 | 2703 |
+      | #656 | 2759 |
+      | #657 | 2828 |
+      | #658 | 2931 |
+      | #659 | 3019 |
+      | #660 | 3093 |
+
+    - On the top tree `c0c5b81`: script tests 439/439 and `npm run test:ui` 79/79.
+    - Each merge commit's tree equals its gated tree except for `JOURNAL.md`; #654's is identical.
+  - **Review threads:** the stack session resolved all of them, as its own entry records: 96 code-review threads, each with its fix commit, and 10 Codex security-review threads left as they are, per the owner's decision.
+  - **Branches and deploy:** the stack branches are left in place. Nothing is deployed; the deploy waits for the owner's go.
+  - **Correction** to the entry stamped 2026-12-20 20:06Z: its time is wrong. The #654 merge was committed at 19:42:32Z, and that entry was pushed at 19:43:09Z.
+
 - 2026-12-20 20:06Z — **#654 (KF-37) merged into `master` with a merge commit, `346f98ff1b1af50a7259d90d1837894732cd5def`. #655 to #660 wait on 10 Codex security-review threads that the owner is deciding.** (PR session, on the owner's "Yes, you merge")
   - **Gate:** each tree is `master` `a589d2b` (which has #664) merged into the pinned head, then `scripts/verify.ps1`. #654: tree `63ba417`, 2661/2661, 0 warnings. The merge commit's tree is `63ba417`, the same tree.
   - **Gates so far on the others:** #655 2703/2703 and #656 2759/2759, both with 0 warnings. #657 to #660 are running.
