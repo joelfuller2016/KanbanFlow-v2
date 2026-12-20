@@ -1,8 +1,12 @@
 @using System.Globalization
+@using KanbanFlow.Services.Exports
 @using Microsoft.AspNetCore.Components.Forms
+@using Microsoft.Extensions.Configuration
 @inject IDbContextFactory<AppDbContext> DbFactory
 @inject IJSRuntime JS
 @inject ITaskService TaskSvc
+@inject SystemMapLoader MapLoader
+@inject IConfiguration Configuration
 @implements IAsyncDisposable
 
 <div class="offcanvas offcanvas-end task-detail-panel @(IsOpen ? "show" : "")"
@@ -164,8 +168,18 @@
                                     class="badge border-0 @(HasIncompleteBlockers ? "text-bg-danger" : "text-bg-secondary")"
                                     data-testid="task-detail-blockers-pill"
                                     title="Show dependency blockers"
-                                    @onclick="() => detailsExpanded = true">
+                                    @onclick="ExpandDetailsAsync">
                                 @(HasIncompleteBlockers ? $"Blocked ({IncompleteBlockerCount})" : $"Deps ({Task.Dependencies.Count})")
+                            </button>
+                        }
+                        @if (!string.IsNullOrWhiteSpace(Task.SystemMapNodeId))
+                        {
+                            <button type="button"
+                                    class="badge border task-detail-sysmap-chip"
+                                    data-testid="task-detail-system-map-chip"
+                                    title="Open linked System Map node"
+                                    @onclick="OpenTaskSystemMapNodeAsync">
+                                Map: @(string.IsNullOrWhiteSpace(Task.SystemMapViewSlug) ? Task.SystemMapNodeId : $"{Task.SystemMapViewSlug} / {Task.SystemMapNodeId}")
                             </button>
                         }
                         <GitHubIssueBadge Links="Task.ExternalLinks"
@@ -190,8 +204,8 @@
                                 data-testid="task-detail-details-toggle"
                                 aria-expanded="@(detailsExpanded || _dodBlocked is not null || _dorBlocked is not null ? "true" : "false")"
                                 aria-controls="task-detail-details-body"
-                                title="Show or hide Feature, Status, Priority, Assignee, and Blockers"
-                                @onclick="() => detailsExpanded = !detailsExpanded">
+                                title="Show or hide Feature, Status, Priority, Assignee, System Map, and Blockers"
+                                @onclick="ToggleDetailsAsync">
                             <span>Details</span>
                             <svg class="task-detail-chevron" width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
                                 <path fill-rule="evenodd" d="M1.646 4.646a.5.5 0 0 1 .708 0L8 10.293l5.646-5.647a.5.5 0 0 1 .708.708l-6 6a.5.5 0 0 1-.708 0l-6-6a.5.5 0 0 1 0-.708"/>
@@ -480,6 +494,83 @@
                                     {
                                         <div class="text-danger small mt-1" data-testid="task-detail-story-points-error">@storyPointsError</div>
                                     }
+                                }
+                            </div>
+
+                            @* System Map node link *@
+                            <div class="task-detail-meta-field" style="grid-column: 1 / -1;" data-testid="task-detail-system-map-section">
+                                <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-1">
+                                    <label class="form-label small text-muted mb-0" for="task-detail-system-map-node-input">System Map item</label>
+                                    <div class="d-flex align-items-center gap-2">
+                                        @if (!string.IsNullOrWhiteSpace(Task.SystemMapNodeId))
+                                        {
+                                            <button type="button"
+                                                    class="btn btn-sm btn-outline-primary py-0 px-2"
+                                                    data-testid="task-detail-system-map-open"
+                                                    @onclick="OpenTaskSystemMapNodeAsync">
+                                                View on Map &#x2192;
+                                            </button>
+                                            <button type="button"
+                                                    class="btn btn-sm btn-outline-secondary py-0 px-2"
+                                                    disabled="@sysMapSaving"
+                                                    data-testid="task-detail-system-map-clear"
+                                                    @onclick="ClearSystemMapLinkAsync">
+                                                Clear
+                                            </button>
+                                        }
+                                    </div>
+                                </div>
+                                @if (studioCatalog?.Success == true && studioCatalog.Nodes.Count > 0)
+                                {
+                                    <select id="task-detail-system-map-select"
+                                            class="form-select form-select-sm mb-1"
+                                            disabled="@sysMapSaving"
+                                            data-testid="task-detail-system-map-select"
+                                            value="@SelectedSystemMapCompositeKey"
+                                            @onchange="OnSystemMapSelectChanged">
+                                        <option value="">-- Choose a node from @(studioCatalog.SystemTitle ?? studioCatalog.SystemSlug ?? "System Map") --</option>
+                                        @foreach (var viewGroup in studioCatalog.Nodes.GroupBy(n => n.ViewSlug, StringComparer.Ordinal))
+                                        {
+                                            var groupLabel = viewGroup.First().ViewTitle;
+                                            <optgroup label="@groupLabel">
+                                                @foreach (var opt in viewGroup)
+                                                {
+                                                    <option value="@SystemMapOptionValue(opt.ViewSlug, opt.NodeId)">@opt.Title (@opt.NodeId)</option>
+                                                }
+                                            </optgroup>
+                                        }
+                                    </select>
+                                }
+                                else if (studioCatalogLoading)
+                                {
+                                    <div class="text-muted small mb-1">Loading System Map nodes...</div>
+                                }
+                                <div class="d-flex flex-wrap align-items-center gap-1">
+                                    <input id="task-detail-system-map-view-input"
+                                           type="text"
+                                           class="form-control form-control-sm"
+                                           style="max-width: 11rem;"
+                                           placeholder="View slug (optional)"
+                                           data-testid="task-detail-system-map-view-input"
+                                           @bind="sysMapViewInput" />
+                                    <input id="task-detail-system-map-node-input"
+                                           type="text"
+                                           class="form-control form-control-sm flex-grow-1"
+                                           style="min-width: 10rem;"
+                                           placeholder="Node ID (e.g. api-svc)"
+                                           data-testid="task-detail-system-map-node-input"
+                                           @bind="sysMapNodeInput" />
+                                    <button type="button"
+                                            class="btn btn-sm btn-outline-primary"
+                                            disabled="@sysMapSaving"
+                                            data-testid="task-detail-system-map-save"
+                                            @onclick="SaveSystemMapInputsAsync">
+                                        Save link
+                                    </button>
+                                </div>
+                                @if (!string.IsNullOrWhiteSpace(sysMapError))
+                                {
+                                    <div class="text-danger small mt-1" role="alert" data-testid="task-detail-system-map-error">@sysMapError</div>
                                 }
                             </div>
                         </div>
@@ -1319,6 +1410,7 @@
     [Inject] private ITaskResourceService? ResourceSvc { get; set; }
 
     [Parameter] public TaskItem? Task { get; set; }
+    [Parameter] public Project? Project { get; set; }
     [Parameter] public List<Feature>? Features { get; set; }
     [Parameter] public IReadOnlyList<TaskItem>? AllProjectTasks { get; set; }
     [Parameter] public IReadOnlyList<ProjectDocument>? ProjectDocuments { get; set; }
@@ -1333,6 +1425,7 @@
     [Parameter] public EventCallback OnShowInOutline { get; set; }
     [Parameter] public EventCallback<TaskItem> OnSelectTask { get; set; }
     [Parameter] public EventCallback<int> OnOpenDocument { get; set; }
+    [Parameter] public EventCallback<(string? ViewSlug, string? NodeId)> OnOpenSystemMapNode { get; set; }
     [Parameter] public EventCallback OnTaskUpdated { get; set; }
     [Parameter] public EventCallback<int> OnTaskDeleted { get; set; }
 
@@ -1619,6 +1712,18 @@
             {
                 await LoadCommentsAsync(id, loadVersion);
             }
+        }
+
+        if (freshOpen || taskChanged || taskInstanceChanged)
+        {
+            sysMapViewInput = Task?.SystemMapViewSlug ?? string.Empty;
+            sysMapNodeInput = Task?.SystemMapNodeId ?? string.Empty;
+            sysMapError = null;
+        }
+
+        if (detailsExpanded || _dodBlocked is not null)
+        {
+            await EnsureStudioCatalogLoadedAsync();
         }
     }
 
@@ -2047,15 +2152,13 @@
             : "is-warn";
     }
 
-    private Task OnReadinessPillClickAsync(string key)
+    private async Task OnReadinessPillClickAsync(string key)
     {
+        _pendingFocusTarget = key;
         if (key == "effort")
-            detailsExpanded = true;
+            await ExpandDetailsAsync();
         else if (key == "acceptance_criteria")
             criteriaExpanded = true;
-
-        _pendingFocusTarget = key;
-        return System.Threading.Tasks.Task.CompletedTask;
     }
 
     /// <summary>
@@ -2211,6 +2314,212 @@
         {
             await OnTaskUpdated.InvokeAsync();
         }
+    }
+
+    // ── System Map item linking ──
+
+    private string sysMapViewInput = string.Empty;
+    private string sysMapNodeInput = string.Empty;
+    private string? sysMapError;
+    private bool sysMapSaving;
+    private bool studioCatalogLoading;
+    private StudioCatalogResult? studioCatalog;
+
+    // View slugs and node ids may contain ':' (SystemMapSourceHelper allows [A-Za-z0-9._:-]), so a
+    // dropdown option joins them with a character neither can contain and splits on it unambiguously.
+    private const char SystemMapOptionSeparator = '|';
+    private static string SystemMapOptionValue(string viewSlug, string nodeId) => $"{viewSlug}{SystemMapOptionSeparator}{nodeId}";
+    private string? loadedCatalogSignature;
+
+    private string SelectedSystemMapCompositeKey
+    {
+        get
+        {
+            if (Task is null || string.IsNullOrWhiteSpace(Task.SystemMapNodeId) || studioCatalog?.Nodes is null)
+                return string.Empty;
+
+            var match = studioCatalog.Nodes.FirstOrDefault(n =>
+                string.Equals(n.NodeId, Task.SystemMapNodeId, StringComparison.Ordinal)
+                && (string.IsNullOrWhiteSpace(Task.SystemMapViewSlug)
+                    || string.Equals(n.ViewSlug, Task.SystemMapViewSlug, StringComparison.Ordinal)));
+            return match is not null ? SystemMapOptionValue(match.ViewSlug, match.NodeId) : string.Empty;
+        }
+    }
+
+    private async Task ToggleDetailsAsync()
+    {
+        detailsExpanded = !detailsExpanded;
+        if (detailsExpanded)
+        {
+            await EnsureStudioCatalogLoadedAsync();
+        }
+    }
+
+    /// <summary>
+    /// Opens Details from a pill (Blocked/Deps, Effort) and loads the System Map catalog that the
+    /// node dropdown in Details needs, as <see cref="ToggleDetailsAsync"/> does. Setting the flag
+    /// alone left the dropdown empty until some unrelated re-render loaded it.
+    /// </summary>
+    private async Task ExpandDetailsAsync()
+    {
+        detailsExpanded = true;
+        await EnsureStudioCatalogLoadedAsync();
+    }
+
+    private async Task EnsureStudioCatalogLoadedAsync()
+    {
+        if (Project is null)
+        {
+            studioCatalog = null;
+            loadedCatalogSignature = null;
+            return;
+        }
+
+        var effectiveUrl = SystemMapSourceHelper.ResolveEffectiveStudioUrl(Project.SystemMapStudioUrl, Configuration) ?? string.Empty;
+        var managedPath = MapLoader.ResolveManagedAssetPath(Project.Id) ?? string.Empty;
+        var signature = $"{Project.Id}|{effectiveUrl}|{Project.SystemMapSlug}|{Project.SystemMapSourcePath}|{Project.LocalDocsRootPath}|{managedPath}";
+        if (string.Equals(loadedCatalogSignature, signature, StringComparison.Ordinal) && studioCatalog is not null)
+            return;
+
+        if (string.IsNullOrWhiteSpace(Project.SystemMapSlug)
+            && string.IsNullOrWhiteSpace(Project.SystemMapSourcePath)
+            && string.IsNullOrWhiteSpace(Project.LocalDocsRootPath)
+            && string.IsNullOrWhiteSpace(managedPath))
+        {
+            loadedCatalogSignature = signature;
+            studioCatalog = null;
+            return;
+        }
+
+        studioCatalogLoading = true;
+        try
+        {
+            studioCatalog = await MapLoader.LoadNodeCatalogAsync(Project);
+            loadedCatalogSignature = signature;
+        }
+        catch (Exception ex)
+        {
+            studioCatalog = new StudioCatalogResult(false, Project.SystemMapSlug, null, null, [], ex.Message);
+            loadedCatalogSignature = signature;
+        }
+        finally
+        {
+            studioCatalogLoading = false;
+        }
+    }
+
+    private async Task OnSystemMapSelectChanged(ChangeEventArgs e)
+    {
+        if (Task is null) return;
+        var raw = e.Value?.ToString();
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return;
+        }
+
+        var sep = raw.IndexOf(SystemMapOptionSeparator);
+        var viewSlug = sep >= 0 ? raw[..sep] : string.Empty;
+        var nodeId = sep >= 0 ? raw[(sep + 1)..] : raw;
+        sysMapViewInput = viewSlug;
+        sysMapNodeInput = nodeId;
+        await PersistSystemMapLinkAsync(viewSlug, nodeId);
+    }
+
+    private async Task SaveSystemMapInputsAsync()
+    {
+        if (Task is null) return;
+        var node = sysMapNodeInput?.Trim() ?? string.Empty;
+        var view = sysMapViewInput?.Trim() ?? string.Empty;
+        if (string.IsNullOrEmpty(node))
+        {
+            if (!string.IsNullOrEmpty(view))
+            {
+                sysMapError = "Node ID is required when View slug is set.";
+                return;
+            }
+            await ClearSystemMapLinkAsync();
+            return;
+        }
+
+        await PersistSystemMapLinkAsync(view, node);
+    }
+
+    private async Task PersistSystemMapLinkAsync(string? viewSlug, string nodeId)
+    {
+        if (Task is null) return;
+        var targetTaskId = Task.Id;
+        sysMapSaving = true;
+        sysMapError = null;
+        try
+        {
+            var updated = await TaskSvc.UpdateAsync(
+                targetTaskId,
+                new TaskUpdate(
+                    SystemMapViewSlug: string.IsNullOrWhiteSpace(viewSlug) ? string.Empty : viewSlug.Trim(),
+                    SystemMapNodeId: nodeId.Trim()),
+                actor: "User");
+            if (Task is not null && Task.Id == targetTaskId)
+            {
+                Task.SystemMapViewSlug = updated.SystemMapViewSlug;
+                Task.SystemMapNodeId = updated.SystemMapNodeId;
+                Task.UpdatedAt = updated.UpdatedAt;
+                sysMapViewInput = updated.SystemMapViewSlug ?? string.Empty;
+                sysMapNodeInput = updated.SystemMapNodeId ?? string.Empty;
+            }
+            await OnTaskUpdated.InvokeAsync();
+        }
+        catch (ValidationException ex)
+        {
+            if (Task is not null && Task.Id == targetTaskId)
+                sysMapError = ex.Message;
+        }
+        catch (TaskNotFoundException)
+        {
+            await OnTaskUpdated.InvokeAsync();
+        }
+        finally
+        {
+            sysMapSaving = false;
+        }
+    }
+
+    private async Task ClearSystemMapLinkAsync()
+    {
+        if (Task is null) return;
+        var targetTaskId = Task.Id;
+        sysMapSaving = true;
+        sysMapError = null;
+        try
+        {
+            var updated = await TaskSvc.UpdateAsync(
+                targetTaskId,
+                new TaskUpdate(ClearSystemMapLink: true),
+                actor: "User");
+            if (Task is not null && Task.Id == targetTaskId)
+            {
+                Task.SystemMapViewSlug = updated.SystemMapViewSlug;
+                Task.SystemMapNodeId = updated.SystemMapNodeId;
+                Task.UpdatedAt = updated.UpdatedAt;
+                sysMapViewInput = string.Empty;
+                sysMapNodeInput = string.Empty;
+            }
+            await OnTaskUpdated.InvokeAsync();
+        }
+        catch (TaskNotFoundException)
+        {
+            await OnTaskUpdated.InvokeAsync();
+        }
+        finally
+        {
+            sysMapSaving = false;
+        }
+    }
+
+    private System.Threading.Tasks.Task OpenTaskSystemMapNodeAsync()
+    {
+        if (Task is null || string.IsNullOrWhiteSpace(Task.SystemMapNodeId))
+            return System.Threading.Tasks.Task.CompletedTask;
+        return OnOpenSystemMapNode.InvokeAsync((Task.SystemMapViewSlug, Task.SystemMapNodeId));
     }
 
     // ── Active worker / claim actions ──

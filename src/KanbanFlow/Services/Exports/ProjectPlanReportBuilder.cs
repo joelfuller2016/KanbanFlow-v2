@@ -56,23 +56,41 @@ public sealed class ProjectPlanReportBuilder(IMarkdownRenderer markdownRenderer)
         RenderedMapDiagram? dbMigrationDiagram = null;
         if (options.IncludeSystemMapping && systemMap is not null)
         {
-            if (options.IncludeMainDiagram)
+            var exportViews = SystemMapLoader.ResolveExportViews(systemMap);
+
+            if (options.IncludeMainDiagram && !string.IsNullOrWhiteSpace(exportViews.MainViewKey))
             {
+                var isLegacyEnvSql = string.Equals(exportViews.MainViewKey, "envsql", StringComparison.OrdinalIgnoreCase);
+                var mainTitle = isLegacyEnvSql
+                    ? (isExec ? "System Overview: Website Environments & Databases" : "Main System Architecture: Environments, CI/CD Pipelines & SQL Databases")
+                    : (exportViews.MainViewTitle ?? exportViews.MainViewKey!);
+                var mainSubtitle = isLegacyEnvSql
+                    ? (isExec ? "How updates move from development through testing to the new public website" : "End-to-end promotion flow across Policies, Pipelines, App Services, Functions, APIM, Key Vault & SQL Managed Instances")
+                    : (exportViews.MainViewHint ?? $"Primary system diagram ({exportViews.MainNodeCount} components)");
+
                 mainDiagram = SystemMapSvgRenderer.RenderView(
                     systemMap,
-                    "envsql",
-                    isExec ? "System Overview: Website Environments & Databases" : "Main System Architecture: Environments, CI/CD Pipelines & SQL Databases",
-                    isExec ? "How updates move from development through testing to the new public website" : "End-to-end promotion flow across Policies, Pipelines, App Services, Functions, APIM, Key Vault & SQL Managed Instances",
+                    exportViews.MainViewKey!,
+                    mainTitle,
+                    mainSubtitle,
                     executiveMode: isExec);
             }
 
-            if (options.IncludeDbMigrationDiagram)
+            if (options.IncludeDbMigrationDiagram && !string.IsNullOrWhiteSpace(exportViews.SecondaryViewKey))
             {
+                var isLegacyMig = string.Equals(exportViews.SecondaryViewKey, "dbmigration", StringComparison.OrdinalIgnoreCase);
+                var secTitle = isLegacyMig
+                    ? (isExec ? "Content, Code & Data Migration Overview" : "Database & Multi-Environment Migration Flow")
+                    : (exportViews.SecondaryViewTitle ?? exportViews.SecondaryViewKey!);
+                var secSubtitle = isLegacyMig
+                    ? (isExec ? "How website design, page content, documents, and application data stay separated and safe" : "Separated migration tracks across databases, schemas, application code, and content")
+                    : (exportViews.SecondaryViewHint ?? $"Secondary system diagram ({exportViews.SecondaryNodeCount} components)");
+
                 dbMigrationDiagram = SystemMapSvgRenderer.RenderView(
                     systemMap,
-                    "dbmigration",
-                    isExec ? "Content, Code & Data Migration Overview" : "Database & Multi-Environment Migration Flow",
-                    isExec ? "How website design, page content, documents, and application data stay separated and safe" : "Separated migration tracks across databases, schemas, application code, and content",
+                    exportViews.SecondaryViewKey!,
+                    secTitle,
+                    secSubtitle,
                     executiveMode: isExec);
             }
         }

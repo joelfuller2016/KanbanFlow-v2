@@ -148,6 +148,8 @@ public sealed class TaskSortOrderSqliteCompatibilityTests
             SortOrder INTEGER NOT NULL,
             CompletionOrder REAL NULL,
             StoryPoints INTEGER NULL,
+            SystemMapViewSlug TEXT NULL,
+            SystemMapNodeId TEXT NULL,
             CreatedAt TEXT NOT NULL,
             UpdatedAt TEXT NOT NULL,
             CompletedAt TEXT NULL
