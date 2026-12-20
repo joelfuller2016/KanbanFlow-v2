@@ -465,6 +465,9 @@ public sealed class MailAiTests
         public Task RemoveLinkAsync(int projectId, int linkId, string? actor, CancellationToken ct = default) =>
             inner.RemoveLinkAsync(projectId, linkId, actor, ct);
 
+        public Task UndoRejectionAsync(int projectId, int messageId, bool wholeConversation, string? actor, CancellationToken ct = default) =>
+            inner.UndoRejectionAsync(projectId, messageId, wholeConversation, actor, ct);
+
         public Task<MailLinkView> RejectAsync(int projectId, int? messageId, int? conversationId, string? actor, CancellationToken ct = default) =>
             inner.RejectAsync(projectId, messageId, conversationId, actor, ct);
     }

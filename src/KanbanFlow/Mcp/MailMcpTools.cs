@@ -78,7 +78,7 @@ public static class MailMcpTools
         [Description("Provider for a new account: Gmail (default), ImportOnly, Microsoft365 or Imap.")] string? provider = null,
         string? displayName = null,
         string? ownAddresses = null,
-        [Description("Gmail labels or folder names, comma separated; empty means all mail.")] string? labels = null,
+        [Description("Gmail labels or folder names, comma separated, matched in any case (a comma in a label's name is written as a space); empty means all mail.")] string? labels = null,
         [Description("Only mail sent on or after this date belongs to the project.")] DateTime? startDate = null,
         [Description("Addresses or @domains, comma separated; when set, only mail with a matching sender or recipient belongs to the project.")] string? participantFilter = null,
         [Description("Every email in this account belongs to this project.")] bool? allMailBelongsToProject = null,
@@ -134,7 +134,7 @@ public static class MailMcpTools
         [Description("Text to find in the subject, sender or snippet.")] string? query = null,
         DateTime? sentFrom = null, DateTime? sentTo = null,
         [Description("project (default) or all.")] string? scope = null,
-        [Description("verified, suggested, unlinked or rejected.")] string? linkState = null,
+        [Description("verified, suggested, unlinked or rejected (rejected lists the marked mail from all of the project's mail, whatever the scope).")] string? linkState = null,
         [Description("An address or @domain among the sender and recipients.")] string? participant = null,
         [Description("Only emails still waiting on a reply: the latest in their conversation, received, not a notice.")] bool? waitingOnReply = null,
         bool? hasAttachments = null,
@@ -185,7 +185,7 @@ public static class MailMcpTools
         Run(() => mail.ListTaskMessagesAsync(taskId, limit, cursor, cancellationToken));
 
     [McpServerTool(Name = "link_project_mail")]
-    [Description("Link an email (messageId) or a whole conversation (conversationId) to the project, or to one of its tasks (taskId) or features (featureId). state is Verified (default) or Suggested; a suggestion should carry evidence and a 0-1 confidence. Linking again updates the same link. Linking clears an earlier rejection.")]
+    [Description("Link an email (messageId) or a whole conversation (conversationId) to the project, or to one of its tasks (taskId) or features (featureId). state is Verified (default) or Suggested; a suggestion should carry evidence and a 0-1 confidence. Linking again updates the same link. A Verified link, or any link with source User, clears an earlier rejection; a suggestion from a rule, the thread, AI or a tie is refused on mail marked not this project.")]
     public static Task<MailLinkView> LinkProjectMail(IMailLinkService links, int projectId, int? messageId = null, int? conversationId = null,
         int? taskId = null, int? featureId = null,
         [Description("Verified (default) or Suggested.")] string? state = null,
@@ -211,7 +211,7 @@ public static class MailMcpTools
         });
 
     [McpServerTool(Name = "reject_project_mail")]
-    [Description("Mark an email (messageId) or a whole conversation (conversationId) as not belonging to the project: its links here are removed and no rule or suggestion brings it back until the rejection is removed.")]
+    [Description("Mark an email (messageId) or a whole conversation (conversationId) as not belonging to the project: its links here are removed (for a conversation, its emails' own links too) and no rule or suggestion brings it back until the rejection is removed.")]
     public static Task<MailLinkView> RejectProjectMail(IMailLinkService links, int projectId, int? messageId = null, int? conversationId = null,
         string? actor = null, CancellationToken cancellationToken = default) =>
         Run(() => links.RejectAsync(projectId, messageId, conversationId, Actor(actor), cancellationToken));

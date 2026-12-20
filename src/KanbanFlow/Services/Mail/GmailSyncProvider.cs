@@ -9,7 +9,7 @@ namespace KanbanFlow.Services.Mail;
 
 /// <summary>What one sync of an account did.</summary>
 public sealed record MailSyncOutcome(int Listed, int Downloaded, int AlreadyStored, int NoLongerAvailable, int Skipped, bool Incremental,
-    string? NewSyncState, string Summary);
+    string? NewSyncState, string Summary, int Failed = 0);
 
 /// <summary>
 /// The Gmail sync loop (KF-37), ported from job-email-tracker's durable Gmail sync: the first run
@@ -94,7 +94,7 @@ public sealed class GmailSyncProvider(
         }
         candidates ??= await ListAllAsync(api, query, ct);
 
-        int downloaded = 0, alreadyStored = 0, gone = 0, skipped = 0;
+        int downloaded = 0, alreadyStored = 0, gone = 0, skipped = 0, failed = 0;
         foreach (var candidate in candidates.DistinctBy(c => c.Id))
         {
             ct.ThrowIfCancellationRequested();
@@ -103,28 +103,38 @@ public sealed class GmailSyncProvider(
                 alreadyStored++;
                 continue;
             }
-            GmailRawMessage raw;
             try
             {
-                raw = await Request(() => api.GetRawMessageAsync(candidate.Id, ct), ct);
+                GmailRawMessage raw;
+                try
+                {
+                    raw = await Request(() => api.GetRawMessageAsync(candidate.Id, ct), ct);
+                }
+                catch (GmailApiException ex) when (ex.StatusCode == HttpStatusCode.NotFound)
+                {
+                    gone++; // Removed from Gmail after it was listed; nothing to keep.
+                    continue;
+                }
+                if (raw.LabelIds.Contains("DRAFT") || raw.LabelIds.Contains("SPAM")
+                    || (earliestStartDate is DateTime start && raw.InternalDateUtc is DateTime at && at < start))
+                {
+                    skipped++;
+                    continue;
+                }
+                var labelNames = raw.LabelIds.Select(id => labels.GetValueOrDefault(id, id)).ToList();
+                var webLink = raw.ThreadId is null ? null
+                    : $"https://mail.google.com/mail/u/?authuser={Uri.EscapeDataString(account.Address)}#all/{Uri.EscapeDataString(raw.ThreadId)}";
+                await importer.ImportAsync(new MailImportRequest(account.Id, raw.Raw, raw.Id, raw.ThreadId, labelNames, webLink, raw.InternalDateUtc), ct);
+                known.Add(raw.Id);
+                downloaded++;
             }
-            catch (GmailApiException ex) when (ex.StatusCode == HttpStatusCode.NotFound)
+            catch (Exception ex) when (IsThisEmailsFailure(ex))
             {
-                gone++; // Removed from Gmail after it was listed; nothing to keep.
-                continue;
+                // One email Gmail refuses to give, or that cannot be read, must not hold up the rest: it is counted and
+                // logged, and the checkpoint still moves past it. A failure of the account or of Gmail stops the run.
+                failed++;
+                logger.LogWarning(ex, "[mail] Gmail message {MessageId} of {Address} could not be stored.", candidate.Id, account.Address);
             }
-            if (raw.LabelIds.Contains("DRAFT") || raw.LabelIds.Contains("SPAM")
-                || (earliestStartDate is DateTime start && raw.InternalDateUtc is DateTime at && at < start))
-            {
-                skipped++;
-                continue;
-            }
-            var labelNames = raw.LabelIds.Select(id => labels.GetValueOrDefault(id, id)).ToList();
-            var webLink = raw.ThreadId is null ? null
-                : $"https://mail.google.com/mail/u/?authuser={Uri.EscapeDataString(account.Address)}#all/{Uri.EscapeDataString(raw.ThreadId)}";
-            await importer.ImportAsync(new MailImportRequest(account.Id, raw.Raw, raw.Id, raw.ThreadId, labelNames, webLink, raw.InternalDateUtc), ct);
-            known.Add(raw.Id);
-            downloaded++;
         }
 
         // Labels added or removed on mail stored before this run (KF-37 review): binding label rules read
@@ -140,8 +150,9 @@ public sealed class GmailSyncProvider(
         var summary = $"{(incremental ? "Checked new mail" : "Listed all mail")}: {downloaded} downloaded, {alreadyStored} already stored"
             + (gone > 0 ? $", {gone} removed from Gmail during sync" : "")
             + (skipped > 0 ? $", {skipped} drafts, spam or before the start date skipped" : "")
+            + (failed > 0 ? $", {failed} could not be stored (Gmail refused them or they could not be read)" : "")
             + (relabeled > 0 ? $", labels changed on {relabeled}" : "") + ".";
-        return new MailSyncOutcome(candidates.Count, downloaded, alreadyStored, gone, skipped, incremental, newState, summary);
+        return new MailSyncOutcome(candidates.Count, downloaded, alreadyStored, gone, skipped, incremental, newState, summary, failed);
     }
 
     private async Task<List<GmailMessageRef>> ListAllAsync(GmailApiClient api, string query, CancellationToken ct)
@@ -180,6 +191,15 @@ public sealed class GmailSyncProvider(
         } while (page is not null);
         return (messages, labelChanges, next ?? historyId);
     }
+
+    /// <summary>
+    /// A failure that belongs to one email: Gmail refused that message (HTTP 400) or gave no content for it, or its
+    /// content could not be read or stored as an email. Sign-in, rate limits, outages and storage errors are the
+    /// account's or the server's.
+    /// </summary>
+    private static bool IsThisEmailsFailure(Exception ex) =>
+        ex is ValidationException or FormatException or ArgumentException
+        || ex is GmailApiException { StatusCode: HttpStatusCode.BadRequest } or GmailApiException { Reason: "emptyRaw" };
 
     private Task<T> Request<T>(Func<Task<T>> call, CancellationToken ct) =>
         _policy.ExecuteAsync(call, wait => logger.LogInformation("[mail] Gmail limited requests; retrying in {Delay}.", wait), ct);

@@ -338,15 +338,24 @@ public sealed class MailAccountService(IDbContextFactory<AppDbContext> dbFactory
     public async Task<ProjectMailBindingView> EnsureBindingForImportAsync(int projectId, string address, string? actor, CancellationToken ct = default)
     {
         var normalized = MailAddressing.NormalizeAddress(address);
-        await using (var db = await dbFactory.CreateDbContextAsync(ct))
-        {
-            await EnsureProjectAsync(db, projectId, ct);
-            var existing = await db.ProjectMailAccounts.AsNoTracking().Include(b => b.MailAccount)
-                .FirstOrDefaultAsync(b => b.ProjectId == projectId && b.MailAccount.Address == normalized, ct);
-            if (existing is not null) return (await ToBindingViewsAsync(db, [existing], ct))[0];
-        }
-        return await AddBindingAsync(projectId, new MailBindingInput(Address: normalized, Provider: nameof(MailProvider.ImportOnly),
-            AllMailBelongsToProject: true), actor, ct);
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        await EnsureProjectAsync(db, projectId, ct);
+        var existing = await db.ProjectMailAccounts.AsNoTracking().Include(b => b.MailAccount)
+            .FirstOrDefaultAsync(b => b.ProjectId == projectId && b.MailAccount.Address == normalized, ct);
+        if (existing is not null) return (await ToBindingViewsAsync(db, [existing], ct))[0];
+        // Only a new import-only mailbox is connected here, with all its mail in the project. An account that exists
+        // already (one that syncs, or one other projects import into) keeps its own rules: connecting it here with all
+        // its mail would bring that whole mailbox into this project.
+        if (await db.MailAccounts.AnyAsync(a => a.Address == normalized, ct))
+            throw new ValidationException($"{normalized} is already a mail account here. Connect it to this project under Email accounts, "
+                + "with the labels or people whose mail belongs to it, then import the files.");
+        var account = await CreateAccountCoreAsync(db, normalized, nameof(MailProvider.ImportOnly), null, null, ct);
+        var binding = new ProjectMailAccount { ProjectId = projectId, MailAccount = account, AllMailBelongsToProject = true, SyncEnabled = true };
+        db.ProjectMailAccounts.Add(binding);
+        await db.SaveChangesWithAuditAsync(actor, ct);
+        await transaction.CommitAsync(ct);
+        return (await ToBindingViewsAsync(db, [binding], ct))[0];
     }
 
     private static async Task<MailAccount> CreateAccountCoreAsync(AppDbContext db, string address, string? provider, string? displayName,

@@ -26,7 +26,9 @@ public interface IMailLinkService
 {
     /// <summary>
     /// Creates or updates the link between one email or conversation and the project (or a feature or
-    /// task in it). Linking clears an earlier "not this project" on the same email or conversation.
+    /// task in it). A verified link, or any link a person makes (source User), clears an earlier "not this
+    /// project" on the same email or conversation. A suggestion from a rule, the thread, AI or a tie never
+    /// does: on mail marked "not this project" it is refused.
     /// </summary>
     Task<MailLinkView> SetLinkAsync(int projectId, MailLinkInput input, string? actor, CancellationToken ct = default);
 
@@ -49,8 +51,18 @@ public interface IMailLinkService
     /// <summary>Removes one link. A removed rejection lets rules and suggestions apply again.</summary>
     Task RemoveLinkAsync(int projectId, int linkId, string? actor, CancellationToken ct = default);
 
-    /// <summary>"Not this project": removes the email's or conversation's links here and records a rejection.</summary>
+    /// <summary>
+    /// "Not this project": removes the email's or conversation's links here and records a rejection. Rejecting a
+    /// conversation also removes the links its emails have here, apart from a mark on a single email.
+    /// </summary>
     Task<MailLinkView> RejectAsync(int projectId, int? messageId, int? conversationId, string? actor, CancellationToken ct = default);
+
+    /// <summary>
+    /// Undoes "not this project" for one email: its own mark goes, and a mark on its whole conversation becomes
+    /// one on each of the conversation's other emails, so only this email comes back. With
+    /// <paramref name="wholeConversation"/>, every mark on the conversation and on its emails goes instead.
+    /// </summary>
+    Task UndoRejectionAsync(int projectId, int messageId, bool wholeConversation, string? actor, CancellationToken ct = default);
 }
 
 /// <summary>Email links (KF-38). Every change goes through the audited save boundary, so it shows in the project and task history.</summary>
@@ -69,6 +81,9 @@ public sealed class MailLinkService(IDbContextFactory<AppDbContext> dbFactory, T
         if (state == MailLinkState.Rejected)
             throw new ValidationException("Use the reject operation to mark mail as not belonging to the project.");
         var source = ParseSource(input.Source);
+        // Only a verified link, or one a person makes, overrides "not this project". A suggestion from a rule, the
+        // thread, AI or a tie never brings rejected mail back.
+        var overridesRejection = state == MailLinkState.Verified || source == MailLinkSource.User;
         if (input.Confidence is double confidence && (confidence < 0 || confidence > 1 || double.IsNaN(confidence)))
             throw new ValidationException("confidence is between 0 and 1.");
         var evidence = NormalizeEvidence(input.Evidence);
@@ -86,10 +101,14 @@ public sealed class MailLinkService(IDbContextFactory<AppDbContext> dbFactory, T
         // one link instead of each adding its own.
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         if (keepDecisions && await HasDecisionAsync(db, projectId, input, ct)) return null;
-        await OverrideRejectionsAsync(db, projectId, input.MessageId, input.ConversationId, now, ct);
+        if (!overridesRejection && await IsRejectedAsync(db, projectId, input.MessageId, input.ConversationId, ct))
+            throw new ValidationException((input.MessageId is int rejected ? $"Email {rejected} or its conversation is" : $"Conversation {input.ConversationId} is")
+                + " marked not this project's mail, and only a verified link, or one a person makes, changes that.");
+        if (overridesRejection)
+            await OverrideRejectionsAsync(db, projectId, input.MessageId, input.ConversationId, now, ct);
         var sameTarget = await db.MailLinks.Where(l => l.ProjectId == projectId
             && l.MailMessageId == input.MessageId && l.MailConversationId == input.ConversationId).ToListAsync(ct);
-        // Linking overrides an earlier "not this project" on the same email or conversation.
+        // Linking overrides an earlier "not this project" on the same email or conversation (a suggestion was refused above).
         db.MailLinks.RemoveRange(sameTarget.Where(l => l.State == MailLinkState.Rejected));
         var link = sameTarget.FirstOrDefault(l => l.State != MailLinkState.Rejected && l.TaskItemId == input.TaskId && l.FeatureId == input.FeatureId);
         if (link is null)
@@ -178,6 +197,13 @@ public sealed class MailLinkService(IDbContextFactory<AppDbContext> dbFactory, T
             && l.MailMessageId == messageId && l.MailConversationId == conversationId).ToListAsync(ct);
         var rejection = sameTarget.FirstOrDefault(l => l.State == MailLinkState.Rejected);
         db.MailLinks.RemoveRange(sameTarget.Where(l => l != rejection));
+        if (conversationId is int conversation)
+        {
+            // The conversation's emails take their own links here with it, as reject_project_mail says. A mark on a
+            // single email stays, so undoing the conversation's mark leaves that email marked.
+            db.MailLinks.RemoveRange(await db.MailLinks.Where(l => l.ProjectId == projectId && l.State != MailLinkState.Rejected
+                && l.MailMessageId != null && l.MailMessage!.ConversationId == conversation).ToListAsync(ct));
+        }
         if (rejection is null)
         {
             rejection = new MailLink
@@ -195,6 +221,40 @@ public sealed class MailLinkService(IDbContextFactory<AppDbContext> dbFactory, T
         await db.SaveChangesWithAuditAsync(actor, ct);
         await transaction.CommitAsync(ct);
         return (await ToViewsAsync(db, [rejection], ct))[0];
+    }
+
+    public async Task UndoRejectionAsync(int projectId, int messageId, bool wholeConversation, string? actor, CancellationToken ct = default)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        await ValidateTargetAsync(db, projectId, messageId, null, ct);
+        var now = time.GetUtcNow().UtcDateTime;
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        var conversation = await db.MailMessages.Where(m => m.Id == messageId).Select(m => m.ConversationId).FirstOrDefaultAsync(ct);
+        if (wholeConversation && conversation is int whole)
+        {
+            db.MailLinks.RemoveRange(await db.MailLinks.Where(l => l.ProjectId == projectId && l.State == MailLinkState.Rejected
+                && (l.MailConversationId == whole || (l.MailMessageId != null && l.MailMessage!.ConversationId == whole))).ToListAsync(ct));
+        }
+        else
+        {
+            // A mark on the whole conversation becomes one on each of its other emails; then this email's own mark goes.
+            await OverrideRejectionsAsync(db, projectId, messageId, null, now, ct);
+            db.MailLinks.RemoveRange(await db.MailLinks.Where(l => l.ProjectId == projectId && l.State == MailLinkState.Rejected
+                && l.MailMessageId == messageId).ToListAsync(ct));
+        }
+        await db.SaveChangesWithAuditAsync(actor, ct);
+        await transaction.CommitAsync(ct);
+    }
+
+    /// <summary>The email, or its conversation (or, for a conversation, the conversation itself), is marked "not this project".</summary>
+    private static async Task<bool> IsRejectedAsync(AppDbContext db, int projectId, int? messageId, int? conversationId, CancellationToken ct)
+    {
+        var conversation = messageId is int message
+            ? await db.MailMessages.Where(m => m.Id == message).Select(m => m.ConversationId).FirstOrDefaultAsync(ct)
+            : conversationId;
+        return await db.MailLinks.AnyAsync(l => l.ProjectId == projectId && l.State == MailLinkState.Rejected
+            && ((messageId != null && l.MailMessageId == messageId)
+                || (conversation != null && l.MailMessageId == null && l.MailConversationId == conversation)), ct);
     }
 
     /// <summary>

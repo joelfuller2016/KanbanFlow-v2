@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.Text;
 using KanbanFlow.Data;
 using KanbanFlow.Models.Mail;
 using KanbanFlow.Services;
@@ -173,6 +174,30 @@ public sealed class MailAccountAndQueryTests
         await Assert.ThrowsAsync<ProjectNotFoundException>(() => kit.Accounts.AddBindingAsync(project + 100, new MailBindingInput(Address: Me), "test"));
         await Assert.ThrowsAsync<ValidationException>(() => kit.Accounts.AddBindingAsync(project, new MailBindingInput(Address: "x@example.com",
             ParticipantFilter: "nodot"), "test"));
+    }
+
+    [Fact]
+    public async Task LabelRules_MatchInAnyCase_AndReadACommaInALabelsNameAsASpace()
+    {
+        using var kit = new MailTestKit();
+        var project = await kit.CreateProjectAsync();
+        var inbox = await kit.CreateAccountAsync("inbox@example.com");
+        var client = await kit.CreateAccountAsync("client@example.com");
+        await kit.AddBindingAsync(project, inbox, labels: "Inbox");
+        await kit.AddBindingAsync(project, client, labels: "Client Acme");
+        var fromInbox = (await kit.ImportAsync(inbox, SampleMail.Build("jordan.ellis@example.edu", "inbox@example.com", "In the inbox"),
+            labels: ["INBOX"])).MessageId;
+        var fromClient = (await kit.ImportAsync(client, SampleMail.Build("pat@acme.example", "client@example.com", "Acme"),
+            labels: ["Client, Acme"])).MessageId;
+        var otherLabel = (await kit.ImportAsync(client, SampleMail.Build("pat@acme.example", "client@example.com", "Elsewhere",
+            date: SampleMail.BaseDate.AddHours(1)), labels: ["Client"])).MessageId;
+
+        var page = await kit.Queries.ListProjectMessagesAsync(project, new MailMessageQuery(Limit: 200));
+
+        Assert.Equal(new[] { fromInbox, fromClient }.Order(), page.Items.Select(m => m.Id).Order());
+        Assert.DoesNotContain(otherLabel, page.Items.Select(m => m.Id));
+        await using var db = kit.Db.CreateDbContext();
+        Assert.Equal(",Client Acme,", (await db.MailMessageSources.SingleAsync(s => s.MailMessageId == fromClient)).Labels);
     }
 
     [Fact]
@@ -379,5 +404,23 @@ public sealed class MailAccountAndQueryTests
         Assert.Equal("attachment", MailStorage.SafeFileName("..."));
         Assert.EndsWith(".docx", MailStorage.SafeFileName(new string('x', 300) + ".docx"));
         Assert.True(MailStorage.SafeFileName(new string('x', 300) + ".docx").Length <= 120);
+    }
+
+    [Fact]
+    public void SafeFileName_HoldsANameOfMultiByteCharactersToTheBytesLinuxAllows_AndNeverSplitsACharacter()
+    {
+        // 80 CJK characters (U+65E5, three bytes each in UTF-8) are under 120 characters but 240 bytes: with the
+        // write's temporary suffix (a dot, 32 hex digits and ".tmp") the name would pass the 255 bytes Linux allows.
+        var cjk = MailStorage.SafeFileName(new string('\u65E5', 80) + ".pdf");
+        Assert.EndsWith(".pdf", cjk);
+        Assert.True(Encoding.UTF8.GetByteCount(cjk) <= 150, cjk);
+        Assert.True(Encoding.UTF8.GetByteCount("99-" + cjk + "." + Guid.NewGuid().ToString("N") + ".tmp") <= 255);
+        // A character outside the basic plane (U+20000) is two UTF-16 units and four bytes; the cut keeps it whole.
+        var wide = MailStorage.SafeFileName(string.Concat(Enumerable.Repeat("\U00020000", 100)) + ".txt");
+        Assert.EndsWith(".txt", wide);
+        Assert.True(Encoding.UTF8.GetByteCount(wide) <= 150, wide);
+        Assert.Equal(wide, Encoding.UTF8.GetString(Encoding.UTF8.GetBytes(wide)));
+        // A Latin name keeps the 120-character limit.
+        Assert.Equal(120, MailStorage.SafeFileName(new string('x', 300) + ".docx").Length);
     }
 }

@@ -312,10 +312,12 @@ Select **Comms** in the project's left rail, or the **Communication** tab (`?vie
 - **Linking**
   - **Add to project** or **Verify** links the email. With **Apply to the whole conversation** switched on, the link covers the conversation and its later replies.
   - **Link to task** links it to one of the project's tasks.
-  - **Demote to suggested** and **Not this project** do what they say, and **Undo** reverses a rejection.
+  - **Demote to suggested** and **Not this project** do what they say. **Not this project** on a whole conversation also removes the links its emails had in the project.
+  - **Undo** reverses a rejection for this email only. With **Apply to the whole conversation** switched on, it reverses it for the whole conversation.
   - The latest choice wins between an email and its conversation. Linking one email of a conversation marked **Not this project** brings back only that email; the rest stays marked. Linking a whole conversation clears the mark on any of its emails.
+  - A suggestion from AI, a rule, the thread or a tie never brings back mail marked **Not this project**. Only verifying it, or linking it yourself, does.
   - Every change is saved to the project's and the task's history.
-- **Filters:** kind, sent or received, account, link state (in All mail), waiting on a reply, with attachments, people (the addresses that appear most), and search over the subject, sender and text.
+- **Filters:** kind, sent or received, account, link state (in All mail; **not this project** lists the marked mail from either list), waiting on a reply, with attachments, people (the addresses that appear most in the newest 2,000 emails), and search over the subject, sender and text.
 - **In the task panel:** the **Communication** section lists the task's linked emails, newest first, with their number. **Show more** loads older ones. Each one opens in this view.
 
 ---
