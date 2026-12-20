@@ -129,6 +129,7 @@ public sealed class MailAccountService(IDbContextFactory<AppDbContext> dbFactory
             ownChanged = normalized != account.OwnAddresses;
             account.OwnAddresses = normalized;
         }
+        var aiSwitchedOff = update.AiReadingEnabled == false && account.AiReadingEnabled;
         if (update.AiReadingEnabled is bool aiReading)
             account.AiReadingEnabled = aiReading;
         account.UpdatedAt = DateTime.UtcNow;
@@ -140,6 +141,25 @@ public sealed class MailAccountService(IDbContextFactory<AppDbContext> dbFactory
             {
                 var direction = source.MailMessage.FromAddress is { } from && own.Contains(from) ? MailDirection.Outbound : MailDirection.Inbound;
                 if (source.Direction != direction) source.Direction = direction;
+            }
+        }
+        if (aiSwitchedOff)
+        {
+            // A conversation summary written before may carry this account's mail. It is cleared and written again from
+            // the mail AI may still read, so it never reaches the model again through a later reading.
+            var now = DateTime.UtcNow;
+            var conversations = db.MailMessageSources.Where(s => s.MailAccountId == accountId && s.MailMessage.ConversationId != null)
+                .Select(s => s.MailMessage.ConversationId!.Value);
+            foreach (var summary in await db.MailInsights.Where(i => i.MailConversationId != null && conversations.Contains(i.MailConversationId.Value))
+                .ToListAsync(ct))
+            {
+                summary.Status = MailInsightStatus.Pending;
+                summary.Summary = null;
+                summary.ResultJson = null;
+                summary.InputHash = null;
+                summary.Attempts = 0;
+                summary.NextAttemptAt = now;
+                summary.UpdatedAt = now;
             }
         }
         await db.SaveChangesWithAuditAsync(actor, ct);

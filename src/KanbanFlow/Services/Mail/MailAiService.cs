@@ -73,6 +73,9 @@ public interface IMailAiService
     Task<MailInsightView?> GetMessageInsightAsync(int messageId, CancellationToken ct = default);
     Task<MailInsightView?> GetConversationInsightAsync(int conversationId, CancellationToken ct = default);
 
+    /// <summary>Whether AI may read the email: an account with AI reading on holds it.</summary>
+    Task<bool> CanReadMessageAsync(int messageId, CancellationToken ct = default);
+
     /// <summary>Reads one email now (and refreshes its conversation summary). With <paramref name="force"/>, reads it again even if nothing changed.</summary>
     Task<MailInsightView> ReadMessageAsync(int messageId, bool force, CancellationToken ct = default);
 
@@ -161,6 +164,12 @@ public sealed class MailAiService(
         return new MailAiPromptView(next.Version, next.Text, next.Actor, next.CreatedAt);
     }
 
+    public async Task<bool> CanReadMessageAsync(int messageId, CancellationToken ct = default)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        return await db.MailMessages.AnyAsync(m => m.Id == messageId && m.Sources.Any(s => s.MailAccount.AiReadingEnabled), ct);
+    }
+
     public async Task<MailInsightView?> GetMessageInsightAsync(int messageId, CancellationToken ct = default)
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct);
@@ -214,7 +223,13 @@ public sealed class MailAiService(
             if (insight.Status == nameof(MailInsightStatus.Done))
             {
                 read++;
-                if (insight.ConversationIdOfMessage is int conversation) conversations.Add(conversation);
+                if (insight.ConversationIdOfMessage is int conversation)
+                {
+                    conversations.Add(conversation);
+                    // Saved now, so the summary is not lost if the pass stops (a shutdown, a cancel) before the summaries
+                    // run: a later pass finds it due. Written at the end of this pass, it is cleared again.
+                    await PostponeSummariesAsync([conversation], conversations, ct);
+                }
             }
             else failed++;
             if (providerDown)
@@ -358,7 +373,7 @@ public sealed class MailAiService(
         var summary = ok ? JsonSerializer.Deserialize<MailAiConversationResult>(json!, Json)! : null;
         if (summary is not null)
             summary = summary with { OpenQuestions = summary.OpenQuestions ?? [], Decisions = summary.Decisions ?? [] };
-        Record(insight, version, model, inputHash, ok, summary is null ? null : JsonSerializer.Serialize(summary, Json), summary?.Summary, error);
+        Record(insight, version, model, inputHash, ok, summary is null ? null : JsonSerializer.Serialize(summary, Json), summary?.Summary, error, providerDown);
         if (!await TrySaveAsync(db, isNew, ct))
             return (ToView(await StoredInsightAsync(i => i.MailConversationId == conversationId, ct)), providerDown);
         return (ToView(insight), providerDown);
@@ -370,7 +385,8 @@ public sealed class MailAiService(
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var message = await db.MailMessages.AsNoTracking().Include(m => m.Sources).ThenInclude(s => s.MailAccount)
             .FirstOrDefaultAsync(m => m.Id == messageId, ct) ?? throw new MailMessageNotFoundException(messageId);
-        if (!force && !message.Sources.Any(s => s.MailAccount.AiReadingEnabled))
+        // The off switch keeps an account's mail away from the model, a read asked for by hand included.
+        if (!message.Sources.Any(s => s.MailAccount.AiReadingEnabled))
             throw new ValidationException("AI reading is switched off for every account that holds this email.");
         var prompt = await CurrentPromptAsync(db, ct);
         var candidates = await CandidatesAsync(db, message, ct);
@@ -397,7 +413,7 @@ public sealed class MailAiService(
 
         var (ok, json, model, error, providerDown) = await CompleteJsonAsync(prompt.Text, input, r => Validate(r, candidates), ct);
         MailAiResult? result = ok ? Normalize(JsonSerializer.Deserialize<MailAiResult>(json!, Json)!) : null;
-        Record(insight, prompt.Version, model, hash, ok, result is null ? null : JsonSerializer.Serialize(result, Json), result?.Summary, error);
+        Record(insight, prompt.Version, model, hash, ok, result is null ? null : JsonSerializer.Serialize(result, Json), result?.Summary, error, providerDown);
         if (!await TrySaveAsync(db, isNew, ct))
             return (ToView(await StoredInsightAsync(i => i.MailMessageId == messageId, ct)) with { ConversationIdOfMessage = message.ConversationId }, providerDown);
 
@@ -443,7 +459,8 @@ public sealed class MailAiService(
         return await db.MailInsights.AsNoTracking().FirstAsync(which, ct);
     }
 
-    private void Record(MailInsight insight, int version, string? model, string hash, bool ok, string? json, string? summary, string? error)
+    private void Record(MailInsight insight, int version, string? model, string hash, bool ok, string? json, string? summary, string? error,
+        bool providerDown = false)
     {
         var now = time.GetUtcNow().UtcDateTime;
         insight.PromptVersion = version;
@@ -454,7 +471,7 @@ public sealed class MailAiService(
         {
             insight.Status = MailInsightStatus.Done;
             insight.ResultJson = json;
-            insight.Summary = Trim(summary, 2000);
+            insight.Summary = summary;
             insight.Error = null;
             insight.Attempts = 0;
             insight.NextAttemptAt = null;
@@ -462,9 +479,18 @@ public sealed class MailAiService(
         else
         {
             insight.Status = MailInsightStatus.Failed;
-            insight.Error = Trim(error, 1000);
-            insight.Attempts++;
-            insight.NextAttemptAt = now + options.RetryDelay * insight.Attempts;
+            insight.Error = error;
+            if (providerDown)
+            {
+                // An unreachable model says nothing about this input: no attempt is used up, and the next pass, which
+                // the background job holds back while the model stays down, tries it again.
+                insight.NextAttemptAt = now;
+            }
+            else
+            {
+                insight.Attempts++;
+                insight.NextAttemptAt = now + options.RetryDelay * insight.Attempts;
+            }
         }
     }
 
@@ -545,7 +571,8 @@ public sealed class MailAiService(
         try
         {
             var result = JsonSerializer.Deserialize<MailAiConversationResult>(json, Json);
-            return result is null || string.IsNullOrWhiteSpace(result.Summary) ? "\"summary\" is missing." : null;
+            if (result is null || string.IsNullOrWhiteSpace(result.Summary)) return "\"summary\" is missing.";
+            return result.Summary.Length > 2000 ? "\"summary\" is longer than 2000 characters." : null;
         }
         catch (JsonException ex)
         {
@@ -558,7 +585,8 @@ public sealed class MailAiService(
     /// <summary>The projects whose accounts hold the email, with their open tasks, offered to the model.</summary>
     private static async Task<Candidates> CandidatesAsync(AppDbContext db, MailMessage message, CancellationToken ct)
     {
-        var accountIds = message.Sources.Select(s => s.MailAccountId).ToList();
+        // Only the projects of accounts with AI reading on are offered: an account switched off keeps its projects away too.
+        var accountIds = message.Sources.Where(s => s.MailAccount.AiReadingEnabled).Select(s => s.MailAccountId).ToList();
         var projects = await db.ProjectMailAccounts.AsNoTracking().Where(b => accountIds.Contains(b.MailAccountId))
             .Select(b => new { b.Project.Id, b.Project.Name, b.Project.Description }).Distinct().ToListAsync(ct);
         var projectIds = projects.Select(p => p.Id).ToList();

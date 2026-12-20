@@ -318,7 +318,7 @@ KanbanFlow reads each new email with the configured AI model (KF-40), through th
   - Each email is read once per version of the instructions.
   - **AI reading instructions** (at the bottom of the Communication view's filters) edits the instructions. Saving makes a new version, and mail from the last 30 days is read again with it.
 - **Switching it off**
-  - **AI reading: on/off** on an account in Project Settings keeps that account's mail away from the model.
+  - **AI reading: on/off** on an account in Project Settings keeps that account's mail away from the model, **Read again** included: for mail only such accounts hold, the reader says AI reading is off. The account's projects are no longer offered to the model, and conversation summaries that may hold its mail are written again without it.
   - `Mail:AiReadingEnabled=false` turns off the background reading.
-- **When the model is unreachable,** an email shows **AI reading did not finish** with the reason. The background job retries three times, waiting longer each time, and pauses five minutes while the model stays unreachable.
+- **When the model is unreachable,** an email shows **AI reading did not finish** with the reason. The background job pauses five minutes and tries again, for as long as the model stays unreachable; an outage uses up none of an email's tries. A reply that does not fit is tried three times, waiting 10 and then 20 minutes.
   - Conversation summaries it could not write wait for the next pass, and a new email in a conversation gives its summary three more tries.
