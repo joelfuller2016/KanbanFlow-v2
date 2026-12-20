@@ -17,4 +17,5 @@ public sealed class ProjectTieNotFoundException(int projectId, int tieId) : Exce
 }
 
 /// <summary>A match of the stored mail is already running; the caller should wait and try again.</summary>
-public sealed class MailDirectoryBusyException() : Exception("Matching of the stored mail is already running. Try again when it finishes.");
+public sealed class MailDirectoryBusyException(string message = "Matching of the stored mail is already running. Try again when it finishes.")
+    : Exception(message);
