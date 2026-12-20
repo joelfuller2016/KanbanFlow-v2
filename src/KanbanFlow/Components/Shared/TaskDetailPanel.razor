@@ -168,7 +168,7 @@
                                     class="badge border-0 @(HasIncompleteBlockers ? "text-bg-danger" : "text-bg-secondary")"
                                     data-testid="task-detail-blockers-pill"
                                     title="Show dependency blockers"
-                                    @onclick="() => detailsExpanded = true">
+                                    @onclick="ExpandDetailsAsync">
                                 @(HasIncompleteBlockers ? $"Blocked ({IncompleteBlockerCount})" : $"Deps ({Task.Dependencies.Count})")
                             </button>
                         }
@@ -2152,15 +2152,13 @@
             : "is-warn";
     }
 
-    private Task OnReadinessPillClickAsync(string key)
+    private async Task OnReadinessPillClickAsync(string key)
     {
+        _pendingFocusTarget = key;
         if (key == "effort")
-            detailsExpanded = true;
+            await ExpandDetailsAsync();
         else if (key == "acceptance_criteria")
             criteriaExpanded = true;
-
-        _pendingFocusTarget = key;
-        return System.Threading.Tasks.Task.CompletedTask;
     }
 
     /// <summary>
@@ -2355,6 +2353,17 @@
         {
             await EnsureStudioCatalogLoadedAsync();
         }
+    }
+
+    /// <summary>
+    /// Opens Details from a pill (Blocked/Deps, Effort) and loads the System Map catalog that the
+    /// node dropdown in Details needs, as <see cref="ToggleDetailsAsync"/> does. Setting the flag
+    /// alone left the dropdown empty until some unrelated re-render loaded it.
+    /// </summary>
+    private async Task ExpandDetailsAsync()
+    {
+        detailsExpanded = true;
+        await EnsureStudioCatalogLoadedAsync();
     }
 
     private async Task EnsureStudioCatalogLoadedAsync()

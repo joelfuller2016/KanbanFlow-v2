@@ -674,6 +674,61 @@ public sealed class SystemMapIntegrationTests
     }
 
     [Fact]
+    public async Task OpeningDetailsFromThePills_LoadsTheNodeCatalog()
+    {
+        // Details opens from its toggle, the Blocked/Deps pill and the Effort readiness pill. Each must
+        // load the System Map node catalog, or the node dropdown stays empty until an unrelated re-render.
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
+        builder.Logging.ClearProviders();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        await using var studio = builder.Build();
+        studio.MapGet("/api/systems/{slug}/bundle", (string slug) => new
+        {
+            slug,
+            title = "Pill Bundle",
+            defaultViewSlug = "arch",
+            views = new Dictionary<string, object>
+            {
+                ["arch"] = new
+                {
+                    id = "arch",
+                    title = "Architecture",
+                    nodes = new[] { new { id = "gw-node", zone = "edge", title = "Gateway", sub = "Envoy", type = "Proxy", status = "Live" } }
+                }
+            }
+        });
+        await studio.StartAsync();
+        var project = new Project { Id = 52, Name = "Pill Project", SystemMapStudioUrl = studio.Urls.Single(), SystemMapSlug = "pill-sys" };
+
+        var openers = new (string Name, Func<TaskDetailPanel, Task> Open)[]
+        {
+            ("Blocked/Deps pill", panel => InvokePrivateAsync(panel, "ExpandDetailsAsync")),
+            ("Effort readiness pill", panel => (Task)typeof(TaskDetailPanel)
+                .GetMethod("OnReadinessPillClickAsync", PrivateMembers)!.Invoke(panel, ["effort"])!)
+        };
+        foreach (var (name, open) in openers)
+        {
+            await using var panel = new TaskDetailPanel();
+            typeof(TaskDetailPanel).GetProperty("MapLoader", PrivateMembers)!
+                .SetValue(panel, new SystemMapLoader(httpClientFactory: new StubHttpClientFactory()));
+            typeof(TaskDetailPanel).GetProperty("Configuration", PrivateMembers)!
+                .SetValue(panel, new ConfigurationBuilder().Build());
+            ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                [nameof(TaskDetailPanel.Task)] = new TaskItem { Id = 7, Name = "Blocked task" },
+                [nameof(TaskDetailPanel.Project)] = project
+            }).SetParameterProperties(panel);
+
+            await open(panel);
+
+            Assert.True(GetField<bool>(panel, "detailsExpanded"), name);
+            var catalog = GetField<StudioCatalogResult?>(panel, "studioCatalog");
+            Assert.True(catalog is { Success: true }, $"{name}: the node catalog was not loaded");
+            Assert.Equal("gw-node", Assert.Single(catalog!.Nodes).NodeId);
+        }
+    }
+
+    [Fact]
     public async Task LoadNodeCatalogAsync_ResolvesViewsDictionaryAndManagedUploadFallback()
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
