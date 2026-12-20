@@ -46,6 +46,26 @@ public sealed class MailImportServiceTests
     }
 
     [Fact]
+    public async Task Import_KeepsAnAttachmentsWholeName_AndGivesOnlyTheFileOnDiskASafeName()
+    {
+        using var kit = new MailTestKit();
+        var account = await kit.CreateAccountAsync(Me);
+        var name = "Admissions portal: transcript upload step requirements and acceptance notes for the January release, with registrar and finance sign-off?.pdf";
+        Assert.True(name.Length > 120);
+        var raw = SampleMail.Build("jordan.ellis@example.edu", Me, "Long name", attachments: [(name, "application/pdf", Encoding.ASCII.GetBytes("%PDF-1.4"))]);
+
+        await kit.ImportAsync(account, raw);
+
+        await using var db = kit.Db.CreateDbContext();
+        var attachment = await db.MailAttachments.SingleAsync();
+        Assert.Equal(name, attachment.FileName);
+        var onDisk = Path.GetFileName(attachment.StoredPath);
+        Assert.True(onDisk.Length <= "0-".Length + 120, onDisk);
+        Assert.DoesNotContain(':', onDisk);
+        Assert.True(File.Exists(kit.Storage.Resolve(attachment.StoredPath)));
+    }
+
+    [Fact]
     public async Task Import_StoresTheSameEmailOnceWhenTwoAccountsHoldIt()
     {
         using var kit = new MailTestKit();

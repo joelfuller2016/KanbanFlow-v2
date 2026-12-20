@@ -251,7 +251,7 @@ public sealed class MailImportService(
             var attachment = parsed.Attachments[i];
             message.Attachments.Add(new MailAttachment
             {
-                FileName = MailStorage.SafeFileName(attachment.FileName),
+                FileName = MailStorage.AttachmentName(attachment.FileName),
                 ContentType = attachment.ContentType,
                 Size = attachment.Content.LongLength,
                 ContentId = attachment.ContentId,

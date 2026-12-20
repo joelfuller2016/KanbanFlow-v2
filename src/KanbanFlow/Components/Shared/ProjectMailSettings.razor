@@ -66,7 +66,7 @@
                                     <span>@account.LastSyncSummary</span>
                                 }
                             }
-                            else
+                            else if (account.Provider != nameof(MailProvider.ImportOnly))
                             {
                                 <span>Not synced yet.</span>
                             }
@@ -127,6 +127,12 @@
                                             disabled="@(busy || MailSync.IsRunning(account.Id))" @onclick="() => SyncNowAsync(account)">
                                         @(syncingId == account.Id ? "Syncing..." : "Sync now")
                                     </button>
+                                    @* A saved sign-in Google later refuses ("Reconnect it in Project Settings") is replaced here. *@
+                                    @if (GoogleOptions.IsConfigured)
+                                    {
+                                        <a class="btn btn-sm btn-outline-secondary" data-testid="project-mail-reconnect-google"
+                                           href="@ConnectUrl(account.Id)">Reconnect Google</a>
+                                    }
                                 }
                                 <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="project-mail-edit" @onclick="() => StartEdit(binding)">Filters</button>
                                 @if (removingId == binding.Id)
