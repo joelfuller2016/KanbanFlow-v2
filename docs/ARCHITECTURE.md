@@ -23,7 +23,7 @@ disagrees with the code, the code wins — re-derive it with the commands below.
 - [Entity model](#entity-model)
 - [The write path & audit boundary](#the-write-path--audit-boundary)
 - [REST surface](#rest-surface)
-- [MCP surface (91 native / 107 wrapper)](#mcp-surface-91-native--107-wrapper)
+- [MCP surface (95 native / 111 wrapper)](#mcp-surface-95-native--111-wrapper)
 - [Project mail (KF-37)](#project-mail-kf-37)
 - [Who owns what](#who-owns-what)
 - [Running it locally](#running-it-locally)
@@ -138,7 +138,9 @@ node scripts/workspace-surface-inventory.mjs http://127.0.0.1:5123
 
 ```mermaid
 flowchart TD
-    P["Project<br/>Company · ReadinessPolicy · SystemMap* · Sync* · Velocity/Workday · Markdown docs"]
+    O["Organization (KF-44)<br/>Name · NameKey (unique, folds case and spacing) · Description"]
+    O -->|"0..n projects · ON DELETE SET NULL"| P
+    P["Project<br/>OrganizationId · Company (copy of the organization's name) · ReadinessPolicy · SystemMap* · Sync* · Velocity/Workday · Markdown docs"]
     P --> PTO["ProjectTimeOff<br/>StartDate · EndDate · HoursOff"]
     P --> R["Requirement<br/>P0 / P1 / P2 · Feature or Task link"]
     P --> PD["ProjectDocument<br/>nested Wiki folders &amp; pages (ParentDocumentId · IsFolder)"]
@@ -263,7 +265,7 @@ actual native and stdio `tools/list`, without calling a data-writing tool.
 |---|---|
 | Task Readiness & Plan Approval (`KF-34`) | `PATCH /api/tasks/{id}/impact` (`expectedSha256`), `PATCH /api/tasks/{id}/plan` (`expectedSha256`), `POST /api/tasks/{id}/plan/approve` (`ApprovePlanAsync`), `readiness` evaluation on `/api/tasks/{id}/context`, `/api/tasks`, & `/api/projects/{id}/next-tasks` (`?ready=&estimated=&planApproved=`), `ReadinessPolicy` on `/api/projects` & `PUT /api/projects/{id}`, `PlanReference` on `/api/tasks/{id}/acceptance-criteria` & `/api/acceptance-criteria/{id}`, HTTP `422` refusal with `readiness` payload on `GateStartTransitionAsync`. See [Task Readiness](TASK-READINESS.md). |
 | Fleet Query, Assignment & Claims | `/api/tasks` (`GET` cross-project/per-project filterable query with `?q=`, `assignee`, `claimedBy`, `worker`, `status`, `priority`, `projectId`, `featureId`, `blocked`, `ready`, `estimated`, `planApproved`, `unassigned`/`claimed`/`activeWork`, external refs), `/api/tasks/active-work`, `/api/projects/{id}/active-work`, `/api/tasks/{id}/assignee` (`PATCH`, optional `claim`, `startWork`, `overrideReason`), `/api/tasks/{id}/claim` (`assignToActor`). |
-| Projects, Company & Schedule | `/api/projects` (`GET` `?company=`, `POST` with `company`, `repository*`, `systemMap*`, `readinessPolicy`), `/api/projects/{id}` (`PUT`), `/api/projects/{id}/velocity` (`GET`/`PATCH`), `/api/projects/{id}/time-off` (`GET`/`POST`/`DELETE`). |
+| Projects, Organizations & Schedule | `/api/projects` (`GET` `?organizationId=` / `?company=`, `POST` with `organizationId` / `organizationName` / `company`, `repository*`, `systemMap*`, `readinessPolicy`), `/api/projects/{id}` (`PUT`, also `clearOrganization`), `/api/organizations` (`GET` with each organization's projects, `POST`), `/api/organizations/{id}` (`GET`/`PUT`; `DELETE` refused while it has projects), `/api/projects/{id}/velocity` (`GET`/`PATCH`), `/api/projects/{id}/time-off` (`GET`/`POST`/`DELETE`). |
 | Task-as-Folder, Links & Subtasks | `/api/tasks/{id}/child-tasks`, `/api/tasks/{id}/move-in-folder` (`PATCH` 3-zone DnD / reparent), `/api/projects/{id}/promote-subtasks`, `/api/tasks/{id}/promote-subtasks`, `/api/tasks/{id}/attachments`, `/api/tasks/{id}/links` (`POST` http/https web link), `/api/attachments/{id}` (`GET` / `DELETE`, redirects on links), `/api/tasks/{id}/documents`, `/api/tasks/{id}/folder` (inherited ancestor tree). |
 | Project Docs Wiki & Assets | `/api/projects/{id}/docs`, `/api/projects/{id}/docs/{docId}`, `/api/projects/{id}/docs/assets/{*relativePath}` (safe static docs/images under `LocalDocsRootPath`). |
 | Executive Plan Export & Sync | `/api/projects/{id}/export-plan` (`format=html\|download-html\|pdf`, `order=completion\|board`, `detail=executive\|full`, `impact`, `plans`, `readinessSummary`, diagram toggles, System Map Studio integration), `/api/projects/{id}/export-plan/capabilities`, `/api/system-map-studio/systems`, `/api/projects/{id}/sync`. |
@@ -295,6 +297,11 @@ The machine-readable source of truth is the OpenAPI document at `/openapi/v1.jso
 | `/api/projects/{id}/features` | `GET` · `POST` |
 | `/api/projects/{id}/tasks` | `GET` — flat list |
 | `/api/projects/{id}/requirements` | `GET` · `POST` |
+
+The organization routes are in the summary table above. The UI route `/organizations` (KF-45, linked
+from Home) adds, renames and deletes organizations through the same `OrganizationService` as REST and
+MCP, so each write is audited and the page refuses what they refuse: a duplicate name, and a delete while
+a project belongs to the organization.
 
 ### Features & tasks
 
@@ -497,9 +504,9 @@ Plus `GET /openapi.json` in `Program.cs`, which 302s to `/openapi/v1.json`.
 
 ---
 
-## MCP surface (91 native / 107 wrapper)
+## MCP surface (95 native / 111 wrapper)
 
-The current build exposes **91 native `[McpServerTool]` tools** (plus **5 `[McpServerResource]` URI templates** under `kanbanflow://`) via `POST /mcp` across `src/KanbanFlow/Mcp/`, and **107 Node stdio wrapper tools** in `scripts/mcp-server.mjs` (measured live with `tools/list`; the 17 project-mail tools are in both). Both expose `query_tasks`, `get_active_work`, `assign_task`, `get_step_context`, `approve_task_plan`, `create_project`, `update_project`, `list_requests`, `get_request_context`, `get_task_workflow`, `workflow_command`, and the 24 Idea/Project Workspace tools. See the [readiness guide](TASK-READINESS.md), [workflow contract](request-workflow.md#mcp-and-rest-reference), and [workspace guide](idea-workspaces.md).
+The current build exposes **95 native `[McpServerTool]` tools** (plus **5 `[McpServerResource]` URI templates** under `kanbanflow://`) via `POST /mcp` across `src/KanbanFlow/Mcp/`, and **111 Node stdio wrapper tools** in `scripts/mcp-server.mjs` (measured live with `tools/list`; the 17 project-mail tools are in both). Both expose `query_tasks`, `get_active_work`, `assign_task`, `get_step_context`, `approve_task_plan`, `create_project`, `update_project`, `list_requests`, `get_request_context`, `get_task_workflow`, `workflow_command`, and the 24 Idea/Project Workspace tools. See the [readiness guide](TASK-READINESS.md), [workflow contract](request-workflow.md#mcp-and-rest-reference), and [workspace guide](idea-workspaces.md).
 
 Two MCP servers ship, and while major gaps have closed, leaf-entity parity gaps remain (tracked in [#231](https://github.com/joelfuller2016/KanbanFlow-v2/issues/231)):
 

@@ -27,6 +27,7 @@ public class AppDbContext : DbContext
     public DbSet<ProjectRepository> ProjectRepositories => Set<ProjectRepository>();
     public DbSet<WorkflowReceipt> WorkflowReceipts => Set<WorkflowReceipt>();
 
+    public DbSet<Organization> Organizations => Set<Organization>();
     public DbSet<Project> Projects => Set<Project>();
     public DbSet<Feature> Features => Set<Feature>();
     public DbSet<TaskItem> Tasks => Set<TaskItem>();
@@ -74,6 +75,15 @@ public class AppDbContext : DbContext
             e.Property(p => p.WorkdayStartTime).HasDefaultValueSql("'08:00'").ValueGeneratedNever();
             e.Property(p => p.ExcludeUsHolidaysInForecast).HasDefaultValueSql("1").ValueGeneratedNever();
             e.Property(p => p.ReadinessPolicy).HasDefaultValue(ReadinessPolicy.Off).ValueGeneratedNever();
+            // KF-44: deleting an organization leaves its projects in place, unassigned. The
+            // OrganizationSchema patcher adds the same column, reference and index to older databases.
+            e.HasOne(p => p.Organization).WithMany(o => o.Projects).HasForeignKey(p => p.OrganizationId).OnDelete(DeleteBehavior.SetNull);
+            e.HasIndex(p => p.OrganizationId);
+        });
+
+        modelBuilder.Entity<Organization>(e =>
+        {
+            e.HasIndex(o => o.NameKey).IsUnique();
         });
 
         modelBuilder.Entity<ProjectTimeOff>(e =>
