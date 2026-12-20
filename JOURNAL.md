@@ -53,6 +53,11 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+- 2026-12-20 00:52Z — **KF-45 (#662): Codex's code and security reviews are clean.**
+  - **Head:** `3b346b6aefd3c020472eab18e11fe57a1d2ca388`, which adds only browser-scenario checks to `d56f67c6eaf623287de92d2f3d89d589a102e236`. The refused duplicate add and the refused rename are sent with Enter. A project that joins an organization after its delete dialog opened gets the delete refused, the dialog shows the refusal, and the organization stays.
+  - **Gates at `3b346b6aefd3c020472eab18e11fe57a1d2ca388`:** `npm run test:ui` 69/69. `scripts/verify.ps1` at `d56f67c6eaf623287de92d2f3d89d589a102e236` (no C# changed since): 0 warnings, 2466/2466.
+  - **Review:** Codex reviewed `d56f67c` and `3b346b6`: no code issues, no security issues, no review threads.
+  - **Next:** the owner's UI test and merge, after #661. The PR stays a draft.
 - 2026-12-20 00:47Z — **KF-45 (card #969): the Organizations page is open as draft PR #662, stacked on #661.**
   - **Head:** `d56f67c6eaf623287de92d2f3d89d589a102e236` on `feat/kf-45-organizations-page`, based on `feat/kf-44-project-organizations` (#661), so it merges after #661.
   - **What it adds:** a `/organizations` page, linked from an Organizations button beside New Project on Home. It lists every organization with its description and projects, adds one, renames it or changes its description in place, and deletes it after a confirmation, refused while a project belongs to it. Every write goes through `OrganizationService`: audited, a rename updates each project's company copy, and duplicate and blank names are refused. No schema, REST or MCP change.
