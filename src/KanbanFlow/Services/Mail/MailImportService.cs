@@ -387,7 +387,13 @@ public sealed class MailImportService(
                 var moved = await db.MailLinks.Where(l => l.MailConversationId != null && merged.Contains(l.MailConversationId.Value)).ToListAsync(ct);
                 if (moved.Count > 0)
                 {
-                    foreach (var link in moved)
+                    // The joined conversation may have links of its own. One stays per project, task and feature,
+                    // and where a "not this project" mark meets a link the latest decision wins, judged on the
+                    // links' own times before the move stamps them.
+                    var existing = await db.MailLinks.Where(l => l.MailConversationId == target && l.MailMessageId == null).ToListAsync(ct);
+                    var redundant = MailLinkMerge.Redundant(existing.Concat(moved)).ToHashSet();
+                    db.MailLinks.RemoveRange(redundant);
+                    foreach (var link in moved.Where(l => !redundant.Contains(l)))
                     {
                         link.MailConversationId = target;
                         link.UpdatedAt = DateTime.UtcNow;
