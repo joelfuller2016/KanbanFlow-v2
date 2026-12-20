@@ -54,6 +54,15 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
 
 ## Entries (newest first)
 
+- 2026-12-20 15:58Z — **KF-44's approved organization mapping is applied on the live board, after the Fleet session's deploy of `c0161f1`.** That deploy is live and healthy since 15:53:17Z, per that session.
+  - Applied through MCP `update_project` with actor `kf44-organizations`:
+    - SBE (organization 1): projects 5, 6, 8, 12 and 13;
+    - BrewTopia (organization 2): projects 10 and 11;
+    - Heystack (organization 3): projects 2, 3, 7, 9 and 15;
+    - RCU (organization 4): project 14.
+  - **Checked:** `GET /api/projects` shows all 13 projects with an organization and none without, and `list_organizations` lists the four. Each project has a `ProjectUpdated` audit row by `kf44-organizations`.
+  - **Card:** KF-44 (#966) has comment #3667.
+
 - 2026-12-20 15:55Z — **Deployed c0161f1 to TDesk on the owner's go, with the `kanbanflow-deploy` skill (this session, per the owner's split).**
   - **Brings,** from the live f948081: #652 (KF-34), #653 (the System Map view and task-node links), #661 (KF-44) and #662 (KF-45). #663 only bumps a dev dependency and was not waited for.
   - **The run:**
