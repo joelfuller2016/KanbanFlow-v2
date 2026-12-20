@@ -67,6 +67,14 @@ public sealed class MailDirectoryRulesTests
     }
 
     [Fact]
+    public void CleanDisplayName_RefusesANameLongerThanANameMayBe_NeverShorteningIt()
+    {
+        var longest = new string('a', MailDirectoryRules.MaxNameLength);
+        Assert.Equal(longest, MailDirectoryRules.CleanDisplayName(longest));
+        Assert.Null(MailDirectoryRules.CleanDisplayName(longest + "b"));
+    }
+
+    [Fact]
     public void NormalizeDomains_RefusesFreeMailAndMalformedDomains()
     {
         Assert.Equal(["example.edu", "example.org"], MailDirectoryRules.NormalizeDomains(["@Example.EDU", "www.example.org", "example.edu", " "]));

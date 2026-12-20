@@ -131,7 +131,7 @@
                         </ul>
                     </div>
                 }
-                @if (directory is { } dir && (dir.People.Count > 0 || dir.Companies.Count > 0))
+                @if (directory is { } dir && (dir.People.Count > 0 || dir.Companies.Count > 0 || personFilter is not null || companyFilter is not null))
                 {
                     <div class="comms-filter-group" data-testid="comms-directory">
                         <label class="small text-muted mb-1" for="comms-filter-person">Person</label>
@@ -142,6 +142,11 @@
                             {
                                 <option value="@entry.Id">@entry.Name (@entry.MessageCount)@(entry.Tied ? ", tied" : null)</option>
                             }
+                            @if (personFilter is int chosenPerson && dir.People.All(e => e.Id != chosenPerson))
+                            {
+                                @* Chosen in the other list and not in this one: still the filter, so still named here. *@
+                                <option value="@chosenPerson">@(personFilterName ?? $"Person {chosenPerson}") (0)</option>
+                            }
                         </select>
                         <label class="small text-muted mb-1" for="comms-filter-company">Company</label>
                         <select id="comms-filter-company" class="form-select form-select-sm mb-2" data-testid="comms-filter-company"
@@ -150,6 +155,10 @@
                             @foreach (var entry in dir.Companies)
                             {
                                 <option value="@entry.Id">@entry.Name (@entry.MessageCount)@(entry.Tied ? ", tied" : null)</option>
+                            }
+                            @if (companyFilter is int chosenCompany && dir.Companies.All(e => e.Id != chosenCompany))
+                            {
+                                <option value="@chosenCompany">@(companyFilterName ?? $"Company {chosenCompany}") (0)</option>
                             }
                         </select>
                     </div>
@@ -539,6 +548,8 @@
     private string? participant;
     private int? personFilter;
     private int? companyFilter;
+    private string? personFilterName;
+    private string? companyFilterName;
     private string? accountFilter;
     private bool waitingOnReply;
     private bool hasAttachments;
@@ -724,7 +735,13 @@
         await ReloadListAsync();
     }
 
-    private Task ApplyFiltersAsync() => ReloadListAsync();
+    private Task ApplyFiltersAsync()
+    {
+        // Named while the list that offered them is shown, so a later scope without them still names them.
+        if (personFilter is int person && directory?.People.FirstOrDefault(e => e.Id == person) is { } chosenPerson) personFilterName = chosenPerson.Name;
+        if (companyFilter is int company && directory?.Companies.FirstOrDefault(e => e.Id == company) is { } chosenCompany) companyFilterName = chosenCompany.Name;
+        return ReloadListAsync();
+    }
 
     private async Task ToggleParticipantAsync(string address)
     {

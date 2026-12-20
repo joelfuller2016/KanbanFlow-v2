@@ -150,6 +150,8 @@ else
     }
 
     private CompanyPage? results;
+    // The query of the list on screen: Show more pages it, not search text typed since without pressing Search.
+    private CompanyQuery shownQuery = new();
     private readonly List<CompanySummary> companies = [];
     private DirectorySuggestions? suggestions;
     private string? search;
@@ -167,7 +169,8 @@ else
         try
         {
             companies.Clear();
-            results = await Directory.ListCompaniesAsync(new CompanyQuery(Search: search, Status: status.Length == 0 ? null : status));
+            shownQuery = new CompanyQuery(Search: search, Status: status.Length == 0 ? null : status);
+            results = await Directory.ListCompaniesAsync(shownQuery);
             companies.AddRange(results.Items);
             suggestions = await Directory.GetSuggestionsAsync();
         }
@@ -183,7 +186,7 @@ else
         busy = true;
         try
         {
-            results = await Directory.ListCompaniesAsync(new CompanyQuery(Search: search, Status: status.Length == 0 ? null : status, Cursor: results.NextCursor));
+            results = await Directory.ListCompaniesAsync(shownQuery with { Cursor = results.NextCursor });
             companies.AddRange(results.Items);
         }
         finally

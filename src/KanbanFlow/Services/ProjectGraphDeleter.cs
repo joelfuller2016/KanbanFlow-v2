@@ -51,6 +51,8 @@ internal static class ProjectGraphDeleter
         // So do its email links, the project-level ones and those to its features and tasks (made project links above),
         // and its "not this project" marks (KF-38).
         db.MailLinks.RemoveRange(await db.MailLinks.Where(l => l.ProjectId == projectId).ToListAsync(ct).ConfigureAwait(false));
+        // And its ties to people and companies (KF-39).
+        db.ProjectTies.RemoveRange(await db.ProjectTies.Where(t => t.ProjectId == projectId).ToListAsync(ct).ConfigureAwait(false));
         await DeleteProjectDocumentsLeafFirstAsync(db, projectId, ct).ConfigureAwait(false);
         foreach (var request in await db.WorkRequests.Where(r => r.ProjectId == projectId).ToListAsync(ct).ConfigureAwait(false))
             request.ProjectId = null;
