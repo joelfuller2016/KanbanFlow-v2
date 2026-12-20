@@ -896,7 +896,7 @@ export const mailTools = [
   },
   {
     "name": "get_mail_message_source",
-    "description": "Get an email's original RFC 822 source as text, up to 5 MB. Larger emails fail with the REST path to download instead.",
+    "description": "Get an email's original RFC 822 source as text, up to 5 MB, unchanged. Larger emails, and ones with 8-bit text in a character set other than UTF-8, fail with the REST path to download instead.",
     "inputSchema": {
       "type": "object",
       "properties": {

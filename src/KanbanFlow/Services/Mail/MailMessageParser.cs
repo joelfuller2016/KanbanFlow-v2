@@ -61,6 +61,7 @@ public static partial class MailMessageParser
         ArgumentNullException.ThrowIfNull(message);
         var attachments = new List<ParsedMailAttachment>();
         string? calendar = null;
+        var bodies = BodyTextParts(message);
         foreach (var part in message.BodyParts)
         {
             if (part is TextPart text && text.ContentType.IsMimeType("text", "calendar"))
@@ -83,9 +84,9 @@ public static partial class MailMessageParser
             var contentId = string.IsNullOrWhiteSpace(mime.ContentId) ? null : mime.ContentId.Trim('<', '>');
             var isInlineMedia = contentId is not null && !mime.ContentType.IsMimeType("text", "*") && !mime.IsAttachment;
             // Some mailers, Apple Mail among them, send a file inline with a name and no Content-ID. It is still an
-            // attachment; of the named parts only the text and HTML bodies are left out.
-            var isNamedFile = !string.IsNullOrWhiteSpace(mime.FileName)
-                && !mime.ContentType.IsMimeType("text", "plain") && !mime.ContentType.IsMimeType("text", "html");
+            // attachment, a named text or HTML file too; only the parts the email's own text and HTML bodies come from
+            // are left out.
+            var isNamedFile = !string.IsNullOrWhiteSpace(mime.FileName) && !bodies.Contains(mime);
             if (!mime.IsAttachment && !isInlineMedia && !isNamedFile) continue;
             if (mime.Content is null) continue;
             using var content = new MemoryStream();
@@ -184,6 +185,23 @@ public static partial class MailMessageParser
 
     private static ParsedMailAddress ToAddress(MailboxAddress mailbox) =>
         new(string.IsNullOrWhiteSpace(mailbox.Name) ? null : mailbox.Name.Trim().Trim('"'), mailbox.Address.Trim().ToLowerInvariant());
+
+    /// <summary>
+    /// The text parts the email's text and HTML bodies come from, as MimeKit picks them: the first part of each type that
+    /// is not an attachment and holds that body's text.
+    /// </summary>
+    private static HashSet<MimeEntity> BodyTextParts(MimeMessage message)
+    {
+        var parts = new HashSet<MimeEntity>(ReferenceEqualityComparer.Instance);
+        foreach (var (subtype, body) in new[] { ("plain", message.TextBody), ("html", message.HtmlBody) })
+        {
+            if (body is null) continue;
+            if (message.BodyParts.OfType<TextPart>().FirstOrDefault(p => !p.IsAttachment && p.ContentType.IsMimeType("text", subtype) && p.Text == body)
+                is { } part)
+                parts.Add(part);
+        }
+        return parts;
+    }
 
     private static string ExtensionFor(string mimeType) => mimeType.ToLowerInvariant() switch
     {
