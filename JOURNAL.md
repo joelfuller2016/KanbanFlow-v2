@@ -54,6 +54,16 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
 
 ## Entries (newest first)
 
+- 2026-12-20 15:23Z — **#653 (System Map) reviewed, fixed and merged: squash commit `960739e36a262ee8cdf01192049c1d1e42ac2694`.**
+  - **Review of `7a21a1e`** (a code review found three issues; Codex found none):
+    - `5c4cd12`: the Project Plan export skips Studio nodes with no id or a repeated id instead of failing.
+    - `b341480`: Link System keeps the configured server and browser Studio addresses, storing no project URL when it matches one of them. Discovery starts from the server's address.
+    - `fc2a206`: the Blocked/Deps pill, and KF-34's Effort readiness pill, load the System Map node list when they open Details.
+  - **Merge of master** in `06d93b9`, after #652: 8 files of side-by-side additions, resolved exactly as on the scratch merge.
+  - **Gates at `fc2a206`:** build with 0 warnings; 2565/2565 tests; script tests 414/414; `npm run test:ui` 70/70. Codex code and security reviews are clean, with no open threads.
+  - **Card:** KF-36 (#856) has comment #3660 and is in Done. system-map-studio #17 is with the Fleet session. Not deployed.
+  - **Next:** #661 takes master. Its 8 conflicting files were resolved on a scratch merge first, which passed 2573/2573 tests and 419 script tests.
+
 - 2026-12-20 15:08Z — **#652 (KF-34) reviewed, fixed and merged: squash commit `5140f1124783e8801e6ea5b11a165228528ebf4f`.**
   - **Review of `2fb1e52`** (a code review plus Codex):
     - Fixed in `5e7fdd3`: the start-work gate now runs on every move into InProgress. An unready task could start unchecked by passing through Review or Done first. The docs and the native and stdio MCP descriptions say the same.
