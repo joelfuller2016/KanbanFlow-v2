@@ -285,11 +285,12 @@ Select **Comms** in the project's left rail, or the **Communication** tab (`?vie
   - The pane shows the sender, recipients, date and kind. Meeting invites show the time, organizer, guests and join link; shared files show the file and who shared it.
   - The body opens in a sandboxed frame that blocks remote images and scripts. Toggles switch to plain text and show or hide quoted text.
   - Attachments download, and links open the email in Gmail or download the original `.eml`.
-- **Conversation timeline:** for a conversation, a strip of dots runs across the top, spaced by the time between emails. Select a dot, or use **Older** and **Newer** or the arrow keys, to step back through it. A chat-style history below shows received mail on the left and sent mail on the right.
+- **Conversation timeline:** for a conversation, a strip of dots runs across the top, spaced by the time between emails. Select a dot, or use **Older** and **Newer** or the arrow keys, to step back through it. Keys typed in the linking controls, such as a task's first letter in the task list, stay there. An email opened from a link that is outside both lists shows without the strip. A chat-style history below shows received mail on the left and sent mail on the right.
 - **Linking**
   - **Add to project** or **Verify** links the email. With **Apply to the whole conversation** switched on, the link covers the conversation and its later replies.
   - **Link to task** links it to one of the project's tasks.
   - **Demote to suggested** and **Not this project** do what they say, and **Undo** reverses a rejection.
+  - The latest choice wins between an email and its conversation. Linking one email of a conversation marked **Not this project** brings back only that email; the rest stays marked. Linking a whole conversation clears the mark on any of its emails.
   - Every change is saved to the project's and the task's history.
 - **Filters:** kind, sent or received, account, link state (in All mail), waiting on a reply, with attachments, people (the addresses that appear most), and search over the subject, sender and text.
-- **In the task panel:** the **Communication** section lists the task's linked emails. Each one opens in this view.
+- **In the task panel:** the **Communication** section lists the task's linked emails, newest first, with their number. **Show more** loads older ones. Each one opens in this view.

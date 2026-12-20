@@ -48,6 +48,9 @@ internal static class ProjectGraphDeleter
         // The project's email account bindings go with it, removed through the tracker so the history records each
         // one, as the database cascade would not (KF-37). The accounts and their stored mail stay.
         db.ProjectMailAccounts.RemoveRange(await db.ProjectMailAccounts.Where(b => b.ProjectId == projectId).ToListAsync(ct).ConfigureAwait(false));
+        // So do its email links, the project-level ones and those to its features and tasks (made project links above),
+        // and its "not this project" marks (KF-38).
+        db.MailLinks.RemoveRange(await db.MailLinks.Where(l => l.ProjectId == projectId).ToListAsync(ct).ConfigureAwait(false));
         await DeleteProjectDocumentsLeafFirstAsync(db, projectId, ct).ConfigureAwait(false);
         foreach (var request in await db.WorkRequests.Where(r => r.ProjectId == projectId).ToListAsync(ct).ConfigureAwait(false))
             request.ProjectId = null;

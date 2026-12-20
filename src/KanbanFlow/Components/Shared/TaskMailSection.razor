@@ -7,7 +7,7 @@
     <button type="button" class="task-detail-disclosure-trigger" aria-expanded="@(expanded ? "true" : "false")"
             aria-controls="task-mail-body-@TaskId" @onclick="() => expanded = !expanded">
         <span id="task-mail-heading-@TaskId" class="task-detail-disclosure-title">Communication</span>
-        <span class="badge text-bg-secondary ms-1" data-testid="task-mail-count">@(messages?.Count ?? 0)</span>
+        <span class="badge text-bg-secondary ms-1" data-testid="task-mail-count">@total</span>
     </button>
     <div id="task-mail-body-@TaskId" class="pt-1" style="@(expanded ? null : "display:none;")">
         @if (messages is null)
@@ -32,6 +32,12 @@
                     </li>
                 }
             </ul>
+            @if (nextCursor is not null)
+            {
+                <button type="button" class="btn btn-sm btn-link p-0 mt-1" data-testid="task-mail-more" disabled="@loadingMore" @onclick="LoadMoreAsync">
+                    Show more (@(total - messages.Count) older)
+                </button>
+            }
         }
     </div>
 </section>
@@ -40,7 +46,10 @@
     [Parameter] public int TaskId { get; set; }
     [Parameter] public int ProjectId { get; set; }
 
-    private IReadOnlyList<MailMessageSummary>? messages;
+    private List<MailMessageSummary>? messages;
+    private int total;
+    private string? nextCursor;
+    private bool loadingMore;
     private bool expanded = true;
     private int loadedTaskId;
 
@@ -49,13 +58,41 @@
         if (TaskId <= 0 || TaskId == loadedTaskId) return;
         loadedTaskId = TaskId;
         messages = null;
+        total = 0;
+        nextCursor = null;
         try
         {
-            messages = await Mail.ListTaskMessagesAsync(TaskId);
+            var page = await Mail.ListTaskMessagesAsync(TaskId);
+            messages = page.Items.ToList();
+            total = page.Total;
+            nextCursor = page.NextCursor;
         }
         catch (TaskNotFoundException)
         {
             messages = [];
+        }
+    }
+
+    private async Task LoadMoreAsync()
+    {
+        if (nextCursor is null || messages is null) return;
+        var taskId = TaskId;
+        loadingMore = true;
+        try
+        {
+            var page = await Mail.ListTaskMessagesAsync(taskId, cursor: nextCursor);
+            if (taskId != TaskId) return; // another task was opened meanwhile
+            messages.AddRange(page.Items.Where(m => messages.All(seen => seen.Id != m.Id)));
+            total = page.Total;
+            nextCursor = page.NextCursor;
+        }
+        catch (TaskNotFoundException)
+        {
+            nextCursor = null;
+        }
+        finally
+        {
+            loadingMore = false;
         }
     }
 }

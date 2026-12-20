@@ -113,7 +113,8 @@ public interface IMailQueryService
     Task<MailConversationDetail> GetConversationAsync(int conversationId, int? projectId, CancellationToken ct = default, string? scope = null);
 
     /// <summary>The emails linked to a task, directly or through their conversation, newest first.</summary>
-    Task<IReadOnlyList<MailMessageSummary>> ListTaskMessagesAsync(int taskId, CancellationToken ct = default);
+    /// <summary>The emails linked to a task, directly or through their conversation, newest first, a page at a time.</summary>
+    Task<MailMessagePage> ListTaskMessagesAsync(int taskId, int? limit = null, string? cursor = null, CancellationToken ct = default);
 
     /// <summary>The project timeline: one row per conversation, most recent first, at most <paramref name="limit"/> rows.</summary>
     Task<MailTimeline> GetProjectTimelineAsync(int projectId, string? scope, int? limit, CancellationToken ct = default, MailMessageQuery? filters = null);
@@ -311,17 +312,23 @@ public sealed class MailQueryService(IDbContextFactory<AppDbContext> dbFactory, 
             rows.Count, rows.Select(m => ToSummary(m, projectScope?.AccountIds, links.GetValueOrDefault(m.Id))).ToList());
     }
 
-    public async Task<IReadOnlyList<MailMessageSummary>> ListTaskMessagesAsync(int taskId, CancellationToken ct = default)
+    public async Task<MailMessagePage> ListTaskMessagesAsync(int taskId, int? limit = null, string? cursor = null, CancellationToken ct = default)
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var projectId = await db.Tasks.AsNoTracking().Where(t => t.Id == taskId).Select(t => (int?)t.Feature.ProjectId).FirstOrDefaultAsync(ct)
             ?? throw new TaskNotFoundException(taskId);
         var scope = await ScopeAsync(db, projectId, ct);
-        var rows = await db.MailMessages.AsNoTracking().Where(scope.AccountScope).Where(scope.LinkedToTask(db, taskId))
-            .Where(MailProjectScope.Not(scope.Rejected(db)))
-            .OrderByDescending(m => m.SentAt).ThenByDescending(m => m.Id).Take(MaxLimit).Include(m => m.Sources).ToListAsync(ct);
-        var links = await LinkInfoAsync(db, scope, rows, ct);
-        return rows.Select(m => ToSummary(m, scope.AccountIds, links.GetValueOrDefault(m.Id))).ToList();
+        var linked = db.MailMessages.AsNoTracking().Where(scope.AccountScope).Where(scope.LinkedToTask(db, taskId))
+            .Where(MailProjectScope.Not(scope.Rejected(db)));
+        var total = await linked.CountAsync(ct);
+        var take = Math.Clamp(limit ?? DefaultLimit, 1, MaxLimit);
+        if (DecodeCursor(cursor) is var (cursorAt, cursorId) && cursorId > 0)
+            linked = linked.Where(m => m.SentAt < cursorAt || (m.SentAt == cursorAt && m.Id < cursorId));
+        var rows = await linked.OrderByDescending(m => m.SentAt).ThenByDescending(m => m.Id).Take(take + 1).Include(m => m.Sources).ToListAsync(ct);
+        var page = rows.Take(take).ToList();
+        var links = await LinkInfoAsync(db, scope, page, ct);
+        var next = rows.Count > take ? EncodeCursor(page[^1].SentAt, page[^1].Id) : null;
+        return new MailMessagePage(page.Select(m => ToSummary(m, scope.AccountIds, links.GetValueOrDefault(m.Id))).ToList(), total, next);
     }
 
     public async Task<MailTimeline> GetProjectTimelineAsync(int projectId, string? scope, int? limit, CancellationToken ct = default,

@@ -232,7 +232,7 @@
                         </div>
                     </header>
 
-                    @if (thread is { Messages.Count: > 1 })
+                    @if (thread is { Messages.Count: > 1 } && ThreadIndex >= 0)
                     {
                         var index = ThreadIndex;
                         <div class="comms-thread" data-testid="comms-thread" aria-label="Conversation timeline">
@@ -318,7 +318,8 @@
                         </div>
                     }
 
-                    <div class="comms-links border-top pt-2 mt-2" data-testid="comms-link-controls">
+                    @* Keys typed in these controls (a task name in the list, the arrows) stay in them, not stepping the reader. *@
+                    <div class="comms-links border-top pt-2 mt-2" data-testid="comms-link-controls" @onkeydown:stopPropagation="true">
                         <div class="small fw-semibold mb-1">In this project</div>
                         @if (link?.Evidence is not null)
                         {
@@ -634,11 +635,12 @@
         }
     }
 
-    private int ThreadIndex => thread is null || selected is null ? 0 : Math.Max(0, thread.Messages.ToList().FindIndex(m => m.Id == selected.Summary.Id));
+    /// <summary>The open email's place in its thread, or -1 when the thread does not hold it (it is outside the lists' scope).</summary>
+    private int ThreadIndex => thread is null || selected is null ? -1 : thread.Messages.ToList().FindIndex(m => m.Id == selected.Summary.Id);
 
     private async Task StepAsync(int delta)
     {
-        if (thread is null || selected is null) return;
+        if (thread is null || selected is null || ThreadIndex < 0) return;
         var next = ThreadIndex + delta;
         if (next < 0 || next >= thread.Messages.Count) return;
         await SelectAsync(thread.Messages[next].Id);

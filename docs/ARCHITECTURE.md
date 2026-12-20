@@ -631,6 +631,8 @@ Projects read email accounts. Each email is kept once, as its own record, with t
   - **Project:** All mail, minus Rejected links on the email or its conversation, among emails that match a binding rule (all-mail, labels or participants), have a Verified or Suggested `MailLinks` row on them or their conversation, or reply in a conversation that has a Verified email.
   - `MailLinks` holds project, message or conversation, optional feature or task, state (Suggested/Verified/Rejected), source (User/Rule/Thread/Ai/Tie), confidence and evidence. Changes go through `SaveChangesWithAuditAsync` and show in the project and task history.
   - Conversation merges move their links to the surviving conversation.
+  - The latest decision wins between an email and its conversation (`MailLinkService.OverrideRejectionsAsync`). Linking one email of a conversation rejected as a whole replaces that rejection with one on each of its other emails; linking a whole conversation removes the rejections of its emails.
+  - Deleting a project removes its links through the tracker (`ProjectGraphDeleter`), so each removal is in the history.
   - Each item's `link` gives its state, source and task ids.
 - **Communication view:** `ProjectCommunicationView.razor` (`?view=comms`, `&email={id}`) and `TaskMailSection.razor` in the task panel.
   - Bodies render in a sandboxed `srcdoc` iframe with `default-src 'none'` and `img-src 'self' data:`, so remote images are blocked.
@@ -640,7 +642,7 @@ Projects read email accounts. Each email is kept once, as its own record, with t
   - `GET /api/projects/{id}/mail/conversations` gains `scope`.
   - `GET /api/projects/{id}/mail/timeline` and `GET /api/projects/{id}/mail/participants`
   - `GET|POST /api/projects/{id}/mail/links`, `POST /api/projects/{id}/mail/links/reject` and `DELETE /api/projects/{id}/mail/links/{linkId}`
-  - `GET /api/tasks/{taskId}/mail`
+  - `GET /api/tasks/{taskId}/mail?limit=&cursor=`: the task's emails, newest first, as a page with `total` and `nextCursor` (MCP `list_task_mail` likewise)
 - **MCP:** `MailMcpTools` holds 24 tools, all in the stdio wrapper too. `scripts/mail-tools.mjs` mirrors the native schemas, and the wrapper forwards those calls to `POST /mcp`. Connecting Gmail stays a browser sign-in; `get_mail_account` returns its path.
 
 ## Who owns what
