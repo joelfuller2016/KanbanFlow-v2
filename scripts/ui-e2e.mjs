@@ -21,6 +21,7 @@ import { verifyManagedDocAssetsAndExportMap } from "./managed-doc-assets.browser
 import { verifyIdeaPriorityCanBeCleared } from "./idea-clear-priority.browser.mjs";
 import { verifyTaskExecutiveSummary } from "./task-executive-summary.browser.mjs";
 import { verifyHomeCompanyCards } from "./home-company-cards.browser.mjs";
+import { verifyOrganizationsPage } from "./organizations-page.browser.mjs";
 import { verifyTaskAssignmentAndActiveWork } from "./task-assignments-active-work.browser.mjs";
 import { verifySystemMapNavigationAndLinking } from "./system-map-nav.browser.mjs";
 import { spawn, spawnSync, execSync } from "node:child_process";
@@ -1407,6 +1408,8 @@ async function main() {
       () => verifyTaskExecutiveSummary(page, api, clickUntil));
     await test("Home organizes projects by company, enforces uniform card sizing, and saves inline quick configuration (#688 #689 #690)",
       () => verifyHomeCompanyCards(page, api, clickUntil));
+    await test("Organizations page adds, renames and deletes organizations, and refuses duplicates and deletes with projects (KF-45)",
+      () => verifyOrganizationsPage(page, api));
     await test("Task assignment, active claim badges, Active Work panel, and Fleet query API/MCP (KF-22)",
       () => verifyTaskAssignmentAndActiveWork(page, api, clickUntil, nativeMcpTool));
     await test("Left-nav System Map integration, task-to-node linking, card jump badge, and embed postMessage (KF-36)",

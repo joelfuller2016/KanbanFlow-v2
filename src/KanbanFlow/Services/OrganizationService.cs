@@ -12,7 +12,11 @@ public sealed class OrganizationNotFoundException(int organizationId)
 }
 
 /// <summary>Raised when a write would break an organization rule the caller can fix: a duplicate name, or deleting an organization that still has projects.</summary>
-public sealed class OrganizationConflictException(string message) : Exception(message);
+public sealed class OrganizationConflictException(string message, string? existingName = null) : Exception(message)
+{
+    /// <summary>For a duplicate name, the name of the organization that already has it; otherwise null.</summary>
+    public string? ExistingName { get; } = existingName;
+}
 
 /// <summary>A project as listed under its organization.</summary>
 public sealed record OrganizationProjectRef(int Id, string Name);
@@ -358,7 +362,7 @@ public static class OrganizationService
             .Select(o => new { o.Id, o.Name })
             .FirstOrDefaultAsync(ct);
         if (existing is not null)
-            throw new OrganizationConflictException($"Organization '{existing.Name}' (id {existing.Id}) already has this name.");
+            throw new OrganizationConflictException($"Organization '{existing.Name}' (id {existing.Id}) already has this name.", existing.Name);
 
         var organization = new Organization
         {
@@ -414,7 +418,7 @@ public static class OrganizationService
                     .Select(o => new { o.Id, o.Name })
                     .FirstOrDefaultAsync(ct);
                 if (clash is not null)
-                    throw new OrganizationConflictException($"Organization '{clash.Name}' (id {clash.Id}) already has this name.");
+                    throw new OrganizationConflictException($"Organization '{clash.Name}' (id {clash.Id}) already has this name.", clash.Name);
             }
 
             organization.Name = normalized;
