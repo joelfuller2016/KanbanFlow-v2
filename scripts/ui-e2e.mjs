@@ -25,6 +25,7 @@ import { verifyTaskAssignmentAndActiveWork } from "./task-assignments-active-wor
 import { verifyProjectMailSettings } from "./project-mail-settings.browser.mjs";
 import { verifyProjectCommunicationView } from "./project-communication-view.browser.mjs";
 import { verifyProjectMailAi } from "./project-mail-ai.browser.mjs";
+import { verifySystemMapNavigationAndLinking } from "./system-map-nav.browser.mjs";
 import { spawn, spawnSync, execSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
@@ -1417,6 +1418,8 @@ async function main() {
       () => verifyProjectCommunicationView(page, api));
     await test("AI reading: a failed read is reported, instructions are versioned, and an account can be switched off (KF-40)",
       () => verifyProjectMailAi(page, api));
+    await test("Left-nav System Map integration, task-to-node linking, card jump badge, and embed postMessage (KF-36)",
+      () => verifySystemMapNavigationAndLinking(page, api, clickUntil));
     await test("Task readiness policy, effort/impact/plan-criteria linkage, drift, DoR gate, export, and axe WCAG 2 A/AA (KF-34)",
       () => verifyTaskReadinessAndAxe(browser, baseUrl));
 
