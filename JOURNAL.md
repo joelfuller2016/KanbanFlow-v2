@@ -53,6 +53,14 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+- 2026-12-20 00:35Z — **Owner instruction "Continue": the five P2s left open after Codex's fourth review, and the fifth review's P2 on #660, are fixed, pushed and sent for another review.**
+  - **#656 KF-40** `ca3a5337bf61f0a90bd36b48bff3b1d5b51f363c`: postponed summaries survive a summary another reader stores meanwhile; new email starts a summary's attempts again, so a summary that ran out is written after an outage; AI suggestions are saved through `IMailLinkService.SuggestLinkAsync`, which checks for a person's decision in the write transaction. `scripts/verify.ps1` 2580/2580.
+  - **#657 KF-43** `bfe4ecf4abebcec950089463c5a7d20dc171359f`: a stored email moved to another folder takes that folder's labels; the sync summary says "labels changed on N". 2638/2638.
+  - **#658 KF-39** `da389525cefe025c3b480aa18aeb592750537482`: a company split keeps the people of a subdomain the company keeps; a tie's link check and its write share one transaction. 2728/2728.
+  - **#659 KF-42** `be3b6cc31362b9dedd706786c42dc720ae005b92`: merges only. 2808/2808.
+  - **#660 KF-41** `90b3f532bfeecde80df2d8a4dee3ad07315c5e46`: the viewer's PDF request falls back to the provider when a saved PDF copy is gone. 2868/2868; `npm run test:ui` 75/75; `npm run test:scripts` 656 pass, and the 32 that do not are the same ones in `trial-report.test.mjs`.
+  - Every gate had 0 warnings, and each new test fails on the code before its fix. Comments 7877416950, 7877417091, 7877417245 and 7877555567 ask for another review; the #656 description's AI test row is updated; board notes 3568 to 3572.
+  - **Next:** read the next reviews; the owner tests the drafts. PR #661 (KF-44) shares eight files with this stack, so whichever merges second needs a merge.
 - 2026-12-20 00:25Z — **Owner decisions on KF-44 (#661); KF-45 opened as its follow-up.**
   - **#661:** the owner tests the UI and merges it; the deploy follows only on the owner's yes. Re-checked at `c838ecfe9966f7e8fa939abac64ee56fdf46f0ae`: no new comments, and it merges cleanly with master, which has only journal commits since.
   - **Overlap with other open PRs:** #652 conflicts with #661 in 8 files (23 hunks, mostly neighbouring additions); the top of the mail stack (#660) conflicts only in `Program.cs` and `ChangeAudit.cs`; #653 merges cleanly. Whichever lands second rebases; this session rebases #661 if #652 lands first.
