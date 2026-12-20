@@ -44,6 +44,7 @@ public sealed class ProjectPlanReportBuilder(IMarkdownRenderer markdownRenderer)
 
         var overall = progressReport.Project;
         var velocity = ProjectVelocityCalculator.Calculate(project, features, allTasks, DateOnly.FromDateTime(timestamp));
+        var readinessByTaskId = TaskReadinessEvaluator.EvaluateProject(project.ReadinessPolicy, allTasks);
         var remainingCount = Math.Max(0, overall.Total - overall.Completed);
         var audience = string.IsNullOrWhiteSpace(options.Audience) ? "Executive Leadership" : options.Audience.Trim();
         var isExec = options.IsExecutiveMode;
@@ -593,13 +594,13 @@ public sealed class ProjectPlanReportBuilder(IMarkdownRenderer markdownRenderer)
         // Section 1: Executive Summary
         if (options.IncludeExecutiveSummary)
         {
-            AppendExecutiveSummary(sb, project, features, allTasks, completionRanks, statusById, progressReport, velocity, options);
+            AppendExecutiveSummary(sb, project, features, allTasks, completionRanks, statusById, progressReport, velocity, readinessByTaskId, options);
         }
 
         // Section 2: Project Plan by Phase
         if (options.IncludeTaskTable)
         {
-            AppendProjectPlanSection(sb, features, allTasks, completionRanks, statusById, options);
+            AppendProjectPlanSection(sb, project, features, allTasks, completionRanks, statusById, readinessByTaskId, options);
         }
 
         // Section 3: System Overview Maps & Component Legends
@@ -635,6 +636,7 @@ public sealed class ProjectPlanReportBuilder(IMarkdownRenderer markdownRenderer)
         Dictionary<int, WorkStatus> statusById,
         ProjectProgressReport progressReport,
         ProjectVelocitySnapshot velocity,
+        IReadOnlyDictionary<int, TaskReadinessResult> readinessByTaskId,
         ProjectPlanExportOptions options)
     {
         sb.Append("""
@@ -776,15 +778,38 @@ public sealed class ProjectPlanReportBuilder(IMarkdownRenderer markdownRenderer)
             sb.Append("</div>\n");
         }
 
+        if (options.IncludeReadinessSummary && allTasks.Count > 0
+            && (project.ReadinessPolicy != ReadinessPolicy.Off
+                || allTasks.Any(t => !string.IsNullOrWhiteSpace(t.Impact) || !string.IsNullOrWhiteSpace(t.Plan) || t.PlanApprovedAt.HasValue)))
+        {
+            var openTasks = allTasks.Where(t => t.Status != WorkStatus.Done).ToList();
+            var readyOpenCount = openTasks.Count(t => readinessByTaskId.TryGetValue(t.Id, out var r) && r.IsReady);
+            var estimatedCount = allTasks.Count(t => t.StoryPoints is >= ProjectVelocityCalculator.MinStoryPoints);
+            var approvedCount = allTasks.Count(t => readinessByTaskId.TryGetValue(t.Id, out var r) && r.IsApproved);
+            sb.Append($"""
+                <div class="brief-panel" data-testid="report-readiness-summary" style="margin-bottom: 14px;">
+                    <h3>Readiness &amp; Planning Coverage</h3>
+                    <div style="font-size: 8.8pt; color: var(--ink);">
+                        Policy: <strong>{Esc(project.ReadinessPolicy.ToString())}</strong> ·
+                        Open items ready: <strong>{readyOpenCount} of {openTasks.Count}</strong> ·
+                        Estimated effort: <strong>{estimatedCount} of {allTasks.Count}</strong> ·
+                        Approved plans: <strong>{approvedCount}</strong>
+                    </div>
+                </div>
+                """);
+        }
+
         sb.Append("</section>\n");
     }
 
     private void AppendProjectPlanSection(
         StringBuilder sb,
+        Project project,
         List<Feature> allFeatures,
         List<TaskItem> allTasks,
         Dictionary<int, int> completionRanks,
         Dictionary<int, WorkStatus> statusById,
+        IReadOnlyDictionary<int, TaskReadinessResult> readinessByTaskId,
         ProjectPlanExportOptions options)
     {
         var taskById = allTasks.ToDictionary(t => t.Id);
@@ -807,7 +832,7 @@ public sealed class ProjectPlanReportBuilder(IMarkdownRenderer markdownRenderer)
         var anyOpenDeps = false;
         foreach (var feature in roots)
         {
-            if (AppendFeaturePlanRecursive(sb, feature, allFeatures, taskById, completionRanks, statusById, options, depth: 0))
+            if (AppendFeaturePlanRecursive(sb, project, feature, allFeatures, taskById, completionRanks, statusById, readinessByTaskId, options, depth: 0))
                 anyOpenDeps = true;
         }
 
@@ -821,11 +846,13 @@ public sealed class ProjectPlanReportBuilder(IMarkdownRenderer markdownRenderer)
 
     private bool AppendFeaturePlanRecursive(
         StringBuilder sb,
+        Project project,
         Feature feature,
         List<Feature> allFeatures,
         Dictionary<int, TaskItem> taskById,
         Dictionary<int, int> completionRanks,
         Dictionary<int, WorkStatus> statusById,
+        IReadOnlyDictionary<int, TaskReadinessResult> readinessByTaskId,
         ProjectPlanExportOptions options,
         int depth)
     {
@@ -928,7 +955,7 @@ public sealed class ProjectPlanReportBuilder(IMarkdownRenderer markdownRenderer)
                                 <td class="step-cell">{stepNumber}</td>
                                 <td>
                                     <div class="milestone-title">{Esc(task.Name)}</div>
-                                    {BuildTaskDetailsHtml(task, childTasksByParent, options)}
+                                    {BuildTaskDetailsHtml(project, task, childTasksByParent, readinessByTaskId, options)}
                                 </td>
                                 <td>{Esc(string.IsNullOrWhiteSpace(task.Assignee) ? "Unassigned" : task.Assignee)}</td>
                                 <td>
@@ -951,7 +978,7 @@ public sealed class ProjectPlanReportBuilder(IMarkdownRenderer markdownRenderer)
                                 <td class="step-cell">{stepNumber}</td>
                                 <td>
                                     <div class="milestone-title">{Esc(task.Name)}</div>
-                                    {BuildTaskDetailsHtml(task, childTasksByParent, options)}
+                                    {BuildTaskDetailsHtml(project, task, childTasksByParent, readinessByTaskId, options)}
                                 </td>
                                 <td>{Esc(string.IsNullOrWhiteSpace(task.Assignee) ? "Unassigned" : task.Assignee)}</td>
                                 <td><small>{task.Priority}</small></td>
@@ -972,7 +999,7 @@ public sealed class ProjectPlanReportBuilder(IMarkdownRenderer markdownRenderer)
         var children = allFeatures.Where(f => f.ParentFeatureId == feature.Id).OrderBy(f => f.SortOrder).ThenBy(f => f.Id).ToList();
         foreach (var child in children)
         {
-            if (AppendFeaturePlanRecursive(sb, child, allFeatures, taskById, completionRanks, statusById, options, depth + 1))
+            if (AppendFeaturePlanRecursive(sb, project, child, allFeatures, taskById, completionRanks, statusById, readinessByTaskId, options, depth + 1))
                 sawOpenDep = true;
         }
 
@@ -980,8 +1007,10 @@ public sealed class ProjectPlanReportBuilder(IMarkdownRenderer markdownRenderer)
     }
 
     private string BuildTaskDetailsHtml(
+        Project project,
         TaskItem task,
         IReadOnlyDictionary<int, List<TaskItem>> childTasksByParent,
+        IReadOnlyDictionary<int, TaskReadinessResult> readinessByTaskId,
         ProjectPlanExportOptions options)
     {
         if (!options.ShowTaskDetailsRow)
@@ -1001,6 +1030,13 @@ public sealed class ProjectPlanReportBuilder(IMarkdownRenderer markdownRenderer)
             parts.Append("</div>");
         }
 
+        if (options.IncludeImpact && !string.IsNullOrWhiteSpace(task.Impact))
+        {
+            parts.Append($"<div class=\"task-overview\" data-testid=\"report-task-impact-{task.Id}\"><div class=\"detail-subhead\">Impact &amp; Value</div>");
+            parts.Append(markdownRenderer.RenderToSafeHtml(task.Impact.Trim()));
+            parts.Append("</div>");
+        }
+
         if (options.IncludeDescriptions)
         {
             var techMarkdown = parsed.TechnicalDetailsMarkdown;
@@ -1013,6 +1049,13 @@ public sealed class ProjectPlanReportBuilder(IMarkdownRenderer markdownRenderer)
                 parts.Append(markdownRenderer.RenderToSafeHtml(techMarkdown));
                 parts.Append("</div>");
             }
+        }
+
+        if (options.IncludeImplementationPlans && !string.IsNullOrWhiteSpace(task.Plan))
+        {
+            parts.Append($"<div class=\"task-tech-details\" data-testid=\"report-task-plan-{task.Id}\"><div class=\"detail-subhead\">Implementation Plan</div>");
+            parts.Append(markdownRenderer.RenderToSafeHtml(task.Plan));
+            parts.Append("</div>");
         }
 
         var hasChildTasks = childTasksByParent.TryGetValue(task.Id, out var directChildTasks) && directChildTasks.Count > 0;
@@ -1034,11 +1077,33 @@ public sealed class ProjectPlanReportBuilder(IMarkdownRenderer markdownRenderer)
         if (options.IncludeAcceptanceCriteria && task.AcceptanceCriteria.Count > 0)
         {
             parts.Append("<div class=\"task-tech-details\"><div class=\"detail-subhead\">Acceptance Criteria</div><ul>");
-            foreach (var ac in task.AcceptanceCriteria.OrderBy(a => a.SortOrder).ThenBy(a => a.Id))
+            foreach (var numbered in TaskReadinessEvaluator.NumberCriteria(task.AcceptanceCriteria))
             {
-                parts.Append($"<li>[{(ac.Completed ? "x" : " ")}] {Esc(ac.Text)}</li>");
+                var ac = numbered.Criterion;
+                var planRefHtml = string.IsNullOrWhiteSpace(ac.PlanReference)
+                    ? string.Empty
+                    : $" <small style=\"color: var(--muted);\">[{Esc(ac.PlanReference)}]</small>";
+                parts.Append($"<li>[{(ac.Completed ? "x" : " ")}] <strong>{Esc(numbered.Code)}</strong>{planRefHtml}: {Esc(ac.Text)}</li>");
             }
             parts.Append("</ul></div>");
+        }
+
+        if (options.IncludeReadinessSummary
+            && readinessByTaskId.TryGetValue(task.Id, out var readiness)
+            && (project.ReadinessPolicy != ReadinessPolicy.Off
+                || readiness.IsApproved
+                || !string.IsNullOrWhiteSpace(task.Impact)
+                || !string.IsNullOrWhiteSpace(task.Plan)
+                || task.StoryPoints.HasValue))
+        {
+            var readinessLabel = readiness.IsReady
+                ? "Ready"
+                : $"Not Ready (missing: {Esc(string.Join(", ", readiness.Missing))})";
+            var effortLabel = task.StoryPoints is int sp ? $"{sp} pts" : "Unestimated";
+            var approvalHtml = readiness.IsApproved
+                ? $" · Plan approved by {Esc(task.PlanApprovedBy ?? "Reviewer")}"
+                : string.Empty;
+            parts.Append($"<div class=\"task-tech-details\" data-testid=\"report-task-readiness-{task.Id}\"><strong>Readiness:</strong> {readinessLabel} · Effort: {Esc(effortLabel)}{approvalHtml}</div>");
         }
 
         return parts.ToString();

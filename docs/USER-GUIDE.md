@@ -1,13 +1,13 @@
 # KanbanFlow User Guide — How the Application Works in Detail
 
-KanbanFlow is a local-first, single-file SQLite visual project hub, documentation wiki, visual idea workspace, request-workflow manager, and AI knowledge-graph server running at `http://127.0.0.1:5123`.
+KanbanFlow is a SQLite-backed visual project hub, documentation wiki, visual idea workspace, request-workflow manager, and AI knowledge-graph server running live on Heystack (`https://kanbanflow.heystack.studio`) with isolated local instances (`http://127.0.0.1:5123`) reserved for development and testing.
 
-Every feature in KanbanFlow reads and writes one shared SQLite graph through three unified surfaces:
+Every feature in KanbanFlow reads and writes one shared SQLite graph through four unified surfaces:
 
 | Surface | Address / Entrypoint | Designed For |
 |---|---|---|
-| **Web UI (Blazor Server)** | `http://127.0.0.1:5123` | Interactive board, file-explorer subtasks, documentation wiki, visual canvas workspaces, memory graph, and VP plan exports |
-| **REST Minimal API** | `/api/*` and `/openapi/v1.json` | Automation scripts, CI/local tooling, portfolio sync, and HTTP integrations |
+| **Web UI (Blazor Server)** | `https://kanbanflow.heystack.studio` (or local `http://127.0.0.1:5123`) | Portfolio company grouping, interactive board, readiness indicators, file-explorer subtasks, documentation wiki, visual canvas workspaces, memory graph, and VP plan exports |
+| **REST Minimal API** | `/api/*` and `/openapi/v1.json` | Fleet queries, readiness enforcement, automation scripts, portfolio sync, and HTTP integrations |
 | **Native HTTP MCP** | `POST /mcp` | Direct in-process Model Context Protocol clients with zero HTTP hop |
 | **Stdio Node MCP Wrapper** | `node scripts/mcp-server.mjs` | Local CLI/IDE MCP hosts communicating over JSON-RPC stdio |
 
@@ -15,12 +15,12 @@ Every feature in KanbanFlow reads and writes one shared SQLite graph through thr
 
 ## Contents
 
-1. [Navigation & UI Routes](#1-navigation--ui-routes)
+1. [Navigation, Portfolio Home & UI Routes](#1-navigation-portfolio-home--ui-routes)
 2. [Project Workspace & Collapsible 3-Pane Layout](#2-project-workspace--collapsible-3-pane-layout)
 3. [Kanban Board Visual Language & Filtering](#3-kanban-board-visual-language--filtering)
 4. [Execution Completion Order vs. Board Sort Order](#4-execution-completion-order-vs-board-sort-order)
 5. [Task Detail Panel & File-Explorer Subtasks / Folder Tree](#5-task-detail-panel--file-explorer-subtasks--folder-tree)
-6. [Acceptance Criteria, Dependencies, Claims & Audit Trail](#6-acceptance-criteria-dependencies-claims--audit-trail)
+6. [Readiness, Acceptance Criteria, Assignment, Active Work & Audit Trail](#6-readiness-acceptance-criteria-assignment-active-work--audit-trail)
 7. [Project Documentation Wiki](#7-project-documentation-wiki)
 8. [Executive & Technical Project Plan Export](#8-executive--technical-project-plan-export)
 9. [Ideas, Visual Workspaces, Request Workflows, External Sync & Memory](#9-ideas-visual-workspaces-request-workflows-external-sync--memory)
@@ -30,11 +30,11 @@ Every feature in KanbanFlow reads and writes one shared SQLite graph through thr
 
 ---
 
-## 1. Navigation & UI Routes
+## 1. Navigation, Portfolio Home & UI Routes
 
 | Route | Component | Purpose |
 |---|---|---|
-| `/` | `Home.razor` | Portfolio home showing all projects, completion percentages, active claims, next recommended task, and project creation |
+| `/` | `Home.razor` | Company-grouped portfolio home with uniform project cards, inline quick-configuration overlays, completion %, active claims, next recommended task, and project creation |
 | **`/project/{id}`** | `ProjectView.razor` | Main project workspace defaulting to `?view=board`, displaying the top **Velocity & Timeline Ribbon** across all tabs |
 | `/project/{id}?view=timeline` | `ProjectView.razor` + `ProjectTimelineView.razor` | Story Points sizing matrix (min 3), measured vs. target developer velocity controls, SVG burndown/forecast & daily velocity charts, and sequential phase windows |
 | `/project/{id}?view=calendar` | `ProjectView.razor` + `ProjectCalendarView.razor` | Hybrid **Gantt Calendar** split screen and **Month Grid** showing tasks, automatic US Federal Holiday blocking, full/partial Time Off entries, and adjustable Working Hours per day |
@@ -43,7 +43,15 @@ Every feature in KanbanFlow reads and writes one shared SQLite graph through thr
 | `/ideas/board` | `Ideas.razor` | Status-column Kanban board for triaging ideas before promoting them into Projects |
 | `/ideas/workspace/{Kind}/{SourceId}` | `IdeaWorkspace.razor` | Persistent visual canvas (`Idea` or `Project`) with components, placements, connectors, checkpoints, and plan publication |
 | `/memory` | `MemoryMap.razor` | Read-only Decision & Memory Map visualizing the knowledge graph (`900` source cap; UI renders up to `80` nodes / `320` edges) |
-| `/settings` | `Settings.razor` | Runtime database diagnostics, LLM/embedding self-tests, and in-app test runner |
+| **`/settings`** | `Settings.razor` | Runtime database diagnostics, LLM/embedding self-tests, and in-app test runner |
+
+### Portfolio Home (`/`): Company Grouping, Uniform Cards & Quick Configure
+
+- **Company Grouping & Filter Pills (`KF-23`)**: Assign `Project.Company` (up to 120 chars) to organize boards by organization (`Home.razor`, `ProjectCompanyHelper`):
+  - Toggle between **`Grouped by company`** (collapsible alphabetical sections with project counts and `completed/total` rollup; **`Unassigned`** placed last) and **`All projects`**.
+  - Filter with pill chips (**`All`**, each normalized company with count, and **`Unassigned`**) persisted in `localStorage` and combined cleanly with the search box.
+- **Uniform Fixed-Height Project Cards (`KF-24`)**: Cards render in a uniform `auto-fill` grid with aligned headers, repository links, progress bars, recommended `Next` task pills, activity recency, active worker claim chips, and footer **Open** buttons.
+- **Inline Quick-Configuration Overlay (`KF-25`)**: Click the gear icon on any card to configure **`Company`**, **`Repository`** (`RepositoryName` / `RepositoryUrl`), **`Velocity (SP/d)`**, **`Weekends`**, and **`Exclude US holidays`** directly on the card without leaving the portfolio grid (click **`More…`** to jump to the full **Edit Project** dialog for README, Goals, **Definition of Ready Policy**, System Map Studio, or Sync settings).
 
 ---
 
@@ -79,8 +87,11 @@ Every card (`KanbanCard`) uses a strict visual code so managers and engineers ca
 | **Left / Outer Border Color** | Parent **Phase / Feature** | Deterministically assigned per Phase across both Outline and Board |
 | **Top-Left Pill (`#1`, `#2`, …)** | Global **Execution Step Rank** | Derived from `CompletionOrder` and dependency topological order across top-level tasks |
 | **Top-Right Pill** | **Severity / Priority** | Strict color discipline: **`Critical` = Red ONLY**, **`High` = Yellow**, **`Medium` = Blue**, **`Low` = Gray**; all other badges remain neutral |
-| **Bottom Card Story Points Pill (`X pts`)** | **Story Points Estimate** | Neutral badge showing effective Story Points (`min 3`; automatically rolled up from nested subtasks when present, zero double-counting) |
+| **Bottom Card Story Points Pill (`X pts` / `Unest.`)** | **Story Points Estimate** | Neutral pill showing explicit `X pts` (rolled up automatically from nested subtasks when present, zero double-counting) or **`Unest.`** when unestimated (velocity forecasts use a `3`-pt baseline) |
+| **Readiness Pill (`Ready` / `Needs Approval` / `X/4 Ready`)** | **Definition of Ready** | Shown on `Backlog` and `Todo` cards when the project's `ReadinessPolicy` is `Warn`, `Enforce`, or `EnforceWithApproval` (hover tooltip lists missing checks) |
 | **Neutral Subtask Parent Pill (`↳ Parent Name`)** | Parent task context | Shown when **`Subtasks (N)`** toggle is enabled to inspect nested child tasks on the board |
+
+> **Definition-of-Ready Drag Alert:** Under `Enforce` or `EnforceWithApproval`, dragging an unready card into `InProgress` from any other column cancels the move and shows a red alert banner at the top of the board with an **`Open Task`** button so you can fill missing fields or enter an audited override reason.
 
 ### URL-Persisted Filtering & Default Board Declutter
 
@@ -109,8 +120,14 @@ Clicking any card or outline item opens the half-page / full-page slide-over pan
 
 - **Breadcrumbs**: When viewing any nested subtask, a folder breadcrumb trail at the top (`📂 Phase Name › Root Task › Subtask › Current Subtask`) lets you jump up to any ancestor in one click.
 - **Stretchable Task Panel & Description Borders**: Drag the left edge of the drawer wider/narrower (`task-detail-resize-handle`) or drag the bottom border of the description box taller/shorter (`task-detail-description-resize-handle`) for long specifications (preferences persist in `localStorage`; double-click either handle to reset).
-- **Collapsible Summary & Properties Header**: Keeps Status, Severity, Phase, Assignee, Blockers, GitHub link, `Completion order`, and **`Details`** tucked into a compact summary bar so the **Description** and **Comments & History** fit immediately on screen.
+- **Collapsible Summary Bar & Compact Readiness Strip**: Keeps Status, Severity, Phase, Assignee, Active Worker claim pill, Story Points (`X pts`, `X pts · rollup`, or `Unestimated`), Blockers, GitHub link, `Completion order`, and **`Details`** tucked into a compact header bar. Directly below sits a 1-line **Readiness Strip** (`task-detail-readiness-strip`) with clickable check pills (`Impact`, `Plan`, `Effort`, `Acceptance Criteria`, and `Plan Approval` under `EnforceWithApproval`) that jump directly to any missing item.
+- **Short Summary (`ExecutiveSummary`, <= 1000 chars)**: Plain-English 1–2 sentence non-technical summary exported ahead of `### Overview` on leadership Project Plan reports.
+- **Impact (`<= 2000` chars)**: Explicit statement of who benefits, blast radius, affected systems/users, risk if delayed, and rollback impact (also configurable via **Add Task** -> **Readiness** and **Edit Task**).
 - **Description (`### Overview` + `### Technical Details & Workflow`)**: Inline click-to-edit Markdown with split preview and optional `Show full description` expansion for long specs.
+- **Paired Plan & Acceptance Criteria Workspace (`Plan`, `AC-1..N`, `PlanReference`)**:
+  - **Left pane (`Plan`)**: Markdown execution and verification plan editor with clickable `AC-1`, `AC-2`, … reference chips, `Save Plan`, `Plan updated` timestamp, `Approve Plan` button / `Approved · <Actor>` badge, and advisory **Plan drift detected** alert when completed criteria or `Verification` comments predate the latest plan edit or when `Plan` cites an unknown `AC-N`.
+  - **Right pane (`Acceptance criteria`)**: Ordered checklist automatically numbered `AC-1..AC-N`, with hover cross-highlighting back to `Plan`, optional `Re-verify` drift badges, and per-criterion `Plan ref` inputs (`<= 64` chars, e.g., `Step 2`). See [`docs/TASK-READINESS.md`](TASK-READINESS.md) for full readiness rules.
+- **Explicit Story Points & Quick-Picks**: Leaf tasks allow `Clear` -> `Unestimated` (in both **Add Task** and **Task Details**) or `3, 5, 8, 13, 21` Fibonacci quick-picks and custom `3..1000` values; parent tasks with child tasks show an automatic rollup pill (`Rolled up from nested subtasks`) without double-counting.
 - **Collapsible `Comments & History` (Section & Per-Item)**: Collapse or expand the entire **`Comments & History`** disclosure (`task-comments-toggle`), collapse or expand any individual comment/history entry into a single-line summary preview (`activity-entry-toggle`), or click **`Collapse all`** / **`Expand all`** over the timeline.
 
 ### The Always-On Phase-to-Subtasks `Subtasks & Folder` Explorer
@@ -174,12 +191,17 @@ Grab any subtask row (using the `⋮⋮` drag handle or anywhere on the row titl
 
 ---
 
-## 6. Acceptance Criteria, Dependencies, Claims & Audit Trail
+## 6. Readiness, Acceptance Criteria, Assignment, Active Work & Audit Trail
 
-- **Acceptance Criteria (Definition-of-Done Gate)**: Toggleable verification checkboxes that guard completion. A task with unfinished criteria cannot move to `Done` from the board, Outline, REST, or MCP without either completing every criterion or supplying an explicit `overrideReason` (recorded as a `Verification` comment and `TaskDoneOverridden` audit event).
-- **Dependencies (Cycle-Guarded DAG)**: Link prerequisite tasks (`DependsOnTaskItemId`). Incomplete prerequisites flag the dependent task as **Blocked** (`Blocked (N)` pill), exclude it from `get_next_tasks`, and surface blockers automatically in the Executive Plan Export.
-- **Agent Claims (`ClaimedBy` / `ClaimedAt`)**: Time-bounded exclusive worker leases (`claim_task` / `release_task`) prevent two engineers or AI sessions from modifying the same card simultaneously. Same-actor re-claims act as heartbeats without cluttering the timeline.
-- **Typed Comments & Complete Audit History (`ActivityTimeline`)**: Every comment carries a semantic type (`Note`, `Decision`, `Question`, `Blocked`, `Handoff`, `Verification`), and every task mutation records an append-only `ActivityEvent` (`TaskCreated`, `TaskStatusChanged`, `TaskUpdated`, `TaskCommentAdded`, `TaskDeleted`) that survives deletion. Both the entire **Comments & History** section and each individual timeline entry can be collapsed into single-line summaries for compact reading.
+- **Definition of Ready (`Project.ReadinessPolicy`)**: Configurable per project as `Off` (default on migrated pre-existing SQLite databases), `Warn` (default on newly created projects), `Enforce`, or `EnforceWithApproval`. Under enforced policies, moving a task into `InProgress` from any other status across the board, detail panel, REST, or MCP requires `Impact`, `Plan`, explicit `StoryPoints >= 3` (or sized child tree), and `>= 1` `AcceptanceCriterion` (plus `PlanApprovedAt >= PlanUpdatedAt` under `EnforceWithApproval`) or an audited `overrideReason` (`[Readiness Override]` Verification comment + `TaskStartOverridden` activity event). See [Task Readiness Guide](TASK-READINESS.md).
+- **Acceptance Criteria (Definition-of-Done Gate)**: Numbered `AC-1..N` checklist items that guard start readiness (`>= 1`) and completion (`Done` refuses unmet criteria unless overridden with an audited `overrideReason` recorded as a `Verification` comment and `TaskDoneOverridden` audit event).
+- **Task Assignment & Active Worker Leases (`KF-22`: `Assignee` + `ClaimedBy`)**:
+  - `Assignee` tracks durable task ownership; `ClaimedBy` / `ClaimedAt` (`claim_task` / `release_task`, 24-hour TTL by default) tracks who (person or AI agent) is actively working right now. Claiming an unassigned task automatically populates `Assignee` while leaving pre-existing assignees untouched unless `assignToActor: true` is passed.
+  - **`Assign & Start Work`** (in `TaskDetailPanel`, `PATCH /api/tasks/{id}/assignee`, and MCP `assign_task`) atomically sets assignee, acquires a claim (`claim: true`), and moves `Backlog`/`Todo` to `InProgress` (`startWork: true`) subject to the Definition-of-Ready gate.
+- **Cross-Project Query & Fleet Active Work (`GET /api/tasks`, `/api/tasks/active-work`, AI Tools)**:
+  - Open **Menu -> AI tools -> Active Work** (or call REST `GET /api/tasks`, `GET /api/tasks/active-work`, and MCP `query_tasks` / `get_active_work`) to inspect workload across one project or the whole portfolio by `worker`, `assignee`, `claimedBy`, `status`, `priority`, `isBlocked`, `ready`, `estimated`, `planApproved`, or `q`, including `unclaimedInProgress`, `staleClaims`, `unreadyCount`, and `unestimatedCount`.
+- **Dependencies (Cycle-Guarded DAG)**: Link prerequisite tasks (`DependsOnTaskItemId`). Incomplete prerequisites flag the dependent task as **Blocked** (`Blocked` pill), exclude it from `get_next_tasks`, and surface blockers automatically in the Executive Plan Export.
+- **Typed Comments & Complete Audit History (`ActivityTimeline`)**: Every comment carries a semantic type (`Note`, `Decision`, `Question`, `Blocked`, `Handoff`, `Verification`), and every task mutation records an append-only `ActivityEvent` (`TaskCreated`, `TaskStatusChanged`, `TaskPlanApproved`, `TaskStartOverridden`, `TaskDoneOverridden`, `TaskUpdated`, `TaskCommentAdded`, `TaskDeleted`) that survives deletion. Both the entire **Comments & History** section and each individual timeline entry can be collapsed into single-line summaries for compact reading.
 
 ---
 
@@ -204,10 +226,10 @@ Open **Export** from the Project Outline or secondary menu (or call `GET /api/pr
 | Export Option | Values | Behavior |
 |---|---|---|
 | **`format`** | `html` · `download-html` · `pdf` | Interactive print-ready preview in browser, downloadable standalone HTML, or headless Chromium PDF |
-| **`detail`** | `executive` · `full` | **Executive** renders clean plain-English `### Overview` summaries written for leadership; **Full** appends `### Technical Details & Workflow`, nested subtasks, and acceptance criteria |
+| **`detail`** | `executive` · `full` | **Executive** renders non-technical `ExecutiveSummary` lines (falling back to `### Overview`); **Full** appends `### Technical Details & Workflow`, implementation `Plan`, nested subtasks, and numbered `AC-N` acceptance criteria |
 | **`order`** | `completion` · `board` | Follows execution step sequence (`#1, #2, …`) or Kanban column order |
-| **Report Sections** | `summary`, `phaseRollup`, `blockers`, `tasks`, `plainSummaries` | Includes executive summary header, percent-complete + dynamic Story Points, active velocity & projected finish KPIs (plain numeric metrics without static progress bars), inline SVG **Delivery Pace & Projected Timeline** chart (`report-velocity-forecast`), phase rollup table with **Story Points** & **Target Window**, and active blockers / priority next steps |
-| **System Diagrams** | `systemMap`, `mainDiagram`, `dbMigration`, `legends` | Optionally embeds architecture & database migration diagrams accompanied by numbered node legends explaining each component in plain English |
+| **Report & Readiness Sections** | `summary`, `phaseRollup`, `blockers`, `tasks`, `plainSummaries`, **`impact`**, **`plans`**, **`readinessSummary`** | Includes executive summary header, percent-complete + dynamic Story Points, **Readiness & Planning Coverage** summary, task **Impact & Value** & Readiness/Effort status (`executive` + `full`), implementation plans (`full` or `plans=true`), inline SVG **Delivery Pace & Projected Timeline** chart (`report-velocity-forecast`), phase rollup table, and active blockers / priority next steps |
+| **System Map Studio & Diagrams (`KF-20`)** | `systemMap`, `mainDiagram`, `dbMigration`, `legends` | Resolves interactive architecture bundles from configured **System Map Studio** URL + slug (`https://systemmap.heystack.studio` / `GET /api/system-map-studio/systems`), custom path/URL, uploaded asset, or linked docs folder, embedding architecture & migration diagrams with plain-English numbered node legends |
 
 ---
 
@@ -227,9 +249,9 @@ KanbanFlow ships its documentation directly inside the MCP protocol across **bot
 
 | Mechanism | Target / Call | What It Returns |
 |---|---|---|
-| **Auto Onboarding** | `initialize` | Delivers `ServerInstructions` covering startup calls, enums, attribution rules, Task-as-Folder authoring, Wiki links, and workspace/workflow guardrails |
-| **Browse Docs Resources** | `resources/list` / `resources/read` | Exposes **`kanbanflow://docs/app`** (this User Guide summary), **`kanbanflow://docs/tasks`** (task & File-Explorer subtask rules), **`kanbanflow://docs/planning`** (project plan design blueprint), **`kanbanflow://guide`**, and **`kanbanflow://guide/{topic}`** |
-| **Query Documentation Tool** | `get_kanbanflow_guide(topic?)` | Returns structured Markdown for `all`, `app`, `planning`, `tasks`, `rules`, `board`, `wiki`, `sync`, `mail`, `workspaces`, `workflows`, `ideas`, or `memory` |
+| **Auto Onboarding** | `initialize` | Delivers `ServerInstructions` covering startup calls, `query_tasks` / `get_active_work`, attribution rules, `ExecutiveSummary` + readiness (`Impact`, `Plan`, `StoryPoints`, `AC-1..N`, `ReadinessPolicy`), Task-as-Folder authoring, Wiki links, and workspace/workflow guardrails |
+| **Browse Docs Resources** | `resources/list` / `resources/read` | Exposes **`kanbanflow://docs/app`** (this User Guide summary), **`kanbanflow://docs/tasks`** (task, readiness, & File-Explorer subtask rules), **`kanbanflow://docs/planning`** (project plan design blueprint), **`kanbanflow://guide`**, and **`kanbanflow://guide/{topic}`** |
+| **Query Documentation Tool** | `get_kanbanflow_guide(topic?)` | Returns structured Markdown for `all`, `app`, `planning`, `tasks`, `rules`, `board`, `wiki`, `sync`, `mail`, `workspaces`, `workflows`, `ideas`, or `memory` (see also [`docs/TASK-READINESS.md`](TASK-READINESS.md)) |
 
 ---
 
