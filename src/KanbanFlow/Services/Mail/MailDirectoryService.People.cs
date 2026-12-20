@@ -75,7 +75,8 @@ public sealed partial class MailDirectoryService
         {
             foreach (var address in addresses)
             {
-                (companyId, _) = await MailDirectoryStore.CompanyForDomainAsync(db, MailDirectoryRules.DomainOf(address), create: true, now, ct);
+                (companyId, _) = await MailDirectoryStore.CompanyForDomainAsync(db, MailDirectoryRules.DomainOf(address), create: true, now, ct,
+                    audited: true, actor);
                 if (companyId is not null) break;
             }
         }
@@ -258,7 +259,8 @@ public sealed partial class MailDirectoryService
         int? companyId = null;
         foreach (var address in addresses)
         {
-            (companyId, _) = await MailDirectoryStore.CompanyForDomainAsync(db, MailDirectoryRules.DomainOf(address), create: true, now, ct);
+            (companyId, _) = await MailDirectoryStore.CompanyForDomainAsync(db, MailDirectoryRules.DomainOf(address), create: true, now, ct,
+                audited: true, actor);
             if (companyId is not null) break;
         }
         var created = new Person
