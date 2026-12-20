@@ -53,6 +53,18 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+- 2026-12-20 05:19Z — **Owner instruction "Review again. You test in the ui" (KF-44 #661, KF-45 #662): a fresh code review found one issue in #661; a UI test in a real browser on the preview passed every flow and found small issues.**
+  - **Code review** (combined diff of `c838ecfe9966f7e8fa939abac64ee56fdf46f0ae` and `3b346b6aefd3c020472eab18e11fe57a1d2ca388` against master): the startup link step stamps its `ProjectUpdated` audit rows with the upgrade time. Home's last-activity label reads the newest audit row, so on a database whose projects have companies, every linked project reads "just now" after the first start. The live board has no companies, so there is no live effect. Not fixed; the owner decides.
+  - **UI test** (headless Chrome on an isolated profile, real clicks and keys, on the preview with a copy of the live board): these all work:
+    - New Project, the card's gear panel and its More… link, the card menu's Edit and the project page's Edit.
+    - Home's pills, grouping, search and empty state.
+    - The Organizations page: add, the duplicate and blank refusals, rename, Escape, description, blocked and allowed deletes, dialog focus and phone width.
+    - The test wrote 16 audit rows, all with actor User. There were no server or console errors.
+  - **Findings in #662:** a stray 1-pixel vertical scrollbar in the organizations table (fix: `overflow-y-hidden` on its wrapper); the duplicate message shows an internal id; an add-form error stays after a later save.
+  - **Finding in #661:** Home says "Unassigned" where the dropdown says "No organization".
+  - **Pre-existing, outside these PRs:** focus does not return to New Project after Home's dialog closes, and a URL in a project description is linked with a trailing semicolon.
+  - **Records:** card #966 comment #3630 and card #969 comment #3631. The test data was removed and the preview matches its starting state; live is untouched.
+  - **Next:** the owner chooses which findings to fix (fixes go in as new commits with the gates rerun). Then the merge, the deploy on the owner's yes, and the mapping.
 - 2026-12-20 01:35Z — **Owner decisions on the KF-37 to KF-43 stack (#654 to #660).**
   - **Security-review notes** on #656, #657 and #658 (rate limits for automatic AI reads, the IMAP password on a changed server, a recipient cap per email, the AI address scan's bound): left as they are, with no code change and no replies.
   - **Merge prep:** when #652, #653, #661 or #662 lands on master, this session merges master into the stack without asking first (`feat/kf-37-mail-accounts` up to `feat/kf-41-files-workspace`, merge commits only, `scripts/verify.ps1` and `npm run test:ui` rerun, then pushed). Merging the drafts themselves stays the owner's.
