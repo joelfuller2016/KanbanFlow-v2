@@ -618,6 +618,7 @@ Projects read email accounts: Gmail, Microsoft 365 (and Outlook.com) and IMAP. E
     - It does not use `$filter`, which caps a delta at 5,000 messages; the binding start date is applied to each message instead, and a changed start date lists the folders again.
     - The original comes from `/me/messages/{id}/$value`; the web link is Graph's `webLink`, and the thread is Graph's `conversationId`.
     - Ids are immutable (`Prefer: IdType="ImmutableId"`), so a moved email keeps its id. Entries that left a folder (`@removed`) are ignored: sync never deletes.
+    - A stored email listed again (moved, or recategorized) takes the labels of the folder it is in now and its current categories, and keeps the labels of the folders it was in.
   - `MicrosoftGraphClient` makes only GET calls, and follows only links on `graph.microsoft.com`. `GraphRequestPolicy` paces them and honors `Retry-After` on 429 and 503.
   - Sign-in: `MicrosoftConnectionService` and `MicrosoftOAuthClient` run the identity platform's v2.0 authorization-code flow with PKCE (S256) over plain HTTP calls, like Google's.
     - Scopes: `Mail.Read`, `offline_access`, and `openid profile email`.
@@ -673,7 +674,8 @@ Projects read email accounts: Gmail, Microsoft 365 (and Outlook.com) and IMAP. E
     - Notifications and switched-off accounts are skipped.
     - Mail from the last 30 days is read again when the instructions version changes.
     - Failures wait 10, 20 and 30 minutes, and the job pauses five minutes when the provider is down.
-  - **Suggestions:** those of `Mail:AiSuggestThreshold` (0.6) or more become `MailLinks` rows with Suggested state and source `Ai` (actor `KanbanFlow AI`). Skipped targets:
+    - Conversation summaries a pass could not write because the provider went down wait for the next pass. A summary's attempts start again when its input changes (a new email, or a new reading of one).
+  - **Suggestions:** those of `Mail:AiSuggestThreshold` (0.6) or more become `MailLinks` rows with Suggested state and source `Ai` (actor `KanbanFlow AI`), through `IMailLinkService.SuggestLinkAsync`, which checks for a person's decision in the same transaction as the write. Skipped targets:
     - a user link, a verified link or a rejection on the same target;
     - project suggestions for mail a rule already verified.
   - **Config:** `Mail:AiReadingEnabled` turns it off.
@@ -703,7 +705,7 @@ Every sender and recipient of stored mail is matched to a person and, by work do
 - **Project Company:** `Project.Company` stays free text. `MatchProjectCompanyAsync` reads it and matches one company by name or alias (`Matched`, `Ambiguous`, `NotFound` or `None`); the column is never written.
 - **Connected to KF-38 and KF-40:**
   - **Filters:** `MailMessageQuery.PersonId` and `CompanyId` (REST `personId`, `companyId`; MCP `list_project_mail`) keep the emails a person, or any of a company's people, sent or received. The Communication view offers them as **Person** and **Company** from `GetProjectDirectoryAsync`, and its reader lists each email's people from `ListParticipantsAsync`, linked to their pages.
-  - **Ties:** after `MatchImportedMessageAsync` matches a new email, `SuggestForTiedProjectsAsync` adds a Suggested `MailLinks` row with source `Tie` (actor `KanbanFlow`) for each project that has one of its people, or a person's company, tied, when the project's accounts hold the email. It adds nothing when a binding rule already puts the email in the project or any link is already on the email or its conversation there. Mail stored before the tie is not suggested.
+  - **Ties:** after `MatchImportedMessageAsync` matches a new email, `SuggestForTiedProjectsAsync` adds a Suggested `MailLinks` row with source `Tie` (actor `KanbanFlow`) for each project that has one of its people, or a person's company, tied, when the project's accounts hold the email. It adds nothing when a binding rule already puts the email in the project or any link is already on the email or its conversation there; that check and the write share one transaction. Mail stored before the tie is not suggested.
   - **AI reading:** after a successful read, `MailAiService` passes the model's people to `ApplyAiFindingsAsync`. An address found in the email itself becomes a person by the header rules, and a blank title, or a blank company when exactly one company has the model's name for it, is filled; `TitleSetByUser`, `CompanySetByUser` and the other saved values are never changed.
 - **REST**
   - `GET|POST /api/people` (filters `q`, `status`, `companyId`, `projectId`, `limit`, `cursor`), `GET|PUT /api/people/{id}`, `POST /api/people/{id}/merge`, `POST /api/people/{id}/split`, `GET /api/people/{id}/timeline`

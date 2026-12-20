@@ -231,7 +231,7 @@ public sealed class MailAiService(
         {
             // The model went down while reading: the conversations of the emails read before it wait for the
             // next pass, as those emails are not read again.
-            await PostponeSummariesAsync(conversations, ct);
+            await PostponeSummariesAsync(conversations, conversations, ct);
         }
         else
         {
@@ -245,7 +245,7 @@ public sealed class MailAiService(
                     {
                         unavailable = true;
                         // The model is unreachable: the summaries not tried yet wait for the next pass.
-                        await PostponeSummariesAsync(queue.Skip(i + 1), ct);
+                        await PostponeSummariesAsync(queue.Skip(i + 1), conversations, ct);
                         break;
                     }
                 }
@@ -261,31 +261,40 @@ public sealed class MailAiService(
     /// <summary>
     /// Keeps summaries the pass could not run for the next one: a conversation without a summary gets a
     /// Pending one, and an existing summary stays as it is with a time to be written again. Neither counts
-    /// as a failed attempt.
+    /// as a failed attempt. A conversation in <paramref name="withNewEmail"/> had an email read in this pass,
+    /// which is new work for its summary, so that summary's attempts start again.
     /// </summary>
-    private async Task PostponeSummariesAsync(IEnumerable<int> conversationIds, CancellationToken ct)
+    private async Task PostponeSummariesAsync(IEnumerable<int> conversationIds, IReadOnlySet<int> withNewEmail, CancellationToken ct)
     {
         var ids = conversationIds.Distinct().ToList();
-        if (ids.Count == 0) return;
-        await using var db = await dbFactory.CreateDbContextAsync(ct);
-        var now = time.GetUtcNow().UtcDateTime;
-        var at = now + options.RetryDelay;
-        var existing = await db.MailInsights.Where(i => i.MailConversationId != null && ids.Contains(i.MailConversationId.Value)).ToListAsync(ct);
-        foreach (var insight in existing)
+        // A summary another reader stores meanwhile makes the insert of its Pending one, and with it the whole
+        // save, fail. The next try finds that summary and postpones it like the others, so no conversation's
+        // wait is lost. Each failed try settles one conversation, which bounds the tries.
+        for (var tries = 0; ids.Count > 0; tries++)
         {
-            insight.NextAttemptAt = at;
-            insight.UpdatedAt = now;
-        }
-        foreach (var id in ids.Except(existing.Select(i => i.MailConversationId!.Value)))
-            db.MailInsights.Add(new MailInsight { MailConversationId = id, Status = MailInsightStatus.Pending, NextAttemptAt = at, CreatedAt = now, UpdatedAt = now });
-        try
-        {
-            await db.SaveChangesAsync(ct);
-        }
-        catch (DbUpdateException ex) when (ex.InnerException is Microsoft.Data.Sqlite.SqliteException { SqliteErrorCode: 19 })
-        {
-            // Another reader stored a summary for one of them meanwhile; it stands, and the rest wait for a later pass.
-            logger.LogInformation(ex, "[mail-ai] A postponed conversation summary was stored by another reader first.");
+            await using var db = await dbFactory.CreateDbContextAsync(ct);
+            var now = time.GetUtcNow().UtcDateTime;
+            var at = now + options.RetryDelay;
+            // A conversation removed meanwhile (with its account) needs no summary.
+            ids = await db.MailConversations.Where(c => ids.Contains(c.Id)).Select(c => c.Id).ToListAsync(ct);
+            var existing = await db.MailInsights.Where(i => i.MailConversationId != null && ids.Contains(i.MailConversationId.Value)).ToListAsync(ct);
+            foreach (var insight in existing)
+            {
+                insight.NextAttemptAt = at;
+                insight.UpdatedAt = now;
+                if (withNewEmail.Contains(insight.MailConversationId!.Value)) insight.Attempts = 0;
+            }
+            foreach (var id in ids.Except(existing.Select(i => i.MailConversationId!.Value)))
+                db.MailInsights.Add(new MailInsight { MailConversationId = id, Status = MailInsightStatus.Pending, NextAttemptAt = at, CreatedAt = now, UpdatedAt = now });
+            try
+            {
+                await db.SaveChangesAsync(ct);
+                return;
+            }
+            catch (DbUpdateException ex) when (tries < ids.Count && ex.InnerException is Microsoft.Data.Sqlite.SqliteException { SqliteErrorCode: 19 })
+            {
+                logger.LogInformation(ex, "[mail-ai] A postponed conversation summary was stored by another reader first; postponing again.");
+            }
         }
     }
 
@@ -334,6 +343,7 @@ public sealed class MailAiService(
             input.AppendLine($"- {message.SentAt:yyyy-MM-dd HH:mm} UTC, {message.ActorName ?? message.FromName ?? message.FromAddress}: {text}");
         }
         var inputText = input.ToString();
+        var inputHash = Hash(inputText);
         if (messages.Count == 0) throw new ValidationException("AI reading is switched off for every account that holds this conversation.");
         var insight = await db.MailInsights.FirstOrDefaultAsync(i => i.MailConversationId == conversationId, ct);
         var isNew = insight is null;
@@ -342,12 +352,14 @@ public sealed class MailAiService(
             insight = new MailInsight { MailConversationId = conversationId, CreatedAt = time.GetUtcNow().UtcDateTime };
             db.MailInsights.Add(insight);
         }
+        // New input (a new email, or a new reading of one) is new work: the attempts start again.
+        if (insight.InputHash != inputHash) insight.Attempts = 0;
 
         var (ok, json, model, error, providerDown) = await CompleteJsonAsync(ConversationPrompt, inputText, ValidateConversation, ct);
         var summary = ok ? JsonSerializer.Deserialize<MailAiConversationResult>(json!, Json)! : null;
         if (summary is not null)
             summary = summary with { OpenQuestions = summary.OpenQuestions ?? [], Decisions = summary.Decisions ?? [] };
-        Record(insight, version, model, Hash(inputText), ok, summary is null ? null : JsonSerializer.Serialize(summary, Json), summary?.Summary, error);
+        Record(insight, version, model, inputHash, ok, summary is null ? null : JsonSerializer.Serialize(summary, Json), summary?.Summary, error);
         if (!await TrySaveAsync(db, isNew, ct))
             return (ToView(await StoredInsightAsync(i => i.MailConversationId == conversationId, ct)), providerDown);
         return (ToView(insight), providerDown);
@@ -599,42 +611,27 @@ public sealed class MailAiService(
         return input.ToString();
     }
 
-    /// <summary>Suggested links from the result, never over a person's own decision in that project.</summary>
+    /// <summary>
+    /// Suggested links from the result, never over a person's own decision in that project: the link
+    /// service checks for one in the same transaction that saves the suggestion.
+    /// </summary>
     private async Task ApplySuggestionsAsync(MailMessage message, MailAiResult result, Candidates candidates, CancellationToken ct)
     {
         foreach (var project in (result.Projects ?? []).Where(p => p.Confidence >= options.SuggestThreshold))
         {
-            if (!await MaySuggestAsync(project.ProjectId, message.Id, null, ct)) continue;
+            // Already in the project by a rule: nothing to suggest.
+            if ((await queries.GetMessageAsync(message.Id, ct, project.ProjectId)).Summary.Link is { State: "Verified" }) continue;
             await SuggestAsync(project.ProjectId, message.Id, null, project.Confidence, project.Evidence, ct);
         }
         foreach (var task in (result.Tasks ?? []).Where(t => t.Confidence >= options.SuggestThreshold))
-        {
-            var projectId = candidates.TaskProjects[task.TaskId];
-            if (!await MaySuggestAsync(projectId, message.Id, task.TaskId, ct)) continue;
-            await SuggestAsync(projectId, message.Id, task.TaskId, task.Confidence, task.Evidence, ct);
-        }
-    }
-
-    private async Task<bool> MaySuggestAsync(int projectId, int messageId, int? taskId, CancellationToken ct)
-    {
-        var existing = await links.ListLinksAsync(projectId, messageId, null, null, ct);
-        if (existing.Any(l => l.State == nameof(MailLinkState.Rejected))) return false;
-        var relevant = existing.Where(l => l.TaskId == taskId).ToList();
-        if (relevant.Any(l => l.Source == nameof(MailLinkSource.User) || l.State == nameof(MailLinkState.Verified))) return false;
-        if (taskId is null)
-        {
-            // Already in the project by a rule: nothing to suggest.
-            var state = (await queries.GetMessageAsync(messageId, ct, projectId)).Summary.Link;
-            if (state is { State: "Verified" }) return false;
-        }
-        return true;
+            await SuggestAsync(candidates.TaskProjects[task.TaskId], message.Id, task.TaskId, task.Confidence, task.Evidence, ct);
     }
 
     private async Task SuggestAsync(int projectId, int messageId, int? taskId, double confidence, string? evidence, CancellationToken ct)
     {
         try
         {
-            await links.SetLinkAsync(projectId, new MailLinkInput(MessageId: messageId, TaskId: taskId, State: nameof(MailLinkState.Suggested),
+            await links.SuggestLinkAsync(projectId, new MailLinkInput(MessageId: messageId, TaskId: taskId, State: nameof(MailLinkState.Suggested),
                 Source: nameof(MailLinkSource.Ai), Confidence: Math.Round(confidence, 2), Evidence: string.IsNullOrWhiteSpace(evidence) ? null : evidence.Trim()), AiActor, ct);
         }
         catch (ValidationException ex)

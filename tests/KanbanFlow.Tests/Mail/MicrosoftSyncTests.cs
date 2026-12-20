@@ -96,13 +96,39 @@ public sealed class MicrosoftSyncTests
         h.Microsoft.Add("m1", "inbox", "conv-1", proposal, "<proposal@example.edu>", categories: ["Clients/Beta"]);
         var result = await h.Sync.SyncAccountAsync(account);
 
-        Assert.Contains("categories changed on 1", result.Summary);
+        Assert.Contains("labels changed on 1", result.Summary);
         Assert.Equal(0, result.Downloaded);
         await using var db = h.Kit.Db.CreateDbContext();
         var labels = MailAddressing.LabelsFromKey(Assert.Single(await db.MailMessageSources.AsNoTracking().ToListAsync()).Labels);
         Assert.Contains("INBOX", labels); // the folder's label and its display name, one label in any case
         Assert.Contains("Clients/Beta", labels);
         Assert.DoesNotContain("Clients/Alpha", labels);
+    }
+
+    [Fact]
+    public async Task AStoredEmailMovedToAnotherFolder_TakesThatFoldersLabels()
+    {
+        using var h = new Harness();
+        var (account, _, _) = await h.ConnectedAccountAsync();
+        var inboxProject = await h.Kit.CreateProjectAsync("Inbox mail");
+        await h.Kit.AddBindingAsync(inboxProject, account, labels: "INBOX");
+        var reply = Mail("Re: Scope", "reply", from: Me, to: "jordan.ellis@example.edu");
+        h.Microsoft.Add("m1", "sentitems", "conv-1", reply, "<reply@example.edu>", categories: ["Clients/Alpha"]);
+        await h.Sync.SyncAccountAsync(account);
+        Assert.Empty((await h.Kit.Queries.ListProjectMessagesAsync(inboxProject, new MailMessageQuery())).Items);
+
+        // A person moves the email to the Inbox; Graph lists it there with the same immutable id.
+        h.Microsoft.Add("m1", "inbox", "conv-1", reply, "<reply@example.edu>", categories: ["Clients/Alpha"]);
+        var result = await h.Sync.SyncAccountAsync(account);
+
+        Assert.Equal(0, result.Downloaded);
+        Assert.Contains("labels changed on 1", result.Summary);
+        await using var db = h.Kit.Db.CreateDbContext();
+        var labels = MailAddressing.LabelsFromKey(Assert.Single(await db.MailMessageSources.AsNoTracking().ToListAsync()).Labels);
+        Assert.Contains("INBOX", labels);
+        Assert.Contains("SENT", labels); // sync never removes mail, nor where it was
+        Assert.Contains("Clients/Alpha", labels);
+        Assert.Single((await h.Kit.Queries.ListProjectMessagesAsync(inboxProject, new MailMessageQuery())).Items);
     }
 
     [Fact]
