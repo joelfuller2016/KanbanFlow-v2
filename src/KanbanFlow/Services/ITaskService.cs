@@ -393,7 +393,9 @@ public sealed record TaskCreate(
     string? ExecutiveSummary = null,
     string? Impact = null,
     string? Plan = null,
-    string? OverrideReason = null);
+    string? OverrideReason = null,
+    string? SystemMapViewSlug = null,
+    string? SystemMapNodeId = null);
 
 /// <summary>
 /// Update payload for <see cref="ITaskService.UpdateAsync"/>. Optional fields are
@@ -420,7 +422,10 @@ public sealed record TaskUpdate(
     bool ClearImpact = false,
     string? Plan = null,
     bool ClearPlan = false,
-    string? OverrideReason = null);
+    string? OverrideReason = null,
+    string? SystemMapViewSlug = null,
+    string? SystemMapNodeId = null,
+    bool ClearSystemMapLink = false);
 
 public sealed class AcceptanceCriterionNotFoundException : Exception
 {

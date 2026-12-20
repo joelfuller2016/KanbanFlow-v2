@@ -130,7 +130,13 @@ public static class SystemMapSvgRenderer
         bool executiveMode = true)
     {
         ArgumentNullException.ThrowIfNull(data);
-        if (!data.Views.TryGetValue(viewKey, out var view))
+        // Same nodes-aware resolution as SystemMapLoader.ResolveExportViews: a populated
+        // dictionary entry wins, otherwise fall back to the populated ordered view, so an
+        // empty metadata stub under the same key never renders an empty diagram.
+        data.Views.TryGetValue(viewKey, out var fromDict);
+        var ordered = data.ViewOrder.FirstOrDefault(v => string.Equals(v.Id?.Trim(), viewKey, StringComparison.OrdinalIgnoreCase));
+        var view = fromDict is { Nodes.Count: > 0 } ? fromDict : (ordered ?? fromDict);
+        if (view is null)
             return null;
 
         var nodeW = data.NodeW > 0 ? data.NodeW : 244;
@@ -139,14 +145,20 @@ public static class SystemMapSvgRenderer
         var zoneIndexById = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         for (var i = 0; i < view.Zones.Count; i++)
         {
+            // A zone without an id cannot be looked up, and a null key would throw.
+            if (string.IsNullOrWhiteSpace(view.Zones[i].Id))
+                continue;
             zoneById[view.Zones[i].Id] = view.Zones[i];
             zoneIndexById[view.Zones[i].Id] = i;
         }
 
-        var nodeById = view.Nodes.ToDictionary(n => n.Id, StringComparer.OrdinalIgnoreCase);
+        // Studio bundles are outside input: a node with no id, or a repeated id, must not fail the
+        // whole export. Draw the nodes that have an id, keeping the first of any repeated one.
+        var nodes = SystemMapLoader.UsableNodes(view);
+        var nodeById = nodes.ToDictionary(n => n.Id, StringComparer.OrdinalIgnoreCase);
 
         // Deterministic left-to-right, top-to-bottom scan order within each zone.
-        var orderedNodes = view.Nodes
+        var orderedNodes = nodes
             .OrderBy(n => n.Zone is not null && zoneIndexById.TryGetValue(n.Zone, out var zi) ? zi : int.MaxValue)
             .ThenBy(n => (int)Math.Round(n.Y / 20.0))
             .ThenBy(n => n.X)

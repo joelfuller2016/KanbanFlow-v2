@@ -65,6 +65,8 @@ public sealed class TaskService(
         task.SortOrder,
         task.CompletionOrder,
         task.StoryPoints,
+        task.SystemMapViewSlug,
+        task.SystemMapNodeId,
         task.CompletedAt
     };
 
@@ -1524,7 +1526,8 @@ public sealed class TaskService(
             && dto.Impact is null && !dto.ClearImpact && dto.Plan is null && !dto.ClearPlan
             && dto.Status is null && dto.Priority is null && dto.Assignee is null && dto.SortOrder is null
             && dto.CompletionOrder is null && !dto.ClearCompletionOrder && dto.ParentTaskId is null
-            && !dto.ClearParentTask && dto.StoryPoints is null && !dto.ClearStoryPoints && dto.CompletedAt is null)
+            && !dto.ClearParentTask && dto.StoryPoints is null && !dto.ClearStoryPoints && dto.CompletedAt is null
+            && dto.SystemMapViewSlug is null && dto.SystemMapNodeId is null && !dto.ClearSystemMapLink)
             return task;
 
         // Validate up-front so we never do half a mutation. Service is the trust boundary
@@ -1552,6 +1555,23 @@ public sealed class TaskService(
             throw new ValidationException("ParentTaskId must be a non-negative task id.");
         if (dto.StoryPoints is < ProjectVelocityCalculator.MinStoryPoints or > ProjectVelocityCalculator.MaxStoryPoints)
             throw new ValidationException($"StoryPoints must be between {ProjectVelocityCalculator.MinStoryPoints} and {ProjectVelocityCalculator.MaxStoryPoints}.");
+
+        string? normalizedViewSlug = null;
+        string? normalizedNodeId = null;
+        if (!dto.ClearSystemMapLink)
+        {
+            if (dto.SystemMapViewSlug is not null
+                && !Exports.SystemMapSourceHelper.TryNormalizeMapIdentifier(dto.SystemMapViewSlug, "SystemMapViewSlug", out normalizedViewSlug, out var viewErr))
+            {
+                throw new ValidationException(viewErr!);
+            }
+
+            if (dto.SystemMapNodeId is not null
+                && !Exports.SystemMapSourceHelper.TryNormalizeMapIdentifier(dto.SystemMapNodeId, "SystemMapNodeId", out normalizedNodeId, out var nodeErr))
+            {
+                throw new ValidationException(nodeErr!);
+            }
+        }
 
         var effectiveStatus = dto.Status ?? task.Status;
         if (dto.CompletedAt.HasValue && effectiveStatus != WorkStatus.Done)
@@ -1775,6 +1795,38 @@ public sealed class TaskService(
             }
         }
 
+        if (dto.ClearSystemMapLink)
+        {
+            if (task.SystemMapViewSlug is not null || task.SystemMapNodeId is not null)
+            {
+                task.SystemMapViewSlug = null;
+                task.SystemMapNodeId = null;
+                changedFields.Add("SystemMapLink");
+            }
+        }
+        else if (dto.SystemMapViewSlug is not null || dto.SystemMapNodeId is not null)
+        {
+            var nextNodeId = dto.SystemMapNodeId is not null ? normalizedNodeId : task.SystemMapNodeId;
+            var nextViewSlug = dto.SystemMapViewSlug is not null ? normalizedViewSlug : task.SystemMapViewSlug;
+            if (nextNodeId is null)
+            {
+                if (normalizedViewSlug is not null)
+                    throw new ValidationException("SystemMapNodeId is required when SystemMapViewSlug is provided.");
+                nextViewSlug = null;
+            }
+
+            if (!string.Equals(task.SystemMapViewSlug, nextViewSlug, StringComparison.Ordinal))
+            {
+                task.SystemMapViewSlug = nextViewSlug;
+                changedFields.Add("SystemMapViewSlug");
+            }
+            if (!string.Equals(task.SystemMapNodeId, nextNodeId, StringComparison.Ordinal))
+            {
+                task.SystemMapNodeId = nextNodeId;
+                changedFields.Add("SystemMapNodeId");
+            }
+        }
+
         // All proposed values matched current state → idempotent, skip save + audit.
         // sortOrderChanged / completionOrderChanged keep a pure reorder from being dropped as a no-op (#190).
         if (changedFields.Count == 0 && !sortOrderChanged && !completionOrderChanged)
@@ -1881,6 +1933,8 @@ public sealed class TaskService(
             .Where(t => t.FeatureId == dto.FeatureId && t.ParentTaskId == dto.ParentTaskId)
             .MaxAsync(t => (double?)t.SortOrder, ct);
 
+        var (createViewSlug, createNodeId) = ValidateCreateSystemMapLink(dto.SystemMapViewSlug, dto.SystemMapNodeId);
+
         var now = DateTime.UtcNow;
         var impact = string.IsNullOrWhiteSpace(dto.Impact) ? null : dto.Impact.Trim();
         var plan = string.IsNullOrWhiteSpace(dto.Plan) ? null : dto.Plan;
@@ -1901,6 +1955,8 @@ public sealed class TaskService(
             SortOrder = dto.SortOrder ?? AllocateAppendSortOrder(maxSort),
             CompletionOrder = dto.CompletionOrder,
             StoryPoints = dto.StoryPoints,
+            SystemMapViewSlug = createViewSlug,
+            SystemMapNodeId = createNodeId,
             CompletedAt = status == WorkStatus.Done
                 ? (dto.CompletedAt.HasValue ? NormalizeCompletedAt(dto.CompletedAt.Value) : now)
                 : null
@@ -1972,6 +2028,18 @@ public sealed class TaskService(
         var effectiveStatus = dto.Status ?? WorkStatus.Backlog;
         if (dto.CompletedAt.HasValue && effectiveStatus != WorkStatus.Done)
             throw new ValidationException("CompletedAt can only be set when task status is Done.");
+        _ = ValidateCreateSystemMapLink(dto.SystemMapViewSlug, dto.SystemMapNodeId);
+    }
+
+    private static (string? ViewSlug, string? NodeId) ValidateCreateSystemMapLink(string? rawViewSlug, string? rawNodeId)
+    {
+        if (!Exports.SystemMapSourceHelper.TryNormalizeMapIdentifier(rawViewSlug, "SystemMapViewSlug", out var viewSlug, out var viewErr))
+            throw new ValidationException(viewErr!);
+        if (!Exports.SystemMapSourceHelper.TryNormalizeMapIdentifier(rawNodeId, "SystemMapNodeId", out var nodeId, out var nodeErr))
+            throw new ValidationException(nodeErr!);
+        if (viewSlug is not null && nodeId is null)
+            throw new ValidationException("SystemMapNodeId is required when SystemMapViewSlug is provided.");
+        return (viewSlug, nodeId);
     }
 
     public async Task DeleteAsync(int taskId, string? actor, CancellationToken ct = default)

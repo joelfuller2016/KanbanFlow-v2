@@ -50,6 +50,8 @@ public class TaskItem
     /// Optional developer effort estimate in Story Points (minimum 3 when set; null means Unestimated).
     /// </summary>
     public int? StoryPoints { get; set; }
+    public string? SystemMapViewSlug { get; set; }
+    public string? SystemMapNodeId { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? CompletedAt { get; set; }

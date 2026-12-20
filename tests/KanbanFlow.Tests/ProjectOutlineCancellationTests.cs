@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Text.Json;
 using KanbanFlow.Components.Pages;
 using KanbanFlow.Components.Shared;
 using KanbanFlow.Data;
@@ -12,6 +13,7 @@ using KanbanFlow.Services.Workflows;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.HtmlRendering.Infrastructure;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.JSInterop;
@@ -293,6 +295,95 @@ public sealed class ProjectOutlineCancellationTests
         });
     }
 
+    [Fact]
+    public async Task QuickLinkSystem_RefusedLink_ShowsAnInlineError_AndKeepsTheProjectPage()
+    {
+        using var sqlFactory = new SqliteTestFactory();
+        int projectId;
+        await using (var db = await sqlFactory.CreateDbContextAsync())
+        {
+            var project = new Project { Name = "Quick link" };
+            db.Add(new Feature { Name = "F1", Project = project });
+            await db.SaveChangesAsync();
+            projectId = project.Id;
+        }
+
+        await using var services = CreateProjectViewServices(sqlFactory, sqlFactory);
+        await using var renderer = new ProjectViewRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var output = renderer.BeginRenderingComponent(
+                typeof(ProjectView),
+                ParameterView.FromDictionary(new Dictionary<string, object?> { [nameof(ProjectView.Id)] = projectId }));
+            await output.QuiescenceTask;
+            var view = Assert.IsType<ProjectView>(renderer.View);
+            Assert.Null(GetField<string?>(view, "loadError"));
+
+            // "Link System" on a discovered slug the validator refuses (it holds a control character).
+            await Assert.IsAssignableFrom<Task>(
+                InvokeMethod(view, "HandleQuickLinkSystemAsync", ("http://127.0.0.1:5173", "bad\u0001slug")));
+
+            // loadError replaces the whole page; a refused link must stay an inline message instead.
+            Assert.Null(GetField<string?>(view, "loadError"));
+            Assert.Contains("control characters", GetField<string?>(view, "quickLinkError"));
+        });
+
+        await using var verify = await sqlFactory.CreateDbContextAsync();
+        var stored = await verify.Projects.AsNoTracking().SingleAsync(p => p.Id == projectId);
+        Assert.Null(stored.SystemMapSlug);
+        Assert.Null(stored.SystemMapStudioUrl);
+    }
+
+    [Fact]
+    public async Task QuickLinkSystem_ValidLink_SavesTheProject_AndAuditsTheLinkBeforeAndAfter()
+    {
+        using var sqlFactory = new SqliteTestFactory();
+        int projectId;
+        await using (var db = await sqlFactory.CreateDbContextAsync())
+        {
+            var project = new Project { Name = "Quick link" };
+            db.Add(new Feature { Name = "F1", Project = project });
+            await db.SaveChangesAsync();
+            projectId = project.Id;
+        }
+
+        await using var services = CreateProjectViewServices(sqlFactory, sqlFactory);
+        await using var renderer = new ProjectViewRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var output = renderer.BeginRenderingComponent(
+                typeof(ProjectView),
+                ParameterView.FromDictionary(new Dictionary<string, object?> { [nameof(ProjectView.Id)] = projectId }));
+            await output.QuiescenceTask;
+            var view = Assert.IsType<ProjectView>(renderer.View);
+
+            // "Link System" on a workspace the discovery list offered; the Studio URL keeps its trailing slash.
+            await Assert.IsAssignableFrom<Task>(
+                InvokeMethod(view, "HandleQuickLinkSystemAsync", ("http://127.0.0.1:5173/", "demo-sys")));
+
+            Assert.Null(GetField<string?>(view, "quickLinkError"));
+            Assert.Null(GetField<string?>(view, "loadError"));
+        });
+
+        await using var verify = await sqlFactory.CreateDbContextAsync();
+        var stored = await verify.Projects.AsNoTracking().SingleAsync(p => p.Id == projectId);
+        Assert.Equal("http://127.0.0.1:5173", stored.SystemMapStudioUrl);
+        Assert.Equal("demo-sys", stored.SystemMapSlug);
+
+        var audit = Assert.Single(await verify.ActivityEvents.AsNoTracking()
+            .Where(e => e.EntityType == "Project" && e.EntityId == projectId)
+            .ToListAsync());
+        Assert.Equal("ProjectUpdated", audit.EventType);
+        Assert.Equal("User", audit.Actor);
+        Assert.Equal(projectId, audit.ProjectId);
+        using var before = JsonDocument.Parse(audit.BeforeJson!);
+        using var after = JsonDocument.Parse(audit.AfterJson!);
+        Assert.Equal(JsonValueKind.Null, before.RootElement.GetProperty("systemMapStudioUrl").ValueKind);
+        Assert.Equal(JsonValueKind.Null, before.RootElement.GetProperty("systemMapSlug").ValueKind);
+        Assert.Equal("http://127.0.0.1:5173", after.RootElement.GetProperty("systemMapStudioUrl").GetString());
+        Assert.Equal("demo-sys", after.RootElement.GetProperty("systemMapSlug").GetString());
+    }
+
     private static ServiceProvider CreateProjectViewServices(
         SqliteTestFactory sqlFactory,
         IDbContextFactory<AppDbContext> deferredFactory,
@@ -313,6 +404,7 @@ public sealed class ProjectOutlineCancellationTests
             .AddSingleton<IProjectSyncService>(new DummyProjectSyncService())
             .AddSingleton<IHttpClientFactory>(new DummyHttpClientFactory())
             .AddSingleton<IMarkdownRenderer, MarkdownRenderer>()
+            .AddSingleton<IConfiguration>(new ConfigurationBuilder().Build())
             .AddSingleton<SystemMapLoader>()
             .AddSingleton<ProjectPlanReportBuilder>()
             .AddSingleton<IHeadlessPdfRenderer, HeadlessBrowserPdfRenderer>()
