@@ -11,6 +11,7 @@ using KanbanFlow.Services.ExternalSync;
 using KanbanFlow.Services.Files;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -253,6 +254,78 @@ public sealed class FileViewerEndpointsTests
     }
 
     [Fact]
+    public async Task EmailAttachmentPdf_OpensFromTheInlinePdfRoute_AndUnusableStoredPathsAreMissing()
+    {
+        await using var server = await Server.StartAsync();
+        var storage = new KanbanFlow.Services.Mail.MailStorage(Path.Combine(server.Root, "attachments"));
+        int briefId, outsideId, blankId;
+        await using (var db = server.Db.CreateDbContext())
+        {
+            var message = new KanbanFlow.Models.Mail.MailMessage { ContentHash = "hash-pdf", RawPath = "raw/ha/hash-pdf.eml", Subject = "Brief" };
+            db.MailMessages.Add(message);
+            await db.SaveChangesAsync();
+            const string stored = "files/hash-pdf/brief.pdf";
+            Directory.CreateDirectory(Path.GetDirectoryName(storage.Resolve(stored))!);
+            await File.WriteAllBytesAsync(storage.Resolve(stored), FileViewerTestKit.Pdf());
+            KanbanFlow.Models.Mail.MailAttachment Attachment(string name, string storedPath) => new()
+            {
+                MailMessageId = message.Id, FileName = name, ContentType = "application/pdf", Size = 10, StoredPath = storedPath, Sha256 = name
+            };
+            var brief = Attachment("brief.pdf", stored);
+            var outside = Attachment("outside.pdf", "../../outside.pdf");
+            var blank = Attachment("blank.pdf", "");
+            db.MailAttachments.AddRange(brief, outside, blank);
+            await db.SaveChangesAsync();
+            (briefId, outsideId, blankId) = (brief.Id, outside.Id, blank.Id);
+        }
+
+        // An email attachment's content route downloads it; its PDF form is the inline /pdf route.
+        var converted = await CallToolAsync(server.Client, "convert_file_to_pdf", new { mailAttachmentId = briefId });
+        Assert.Equal($"/api/mail/attachments/{briefId}/pdf", converted.GetProperty("pdfUrl").GetString());
+        using var inline = await server.Client.GetAsync(converted.GetProperty("pdfUrl").GetString());
+        Assert.Equal(HttpStatusCode.OK, inline.StatusCode);
+        Assert.Equal("inline", inline.Content.Headers.ContentDisposition?.DispositionType);
+        Assert.Equal(FileViewerTestKit.Pdf(), await inline.Content.ReadAsByteArrayAsync());
+
+        // A stored path outside the mail folder, or a blank one, names no file: 404, and a tool error that says so.
+        await AssertError(server.Client, $"/api/mail/attachments/{outsideId}/viewer", HttpStatusCode.NotFound, "missing from the mail folder");
+        await AssertError(server.Client, $"/api/mail/attachments/{blankId}/pdf", HttpStatusCode.NotFound, "missing from the mail folder");
+        Assert.Contains("missing from the mail folder",
+            await CallToolErrorAsync(server.Client, "get_file_viewer", new { mailAttachmentId = outsideId }), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Presentation_WhenLibreOfficeCannotStart_Returns502_AndTheToolSaysWhy()
+    {
+        await using var server = await Server.StartAsync(FakeSofficeBehavior.NotAProgram);
+        var (_, taskId) = await server.TaskAsync();
+        var deck = await server.UploadAsync(taskId, "deck.pptx", [1, 2, 3]);
+
+        await AssertError(server.Client, $"/api/attachments/{deck.Id}/pdf", HttpStatusCode.BadGateway, "Could not start LibreOffice");
+        Assert.Contains("Could not start LibreOffice",
+            await CallToolErrorAsync(server.Client, "convert_file_to_pdf", new { attachmentId = deck.Id }), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task StorageErrors_GetAStatusAndAReason_AndAPdfRemovedAfterItWasFoundIs404()
+    {
+        var gone = await FileViewerEndpoints.Run(() => throw new FileNotFoundException("gone"));
+        Assert.Equal(StatusCodes.Status404NotFound, Assert.IsAssignableFrom<IStatusCodeHttpResult>(gone).StatusCode);
+        var locked = await FileViewerEndpoints.Run(() => throw new IOException("locked"));
+        Assert.Equal(StatusCodes.Status500InternalServerError, Assert.IsAssignableFrom<IStatusCodeHttpResult>(locked).StatusCode);
+
+        // The PDF is opened while the error mapping still applies, so a pruned cache entry is not a failed response.
+        var pruned = new FileViewerPdf(Path.Combine(Path.GetTempPath(), $"kf-pruned-{Guid.NewGuid():N}.pdf"), "deck.pdf", 10, true, true, "/api/attachments/1/pdf");
+        var missing = await FileViewerEndpoints.Run(() => Task.FromResult(FileViewerEndpoints.PdfFile(new DefaultHttpContext(), pruned)));
+        Assert.Equal(StatusCodes.Status404NotFound, Assert.IsAssignableFrom<IStatusCodeHttpResult>(missing).StatusCode);
+
+        var toolGone = await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => FileViewerMcpTools.Run<int>(() => throw new FileNotFoundException("gone")));
+        Assert.Equal("The file is missing from storage.", toolGone.Message);
+        var toolDenied = await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => FileViewerMcpTools.Run<int>(() => throw new UnauthorizedAccessException("denied")));
+        Assert.Equal("The server could not read the file from storage.", toolDenied.Message);
+    }
+
+    [Fact]
     public async Task NativeMcp_ListsTheToolsWithoutServiceParameters_AndCallsThem()
     {
         await using var server = await Server.StartAsync();
@@ -275,7 +348,7 @@ public sealed class FileViewerEndpointsTests
         Assert.Equal("Markdown", asset.GetProperty("viewer").GetString());
 
         var converted = await CallToolAsync(server.Client, "convert_file_to_pdf", new { attachmentId = pdf.Id });
-        Assert.Equal($"/api/attachments/{pdf.Id}", converted.GetProperty("pdfUrl").GetString());
+        Assert.Equal($"/api/attachments/{pdf.Id}/pdf", converted.GetProperty("pdfUrl").GetString());
         Assert.False(converted.GetProperty("converted").GetBoolean());
         Assert.False(converted.TryGetProperty("localPath", out _), "MCP does not expose the server's file paths");
 

@@ -138,8 +138,9 @@ public sealed class FileViewerService : IFileViewerService
         if (file.LocalPath is null)
             throw new ValidationException($"{file.FileName} is not stored on this server, so it has no PDF form here.");
 
+        // The inline /pdf route, which serves exactly this PDF: an email attachment's content route downloads it.
         if (kind == FileViewerKind.Pdf)
-            return new FileViewerPdf(file.LocalPath, file.FileName, file.SizeBytes, Converted: false, FromCache: false, file.ContentUrl);
+            return new FileViewerPdf(file.LocalPath, file.FileName, file.SizeBytes, Converted: false, FromCache: false, file.PdfUrl ?? file.ContentUrl);
 
         if (kind != FileViewerKind.Presentation || file.PdfUrl is null)
         {
