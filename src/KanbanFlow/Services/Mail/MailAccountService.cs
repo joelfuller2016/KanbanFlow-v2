@@ -145,25 +145,40 @@ public sealed class MailAccountService(IDbContextFactory<AppDbContext> dbFactory
         }
         if (aiSwitchedOff)
         {
-            // A conversation summary written before may carry this account's mail. It is cleared and written again from
-            // the mail AI may still read, so it never reaches the model again through a later reading.
-            var now = DateTime.UtcNow;
-            var conversations = db.MailMessageSources.Where(s => s.MailAccountId == accountId && s.MailMessage.ConversationId != null)
-                .Select(s => s.MailMessage.ConversationId!.Value);
-            foreach (var summary in await db.MailInsights.Where(i => i.MailConversationId != null && conversations.Contains(i.MailConversationId.Value))
-                .ToListAsync(ct))
-            {
-                summary.Status = MailInsightStatus.Pending;
-                summary.Summary = null;
-                summary.ResultJson = null;
-                summary.InputHash = null;
-                summary.Attempts = 0;
-                summary.NextAttemptAt = now;
-                summary.UpdatedAt = now;
-            }
+            // What AI wrote from this account's conversations may carry its mail: their summaries, and the readings of
+            // their emails, which had those summaries as context. They are cleared and written again from the mail AI may
+            // still read, so this account's mail never reaches the model again through them.
+            var conversations = await db.MailMessageSources.Where(s => s.MailAccountId == accountId && s.MailMessage.ConversationId != null)
+                .Select(s => s.MailMessage.ConversationId!.Value).Distinct().ToListAsync(ct);
+            await ResetAiReadingsAsync(db, conversations, ct);
         }
         await db.SaveChangesWithAuditAsync(actor, ct);
         return (await ToViewsAsync(db, [account], ct))[0];
+    }
+
+    /// <summary>
+    /// Clears what AI wrote about <paramref name="conversationIds"/>: each summary, and the readings of their emails, which
+    /// were written with the summary as context. Each is due again, to be written from the mail AI may still read. The
+    /// suggestions a person removed are kept. The caller saves.
+    /// </summary>
+    private static async Task ResetAiReadingsAsync(AppDbContext db, IReadOnlyCollection<int> conversationIds, CancellationToken ct)
+    {
+        if (conversationIds.Count == 0) return;
+        var now = DateTime.UtcNow;
+        var readings = await db.MailInsights.Where(i => (i.MailConversationId != null && conversationIds.Contains(i.MailConversationId.Value))
+                || (i.MailMessage != null && i.MailMessage.ConversationId != null && conversationIds.Contains(i.MailMessage.ConversationId.Value)))
+            .ToListAsync(ct);
+        foreach (var reading in readings)
+        {
+            reading.Status = MailInsightStatus.Pending;
+            reading.Summary = null;
+            reading.ResultJson = null;
+            reading.InputHash = null;
+            reading.Error = null;
+            reading.Attempts = 0;
+            reading.NextAttemptAt = now;
+            reading.UpdatedAt = now;
+        }
     }
 
     public async Task<MailAccountDeletion> DeleteAccountAsync(int accountId, string? actor, CancellationToken ct = default)
@@ -196,13 +211,20 @@ public sealed class MailAccountService(IDbContextFactory<AppDbContext> dbFactory
             await db.MailMessages.Where(m => orphanIds.Contains(m.Id)).ExecuteDeleteAsync(ct);
         await db.MailMessageSources.Where(s => s.MailAccountId == accountId).ExecuteDeleteAsync(ct);
         await db.MailAccounts.Where(a => a.Id == accountId).ExecuteDeleteAsync(ct);
+        var leftConversations = new List<int>();
         foreach (var conversationId in orphans.Select(o => o.ConversationId).OfType<int>().Distinct())
         {
             if (await db.MailMessages.AnyAsync(m => m.ConversationId == conversationId, ct))
+            {
                 await MailImportService.RefreshConversationAsync(db, conversationId, ct);
+                leftConversations.Add(conversationId);
+            }
             else
                 await db.MailConversations.Where(c => c.Id == conversationId).ExecuteDeleteAsync(ct);
         }
+        // A conversation that keeps other mail keeps nothing AI wrote from the emails that went with this account.
+        await ResetAiReadingsAsync(db, leftConversations, ct);
+        await db.SaveChangesWithAuditAsync(actor, ct);
         await transaction.CommitAsync(ct);
 
         // The files go under the write lock too, and only when no stored email has the same content: an import

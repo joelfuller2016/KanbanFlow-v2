@@ -131,6 +131,7 @@ public static class MailSchema
             "NextAttemptAt" TEXT NULL,
             "CreatedAt" TEXT NOT NULL,
             "UpdatedAt" TEXT NOT NULL,
+            "DismissedSuggestions" TEXT NULL,
             CONSTRAINT "FK_MailInsights_MailConversations_MailConversationId" FOREIGN KEY ("MailConversationId") REFERENCES "MailConversations" ("Id") ON DELETE CASCADE,
             CONSTRAINT "FK_MailInsights_MailMessages_MailMessageId" FOREIGN KEY ("MailMessageId") REFERENCES "MailMessages" ("Id") ON DELETE CASCADE
         )
@@ -285,6 +286,7 @@ public static class MailSchema
     internal static readonly (string Table, string Column, string Definition)[] AddedColumns =
     [
         ("MailAccounts", "AiReadingEnabled", "INTEGER NOT NULL DEFAULT (1)"),
+        ("MailInsights", "DismissedSuggestions", "TEXT NULL"),
     ];
 
     private static void EnsureColumn(DbConnection connection, DbTransaction transaction, string table, string column, string definition)

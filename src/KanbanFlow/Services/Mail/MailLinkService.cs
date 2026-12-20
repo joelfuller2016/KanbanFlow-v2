@@ -157,6 +157,14 @@ public sealed class MailLinkService(IDbContextFactory<AppDbContext> dbFactory, T
         var link = await db.MailLinks.FirstOrDefaultAsync(l => l.Id == linkId && l.ProjectId == projectId, ct)
             ?? throw new MailLinkNotFoundException(projectId, linkId);
         db.MailLinks.Remove(link);
+        if (link is { Source: MailLinkSource.Ai, State: MailLinkState.Suggested, MailMessageId: int messageId }
+            && await db.MailInsights.FirstOrDefaultAsync(i => i.MailMessageId == messageId, ct) is { } reading)
+        {
+            // A person removed what AI suggested: a later reading of the email never suggests it again (HasDecisionAsync).
+            var key = MailInsight.DismissalKey(projectId, link.TaskItemId);
+            if (reading.DismissedSuggestions?.Contains(key, StringComparison.Ordinal) != true)
+                reading.DismissedSuggestions = (reading.DismissedSuggestions ?? "").TrimEnd('|') + key;
+        }
         await db.SaveChangesWithAuditAsync(actor, ct);
     }
 
@@ -191,12 +199,19 @@ public sealed class MailLinkService(IDbContextFactory<AppDbContext> dbFactory, T
 
     /// <summary>
     /// A person's decision that a suggestion never overrides: the email, or its conversation, marked "not this
-    /// project", or a link to the same task (or to the project itself) that a person made or verified.
+    /// project", a link to the same task (or to the project itself) that a person made or verified, or the same
+    /// suggestion removed from the email before.
     /// </summary>
     private static async Task<bool> HasDecisionAsync(AppDbContext db, int projectId, MailLinkInput input, CancellationToken ct)
     {
         var messageId = input.MessageId;
         var taskId = input.TaskId;
+        if (messageId is int id)
+        {
+            var dismissed = MailInsight.DismissalKey(projectId, taskId);
+            if (await db.MailInsights.AnyAsync(i => i.MailMessageId == id && i.DismissedSuggestions != null && i.DismissedSuggestions.Contains(dismissed), ct))
+                return true;
+        }
         var conversationId = messageId is int message
             ? await db.MailMessages.Where(m => m.Id == message).Select(m => m.ConversationId).FirstOrDefaultAsync(ct)
             : input.ConversationId;

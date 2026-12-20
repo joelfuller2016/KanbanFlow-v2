@@ -841,7 +841,7 @@ export const mailTools = [
   },
   {
     "name": "remove_project_mail_link",
-    "description": "Remove one email link (use list_project_mail_links for its id). Removing a rejection lets rules and suggestions apply again.",
+    "description": "Remove one email link (use list_project_mail_links for its id). Removing a rejection lets rules and suggestions apply again; removing a link AI suggested keeps that suggestion from coming back with a later reading of the email.",
     "inputSchema": {
       "type": "object",
       "properties": {

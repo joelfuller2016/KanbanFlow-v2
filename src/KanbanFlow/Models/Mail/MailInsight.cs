@@ -28,8 +28,17 @@ public class MailInsight
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 
+    /// <summary>
+    /// The AI suggestions a person removed from this email, as <c>|project:task|</c> entries (task 0 for the project
+    /// itself), so a later reading never suggests them again. A new reading or a reset keeps them.
+    /// </summary>
+    public string? DismissedSuggestions { get; set; }
+
     public MailMessage? MailMessage { get; set; }
     public MailConversation? MailConversation { get; set; }
+
+    /// <summary>The entry of <see cref="DismissedSuggestions"/> for a suggestion of a project, or of one of its tasks.</summary>
+    public static string DismissalKey(int projectId, int? taskId) => $"|{projectId}:{taskId ?? 0}|";
 }
 
 // ON-DISK CONTRACT: persisted as a raw ordinal int (no HasConversion). Append only — never

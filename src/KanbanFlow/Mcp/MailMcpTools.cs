@@ -201,7 +201,7 @@ public static class MailMcpTools
         Run(() => links.ListLinksAsync(projectId, messageId, conversationId, taskId, cancellationToken));
 
     [McpServerTool(Name = "remove_project_mail_link")]
-    [Description("Remove one email link (use list_project_mail_links for its id). Removing a rejection lets rules and suggestions apply again.")]
+    [Description("Remove one email link (use list_project_mail_links for its id). Removing a rejection lets rules and suggestions apply again; removing a link AI suggested keeps that suggestion from coming back with a later reading of the email.")]
     public static Task<string> RemoveProjectMailLink(IMailLinkService links, int projectId, int linkId, string? actor = null,
         CancellationToken cancellationToken = default) =>
         Run(async () =>

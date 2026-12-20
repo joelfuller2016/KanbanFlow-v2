@@ -166,9 +166,13 @@ public sealed class MailAiService(
 
     public async Task<bool> CanReadMessageAsync(int messageId, CancellationToken ct = default)
     {
+        if (!options.Enabled) return false;
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         return await db.MailMessages.AnyAsync(m => m.Id == messageId && m.Sources.Any(s => s.MailAccount.AiReadingEnabled), ct);
     }
+
+    /// <summary>Said when <c>Mail:AiReadingEnabled</c> is off: then no email reaches the model, by hand or in the background.</summary>
+    internal const string AiReadingOffEverywhere = "AI reading is switched off for this KanbanFlow (Mail:AiReadingEnabled).";
 
     public async Task<MailInsightView?> GetMessageInsightAsync(int messageId, CancellationToken ct = default)
     {
@@ -219,7 +223,21 @@ public sealed class MailAiService(
         foreach (var id in ids)
         {
             ct.ThrowIfCancellationRequested();
-            var (insight, providerDown) = await ReadCoreAsync(id, force: false, ct, summarize: false);
+            MailInsightView insight;
+            bool providerDown;
+            try
+            {
+                (insight, providerDown) = await ReadCoreAsync(id, force: false, ct, summarize: false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                // One email that cannot be read now (its account switched AI reading off since it was chosen, it was removed,
+                // or anything else) must not end the pass: it is counted as failed, and the next one is read.
+                failed++;
+                logger.Log(ex is ValidationException or MailMessageNotFoundException ? LogLevel.Information : LogLevel.Warning, ex,
+                    "[mail-ai] Email {MessageId} was not read in this pass.", id);
+                continue;
+            }
             if (insight.Status == nameof(MailInsightStatus.Done))
             {
                 read++;
@@ -335,6 +353,7 @@ public sealed class MailAiService(
 
     private async Task<(MailInsightView Insight, bool ProviderDown)> SummarizeCoreAsync(int conversationId, CancellationToken ct)
     {
+        if (!options.Enabled) throw new ValidationException(AiReadingOffEverywhere);
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var conversation = await db.MailConversations.AsNoTracking().FirstOrDefaultAsync(c => c.Id == conversationId, ct)
             ?? throw new MailConversationNotFoundException(conversationId);
@@ -394,7 +413,7 @@ public sealed class MailAiService(
             .Select(m => new { m.Id, m.SentAt, m.FromName, m.FromAddress, m.ActorName, m.Subject, m.Snippet, m.BodyText })
             .ToListAsync(ct);
         var summaries = await db.MailInsights.AsNoTracking()
-            .Where(i => i.MailMessageId != null && i.Status == MailInsightStatus.Done && i.MailMessage!.ConversationId == conversation.Id)
+            .Where(i => i.MailMessageId != null && i.Summary != null && i.MailMessage!.ConversationId == conversation.Id)
             .ToDictionaryAsync(i => i.MailMessageId!.Value, i => i.Summary, ct);
 
         var input = new StringBuilder();
@@ -410,6 +429,7 @@ public sealed class MailAiService(
     private async Task<(MailInsightView Insight, bool ProviderDown)> ReadCoreAsync(int messageId, bool force, CancellationToken ct,
         bool summarize = true)
     {
+        if (!options.Enabled) throw new ValidationException(AiReadingOffEverywhere);
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var message = await db.MailMessages.AsNoTracking().Include(m => m.Sources).ThenInclude(s => s.MailAccount)
             .FirstOrDefaultAsync(m => m.Id == messageId, ct) ?? throw new MailMessageNotFoundException(messageId);
@@ -419,7 +439,7 @@ public sealed class MailAiService(
         var prompt = await CurrentPromptAsync(db, ct);
         var candidates = await CandidatesAsync(db, message, ct);
         string? conversationSummary = message.ConversationId is int conversationId
-            ? await db.MailInsights.AsNoTracking().Where(i => i.MailConversationId == conversationId && i.Status == MailInsightStatus.Done)
+            ? await db.MailInsights.AsNoTracking().Where(i => i.MailConversationId == conversationId && i.Summary != null)
                 .Select(i => i.Summary).FirstOrDefaultAsync(ct)
             : null;
         var input = BuildInput(message, candidates, conversationSummary);
@@ -692,24 +712,25 @@ public sealed class MailAiService(
     private async Task ApplySuggestionsAsync(MailMessage message, MailAiResult result, Candidates candidates, CancellationToken ct)
     {
         foreach (var project in (result.Projects ?? []).Where(p => p.Confidence >= options.SuggestThreshold))
-        {
-            // Already in the project by a rule: nothing to suggest.
-            if ((await queries.GetMessageAsync(message.Id, ct, project.ProjectId)).Summary.Link is { State: "Verified" }) continue;
-            await SuggestAsync(project.ProjectId, message.Id, null, project.Confidence, project.Evidence, ct);
-        }
+            await SuggestAsync(project.ProjectId, message.Id, null, project.Confidence, project.Evidence, ct, unlessVerified: true);
         foreach (var task in (result.Tasks ?? []).Where(t => t.Confidence >= options.SuggestThreshold))
             await SuggestAsync(candidates.TaskProjects[task.TaskId], message.Id, task.TaskId, task.Confidence, task.Evidence, ct);
     }
 
-    private async Task SuggestAsync(int projectId, int messageId, int? taskId, double confidence, string? evidence, CancellationToken ct)
+    private async Task SuggestAsync(int projectId, int messageId, int? taskId, double confidence, string? evidence, CancellationToken ct,
+        bool unlessVerified = false)
     {
         try
         {
+            // Already in the project by a rule: nothing to suggest.
+            if (unlessVerified && (await queries.GetMessageAsync(messageId, ct, projectId)).Summary.Link is { State: "Verified" }) return;
             await links.SuggestLinkAsync(projectId, new MailLinkInput(MessageId: messageId, TaskId: taskId, State: nameof(MailLinkState.Suggested),
                 Source: nameof(MailLinkSource.Ai), Confidence: Math.Round(confidence, 2), Evidence: string.IsNullOrWhiteSpace(evidence) ? null : evidence.Trim()), AiActor, ct);
         }
-        catch (ValidationException ex)
+        catch (Exception ex) when (ex is ValidationException or ProjectNotFoundException or TaskNotFoundException or FeatureNotFoundException
+            or MailMessageNotFoundException)
         {
+            // A target the rules refuse, or a project, task or email removed since the reading: the other suggestions still go in.
             logger.LogInformation(ex, "[mail-ai] Suggestion for email {MessageId} in project {ProjectId} was not saved.", messageId, projectId);
         }
     }

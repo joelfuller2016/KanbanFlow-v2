@@ -741,6 +741,130 @@ public sealed class MailAiTests
     }
 
     [Fact]
+    public async Task WithAiReadingSwitchedOffEverywhere_NoEmailReachesTheModel_ByHandOrInASummary()
+    {
+        using var s = await Setup.CreateAsync();
+        var email = await s.ImportAsync(date: s.Clock.GetUtcNow().AddDays(-1));
+        s.Answer(s.Reply());
+        var off = new MailAiService(s.Kit.Db, s.Llm, s.Links, s.Kit.Queries, MailAiOptions.Default with { Enabled = false }, s.Clock,
+            NullLogger<MailAiService>.Instance);
+
+        Assert.False(await off.CanReadMessageAsync(email.MessageId));
+        Assert.Equal(MailAiService.AiReadingOffEverywhere,
+            (await Assert.ThrowsAsync<ValidationException>(() => off.ReadMessageAsync(email.MessageId, force: true))).Message);
+        await Assert.ThrowsAsync<ValidationException>(() => off.SummarizeConversationAsync(email.ConversationId!.Value));
+        Assert.Equal(0, (await off.ReadPendingAsync()).Attempted);
+        Assert.Empty(s.Llm.Calls);
+    }
+
+    [Fact]
+    public async Task AnEmailThatCannotBeReadAnyMore_IsCountedAsFailed_AndThePassGoesOn()
+    {
+        using var s = await Setup.CreateAsync();
+        var quiet = await s.Kit.CreateAccountAsync("quiet@example.com");
+        await s.Kit.AddBindingAsync(s.Project, quiet);
+        await s.ImportAsync(date: s.Clock.GetUtcNow().AddDays(-2));
+        var newer = await s.Kit.ImportAsync(quiet, SampleMail.Build("jordan.ellis@example.edu", "quiet@example.com", "From the quiet mailbox",
+            "Please copy the autoload rules.", date: s.Clock.GetUtcNow().AddDays(-1)));
+        s.Answer(s.Reply());
+        // While the newer email is read, the other account switches AI reading off: the older email, chosen for this pass,
+        // can no longer be read.
+        s.Llm.BeforeReply = async messages =>
+        {
+            if (!FakeLlmClient.IsConversation(messages) && messages.Last().Text!.Contains("From the quiet mailbox"))
+                await s.Kit.Accounts.UpdateAccountAsync(s.Account, new MailAccountUpdate(AiReadingEnabled: false), "test");
+        };
+
+        var batch = await s.Ai.ReadPendingAsync();
+
+        Assert.Equal(2, batch.Attempted);
+        Assert.Equal(1, batch.Read);
+        Assert.Equal(1, batch.Failed);
+        Assert.Equal("Done", (await s.Ai.GetMessageInsightAsync(newer.MessageId))!.Status);
+    }
+
+    [Fact]
+    public async Task AFailedReRead_KeepsTheReadingBeforeIt_AndTheConversationSummaryStillUsesIt()
+    {
+        using var s = await Setup.CreateAsync();
+        var email = await s.ImportAsync(date: s.Clock.GetUtcNow().AddDays(-1));
+        s.Answer(s.Reply());
+        await s.Ai.ReadMessageAsync(email.MessageId, force: true);
+        // The next reading fails its check twice.
+        s.Llm.Responder = messages => LlmResult.Success(FakeLlmClient.IsConversation(messages) ? "{\"summary\":\"Rewritten.\"}" : "{\"summary\":\"\"}", "m");
+
+        var failed = await s.Ai.ReadMessageAsync(email.MessageId, force: true);
+        await s.Ai.SummarizeConversationAsync(email.ConversationId!.Value);
+
+        Assert.Equal("Failed", failed.Status);
+        Assert.Equal("Jordan asks to copy the autoload rules to next year by Friday.", failed.Summary);
+        Assert.Contains("Jordan asks to copy the autoload rules", s.Llm.Calls.Last(FakeLlmClient.IsConversation).Last().Text);
+    }
+
+    [Fact]
+    public async Task ARemovedAiSuggestion_IsNotSuggestedAgainByALaterReading()
+    {
+        using var s = await Setup.CreateAsync();
+        var email = await s.ImportAsync(date: s.Clock.GetUtcNow().AddDays(-1));
+        s.Answer(s.Reply());
+        await s.Ai.ReadMessageAsync(email.MessageId, force: true);
+        var taskSuggestion = (await s.Links.ListLinksAsync(s.Project, email.MessageId, null, null)).Single(l => l.TaskId == s.TaskId);
+        await s.Links.RemoveLinkAsync(s.Project, taskSuggestion.Id, "Alex Rivera");
+
+        await s.Ai.ReadMessageAsync(email.MessageId, force: true);
+
+        var links = await s.Links.ListLinksAsync(s.Project, email.MessageId, null, null);
+        Assert.DoesNotContain(links, l => l.TaskId == s.TaskId);
+        Assert.Contains(links, l => l.TaskId is null); // the project suggestion, which stayed, is still there
+    }
+
+    [Fact]
+    public async Task DeletingAnAccount_ClearsWhatAiWroteAboutTheConversationsItsMailLeaves()
+    {
+        using var s = await Setup.CreateAsync();
+        var (quiet, reply) = await CrossAccountConversationAsync(s);
+
+        await s.Kit.Accounts.DeleteAccountAsync(quiet, "test");
+
+        var summary = (await s.Ai.GetConversationInsightAsync(reply.ConversationId!.Value))!;
+        Assert.Equal("Pending", summary.Status);
+        Assert.Null(summary.Summary);
+        Assert.Null((await s.Ai.GetMessageInsightAsync(reply.MessageId))!.Summary); // its reading had that summary as context
+    }
+
+    [Fact]
+    public async Task SwitchingAnAccountOff_AlsoClearsTheReadingsOfTheOtherEmailsInItsConversations()
+    {
+        using var s = await Setup.CreateAsync();
+        var (quiet, reply) = await CrossAccountConversationAsync(s);
+
+        await s.Kit.Accounts.UpdateAccountAsync(quiet, new MailAccountUpdate(AiReadingEnabled: false), "test");
+
+        Assert.Null((await s.Ai.GetConversationInsightAsync(reply.ConversationId!.Value))!.Summary);
+        var reading = (await s.Ai.GetMessageInsightAsync(reply.MessageId))!;
+        Assert.Equal("Pending", reading.Status);
+        Assert.Null(reading.Summary);
+    }
+
+    /// <summary>
+    /// A conversation across two accounts, both with AI reading on: the quiet account's email and a reply the main
+    /// account holds, read and summarized, so both the summary and the reply's reading had the quiet email in view.
+    /// </summary>
+    private static async Task<(int Quiet, MailImportResult Reply)> CrossAccountConversationAsync(Setup s)
+    {
+        var quiet = await s.Kit.CreateAccountAsync("quiet@example.com");
+        await s.Kit.ImportAsync(quiet, SampleMail.Build("jordan.ellis@example.edu", "quiet@example.com", "Budget", "The private budget figure is 42.",
+            date: s.Clock.GetUtcNow().AddDays(-2), messageId: "private@example.edu"));
+        var reply = await s.Kit.ImportAsync(s.Account, SampleMail.Build("jordan.ellis@example.edu", Me, "Re: Budget", "Please confirm.",
+            date: s.Clock.GetUtcNow().AddDays(-1), messageId: "public@example.edu", inReplyTo: "private@example.edu", references: ["private@example.edu"]));
+        s.Answer(s.Reply(), "{\"summary\":\"The budget figure is 42.\"}");
+        await s.Ai.ReadMessageAsync(reply.MessageId, force: true);
+        Assert.Equal("The budget figure is 42.", (await s.Ai.GetConversationInsightAsync(reply.ConversationId!.Value))!.Summary);
+        Assert.NotNull((await s.Ai.GetMessageInsightAsync(reply.MessageId))!.Summary);
+        return (quiet, reply);
+    }
+
+    [Fact]
     public async Task EmptyEntriesAndOverlongEvidenceFailValidationAndAreRepaired()
     {
         using var s = await Setup.CreateAsync();
