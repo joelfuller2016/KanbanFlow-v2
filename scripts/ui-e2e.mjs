@@ -24,6 +24,7 @@ import { verifyHomeCompanyCards } from "./home-company-cards.browser.mjs";
 import { verifyOrganizationsPage } from "./organizations-page.browser.mjs";
 import { verifyTaskAssignmentAndActiveWork } from "./task-assignments-active-work.browser.mjs";
 import { verifySystemMapNavigationAndLinking } from "./system-map-nav.browser.mjs";
+import { verifyTextAttributesAndCardHeadings } from "./text-attributes-card-headings.browser.mjs";
 import { spawn, spawnSync, execSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
@@ -1416,6 +1417,8 @@ async function main() {
       () => verifySystemMapNavigationAndLinking(page, api, clickUntil));
     await test("Task readiness policy, effort/impact/plan-criteria linkage, drift, DoR gate, export, and axe WCAG 2 A/AA (KF-34)",
       () => verifyTaskReadinessAndAxe(browser, baseUrl));
+    await test("Plan and docs filter placeholders show a plain &, and a description heading keeps the card text size on Home (KF-51, KF-53)",
+      () => verifyTextAttributesAndCardHeadings(page, api, clickUntil));
 
     // ── Scenario A: create a project through the Home "New Project" modal ──
     const modalProjectName = `E2E Modal ${stamp}`;

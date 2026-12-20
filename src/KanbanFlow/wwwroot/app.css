@@ -584,6 +584,16 @@ h1:focus {
     margin-bottom: 0;
 }
 
+/* A description that starts with a Markdown heading ("### Purpose ...") reads as the card's text,
+   not as a page heading inside a two-line card (KF-53). The stored description is unchanged. */
+.project-card-description :is(h1, h2, h3, h4, h5, h6) {
+    font-size: inherit;
+    font-weight: 600;
+    line-height: inherit;
+    color: inherit;
+    margin: 0;
+}
+
 /* ═══════════════════════════════════════════════════════════════════════════════════════════
    HOME PROJECT CARD (#281)
 
