@@ -266,7 +266,7 @@ public static class MailMcpTools
         Run(() => ai.UpdatePromptAsync(text, Actor(actor), cancellationToken));
 
     [McpServerTool(Name = "get_mail_message_source")]
-    [Description("Get an email's original RFC 822 source as text, up to 5 MB. Larger emails fail with the REST path to download instead.")]
+    [Description("Get an email's original RFC 822 source as text, up to 5 MB, unchanged. Larger emails, and ones with 8-bit text in a character set other than UTF-8, fail with the REST path to download instead.")]
     public static Task<string> GetMailMessageSource(IMailQueryService mail, int messageId, CancellationToken cancellationToken = default) =>
         Run(async () =>
         {
@@ -274,8 +274,20 @@ public static class MailMcpTools
             var length = new FileInfo(path).Length;
             if (length > MaxInlineSourceBytes)
                 throw new ValidationException($"Email {messageId} is {length / 1024} KB, more than MCP returns. Download it from /api/mail/messages/{messageId}/raw.");
-            return await File.ReadAllTextAsync(path, cancellationToken);
+            // The original as it is, or not at all: a UTF-8 reading of 8-bit text in another character set would alter it,
+            // and importing that text again would store the altered form.
+            try
+            {
+                return StrictUtf8.GetString(await File.ReadAllBytesAsync(path, cancellationToken));
+            }
+            catch (DecoderFallbackException)
+            {
+                throw new ValidationException($"Email {messageId}'s original holds 8-bit text in a character set other than UTF-8, so MCP cannot "
+                    + $"return it unchanged. Download it from /api/mail/messages/{messageId}/raw.");
+            }
         });
+
+    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
     private static string Actor(string? actor) => string.IsNullOrWhiteSpace(actor) ? DefaultActor : actor.Trim();
 

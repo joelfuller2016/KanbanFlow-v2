@@ -849,6 +849,27 @@ public sealed class MailAiTests
         Assert.Null(reading.Summary);
     }
 
+    [Fact]
+    public async Task AReadingSentWithASummaryThatAnOptOutClearedMeanwhile_IsDropped()
+    {
+        using var s = await Setup.CreateAsync();
+        var (quiet, reply) = await CrossAccountConversationAsync(s);
+        // A new email in the conversation, not read yet: its reading is sent with the summary that holds the quiet mail.
+        var later = await s.Kit.ImportAsync(s.Account, SampleMail.Build("jordan.ellis@example.edu", Me, "Re: Budget", "Thanks.",
+            date: s.Clock.GetUtcNow().AddHours(-1), messageId: "later@example.edu", inReplyTo: "public@example.edu", references: ["public@example.edu"]));
+        Assert.Equal(reply.ConversationId, later.ConversationId);
+        s.Llm.BeforeReply = async messages =>
+        {
+            if (!FakeLlmClient.IsConversation(messages) && messages.Last().Text!.Contains("Thanks."))
+                await s.Kit.Accounts.UpdateAccountAsync(quiet, new MailAccountUpdate(AiReadingEnabled: false), "test");
+        };
+
+        var reading = await s.Ai.ReadMessageAsync(later.MessageId, force: true);
+
+        Assert.NotEqual("Done", reading.Status);
+        Assert.Null(await s.Ai.GetMessageInsightAsync(later.MessageId));
+    }
+
     /// <summary>
     /// A conversation across two accounts, both with AI reading on: the quiet account's email and a reply the main
     /// account holds, read and summarized, so both the summary and the reply's reading had the quiet email in view.
