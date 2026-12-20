@@ -137,7 +137,9 @@ node scripts/workspace-surface-inventory.mjs http://127.0.0.1:5123
 
 ```mermaid
 flowchart TD
-    P["Project<br/>Company · ReadinessPolicy · SystemMap* · Sync* · Velocity/Workday · Markdown docs"]
+    O["Organization (KF-44)<br/>Name · NameKey (unique, folds case and spacing) · Description"]
+    O -->|"0..n projects · ON DELETE SET NULL"| P
+    P["Project<br/>OrganizationId · Company (copy of the organization's name) · ReadinessPolicy · SystemMap* · Sync* · Velocity/Workday · Markdown docs"]
     P --> PTO["ProjectTimeOff<br/>StartDate · EndDate · HoursOff"]
     P --> R["Requirement<br/>P0 / P1 / P2 · Feature or Task link"]
     P --> PD["ProjectDocument<br/>nested Wiki folders &amp; pages (ParentDocumentId · IsFolder)"]
@@ -262,7 +264,7 @@ actual native and stdio `tools/list`, without calling a data-writing tool.
 |---|---|
 | Task Readiness & Plan Approval (`KF-34`) | `PATCH /api/tasks/{id}/impact` (`expectedSha256`), `PATCH /api/tasks/{id}/plan` (`expectedSha256`), `POST /api/tasks/{id}/plan/approve` (`ApprovePlanAsync`), `readiness` evaluation on `/api/tasks/{id}/context`, `/api/tasks`, & `/api/projects/{id}/next-tasks` (`?ready=&estimated=&planApproved=`), `ReadinessPolicy` on `/api/projects` & `PUT /api/projects/{id}`, `PlanReference` on `/api/tasks/{id}/acceptance-criteria` & `/api/acceptance-criteria/{id}`, HTTP `422` refusal with `readiness` payload on `GateStartTransitionAsync`. See [Task Readiness](TASK-READINESS.md). |
 | Fleet Query, Assignment & Claims | `/api/tasks` (`GET` cross-project/per-project filterable query with `?q=`, `assignee`, `claimedBy`, `worker`, `status`, `priority`, `projectId`, `featureId`, `blocked`, `ready`, `estimated`, `planApproved`, `unassigned`/`claimed`/`activeWork`, external refs), `/api/tasks/active-work`, `/api/projects/{id}/active-work`, `/api/tasks/{id}/assignee` (`PATCH`, optional `claim`, `startWork`, `overrideReason`), `/api/tasks/{id}/claim` (`assignToActor`). |
-| Projects, Company & Schedule | `/api/projects` (`GET` `?company=`, `POST` with `company`, `repository*`, `systemMap*`, `readinessPolicy`), `/api/projects/{id}` (`PUT`), `/api/projects/{id}/velocity` (`GET`/`PATCH`), `/api/projects/{id}/time-off` (`GET`/`POST`/`DELETE`). |
+| Projects, Organizations & Schedule | `/api/projects` (`GET` `?organizationId=` / `?company=`, `POST` with `organizationId` / `organizationName` / `company`, `repository*`, `systemMap*`, `readinessPolicy`), `/api/projects/{id}` (`PUT`, also `clearOrganization`), `/api/organizations` (`GET` with each organization's projects, `POST`), `/api/organizations/{id}` (`GET`/`PUT`; `DELETE` refused while it has projects), `/api/projects/{id}/velocity` (`GET`/`PATCH`), `/api/projects/{id}/time-off` (`GET`/`POST`/`DELETE`). |
 | Task-as-Folder, Links & Subtasks | `/api/tasks/{id}/child-tasks`, `/api/tasks/{id}/move-in-folder` (`PATCH` 3-zone DnD / reparent), `/api/projects/{id}/promote-subtasks`, `/api/tasks/{id}/promote-subtasks`, `/api/tasks/{id}/attachments`, `/api/tasks/{id}/links` (`POST` http/https web link), `/api/attachments/{id}` (`GET` / `DELETE`, redirects on links), `/api/tasks/{id}/documents`, `/api/tasks/{id}/folder` (inherited ancestor tree). |
 | Project Docs Wiki & Assets | `/api/projects/{id}/docs`, `/api/projects/{id}/docs/{docId}`, `/api/projects/{id}/docs/assets/{*relativePath}` (safe static docs/images under `LocalDocsRootPath`). |
 | Executive Plan Export & Sync | `/api/projects/{id}/export-plan` (`format=html\|download-html\|pdf`, `order=completion\|board`, `detail=executive\|full`, `impact`, `plans`, `readinessSummary`, diagram toggles, System Map Studio integration), `/api/projects/{id}/export-plan/capabilities`, `/api/system-map-studio/systems`, `/api/projects/{id}/sync`. |

@@ -114,21 +114,11 @@
                 {
                     <div class="row g-2 mb-3">
                         <div class="col-12 col-md-7">
-                            <label class="form-label small text-muted mb-1" for="edit-project-company">Company</label>
-                            <input id="edit-project-company"
-                                   type="text"
-                                   class="form-control form-control-sm"
-                                   list="edit-project-company-suggestions"
-                                   maxlength="@ProjectCompanyHelper.MaxLength"
-                                   data-testid="edit-project-company"
-                                   placeholder="Company or organization (optional)"
-                                   @bind="editCompany" />
-                            <datalist id="edit-project-company-suggestions">
-                                @foreach (var companyOption in companySuggestions)
-                                {
-                                    <option value="@companyOption"></option>
-                                }
-                            </datalist>
+                            <label class="form-label small text-muted mb-1" for="edit-project-organization">Organization</label>
+                            <OrganizationPicker Organizations="organizationOptions"
+                                                Choice="editOrganization"
+                                                Id="edit-project-organization"
+                                                TestId="edit-project-organization" />
                         </div>
                         <div class="col-12 col-md-5">
                             <label class="form-label small text-muted mb-1" for="project-modal-readiness-policy">Definition of Ready Policy</label>
@@ -630,7 +620,8 @@
     [Parameter] public string? InitialDescription { get; set; }
     [Parameter] public string? InitialGoals { get; set; }
     [Parameter] public string? InitialReadme { get; set; }
-    [Parameter] public string? InitialCompany { get; set; }
+    /// <summary>The project's organization (KF-44), or null.</summary>
+    [Parameter] public int? InitialOrganizationId { get; set; }
     [Parameter] public ReadinessPolicy InitialReadinessPolicy { get; set; } = ReadinessPolicy.Off;
     [Parameter] public string? InitialRepositoryName { get; set; }
     [Parameter] public string? InitialRepositoryUrl { get; set; }
@@ -666,9 +657,9 @@
     private string? editDescription;
     private string? editGoals;
     private string? editReadme;
-    private string? editCompany;
+    private OrganizationChoice editOrganization = new();
+    private List<OrganizationOption> organizationOptions = [];
     private ReadinessPolicy editReadinessPolicy;
-    private List<string> companySuggestions = [];
     private string? editRepositoryName;
     private string? editRepositoryUrl;
     private string? editSystemMapStudioUrl;
@@ -740,9 +731,9 @@
             editDescription = InitialDescription;
             editGoals = InitialGoals;
             editReadme = InitialReadme;
-            editCompany = InitialCompany;
+            editOrganization = OrganizationChoice.For(InitialOrganizationId);
+            organizationOptions = [];
             editReadinessPolicy = InitialReadinessPolicy;
-            companySuggestions = [];
             editRepositoryName = InitialRepositoryName;
             editRepositoryUrl = InitialRepositoryUrl;
             editSystemMapStudioUrl = InitialSystemMapStudioUrl;
@@ -782,7 +773,7 @@
             }
             else if (EditMode == EditItemType.Project)
             {
-                _ = LoadCompanySuggestionsAsync();
+                _ = LoadOrganizationOptionsAsync();
             }
         }
 
@@ -840,22 +831,21 @@
         StateHasChanged();
     }
 
-    private async Task LoadCompanySuggestionsAsync()
+    private async Task LoadOrganizationOptionsAsync()
     {
         try
         {
             await using var db = await DbFactory.CreateDbContextAsync();
-            var rawCompanies = await db.Projects
-                .AsNoTracking()
-                .Where(p => p.Company != null && p.Company != "")
-                .Select(p => p.Company)
-                .ToListAsync();
-            companySuggestions = ProjectCompanyHelper.DistinctCompanies(rawCompanies).ToList();
+            organizationOptions = await OrganizationOption.LoadAsync(db);
             StateHasChanged();
         }
-        catch
+        catch (Exception ex)
         {
-            // Autocomplete suggestions are advisory only; ignore transient read failures.
+            // Without the list the dropdown shows only "No organization" and "New organization".
+            // The choice still holds the project's organization, so saving keeps it; say why the
+            // list is short instead of failing silently.
+            errorMessage = $"Could not load the organizations: {ex.Message}";
+            StateHasChanged();
         }
     }
 
@@ -945,6 +935,7 @@
         if (string.IsNullOrWhiteSpace(editName)) return;
         errorMessage = null;
 
+        Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction? projectTransaction = null;
         try
         {
             using var db = await DbFactory.CreateDbContextAsync();
@@ -968,9 +959,9 @@
                         }
                     }
 
-                    if (!ProjectCompanyHelper.TryNormalize(editCompany, out var normalizedCompany, out var companyErr))
+                    if (!editOrganization.TryCreateRequest(out var organizationRequest, out var organizationErr))
                     {
-                        errorMessage = companyErr;
+                        errorMessage = organizationErr;
                         return;
                     }
                     if (!ProjectRepositoryHelper.TryNormalizeName(editRepositoryName, out var normalizedRepoName, out var repoNameErr))
@@ -997,11 +988,16 @@
                         return;
                     }
 
+                    // KF-44: a new organization saves first, before any project field changes;
+                    // the transaction commits it with the project after the save below.
+                    projectTransaction = await db.Database.BeginTransactionAsync();
+                    var organizationTarget = await OrganizationService.ResolveAsync(db, organizationRequest, "User");
+
                     project.Name = editName.Trim();
                     project.Description = string.IsNullOrWhiteSpace(editDescription) ? null : editDescription.Trim();
                     project.Goals = string.IsNullOrWhiteSpace(editGoals) ? null : editGoals.Trim();
                     project.Readme = string.IsNullOrWhiteSpace(editReadme) ? null : editReadme.Trim();
-                    project.Company = normalizedCompany;
+                    OrganizationService.Apply(project, organizationTarget);
                     project.ReadinessPolicy = editReadinessPolicy;
                     project.RepositoryName = normalizedRepoName;
                     project.RepositoryUrl = normalizedRepoUrl;
@@ -1107,13 +1103,25 @@
             // above and still need this save.
             if (EditMode != EditItemType.Task)
                 await db.SaveChangesWithAuditAsync("User");
+            if (projectTransaction is not null)
+                await projectTransaction.CommitAsync();
 
             await OnSaved.InvokeAsync();
             await OnClose.InvokeAsync();
         }
+        catch (OrganizationNotFoundException)
+        {
+            errorMessage = "That organization no longer exists. Choose another organization or a new one.";
+            _ = LoadOrganizationOptionsAsync();
+        }
         catch (Exception ex)
         {
             errorMessage = ex.Message;
+        }
+        finally
+        {
+            if (projectTransaction is not null)
+                await projectTransaction.DisposeAsync();
         }
     }
 

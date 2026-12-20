@@ -58,6 +58,7 @@ const SERVER_INSTRUCTIONS = `KanbanFlow is a shared human + AI visual project bo
 
 1. STARTUP ORIENTATION (READ FIRST)
 - Call \`list_projects\` first to discover projects, counts, and IDs.
+- Organizations: every project can belong to one organization (company). \`list_organizations\` lists them with their projects; \`create_project\` and \`update_project\` take \`organizationId\` or \`organizationName\` (\`clearOrganization\` removes it); \`create_organization\`, \`update_organization\` and \`delete_organization\` manage them.
 - Call \`get_project_context(projectId)\` before planning or making board edits: it loads project docs summary, ordered features, tasks, and current project memory nodes (paginate \`memoryNextCursor\` if \`memoryTruncated\` is true).
 - Query & Fleet coordination: use \`query_tasks(...)\` to filter tasks across ALL projects or one project by \`assignee\`, \`claimedBy\`, \`worker\`, \`status\`, \`priority\`, \`externalNumber\`, \`isBlocked\`, \`ready\`, \`estimated\`, \`planApproved\`, or \`q\`, and use \`get_active_work(projectId?, worker?)\` to see who (person or AI session) is actively working on or assigned to every task.
 - Use \`get_next_tasks\` (supports \`ready\`, \`estimated\`, \`planApproved\` filters), \`get_step_context\`, \`list_project_docs\`, \`list_workspaces\`, \`list_requests\`, and \`list_ideas\` for deeper domain views.
@@ -172,6 +173,7 @@ const GUIDE_SECTIONS = {
   board: `## Board, Tasks, File-Explorer Subtasks, Acceptance Criteria & Activity
 - **Orientation, Cross-Project Filtering & Fleet Workload**
   - \`list_projects\`, \`get_project\`, \`get_project_context(projectId)\`, \`get_project_board(projectId)\`, \`get_next_tasks(projectId, limit?, ready?, estimated?, planApproved?)\` (clamped 1..50), \`get_step_context(taskId)\`.
+  - \`list_organizations\` (\`GET /api/organizations\`) -> every organization with its projects; \`list_projects(organizationId?)\` filters by one. \`create_organization\`, \`update_organization\` (a rename renames it on every project) and \`delete_organization\` (refused while it has projects).
   - \`query_tasks(...)\` (\`GET /api/tasks\`) -> cross-project or scoped task filter across \`projectId\`/\`projectIds\`, \`featureId\`, \`assignee\`, \`claimedBy\`, \`worker\`, \`status\`, \`priority\`, \`unassignedOnly\`, \`claimedOnly\`, \`activeWorkOnly\`, \`isBlocked\`, \`ready\`, \`estimated\`, \`planApproved\`, \`externalNumber\`/\`externalProvider\`/\`externalRepo\`, and free-text \`q\`, with status/priority/worker/readiness summary counts.
   - \`get_active_work(projectId?, worker?, exactMatch?, includeDone?)\` (\`GET /api/tasks/active-work\` & \`GET /api/projects/{id}/active-work\`) -> Fleet-ready active-worker summary grouped by worker with status breakdowns, \`unclaimedInProgress\`, and \`staleClaims\`.
 - **Task & Folder Hierarchy Mutations**
@@ -252,12 +254,21 @@ const tools = [
   ...workflowTools,
   {
     name: "list_projects",
-    description: "List all projects with feature and task counts. Optionally filter by company name (case-insensitive).",
+    description: "List all projects with feature and task counts and their organization (organizationId, organizationName; company is the same name). Optionally filter by organizationId or by company/organization name (case-insensitive). list_organizations shows every organization with its projects.",
     inputSchema: {
       type: "object",
       properties: {
-        company: { type: "string", description: "Optional company name filter (case-insensitive)." }
+        company: { type: "string", description: "Optional company or organization name filter (case-insensitive)." },
+        organizationId: { type: "integer", minimum: 1, description: "Optional organization id filter (from list_organizations)." }
       }
+    }
+  },
+  {
+    name: "list_organizations",
+    description: "List every organization (company) with its id, name, description and the projects that belong to it (id and name). Use the id as organizationId in create_project, update_project or list_projects. Projects in no organization are the ones list_projects returns with a null organizationId.",
+    inputSchema: {
+      type: "object",
+      properties: {}
     }
   },
   {
@@ -491,12 +502,14 @@ const tools = [
 
   {
     name: "create_project",
-    description: "Create a new project. Optional fields populate company grouping (company), first-class documentation surfaces (description, goals, readme markdown), repository metadata (repositoryName, repositoryUrl), readinessPolicy (Off | Warn | Enforce | EnforceWithApproval), and System Map integration.",
+    description: "Create a new project. Optional fields set its organization (organizationId from list_organizations, or organizationName, which matches an organization by name or creates it; company is the older name for organizationName), first-class documentation surfaces (description, goals, readme markdown), repository metadata (repositoryName, repositoryUrl), readinessPolicy (Off | Warn | Enforce | EnforceWithApproval), and System Map integration (systemMapStudioUrl, systemMapSlug, systemMapSourcePath).",
     inputSchema: {
       type: "object",
       properties: {
         name: { type: "string", description: "Project name (required, ≤200 chars)." },
-        company: { type: "string", description: "Optional company or organization name for portfolio grouping (≤120 chars)." },
+        organizationId: { type: "integer", minimum: 1, description: "Optional organization id (from list_organizations) the project belongs to." },
+        organizationName: { type: "string", description: "Optional organization name (≤120 chars): an existing organization with this name (case-insensitive), or a new one." },
+        company: { type: "string", description: "Older name for organizationName: the company or organization name (≤120 chars)." },
         description: { type: "string", description: "Optional short description (markdown)." },
         goals: { type: "string", description: "Optional high-level goals (markdown)." },
         readme: { type: "string", description: "Optional living README for the project (markdown). Primary documentation surface for agents." },
@@ -512,13 +525,16 @@ const tools = [
   },
   {
     name: "update_project",
-    description: "Update project metadata, company, repository metadata, readinessPolicy, forecast schedule settings, System Map configuration, and living documentation. For optional fields: omit or null to preserve, empty/whitespace to clear, non-empty text to replace.",
+    description: "Update project metadata, organization, repository metadata, readinessPolicy, forecast schedule settings, System Map configuration, and living documentation. Move a project to an organization with organizationId (from list_organizations) or organizationName (an existing organization by name, or a new one); clearOrganization removes it from its organization; company is the older name for organizationName. For optional fields: omit or null to preserve, empty/whitespace to clear, non-empty text to replace.",
     inputSchema: {
       type: "object",
       properties: {
         projectId: { type: "integer", minimum: 1, description: "Project id to update." },
         name: { type: ["string", "null"], description: "Optional new project name (omit or null to preserve existing name; must be non-blank if provided)." },
-        company: { type: ["string", "null"], description: "Company or organization name (<=120 chars): omit or null to preserve, empty/whitespace to clear, non-empty text to replace." },
+        organizationId: { type: ["integer", "null"], minimum: 1, description: "Optional organization id (from list_organizations) to move the project to." },
+        organizationName: { type: ["string", "null"], description: "Optional organization name (<=120 chars) to move the project to: an existing organization (case-insensitive) or a new one. Empty/whitespace clears." },
+        clearOrganization: { type: "boolean", description: "Set true to remove the project from its organization." },
+        company: { type: ["string", "null"], description: "Older name for organizationName (<=120 chars): omit or null to preserve, empty/whitespace to clear, non-empty text to replace." },
         executiveSummary: { type: ["string", "null"], maxLength: 1000, description: "Short non-technical summary (<= 1000 chars) for Executive Project Plans: omit or null to preserve, empty/whitespace to clear, non-empty text to replace." },
         clearExecutiveSummary: { type: "boolean", description: "Set true to clear executiveSummary back to unset." },
         description: { type: ["string", "null"], description: "Markdown description: omit or null to preserve, empty/whitespace to clear, non-empty text to replace." },
@@ -537,6 +553,45 @@ const tools = [
         actor: { type: "string", description: "Optional actor label recorded in the audit trail (default 'mcp-agent')." }
       },
       required: ["projectId"]
+    }
+  },
+  {
+    name: "create_organization",
+    description: "Create an organization (company) that projects can belong to. Names are unique without regard to case or spacing; creating a name that exists fails and names the existing organization.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "Organization name (required, <=120 chars)." },
+        description: { type: "string", description: "Optional markdown description." },
+        actor: { type: "string", description: "Optional actor label recorded in the audit trail (default 'mcp-agent')." }
+      },
+      required: ["name"]
+    }
+  },
+  {
+    name: "update_organization",
+    description: "Rename an organization or change its description. Omit or pass null to keep a field; an empty description clears it. A rename also renames the organization on every one of its projects.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        organizationId: { type: "integer", minimum: 1, description: "The organization id (from list_organizations)." },
+        name: { type: ["string", "null"], description: "Optional new name (<=120 chars)." },
+        description: { type: ["string", "null"], description: "Optional markdown description: omit or null to keep, empty/whitespace to clear." },
+        actor: { type: "string", description: "Optional actor label recorded in the audit trail (default 'mcp-agent')." }
+      },
+      required: ["organizationId"]
+    }
+  },
+  {
+    name: "delete_organization",
+    description: "Delete an organization that has no projects. An organization with projects is refused: move its projects with update_project (organizationId) or clear them (clearOrganization) first. Projects are never deleted by this tool.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        organizationId: { type: "integer", minimum: 1, description: "The organization id (from list_organizations)." },
+        actor: { type: "string", description: "Optional actor label recorded in the audit trail (default 'mcp-agent')." }
+      },
+      required: ["organizationId"]
     }
   },
   {
@@ -1731,10 +1786,16 @@ async function callTool(toolName, args) {
     case "workflow_command":
       return nativeMcpToolCall(toolName, args);
     case "list_projects": {
+      const qp = new URLSearchParams();
       const company = optionalNonEmptyString(args, "company");
-      const query = company === undefined ? "" : `?company=${encodeURIComponent(company)}`;
-      return restJson(`/api/projects${query}`);
+      if (company !== undefined) qp.set("company", company);
+      const organizationId = optionalInt(args, "organizationId", { min: 1 });
+      if (organizationId !== undefined) qp.set("organizationId", String(organizationId));
+      const qs = qp.toString();
+      return restJson(`/api/projects${qs ? `?${qs}` : ""}`);
     }
+    case "list_organizations":
+      return restJson("/api/organizations");
     case "get_project":
       return restJson(`/api/projects/${requiredInt(args, "projectId", { min: 1 })}`);
     case "list_project_tasks": {
@@ -1894,6 +1955,8 @@ async function callTool(toolName, args) {
         method: "POST",
         body: {
           name: requiredString(args, "name"),
+          organizationId: optionalInt(args, "organizationId", { min: 1 }),
+          organizationName: optionalNonEmptyString(args, "organizationName"),
           company: optionalNonEmptyString(args, "company"),
           description: optionalNonEmptyString(args, "description"),
           goals: optionalNonEmptyString(args, "goals"),
@@ -1913,6 +1976,9 @@ async function callTool(toolName, args) {
         actor: optionalString(args, "actor"),
         body: {
           name: optionalString(args, "name"),
+          organizationId: optionalInt(args, "organizationId", { min: 1 }),
+          organizationName: optionalString(args, "organizationName"),
+          clearOrganization: optionalBool(args, "clearOrganization") === true ? true : undefined,
           company: optionalString(args, "company"),
           executiveSummary: optionalString(args, "executiveSummary"),
           clearExecutiveSummary: args.clearExecutiveSummary === true ? true : undefined,
@@ -1931,6 +1997,32 @@ async function callTool(toolName, args) {
           systemMapSourcePath: optionalString(args, "systemMapSourcePath")
         }
       });
+    }
+    case "create_organization":
+      return restJson("/api/organizations", {
+        method: "POST",
+        body: {
+          name: requiredString(args, "name"),
+          description: optionalNonEmptyString(args, "description"),
+          // Trimmed and whitespace-only treated as absent, matching the native tool's actor rule.
+          actor: optionalString(args, "actor")?.trim() || "mcp-agent"
+        }
+      });
+    case "update_organization":
+      return restJson(`/api/organizations/${requiredInt(args, "organizationId", { min: 1 })}`, {
+        method: "PUT",
+        body: {
+          name: optionalString(args, "name"),
+          description: optionalString(args, "description"),
+          actor: optionalString(args, "actor")?.trim() || "mcp-agent"
+        }
+      });
+    case "delete_organization": {
+      // Actor as a query parameter, as delete_task does: DELETE bodies are commonly dropped.
+      const actor = optionalString(args, "actor")?.trim() || "mcp-agent";
+      const organizationId = requiredInt(args, "organizationId", { min: 1 });
+      await restJson(`/api/organizations/${organizationId}?actor=${encodeURIComponent(actor)}`, { method: "DELETE" });
+      return { id: organizationId, message: "Organization deleted" };
     }
     case "create_feature":
       return restJson(`/api/projects/${requiredInt(args, "projectId", { min: 1 })}/features`, {
