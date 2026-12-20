@@ -54,7 +54,9 @@ export async function verifyOrganizationsPage(page, api) {
     if (expectedRowId === null) return true;
     return el.closest('[data-testid="organization-row"]')?.getAttribute("data-organization-id") === expectedRowId;
   }, [testId, rowId === undefined ? null : String(rowId)]);
-  // The table's scroll box: it may scroll sideways on a narrow screen, never up and down.
+  // The table's scroll box: it may scroll sideways on a narrow screen, never up and down. The
+  // table's collapsed bottom border reaches a pixel past the box, so the box scrolls vertically
+  // (and shows a scrollbar where scrollbars take room) whenever its vertical overflow is auto.
   const tableBox = () => page.evaluate(() => {
     const table = document.querySelector('[data-testid="organizations-table-scroll"]');
     return {
@@ -62,11 +64,12 @@ export async function verifyOrganizationsPage(page, api) {
       clientWidth: table?.clientWidth ?? 0,
       scrollHeight: table?.scrollHeight ?? 0,
       clientHeight: table?.clientHeight ?? 0,
+      overflowY: table ? getComputedStyle(table).overflowY : "",
     };
   });
   const assertNoVerticalScroll = (box, where) =>
-    assert.ok(box.scrollHeight <= box.clientHeight,
-      `the organization table has a vertical scrollbar ${where}: ${box.scrollHeight} > ${box.clientHeight}`);
+    assert.ok(!(["auto", "scroll"].includes(box.overflowY) && box.scrollHeight > box.clientHeight),
+      `the organization table scrolls vertically ${where}: overflow-y ${box.overflowY}, ${box.scrollHeight} > ${box.clientHeight}`);
 
   try {
     // 0. An organization with one project, created the way an agent creates it.
