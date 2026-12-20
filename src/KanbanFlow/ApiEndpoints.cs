@@ -37,7 +37,7 @@ public static class ApiEndpoints
     {
         // GET /api/projects — list all with feature/task counts, progress, next task,
         // last activity and active claims
-        app.MapGet("/api/projects", async (string? company, AppDbContext db, Services.ClaimTtlSetting claimTtlSetting, CancellationToken ct) =>
+        app.MapGet("/api/projects", async (string? company, int? organizationId, AppDbContext db, Services.ClaimTtlSetting claimTtlSetting, CancellationToken ct) =>
         {
             // #281: the summary is built by Services/ProjectSummaryService, which the Home page
             // also calls — so the list endpoint and the list PAGE cannot report different counts,
@@ -46,6 +46,9 @@ public static class ApiEndpoints
             // deriving anything itself. The nine keys this endpoint already returned are unchanged
             // in name, type and order; everything new is appended.
             var summaries = await Services.ProjectSummaryService.LoadAsync(db, actor: null, ct, claimTtlSetting.Value);
+            // KF-44: the projects of one organization. `company` still filters by its name.
+            if (organizationId is int orgId)
+                summaries = summaries.Where(s => s.OrganizationId == orgId).ToList();
             if (!string.IsNullOrWhiteSpace(company))
             {
                 var target = company.Trim();
@@ -75,6 +78,8 @@ public static class ApiEndpoints
                     p.SystemMapSlug,
                     p.SystemMapSourcePath,
                     p.Company,
+                    p.OrganizationId,
+                    OrganizationName = p.Organization != null ? p.Organization.Name : null,
                     p.RepositoryName,
                     p.RepositoryUrl,
                     p.SyncProvider,
@@ -166,6 +171,8 @@ public static class ApiEndpoints
                 ReadinessPolicy = project.ReadinessPolicy.ToString(),
                 project.CreatedAt,
                 project.UpdatedAt,
+                project.OrganizationId,
+                project.OrganizationName,
                 Progress = progress.Project,
                 Features = project.Features.Select(f => new
                 {
@@ -208,6 +215,7 @@ public static class ApiEndpoints
                     .ThenInclude(r => r.TaskItem)
                 .Include(p => p.TaskDependencies)
                 .Include(p => p.Documents)
+                .Include(p => p.Organization)
                 .AsSplitQuery()
                 .AsNoTracking()
                 .FirstOrDefaultAsync(p => p.Id == id, ct);
@@ -412,7 +420,9 @@ public static class ApiEndpoints
                     project.ExcludeUsHolidaysInForecast,
                     ReadinessPolicy = project.ReadinessPolicy.ToString(),
                     project.CreatedAt,
-                    project.UpdatedAt
+                    project.UpdatedAt,
+                    project.OrganizationId,
+                    OrganizationName = project.Organization?.Name
                 },
                 Summary = new
                 {
@@ -640,8 +650,10 @@ public static class ApiEndpoints
                 return Results.UnprocessableEntity(new { message = sysMapErr });
             }
 
-            if (!ProjectCompanyHelper.TryNormalize(dto.Company, out var resolvedCompany, out var companyErr))
-                return Results.UnprocessableEntity(new { message = companyErr });
+            // KF-44: organizationId, organizationName or the older company choose the organization.
+            if (!OrganizationService.TryCreateRequest(dto.OrganizationId, dto.OrganizationName, dto.Company, dto.ClearOrganization,
+                    out var organizationRequest, out var organizationErr))
+                return Results.UnprocessableEntity(new { message = organizationErr });
 
             if (!ProjectRepositoryHelper.TryNormalizeName(dto.RepositoryName, out var resolvedRepoName, out var repoNameErr))
                 return Results.UnprocessableEntity(new { message = repoNameErr });
@@ -658,6 +670,22 @@ public static class ApiEndpoints
                 return Results.UnprocessableEntity(new { message = "SyncOrganization and SyncProject are required when SyncEnabled is true." });
             }
 
+            // One transaction, so a project that fails to save takes a new organization with it.
+            await using var transaction = await db.Database.BeginTransactionAsync(ct);
+            OrganizationTarget organizationTarget;
+            try
+            {
+                organizationTarget = await OrganizationService.ResolveAsync(db, organizationRequest, actor: null, ct);
+            }
+            catch (OrganizationNotFoundException ex)
+            {
+                return Results.UnprocessableEntity(new { message = ex.Message });
+            }
+            catch (ValidationException ex)
+            {
+                return Results.UnprocessableEntity(new { message = ex.Message });
+            }
+
             var project = new Project
             {
                 Name = dto.Name.Trim(),
@@ -668,7 +696,6 @@ public static class ApiEndpoints
                 SystemMapStudioUrl = resolvedStudioUrl,
                 SystemMapSlug = resolvedMapSlug,
                 SystemMapSourcePath = resolvedMapSourcePath,
-                Company = resolvedCompany,
                 RepositoryName = resolvedRepoName,
                 RepositoryUrl = resolvedRepoUrl,
                 SyncProvider = resolvedProvider,
@@ -683,9 +710,11 @@ public static class ApiEndpoints
                 ExcludeUsHolidaysInForecast = dto.ExcludeUsHolidaysInForecast ?? true,
                 ReadinessPolicy = readinessPolicy ?? ReadinessPolicy.Warn
             };
+            OrganizationService.Apply(project, organizationTarget);
 
             db.Projects.Add(project);
             await db.SaveChangesWithAuditAsync(ct: ct);
+            await transaction.CommitAsync(ct);
 
             return Results.Created($"/api/projects/{project.Id}", new
             {
@@ -716,7 +745,9 @@ public static class ApiEndpoints
                 project.ExcludeUsHolidaysInForecast,
                 ReadinessPolicy = project.ReadinessPolicy.ToString(),
                 project.CreatedAt,
-                project.UpdatedAt
+                project.UpdatedAt,
+                project.OrganizationId,
+                OrganizationName = project.OrganizationId is null ? null : project.Company
             });
         });
 
@@ -768,8 +799,11 @@ public static class ApiEndpoints
                 return Results.UnprocessableEntity(new { message = sysMapErr });
             }
 
-            if (!ProjectCompanyHelper.TryNormalize(dto.Company, out var resolvedCompany, out var companyErr))
-                return Results.UnprocessableEntity(new { message = companyErr });
+            // KF-44: organizationId, organizationName or the older company choose the organization;
+            // none of them sent keeps it.
+            if (!OrganizationService.TryCreateRequest(dto.OrganizationId, dto.OrganizationName, dto.Company, dto.ClearOrganization,
+                    out var organizationRequest, out var organizationErr))
+                return Results.UnprocessableEntity(new { message = organizationErr });
 
             if (!ProjectRepositoryHelper.TryNormalizeName(dto.RepositoryName, out var resolvedRepoName, out var repoNameErr))
                 return Results.UnprocessableEntity(new { message = repoNameErr });
@@ -789,6 +823,23 @@ public static class ApiEndpoints
             // wipe the project's documentation — #203). An explicit empty/whitespace value clears the
             // column to null. UpdatedAt is bumped only when something actually changed (no-op PUTs don't
             // churn state). Mirrors TaskService.UpdateAsync's per-field guards.
+            // The organization resolves first, before any field changes, so a new organization is
+            // saved on its own; one transaction makes it commit or roll back with the project.
+            await using var transaction = await db.Database.BeginTransactionAsync(ct);
+            OrganizationTarget organizationTarget;
+            try
+            {
+                organizationTarget = await OrganizationService.ResolveAsync(db, organizationRequest, actor: null, ct);
+            }
+            catch (OrganizationNotFoundException ex)
+            {
+                return Results.UnprocessableEntity(new { message = ex.Message });
+            }
+            catch (ValidationException ex)
+            {
+                return Results.UnprocessableEntity(new { message = ex.Message });
+            }
+
             var changed = false;
             if (dto.Name is not null)
             {
@@ -834,12 +885,8 @@ public static class ApiEndpoints
                 project.SystemMapSourcePath = resolvedMapSourcePath;
                 changed = true;
             }
-            if (dto.Company is not null
-                && !string.Equals(project.Company, resolvedCompany, StringComparison.Ordinal))
-            {
-                project.Company = resolvedCompany;
+            if (OrganizationService.Apply(project, organizationTarget))
                 changed = true;
-            }
             if (dto.RepositoryName is not null
                 && !string.Equals(project.RepositoryName, resolvedRepoName, StringComparison.Ordinal))
             {
@@ -894,6 +941,7 @@ public static class ApiEndpoints
             if (changed) project.UpdatedAt = DateTime.UtcNow;
 
             await db.SaveChangesWithAuditAsync(ct: ct);
+            await transaction.CommitAsync(ct);
 
             return Results.Ok(new
             {
@@ -924,7 +972,9 @@ public static class ApiEndpoints
                 project.ExcludeUsHolidaysInForecast,
                 ReadinessPolicy = project.ReadinessPolicy.ToString(),
                 project.CreatedAt,
-                project.UpdatedAt
+                project.UpdatedAt,
+                project.OrganizationId,
+                OrganizationName = project.OrganizationId is null ? null : project.Company
             });
         });
 
@@ -6589,7 +6639,12 @@ public record ProjectDto(
     string? Company = null,
     bool? ExcludeUsHolidaysInForecast = null,
     bool ClearTargetVelocity = false,
-    string? ReadinessPolicy = null);
+    string? ReadinessPolicy = null,
+    // KF-44: the project's organization. organizationName matches an organization by name or
+    // creates it; a blank name or clearOrganization removes the project from its organization.
+    int? OrganizationId = null,
+    string? OrganizationName = null,
+    bool ClearOrganization = false);
 
 public sealed record UpdateProjectVelocityDto(
     double? TargetVelocityPointsPerDay = null,

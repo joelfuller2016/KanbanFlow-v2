@@ -19,7 +19,7 @@ namespace KanbanFlow.Tests;
 /// </summary>
 public sealed class NestingSchemaPatchTests
 {
-    private static readonly string[] PatchedTables = ["Projects", "Features", "Subtasks", "Requirements", "TaskComments"];
+    private static readonly string[] PatchedTables = ["Projects", "Features", "Subtasks", "Requirements", "TaskComments", "Organizations"];
 
     private const string LegacySchemaAndRows = """
         CREATE TABLE "Projects" (
@@ -98,11 +98,13 @@ public sealed class NestingSchemaPatchTests
 
         SchemaPatcher.EnsureNestingSchema(legacy);
         SchemaPatcher.EnsureProjectSyncColumns(legacy);
+        OrganizationSchema.EnsureSchema(legacy);
         SchemaPatcher.EnsureEstimationAndVelocitySchema(legacy);
         SchemaPatcher.EnsureCalendarScheduleSchema(legacy);
         SchemaPatcher.EnsureReadinessSchema(legacy);
         SchemaPatcher.EnsureNestingSchema(legacy);
         SchemaPatcher.EnsureProjectSyncColumns(legacy);
+        OrganizationSchema.EnsureSchema(legacy);
         SchemaPatcher.EnsureEstimationAndVelocitySchema(legacy);
         SchemaPatcher.EnsureCalendarScheduleSchema(legacy);
         SchemaPatcher.EnsureReadinessSchema(legacy);
@@ -120,6 +122,7 @@ public sealed class NestingSchemaPatchTests
 
         SchemaPatcher.EnsureNestingSchema(legacy);
         SchemaPatcher.EnsureProjectSyncColumns(legacy);
+        OrganizationSchema.EnsureSchema(legacy);
         SchemaPatcher.EnsureEstimationAndVelocitySchema(legacy);
         SchemaPatcher.EnsureCalendarScheduleSchema(legacy);
         SchemaPatcher.EnsureReadinessSchema(legacy);
@@ -178,11 +181,13 @@ public sealed class NestingSchemaPatchTests
 
         SchemaPatcher.EnsureNestingSchema(fresh);
         SchemaPatcher.EnsureProjectSyncColumns(fresh);
+        OrganizationSchema.EnsureSchema(fresh);
         SchemaPatcher.EnsureEstimationAndVelocitySchema(fresh);
         SchemaPatcher.EnsureCalendarScheduleSchema(fresh);
         SchemaPatcher.EnsureReadinessSchema(fresh);
         SchemaPatcher.EnsureNestingSchema(fresh);
         SchemaPatcher.EnsureProjectSyncColumns(fresh);
+        OrganizationSchema.EnsureSchema(fresh);
         SchemaPatcher.EnsureEstimationAndVelocitySchema(fresh);
         SchemaPatcher.EnsureCalendarScheduleSchema(fresh);
         SchemaPatcher.EnsureReadinessSchema(fresh);

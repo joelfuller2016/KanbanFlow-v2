@@ -24,6 +24,7 @@ public static class KanbanMcpGuide
 
         1. STARTUP ORIENTATION (READ FIRST)
         - Call `list_projects` first to discover projects, counts, and IDs.
+        - Organizations: every project can belong to one organization (company). `list_organizations` lists them with their projects; `create_project` and `update_project` take `organizationId` or `organizationName` (`clearOrganization` removes it); `create_organization`, `update_organization` and `delete_organization` manage them.
         - Call `get_project_context(projectId)` before planning or making board edits: it loads project docs summary, ordered features, tasks, and the first 200 current memory nodes (loop `memoryCursor: memoryNextCursor` while `memoryTruncated` is true).
         - Query & Fleet coordination: use `query_tasks(...)` to filter tasks across ALL projects or one project by `assignee`, `claimedBy`, `worker`, `status`, `priority`, `externalNumber`, `isBlocked`, `ready`, `estimated`, `planApproved`, or `q`, and use `get_active_work(projectId?, worker?)` to see who (person or AI session) is actively working on or assigned to every task.
         - Use `get_next_tasks(projectId, actor?, limit?, ready?, estimated?, planApproved?)`, `get_step_context(taskId)`, `list_project_docs(projectId)`, `list_workspaces`, `list_requests`, and `list_ideas` for deeper domain views.
@@ -156,7 +157,8 @@ public static class KanbanMcpGuide
             ["board"] = """
                 ## Board, Tasks, File-Explorer Subtasks, Acceptance Criteria & Activity
                 - **Orientation, Cross-Project Filtering & Fleet Workload**
-                  - `list_projects` -> lists projects with feature/task counts.
+                  - `list_projects` -> lists projects with feature/task counts and their organization (`organizationId`, `organizationName`).
+                  - `list_organizations` (`GET /api/organizations`) -> every organization with its projects; `list_projects(organizationId?)` filters by one. `create_organization`, `update_organization` (a rename renames it on every project) and `delete_organization` (refused while it has projects).
                   - `get_project_context(projectId, memoryCursor?)` -> loads project README/goals, ordered docs summary, features, tasks, and up to 200 current memory nodes per page (`memoryTruncated` / `memoryNextCursor`).
                   - `query_tasks(...)` (`GET /api/tasks`) -> cross-project or scoped task filter across `projectId`/`projectIds`, `featureId`, `assignee`, `claimedBy`, `worker`, `status`, `priority`, `unassignedOnly`, `claimedOnly`, `activeWorkOnly`, `isBlocked`, `ready`, `estimated`, `planApproved`, `externalNumber`/`externalProvider`/`externalRepo`, and free-text `q`, with status/priority/worker/readiness summary counts.
                   - `get_active_work(projectId?, worker?, exactMatch?, includeDone?)` (`GET /api/tasks/active-work` & `GET /api/projects/{id}/active-work`) -> Fleet-ready active-worker summary grouped by worker with status breakdowns, `unclaimedInProgress`, and `staleClaims`.
