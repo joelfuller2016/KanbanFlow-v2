@@ -256,6 +256,8 @@ using (var scope = app.Services.CreateScope())
     SchemaPatcher.EnsureExternalWorkItemTables(db);
     SchemaPatcher.EnsureNestingSchema(db);
     SchemaPatcher.EnsureProjectSyncColumns(db);
+    // KF-44: after EnsureProjectSyncColumns, which adds the Company column it links from.
+    OrganizationSchema.EnsureSchema(db);
     SchemaPatcher.EnsureTaskAttachmentsTable(db);
     SchemaPatcher.EnsureProjectDocumentsTable(db);
     SchemaPatcher.EnsureTaskHierarchyAndResourcesSchema(db);
@@ -299,6 +301,7 @@ app.MapGet("/openapi.json", (HttpContext ctx) =>
 });
 
 app.MapApiEndpoints();
+app.MapOrganizationEndpoints();
 app.MapIdeaWorkspaceEndpoints();
 app.MapWorkflowEndpoints();
 app.MapAdminEndpoints();
