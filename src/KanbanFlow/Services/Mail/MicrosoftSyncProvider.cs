@@ -76,7 +76,6 @@ public sealed class MicrosoftSyncProvider(
         var state = ReadState(account.SyncState);
         var savedLinks = state.Since == since ? state.DeltaLinks ?? [] : [];
         var (known, held) = await MailSyncKit.HeldAsync(dbFactory, account.Id, ct);
-        var alsoLabeled = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         // Stored mail the delta returns again (moved to another folder, or its categories changed): the labels of
         // the folders it is listed in now, and its latest categories. Then the labels of the synced folders.
         var relisted = new Dictionary<string, (HashSet<string> Folders, IReadOnlyCollection<string> Categories)>(StringComparer.Ordinal);
@@ -100,20 +99,23 @@ public sealed class MicrosoftSyncProvider(
             {
                 ct.ThrowIfCancellationRequested();
                 var messageId = MailSyncKit.NormalizeMessageId(message.InternetMessageId);
-                if (known.Contains(message.Id) || (messageId is not null && held.Contains(messageId)))
+                if (known.Contains(message.Id))
                 {
-                    // The same email in a second folder (a note to self in Inbox and Sent Items) keeps one
-                    // record; that record also takes this folder's labels, so label rules see both.
-                    if (!known.Contains(message.Id) && messageId is not null)
-                        AddLabels(alsoLabeled, messageId, [label, folder.DisplayName, .. message.Categories]);
                     // The delta returns stored mail again when it changed: moved here (with the same immutable id),
                     // it takes this folder's labels, and its categories follow Outlook.
-                    if (known.Contains(message.Id))
-                    {
-                        var folders = relisted.TryGetValue(message.Id, out var earlier) ? earlier.Folders : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                        folders.UnionWith([label, folder.DisplayName]);
-                        relisted[message.Id] = (folders, message.Categories.ToList());
-                    }
+                    var folders = relisted.TryGetValue(message.Id, out var earlier) ? earlier.Folders : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    folders.UnionWith([label, folder.DisplayName]);
+                    relisted[message.Id] = (folders, message.Categories.ToList());
+                    alreadyStored++;
+                    continue;
+                }
+                // The same email under a second id (a note to self in Inbox and Sent Items) keeps one record; this
+                // copy becomes another source of it with its own labels, so label rules see both folders, and a later
+                // change to this copy's categories replaces this copy's labels as for any stored email.
+                if (messageId is not null && held.Contains(messageId) && await importer.AddSourceCopyAsync(account.Id, messageId,
+                        new MailSourceCopy(message.Id, message.ConversationId, [label, folder.DisplayName, .. message.Categories], message.WebLink), ct))
+                {
+                    known.Add(message.Id);
                     alreadyStored++;
                     continue;
                 }
@@ -153,8 +155,6 @@ public sealed class MicrosoftSyncProvider(
             newLinks[folderName] = deltaLink;
         }
 
-        if (alsoLabeled.Count > 0)
-            await importer.AddSourceLabelsAsync(account.Id, alsoLabeled.ToDictionary(p => p.Key, p => (IReadOnlyCollection<string>)p.Value), ct);
         var labelsChanged = relisted.Count == 0 ? 0 : await importer.ReplaceSourceCategoriesAsync(account.Id,
             relisted.ToDictionary(p => p.Key, p => (IReadOnlyCollection<string>)[.. p.Value.Folders, .. p.Value.Categories]), folderLabels, ct);
 
@@ -247,10 +247,4 @@ public sealed class MicrosoftSyncProvider(
     }
 
     internal sealed record MicrosoftSyncState(string? Since, Dictionary<string, string>? DeltaLinks);
-
-    private static void AddLabels(Dictionary<string, HashSet<string>> labels, string messageId, IEnumerable<string> add)
-    {
-        if (!labels.TryGetValue(messageId, out var set)) labels[messageId] = set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        set.UnionWith(add.Where(l => !string.IsNullOrWhiteSpace(l)));
-    }
 }
