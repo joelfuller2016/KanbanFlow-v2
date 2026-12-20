@@ -257,6 +257,24 @@ public sealed class MailDirectoryMatchingTests
     }
 
     [Fact]
+    public async Task AiFindings_TakeANameRoleOrCompanyOnlyAsWholeWordsTheEmailStates()
+    {
+        using var kit = new MailTestKit();
+        var account = await kit.CreateAccountAsync(Me);
+        var email = await kit.ImportAsync(account, SampleMail.Build("Jordan Ellis <jordan.ellis@example.edu>", Me, "Annual report",
+            "The annual report is due. Ask Deanna at registrar.office@example.edu, who works at Northwind Traders."));
+
+        await kit.Matcher.ApplyAiFindingsAsync(email.MessageId, [new MailAiPerson("Ann", "registrar.office@example.edu", "Dean", "Northwind")]);
+
+        await using var db = kit.Db.CreateDbContext();
+        var person = await db.PersonAddresses.Where(a => a.Address == "registrar.office@example.edu").Select(a => a.Person).SingleAsync();
+        Assert.NotEqual("Ann", person.Name);   // "annual" does not state the name Ann
+        Assert.Null(person.Title);             // nor "Deanna" the role Dean
+        Assert.True(MailDirectoryMatcher.States("ask deanna at the office.", "Deanna"));
+        Assert.False(MailDirectoryMatcher.States("northwind traders", "Northwind T"));
+    }
+
+    [Fact]
     public async Task ANoticeWhoseAddressNobodyHasYet_GoesToTheOnePersonWithItsName()
     {
         using var kit = new MailTestKit();
