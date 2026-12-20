@@ -123,18 +123,18 @@ public sealed partial class MailDirectoryMatcher(
             }
             if (!addressesInText.Contains(address) || MailClassifier.IsAutomatedAddress(address)) continue;
             // A name, too, only when the email states it: a made-up one never names a person or replaces a placeholder name.
-            var statedName = Clean(found.Name) is { } name && text.Contains(name.ToLowerInvariant(), StringComparison.Ordinal) ? name : null;
+            var statedName = Clean(found.Name) is { } name && States(text, name) ? name : null;
             var personId = await PersonForAddressAsync(db, address, statedName, counts, ct);
             var person = await db.People.FirstAsync(p => p.Id == personId, ct);
             var changed = false;
             // A role or company is taken only when the email states it, as the model is told: an invented one never fills a blank.
-            if (person.Title is null && !person.TitleSetByUser && Clean(found.Role) is { } role && text.Contains(role.ToLowerInvariant(), StringComparison.Ordinal))
+            if (person.Title is null && !person.TitleSetByUser && Clean(found.Role) is { } role && States(text, role))
             {
                 person.Title = role;
                 changed = true;
             }
             if (person.CompanyId is null && !person.CompanySetByUser && Clean(found.Company) is { } companyName
-                && text.Contains(companyName.ToLowerInvariant(), StringComparison.Ordinal))
+                && States(text, companyName))
             {
                 var candidates = await MailDirectoryStore.CompaniesNamed(db, companyName).Select(c => c.Id).Take(2).ToListAsync(ct);
                 if (candidates.Count == 1)
@@ -542,6 +542,22 @@ public sealed partial class MailDirectoryMatcher(
         {
             return null;
         }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="text"/>, in lower case, states <paramref name="phrase"/> as whole words: with no letter or
+    /// digit right before or after it, so "Ann" is not stated by "annual" nor "Dean" by "Deanna".
+    /// </summary>
+    internal static bool States(string text, string phrase)
+    {
+        var needle = phrase.ToLowerInvariant();
+        if (needle.Length == 0) return false;
+        for (var at = text.IndexOf(needle, StringComparison.Ordinal); at >= 0; at = text.IndexOf(needle, at + 1, StringComparison.Ordinal))
+        {
+            var end = at + needle.Length;
+            if ((at == 0 || !char.IsLetterOrDigit(text[at - 1])) && (end == text.Length || !char.IsLetterOrDigit(text[end]))) return true;
+        }
+        return false;
     }
 
     /// <summary>The organizer's address a calendar notice's details give, by its own field or as the organizer text, or null.</summary>

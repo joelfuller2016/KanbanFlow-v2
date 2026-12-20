@@ -467,7 +467,7 @@ public sealed class MailAiService(
         // saves it: a switch-off saved first is seen here, and the answer is dropped without a trace.
         await using (var transaction = await db.Database.BeginTransactionAsync(ct))
         {
-            if (!await IsStillTheInputAsync(db, messageId, prompt.Version, hash, ct))
+            if (!await IsStillTheInputAsync(db, messageId, prompt.Version, hash, conversationSummary, ct))
             {
                 await transaction.RollbackAsync(ct);
                 logger.LogInformation("[mail-ai] Email {MessageId} changed while the model read it; its reading is dropped.", messageId);
@@ -510,14 +510,22 @@ public sealed class MailAiService(
     }
 
     /// <summary>
-    /// Whether an email is still held by an account with AI reading on, and its input, with the projects offered now,
-    /// is still the one whose hash is <paramref name="hash"/>.
+    /// Whether an email is still held by an account with AI reading on, its input, with the projects offered now, is
+    /// still the one whose hash is <paramref name="hash"/>, and the conversation summary sent with it still stands. An
+    /// account that switches AI reading off clears the summaries that carried its mail, and a reading written with such
+    /// a summary would carry that mail on.
     /// </summary>
-    private async Task<bool> IsStillTheInputAsync(AppDbContext db, int messageId, int promptVersion, string hash, CancellationToken ct)
+    private async Task<bool> IsStillTheInputAsync(AppDbContext db, int messageId, int promptVersion, string hash, string? conversationSummary,
+        CancellationToken ct)
     {
         var message = await db.MailMessages.AsNoTracking().Include(m => m.Sources).ThenInclude(s => s.MailAccount)
             .FirstOrDefaultAsync(m => m.Id == messageId, ct);
         if (message is null || !message.Sources.Any(s => s.MailAccount.AiReadingEnabled)) return false;
+        var summaryNow = message.ConversationId is int conversationId
+            ? await db.MailInsights.AsNoTracking().Where(i => i.MailConversationId == conversationId && i.Summary != null)
+                .Select(i => i.Summary).FirstOrDefaultAsync(ct)
+            : null;
+        if (!string.Equals(summaryNow, conversationSummary, StringComparison.Ordinal)) return false;
         return Hash(promptVersion + "\n" + BuildInput(message, await CandidatesAsync(db, message, ct), null)) == hash;
     }
 

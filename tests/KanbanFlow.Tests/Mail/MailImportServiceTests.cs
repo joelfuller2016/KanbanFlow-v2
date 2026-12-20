@@ -170,6 +170,27 @@ public sealed class MailImportServiceTests
     }
 
     [Fact]
+    public async Task Import_KeepsANamedInlineTextFile_AndLeavesOutOnlyTheBody()
+    {
+        using var kit = new MailTestKit();
+        var account = await kit.CreateAccountAsync(Me);
+        // A text file placed inline after the body, with a name and no Content-ID.
+        var message = MimeMessage.Load(new MemoryStream(SampleMail.Build("jordan.ellis@example.edu", Me, "Inline notes", "See the notes.")));
+        var text = message.Body ?? throw new InvalidOperationException("The sample email has a body.");
+        var notes = new TextPart("plain") { Text = "Line one of the notes." };
+        notes.ContentDisposition = new ContentDisposition(ContentDisposition.Inline) { FileName = "report.txt" };
+        message.Body = new Multipart("mixed") { text, notes };
+        using var raw = new MemoryStream();
+        message.WriteTo(raw);
+
+        await kit.ImportAsync(account, raw.ToArray());
+
+        await using var db = kit.Db.CreateDbContext();
+        Assert.Equal("report.txt", (await db.MailAttachments.SingleAsync()).FileName);
+        Assert.Contains("See the notes.", (await db.MailMessages.SingleAsync()).BodyText);
+    }
+
+    [Fact]
     public async Task Import_StoresTheSameEmailOnceWhenTwoAccountsHoldIt()
     {
         using var kit = new MailTestKit();
