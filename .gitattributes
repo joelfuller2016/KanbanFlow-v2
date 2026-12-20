@@ -54,3 +54,9 @@ LICENSE     text eol=lf
 *.woff2     binary
 *.ttf       binary
 *.eot       binary
+# PDF.js viewer resources vendored under wwwroot/lib/pdfjs (KF-42): CMaps, Type 1 fonts,
+# WebAssembly decoders and an ICC profile.
+*.bcmap     binary
+*.pfb       binary
+*.wasm      binary
+*.icc       binary

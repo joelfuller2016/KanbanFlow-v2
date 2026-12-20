@@ -18,6 +18,73 @@
       "files": [
         "Sortable.min.js"
       ]
+    },
+    {
+      "library": "docx-preview@0.4.1",
+      "destination": "src/KanbanFlow/wwwroot/lib/docx-preview",
+      "files": [
+        "dist/docx-preview.min.js",
+        "LICENSE"
+      ]
+    },
+    {
+      "library": "jszip@3.10.2",
+      "destination": "src/KanbanFlow/wwwroot/lib/jszip",
+      "files": [
+        "dist/jszip.min.js",
+        "LICENSE.markdown"
+      ]
+    },
+    {
+      "library": "viewerjs@1.15.2",
+      "destination": "src/KanbanFlow/wwwroot/lib/viewerjs",
+      "files": [
+        "dist/viewer.min.js",
+        "dist/viewer.min.css",
+        "LICENSE"
+      ]
+    },
+    {
+      "library": "dompurify@3.5.1",
+      "destination": "src/KanbanFlow/wwwroot/lib/dompurify",
+      "files": [
+        "dist/purify.es.mjs",
+        "LICENSE"
+      ]
+    },
+    {
+      "library": "@highlightjs/cdn-assets@11.13.0",
+      "destination": "src/KanbanFlow/wwwroot/lib/highlight.js",
+      "files": [
+        "es/core.min.js",
+        "es/languages/bash.min.js",
+        "es/languages/csharp.min.js",
+        "es/languages/css.min.js",
+        "es/languages/diff.min.js",
+        "es/languages/dockerfile.min.js",
+        "es/languages/ini.min.js",
+        "es/languages/javascript.min.js",
+        "es/languages/json.min.js",
+        "es/languages/powershell.min.js",
+        "es/languages/python.min.js",
+        "es/languages/scss.min.js",
+        "es/languages/sql.min.js",
+        "es/languages/typescript.min.js",
+        "es/languages/xml.min.js",
+        "es/languages/yaml.min.js",
+        "styles/github.min.css",
+        "LICENSE"
+      ]
+    },
+    {
+      "provider": "filesystem",
+      "library": "https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js",
+      "destination": "src/KanbanFlow/wwwroot/lib/sheetjs"
+    },
+    {
+      "provider": "filesystem",
+      "library": "https://cdn.sheetjs.com/xlsx-0.20.3/package/LICENSE",
+      "destination": "src/KanbanFlow/wwwroot/lib/sheetjs"
     }
   ]
 }

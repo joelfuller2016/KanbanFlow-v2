@@ -29,6 +29,7 @@ Every feature in KanbanFlow reads and writes one shared SQLite graph through fou
 12. [The Communication View](#12-the-communication-view)
 13. [AI Reading of Mail](#13-ai-reading-of-mail)
 14. [People & Companies: the Directory from the Mail](#14-people--companies-the-directory-from-the-mail)
+15. [Opening Files Inside KanbanFlow (File Viewer)](#15-opening-files-inside-kanbanflow-file-viewer)
 
 ---
 
@@ -149,9 +150,9 @@ Inside **`Subtasks & Folder`**, every task opens onto its **entire Phase hierarc
  │    │    ├── 📁 Confirm TLS certificate chain                     [Done] [Medium]       [+] [📎] [🔗] [×]
  │    │    └── [LINK] Portal Certificate Authority Guide   [LINK]                       [Open link] [×]
  │    ├── 📁 Deploy database schema migration package             [To Do] [High]        [+] [📎] [🔗] [×]
- │    │    └── [PDF] migration-checklist-v2.pdf            [PDF]  184.2 KB              [Open] [Download] [×]
+ │    │    └── [PDF] migration-checklist-v2.pdf            [PDF]  184.2 KB       [View] [Open] [Download] [×]
  │    ├── [DOC] Staging Architecture Runbook               [DOC]  Runbook               [Open] [×]
- │    └── [XLSX] environment-settings-matrix.xlsx          [XLSX] 42.6 KB               [Download] [×]
+ │    └── [XLSX] environment-settings-matrix.xlsx          [XLSX] 42.6 KB              [View] [Download] [×]
  └── 📁 M-02: Run Post-Deploy Smoke Checks                          [To Do] [Medium]      [+] [📎] [🔗] [×]
 ```
 
@@ -257,7 +258,7 @@ KanbanFlow ships its documentation directly inside the MCP protocol across **bot
 |---|---|---|
 | **Auto Onboarding** | `initialize` | Delivers `ServerInstructions` covering startup calls, `query_tasks` / `get_active_work`, attribution rules, `ExecutiveSummary` + readiness (`Impact`, `Plan`, `StoryPoints`, `AC-1..N`, `ReadinessPolicy`), Task-as-Folder authoring, Wiki links, and workspace/workflow guardrails |
 | **Browse Docs Resources** | `resources/list` / `resources/read` | Exposes **`kanbanflow://docs/app`** (this User Guide summary), **`kanbanflow://docs/tasks`** (task, readiness, & File-Explorer subtask rules), **`kanbanflow://docs/planning`** (project plan design blueprint), **`kanbanflow://guide`**, and **`kanbanflow://guide/{topic}`** |
-| **Query Documentation Tool** | `get_kanbanflow_guide(topic?)` | Returns structured Markdown for `all`, `app`, `planning`, `tasks`, `rules`, `board`, `wiki`, `sync`, `mail`, `people`, `workspaces`, `workflows`, `ideas`, or `memory` (see also [`docs/TASK-READINESS.md`](TASK-READINESS.md)) |
+| **Query Documentation Tool** | `get_kanbanflow_guide(topic?)` | Returns structured Markdown for `all`, `app`, `planning`, `tasks`, `rules`, `board`, `wiki`, `files`, `sync`, `mail`, `people`, `workspaces`, `workflows`, `ideas`, or `memory` (see also [`docs/TASK-READINESS.md`](TASK-READINESS.md)) |
 
 ---
 
@@ -393,3 +394,71 @@ KanbanFlow builds a directory of people and companies from the stored mail (KF-3
 - **AI reading (section 13)** adds a person for an address it finds in an email's own text, and fills a blank title, or a blank company when exactly one company has the name it found, each only when the email itself states it. It never changes a value someone saved.
 - **Match stored mail** (on both pages) matches all stored mail again, for mail stored before this feature or after changing names. It is safe to repeat: a second run changes nothing, and it never touches a value a person saved.
 - **REST and MCP.** Everything above is available as `/api/people`, `/api/companies`, `/api/projects/{id}/directory` and the MCP tools in `get_kanbanflow_guide("people")`.
+
+---
+
+## 15. Opening Files Inside KanbanFlow (File Viewer)
+
+One viewer opens files without leaving KanbanFlow. Every library it uses is served by KanbanFlow
+itself (`wwwroot/lib`), so it works on a private network with no outside service, and each library
+loads only when a file that needs it is opened.
+
+### Where files open
+
+- **Task attachments and the task folder**: in **`Subtasks & Folder`**, every file the viewer can
+  open has a **`View`** action next to its size, on the open task, on child folders, and under
+  **Inherited from parent task folders**. The existing **`Open`** (new browser tab) and
+  **`Download`** links stay as they were.
+- **Docs assets**: in **`Docs`**, every uploaded asset the viewer can open has a **`View`** button
+  in **Uploaded Documentation Assets**.
+- **Email attachments**: in the Communication view (section 12), an attachment the viewer can open
+  has **`View`** beside it. An email attachment never opens as a page of KanbanFlow, so it has no
+  **`Open in new tab`**; **`Download`** stays.
+- The viewer is a dialog. **`Download`** and, for types a browser shows safely, **`Open in new tab`**
+  sit in its header. **Escape** or the close button returns you to where you were, with the focus
+  back on the **`View`** button. Escape inside the PDF viewer closes the dialog too, unless it was
+  closing the PDF viewer's own find bar.
+
+### What opens in what
+
+| Files | Viewer | Notes |
+|---|---|---|
+| PDF | PDF.js 6.5.438, the prebuilt viewer | Search, zoom, page thumbnails and print. JavaScript inside PDFs is turned off. |
+| Word `.docx` | docx-preview 0.4.1 | Keeps the page layout. The document is shown in a frame that cannot run scripts; web and mail links open in a new tab, and other links are removed. Older `.doc` files download. |
+| Excel `.xlsx`, `.xlsm`, `.xlsb`, `.xls`, OpenDocument `.ods`, `.csv`, `.tsv` | SheetJS Community Edition 0.20.3 | One tab per sheet and 500 rows per page. The table HTML is sanitized with DOMPurify. |
+| Markdown `.md` | Markdig 1.6.0, on the server | The same renderer and sanitizer as task descriptions, so a Markdown attachment renders instead of showing as plain text. |
+| Images `.png`, `.jpg`, `.gif`, `.webp`, `.bmp` | viewer.js 1.15.2 | Zoom, one-to-one, rotate and flip. SVG keeps downloading, since it can carry scripts. |
+| Text and code | highlight.js 11.13.0 | Colours C#, JavaScript, TypeScript, Python, SQL, JSON, YAML, XML, CSS, SCSS, PowerShell, shell, INI, diff and Dockerfiles. Other text shows plain. Files over 1 MB show without colour. |
+| Video `.mp4`, `.webm`, `.mov` | The browser's player | |
+| PowerPoint `.pptx`, `.ppt`, `.ppsx`, `.pps` and OpenDocument `.odp` | LibreOffice on the server, then PDF.js | Shown as PDF only when LibreOffice (`soffice`) is installed where KanbanFlow runs. Otherwise the viewer says so and offers a download. |
+| Anything else (archives, HTML, email, executables) | None | Keeps the download link, as before. |
+
+### Large files
+
+Before a file over **10 MB** loads in the browser, the viewer shows its size and asks:
+**`Load anyway`** or **`Download instead`**. Downloads never ask.
+
+### Settings (environment variables)
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `FileViewer__SofficePath` | found on `PATH` and in the usual install folders | Path to LibreOffice's `soffice`. Any value that is not a file, such as `off`, turns PowerPoint conversion off. |
+| `FileViewer__LargeFileWarningBytes` | `10485760` (10 MB) | Files larger than this ask before they load. |
+| `FileViewer__ConversionTimeoutSeconds` | `120` | How long one conversion may run (5 to 1800). |
+
+Converted PDFs are cached under the attachment folder (`attachments/viewer-cache/pdf`) by the
+file's content, so a presentation converts once. Google Drive and SharePoint previews come with the
+Files workspace (KF-41).
+
+### REST and MCP
+
+- `GET /api/file-viewer` and `get_file_viewer_capabilities`: the viewers, every library with its
+  version and license, the size warning and whether LibreOffice is installed.
+- `GET /api/attachments/{id}/viewer`, `GET /api/projects/{id}/docs/asset-viewer/{path}` and
+  `get_file_viewer`: which viewer opens a file, and the URLs the browser loads.
+- `GET /api/attachments/{id}/pdf`, `GET /api/projects/{id}/docs/asset-pdf/{path}` and
+  `convert_file_to_pdf`: a PDF or presentation in PDF form. Its `pdfUrl` opens the PDF in the browser,
+  an email attachment's too.
+
+The libraries, their versions and licenses are listed in
+[`THIRD-PARTY-NOTICES.md`](../THIRD-PARTY-NOTICES.md).

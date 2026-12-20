@@ -23,9 +23,10 @@ disagrees with the code, the code wins — re-derive it with the commands below.
 - [Entity model](#entity-model)
 - [The write path & audit boundary](#the-write-path--audit-boundary)
 - [REST surface](#rest-surface)
-- [MCP surface (130 native / 146 wrapper)](#mcp-surface-130-native--146-wrapper)
+- [MCP surface (133 native / 149 wrapper)](#mcp-surface-133-native--149-wrapper)
 - [Project mail (KF-37, KF-43)](#project-mail-kf-37-kf-43)
 - [People and companies (KF-39)](#people-and-companies-kf-39)
+- [File viewer (KF-42)](#file-viewer-kf-42)
 - [Who owns what](#who-owns-what)
 - [Running it locally](#running-it-locally)
   - [Keeping it running: the scheduled task](#keeping-it-running-the-scheduled-task)
@@ -54,10 +55,10 @@ flowchart LR
     end
 
     subgraph SURFACES["App Surfaces (.NET 10 + Node Bridge)"]
-        UI["Blazor Server UI<br/>64 .razor · 8 @page routes"]
-        REST["REST Minimal API<br/>147 ops (142 app + 5 admin)<br/>/openapi/v1.json"]
-        NATIVE["Native Streamable HTTP<br/>POST /mcp · 74 tools · 5 resources"]
-        NODE["Node Stdio MCP Wrapper<br/>scripts/mcp-server.mjs (90 tools)"]
+        UI["Blazor Server UI<br/>79 .razor · 13 @page routes"]
+        REST["REST Minimal API<br/>222 ops (217 app + 5 admin)<br/>/openapi/v1.json"]
+        NATIVE["Native Streamable HTTP<br/>POST /mcp · 133 tools · 5 resources"]
+        NODE["Node Stdio MCP Wrapper<br/>scripts/mcp-server.mjs (149 tools)"]
     end
 
     subgraph SERVICES["Core Domain Services"]
@@ -90,7 +91,7 @@ flowchart LR
     HOST --> REST
     HOST --> NATIVE
     NODE -->|"HTTP /api/*"| REST
-    NODE -->|"HTTP POST /mcp (memory + workflows)"| NATIVE
+    NODE -->|"HTTP POST /mcp (memory, workflows, file viewer)"| NATIVE
 
     UI --> TSVC
     UI --> WSVC
@@ -251,7 +252,7 @@ grep -rln 'ITaskService\|IIdeaService' src/KanbanFlow/Components/
 
 The five additive workflow routes are documented with complete typed payloads in [the request workflow reference](request-workflow.md#mcp-and-rest-reference) and [workflows.http](../src/KanbanFlow/Requests/workflows.http). The original routes below remain available.
 
-The route groups below describe the earlier base checkpoint. Measured on the live `feat/kf-34-impact-plan-readiness` build (`node scripts/workspace-surface-inventory.mjs`), OpenAPI exposes **142** application operations and **5** admin operations (**147 total**, alongside `/openapi.json` redirect and `POST /mcp`).
+The route groups below describe the earlier base checkpoint. Measured on the `feat/kf-42-file-viewers` build (`node scripts/workspace-surface-inventory.mjs`), OpenAPI exposes **217** application operations and **5** admin operations (**222 total**, alongside `/openapi.json` redirect and `POST /mcp`).
 Use an explicit disposable instance to reproduce the OpenAPI and both MCP counts:
 
 ```powershell
@@ -269,12 +270,13 @@ actual native and stdio `tools/list`, without calling a data-writing tool.
 | Projects, Organizations & Schedule | `/api/projects` (`GET` `?organizationId=` / `?company=`, `POST` with `organizationId` / `organizationName` / `company`, `repository*`, `systemMap*`, `readinessPolicy`), `/api/projects/{id}` (`PUT`, also `clearOrganization`), `/api/organizations` (`GET` with each organization's projects, `POST`), `/api/organizations/{id}` (`GET`/`PUT`; `DELETE` refused while it has projects), `/api/projects/{id}/velocity` (`GET`/`PATCH`), `/api/projects/{id}/time-off` (`GET`/`POST`/`DELETE`). |
 | Task-as-Folder, Links & Subtasks | `/api/tasks/{id}/child-tasks`, `/api/tasks/{id}/move-in-folder` (`PATCH` 3-zone DnD / reparent), `/api/projects/{id}/promote-subtasks`, `/api/tasks/{id}/promote-subtasks`, `/api/tasks/{id}/attachments`, `/api/tasks/{id}/links` (`POST` http/https web link), `/api/attachments/{id}` (`GET` / `DELETE`, redirects on links), `/api/tasks/{id}/documents`, `/api/tasks/{id}/folder` (inherited ancestor tree). |
 | Project Docs Wiki & Assets | `/api/projects/{id}/docs`, `/api/projects/{id}/docs/{docId}`, `/api/projects/{id}/docs/assets/{*relativePath}` (safe static docs/images under `LocalDocsRootPath`). |
+| File viewer (KF-42) | `/api/file-viewer` (viewers, pinned libraries and licenses, size warning, LibreOffice), `/api/attachments/{id}/viewer`, `/api/attachments/{id}/pdf`, `/api/projects/{id}/docs/asset-viewer/{*relativePath}`, `/api/projects/{id}/docs/asset-pdf/{*relativePath}`. See [File viewer (KF-42)](#file-viewer-kf-42). |
 | Executive Plan Export & Sync | `/api/projects/{id}/export-plan` (`format=html\|download-html\|pdf`, `order=completion\|board`, `detail=executive\|full`, `impact`, `plans`, `readinessSummary`, diagram toggles, System Map Studio integration), `/api/projects/{id}/export-plan/capabilities`, `/api/system-map-studio/systems`, `/api/projects/{id}/sync`. |
 | Request workflows | Five operations under `/api/workflows`: request list/context, idea/task context and commands. See the [workflow reference](request-workflow.md#mcp-and-rest-reference) and executable [HTTP examples](../src/KanbanFlow/Requests/workflows.http). |
 | Idea and project workspaces | `/api/workspaces` and `/api/workspace-capabilities`: catalog, full context/detail, changes, creation, canvas commands, plans and publication. See the [public surface](idea-workspaces.md#public-surface) and [write contracts](idea-workspaces.md#creation-and-write-surfaces). |
 
 The route tables below retain the earlier base inventory. They are not an exhaustive list
-of the 147 current operations. Use OpenAPI and the feature references above for that list.
+of the 222 current operations. Use OpenAPI and the feature references above for that list.
 For reference, `ApiEndpoints.cs` now defines 112 `.Map*` routes alongside `IdeaWorkspaceEndpoints*.cs` (11 route-mapping calls including the `MapMethods` table), `WorkflowEndpoints.cs` (5), and `AdminEndpoints.cs` (5):
 
 ```powershell
@@ -505,9 +507,9 @@ Plus `GET /openapi.json` in `Program.cs`, which 302s to `/openapi/v1.json`.
 
 ---
 
-## MCP surface (130 native / 146 wrapper)
+## MCP surface (133 native / 149 wrapper)
 
-The current build exposes **130 native `[McpServerTool]` tools** (plus **5 `[McpServerResource]` URI templates** under `kanbanflow://`) via `POST /mcp` across `src/KanbanFlow/Mcp/`, and **146 Node stdio wrapper tools** in `scripts/mcp-server.mjs` (measured live with `tools/list`; the 32 project-mail tools and the 20 people-and-companies tools are in both). Both expose `query_tasks`, `get_active_work`, `assign_task`, `get_step_context`, `approve_task_plan`, `create_project`, `update_project`, `list_requests`, `get_request_context`, `get_task_workflow`, `workflow_command`, and the 24 Idea/Project Workspace tools. See the [readiness guide](TASK-READINESS.md), [workflow contract](request-workflow.md#mcp-and-rest-reference), and [workspace guide](idea-workspaces.md).
+The current build exposes **133 native `[McpServerTool]` tools** (plus **5 `[McpServerResource]` URI templates** under `kanbanflow://`) via `POST /mcp` across `src/KanbanFlow/Mcp/`, and **149 Node stdio wrapper tools** in `scripts/mcp-server.mjs` (measured live with `tools/list`; the 32 project-mail tools, the 20 people-and-companies tools and the 3 file-viewer tools are in both). Both expose `query_tasks`, `get_active_work`, `assign_task`, `get_step_context`, `approve_task_plan`, `create_project`, `update_project`, `list_requests`, `get_request_context`, `get_task_workflow`, `workflow_command`, and the 24 Idea/Project Workspace tools. See the [readiness guide](TASK-READINESS.md), [workflow contract](request-workflow.md#mcp-and-rest-reference), and [workspace guide](idea-workspaces.md).
 
 Two MCP servers ship, and while major gaps have closed, leaf-entity parity gaps remain (tracked in [#231](https://github.com/joelfuller2016/KanbanFlow-v2/issues/231)):
 
@@ -567,7 +569,7 @@ surface alone with **no** `TaskDoneOverridden` event.
 Both the native in-process `/mcp` endpoint (`KanbanMcpGuide.cs`) and the stdio Node wrapper (`scripts/mcp-server.mjs`) expose KanbanFlow's self-documenting handbook automatically so any AI client immediately learns how the app works, how project plans are designed, and how tasks and subtasks should be written:
 
 - **Automatic `initialize` Onboarding (`ServerInstructions`)**: Delivered automatically on connection; covers startup orientation (`list_projects` -> `get_project_context`), attribution (`actor`), enum names (`WorkStatus`, `TaskPriority`, `CommentType`, `IdeaStatus`, `ReadinessPolicy`), `ExecutiveSummary`, readiness (`Impact`, `Plan`, `StoryPoints`, `AC-1..N`, DoR/DoD gates), File-Explorer subtasks (`parentTaskId`, `SortOrder` vs. `CompletionOrder`), Wiki outline/link rules, workspaces, workflows, and memory bounds.
-- **Documentation Tool (`get_kanbanflow_guide(topic?)`)**: Queryable Markdown documentation covering `all`, `app`, `planning`, `tasks`, `rules`, `board`, `wiki`, `sync`, `workspaces`, `workflows`, `ideas`, and `memory`.
+- **Documentation Tool (`get_kanbanflow_guide(topic?)`)**: Queryable Markdown documentation covering `all`, `app`, `planning`, `tasks`, `rules`, `board`, `wiki`, `files`, `sync`, `workspaces`, `workflows`, `ideas`, and `memory`.
 - **MCP Resources**:
   - `kanbanflow://docs/app` — Complete architectural and UI operational guide
   - `kanbanflow://docs/tasks` — Task, nested File-Explorer subtask, link, attachment, and DoD authoring rules
@@ -733,6 +735,75 @@ Every sender and recipient of stored mail is matched to a person and, by work do
   - Errors use the `{ message }` body: 404 for a missing record, 422 for invalid input, 409 while a stored-mail match is already running.
 - **MCP:** `MailDirectoryMcpTools` holds 20 tools, all in the stdio wrapper too (`scripts/directory-tools.mjs`, forwarded to `POST /mcp`). The guide topic is `people`.
 - **UI:** `/people`, `/people/{id}`, `/companies` and `/companies/{id}`, with the shared `DirectoryTimeline`, `DirectoryProjects`, `DirectoryTabs` and `DirectoryMatchButton` components; one People entry in the navbar.
+
+## File viewer (KF-42)
+
+One viewer opens task attachments, task folder files and uploaded docs assets inside KanbanFlow.
+Its libraries are served from `src/KanbanFlow/wwwroot/lib` (no CDN at run time) and pinned in
+`libman.json`, except the prebuilt PDF.js viewer, which comes from its release zip; versions and
+licenses are in [`THIRD-PARTY-NOTICES.md`](../THIRD-PARTY-NOTICES.md).
+
+```mermaid
+flowchart LR
+    BTN["View button<br/>TaskDetailPanel · ProjectDocsWiki"] --> FV["FileViewer.razor<br/>dialog"]
+    FV -->|"DescribeAsync"| SVC["IFileViewerService"]
+    SVC --> RES["IFileSourceResolver<br/>TaskAttachment · DocAsset<br/>(KF-38/KF-41 add more)"]
+    SVC --> CAT["FileViewerCatalog<br/>extension, then MIME"]
+    SVC --> CONV["LibreOfficePdfConverter<br/>soffice --headless --convert-to pdf"]
+    FV -->|"Markdown: RenderMarkdownAsync<br/>(MarkdownRenderer + sanitizer)"| SVC
+    FV -->|"small options only"| JS["FileViewer.razor.js"]
+    JS -->|"fetch, same origin"| BYTES["/api/attachments/{id}<br/>/api/projects/{id}/docs/assets/..."]
+    JS --> LIBS["wwwroot/lib<br/>PDF.js · docx-preview · SheetJS<br/>viewer.js · highlight.js · DOMPurify"]
+    REST["FileViewerEndpoints"] --> SVC
+    MCP["FileViewerMcpTools"] --> SVC
+```
+
+- **Picking a viewer.** `FileViewerCatalog.Classify` looks at the extension first and the MIME type
+  only when the name has no usable extension, so a wrong MIME type from an upload never changes
+  the viewer. Unknown types, HTML, SVG and email keep the download link.
+- **File bytes never cross JS interop.** The component passes the module a few short strings
+  (the viewer, URLs, the library paths); the module `fetch`es the bytes from the same-origin routes
+  that already serve attachments and docs assets. Blazor's JS-to-.NET messages stay small.
+- **An element Blazor does not manage.** The module renders into `file-viewer-host`, a `div`
+  the component never writes children into, and `dispose(host)` tears it down before the dialog
+  changes file or closes.
+- **Isolation.** PDF.js runs its prebuilt viewer in a same-origin iframe, configured on its
+  `webviewerloaded` event: no preferences, built-in English strings (no locale files), no PDF
+  scripting, no history entries, links in a new tab. docx-preview renders into an iframe sandboxed
+  without `allow-scripts`, with alt-chunks (embedded HTML) off and only `http`, `https` and `mailto`
+  links kept. SheetJS and highlight.js output is sanitized with DOMPurify. Markdown renders on the
+  server through `MarkdownRenderer.RenderToSafeHtml`, the task description sanitizer.
+- **Size warning.** Files over `FileViewer:LargeFileWarningBytes` (10 MB) ask before loading. Text
+  over 1 MB shows without highlighting; sheets page 500 rows at a time.
+- **PowerPoint.** `LibreOfficePdfConverter` finds `soffice` from `FileViewer:SofficePath`, then
+  `PATH`, then the usual install folders. Each conversion copies the input to a private temporary
+  folder as `input.ext`, uses a fresh LibreOffice profile, passes arguments as a list without a
+  shell, runs one at a time, and stops after `FileViewer:ConversionTimeoutSeconds` (120). PDFs are
+  cached by the SHA-256 of the input under `attachments/viewer-cache/pdf` (at most 200). A PDF is copied
+  into the cache as `.tmp-*` and then moved into place; a copy that fails to move is deleted, and pruning
+  removes `.tmp-*` copies older than 10 minutes that a stopped conversion left. A LibreOffice that cannot
+  start, or a file the conversion cannot read or write, is a failed conversion, and a file that went away is
+  missing. Without `soffice` the descriptor says `conversionAvailable: false` and the viewer offers a download.
+- **Errors in the viewer.** An error that none of the viewer's exceptions describe is shown in the
+  dialog and logged, so it never ends the Blazor circuit.
+- **Dialog.** The viewer uses `KanbanFlow.initDialog` with `documentKeydown`, `capture` and
+  `stopPropagation`, so inside the task panel (itself a document-level dialog) Escape and Tab reach
+  the viewer first and never close or trap the panel. Escape inside the PDF.js frame is forwarded
+  unless PDF.js used it.
+- **Extension points.** A new file source is one more `IFileSourceResolver` registration.
+  - `MailAttachmentFileSourceResolver` (KF-38) opens email attachments from the Communication view: the bytes come from the attachment's download route, or its `/inline` route for raster images, and it has no `OpenUrl`, because outside content never opens as a page on this origin. Routes: `GET /api/mail/attachments/{id}/viewer` and `/pdf`; MCP takes `mailAttachmentId`.
+  - KF-41 adds the project Files workspace the same way. A resolver that returns `ProviderPreviewUrl` makes the viewer `ExternalPreview` (an iframe on the provider's own origin); one that returns `ProviderPdfUrl` (a same-origin PDF export) makes it `Pdf`.
+- **Access.** The routes follow the app's open-access design (#169/#170) like the rest of `/api`;
+  the ticket's "authenticated endpoint" is the same-origin route with no separate login.
+
+| Surface | Routes and tools |
+|---|---|
+| REST | `GET /api/file-viewer`, `GET /api/attachments/{id}/viewer`, `GET /api/attachments/{id}/pdf`, `GET /api/projects/{id}/docs/asset-viewer/{*relativePath}`, `GET /api/projects/{id}/docs/asset-pdf/{*relativePath}`. Errors are `{ message }`: 404 missing (also a file removed after it was found), 422 invalid or no PDF form, 500 a file the server could not read, 502 conversion failed (LibreOffice did not start, did not produce a PDF or ran too long, or its files could not be read or written), 503 LibreOffice not installed. A PDF's `pdfUrl` from `convert_file_to_pdf` is its source's inline `/pdf` route. MCP tools return the same messages as errors. |
+| Native MCP | `get_file_viewer_capabilities`, `get_file_viewer(attachmentId \| projectId + assetPath)`, `convert_file_to_pdf` in `FileViewerMcpTools`. |
+| Stdio MCP | The same three tools, forwarded to native `/mcp` (`scripts/file-viewer-tools.mjs`). |
+| Tests | `tests/KanbanFlow.Tests/Files/*` (catalog, vendoring and notices guards, service, converter with a stand-in `soffice`, REST and native MCP on Kestrel, component rendering), `scripts/file-viewer-tools.test.mjs`, `scripts/file-viewer-module.test.mjs`, and the UI scenario `scripts/file-viewer.browser.mjs`. |
+
+---
 
 ## Who owns what
 

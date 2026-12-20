@@ -1,0 +1,459 @@
+@using KanbanFlow.Services.Files
+@inject IFileViewerService ViewerService
+@inject IJSRuntime JS
+@inject ILogger<FileViewer> Logger
+@implements IAsyncDisposable
+
+@* One file viewer for task attachments, the task folder and docs assets (KF-42). Markdown and
+   video render here; PDF, Word, spreadsheet, image and code files render through
+   FileViewer.razor.js into the host element below, which Blazor never writes children into. *@
+<div class="modal fade @(IsOpen ? "show" : "") kf-file-viewer-modal"
+     data-testid="file-viewer"
+     style="display: @(IsOpen ? "block" : "none");"
+     @onclick="CloseAsync">
+    @* tabindex here, not on .modal: a click on viewer content then focuses this element, so the
+       dialog's own Escape and Tab handling keeps working and never reaches the task panel's. *@
+    <div class="modal-dialog modal-xl modal-fullscreen-lg-down kf-file-viewer-dialog"
+         role="dialog"
+         aria-modal="true"
+         aria-labelledby="@titleId"
+         tabindex="-1"
+         @ref="dialogRef"
+         @onclick:stopPropagation="true">
+        <div class="modal-content">
+            <div class="modal-header gap-2">
+                <div class="min-w-0 flex-grow-1">
+                    <h2 class="modal-title h6 mb-0 text-truncate" id="@titleId" title="@DisplayName" data-testid="file-viewer-title">@DisplayName</h2>
+                    @if (descriptor is not null)
+                    {
+                        <div class="small text-muted text-truncate" data-testid="file-viewer-meta">
+                            @KindLabel(descriptor) · @FileViewerService.FormatSize(descriptor.SizeBytes)@(descriptor.Library is null ? "" : $" · {descriptor.Library}")
+                        </div>
+                    }
+                </div>
+                @if (descriptor?.OpenUrl is { } openUrl)
+                {
+                    <a class="btn btn-sm btn-outline-secondary flex-shrink-0"
+                       href="@openUrl"
+                       target="_blank"
+                       rel="noopener noreferrer"
+                       data-testid="file-viewer-open-tab">Open in new tab</a>
+                }
+                @if (descriptor is not null)
+                {
+                    <a class="btn btn-sm btn-outline-primary flex-shrink-0"
+                       href="@descriptor.DownloadUrl"
+                       download="@descriptor.FileName"
+                       data-testid="file-viewer-download">Download</a>
+                }
+                <button type="button"
+                        class="btn-close flex-shrink-0"
+                        aria-label="Close file viewer"
+                        data-testid="file-viewer-close"
+                        data-dialog-autofocus
+                        @onclick="CloseAsync"></button>
+            </div>
+            <div class="modal-body p-0 kf-file-viewer-body" data-testid="file-viewer-body" data-viewer="@descriptor?.Viewer">
+                @if (!IsOpen)
+                {
+                    @* Closed: nothing to show. *@
+                }
+                else if (loadError is not null)
+                {
+                    <div class="kf-file-viewer-notice" role="alert" data-testid="file-viewer-error">
+                        <p class="mb-0">@loadError</p>
+                    </div>
+                }
+                else if (descriptor is null)
+                {
+                    <div class="kf-file-viewer-notice" role="status" data-testid="file-viewer-loading">
+                        <span class="spinner-border spinner-border-sm" aria-hidden="true"></span>
+                        <span>Opening the file…</span>
+                    </div>
+                }
+                else if (descriptor.LargeFile && !largeFileConfirmed)
+                {
+                    <div class="kf-file-viewer-notice" data-testid="file-viewer-size-warning">
+                        <p class="fw-semibold mb-1">This file is @FileViewerService.FormatSize(descriptor.SizeBytes).</p>
+                        <p class="mb-3">Files over @FileViewerService.FormatSize(descriptor.LargeFileWarningBytes) can be slow to load in the browser.</p>
+                        <div class="d-flex flex-wrap gap-2 justify-content-center">
+                            <button type="button" class="btn btn-primary btn-sm" data-testid="file-viewer-load-anyway" @onclick="LoadAnywayAsync">Load anyway</button>
+                            <a class="btn btn-outline-secondary btn-sm" href="@descriptor.DownloadUrl" download="@descriptor.FileName">Download instead</a>
+                        </div>
+                    </div>
+                }
+                else if (descriptor.Kind == FileViewerKind.Download
+                         || (descriptor.Kind == FileViewerKind.Presentation && descriptor.ConversionAvailable != true))
+                {
+                    <div class="kf-file-viewer-notice" data-testid="file-viewer-download-offer">
+                        <p class="mb-3">@descriptor.Message</p>
+                        <a class="btn btn-primary btn-sm" href="@descriptor.DownloadUrl" download="@descriptor.FileName">Download @descriptor.FileName</a>
+                    </div>
+                }
+                else if (renderError is not null)
+                {
+                    <div class="kf-file-viewer-notice" role="alert" data-testid="file-viewer-render-error">
+                        <p class="mb-3">This file could not be shown: @renderError</p>
+                        <a class="btn btn-primary btn-sm" href="@descriptor.DownloadUrl" download="@descriptor.FileName">Download @descriptor.FileName</a>
+                    </div>
+                }
+                else if (descriptor.Kind == FileViewerKind.Markdown)
+                {
+                    @if (markdownHtml is null)
+                    {
+                        <div class="kf-file-viewer-notice" role="status"><span class="spinner-border spinner-border-sm" aria-hidden="true"></span> <span>Rendering…</span></div>
+                    }
+                    else
+                    {
+                        <div class="kf-file-viewer-markdown markdown-body" tabindex="0" data-testid="file-viewer-markdown">@((MarkupString)markdownHtml)</div>
+                    }
+                }
+                else if (descriptor.Kind == FileViewerKind.Video)
+                {
+                    <video class="kf-file-viewer-video" controls preload="metadata" src="@descriptor.ContentUrl" data-testid="file-viewer-video">
+                        <a href="@descriptor.DownloadUrl" download="@descriptor.FileName">Download @descriptor.FileName</a>
+                    </video>
+                }
+                else if (descriptor.Kind == FileViewerKind.ExternalPreview && descriptor.PreviewUrl is { } previewUrl)
+                {
+                    @* Extension point for KF-41: a provider's preview page (Google Drive, SharePoint) on the provider's own origin. *@
+                    <iframe class="kf-file-viewer-frame"
+                            src="@previewUrl"
+                            title="@($"Preview: {descriptor.FileName}")"
+                            sandbox="allow-scripts allow-same-origin allow-popups allow-forms"
+                            referrerpolicy="no-referrer"
+                            tabindex="0"
+                            data-testid="file-viewer-external"></iframe>
+                }
+                else if (converting)
+                {
+                    <div class="kf-file-viewer-notice" role="status" data-testid="file-viewer-converting">
+                        <span class="spinner-border spinner-border-sm" aria-hidden="true"></span>
+                        <span>Converting the presentation to PDF…</span>
+                    </div>
+                }
+                else
+                {
+                    <div class="kf-file-viewer-host" @ref="host" data-testid="file-viewer-host"></div>
+                }
+            </div>
+        </div>
+    </div>
+</div>
+@if (IsOpen)
+{
+    <div class="modal-backdrop fade show kf-file-viewer-backdrop"></div>
+}
+
+@code {
+    /// <summary>The file to show; null closes the viewer.</summary>
+    [Parameter] public FileViewerSource? Source { get; set; }
+
+    /// <summary>Optional name shown while the file's details load.</summary>
+    [Parameter] public string? FileName { get; set; }
+
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private readonly string titleId = $"file-viewer-title-{Guid.NewGuid():N}";
+    private ElementReference dialogRef;
+    private ElementReference host;
+    private DotNetObjectReference<FileViewer>? selfRef;
+    private FileViewerInterop? interop;
+    private bool dialogInitialized;
+
+    private FileViewerSource? shownSource;
+    private FileViewerDescriptor? descriptor;
+    private string? loadError;
+    private string? renderError;
+    private string? markdownHtml;
+    private string? pdfUrl;
+    private bool largeFileConfirmed;
+    private bool converting;
+    private bool renderPending;
+    private bool hostHasContent;
+    private int generation;
+    private CancellationTokenSource? loadCts;
+
+    private bool IsOpen => Source is not null;
+
+    private string DisplayName => descriptor?.FileName ?? FileName ?? "File";
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (Equals(Source, shownSource))
+            return;
+
+        // Recorded before any await, so a parent render during the reset does not start a second load.
+        shownSource = Source;
+        await ResetAsync();
+        if (Source is not { } source)
+            return;
+
+        var current = generation;
+        var token = loadCts!.Token;
+        try
+        {
+            var loaded = await ViewerService.DescribeAsync(source, token);
+            if (current != generation)
+                return;
+            descriptor = loaded;
+        }
+        catch (Exception ex) when (ex is FileViewerSourceNotFoundException or ValidationException)
+        {
+            if (current == generation)
+                loadError = ex.Message;
+            return;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            if (current == generation)
+                loadError = "The file could not be read from storage.";
+            return;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (Exception ex)
+        {
+            // Anything else a file source throws is shown here, never left to end the circuit.
+            Logger.LogWarning(ex, "[file-viewer] Could not open a {Kind} file.", source.Kind);
+            if (current == generation)
+                loadError = "The server could not open the file.";
+            return;
+        }
+
+        if (!descriptor.LargeFile)
+            await PrepareAsync(current, token);
+    }
+
+    private async Task ResetAsync()
+    {
+        // Before any await: a render while the old content is torn down must not start a JS render.
+        generation++;
+        renderPending = false;
+        if (loadCts is not null)
+        {
+            await loadCts.CancelAsync();
+            loadCts.Dispose();
+        }
+        loadCts = new CancellationTokenSource();
+        await ClearHostAsync();
+        descriptor = null;
+        loadError = null;
+        renderError = null;
+        markdownHtml = null;
+        pdfUrl = null;
+        largeFileConfirmed = false;
+        converting = false;
+        renderPending = false;
+    }
+
+    private async Task ClearHostAsync()
+    {
+        if (!hostHasContent || interop is null)
+            return;
+        hostHasContent = false;
+        await interop.ClearAsync(host);
+    }
+
+    private async Task LoadAnywayAsync()
+    {
+        largeFileConfirmed = true;
+        if (loadCts is { } cts)
+            await PrepareAsync(generation, cts.Token);
+    }
+
+    private async Task PrepareAsync(int current, CancellationToken token)
+    {
+        if (descriptor is not { } file || Source is not { } source)
+            return;
+
+        switch (file.Kind)
+        {
+            case FileViewerKind.Markdown:
+                try
+                {
+                    var html = await ViewerService.RenderMarkdownAsync(source, token);
+                    if (current == generation)
+                        markdownHtml = html;
+                }
+                catch (Exception ex) when (ex is FileViewerSourceNotFoundException or ValidationException or IOException)
+                {
+                    if (current == generation)
+                        renderError = ex.Message;
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+                catch (Exception ex)
+                {
+                    Logger.LogWarning(ex, "[file-viewer] Could not render a Markdown file.");
+                    if (current == generation)
+                        renderError = FileViewerMessages.UnreadableFile;
+                }
+                break;
+
+            case FileViewerKind.Presentation when file.ConversionAvailable == true:
+                converting = true;
+                StateHasChanged();
+                try
+                {
+                    var pdf = await ViewerService.GetPdfAsync(source, token);
+                    if (current == generation)
+                    {
+                        pdfUrl = pdf.PdfUrl;
+                        renderPending = true;
+                    }
+                }
+                catch (Exception ex) when (ex is OfficeConversionFailedException or OfficeConversionUnavailableException
+                    or FileViewerSourceNotFoundException or ValidationException)
+                {
+                    if (current == generation)
+                        renderError = ex.Message;
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+                catch (Exception ex)
+                {
+                    Logger.LogWarning(ex, "[file-viewer] Could not convert a presentation to PDF.");
+                    if (current == generation)
+                        renderError = "The server could not convert the file.";
+                }
+                finally
+                {
+                    if (current == generation)
+                        converting = false;
+                }
+                break;
+
+            case FileViewerKind.Pdf:
+                pdfUrl = file.PdfUrl;
+                renderPending = true;
+                break;
+
+            case FileViewerKind.Word or FileViewerKind.Spreadsheet or FileViewerKind.Image or FileViewerKind.Text:
+                renderPending = true;
+                break;
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (IsOpen && !dialogInitialized)
+        {
+            dialogInitialized = true;
+            selfRef ??= DotNetObjectReference.Create(this);
+            // Document-level and capture phase: the viewer owns Escape and Tab while it is open, even
+            // when focus drops to the body, and the task panel's own trap never sees them.
+            try { await JS.InvokeVoidAsync("KanbanFlow.initDialog", dialogRef, selfRef, new { documentKeydown = true, capture = true, stopPropagation = true }); }
+            catch (JSDisconnectedException) { }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
+        }
+        else if (!IsOpen && dialogInitialized)
+        {
+            dialogInitialized = false;
+            await SafeDestroyDialogAsync();
+        }
+
+        if (!renderPending || descriptor is null || renderError is not null)
+            return;
+
+        renderPending = false;
+        var current = generation;
+        interop ??= new FileViewerInterop(JS);
+        try
+        {
+            hostHasContent = true;
+            await interop.RenderAsync(host, BuildRenderOptions(descriptor));
+        }
+        catch (JSException ex)
+        {
+            if (current != generation)
+                return;
+            hostHasContent = false;
+            renderError = FirstLine(ex.Message);
+            StateHasChanged();
+        }
+        catch (JSDisconnectedException) { }
+        catch (ObjectDisposedException) { }
+        catch (TaskCanceledException) { }
+    }
+
+    private object BuildRenderOptions(FileViewerDescriptor file) => new
+    {
+        viewer = file.Viewer,
+        fileName = file.FileName,
+        extension = Path.GetExtension(file.FileName).ToLowerInvariant(),
+        contentUrl = file.ContentUrl,
+        pdfUrl = pdfUrl ?? file.PdfUrl,
+        language = file.Language,
+        maxHighlightBytes = FileViewerCatalog.MaxHighlightBytes,
+        sheetPageRows = FileViewerCatalog.SpreadsheetPageRows,
+        assets = new
+        {
+            pdfViewer = FileViewerCatalog.Assets.PdfViewer,
+            jsZip = FileViewerCatalog.Assets.JsZip,
+            docxPreview = FileViewerCatalog.Assets.DocxPreview,
+            sheetJs = FileViewerCatalog.Assets.SheetJs,
+            domPurify = FileViewerCatalog.Assets.DomPurify,
+            viewerJs = FileViewerCatalog.Assets.ViewerJs,
+            viewerJsStyles = FileViewerCatalog.Assets.ViewerJsStyles,
+            highlightCore = FileViewerCatalog.Assets.HighlightCore,
+            highlightLanguages = FileViewerCatalog.Assets.HighlightLanguages,
+            highlightTheme = FileViewerCatalog.Assets.HighlightTheme
+        }
+    };
+
+    private static string KindLabel(FileViewerDescriptor file) => file.Kind switch
+    {
+        FileViewerKind.Pdf => "PDF",
+        FileViewerKind.Word => "Word document",
+        FileViewerKind.Spreadsheet => "Spreadsheet",
+        FileViewerKind.Markdown => "Markdown",
+        FileViewerKind.Image => "Image",
+        FileViewerKind.Text => file.Language is null or "plaintext" ? "Text" : $"Code ({file.Language})",
+        FileViewerKind.Video => "Video",
+        FileViewerKind.Presentation => "Presentation",
+        FileViewerKind.ExternalPreview => "Preview",
+        _ => "File"
+    };
+
+    /// <summary>A JS error's message without its stack.</summary>
+    private static string FirstLine(string message)
+    {
+        var line = message.Split('\n', 2)[0].Trim();
+        return line.StartsWith("Error: ", StringComparison.Ordinal) ? line["Error: ".Length..] : line;
+    }
+
+    private Task CloseAsync() => OnClose.InvokeAsync();
+
+    [JSInvokable]
+    public Task CloseFromJs() => CloseAsync();
+
+    private async Task SafeDestroyDialogAsync()
+    {
+        try { await JS.InvokeVoidAsync("KanbanFlow.destroyDialog", dialogRef); }
+        catch (JSDisconnectedException) { }
+        catch (ObjectDisposedException) { }
+        catch (InvalidOperationException) { }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        generation++;
+        if (loadCts is not null)
+        {
+            await loadCts.CancelAsync();
+            loadCts.Dispose();
+            loadCts = null;
+        }
+        await ClearHostAsync();
+        if (dialogInitialized)
+        {
+            dialogInitialized = false;
+            await SafeDestroyDialogAsync();
+        }
+        if (interop is not null)
+            await interop.DisposeAsync();
+        selfRef?.Dispose();
+    }
+}

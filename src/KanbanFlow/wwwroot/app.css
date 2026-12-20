@@ -3025,6 +3025,171 @@ body.kf-resizing-ns * {
     }
 }
 
+/* ── File viewer (KF-42) ──────────────────────────────────────────────────────────────────────
+   One dialog for task attachments, the task folder and docs assets. The body has a fixed height so
+   PDF.js, docx-preview, the sheet table and viewer.js fill it and scroll inside it. Content that
+   FileViewer.razor.js creates is not scoped by Blazor CSS isolation, so these rules are global. */
+.kf-file-viewer-dialog {
+    max-width: min(1200px, 96vw);
+}
+
+.kf-file-viewer-body {
+    display: flex;
+    flex-direction: column;
+    height: min(78vh, 900px);
+    min-height: 0;
+    overflow: hidden;
+}
+
+/* Below Bootstrap's lg breakpoint the dialog is full screen, so the body fills what is left. */
+@media (max-width: 991.98px) {
+    .modal-fullscreen-lg-down .kf-file-viewer-body {
+        height: auto;
+        flex: 1 1 auto;
+    }
+}
+
+.kf-file-viewer-host {
+    position: relative;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: auto;
+    background: var(--bs-tertiary-bg);
+}
+
+.kf-file-viewer-frame {
+    display: block;
+    width: 100%;
+    height: 100%;
+    border: 0;
+    background: var(--bs-body-bg);
+}
+
+.kf-file-viewer-notice {
+    margin: auto;
+    max-width: 34rem;
+    padding: 2rem 1.5rem;
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: .5rem;
+}
+
+.kf-file-viewer-markdown {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: auto;
+    padding: 1rem 1.5rem;
+}
+
+.kf-file-viewer-markdown img {
+    max-width: 100%;
+    height: auto;
+}
+
+.kf-file-viewer-video {
+    display: block;
+    width: 100%;
+    height: 100%;
+    background: #000;
+}
+
+.kf-code-viewer {
+    margin: 0;
+    min-height: 100%;
+    padding: 1rem 1.25rem;
+    font-size: .8125rem;
+    line-height: 1.5;
+    tab-size: 4;
+    white-space: pre;
+    background: var(--bs-body-bg);
+    color: var(--bs-body-color);
+}
+
+.kf-code-viewer code.hljs {
+    padding: 0;
+    background: transparent;
+}
+
+.kf-image-viewer {
+    position: relative;
+    height: 100%;
+    min-height: 16rem;
+}
+
+.kf-image-viewer .kf-image-source {
+    display: none;
+}
+
+.kf-sheet {
+    display: flex;
+    flex-direction: column;
+    min-height: 100%;
+    background: var(--bs-body-bg);
+}
+
+.kf-sheet-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .25rem;
+    padding: .5rem .75rem 0;
+    border-bottom: 1px solid var(--bs-border-color);
+}
+
+.kf-sheet-tab {
+    border: 1px solid var(--bs-border-color);
+    border-bottom: 0;
+    border-radius: .375rem .375rem 0 0;
+    background: var(--bs-tertiary-bg);
+    color: var(--bs-body-color);
+    padding: .25rem .75rem;
+    font-size: .875rem;
+}
+
+.kf-sheet-tab[aria-selected="true"] {
+    background: var(--bs-body-bg);
+    font-weight: 600;
+}
+
+.kf-sheet-pager {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .5rem;
+    padding: .5rem .75rem;
+    font-size: .875rem;
+    color: var(--bs-secondary-color);
+}
+
+.kf-sheet-status {
+    margin-right: auto;
+}
+
+.kf-sheet-table {
+    flex: 1 1 auto;
+    overflow: auto;
+    padding: 0 .75rem .75rem;
+}
+
+.kf-sheet-grid {
+    border-collapse: collapse;
+    font-size: .8125rem;
+}
+
+.kf-sheet-grid td,
+.kf-sheet-grid th {
+    border: 1px solid var(--bs-border-color);
+    padding: .2rem .5rem;
+    white-space: nowrap;
+    vertical-align: top;
+}
+
+.kf-sheet-empty {
+    padding: 1.5rem;
+    color: var(--bs-secondary-color);
+}
+
 .project-sysmap-banner-link {
     font-size: .74rem;
     font-weight: 600;

@@ -636,7 +636,7 @@ window.KanbanFlow = {
         (preferred || focusables[0] || dialog).focus({ preventScroll: true });
 
         if (dialog._kfKeydown) {
-            (dialog._kfKeydownTarget || dialog).removeEventListener('keydown', dialog._kfKeydown);
+            (dialog._kfKeydownTarget || dialog).removeEventListener('keydown', dialog._kfKeydown, !!dialog._kfKeydownCapture);
         }
         dialog._kfKeydown = function (event) {
             if (event.key === 'Escape') {
@@ -649,6 +649,11 @@ window.KanbanFlow = {
                     return;
                 }
                 event.preventDefault();
+                // A dialog opened inside another dialog (the file viewer inside the task panel)
+                // keeps the outer dialog's document-level listener from closing it as well.
+                if (options.stopPropagation) {
+                    event.stopPropagation();
+                }
                 if (dotNetRef) {
                     dotNetRef.invokeMethodAsync('CloseFromJs').catch(function () { /* component/circuit disposed */ });
                 }
@@ -656,6 +661,9 @@ window.KanbanFlow = {
             }
             if (event.key !== 'Tab') {
                 return;
+            }
+            if (options.stopPropagation) {
+                event.stopPropagation();
             }
             // Trap Tab within the dialog (wrap at the first/last focusable).
             var f = window.KanbanFlow._dialogFocusables(dialog);
@@ -681,7 +689,10 @@ window.KanbanFlow = {
             }
         };
         dialog._kfKeydownTarget = options.documentKeydown ? document : dialog;
-        dialog._kfKeydownTarget.addEventListener('keydown', dialog._kfKeydown);
+        // capture: a dialog opened over another document-level dialog (the file viewer over the
+        // task panel) handles Escape and Tab first, even when focus has dropped to the body.
+        dialog._kfKeydownCapture = !!options.capture;
+        dialog._kfKeydownTarget.addEventListener('keydown', dialog._kfKeydown, dialog._kfKeydownCapture);
     },
 
     destroyDialog: function (dialog) {
@@ -689,9 +700,10 @@ window.KanbanFlow = {
             return;
         }
         if (dialog._kfKeydown) {
-            (dialog._kfKeydownTarget || dialog).removeEventListener('keydown', dialog._kfKeydown);
+            (dialog._kfKeydownTarget || dialog).removeEventListener('keydown', dialog._kfKeydown, !!dialog._kfKeydownCapture);
             dialog._kfKeydown = null;
             dialog._kfKeydownTarget = null;
+            dialog._kfKeydownCapture = false;
         }
         var opener = dialog._kfOpener;
         dialog._kfOpener = null;
