@@ -257,6 +257,7 @@ A project keeps its own copy of its email (KF-37, KF-43). Open **Project Setting
   - The server needs an app registration in Microsoft Entra. Set `KANBANFLOW_MICROSOFT_CLIENT_ID` and `KANBANFLOW_MICROSOFT_CLIENT_SECRET`, and `KANBANFLOW_MICROSOFT_TENANT` if needed (default `common`: work, school and personal accounts; or `organizations`, `consumers`, or one tenant's id or domain), then restart.
   - Register `<KanbanFlow address>/api/mail/oauth/microsoft/callback` as a **Web** redirect URI. Microsoft accepts it only over HTTPS, except on `localhost` and `127.0.0.1`, so set `KANBANFLOW_PUBLIC_URL` to the `https://` address people open. Otherwise **Connect Microsoft** says what to set.
   - An organization may have to allow the app before its users can connect.
+  - When Microsoft later refuses the saved sign-in (revoked or expired), the sync result says so: select **Reconnect Microsoft** and sign in again.
 - **Connecting another mail server (IMAP)**
   - Choose **Other mail server (IMAP)**. Under **Connect IMAP** (later **IMAP settings**), enter the server, port, SSL, username and the password or app password. The **Mail provider** list fills the server for Gmail, Yahoo Mail, AOL, iCloud and Proton Mail Bridge; most of them need an app password.
   - The password is encrypted on the server and never shown again. Leave the field blank to keep the saved one.

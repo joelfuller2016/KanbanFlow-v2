@@ -201,11 +201,16 @@
                                             disabled="@(busy || MailSync.IsRunning(account.Id))" @onclick="() => SyncNowAsync(account)">
                                         @(syncingId == account.Id ? "Syncing..." : "Sync now")
                                     </button>
-                                    @* A saved sign-in Google later refuses ("Reconnect it in Project Settings") is replaced here. *@
-                                    @if (GoogleOptions.IsConfigured)
+                                    @* A saved sign-in the provider later refuses ("Reconnect it in Project Settings") is replaced here. *@
+                                    @if (account.Provider == nameof(MailProvider.Gmail) && GoogleOptions.IsConfigured)
                                     {
                                         <a class="btn btn-sm btn-outline-secondary" data-testid="project-mail-reconnect-google"
                                            href="@ConnectUrl(account.Id)">Reconnect Google</a>
+                                    }
+                                    else if (account.Provider == nameof(MailProvider.Microsoft365) && MicrosoftOptions.IsConfigured)
+                                    {
+                                        <a class="btn btn-sm btn-outline-secondary" data-testid="project-mail-reconnect-microsoft"
+                                           href="@ConnectMicrosoftUrl(account.Id)">Reconnect Microsoft</a>
                                     }
                                 }
                                 <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="project-mail-edit" @onclick="() => StartEdit(binding)">Filters</button>
