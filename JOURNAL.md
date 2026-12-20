@@ -54,6 +54,13 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
 
 ## Entries (newest first)
 
+- 2026-12-20 16:49Z — **#664 (KF-51, KF-53) merged as de9ad5c on the owner's "continue reviewing and completing".**
+  - **What changed:** the Plan, docs filter and folder badge attributes hold a plain `&`, and so do two docs labels; headings inside a Home card's description take the card's text size. A guard test, a stylesheet guard and a browser scenario cover them.
+  - **Checks on a7eb27f:** `scripts/verify.ps1` passed (2,581 tests), and `npm run test:ui` passed 72 of 72, including the new scenario. Code and security reviews found no issues. Master had moved only in this journal since the branch point, so the merged code is the code that was tested.
+  - **Known baseline:** `scripts/trial-report.test.mjs` fails the same way on clean master on this PC (the PATH-shadow test, then 31 cancelled), as #652 to #663 recorded.
+  - **Coordinated:** the stack session merges master into #654 to #660 next; none of the stack is on master.
+  - **Next:** a deploy of master to TDesk with the `kanbanflow-deploy` skill, on the owner's yes, then a browser check of both fixes. KF-52 is the owner's call.
+
 - 2026-12-20 16:47Z — **Owner instruction "Continue. Work with other sessions".**
   - **State:**
     - This session's five PRs are on master.
