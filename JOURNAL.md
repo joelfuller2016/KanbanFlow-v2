@@ -54,6 +54,10 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
 
 ## Entries (newest first)
 
+- 2026-12-20 18:52Z — **Owner instruction to the PR session: "Yes, you merge (Recommended)". The PR session merges the KF-37 to KF-43 stack into `master` once the stack session reports it green.** This confirms, in the PR session's own chat, the 18:40Z decision the stack session relayed.
+  - **The merge:** bottom-up with merge commits, not squash: #654 first, then each next PR retargeted to `master` and merged, through #660. The gates run on each merged result before it goes in. Merging deploys nothing.
+  - **Waiting on:** the stack session's fixes for Codex's six P2s, then its report that the seven heads are pushed and green.
+
 - 2026-12-20 18:40Z — **Owner decision on the KF-37 to KF-43 stack: "Fix six, then merge".** Asked by the stack session after Codex's latest pass.
   - **The six:** Codex's latest P2 suggestions on the 18:29Z heads, all confirmed in the code:
     - #654 (2): named inline `.txt` and `.html` files are dropped; `get_mail_message_source` decodes 8-bit originals as UTF-8.
