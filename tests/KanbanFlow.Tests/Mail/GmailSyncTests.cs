@@ -96,6 +96,25 @@ public sealed class GmailSyncTests
     }
 
     [Fact]
+    public async Task EmailsThatCannotBeStored_AreCounted_AndTheSyncStillDownloadsTheRestAndAdvancesItsCheckpoint()
+    {
+        using var h = new Harness();
+        var account = await h.ConnectedAccountAsync();
+        h.Google.Add("empty", "t1", []); // Gmail gives no content, so it cannot be read as an email
+        h.Google.Add("refused", "t2", Mail("Refused", "refused"));
+        h.Google.RawFailures["refused"] = (HttpStatusCode.BadRequest, -1);
+        h.Google.Add("m1", "t3", Mail("One", "one"));
+
+        var result = await h.Sync.SyncAccountAsync(account);
+
+        Assert.Equal("completed", result.Status);
+        Assert.Equal(1, result.Downloaded);
+        var saved = await h.AccountAsync(account);
+        Assert.Contains("2 could not be stored", saved.LastSyncSummary);
+        Assert.Contains("\"historyId\":\"500\"", saved.SyncState); // the checkpoint moved past them
+    }
+
+    [Fact]
     public async Task LaterSync_ReadsHistoryAndDownloadsOnlyNewMail()
     {
         using var h = new Harness();

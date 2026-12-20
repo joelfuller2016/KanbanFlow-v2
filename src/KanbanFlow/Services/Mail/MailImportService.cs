@@ -81,13 +81,16 @@ public sealed class MailImportService(
         return changed;
     }
 
+    /// <summary>The provider id of a source made by importing a file, followed by the email's content hash.</summary>
+    private const string FileImportPrefix = "import:";
+
     public async Task<MailImportResult> ImportAsync(MailImportRequest request, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
         if (request.Raw is null || request.Raw.Length == 0)
             throw new ValidationException("The email is empty.");
         var hash = MailStorage.HashOf(request.Raw);
-        var providerId = string.IsNullOrWhiteSpace(request.ProviderMessageId) ? "import:" + hash : request.ProviderMessageId.Trim();
+        var providerId = string.IsNullOrWhiteSpace(request.ProviderMessageId) ? FileImportPrefix + hash : request.ProviderMessageId.Trim();
         var parsed = MailMessageParser.Parse(request.Raw);
 
         for (var attempt = 0; ; attempt++)
@@ -124,6 +127,25 @@ public sealed class MailImportService(
             {
                 if (existing is not null)
                 {
+                    // An email has one source for each account that holds it. A file imported into an account that then
+                    // syncs the same email (or the reverse) is that email again: the provider's copy takes over the file's
+                    // source, with its id, thread, labels and link, and the email is neither counted twice nor added again.
+                    var held = await db.MailMessageSources.FirstOrDefaultAsync(s => s.MailMessageId == existing.Id && s.MailAccountId == account.Id, ct);
+                    if (held is not null)
+                    {
+                        if (held.ProviderMessageId.StartsWith(FileImportPrefix, StringComparison.Ordinal)
+                            && !providerId.StartsWith(FileImportPrefix, StringComparison.Ordinal))
+                        {
+                            held.ProviderMessageId = providerId;
+                            held.ProviderThreadId = source.ProviderThreadId;
+                            held.Labels = source.Labels;
+                            held.WebLink = source.WebLink;
+                            await db.SaveChangesAsync(ct);
+                            await AssignConversationAsync(db, existing, parsed, account.Id, held.ProviderThreadId, own, ct);
+                        }
+                        await transaction.CommitAsync(ct);
+                        return new(existing.Id, false, false, existing.ConversationId);
+                    }
                     source.MailMessageId = existing.Id;
                     db.MailMessageSources.Add(source);
                     await db.SaveChangesAsync(ct);

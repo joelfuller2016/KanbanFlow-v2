@@ -1,3 +1,4 @@
+using MimeKit;
 using System.Text;
 using System.Text.Json;
 using KanbanFlow.Models.Mail;
@@ -63,6 +64,93 @@ public sealed class MailImportServiceTests
         Assert.True(onDisk.Length <= "0-".Length + 120, onDisk);
         Assert.DoesNotContain(':', onDisk);
         Assert.True(File.Exists(kit.Storage.Resolve(attachment.StoredPath)));
+    }
+
+    [Fact]
+    public async Task Import_KeepsALongNonLatinAttachmentNameWhole_AndStoresTheFileUnderANameOfAtMost150Bytes()
+    {
+        using var kit = new MailTestKit();
+        var account = await kit.CreateAccountAsync(Me);
+        var name = new string('\u65E5', 80) + ".pdf"; // 84 characters, 244 bytes in UTF-8
+        var raw = SampleMail.Build("jordan.ellis@example.edu", Me, "Long non-Latin name", attachments: [(name, "application/pdf", Encoding.ASCII.GetBytes("%PDF-1.4"))]);
+
+        await kit.ImportAsync(account, raw);
+
+        await using var db = kit.Db.CreateDbContext();
+        var attachment = await db.MailAttachments.SingleAsync();
+        Assert.Equal(name, attachment.FileName);
+        var onDisk = Path.GetFileName(attachment.StoredPath);
+        Assert.EndsWith(".pdf", onDisk);
+        Assert.True(Encoding.UTF8.GetByteCount(onDisk) <= "0-".Length + 150, onDisk);
+        Assert.True(File.Exists(kit.Storage.Resolve(attachment.StoredPath)));
+    }
+
+    [Fact]
+    public async Task ImportingFilesUnderAnAccountThatExistsAlready_IsRefused_AndConnectsNoMailbox()
+    {
+        using var kit = new MailTestKit();
+        var clientA = await kit.CreateProjectAsync("Client A");
+        var clientB = await kit.CreateProjectAsync("Client B");
+        var mailbox = await kit.CreateAccountAsync(Me, provider: MailProvider.Gmail);
+        await kit.AddBindingAsync(clientA, mailbox, participants: "@client-a.com");
+        await kit.ImportAsync(mailbox, SampleMail.Build("pat@client-a.com", Me, "Client A plan"));
+        MailUploadFile File(string subject) => new($"{subject}.eml", new MemoryStream(SampleMail.Build("riley@client-b.com", Me, subject)));
+
+        // Connecting the synced mailbox to Client B with all its mail would show Client A's mail there.
+        var refused = await Assert.ThrowsAsync<ValidationException>(() => kit.Importer.ImportFilesAsync(clientB, Me, [File("For B")], "Alex Rivera"));
+
+        Assert.Contains("already a mail account", refused.Message);
+        Assert.Empty(await kit.Accounts.ListBindingsAsync(clientB));
+        // A new mailbox address is still connected for the import, with all of its mail in the project.
+        await kit.Importer.ImportFilesAsync(clientB, "archive@client-b.com", [File("Archived for B")], "Alex Rivera");
+        Assert.True(Assert.Single(await kit.Accounts.ListBindingsAsync(clientB)).AllMailBelongsToProject);
+    }
+
+    [Fact]
+    public async Task AnEmailImportedFromAFileAndThenSynced_KeepsOneSourceForTheAccount_WithTheProvidersIdAndLabels()
+    {
+        using var kit = new MailTestKit();
+        var account = await kit.CreateAccountAsync(Me);
+        var raw = SampleMail.Build("jordan.ellis@example.edu", Me, "Kickoff", messageId: "kickoff@example.edu");
+        var fromFile = await kit.ImportAsync(account, raw);
+
+        var synced = await kit.ImportAsync(account, raw, providerId: "gmail-1", threadId: "thread-1", labels: ["INBOX", "Clients/Alpha"]);
+        var fileAgain = await kit.ImportAsync(account, raw); // the same file once more, after the sync
+
+        Assert.Equal(fromFile.MessageId, synced.MessageId);
+        Assert.False(synced.AddedSource);
+        Assert.False(fileAgain.AddedSource);
+        await using var db = kit.Db.CreateDbContext();
+        var source = await db.MailMessageSources.SingleAsync();
+        Assert.Equal("gmail-1", source.ProviderMessageId);
+        Assert.Equal("thread-1", source.ProviderThreadId);
+        Assert.Equal(",INBOX,Clients/Alpha,", source.Labels);
+    }
+
+    [Fact]
+    public async Task Import_KeepsAFileSentInlineWithANameAndNoContentId()
+    {
+        using var kit = new MailTestKit();
+        var account = await kit.CreateAccountAsync(Me);
+        // As Apple Mail sends a PDF placed in the text: inline, with a file name and no Content-ID.
+        var message = MimeMessage.Load(new MemoryStream(SampleMail.Build("jordan.ellis@example.edu", Me, "Inline report", "See the report.")));
+        var pdf = new MimePart("application", "pdf")
+        {
+            Content = new MimeContent(new MemoryStream(Encoding.ASCII.GetBytes("%PDF-1.4"))),
+            ContentDisposition = new ContentDisposition(ContentDisposition.Inline) { FileName = "report.pdf" },
+            ContentTransferEncoding = ContentEncoding.Base64
+        };
+        var text = message.Body ?? throw new InvalidOperationException("The sample email has a body.");
+        message.Body = new Multipart("mixed") { text, pdf };
+        using var raw = new MemoryStream();
+        message.WriteTo(raw);
+
+        await kit.ImportAsync(account, raw.ToArray());
+
+        await using var db = kit.Db.CreateDbContext();
+        var attachment = await db.MailAttachments.SingleAsync();
+        Assert.Equal("report.pdf", attachment.FileName);
+        Assert.False(attachment.IsInline);
     }
 
     [Fact]

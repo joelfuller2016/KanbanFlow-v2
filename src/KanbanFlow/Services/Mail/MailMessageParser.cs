@@ -82,7 +82,11 @@ public static partial class MailMessageParser
             if (part is not MimePart mime) continue;
             var contentId = string.IsNullOrWhiteSpace(mime.ContentId) ? null : mime.ContentId.Trim('<', '>');
             var isInlineMedia = contentId is not null && !mime.ContentType.IsMimeType("text", "*") && !mime.IsAttachment;
-            if (!mime.IsAttachment && !isInlineMedia) continue;
+            // Some mailers, Apple Mail among them, send a file inline with a name and no Content-ID. It is still an
+            // attachment; of the named parts only the text and HTML bodies are left out.
+            var isNamedFile = !string.IsNullOrWhiteSpace(mime.FileName)
+                && !mime.ContentType.IsMimeType("text", "plain") && !mime.ContentType.IsMimeType("text", "html");
+            if (!mime.IsAttachment && !isInlineMedia && !isNamedFile) continue;
             if (mime.Content is null) continue;
             using var content = new MemoryStream();
             mime.Content.DecodeTo(content);
