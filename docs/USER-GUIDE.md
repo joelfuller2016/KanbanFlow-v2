@@ -248,7 +248,7 @@ A project keeps its own copy of its email (KF-37, KF-43). Open **Project Setting
   - Add an account by its mailbox address. Choose **Gmail or Google Workspace**, **Microsoft 365 or Outlook.com**, or **Other mail server (IMAP)** to sync it, or **Import only** for mail you bring in as files.
   - **Your other addresses** are the owner's aliases. Mail sent from any of them counts as sent (Outbound).
 - **Which mail belongs to the project.** Each account's binding to the project has optional filters:
-  - **Start date:** only mail sent on or after it.
+  - **Start date:** only mail sent on or after it. Sync downloads nothing older, Sync now included, even when the binding's background sync is off.
   - **Labels or folders:** only mail carrying one of them.
   - **Only mail with these addresses or @domains:** for an account several projects share, such as a personal mailbox. A bare domain such as `example.edu` is saved as `@example.edu`.
   - **Every email in this account belongs to this project:** for an account kept for one project.
@@ -256,11 +256,13 @@ A project keeps its own copy of its email (KF-37, KF-43). Open **Project Setting
   - Select **Connect Google** and sign in with that mailbox. KanbanFlow asks only for read access (`gmail.readonly`).
   - The server needs a Google OAuth client: set `KANBANFLOW_GOOGLE_CLIENT_ID` and `KANBANFLOW_GOOGLE_CLIENT_SECRET`, and `KANBANFLOW_PUBLIC_URL` when KanbanFlow is reached through another name, then restart. Without them the panel says sign-in is not set up, and import still works.
   - Use a published OAuth client: a client left in Testing gets sign-ins that expire after 7 days. A Google Workspace domain may have to allow the app before its users can connect.
+  - When Google later refuses the saved sign-in (revoked or expired), the sync result says so: select **Reconnect Google** and sign in again.
 - **Connecting Microsoft 365 or Outlook.com**
   - Select **Connect Microsoft** and sign in with that mailbox. KanbanFlow asks for read access to mail (`Mail.Read`) and `offline_access`, which keeps the sign-in between visits, plus `openid profile email`, which only name the mailbox you signed in with. The sign-in is kept only if that mailbox is the account's address.
   - The server needs an app registration in Microsoft Entra. Set `KANBANFLOW_MICROSOFT_CLIENT_ID` and `KANBANFLOW_MICROSOFT_CLIENT_SECRET`, and `KANBANFLOW_MICROSOFT_TENANT` if needed (default `common`: work, school and personal accounts; or `organizations`, `consumers`, or one tenant's id or domain), then restart.
   - Register `<KanbanFlow address>/api/mail/oauth/microsoft/callback` as a **Web** redirect URI. Microsoft accepts it only over HTTPS, except on `localhost` and `127.0.0.1`, so set `KANBANFLOW_PUBLIC_URL` to the `https://` address people open. Otherwise **Connect Microsoft** says what to set.
   - An organization may have to allow the app before its users can connect.
+  - When Microsoft later refuses the saved sign-in (revoked or expired), the sync result says so: select **Reconnect Microsoft** and sign in again.
 - **Connecting another mail server (IMAP)**
   - Choose **Other mail server (IMAP)**. Under **Connect IMAP** (later **IMAP settings**), enter the server, port, SSL, username and the password or app password. The **Mail provider** list fills the server for Gmail, Yahoo Mail, AOL, iCloud and Proton Mail Bridge; most of them need an app password.
   - The password is encrypted on the server and never shown again. Leave the field blank to keep the saved one.
@@ -272,9 +274,10 @@ A project keeps its own copy of its email (KF-37, KF-43). Open **Project Setting
     - Microsoft 365 and IMAP: sync reads the Inbox and the Sent folder. Mail kept only in other folders, such as an archive, is not read. Later syncs read only what changed: Microsoft Graph's delta of each folder, or the IMAP messages with a higher UID. If the server renumbers a folder (a new UIDVALIDITY), the folder is listed again and nothing is stored twice.
   - The background schedule checks connected accounts every 15 minutes, and again after 15 seconds while new mail keeps arriving. Set `Mail:BackgroundEnabled=false` to turn it off.
   - Sync only reads. Nothing in the mailbox is marked read, moved, labeled or sent. IMAP folders are opened read-only and messages are fetched with `BODY.PEEK`, so no flag changes.
+  - A sync that fails, for any reason, shows its whole error on the account, and the other accounts keep syncing.
 - **Import:** choose the mailbox the files came from, then one or more `.eml` or `.mbox` files. Importing the same email again adds nothing.
 - **What is kept**
-  - Each email is its own record: sender, recipients, date, subject, text and cleaned HTML body, attachments, and the original source.
+  - Each email is its own record: sender, recipients, date, subject, text and cleaned HTML body, attachments under their full names, and the original source.
   - An email held by two accounts is stored once, and so is an email Outlook keeps twice in one mailbox, such as a note to self in Inbox and Sent Items.
   - Emails are grouped into conversations by the provider's thread (Gmail's thread, Outlook's conversation, or for IMAP the reply chain), then by reply headers, then by subject plus a shared participant other than you.
   - Inbox and sent mail carry the labels `INBOX` and `SENT` with every provider, so one label filter works for all of them. Microsoft 365 mail also carries its folder name and Outlook categories, and IMAP mail its folder name.
@@ -302,14 +305,15 @@ Select **Comms** in the project's left rail, or the **Communication** tab (`?vie
   - The pane shows the sender, recipients, date and kind, and the people behind them with their companies, linked to their People pages. Meeting invites show the time, organizer, guests and join link; shared files show the file and who shared it.
   - The body opens in a sandboxed frame that blocks remote images and scripts. Toggles switch to plain text and show or hide quoted text.
   - Attachments download, and links open the email in Gmail or download the original `.eml`.
-- **Conversation timeline:** for a conversation, a strip of dots runs across the top, spaced by the time between emails. Select a dot, or use **Older** and **Newer** or the arrow keys, to step back through it. A chat-style history below shows received mail on the left and sent mail on the right.
+- **Conversation timeline:** for a conversation, a strip of dots runs across the top, spaced by the time between emails. Select a dot, or use **Older** and **Newer** or the arrow keys, to step back through it. Keys typed in the linking controls, such as a task's first letter in the task list, stay there. An email opened from a link that is outside both lists shows without the strip. A chat-style history below shows received mail on the left and sent mail on the right.
 - **Linking**
   - **Add to project** or **Verify** links the email. With **Apply to the whole conversation** switched on, the link covers the conversation and its later replies.
   - **Link to task** links it to one of the project's tasks.
   - **Demote to suggested** and **Not this project** do what they say, and **Undo** reverses a rejection.
+  - The latest choice wins between an email and its conversation. Linking one email of a conversation marked **Not this project** brings back only that email; the rest stays marked. Linking a whole conversation clears the mark on any of its emails.
   - Every change is saved to the project's and the task's history.
 - **Filters:** kind, sent or received, account, link state (in All mail), waiting on a reply, with attachments, people (the addresses that appear most), **Person** and **Company** from People & Companies (section 14), and search over the subject, sender and text.
-- **In the task panel:** the **Communication** section lists the task's linked emails. Each one opens in this view.
+- **In the task panel:** the **Communication** section lists the task's linked emails, newest first, with their number. **Show more** loads older ones. Each one opens in this view.
 
 ---
 
@@ -333,9 +337,9 @@ KanbanFlow reads each new email with the configured AI model (KF-40), through th
   - Each email is read once per version of the instructions.
   - **AI reading instructions** (at the bottom of the Communication view's filters) edits the instructions. Saving makes a new version, and mail from the last 30 days is read again with it.
 - **Switching it off**
-  - **AI reading: on/off** on an account in Project Settings keeps that account's mail away from the model.
+  - **AI reading: on/off** on an account in Project Settings keeps that account's mail away from the model, **Read again** included: for mail only such accounts hold, the reader says AI reading is off. The account's projects are no longer offered to the model, and conversation summaries that may hold its mail are written again without it.
   - `Mail:AiReadingEnabled=false` turns off the background reading.
-- **When the model is unreachable,** an email shows **AI reading did not finish** with the reason. The background job retries three times, waiting longer each time, and pauses five minutes while the model stays unreachable.
+- **When the model is unreachable,** an email shows **AI reading did not finish** with the reason. The background job pauses five minutes and tries again, for as long as the model stays unreachable; an outage uses up none of an email's tries. A reply that does not fit is tried three times, waiting 10 and then 20 minutes.
   - Conversation summaries it could not write wait for the next pass, and a new email in a conversation gives its summary three more tries.
 
 ---

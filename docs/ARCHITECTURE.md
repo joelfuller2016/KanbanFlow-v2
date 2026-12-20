@@ -594,22 +594,23 @@ Projects read email accounts: Gmail, Microsoft 365 (and Outlook.com) and IMAP. E
 - **Tables**
   - Additive: `MailSchema.EnsureTables`, the EF-generated DDL with `IF NOT EXISTS`. `MailSchemaTests` checks that the two still match.
   - `MailAccounts`: provider, address, own addresses, the protected sign-in (OAuth refresh token or IMAP password), the sync cursor, the last result, and `ProviderSettings` (KF-43: the IMAP host, port, SSL and username as JSON; never the password). `MailSchema.AddedColumns` adds that column to tables created before it.
-  - `ProjectMailAccounts`: project binding with labels, start date, participant filter, all-mail switch and sync switch. Binding changes go through `SaveChangesWithAuditAsync` and appear in the project history.
+  - `ProjectMailAccounts`: project binding with labels, start date, participant filter, all-mail switch and sync switch. Binding changes go through `SaveChangesWithAuditAsync` and appear in the project history; deleting a project removes its bindings through the tracker (`ProjectGraphDeleter`), so each removal is recorded too.
   - `MailMessages`: headers, bodies, kind and kind details, and the participants key. Unique Message-ID; content hash when there is none.
   - `MailMessageSources`: one row per account holding the email, with the provider ids, labels, web link and direction.
   - `MailConversations` and `MailAttachments`.
 - **One write path:** `MailImportService.ImportAsync` serves every provider's sync, file import and MCP import.
-  - It parses with MimeKit, dedupes by Message-ID across accounts, saves the original and attachments by content hash under `attachments/mail`, and sanitizes HTML with HtmlSanitizer.
+  - It parses with MimeKit, dedupes by Message-ID across accounts, saves the original and attachments by content hash under `attachments/mail`, and sanitizes HTML with HtmlSanitizer. An attachment keeps its whole name (`MailStorage.AttachmentName`); only its file on disk gets the shortened safe name (`MailStorage.SafeFileName`).
   - `MailClassifier` sorts each email into email, meeting, shared file or notification.
   - It assigns the conversation by provider thread id, then In-Reply-To and References (in either arrival order), then subject plus a shared participant other than the owner. Linked conversations merge into the oldest.
 - **Gmail**
   - `GmailSyncProvider` is ported from job-email-tracker's durable sync and uses only GET calls with `gmail.readonly`:
-    - the first run lists `in:anywhere -in:drafts -in:spam` (plus `after:` from the earliest binding start date) and downloads what is missing in raw form;
+    - the first run lists `in:anywhere -in:drafts -in:spam` (plus `after:` from the earliest start date of the bindings that sync in the background, or of every binding when none does) and downloads what is missing in raw form;
     - later runs use `history.list` from the saved history id;
     - a 404 on history falls back to a full listing;
     - the checkpoint moves only after every download succeeded.
   - `GmailRequestPolicy` paces the calls and retries 429, 5xx and rate-limit 403s.
   - `MailSyncService` runs one sync per account at a time (`MailSyncLocks`, one per app) and picks the account's `IMailSyncProvider`: `GmailSyncProvider`, `MicrosoftSyncProvider` or `ImapSyncProvider`. Each returns its new cursor, saved only when the sync succeeded. `MailSyncHostedService` polls every connected account (`Mail:BackgroundEnabled`); push needs a public webhook.
+    - Any failure of a sync, expected or not, is saved on the account with its whole message, so one account's error never stops the background pass.
 - **Microsoft 365 (KF-43)**
   - `MicrosoftSyncProvider` reads Inbox and Sent Items (`inbox`, `sentitems`) with Graph delta queries (`/me/mailFolders/{folder}/messages/delta`, `$select` of id, conversation id, Message-ID, web link, received date, draft flag and categories) and keeps each folder's `@odata.deltaLink` in `SyncState`.
     - A 410 or a `syncStateNotFound`, `syncStateInvalid` or `resyncRequired` error lists the folder again.
@@ -626,7 +627,7 @@ Projects read email accounts: Gmail, Microsoft 365 (and Outlook.com) and IMAP. E
     - Microsoft rotates refresh tokens; the newest is saved unless the account was disconnected meanwhile.
 - **IMAP (KF-43)**
   - `ImapSyncProvider` reads INBOX and the special-use Sent folder (else a usual name) newest first, after job-email-tracker's `ImapScanner`. Each folder's UIDVALIDITY and last UID are the cursor; a new UIDVALIDITY lists the folder again.
-    - The provider message id is `{INBOX|SENT}/{uidvalidity}/{uid}`. An email the account already holds by Message-ID is not downloaded again, so the same email in INBOX and Sent, or a renumbered folder, is kept once.
+    - The provider message id is `{username}@{host}:{port}/{folder}/{uidvalidity}/{uid}` (the username escaped, the folder's full name), as IMAP promises a UID only within one named mailbox of one login on one server (RFC 3501, 2.3.1.1); changing the login or server never makes another mailbox's mail look already stored. An email the account already holds by Message-ID is not downloaded again, so the same email in INBOX and Sent, or a renumbered folder, is kept once.
     - The thread id ports `ImapScanner.ResolveThreadId`: the stored thread of the email replied to, else the first reference (the thread's root), else the email's own Message-ID.
   - `IImapMailClient` has only read calls. `MailKitImapMailClient` opens folders with `FolderAccess.ReadOnly` (EXAMINE) and downloads with `UID FETCH n (BODY.PEEK[])`, so no flag changes. SSL off means STARTTLS is required, except for a server on this machine. `ImapMailKitClientTests` checks the commands on the wire against a scripted IMAP server.
   - `ImapConnectionService` saves the host, port, SSL and username (`ImapProviderPreset` fills them for known domains) and the password. The password is protected under its own Data Protection purpose and never returned.
@@ -654,6 +655,8 @@ Projects read email accounts: Gmail, Microsoft 365 (and Outlook.com) and IMAP. E
   - **Project:** All mail, minus Rejected links on the email or its conversation, among emails that match a binding rule (all-mail, labels or participants), have a Verified or Suggested `MailLinks` row on them or their conversation, or reply in a conversation that has a Verified email.
   - `MailLinks` holds project, message or conversation, optional feature or task, state (Suggested/Verified/Rejected), source (User/Rule/Thread/Ai/Tie), confidence and evidence. Changes go through `SaveChangesWithAuditAsync` and show in the project and task history.
   - Conversation merges move their links to the surviving conversation.
+  - The latest decision wins between an email and its conversation (`MailLinkService.OverrideRejectionsAsync`). Linking one email of a conversation rejected as a whole replaces that rejection with one on each of its other emails; linking a whole conversation removes the rejections of its emails.
+  - Deleting a project removes its links through the tracker (`ProjectGraphDeleter`), so each removal is in the history.
   - Each item's `link` gives its state, source and task ids.
 - **Communication view:** `ProjectCommunicationView.razor` (`?view=comms`, `&email={id}`) and `TaskMailSection.razor` in the task panel.
   - Bodies render in a sandboxed `srcdoc` iframe with `default-src 'none'` and `img-src 'self' data:`, so remote images are blocked.
@@ -663,7 +666,7 @@ Projects read email accounts: Gmail, Microsoft 365 (and Outlook.com) and IMAP. E
   - `GET /api/projects/{id}/mail/conversations` gains `scope`.
   - `GET /api/projects/{id}/mail/timeline` and `GET /api/projects/{id}/mail/participants`
   - `GET|POST /api/projects/{id}/mail/links`, `POST /api/projects/{id}/mail/links/reject` and `DELETE /api/projects/{id}/mail/links/{linkId}`
-  - `GET /api/tasks/{taskId}/mail`
+  - `GET /api/tasks/{taskId}/mail?limit=&cursor=`: the task's emails, newest first, as a page with `total` and `nextCursor` (MCP `list_task_mail` likewise)
 - **AI reading (KF-40):** `MailAiService` uses `ILlmClient`; the result is checked against a schema with one repair retry.
   - `MailInsights` keeps one row per email or conversation: status, prompt version, model, input hash, the normalized JSON result, the summary, the error, attempts and the next attempt.
   - `MailAiPrompts` holds versioned instructions; version 1 is `MailAiService.DefaultPrompt`.
@@ -672,7 +675,9 @@ Projects read email accounts: Gmail, Microsoft 365 (and Outlook.com) and IMAP. E
     - `MailAiHostedService` reads 10 waiting emails every 30 seconds, newest first.
     - Notifications and switched-off accounts are skipped.
     - Mail from the last 30 days is read again when the instructions version changes.
-    - Failures wait 10, 20 and 30 minutes, and the job pauses five minutes when the provider is down.
+    - A reply that fails its check waits 10, then 20 minutes; after the third failure the email waits for new instructions or **Read again**. An unreachable provider uses up no attempt: the email is due again at once, and the job pauses five minutes.
+    - A read of an email only AI-off accounts hold is refused, by hand too; only the projects of AI-on accounts are offered (`MailAiService.CandidatesAsync`). Switching an account off clears and re-queues the conversation summaries its mail is in.
+    - Each email a pass reads queues its conversation's summary right away (`PostponeSummariesAsync`), so a pass that stops early leaves it due. Summaries and errors are stored whole; a conversation summary over 2000 characters fails the check and is asked for again.
     - Conversation summaries a pass could not write because the provider went down wait for the next pass. A summary's attempts start again when its input changes (a new email, or a new reading of one).
   - **Suggestions:** those of `Mail:AiSuggestThreshold` (0.6) or more become `MailLinks` rows with Suggested state and source `Ai` (actor `KanbanFlow AI`), through `IMailLinkService.SuggestLinkAsync`, which checks for a person's decision in the same transaction as the write. Skipped targets:
     - a user link, a verified link or a rejection on the same target;

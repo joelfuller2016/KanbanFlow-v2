@@ -117,11 +117,6 @@ public sealed class ImapSyncProvider(
     }
 
     /// <summary>
-    /// The account's id for one message: the server, the folder's full name, its UIDVALIDITY and the UID.
-    /// IMAP promises a UID only within one named mailbox on one server (RFC 3501, 2.3.1.1), so a moved
-    /// account or a different Sent folder never reuses another mailbox's ids.
-    /// </summary>
-    /// <summary>
     /// An IMAP email's id for the account: the login, server and port, the folder's full name, UIDVALIDITY and
     /// UID, as IMAP promises a UID only within one named mailbox of one login on one server. Changing the
     /// login or server in the settings therefore never makes another mailbox's mail look already stored.
