@@ -54,6 +54,19 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
 
 ## Entries (newest first)
 
+- 2026-12-20 15:55Z — **Deployed c0161f1 to TDesk on the owner's go, with the `kanbanflow-deploy` skill (this session, per the owner's split).**
+  - **Brings,** from the live f948081: #652 (KF-34), #653 (the System Map view and task-node links), #661 (KF-44) and #662 (KF-45). #663 only bumps a dev dependency and was not waited for.
+  - **The run:**
+    - the build check passed in 32 s;
+    - the window ran from 15:52:53Z to 15:53:23Z, 30 s of downtime;
+    - backup `kanbanflow-20261220-155254Z-before-c0161f1.db`, 74,321,920 bytes, SHA256 matched;
+    - health ok on the pinned database with a start at 15:53:17Z, `KanbanFlow.dll` naming c0161f1, all 13 project ids kept, and the tailnet address showing the same start.
+  - **Checked in a browser afterwards, read-only:** Home's organization search and grouping, the Organizations page (no organizations yet), a card's readiness chips with its Impact and Plan fields, and the left-rail System Map view. The plan data of projects 7, 11 and 15 reads back unchanged.
+  - **Seen in that check:**
+    - the Plan box's placeholder shows `&amp;` where it means `&`;
+    - the System Map view embeds Studio from `http://127.0.0.1:5130`, so it loads only on a PC that runs Studio locally.
+  - **Next:** the 14:04Z session applies the owner's organization mapping through the API.
+
 - 2026-12-20 15:52Z — **#662 (KF-45) merged: squash commit `7e3a2d57f4940c5a46560e61e09104989751ba2e`. #652, #653, #661 and #662 are all on master; #663 waits on the owner.**
   - **#662:** `3e079c8` merged master after #661's squash. Its code matches `9b6d01b`, which passed every gate: build with 0 warnings, 2578/2578 tests, 419 script tests and 71/71 browser tests. `scripts/verify.ps1` passed again at `3e079c8`. Codex code and security reviews of `3e079c8` are clean, with no open threads.
   - **Card:** KF-45 (#969) has comment #3665 and is in Done.
