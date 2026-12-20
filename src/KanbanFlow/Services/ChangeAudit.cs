@@ -150,6 +150,9 @@ public static class ChangeAudit
             // People and companies a person edits, merges or splits, and project ties (KF-39). Sync writes these with a
             // plain save, so only a person's changes are audited.
             || entry.Entity is Models.Mail.Person or Models.Mail.Company or Models.Mail.PersonAddress or Models.Mail.ProjectTie
+            // Files a person adds, uploads, copies or removes with a location (KF-41). Gathering and checks only list
+            // what the mail and the providers hold, and write with a plain save, as sync does for people.
+            || entry.Entity is Models.Files.ProjectFile
             || (entry.Entity is ExternalWorkItemLink && entry.State == EntityState.Deleted)
             || (entry.Entity is Idea && entry.State == EntityState.Modified && entry.Property("PromotedProjectId").IsModified)
             || (entry.State == EntityState.Deleted && entry.Metadata.ClrType.Namespace == "KanbanFlow.Models.Workflows")

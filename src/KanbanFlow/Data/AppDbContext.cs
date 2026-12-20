@@ -1,5 +1,6 @@
 using KanbanFlow.Models;
 using KanbanFlow.Models.IdeaWorkspaces;
+using KanbanFlow.Models.Files;
 using KanbanFlow.Models.Mail;
 using KanbanFlow.Models.Workflows;
 using Microsoft.EntityFrameworkCore;
@@ -63,6 +64,8 @@ public class AppDbContext : DbContext
     public DbSet<PersonAddress> PersonAddresses => Set<PersonAddress>();
     public DbSet<MessageParticipant> MessageParticipants => Set<MessageParticipant>();
     public DbSet<ProjectTie> ProjectTies => Set<ProjectTie>();
+    public DbSet<ProjectFileLocation> ProjectFileLocations => Set<ProjectFileLocation>();
+    public DbSet<ProjectFile> ProjectFiles => Set<ProjectFile>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -70,6 +73,7 @@ public class AppDbContext : DbContext
         WorkflowModelConfiguration.Configure(modelBuilder);
         MailModelConfiguration.Configure(modelBuilder);
         MailDirectoryModelConfiguration.Configure(modelBuilder);
+        ProjectFileModelConfiguration.Configure(modelBuilder);
         modelBuilder.Entity<Project>(e =>
         {
             e.HasMany(p => p.Features).WithOne(f => f.Project).HasForeignKey(f => f.ProjectId).OnDelete(DeleteBehavior.Cascade);

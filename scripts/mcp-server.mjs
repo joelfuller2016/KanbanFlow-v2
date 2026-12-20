@@ -6,6 +6,7 @@ import { workflowTools } from "./workflow-tools.mjs";
 import { mailTools, mailToolNames } from "./mail-tools.mjs";
 import { directoryTools, directoryToolNames } from "./directory-tools.mjs";
 import { fileViewerTools, fileViewerToolNames } from "./file-viewer-tools.mjs";
+import { projectFileTools, projectFileToolNames } from "./project-file-tools.mjs";
 
 const apiBaseUrl = (process.env.KANBANFLOW_API_URL || "http://127.0.0.1:5123").replace(/\/$/, "");
 const defaultRestTimeoutMs = 10000;
@@ -95,7 +96,8 @@ const SERVER_INSTRUCTIONS = `KanbanFlow is a shared human + AI visual project bo
 - Folders (\`isFolder: true\`), nested sub-folders, pages (\`isFolder: false\`), and child sub-pages use \`parentDocumentId\` (\`clearParent: true\` returns to root; self/descendant cycles are rejected; deleting a parent deletes its whole subtree leaf-first).
 - Format wiki docs in outline style: top-level bold bullet points (\`- **Topic**\`) with indented explanations underneath (\`  - Explanation...\`).
 - Links must resolve inside KanbanFlow: internal pages use \`/project/{projectId}?view=docs&doc={docId}\`, same-page anchors use GitHub-style \`#heading-slug\`, and local assets under \`LocalDocsRootPath\` use \`/api/projects/{projectId}/docs/assets/{encodedRelPath}\`.
-- File viewer: task attachments, email attachments and uploaded docs assets open inside KanbanFlow (PDF, Word, spreadsheets and CSV, Markdown, images, text and code; presentations as PDF when LibreOffice is installed). Use \`get_file_viewer(attachmentId | projectId + assetPath)\`, \`convert_file_to_pdf\`, and \`get_file_viewer_capabilities\` (see \`get_kanbanflow_guide("files")\`).
+- File viewer: task attachments, email attachments, workspace files and uploaded docs assets open inside KanbanFlow (PDF, Word, spreadsheets and CSV, Markdown, images, text and code; presentations as PDF when LibreOffice is installed). Use \`get_file_viewer(attachmentId | mailAttachmentId | projectId + assetPath)\`, \`convert_file_to_pdf\` (a workspace file's own \`contentUrl\` comes from \`get_project_file\`), and \`get_file_viewer_capabilities\` (see \`get_kanbanflow_guide("files")\`).
+- Files workspace: each project gathers its mail's attachments and file links and keeps file locations (server folders, Google Drive, SharePoint, OneDrive) with \`gather_project_files\`, \`list_project_files\`, \`add_file_location\`, \`save_project_file_copy\`, \`upload_project_file\` and \`link_project_file_to_task\` (see \`get_kanbanflow_guide("files")\`).
 
 5. EXTERNAL SYNC (AZURE DEVOPS / GITHUB)
 - \`sync_project(projectId, actor?)\` pulls work items, attachments, images, and history according to Project Settings. Sync is read-only inbound unless outbound sync is explicitly implemented and requested; local tasks without an external link are never pushed outbound.
@@ -204,7 +206,13 @@ const GUIDE_SECTIONS = {
   files: `## File Viewer (Attachments, Task Folders & Docs Assets)
 - **Viewers:** PDF in the prebuilt PDF.js viewer, Word \`.docx\` (docx-preview), Excel/OpenDocument/CSV (SheetJS, sanitized with DOMPurify), Markdown (Markdig with the description sanitizer), images (viewer.js), text and code (highlight.js) and video. Presentations (\`.pptx\`, \`.ppt\`, \`.ppsx\`, \`.pps\`, \`.odp\`) show as PDF only when LibreOffice (\`soffice\`) is installed on the server; otherwise they offer a download, like every type without a viewer.
 - **Tools:** \`get_file_viewer_capabilities\` -> viewers, extensions, every library with its pinned version and license, the large-file warning size and whether LibreOffice is available. \`get_file_viewer(attachmentId)\`, \`get_file_viewer(mailAttachmentId)\` (an email attachment) or \`get_file_viewer(projectId, assetPath)\` -> \`viewer\`, \`language\`, \`largeFile\`, \`contentUrl\`, \`downloadUrl\`, \`pdfUrl\`. \`convert_file_to_pdf\` -> the cached PDF form (\`pdfUrl\`) of a PDF or presentation.
-- **REST:** \`GET /api/file-viewer\`, \`GET /api/attachments/{id}/viewer\`, \`GET /api/attachments/{id}/pdf\`, \`GET /api/projects/{id}/docs/asset-viewer/{path}\`, \`GET /api/projects/{id}/docs/asset-pdf/{path}\`, \`GET /api/mail/attachments/{id}/viewer\` and \`/pdf\`. The bytes come from the same-origin \`/api/attachments/{id}\` and \`/api/projects/{id}/docs/assets/{path}\` routes.`,
+- **REST:** \`GET /api/file-viewer\`, \`GET /api/attachments/{id}/viewer\`, \`GET /api/attachments/{id}/pdf\`, \`GET /api/projects/{id}/docs/asset-viewer/{path}\`, \`GET /api/projects/{id}/docs/asset-pdf/{path}\`, \`GET /api/mail/attachments/{id}/viewer\` and \`/pdf\`. The bytes come from the same-origin \`/api/attachments/{id}\` and \`/api/projects/{id}/docs/assets/{path}\` routes.
+
+## Project Files Workspace (KF-41)
+- **Locations:** \`list_file_locations(projectId)\`, \`add_file_location(projectId, kind, name, folder?, makeDefault?)\` with kind \`HostFolder\` (a folder on the KanbanFlow server), \`GoogleDrive\` (a folder link or id; My Drive when empty) or \`SharePoint\`/\`OneDrive\` (a folder sharing link; the person's OneDrive when empty), \`update_file_location\` (rename a cloud location, \`makeDefault\`), \`remove_file_location\` (copies saved there stay), \`browse_file_location(projectId, locationId, folder?)\`. Cloud locations need a browser sign-in: each carries \`connectUrl\`.
+- **Files:** \`gather_project_files(projectId)\` collects every attachment and Google or Microsoft file link in the project's mail and the Google or Microsoft links on its tasks (oldest first; a file shared twice is listed once; repeat safely). \`list_project_files(projectId, source?, query?)\`, \`get_project_file\`, \`add_project_file_link(projectId, url, title?)\`, \`refresh_project_files(projectId, fileId?)\` (access: Available, NoAccess, Missing, Unknown).
+- **Actions:** \`save_project_file_copy(projectId, fileId, locationId?, format?)\` (Google Docs, Sheets and Slides export to Office, or PDF with \`format: pdf\`; Office files in SharePoint or OneDrive can be saved as PDF), \`upload_project_file(projectId, fileName, contentBase64, contentType?, locationId?)\` (at most 20 MB over MCP), \`link_project_file_to_task(projectId, fileId, taskId)\` (a cloud file as a link, others as a stored attachment of at most 25 MB). Workspace files open in the viewer through \`GET /api/projects/{id}/files/{fileId}/viewer\`.
+- **REST:** \`/api/projects/{id}/files/locations\` (GET, POST; PUT and DELETE by id; \`/browse\`; \`/connect/google\` and \`/connect/microsoft\`), \`/api/projects/{id}/files\` (GET; \`/gather\`, \`/refresh\`, \`/links\`, \`/upload\`), and per file \`/copy\`, \`/tasks\`, \`/refresh\`, \`/content\` (\`?format=pdf\`, \`?download=true\`), \`/viewer\` and \`/pdf\`.`,
 
   sync: `## External Work Tracker Synchronization (\`sync_project\`)
 - Call \`sync_project(projectId, actor?)\` to pull Azure DevOps / GitHub items, attachments, images, and history according to Project Settings.
@@ -283,6 +291,7 @@ const tools = [
   ...mailTools,
   ...directoryTools,
   ...fileViewerTools,
+  ...projectFileTools,
   {
     name: "list_projects",
     description: "List all projects with feature and task counts and their organization (organizationId, organizationName; company is the same name). Optionally filter by organizationId or by company/organization name (case-insensitive). list_organizations shows every organization with its projects.",
@@ -1810,8 +1819,10 @@ function isPlainObject(value) {
 }
 
 async function callTool(toolName, args) {
-  // Project mail (KF-37), people and companies (KF-39) and the file viewer (KF-42) run in the native MCP server; forward them unchanged.
-  if (mailToolNames.has(toolName) || directoryToolNames.has(toolName) || fileViewerToolNames.has(toolName)) return nativeMcpToolCall(toolName, args);
+  // Project mail (KF-37), people and companies (KF-39), the file viewer (KF-42) and the Files workspace (KF-41) run in the native
+  // MCP server; forward them unchanged.
+  if (mailToolNames.has(toolName) || directoryToolNames.has(toolName) || fileViewerToolNames.has(toolName) || projectFileToolNames.has(toolName))
+    return nativeMcpToolCall(toolName, args);
   switch (toolName) {
     case "list_requests":
     case "get_request_context":
@@ -2551,7 +2562,8 @@ let nativeMcpNextId = 1;
 // call, so they get a longer budget than ordinary calls (KF-37 and KF-40 reviews). KANBANFLOW_MCP_TIMEOUT_MS still raises it when set higher.
 const longRunningTimeoutMs = Math.max(restTimeoutMs, 10 * 60 * 1000);
 const longRunningNativeTools = new Set(["sync_mail_account", "run_mail_ai", "read_mail_with_ai", "summarize_conversation_with_ai",
-  "match_mail_directory", "convert_file_to_pdf"]);
+  "match_mail_directory", "convert_file_to_pdf", "gather_project_files", "refresh_project_files", "save_project_file_copy",
+  "upload_project_file"]);
 
 function nativeTimeoutFor(toolName) {
   return longRunningNativeTools.has(toolName) ? longRunningTimeoutMs : restTimeoutMs;

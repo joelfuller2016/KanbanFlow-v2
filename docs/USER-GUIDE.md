@@ -30,6 +30,7 @@ Every feature in KanbanFlow reads and writes one shared SQLite graph through fou
 13. [AI Reading of Mail](#13-ai-reading-of-mail)
 14. [People & Companies: the Directory from the Mail](#14-people--companies-the-directory-from-the-mail)
 15. [Opening Files Inside KanbanFlow (File Viewer)](#15-opening-files-inside-kanbanflow-file-viewer)
+16. [The Files Workspace](#16-the-files-workspace)
 
 ---
 
@@ -414,6 +415,8 @@ loads only when a file that needs it is opened.
 - **Email attachments**: in the Communication view (section 12), an attachment the viewer can open
   has **`View`** beside it. An email attachment never opens as a page of KanbanFlow, so it has no
   **`Open in new tab`**; **`Download`** stays.
+- **The Files workspace** (section 16): **`View`** on a file the viewer can open. A Google Doc,
+  Sheet or Slides file, or an Office file in SharePoint or OneDrive, opens as its provider's PDF.
 - The viewer is a dialog. **`Download`** and, for types a browser shows safely, **`Open in new tab`**
   sit in its header. **Escape** or the close button returns you to where you were, with the focus
   back on the **`View`** button. Escape inside the PDF viewer closes the dialog too, unless it was
@@ -462,3 +465,39 @@ Files workspace (KF-41).
 
 The libraries, their versions and licenses are listed in
 [`THIRD-PARTY-NOTICES.md`](../THIRD-PARTY-NOTICES.md).
+
+---
+
+## 16. The Files Workspace
+
+Select **Files** in the project's left rail, or the **Files** tab (`?view=files`), to see every file in the project's mail and tasks in one list, and the places where the project keeps its files (KF-41).
+
+- **Locations**: under **Add a location**, choose a kind.
+  - **Folder on the KanbanFlow server:** it sits with the other stored files, beside the database, under `attachments/workspaces/{project}`.
+  - **Google Drive folder:** paste the folder's link, or leave it empty for My Drive. Then select **Connect Google** and sign in. The location then reads and saves files as that account.
+  - **SharePoint or OneDrive folder:** paste the folder's sharing link, or leave it empty for your own OneDrive. Then select **Connect Microsoft**. SharePoint or OneDrive is found from the folder.
+  - The first location is the **Default**, the place copies and uploads go. **Make default** moves that role.
+  - **Browse** lists a location's folders and files.
+  - **Remove** forgets a location; copies saved there stay where they are. An upload copied there from another location points at its first copy again; an upload kept only there leaves the list.
+- **Gather from mail** collects every attachment, and every link to a Google Doc, Sheet, Slides file, Drive file or folder, SharePoint or OneDrive item, from the project's mail. It also collects those links from the project's tasks.
+  - A file shared twice is listed once, with the email and person that first shared it.
+  - Running it again adds only what is new.
+  - A link's text names the file, unless it only says where to click ("here", "this link"); then the file is listed as **Shared file** until **Check** reads its real name.
+- **Each file** shows where it came from: the email (a link to it in the Communication view), who shared it and when. It also shows where its copy is saved, and its **Access**:
+  - **Available:** KanbanFlow can open it.
+  - **No access:** no connected account can open it, or every connected location's sign-in was refused (connect the location again). With several Google or Microsoft locations connected, each account is tried, the default first, and **Access** names the one that can open it.
+  - **Missing:** it was deleted.
+  - **Not checked:** no location is connected for its provider yet.
+- **Actions**
+  - **View** opens it in the file viewer (section 15). **Source** opens it at its provider, and **Download** saves it.
+  - **Check** looks up a Google or Microsoft file again through a connected location. **Check all** does every file.
+  - Under **More**:
+    - **Save copy** saves the file into a location. Google Docs, Sheets and Slides are exported to Word, Excel or PowerPoint, or to PDF. An Office file in SharePoint or OneDrive can be saved as PDF. Any other file, an upload included, is copied as it is. The copy keeps its own name and type, so a Google Doc saved as PDF opens and downloads as that PDF.
+    - **Add to a task's folder** puts the file in a task's **Subtasks & Folder**: a cloud file as a link, any other file as a stored attachment.
+  - **Upload** puts a new file into the default location, at most 100 MB. The file keeps the name you gave it; only its stored copy gets a name safe on disk.
+  - **Add a link** adds a link by hand.
+- **History**: adding a link, uploading, saving a copy and each change to a location (added, renamed, made the default, connected, removed) go into the project's history with who made them. A location's sign-in is never written there. Gathering and **Check** only list what the mail and the providers already hold, so they add no history entries.
+- **Setting up the sign-ins**
+  - Google uses the same variables as Gmail (section 11). Its app needs the Drive API, and the redirect `{KANBANFLOW_PUBLIC_URL}/api/files/oauth/google/callback`.
+  - Microsoft uses the same variables as Microsoft 365 mail. Its app needs the delegated `Files.ReadWrite.All` permission, and the redirect `{KANBANFLOW_PUBLIC_URL}/api/files/oauth/microsoft/callback`.
+  - Each location keeps its own sign-in, encrypted like the mail accounts' sign-ins.

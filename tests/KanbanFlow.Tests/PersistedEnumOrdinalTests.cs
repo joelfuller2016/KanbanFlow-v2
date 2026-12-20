@@ -168,6 +168,22 @@ public class PersistedEnumOrdinalTests
         ["From"] = 0, ["To"] = 1, ["Cc"] = 2, ["Bcc"] = 3,
     };
 
+    // The project Files workspace (KF-41).
+    private static readonly Dictionary<string, int> FileLocationKindLock = new()
+    {
+        ["HostFolder"] = 0, ["GoogleDrive"] = 1, ["SharePoint"] = 2, ["OneDrive"] = 3,
+    };
+
+    private static readonly Dictionary<string, int> ProjectFileSourceLock = new()
+    {
+        ["MailAttachment"] = 0, ["GoogleLink"] = 1, ["MicrosoftLink"] = 2, ["WebLink"] = 3, ["Upload"] = 4,
+    };
+
+    private static readonly Dictionary<string, int> ProjectFileAccessLock = new()
+    {
+        ["Unknown"] = 0, ["Available"] = 1, ["NoAccess"] = 2, ["Missing"] = 3,
+    };
+
     private static readonly Dictionary<string, int> ReadinessPolicyLock = new()
     {
         ["Off"] = 0,
@@ -202,6 +218,9 @@ public class PersistedEnumOrdinalTests
         { nameof(KanbanFlow.Models.Mail.DirectoryStatus), typeof(KanbanFlow.Models.Mail.DirectoryStatus), DirectoryStatusLock },
         { nameof(KanbanFlow.Models.Mail.PersonAddressSource), typeof(KanbanFlow.Models.Mail.PersonAddressSource), PersonAddressSourceLock },
         { nameof(KanbanFlow.Models.Mail.MailParticipantRole), typeof(KanbanFlow.Models.Mail.MailParticipantRole), MailParticipantRoleLock },
+        { nameof(KanbanFlow.Models.Files.FileLocationKind), typeof(KanbanFlow.Models.Files.FileLocationKind), FileLocationKindLock },
+        { nameof(KanbanFlow.Models.Files.ProjectFileSource), typeof(KanbanFlow.Models.Files.ProjectFileSource), ProjectFileSourceLock },
+        { nameof(KanbanFlow.Models.Files.ProjectFileAccess), typeof(KanbanFlow.Models.Files.ProjectFileAccess), ProjectFileAccessLock },
         { nameof(ReadinessPolicy), typeof(ReadinessPolicy), ReadinessPolicyLock },
     };
 

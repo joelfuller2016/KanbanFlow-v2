@@ -12,6 +12,9 @@ public static class FileSourceKinds
 
     /// <summary>An attachment of a stored email (KF-38); <see cref="FileViewerSource.Id"/> is its id.</summary>
     public const string MailAttachment = "MailAttachment";
+
+    /// <summary>A file of a project's Files workspace (KF-41): <see cref="FileViewerSource.ProjectId"/> and its file id.</summary>
+    public const string ProjectFile = "ProjectFile";
 }
 
 /// <summary>
@@ -27,6 +30,8 @@ public sealed record FileViewerSource(string Kind, int? Id = null, int? ProjectI
         new(FileSourceKinds.DocAsset, ProjectId: projectId, Path: relativePath);
 
     public static FileViewerSource MailAttachment(int attachmentId) => new(FileSourceKinds.MailAttachment, Id: attachmentId);
+
+    public static FileViewerSource ProjectFile(int projectId, int fileId) => new(FileSourceKinds.ProjectFile, Id: fileId, ProjectId: projectId);
 }
 
 /// <summary>

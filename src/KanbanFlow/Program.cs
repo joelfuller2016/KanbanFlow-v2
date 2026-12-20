@@ -106,6 +106,9 @@ builder.Services.AddMailServices(
         SuggestThreshold = Math.Clamp(builder.Configuration.GetValue<double?>("Mail:AiSuggestThreshold") ?? MailAiOptions.Default.SuggestThreshold, 0, 1)
     });
 builder.Services.AddHostedService<MailSyncHostedService>();
+// Files workspace (KF-41): host folders live under workspaces/ beside the task attachments; Google
+// Drive locations use the mail Google client and sign-in protector.
+builder.Services.AddProjectFileServices(new ProjectFileStorage(attachmentsRoot));
 builder.Services.AddHostedService<MailAiHostedService>();
 // Ideas inbox service (#180) — same single-audit-boundary rule as ITaskService.
 builder.Services.AddScoped<IIdeaService, IdeaService>();
@@ -273,6 +276,7 @@ using (var scope = app.Services.CreateScope())
     IdeaWorkspaceSchema.EnsureTables(db);
     MailSchema.EnsureTables(db);
     MailDirectorySchema.EnsureTables(db);
+    ProjectFileSchema.EnsureTables(db);
     SeedData.Initialize(db);
 }
 
@@ -312,6 +316,7 @@ app.MapWorkflowEndpoints();
 app.MapAdminEndpoints();
 app.MapMailEndpoints();
 app.MapMailDirectoryEndpoints();
+app.MapFileEndpoints();
 
 // Native MCP server (Streamable HTTP), prototype — agents connect at POST /mcp.
 // Open access by design: no host/loopback restriction — trust the network (single-user

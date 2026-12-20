@@ -28,7 +28,7 @@ public sealed class MicrosoftOAuthException(string error, string message) : Exce
 /// </summary>
 public sealed class MicrosoftOAuthClient(IHttpClientFactory httpFactory, MicrosoftMailOptions options)
 {
-    public string BuildAuthorizationUrl(string redirectUri, string state, string? loginHint, string codeChallenge)
+    public string BuildAuthorizationUrl(string redirectUri, string state, string? loginHint, string codeChallenge, string? scopes = null)
     {
         RequireConfigured();
         var query = new Dictionary<string, string?>
@@ -37,7 +37,7 @@ public sealed class MicrosoftOAuthClient(IHttpClientFactory httpFactory, Microso
             ["response_type"] = "code",
             ["redirect_uri"] = redirectUri,
             ["response_mode"] = "query",
-            ["scope"] = MicrosoftMailOptions.Scopes,
+            ["scope"] = scopes ?? MicrosoftMailOptions.Scopes,
             ["state"] = state,
             // The person picks the mailbox; the hint pre-fills the account's address.
             ["prompt"] = "select_account",
@@ -50,14 +50,18 @@ public sealed class MicrosoftOAuthClient(IHttpClientFactory httpFactory, Microso
         return options.AuthorizationEndpoint + "?" + encoded;
     }
 
-    public Task<MicrosoftTokens> ExchangeCodeAsync(string code, string redirectUri, string codeVerifier, CancellationToken ct)
+    /// <summary>
+    /// Redeems a sign-in code. <paramref name="scopes"/> must be those the sign-in asked for (the mail
+    /// scopes by default; a file location asks for the file scopes).
+    /// </summary>
+    public Task<MicrosoftTokens> ExchangeCodeAsync(string code, string redirectUri, string codeVerifier, CancellationToken ct, string? scopes = null)
     {
         RequireConfigured();
         return PostAsync(new Dictionary<string, string>
         {
             ["client_id"] = options.ClientId!,
             ["client_secret"] = options.ClientSecret!,
-            ["scope"] = MicrosoftMailOptions.Scopes,
+            ["scope"] = scopes ?? MicrosoftMailOptions.Scopes,
             ["code"] = code,
             ["redirect_uri"] = redirectUri,
             ["grant_type"] = "authorization_code",
@@ -65,15 +69,18 @@ public sealed class MicrosoftOAuthClient(IHttpClientFactory httpFactory, Microso
         }, ct);
     }
 
-    /// <summary>A fresh access token. Microsoft usually returns a new refresh token too, which replaces the saved one.</summary>
-    public Task<MicrosoftTokens> RefreshAsync(string refreshToken, CancellationToken ct)
+    /// <summary>
+    /// A fresh access token. Microsoft usually returns a new refresh token too, which replaces the saved
+    /// one. <paramref name="scopes"/> must be those of the original sign-in (the mail scopes by default).
+    /// </summary>
+    public Task<MicrosoftTokens> RefreshAsync(string refreshToken, CancellationToken ct, string? scopes = null)
     {
         RequireConfigured();
         return PostAsync(new Dictionary<string, string>
         {
             ["client_id"] = options.ClientId!,
             ["client_secret"] = options.ClientSecret!,
-            ["scope"] = MicrosoftMailOptions.Scopes,
+            ["scope"] = scopes ?? MicrosoftMailOptions.Scopes,
             ["refresh_token"] = refreshToken,
             ["grant_type"] = "refresh_token"
         }, ct);

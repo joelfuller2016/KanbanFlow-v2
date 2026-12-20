@@ -33,7 +33,7 @@ internal static class ProjectGraphDeleter
     /// inside the tree are nulled by <see cref="DeleteFeatureTreesAsync"/>. Does NOT remove the
     /// <see cref="Project"/> row itself or call SaveChanges — the caller does both.
     /// </summary>
-    public static async Task DeleteProjectChildrenAsync(AppDbContext db, int projectId, CancellationToken ct = default)
+    public static async Task DeleteProjectChildrenAsync(AppDbContext db, int projectId, CancellationToken ct = default, string? actor = null)
     {
         var projectFeatureIds = await db.Features
             .Where(f => f.ProjectId == projectId)
@@ -55,6 +55,15 @@ internal static class ProjectGraphDeleter
         db.MailLinks.RemoveRange(await db.MailLinks.Where(l => l.ProjectId == projectId).ToListAsync(ct).ConfigureAwait(false));
         // And its ties to people and companies (KF-39).
         db.ProjectTies.RemoveRange(await db.ProjectTies.Where(t => t.ProjectId == projectId).ToListAsync(ct).ConfigureAwait(false));
+        // And its Files workspace (KF-41): the files through the tracker, each location with its own history event, as
+        // removing one does. The copies on disk or in the cloud stay.
+        db.ProjectFiles.RemoveRange(await db.ProjectFiles.Where(f => f.ProjectId == projectId).ToListAsync(ct).ConfigureAwait(false));
+        foreach (var location in await db.ProjectFileLocations.Where(l => l.ProjectId == projectId).ToListAsync(ct).ConfigureAwait(false))
+        {
+            Files.FileLocationAudit.Record(db, location, "ProjectFileLocationDeleted", Files.FileLocationAudit.Snapshot(location), actor,
+                $"File location '{location.Name}' removed with its project", removed: true);
+            db.ProjectFileLocations.Remove(location);
+        }
         await DeleteProjectDocumentsLeafFirstAsync(db, projectId, ct).ConfigureAwait(false);
         foreach (var request in await db.WorkRequests.Where(r => r.ProjectId == projectId).ToListAsync(ct).ConfigureAwait(false))
             request.ProjectId = null;

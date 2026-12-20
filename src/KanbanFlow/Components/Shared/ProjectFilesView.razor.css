@@ -1,0 +1,82 @@
+.files-view {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    padding: 0.5rem 0.75rem;
+    min-width: 0;
+    container-type: inline-size;
+}
+
+.files-header {
+    border-bottom: 1px solid var(--bs-border-color);
+    padding-bottom: 0.5rem;
+}
+
+.files-body {
+    display: grid;
+    grid-template-columns: minmax(14rem, 18rem) minmax(0, 1fr);
+    gap: 0.75rem;
+    align-items: start;
+}
+
+.files-locations {
+    min-width: 0;
+}
+
+.files-main {
+    min-width: 0;
+}
+
+.files-filter {
+    width: auto;
+    min-width: 10rem;
+}
+
+.files-search {
+    flex: 1 1 12rem;
+    min-width: 10rem;
+}
+
+.files-table th {
+    font-size: 0.8rem;
+    color: var(--bs-secondary-color);
+    font-weight: 600;
+}
+
+.files-table td {
+    vertical-align: top;
+}
+
+.files-col-file {
+    min-width: 12rem;
+}
+
+.files-col-from {
+    min-width: 12rem;
+}
+
+.files-col-saved,
+.files-col-access,
+.files-actions {
+    white-space: nowrap;
+}
+
+.files-more-row td {
+    border-top: 0;
+    padding-top: 0;
+}
+
+.files-more {
+    background: var(--bs-tertiary-bg);
+}
+
+.files-task-select {
+    max-width: 16rem;
+}
+
+/* Beside the outline pane the view can be narrow: stack the locations above the files. */
+@container (max-width: 1000px) {
+    .files-body {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}

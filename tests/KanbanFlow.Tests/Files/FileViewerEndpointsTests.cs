@@ -112,7 +112,7 @@ public sealed class FileViewerEndpointsTests
             && library.GetProperty("license").GetString() == "Apache-2.0");
         Assert.Equal(1000, root.GetProperty("largeFileWarningBytes").GetInt64());
         Assert.False(root.GetProperty("officeConversion").GetProperty("available").GetBoolean());
-        Assert.Equal(["DocAsset", "MailAttachment", "TaskAttachment"], root.GetProperty("sources").EnumerateArray().Select(s => s.GetString()));
+        Assert.Equal(["DocAsset", "MailAttachment", "ProjectFile", "TaskAttachment"], root.GetProperty("sources").EnumerateArray().Select(s => s.GetString()));
     }
 
     [Fact]
