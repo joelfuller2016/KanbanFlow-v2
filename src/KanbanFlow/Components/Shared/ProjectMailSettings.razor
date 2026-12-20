@@ -587,7 +587,10 @@
     private static string FilterText(ProjectMailBindingView binding)
     {
         var parts = new List<string>();
-        parts.Add(binding.AllMailBelongsToProject ? "Every email belongs to this project" : "Mail from this account");
+        // A binding with no rule puts no email in the Project list by itself: it fills All mail until emails are linked.
+        var hasRule = binding.AllMailBelongsToProject || binding.Labels.Count > 0 || binding.ParticipantFilter.Count > 0;
+        parts.Add(binding.AllMailBelongsToProject ? "Every email belongs to this project"
+            : hasRule ? "Mail from this account" : "In All mail only; link an email to add it to the project");
         if (binding.StartDate is DateTime start) parts.Add($"from {start:yyyy-MM-dd}");
         if (binding.Labels.Count > 0) parts.Add("labels " + string.Join(", ", binding.Labels));
         if (binding.ParticipantFilter.Count > 0) parts.Add("only with " + string.Join(", ", binding.ParticipantFilter));

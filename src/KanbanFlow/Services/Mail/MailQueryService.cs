@@ -164,7 +164,9 @@ public sealed class MailQueryService(IDbContextFactory<AppDbContext> dbFactory, 
     /// </summary>
     private IQueryable<MailMessage> FilteredMessages(AppDbContext db, MailProjectScope scope, MailMessageQuery query)
     {
-        var messages = db.MailMessages.AsNoTracking().Where(ScopePredicate(db, scope, query.Scope));
+        // Mail marked "not this project" is never in the Project list, so the rejected filter reads All mail.
+        var listScope = IsRejectedFilter(query.LinkState) ? "all" : query.Scope;
+        var messages = db.MailMessages.AsNoTracking().Where(ScopePredicate(db, scope, listScope));
         if (query.ConversationId is int conversationId) messages = messages.Where(m => m.ConversationId == conversationId);
         if (!string.IsNullOrWhiteSpace(query.Kind))
         {
@@ -242,13 +244,16 @@ public sealed class MailQueryService(IDbContextFactory<AppDbContext> dbFactory, 
             .Include(m => m.Sources).ToListAsync(ct);
         var links = await LinkInfoAsync(db, projectScope, inPage, ct);
 
-        var items = pageRows.Select(r =>
-        {
-            var inConversation = inPage.Where(m => m.ConversationId == r.Id).OrderBy(m => m.SentAt).ThenBy(m => m.Id).ToList();
-            var latest = inConversation[^1];
-            return new MailConversationSummary(r.Id, subjects.GetValueOrDefault(r.Id, inConversation[0].Subject), r.First, r.Last, r.Count,
-                Participants(inConversation), ToSummary(latest, projectScope.AccountIds, links.GetValueOrDefault(latest.Id)));
-        }).ToList();
+        var items = pageRows
+            .Select(r => (Row: r, Emails: inPage.Where(m => m.ConversationId == r.Id).OrderBy(m => m.SentAt).ThenBy(m => m.Id).ToList()))
+            // A link changed between the two reads can leave a conversation with no email in scope: skip it.
+            .Where(x => x.Emails.Count > 0)
+            .Select(x =>
+            {
+                var latest = x.Emails[^1];
+                return new MailConversationSummary(x.Row.Id, subjects.GetValueOrDefault(x.Row.Id, x.Emails[0].Subject), x.Row.First, x.Row.Last,
+                    x.Row.Count, Participants(x.Emails), ToSummary(latest, projectScope.AccountIds, links.GetValueOrDefault(latest.Id)));
+            }).ToList();
         var next = rows.Count > take ? EncodeCursor(pageRows[^1].Last, pageRows[^1].Id) : null;
         return new MailConversationPage(items, total, next);
     }
@@ -348,26 +353,36 @@ public sealed class MailQueryService(IDbContextFactory<AppDbContext> dbFactory, 
             .Where(m => m.ConversationId != null && ids.Contains(m.ConversationId.Value))
             .Include(m => m.Sources).ToListAsync(ct);
         var accountIds = projectScope.AccountIds;
-        var rows = ids.Select(id =>
-        {
-            var points = messages.Where(m => m.ConversationId == id).OrderBy(m => m.SentAt).ThenBy(m => m.Id)
+        var rows = ids
+            .Select(id => (Id: id, Points: messages.Where(m => m.ConversationId == id).OrderBy(m => m.SentAt).ThenBy(m => m.Id)
                 .Select(m => new MailTimelinePoint(m.Id, m.SentAt,
                     m.Sources.Any(s => accountIds.Contains(s.MailAccountId) && s.Direction == MailDirection.Outbound) ? "Outbound" : "Inbound",
-                    m.Kind.ToString(), m.ActorName ?? m.FromName, m.ActorAddress ?? m.FromAddress)).ToList();
-            return new MailTimelineRow(id, subjects.GetValueOrDefault(id, ""), points[0].SentAt, points[^1].SentAt, points);
-        }).ToList();
+                    m.Kind.ToString(), m.ActorName ?? m.FromName, m.ActorAddress ?? m.FromAddress)).ToList()))
+            // A link changed between the two reads can leave a conversation with no email in scope: skip it.
+            .Where(x => x.Points.Count > 0)
+            .Select(x => new MailTimelineRow(x.Id, subjects.GetValueOrDefault(x.Id, ""), x.Points[0].SentAt, x.Points[^1].SentAt, x.Points))
+            .ToList();
         return new MailTimeline(rows, total, rows.Count == 0 ? null : rows.Min(r => r.FirstMessageAt), rows.Count == 0 ? null : rows.Max(r => r.LastMessageAt));
     }
 
-    public async Task<IReadOnlyList<(MailParticipantView Participant, int Count)>> ListProjectParticipantsAsync(int projectId, string? scope, int limit,
-        CancellationToken ct = default)
+    /// <summary>How many of the newest emails in scope the People counts read, so a large mailbox stays quick to open.</summary>
+    internal const int ParticipantScanLimit = 2000;
+
+    public Task<IReadOnlyList<(MailParticipantView Participant, int Count)>> ListProjectParticipantsAsync(int projectId, string? scope, int limit,
+        CancellationToken ct = default) =>
+        ListProjectParticipantsAsync(projectId, scope, limit, ParticipantScanLimit, ct);
+
+    internal async Task<IReadOnlyList<(MailParticipantView Participant, int Count)>> ListProjectParticipantsAsync(int projectId, string? scope, int limit,
+        int scanLimit, CancellationToken ct)
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var projectScope = await ScopeAsync(db, projectId, ct);
         if (projectScope.IsEmpty) return [];
         var own = (await db.MailAccounts.AsNoTracking().Where(a => projectScope.AccountIds.Contains(a.Id)).ToListAsync(ct))
             .SelectMany(MailAddressing.OwnAddresses).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // The newest emails only: reading every email's recipients on each open makes a large mailbox slow.
         var rows = await db.MailMessages.AsNoTracking().Where(ScopePredicate(db, projectScope, scope))
+            .OrderByDescending(m => m.SentAt).ThenByDescending(m => m.Id).Take(scanLimit)
             .Select(m => new { m.FromName, m.FromAddress, m.ToJson, m.CcJson, m.ActorName, m.ActorAddress, m.Kind })
             .ToListAsync(ct);
         var counts = new Dictionary<string, (string? Name, int Count)>(StringComparer.OrdinalIgnoreCase);
@@ -423,6 +438,9 @@ public sealed class MailQueryService(IDbContextFactory<AppDbContext> dbFactory, 
             "all" => scope.AccountScope,
             _ => throw new ValidationException($"Invalid scope: {value}. Valid values: project, all.")
         };
+
+    private static bool IsRejectedFilter(string? linkState) =>
+        string.Equals(linkState?.Trim(), "rejected", StringComparison.OrdinalIgnoreCase);
 
     private static Expression<Func<MailMessage, bool>> LinkStatePredicate(AppDbContext db, MailProjectScope scope, string value)
     {

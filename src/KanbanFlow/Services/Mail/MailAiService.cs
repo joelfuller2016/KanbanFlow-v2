@@ -166,9 +166,13 @@ public sealed class MailAiService(
 
     public async Task<bool> CanReadMessageAsync(int messageId, CancellationToken ct = default)
     {
+        if (!options.Enabled) return false;
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         return await db.MailMessages.AnyAsync(m => m.Id == messageId && m.Sources.Any(s => s.MailAccount.AiReadingEnabled), ct);
     }
+
+    /// <summary>Said when <c>Mail:AiReadingEnabled</c> is off: then no email reaches the model, by hand or in the background.</summary>
+    internal const string AiReadingOffEverywhere = "AI reading is switched off for this KanbanFlow (Mail:AiReadingEnabled).";
 
     public async Task<MailInsightView?> GetMessageInsightAsync(int messageId, CancellationToken ct = default)
     {
@@ -219,7 +223,21 @@ public sealed class MailAiService(
         foreach (var id in ids)
         {
             ct.ThrowIfCancellationRequested();
-            var (insight, providerDown) = await ReadCoreAsync(id, force: false, ct, summarize: false);
+            MailInsightView insight;
+            bool providerDown;
+            try
+            {
+                (insight, providerDown) = await ReadCoreAsync(id, force: false, ct, summarize: false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                // One email that cannot be read now (its account switched AI reading off since it was chosen, it was removed,
+                // or anything else) must not end the pass: it is counted as failed, and the next one is read.
+                failed++;
+                logger.Log(ex is ValidationException or MailMessageNotFoundException ? LogLevel.Information : LogLevel.Warning, ex,
+                    "[mail-ai] Email {MessageId} was not read in this pass.", id);
+                continue;
+            }
             if (insight.Status == nameof(MailInsightStatus.Done))
             {
                 read++;
@@ -335,30 +353,14 @@ public sealed class MailAiService(
 
     private async Task<(MailInsightView Insight, bool ProviderDown)> SummarizeCoreAsync(int conversationId, CancellationToken ct)
     {
+        if (!options.Enabled) throw new ValidationException(AiReadingOffEverywhere);
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var conversation = await db.MailConversations.AsNoTracking().FirstOrDefaultAsync(c => c.Id == conversationId, ct)
             ?? throw new MailConversationNotFoundException(conversationId);
         var version = (await CurrentPromptAsync(db, ct)).Version;
-        // An email only an AI-off account holds never reaches the model, not even through its conversation.
-        var messages = await db.MailMessages.AsNoTracking()
-            .Where(m => m.ConversationId == conversationId && m.Sources.Any(s => s.MailAccount.AiReadingEnabled))
-            .OrderBy(m => m.SentAt).ThenBy(m => m.Id)
-            .Select(m => new { m.Id, m.SentAt, m.FromName, m.FromAddress, m.ActorName, m.Subject, m.Snippet, m.BodyText })
-            .ToListAsync(ct);
-        var summaries = await db.MailInsights.AsNoTracking()
-            .Where(i => i.MailMessageId != null && i.Status == MailInsightStatus.Done && i.MailMessage!.ConversationId == conversationId)
-            .ToDictionaryAsync(i => i.MailMessageId!.Value, i => i.Summary, ct);
-
-        var input = new StringBuilder();
-        input.AppendLine($"Subject: {conversation.Subject}");
-        foreach (var message in messages.TakeLast(30))
-        {
-            var text = summaries.GetValueOrDefault(message.Id) ?? Trim(MailMessageParser.Snippet(message.BodyText), 600);
-            input.AppendLine($"- {message.SentAt:yyyy-MM-dd HH:mm} UTC, {message.ActorName ?? message.FromName ?? message.FromAddress}: {text}");
-        }
-        var inputText = input.ToString();
+        var (emails, inputText) = await ConversationInputAsync(db, conversation, ct);
         var inputHash = Hash(inputText);
-        if (messages.Count == 0) throw new ValidationException("AI reading is switched off for every account that holds this conversation.");
+        if (emails == 0) throw new ValidationException("AI reading is switched off for every account that holds this conversation.");
         var insight = await db.MailInsights.FirstOrDefaultAsync(i => i.MailConversationId == conversationId, ct);
         var isNew = insight is null;
         if (insight is null)
@@ -370,18 +372,64 @@ public sealed class MailAiService(
         if (insight.InputHash != inputHash) insight.Attempts = 0;
 
         var (ok, json, model, error, providerDown) = await CompleteJsonAsync(ConversationPrompt, inputText, ValidateConversation, ct);
-        var summary = ok ? JsonSerializer.Deserialize<MailAiConversationResult>(json!, Json)! : null;
-        if (summary is not null)
-            summary = summary with { OpenQuestions = summary.OpenQuestions ?? [], Decisions = summary.Decisions ?? [] };
-        Record(insight, version, model, inputHash, ok, summary is null ? null : JsonSerializer.Serialize(summary, Json), summary?.Summary, error, providerDown);
+        // An account can switch AI reading off, and an email can come, while the model writes. The answer is kept only if
+        // the conversation's input is still the one sent, checked in the transaction that saves it: a switch-off saved
+        // first is seen here, and one saved after clears the summary saved now.
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        if (Hash((await ConversationInputAsync(db, conversation, ct)).Text) != inputHash)
+        {
+            // The answer is dropped, and the summary is due again, to be written from the input as it now is.
+            var now = time.GetUtcNow().UtcDateTime;
+            insight.NextAttemptAt = now;
+            insight.UpdatedAt = now;
+            logger.LogInformation("[mail-ai] Conversation {ConversationId} changed while its summary was written; it is written again.", conversationId);
+        }
+        else
+        {
+            var summary = ok ? JsonSerializer.Deserialize<MailAiConversationResult>(json!, Json)! : null;
+            if (summary is not null)
+                summary = summary with { OpenQuestions = summary.OpenQuestions ?? [], Decisions = summary.Decisions ?? [] };
+            Record(insight, version, model, inputHash, ok, summary is null ? null : JsonSerializer.Serialize(summary, Json), summary?.Summary, error, providerDown);
+        }
         if (!await TrySaveAsync(db, isNew, ct))
+        {
+            await transaction.RollbackAsync(ct);
             return (ToView(await StoredInsightAsync(i => i.MailConversationId == conversationId, ct)), providerDown);
+        }
+        await transaction.CommitAsync(ct);
         return (ToView(insight), providerDown);
+    }
+
+    /// <summary>
+    /// The text a conversation's summary is written from: its subject, then its last 30 emails that an account with AI
+    /// reading on holds, each by its stored reading or a short snippet, and how many such emails it has. An email only
+    /// an AI-off account holds never reaches the model, not even through its conversation.
+    /// </summary>
+    private static async Task<(int Emails, string Text)> ConversationInputAsync(AppDbContext db, MailConversation conversation, CancellationToken ct)
+    {
+        var messages = await db.MailMessages.AsNoTracking()
+            .Where(m => m.ConversationId == conversation.Id && m.Sources.Any(s => s.MailAccount.AiReadingEnabled))
+            .OrderBy(m => m.SentAt).ThenBy(m => m.Id)
+            .Select(m => new { m.Id, m.SentAt, m.FromName, m.FromAddress, m.ActorName, m.Subject, m.Snippet, m.BodyText })
+            .ToListAsync(ct);
+        var summaries = await db.MailInsights.AsNoTracking()
+            .Where(i => i.MailMessageId != null && i.Summary != null && i.MailMessage!.ConversationId == conversation.Id)
+            .ToDictionaryAsync(i => i.MailMessageId!.Value, i => i.Summary, ct);
+
+        var input = new StringBuilder();
+        input.AppendLine($"Subject: {conversation.Subject}");
+        foreach (var message in messages.TakeLast(30))
+        {
+            var text = summaries.GetValueOrDefault(message.Id) ?? Trim(MailMessageParser.Snippet(message.BodyText), 600);
+            input.AppendLine($"- {message.SentAt:yyyy-MM-dd HH:mm} UTC, {message.ActorName ?? message.FromName ?? message.FromAddress}: {text}");
+        }
+        return (messages.Count, input.ToString());
     }
 
     private async Task<(MailInsightView Insight, bool ProviderDown)> ReadCoreAsync(int messageId, bool force, CancellationToken ct,
         bool summarize = true)
     {
+        if (!options.Enabled) throw new ValidationException(AiReadingOffEverywhere);
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var message = await db.MailMessages.AsNoTracking().Include(m => m.Sources).ThenInclude(s => s.MailAccount)
             .FirstOrDefaultAsync(m => m.Id == messageId, ct) ?? throw new MailMessageNotFoundException(messageId);
@@ -391,7 +439,7 @@ public sealed class MailAiService(
         var prompt = await CurrentPromptAsync(db, ct);
         var candidates = await CandidatesAsync(db, message, ct);
         string? conversationSummary = message.ConversationId is int conversationId
-            ? await db.MailInsights.AsNoTracking().Where(i => i.MailConversationId == conversationId && i.Status == MailInsightStatus.Done)
+            ? await db.MailInsights.AsNoTracking().Where(i => i.MailConversationId == conversationId && i.Summary != null)
                 .Select(i => i.Summary).FirstOrDefaultAsync(ct)
             : null;
         var input = BuildInput(message, candidates, conversationSummary);
@@ -413,9 +461,25 @@ public sealed class MailAiService(
 
         var (ok, json, model, error, providerDown) = await CompleteJsonAsync(prompt.Text, input, r => Validate(r, candidates), ct);
         MailAiResult? result = ok ? Normalize(JsonSerializer.Deserialize<MailAiResult>(json!, Json)!) : null;
-        Record(insight, prompt.Version, model, hash, ok, result is null ? null : JsonSerializer.Serialize(result, Json), result?.Summary, error, providerDown);
-        if (!await TrySaveAsync(db, isNew, ct))
-            return (ToView(await StoredInsightAsync(i => i.MailMessageId == messageId, ct)) with { ConversationIdOfMessage = message.ConversationId }, providerDown);
+        // An account can switch AI reading off, and the projects offered can change, while the model reads. The answer is
+        // kept only if the email is still readable and its input still the one sent, checked in the transaction that
+        // saves it: a switch-off saved first is seen here, and the answer is dropped without a trace.
+        await using (var transaction = await db.Database.BeginTransactionAsync(ct))
+        {
+            if (!await IsStillTheInputAsync(db, messageId, prompt.Version, hash, ct))
+            {
+                await transaction.RollbackAsync(ct);
+                logger.LogInformation("[mail-ai] Email {MessageId} changed while the model read it; its reading is dropped.", messageId);
+                return (ToView(insight) with { ConversationIdOfMessage = message.ConversationId }, providerDown);
+            }
+            Record(insight, prompt.Version, model, hash, ok, result is null ? null : JsonSerializer.Serialize(result, Json), result?.Summary, error, providerDown);
+            if (!await TrySaveAsync(db, isNew, ct))
+            {
+                await transaction.RollbackAsync(ct);
+                return (ToView(await StoredInsightAsync(i => i.MailMessageId == messageId, ct)) with { ConversationIdOfMessage = message.ConversationId }, providerDown);
+            }
+            await transaction.CommitAsync(ct);
+        }
 
         if (result is not null)
         {
@@ -433,6 +497,18 @@ public sealed class MailAiService(
             }
         }
         return (ToView(insight) with { ConversationIdOfMessage = message.ConversationId }, providerDown);
+    }
+
+    /// <summary>
+    /// Whether an email is still held by an account with AI reading on, and its input, with the projects offered now,
+    /// is still the one whose hash is <paramref name="hash"/>.
+    /// </summary>
+    private async Task<bool> IsStillTheInputAsync(AppDbContext db, int messageId, int promptVersion, string hash, CancellationToken ct)
+    {
+        var message = await db.MailMessages.AsNoTracking().Include(m => m.Sources).ThenInclude(s => s.MailAccount)
+            .FirstOrDefaultAsync(m => m.Id == messageId, ct);
+        if (message is null || !message.Sources.Any(s => s.MailAccount.AiReadingEnabled)) return false;
+        return Hash(promptVersion + "\n" + BuildInput(message, await CandidatesAsync(db, message, ct), null)) == hash;
     }
 
     /// <summary>
@@ -510,7 +586,7 @@ public sealed class MailAiService(
             var reply = await llm.CompleteAsync(messages, callOptions, ct);
             model = reply.Model ?? model;
             if (!reply.Ok)
-                return (false, null, model, reply.Error ?? "The model did not answer.", true);
+                return (false, null, model, reply.Error ?? "The model did not answer.", reply.ProviderUnavailable);
             var json = ExtractJsonObject(reply.Text);
             var problem = json is null ? "The reply holds no JSON object." : validate(json);
             if (problem is null) return (true, json, model, null, false);
@@ -636,24 +712,25 @@ public sealed class MailAiService(
     private async Task ApplySuggestionsAsync(MailMessage message, MailAiResult result, Candidates candidates, CancellationToken ct)
     {
         foreach (var project in (result.Projects ?? []).Where(p => p.Confidence >= options.SuggestThreshold))
-        {
-            // Already in the project by a rule: nothing to suggest.
-            if ((await queries.GetMessageAsync(message.Id, ct, project.ProjectId)).Summary.Link is { State: "Verified" }) continue;
-            await SuggestAsync(project.ProjectId, message.Id, null, project.Confidence, project.Evidence, ct);
-        }
+            await SuggestAsync(project.ProjectId, message.Id, null, project.Confidence, project.Evidence, ct, unlessVerified: true);
         foreach (var task in (result.Tasks ?? []).Where(t => t.Confidence >= options.SuggestThreshold))
             await SuggestAsync(candidates.TaskProjects[task.TaskId], message.Id, task.TaskId, task.Confidence, task.Evidence, ct);
     }
 
-    private async Task SuggestAsync(int projectId, int messageId, int? taskId, double confidence, string? evidence, CancellationToken ct)
+    private async Task SuggestAsync(int projectId, int messageId, int? taskId, double confidence, string? evidence, CancellationToken ct,
+        bool unlessVerified = false)
     {
         try
         {
+            // Already in the project by a rule: nothing to suggest.
+            if (unlessVerified && (await queries.GetMessageAsync(messageId, ct, projectId)).Summary.Link is { State: "Verified" }) return;
             await links.SuggestLinkAsync(projectId, new MailLinkInput(MessageId: messageId, TaskId: taskId, State: nameof(MailLinkState.Suggested),
                 Source: nameof(MailLinkSource.Ai), Confidence: Math.Round(confidence, 2), Evidence: string.IsNullOrWhiteSpace(evidence) ? null : evidence.Trim()), AiActor, ct);
         }
-        catch (ValidationException ex)
+        catch (Exception ex) when (ex is ValidationException or ProjectNotFoundException or TaskNotFoundException or FeatureNotFoundException
+            or MailMessageNotFoundException)
         {
+            // A target the rules refuse, or a project, task or email removed since the reading: the other suggestions still go in.
             logger.LogInformation(ex, "[mail-ai] Suggestion for email {MessageId} in project {ProjectId} was not saved.", messageId, projectId);
         }
     }

@@ -21,6 +21,7 @@ public static class MailSchema
     [
         ("MailAccounts", "AiReadingEnabled", "INTEGER NOT NULL DEFAULT (1)"),
         ("MailAccounts", "ProviderSettings", "TEXT NULL"),
+        ("MailInsights", "DismissedSuggestions", "TEXT NULL"),
     ];
 
     internal static readonly string[] Statements =
@@ -143,6 +144,7 @@ public static class MailSchema
             "NextAttemptAt" TEXT NULL,
             "CreatedAt" TEXT NOT NULL,
             "UpdatedAt" TEXT NOT NULL,
+            "DismissedSuggestions" TEXT NULL,
             CONSTRAINT "FK_MailInsights_MailConversations_MailConversationId" FOREIGN KEY ("MailConversationId") REFERENCES "MailConversations" ("Id") ON DELETE CASCADE,
             CONSTRAINT "FK_MailInsights_MailMessages_MailMessageId" FOREIGN KEY ("MailMessageId") REFERENCES "MailMessages" ("Id") ON DELETE CASCADE
         )

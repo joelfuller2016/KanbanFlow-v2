@@ -604,10 +604,12 @@ Projects read email accounts: Gmail, Microsoft 365 (and Outlook.com) and IMAP. E
   - `MailAccounts`: provider, address, own addresses, the protected sign-in (OAuth refresh token or IMAP password), the sync cursor, the last result, and `ProviderSettings` (KF-43: the IMAP host, port, SSL and username as JSON; never the password). `MailSchema.AddedColumns` adds that column to tables created before it.
   - `ProjectMailAccounts`: project binding with labels, start date, participant filter, all-mail switch and sync switch. Binding changes go through `SaveChangesWithAuditAsync` and appear in the project history; deleting a project removes its bindings through the tracker (`ProjectGraphDeleter`), so each removal is recorded too.
   - `MailMessages`: headers, bodies, kind and kind details, and the participants key. Unique Message-ID; content hash when there is none.
-  - `MailMessageSources`: one row per account holding the email, with the provider ids, labels, web link and direction.
+  - `MailMessageSources`: one row per account holding the email, with the provider ids, labels, web link and direction. A file import and a sync of the same email by one account are one source: the provider's copy takes over the file's source, with its id, thread, labels and link. Labels are stored as Gmail names them (a comma in a name becomes a space); binding label rules match them in any case.
   - `MailConversations` and `MailAttachments`.
 - **One write path:** `MailImportService.ImportAsync` serves every provider's sync, file import and MCP import.
-  - It parses with MimeKit, dedupes by Message-ID across accounts, saves the original and attachments by content hash under `attachments/mail`, and sanitizes HTML with HtmlSanitizer. An attachment keeps its whole name (`MailStorage.AttachmentName`); only its file on disk gets the shortened safe name (`MailStorage.SafeFileName`).
+  - A file import connects a new mailbox address to the project as an import-only account with all its mail in the project (`EnsureBindingForImportAsync`). An address that is already a mail account is refused until it is connected under Email accounts with its own rules, so the import never brings a whole mailbox into a project.
+  - It parses with MimeKit, dedupes by Message-ID across accounts, saves the original and attachments by content hash under `attachments/mail`, and sanitizes HTML with HtmlSanitizer. An attachment keeps its whole name (`MailStorage.AttachmentName`); only its file on disk gets the shortened safe name (`MailStorage.SafeFileName`): at most 120 characters and 150 bytes in UTF-8, cut between whole characters, so a name of non-Latin characters still fits the 255 bytes Linux allows with the write's temporary suffix.
+  - A file sent inline with a name and no Content-ID (as Apple Mail sends one) is kept as an attachment.
   - `MailClassifier` sorts each email into email, meeting, shared file or notification.
   - It assigns the conversation by provider thread id, then In-Reply-To and References (in either arrival order), then subject plus a shared participant other than the owner. Linked conversations merge into the oldest.
 - **Gmail**
@@ -615,7 +617,8 @@ Projects read email accounts: Gmail, Microsoft 365 (and Outlook.com) and IMAP. E
     - the first run lists `in:anywhere -in:drafts -in:spam` (plus `after:` from the earliest start date of the bindings that sync in the background, or of every binding when none does) and downloads what is missing in raw form;
     - later runs use `history.list` from the saved history id;
     - a 404 on history falls back to a full listing;
-    - the checkpoint moves only after every download succeeded.
+    - one email Gmail refuses (HTTP 400) or gives no content for, or one that cannot be read as an email, is counted in the summary and logged, and the run goes on; a sign-in, rate limit or outage stops the run;
+    - the checkpoint moves only after every download was tried.
   - `GmailRequestPolicy` paces the calls and retries 429, 5xx and rate-limit 403s.
   - `MailSyncService` runs one sync per account at a time (`MailSyncLocks`, one per app) and picks the account's `IMailSyncProvider`: `GmailSyncProvider`, `MicrosoftSyncProvider` or `ImapSyncProvider`. Each returns its new cursor, saved only when the sync succeeded. `MailSyncHostedService` polls every connected account (`Mail:BackgroundEnabled`); push needs a public webhook.
     - Any failure of a sync, expected or not, is saved on the account with its whole message, so one account's error never stops the background pass.
@@ -683,14 +686,16 @@ Projects read email accounts: Gmail, Microsoft 365 (and Outlook.com) and IMAP. E
     - `MailAiHostedService` reads 10 waiting emails every 30 seconds, newest first.
     - Notifications and switched-off accounts are skipped.
     - Mail from the last 30 days is read again when the instructions version changes.
-    - A reply that fails its check waits 10, then 20 minutes; after the third failure the email waits for new instructions or **Read again**. An unreachable provider uses up no attempt: the email is due again at once, and the job pauses five minutes.
-    - A read of an email only AI-off accounts hold is refused, by hand too; only the projects of AI-on accounts are offered (`MailAiService.CandidatesAsync`). Switching an account off clears and re-queues the conversation summaries its mail is in.
+    - A reply that fails its check waits 10, then 20 minutes; after the third failure the email waits for new instructions or **Read again**. An email the provider refuses (HTTP 400, 413 or 422, such as a prompt over the model's context) counts the same way, and the pass goes on to the next email. A provider that cannot serve requests (unreachable, timed out, rate limited, a 5xx, or refusing the key or the model; `LlmResult.ProviderUnavailable`) uses up no attempt: the email is due again at once, and the job pauses five minutes.
+    - A read of an email only AI-off accounts hold is refused, by hand too; only the projects of AI-on accounts are offered (`MailAiService.CandidatesAsync`). Switching an account off, or deleting it, clears and re-queues the summaries of the conversations its mail is in (or leaves), and the readings of their emails, which had those summaries as context. An answer whose input changed while the model wrote it (an account switched off, an email came, the projects offered changed) is dropped, checked in the transaction that would save it: a reading is not stored and suggests nothing, and a summary is due again from the input as it now is.
+    - An email that cannot be read when its turn comes (its account switched off since the pass chose it, or it was removed) counts as failed, and the pass goes on. A re-read that fails keeps the reading before it, which the reader shows under the error and summaries still use.
+    - Removing a link AI suggested records it on the email's reading (`MailInsights.DismissedSuggestions`, added by `MailSchema.AddedColumns`), so a later reading never suggests it again.
     - Each email a pass reads queues its conversation's summary right away (`PostponeSummariesAsync`), so a pass that stops early leaves it due. Summaries and errors are stored whole; a conversation summary over 2000 characters fails the check and is asked for again.
     - Conversation summaries a pass could not write because the provider went down wait for the next pass. A summary's attempts start again when its input changes (a new email, or a new reading of one).
   - **Suggestions:** those of `Mail:AiSuggestThreshold` (0.6) or more become `MailLinks` rows with Suggested state and source `Ai` (actor `KanbanFlow AI`), through `IMailLinkService.SuggestLinkAsync`, which checks for a person's decision in the same transaction as the write. Skipped targets:
     - a user link, a verified link or a rejection on the same target;
     - project suggestions for mail a rule already verified.
-  - **Config:** `Mail:AiReadingEnabled` turns it off.
+  - **Config:** `Mail:AiReadingEnabled` turns it off: then no email reaches the model, by hand, in a summary or in the background, and the reader says so.
   - **REST:**
     - `GET /api/mail/ai/settings`, `GET|PUT /api/mail/ai/prompt` and `POST /api/mail/ai/run`
     - `GET|POST /api/mail/messages/{id}/insight` and `GET|POST /api/mail/conversations/{id}/insight`
