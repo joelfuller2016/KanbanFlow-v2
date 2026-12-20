@@ -54,6 +54,16 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
 
 ## Entries (newest first)
 
+- 2026-12-20 19:58Z — **Owner decision at 19:43Z on the 10 Codex security-review threads of #655 to #660: "Resolve them as they are". All 106 review threads on the KF-37 to KF-43 stack were answered and resolved, which cleared `master`'s conversation rule for the merges.** (stack session)
+  - **Why it came up:** `master` requires every review conversation to be resolved, and GitHub refused #654's merge with 106 open threads. The PR session asked the stack session to answer them. The 10 security-review threads went to the owner, who had decided earlier to leave the security notes as they are.
+  - **Code-review threads (96), 19:36Z to 19:42Z:** each got a reply naming the commit that fixed it, then was resolved. The commit is the first fix commit on its PR after the head Codex reviewed, checked against that commit's list of fixes. Per PR: #654 13, #655 17, #656 17, #657 9, #658 15, #659 2, #660 23.
+  - **Security-review threads (10), 19:44Z:** each got the reply "Left as it is, as the owner decided; no code change." and was resolved, with no code change. Per PR: #655 1, #656 3, #657 1, #658 2, #659 1, #660 2.
+  - **Recount at 19:45Z:** no open threads on any of the seven PRs, and the heads of #655 to #660 were unchanged.
+  - **Held for the merges:** this entry was pushed after the PR session's merges, so `master` did not move under its gate runs. The merges and their gates are in its entry `f8ca7c9a9f86083391e3c37d553d7d5a6cc3bc57`; the last is #660, `7536cdaad269211dd407a2694656ea75d5b60b18`.
+  - **Checked by the stack session:** each of the seven merge commits has the handed-over head as its second parent and is on `master`'s first-parent line. Each tree differs from its gated tree only in `JOURNAL.md`, and #654's not at all.
+  - **Records:** board notes 3705 to 3711, one on each card from 873 to 879, each with its merge commit.
+  - **Next:** no deploy until the owner's go. Later review suggestions become follow-up cards.
+
 - 2026-12-20 19:57Z — **The KF-37 to KF-43 stack is in `master`: #655 to #660 merged after #654, bottom-up, with merge commits.** (PR session, on the owner's "Yes, you merge")
   - **Merge commits:**
 
