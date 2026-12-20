@@ -65,6 +65,35 @@ public sealed class MailDirectoryServiceTests
     }
 
     [Fact]
+    public async Task CompaniesAPersonsOperationMakes_AndThePeopleACompanyFillsIn_AreInTheHistory()
+    {
+        using var kit = new MailTestKit();
+        // Creating a person, and splitting off an address, at work domains no company holds makes their companies.
+        var avery = await kit.Directory.CreatePersonAsync(new PersonInput("Avery Stone", Addresses: ["avery@north-ridge.edu", "avery@south-lake.edu"]), Actor);
+        var split = await kit.Directory.SplitPersonAsync(avery.Id, new PersonSplit(["avery@south-lake.edu"], "Avery Lake"), Actor);
+        Assert.Equal(("North Ridge", "South Lake"), (avery.Company!.Name, split.Created.Company!.Name));
+        // A person with no company, at a domain a company is then made for, gets that company.
+        int quinn;
+        await using (var db = kit.Db.CreateDbContext())
+        {
+            var person = new Person { Name = "Quinn Hale", NameKey = "quinn hale", Status = DirectoryStatus.Suggested };
+            person.Addresses.Add(new PersonAddress { Address = "quinn@east-bay.edu", Domain = "east-bay.edu", Source = PersonAddressSource.Mail });
+            db.People.Add(person);
+            await db.SaveChangesAsync();
+            quinn = person.Id;
+        }
+        var eastBay = await kit.Directory.CreateCompanyAsync(new CompanyInput("East Bay", Domains: ["east-bay.edu"]), Actor);
+        Assert.Equal(eastBay.Id, (await kit.Directory.GetPersonAsync(quinn)).Company!.Id);
+
+        await using var check = kit.Db.CreateDbContext();
+        var companies = await check.ActivityEvents.Where(a => a.EntityType == nameof(Company) && a.EventType == "CompanyCreated").ToListAsync();
+        Assert.Equal(3, companies.Count);
+        Assert.All(companies, a => Assert.Equal(Actor, a.Actor));
+        var filled = Assert.Single(await check.ActivityEvents.Where(a => a.EntityType == nameof(Person) && a.EntityId == quinn).ToListAsync());
+        Assert.Equal(("PersonUpdated", Actor), (filled.EventType, filled.Actor));
+    }
+
+    [Fact]
     public async Task People_ListSearchesFiltersAndPages()
     {
         using var kit = new MailTestKit();
