@@ -53,6 +53,11 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+- 2026-12-20 00:47Z — **KF-45 (card #969): the Organizations page is open as draft PR #662, stacked on #661.**
+  - **Head:** `d56f67c6eaf623287de92d2f3d89d589a102e236` on `feat/kf-45-organizations-page`, based on `feat/kf-44-project-organizations` (#661), so it merges after #661.
+  - **What it adds:** a `/organizations` page, linked from an Organizations button beside New Project on Home. It lists every organization with its description and projects, adds one, renames it or changes its description in place, and deletes it after a confirmation, refused while a project belongs to it. Every write goes through `OrganizationService`: audited, a rename updates each project's company copy, and duplicate and blank names are refused. No schema, REST or MCP change.
+  - **Gates at `d56f67c6eaf623287de92d2f3d89d589a102e236`:** `scripts/verify.ps1` 0 warnings, 2466/2466; `npm run test:ui` 69/69 with the new scenario; the in-app UI suite 7/7 with the new page check; script tests 412/412 (`trial-report.test.mjs` left out; it hangs on master too).
+  - **Next:** Codex's review (requested); then the owner's UI test and merge, after #661.
 - 2026-12-20 00:35Z — **Owner instruction "Continue": the five P2s left open after Codex's fourth review, and the fifth review's P2 on #660, are fixed, pushed and sent for another review.**
   - **#656 KF-40** `ca3a5337bf61f0a90bd36b48bff3b1d5b51f363c`: postponed summaries survive a summary another reader stores meanwhile; new email starts a summary's attempts again, so a summary that ran out is written after an outage; AI suggestions are saved through `IMailLinkService.SuggestLinkAsync`, which checks for a person's decision in the write transaction. `scripts/verify.ps1` 2580/2580.
   - **#657 KF-43** `bfe4ecf4abebcec950089463c5a7d20dc171359f`: a stored email moved to another folder takes that folder's labels; the sync summary says "labels changed on N". 2638/2638.
