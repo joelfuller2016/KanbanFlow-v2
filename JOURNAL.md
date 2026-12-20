@@ -54,6 +54,12 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
 
 ## Entries (newest first)
 
+- 2026-12-20 20:06Z — **#654 (KF-37) merged into `master` with a merge commit, `346f98ff1b1af50a7259d90d1837894732cd5def`. #655 to #660 wait on 10 Codex security-review threads that the owner is deciding.** (PR session, on the owner's "Yes, you merge")
+  - **Gate:** each tree is `master` `a589d2b` (which has #664) merged into the pinned head, then `scripts/verify.ps1`. #654: tree `63ba417`, 2661/2661, 0 warnings. The merge commit's tree is `63ba417`, the same tree.
+  - **Gates so far on the others:** #655 2703/2703 and #656 2759/2759, both with 0 warnings. #657 to #660 are running.
+  - **Review threads:** `master` requires every conversation resolved. The stack session replied to all 96 code-review threads with their fix commits and resolved them. 10 Codex security-review threads stay open for the owner's decision: #655 1, #656 3, #657 1, #658 2, #659 1, #660 2.
+  - **#655** is retargeted to `master`. Its merge state is clean except for that thread. The stack branches are left in place, and nothing is deployed.
+
 - 2026-12-20 19:26Z — **KF-37 to KF-43 stack: the six P2s fixed, as the owner decided at 18:40Z; all seven heads pushed and green; handed to the PR session for the bottom-up merge into master.**
   - **Fixes** (each new test fails on the code before it):
     - #654 `3937a23`: named inline text and HTML files are kept; `get_mail_message_source` returns the original unchanged, or refuses it with the download path for 8-bit text in another character set.
