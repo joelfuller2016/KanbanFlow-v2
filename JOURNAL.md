@@ -54,6 +54,17 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
 
 ## Entries (newest first)
 
+- 2026-12-20 15:08Z — **#652 (KF-34) reviewed, fixed and merged: squash commit `5140f1124783e8801e6ea5b11a165228528ebf4f`.**
+  - **Review of `2fb1e52`** (a code review plus Codex):
+    - Fixed in `5e7fdd3`: the start-work gate now runs on every move into InProgress. An unready task could start unchecked by passing through Review or Done first. The docs and the native and stdio MCP descriptions say the same.
+    - Fixed in `f055d69` and `fa99676` (both Codex) and in `02821b2`: Plan, Impact, plan-reference and add-criterion text typed while a save is in flight is kept.
+    - Documented, not changed: older tasks' automatic 3 story points count as estimated, and a subtask's inherited plan approval follows the task that owns the plan.
+    - Kept: the board endpoint's `project` entry. A test covers it, and no client reads every key as a column.
+  - **Gates at `02821b2`:** build with 0 warnings; 2538/2538 tests; script tests 413/413; `npm run test:ui` 69/69. Three runs at `f055d69`, made while other sessions' builds loaded the machine, each failed one different timing-sensitive test that predates the PR.
+  - **Codex** code and security reviews of `02821b2` are clean, with no open threads.
+  - **Card:** KF-34 (#826) has comment #3658 and is in Done. Not deployed.
+  - **Next:** #653 takes master, with its own fixes, gates and Codex review. Its 8 conflicting files with #652 were resolved on a scratch merge first, which passed 2561/2561 tests.
+
 - 2026-12-20 14:24Z — **The owner's split of "Review fix and when green merge. Work through all PRs" for this session: the KanbanFlow-linked PRs in other repositories, three board text fixes and one deploy.**
   - **Left to the other sessions:** #663, #652, #653, #661 and #662 stay with the 14:04Z session, and #654 to #660 with the session fixing the stack. This session touches no KanbanFlow-v2 PR or branch.
   - **PRs in other repositories:** system-map-studio #17 (the Studio half of #653), claude-skills #201 (the `kanbanflow-deploy` skill) and brewtopia-fleet #1. Each gets a code review and a Codex review, fixes as new commits and its own gate before a squash merge.
