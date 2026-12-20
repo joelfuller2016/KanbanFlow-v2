@@ -53,6 +53,37 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+
+- 2026-12-20 05:33Z — Owner asked for another review of the KF-37 to KF-43 stack (#654 to #660), with the hands-on UI test done here rather than left to him. No code changed in this round; the fixes wait for his decision.
+  - **Codex:** `@codex review` on all seven PRs at 05:05Z.
+    - No new findings on #654 (761d28c), #657 (b789eef) or #659 (bdab9ca).
+    - New findings: #655 has three (one P1: deleting a project drops its project-level mail links with no history; P2s: reader keys and the 200-email task list). #656 has two P2s (a cached conversation summary reused after an account switches AI off; summary work lost if the app stops mid-pass). #658 has one P2 (merge leaves name notices unassigned). #660 has two P2s (expired cloud sign-in aborts Check and Gather; a Google Doc titled `.pdf` treated as a PDF).
+  - **Own review:** four independent read-only reviews of the PR diffs. Each finding was then checked in the code before it was kept.
+  - **UI test:** the top of the stack (3eb5995) in a real Chrome window, against a local instance with a fresh database, the repository's scripted IMAP mailbox and a local model for AI reading. Real clicks, typing and file-picker uploads.
+    - Mail accounts: Project Settings with Gmail, Microsoft 365, IMAP (preset) and import-only accounts; `.eml` import; Sync now; a wrong password; Remove.
+    - Communication view: lists, search, filters, conversation stepping, linking, Not this project, Timeline, Conversations, and attachments in the viewer.
+    - AI reading: the read buttons, the instructions editor and the per-account switch.
+    - People and Companies: confirm, add, merge, split, rename, tie, and Match stored mail.
+    - Files workspace: location, gather, view, save copy, add to a task, upload, browse, links, filters.
+    - Viewers: PDF, Word, Excel, CSV, Markdown, image, code, the PowerPoint fallback and the large-file warning, from email, task folders and docs assets.
+    - There were no browser errors and no server errors.
+  - **Defects confirmed in the browser:**
+    - #655: linking one email of a conversation marked Not this project reports success, but the email stays rejected and is missing from the task.
+    - #655: j, k and the arrow keys in the reader's task list move to another email.
+    - #656: Read with AI runs for an account with AI reading off.
+    - #654: Sync now ignores the binding's start date when background sync is off.
+    - #660: a 148-character upload name is stored cut to 120 characters. The same cut applies to mail attachment names.
+    - #658: after switching lists, the Communication Person filter shows a different person while still filtering by the first.
+    - #654/#657: a Gmail or Microsoft account whose sign-in was refused stays "Connected" with no reconnect control.
+  - **Defects confirmed in the code:**
+    - #656: a model outage counts as failed attempts, so the newest emails stop being read automatically after about 30 minutes down.
+    - #654: one unexpected error stops the whole background sync pass, repeatedly.
+    - #656: conversation summaries over 2000 characters and sync/AI error text are stored shortened.
+    - #654/#655/#658/#660: project deletion cascades the stack's project-level rows (bindings, mail links, ties, files) without history.
+    - #658: Show more mixes a newly typed search with the old page cursor.
+    - Several minor items.
+  - **Next:** the owner chooses which findings to fix. Merging stays the owner's.
+
 - 2026-12-20 05:19Z — **Owner instruction "Review again. You test in the ui" (KF-44 #661, KF-45 #662): a fresh code review found one issue in #661; a UI test in a real browser on the preview passed every flow and found small issues.**
   - **Code review** (combined diff of `c838ecfe9966f7e8fa939abac64ee56fdf46f0ae` and `3b346b6aefd3c020472eab18e11fe57a1d2ca388` against master): the startup link step stamps its `ProjectUpdated` audit rows with the upgrade time. Home's last-activity label reads the newest audit row, so on a database whose projects have companies, every linked project reads "just now" after the first start. The live board has no companies, so there is no live effect. Not fixed; the owner decides.
   - **UI test** (headless Chrome on an isolated profile, real clicks and keys, on the preview with a copy of the live board): these all work:
