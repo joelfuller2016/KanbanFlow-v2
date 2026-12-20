@@ -650,7 +650,8 @@ Projects read email accounts. Each email is kept once, as its own record, with t
     - Notifications and switched-off accounts are skipped.
     - Mail from the last 30 days is read again when the instructions version changes.
     - Failures wait 10, 20 and 30 minutes, and the job pauses five minutes when the provider is down.
-  - **Suggestions:** those of `Mail:AiSuggestThreshold` (0.6) or more become `MailLinks` rows with Suggested state and source `Ai` (actor `KanbanFlow AI`). Skipped targets:
+    - Conversation summaries a pass could not write because the provider went down wait for the next pass. A summary's attempts start again when its input changes (a new email, or a new reading of one).
+  - **Suggestions:** those of `Mail:AiSuggestThreshold` (0.6) or more become `MailLinks` rows with Suggested state and source `Ai` (actor `KanbanFlow AI`), through `IMailLinkService.SuggestLinkAsync`, which checks for a person's decision in the same transaction as the write. Skipped targets:
     - a user link, a verified link or a rejection on the same target;
     - project suggestions for mail a rule already verified.
   - **Config:** `Mail:AiReadingEnabled` turns it off.
