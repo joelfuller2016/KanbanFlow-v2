@@ -179,8 +179,11 @@ public sealed partial class MailDirectoryMatcher(
             .Where(t => ((t.PersonId != null && personIds.Contains(t.PersonId.Value)) || (t.CompanyId != null && companyIds.Contains(t.CompanyId.Value)))
                 && t.CreatedAt <= stored.ImportedAt)
             .OrderBy(t => t.Id).ToListAsync(ct);
+        if (ties.Count == 0) return 0;
         var now = Now;
         var added = 0;
+        // The checks and the write share one transaction, so a link or rejection a person makes meanwhile always stands.
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
         foreach (var projectTies in ties.GroupBy(t => t.ProjectId))
         {
             var projectId = projectTies.Key;
@@ -209,6 +212,7 @@ public sealed partial class MailDirectoryMatcher(
             added++;
         }
         if (added > 0) await db.SaveChangesWithAuditAsync(TieActor, ct);
+        await transaction.CommitAsync(ct);
         return added;
     }
 

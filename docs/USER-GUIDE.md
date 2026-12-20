@@ -338,6 +338,7 @@ KanbanFlow reads each new email with the configured AI model (KF-40), through th
   - **AI reading: on/off** on an account in Project Settings keeps that account's mail away from the model.
   - `Mail:AiReadingEnabled=false` turns off the background reading.
 - **When the model is unreachable,** an email shows **AI reading did not finish** with the reason. The background job retries three times, waiting longer each time, and pauses five minutes while the model stays unreachable.
+  - Conversation summaries it could not write wait for the next pass, and a new email in a conversation gives its summary three more tries.
 
 ---
 
@@ -355,7 +356,7 @@ KanbanFlow builds a directory of people and companies from the stored mail (KF-3
   - **Confirm** marks it as checked. Saving any change confirms it too.
   - **Rename** and the other fields (title or role, company, other names; for a company, its domains) are kept: later syncs and AI runs never overwrite a value a person saved. Sync only fills blanks, such as a name made from an address until the first email with a display name arrives, or a missing company.
   - **Merge** combines duplicates: search for the other person or company and select **Merge here**. Their addresses (or domains), emails and project ties move over, and their name is kept as another name. A merge stays through every later sync.
-  - **Split** separates what does not belong: tick the addresses (or domains) and select **Split off**. A new person or company takes them, with their emails, and the split stays through later syncs.
+  - **Split** separates what does not belong: tick the addresses (or domains) and select **Split off**. A new person or company takes them, with their emails, and the split stays through later syncs. People on a subdomain the original company keeps (`cs.example.edu` when `example.edu` is split off) stay with it, as their new mail does.
 - **Timelines.** Each person and company page has a timeline of all their emails, newest first, across every account and project. Select an email to read it, then step with **Newer** and **Older** or the arrow keys. A company's timeline holds the mail of all its people.
 - **Projects.** Each page lists the projects the person or company appears in: through their mail, through a tie, or (for a company) because the project's **Company** field names it.
   - **Tie to** a project to count a person or company as part of it even before any mail. Ties are recorded in the project's history.

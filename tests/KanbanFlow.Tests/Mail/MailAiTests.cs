@@ -1,9 +1,11 @@
 using System.Text.Json;
+using KanbanFlow.Data;
 using KanbanFlow.Models;
 using KanbanFlow.Models.Mail;
 using KanbanFlow.Services;
 using KanbanFlow.Services.Mail;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
@@ -189,6 +191,123 @@ public sealed class MailAiTests
     }
 
     [Fact]
+    public async Task PostponedSummaries_AreAllKept_WhenAnotherReaderStoresOneMeanwhile()
+    {
+        using var s = await Setup.CreateAsync();
+        var first = await s.ImportAsync("Autoload rules", s.Clock.GetUtcNow().AddDays(-1));
+        var second = await s.ImportAsync("Budget review", s.Clock.GetUtcNow().AddDays(-2), "Sam Patel <sam.patel@example.edu>");
+        await s.ImportAsync("Housing", s.Clock.GetUtcNow().AddDays(-3), "Riley Chen <riley.chen@example.edu>");
+        // The model reads the first two emails, then goes down.
+        var emailCalls = 0;
+        var modelUp = false;
+        s.Llm.Responder = messages => FakeLlmClient.IsConversation(messages)
+            ? LlmResult.Success("{\"summary\":\"A request.\",\"openQuestions\":[],\"decisions\":[]}", "test-model")
+            : modelUp || ++emailCalls <= 2 ? LlmResult.Success(s.Reply(), "test-model") : LlmResult.Failure("The model is unavailable.");
+        var firstConversation = first.ConversationId!.Value;
+        var meanwhile = new SummaryStoredMeanwhile(s.Kit.Db, firstConversation);
+        var ai = new MailAiService(new ProbedFactory(s.Kit.Db, meanwhile), s.Llm, s.Links, s.Kit.Queries, s.Kit.Matcher, MailAiOptions.Default, s.Clock,
+            NullLogger<MailAiService>.Instance);
+
+        Assert.True((await ai.ReadPendingAsync()).ProviderUnavailable);
+
+        Assert.True(meanwhile.Stored);
+        var stored = await s.Ai.GetConversationInsightAsync(firstConversation);
+        Assert.Equal(("Done", "Written by another reader."), (stored!.Status, stored.Summary)); // it stands,
+        Assert.NotNull(stored.NextAttemptAt);                                                   // and is written again later
+        var waiting = await s.Ai.GetConversationInsightAsync(second.ConversationId!.Value);
+        Assert.Equal("Pending", waiting!.Status); // not lost with the refused insert
+        Assert.NotNull(waiting.NextAttemptAt);
+
+        modelUp = true;
+        s.Clock.Advance(TimeSpan.FromHours(2));
+        await ai.ReadPendingAsync();
+        foreach (var conversation in new[] { firstConversation, second.ConversationId!.Value })
+        {
+            var insight = await s.Ai.GetConversationInsightAsync(conversation);
+            Assert.Equal(("Done", "A request."), (insight!.Status, insight.Summary));
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NewEmailInAConversationWhoseSummaryRanOutOfAttempts_IsSummarizedAfterAnOutage(bool downWhileSummarizing)
+    {
+        using var s = await Setup.CreateAsync();
+        var first = await s.Kit.ImportAsync(s.Account, SampleMail.Build("jordan.ellis@example.edu", Me, "Rules", "First question.",
+            date: s.Clock.GetUtcNow().AddDays(-2), messageId: "rules1@example.edu"));
+        var conversation = first.ConversationId!.Value;
+        var summaries = "bad"; // bad replies, then the model down, then up
+        var housingDown = false;
+        s.Llm.Responder = messages => FakeLlmClient.IsConversation(messages)
+            ? summaries switch
+            {
+                "up" => LlmResult.Success("{\"summary\":\"Two questions about the rules.\",\"openQuestions\":[],\"decisions\":[]}", "test-model"),
+                "down" => LlmResult.Failure("The model is unavailable."),
+                _ => LlmResult.Success("not json", "test-model")
+            }
+            : housingDown && messages[1].Text!.Contains("Subject: Housing") ? LlmResult.Failure("The model is unavailable.")
+            : LlmResult.Success(s.Reply(), "test-model");
+        for (var i = 0; i < MailAiOptions.Default.MaxAttempts; i++)
+        {
+            await s.Ai.ReadPendingAsync();
+            s.Clock.Advance(TimeSpan.FromHours(2));
+        }
+        var exhausted = await s.Ai.GetConversationInsightAsync(conversation);
+        Assert.Equal(("Failed", MailAiOptions.Default.MaxAttempts), (exhausted!.Status, exhausted.Attempts));
+
+        // A reply arrives, and the model goes down in the same pass: while reading an older email, or while writing this summary.
+        await s.Kit.ImportAsync(s.Account, SampleMail.Build("jordan.ellis@example.edu", Me, "Re: Rules", "Second question.",
+            date: s.Clock.GetUtcNow().AddHours(-1), messageId: "rules2@example.edu", inReplyTo: "rules1@example.edu", references: ["rules1@example.edu"]));
+        if (downWhileSummarizing) summaries = "down";
+        else
+        {
+            housingDown = true;
+            await s.Kit.ImportAsync(s.Account, SampleMail.Build("riley.chen@example.edu", Me, "Housing", "A housing question.",
+                date: s.Clock.GetUtcNow().AddHours(-2), messageId: "housing@example.edu"));
+        }
+        Assert.True((await s.Ai.ReadPendingAsync()).ProviderUnavailable);
+
+        summaries = "up";
+        housingDown = false;
+        s.Clock.Advance(TimeSpan.FromHours(2));
+        await s.Ai.ReadPendingAsync();
+
+        var insight = await s.Ai.GetConversationInsightAsync(conversation);
+        Assert.Equal(("Done", "Two questions about the rules."), (insight!.Status, insight.Summary));
+    }
+
+    /// <summary>
+    /// Stores a conversation's summary from another reader just before the first save that would add a Pending
+    /// one for it (test double: test project only).
+    /// </summary>
+    private sealed class SummaryStoredMeanwhile(SqliteTestFactory db, int conversationId) : SaveChangesInterceptor
+    {
+        public bool Stored { get; private set; }
+
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData, InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (!Stored && eventData.Context!.ChangeTracker.Entries<MailInsight>().Any(e => e.State == EntityState.Added
+                && e.Entity.MailConversationId == conversationId && e.Entity.Status == MailInsightStatus.Pending))
+            {
+                Stored = true;
+                await using var other = db.CreateDbContext();
+                other.MailInsights.Add(new MailInsight { MailConversationId = conversationId, Status = MailInsightStatus.Done, PromptVersion = 1,
+                    Summary = "Written by another reader." });
+                await other.SaveChangesAsync(cancellationToken);
+            }
+            return result;
+        }
+    }
+
+    private sealed class ProbedFactory(SqliteTestFactory inner, IInterceptor probe) : IDbContextFactory<AppDbContext>
+    {
+        public AppDbContext CreateDbContext() => new(new DbContextOptionsBuilder<AppDbContext>(inner.Options).AddInterceptors(probe).Options);
+        public Task<AppDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default) => Task.FromResult(CreateDbContext());
+    }
+
+    [Fact]
     public async Task AnAnswerWrittenAfterAQuotedQuestion_ReachesTheModel()
     {
         using var s = await Setup.CreateAsync();
@@ -278,6 +397,72 @@ public sealed class MailAiTests
         Assert.Equal(("Verified", "User"), (kept.Single(l => l.TaskId is null).State, kept.Single(l => l.TaskId is null).Source));
         // A task suggestion may still be added beside the person's project link.
         Assert.Equal(("Suggested", "Ai"), (kept.Single(l => l.TaskId == s.TaskId).State, kept.Single(l => l.TaskId == s.TaskId).Source));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task APersonsDecisionMadeWhileAIReadsTheEmail_Stands(bool reject)
+    {
+        using var s = await Setup.CreateAsync();
+        var email = await s.ImportAsync(date: s.Clock.GetUtcNow().AddDays(-1));
+        s.Answer(s.Reply());
+        var links = new DecisionBeforeSuggestion(s.Links, () => reject
+            ? s.Links.RejectAsync(s.Project, email.MessageId, null, "Alex Rivera")
+            : s.Links.SetLinkAsync(s.Project, new MailLinkInput(MessageId: email.MessageId), "Alex Rivera"));
+        var ai = new MailAiService(s.Kit.Db, s.Llm, links, s.Kit.Queries, s.Kit.Matcher, MailAiOptions.Default, s.Clock, NullLogger<MailAiService>.Instance);
+
+        await ai.ReadMessageAsync(email.MessageId, force: true);
+
+        var stored = await s.Links.ListLinksAsync(s.Project, email.MessageId, null, null);
+        if (reject)
+        {
+            Assert.Equal("Rejected", Assert.Single(stored).State);
+            return;
+        }
+        var project = stored.Single(l => l.TaskId is null);
+        Assert.Equal(("Verified", "User"), (project.State, project.Source));
+        // The task, which no one decided about, still gets its suggestion.
+        var task = stored.Single(l => l.TaskId == s.TaskId);
+        Assert.Equal(("Suggested", "Ai"), (task.State, task.Source));
+    }
+
+    /// <summary>
+    /// Makes a person's decision once, just before AI saves its first link: after AI has read the email and chosen
+    /// what to suggest (test double: test project only).
+    /// </summary>
+    private sealed class DecisionBeforeSuggestion(MailLinkService inner, Func<Task> decide) : IMailLinkService
+    {
+        private Func<Task>? pending = decide;
+
+        private async Task DecideAsync()
+        {
+            if (Interlocked.Exchange(ref pending, null) is { } run) await run();
+        }
+
+        public async Task<MailLinkView> SetLinkAsync(int projectId, MailLinkInput input, string? actor, CancellationToken ct = default)
+        {
+            await DecideAsync();
+            return await inner.SetLinkAsync(projectId, input, actor, ct);
+        }
+
+        public async Task<MailLinkView?> SuggestLinkAsync(int projectId, MailLinkInput input, string? actor, CancellationToken ct = default)
+        {
+            await DecideAsync();
+            return await inner.SuggestLinkAsync(projectId, input, actor, ct);
+        }
+
+        public Task<MailLinkView> SetLinkStateAsync(int projectId, int linkId, string? state, string? actor, CancellationToken ct = default) =>
+            inner.SetLinkStateAsync(projectId, linkId, state, actor, ct);
+
+        public Task<IReadOnlyList<MailLinkView>> ListLinksAsync(int projectId, int? messageId, int? conversationId, int? taskId,
+            CancellationToken ct = default) => inner.ListLinksAsync(projectId, messageId, conversationId, taskId, ct);
+
+        public Task RemoveLinkAsync(int projectId, int linkId, string? actor, CancellationToken ct = default) =>
+            inner.RemoveLinkAsync(projectId, linkId, actor, ct);
+
+        public Task<MailLinkView> RejectAsync(int projectId, int? messageId, int? conversationId, string? actor, CancellationToken ct = default) =>
+            inner.RejectAsync(projectId, messageId, conversationId, actor, ct);
     }
 
     [Fact]

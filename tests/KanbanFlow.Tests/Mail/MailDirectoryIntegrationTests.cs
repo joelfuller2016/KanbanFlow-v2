@@ -128,6 +128,57 @@ public sealed class MailDirectoryIntegrationTests
     }
 
     [Fact]
+    public async Task ATie_ChecksForAPersonsLinksUnderTheWriteLockOfItsSuggestion()
+    {
+        using var kit = new MailTestKit();
+        var project = await kit.CreateProjectAsync();
+        var account = await kit.CreateAccountAsync(Me);
+        await kit.AddBindingAsync(project, account);
+        var email = await kit.ImportAsync(account, SampleMail.Build("Jordan Ellis <jordan.ellis@example.edu>", Me, "Hello"));
+        var jordan = (await kit.Directory.ListPeopleAsync(new PersonQuery(Search: "Jordan"))).Items.Single();
+        await using (var db = kit.Db.CreateDbContext())
+        {
+            // A tie that predates the email, as when the tie is made while the email is being stored.
+            db.ProjectTies.Add(new KanbanFlow.Models.Mail.ProjectTie { ProjectId = project, PersonId = jordan.Id, CreatedAt = DateTime.UnixEpoch });
+            await db.SaveChangesAsync();
+        }
+        var probe = new LinkLookupProbe();
+        var matcher = new MailDirectoryMatcher(new ProbedFactory(kit.Db, probe), new MailDirectoryRunLock(), TimeProvider.System,
+            NullLogger<MailDirectoryMatcher>.Instance);
+
+        Assert.Equal(1, await matcher.SuggestForTiedProjectsAsync(email.MessageId, CancellationToken.None));
+
+        Assert.Equal("Tie", Assert.Single(await new MailLinkService(kit.Db, TimeProvider.System).ListLinksAsync(project, email.MessageId, null, null)).Source);
+        Assert.NotEmpty(probe.Lookups);
+        Assert.All(probe.Lookups, inTransaction => Assert.True(inTransaction, "the tie reads the email's links under the write lock"));
+    }
+
+    /// <summary>Records whether each read of an email's links ran inside a transaction (test double: test project only).</summary>
+    private sealed class LinkLookupProbe : Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor
+    {
+        public List<bool> Lookups { get; } = [];
+
+        public override ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<System.Data.Common.DbDataReader>> ReaderExecutingAsync(
+            System.Data.Common.DbCommand command, Microsoft.EntityFrameworkCore.Diagnostics.CommandEventData eventData,
+            Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<System.Data.Common.DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.StartsWith("SELECT", StringComparison.Ordinal) && command.CommandText.Contains("FROM \"MailLinks\" AS", StringComparison.Ordinal)
+                && command.CommandText.Contains("\"MailConversationId\" =", StringComparison.Ordinal))
+                Lookups.Add(command.Transaction is not null);
+            return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+        }
+    }
+
+    private sealed class ProbedFactory(SqliteTestFactory inner, Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor probe)
+        : IDbContextFactory<KanbanFlow.Data.AppDbContext>
+    {
+        public KanbanFlow.Data.AppDbContext CreateDbContext() =>
+            new(new DbContextOptionsBuilder<KanbanFlow.Data.AppDbContext>(inner.Options).AddInterceptors(probe).Options);
+
+        public Task<KanbanFlow.Data.AppDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default) => Task.FromResult(CreateDbContext());
+    }
+
+    [Fact]
     public async Task ProjectMailFiltersByPersonAndCompany()
     {
         using var kit = new MailTestKit();

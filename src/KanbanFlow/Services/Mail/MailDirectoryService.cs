@@ -32,7 +32,10 @@ public interface IMailDirectoryService
     /// <summary>Merges other companies into this one: their domains, aliases, people and project ties move here, and they are removed.</summary>
     Task<CompanyDetail> MergeCompaniesAsync(int companyId, IReadOnlyList<int>? mergeCompanyIds, string? actor, CancellationToken ct = default);
 
-    /// <summary>Splits domains off into a new company, with the people whose addresses are only on those domains.</summary>
+    /// <summary>
+    /// Splits domains off into a new company, with the people whose addresses are only on those domains. An address is
+    /// on the most specific of the company's domains that covers it, so the people of a subdomain the company keeps stay.
+    /// </summary>
     Task<CompanySplitResult> SplitCompanyAsync(int companyId, CompanySplit split, string? actor, CancellationToken ct = default);
 
     Task<DirectoryTimelinePage> GetCompanyTimelineAsync(int companyId, TimelineQuery query, CancellationToken ct = default);

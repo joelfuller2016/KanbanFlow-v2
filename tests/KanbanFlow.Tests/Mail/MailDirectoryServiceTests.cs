@@ -396,6 +396,29 @@ public sealed class MailDirectoryServiceTests
     }
 
     [Fact]
+    public async Task SplittingOffAParentDomain_LeavesThePeopleOfASubdomainTheCompanyKeeps()
+    {
+        using var kit = new MailTestKit();
+        var account = await kit.CreateAccountAsync(Me);
+        var department = (await kit.Directory.CreateCompanyAsync(new CompanyInput("Example Lab", Domains: ["dept.example.edu"]), Actor)).Id;
+        await kit.ImportAsync(account, SampleMail.Build("Jordan Ellis <jordan.ellis@example.edu>", Me, "Kickoff"));
+        await kit.ImportAsync(account, SampleMail.Build("Sam Patel <sam.patel@dept.example.edu>", Me, "Lab", date: SampleMail.BaseDate.AddHours(1)));
+        var edu = await CompanyIdAsync(kit, "example.edu");
+        var merged = await kit.Directory.MergeCompaniesAsync(edu, [department], Actor);
+        Assert.Equal(["dept.example.edu", "example.edu"], merged.Domains.Order());
+
+        // Split off the parent domain and keep the department's.
+        var split = await kit.Directory.SplitCompanyAsync(edu, new CompanySplit(["example.edu"], "Example University"), Actor);
+
+        Assert.Equal(["Jordan Ellis"], split.Created.People.Select(p => p.Name));
+        Assert.Equal(["Sam Patel"], split.Original.People.Select(p => p.Name));
+        Assert.Equal(["dept.example.edu"], split.Original.Domains);
+        // New department mail joins the same company as the department's people already there.
+        await kit.ImportAsync(account, SampleMail.Build("Riley Chen <riley.chen@dept.example.edu>", Me, "Lab 2", date: SampleMail.BaseDate.AddHours(2)));
+        Assert.Equal(edu, (await kit.Directory.GetPersonAsync(await PersonIdAsync(kit, "riley.chen@dept.example.edu"))).Company!.Id);
+    }
+
+    [Fact]
     public async Task Ties_AreAuditedOnTheProjectAndValidated()
     {
         using var kit = new MailTestKit();
