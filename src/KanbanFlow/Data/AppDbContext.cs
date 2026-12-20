@@ -56,6 +56,8 @@ public class AppDbContext : DbContext
     public DbSet<MailMessageSource> MailMessageSources => Set<MailMessageSource>();
     public DbSet<MailAttachment> MailAttachments => Set<MailAttachment>();
     public DbSet<MailLink> MailLinks => Set<MailLink>();
+    public DbSet<MailInsight> MailInsights => Set<MailInsight>();
+    public DbSet<MailAiPrompt> MailAiPrompts => Set<MailAiPrompt>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {

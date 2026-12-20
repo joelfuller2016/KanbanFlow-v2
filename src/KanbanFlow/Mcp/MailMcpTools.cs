@@ -46,10 +46,10 @@ public static class MailMcpTools
         Run(() => accounts.CreateAccountAsync(new MailAccountInput(address, provider, displayName, ownAddresses), Actor(actor), cancellationToken));
 
     [McpServerTool(Name = "update_mail_account")]
-    [Description("Change a mail account's display name or own addresses. Omitted values stay; an empty ownAddresses clears them.")]
+    [Description("Change a mail account's display name, own addresses, or whether AI reads its mail (aiReadingEnabled). Omitted values stay; an empty ownAddresses clears them.")]
     public static Task<MailAccountView> UpdateMailAccount(IMailAccountService accounts, int accountId, string? displayName = null,
-        string? ownAddresses = null, string? actor = null, CancellationToken cancellationToken = default) =>
-        Run(() => accounts.UpdateAccountAsync(accountId, new MailAccountUpdate(displayName, ownAddresses), Actor(actor), cancellationToken));
+        string? ownAddresses = null, bool? aiReadingEnabled = null, string? actor = null, CancellationToken cancellationToken = default) =>
+        Run(() => accounts.UpdateAccountAsync(accountId, new MailAccountUpdate(displayName, ownAddresses, aiReadingEnabled), Actor(actor), cancellationToken));
 
     [McpServerTool(Name = "delete_mail_account")]
     [Description("Delete a mail account, its project bindings and its copies of mail. Emails no other account holds are deleted with their stored files. This cannot be undone.")]
@@ -201,7 +201,7 @@ public static class MailMcpTools
         Run(() => links.ListLinksAsync(projectId, messageId, conversationId, taskId, cancellationToken));
 
     [McpServerTool(Name = "remove_project_mail_link")]
-    [Description("Remove one email link (use list_project_mail_links for its id). Removing a rejection lets rules and suggestions apply again.")]
+    [Description("Remove one email link (use list_project_mail_links for its id). Removing a rejection lets rules and suggestions apply again; removing a link AI suggested keeps that suggestion from coming back with a later reading of the email.")]
     public static Task<string> RemoveProjectMailLink(IMailLinkService links, int projectId, int linkId, string? actor = null,
         CancellationToken cancellationToken = default) =>
         Run(async () =>
@@ -215,6 +215,41 @@ public static class MailMcpTools
     public static Task<MailLinkView> RejectProjectMail(IMailLinkService links, int projectId, int? messageId = null, int? conversationId = null,
         string? actor = null, CancellationToken cancellationToken = default) =>
         Run(() => links.RejectAsync(projectId, messageId, conversationId, Actor(actor), cancellationToken));
+
+    [McpServerTool(Name = "get_mail_insight")]
+    [Description("Get what AI read in an email: its summary, kind, importance, whether it needs a reply, the next step, people, companies, requests (who asked whom for what, by when), decisions, dates, files, and project and task suggestions with confidence and evidence. Status is Pending, Done or Failed.")]
+    public static Task<MailInsightView?> GetMailInsight(IMailAiService ai, int messageId, CancellationToken cancellationToken = default) =>
+        Run(() => ai.GetMessageInsightAsync(messageId, cancellationToken));
+
+    [McpServerTool(Name = "read_mail_with_ai")]
+    [Description("Read one email with AI now, even if it was read before, and refresh its conversation's summary. Suggestions become suggested links in the projects whose accounts hold the email, never over a person's own decision.")]
+    public static Task<MailInsightView> ReadMailWithAi(IMailAiService ai, int messageId, CancellationToken cancellationToken = default) =>
+        Run(() => ai.ReadMessageAsync(messageId, force: true, cancellationToken));
+
+    [McpServerTool(Name = "get_conversation_insight")]
+    [Description("Get a conversation's AI summary: the summary, open questions and decisions.")]
+    public static Task<MailInsightView?> GetConversationInsight(IMailAiService ai, int conversationId, CancellationToken cancellationToken = default) =>
+        Run(() => ai.GetConversationInsightAsync(conversationId, cancellationToken));
+
+    [McpServerTool(Name = "summarize_conversation_with_ai")]
+    [Description("Summarize a conversation with AI now.")]
+    public static Task<MailInsightView> SummarizeConversationWithAi(IMailAiService ai, int conversationId, CancellationToken cancellationToken = default) =>
+        Run(() => ai.SummarizeConversationAsync(conversationId, cancellationToken));
+
+    [McpServerTool(Name = "run_mail_ai")]
+    [Description("Read up to max waiting emails with AI now (default 10, at most 100), newest first. Emails of accounts with AI reading switched off are skipped.")]
+    public static Task<MailAiBatchResult> RunMailAi(IMailAiService ai, int? max = null, CancellationToken cancellationToken = default) =>
+        Run(() => ai.ReadPendingAsync(max, cancellationToken));
+
+    [McpServerTool(Name = "get_mail_ai_prompt")]
+    [Description("Get the current instructions AI follows when it reads an email, with their version.")]
+    public static Task<MailAiPromptView> GetMailAiPrompt(IMailAiService ai, CancellationToken cancellationToken = default) =>
+        Run(() => ai.GetPromptAsync(cancellationToken));
+
+    [McpServerTool(Name = "update_mail_ai_prompt")]
+    [Description("Save new instructions for AI reading as the next version. Emails from the last 30 days that were read with an older version are read again.")]
+    public static Task<MailAiPromptView> UpdateMailAiPrompt(IMailAiService ai, string text, string? actor = null, CancellationToken cancellationToken = default) =>
+        Run(() => ai.UpdatePromptAsync(text, Actor(actor), cancellationToken));
 
     [McpServerTool(Name = "get_mail_message_source")]
     [Description("Get an email's original RFC 822 source as text, up to 5 MB, unchanged. Larger emails, and ones with 8-bit text in a character set other than UTF-8, fail with the REST path to download instead.")]

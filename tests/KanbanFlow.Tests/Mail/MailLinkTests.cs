@@ -70,6 +70,36 @@ public sealed class MailLinkTests
         Assert.All(probe.Lookups, inTransaction => Assert.True(inTransaction, "the lookup of the email's links runs under the write lock"));
     }
 
+    [Fact]
+    public async Task ASuggestion_NeverReplacesAPersonsDecision_ReadUnderTheWriteLock()
+    {
+        using var s = await Setup.CreateAsync();
+        var verified = await s.ImportAsync("jordan.ellis@example.edu", "Verified", id: "verified@example.edu");
+        var rejected = await s.ImportAsync("jordan.ellis@example.edu", "Rejected", id: "rejected@example.edu");
+        var reply = await s.ImportAsync("jordan.ellis@example.edu", "Re: Rejected", id: "reply@example.edu", inReplyTo: "rejected@example.edu");
+        var open = await s.ImportAsync("sam.patel@example.edu", "Open", id: "open@example.edu");
+        Assert.Equal(rejected.ConversationId, reply.ConversationId);
+        await s.Links.SetLinkAsync(s.Project, new MailLinkInput(MessageId: verified.MessageId), "Alex Rivera");
+        await s.Links.RejectAsync(s.Project, null, rejected.ConversationId, "Alex Rivera");
+        var probe = new LinkLookupProbe();
+        var links = new MailLinkService(new ProbedFactory(s.Kit.Db, probe), TimeProvider.System);
+        MailLinkInput Suggestion(int messageId, int? taskId = null) =>
+            new(MessageId: messageId, TaskId: taskId, State: "Suggested", Source: "Ai", Confidence: 0.9, Evidence: "Mentions the rules.");
+
+        Assert.Null(await links.SuggestLinkAsync(s.Project, Suggestion(verified.MessageId), "Mail AI"));
+        Assert.Null(await links.SuggestLinkAsync(s.Project, Suggestion(reply.MessageId, s.TaskId), "Mail AI")); // its conversation is not this project
+        var saved = await links.SuggestLinkAsync(s.Project, Suggestion(open.MessageId), "Mail AI");
+        var beside = await links.SuggestLinkAsync(s.Project, Suggestion(verified.MessageId, s.TaskId), "Mail AI"); // no one decided about the task
+
+        Assert.Equal(("Suggested", "Ai", "Mentions the rules."), (saved!.State, saved.Source, saved.Evidence));
+        Assert.Equal(("Suggested", "Ai", s.TaskId), (beside!.State, beside.Source, beside.TaskId));
+        var kept = (await s.Links.ListLinksAsync(s.Project, verified.MessageId, null, null)).Single(l => l.TaskId is null);
+        Assert.Equal(("Verified", "User", (string?)null), (kept.State, kept.Source, kept.Evidence));
+        Assert.Equal("Rejected", Assert.Single(await s.Links.ListLinksAsync(s.Project, null, rejected.ConversationId, null)).State);
+        Assert.NotEmpty(probe.Lookups);
+        Assert.All(probe.Lookups, inTransaction => Assert.True(inTransaction, "a person's decision is read under the write lock"));
+    }
+
     /// <summary>Records whether each read of an email's links ran inside a transaction (test double: test project only).</summary>
     private sealed class LinkLookupProbe : Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor
     {

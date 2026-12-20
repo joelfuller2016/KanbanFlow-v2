@@ -147,6 +147,11 @@ public class PersistedEnumOrdinalTests
         ["User"] = 0, ["Rule"] = 1, ["Thread"] = 2, ["Ai"] = 3, ["Tie"] = 4,
     };
 
+    private static readonly Dictionary<string, int> MailInsightStatusLock = new()
+    {
+        ["Pending"] = 0, ["Done"] = 1, ["Failed"] = 2,
+    };
+
     private static readonly Dictionary<string, int> ReadinessPolicyLock = new()
     {
         ["Off"] = 0,
@@ -177,6 +182,7 @@ public class PersistedEnumOrdinalTests
         { nameof(KanbanFlow.Models.Mail.MailDirection), typeof(KanbanFlow.Models.Mail.MailDirection), MailDirectionLock },
         { nameof(KanbanFlow.Models.Mail.MailLinkState), typeof(KanbanFlow.Models.Mail.MailLinkState), MailLinkStateLock },
         { nameof(KanbanFlow.Models.Mail.MailLinkSource), typeof(KanbanFlow.Models.Mail.MailLinkSource), MailLinkSourceLock },
+        { nameof(KanbanFlow.Models.Mail.MailInsightStatus), typeof(KanbanFlow.Models.Mail.MailInsightStatus), MailInsightStatusLock },
         { nameof(ReadinessPolicy), typeof(ReadinessPolicy), ReadinessPolicyLock },
     };
 

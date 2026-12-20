@@ -27,6 +27,7 @@ Every feature in KanbanFlow reads and writes one shared SQLite graph through fou
 10. [Built-in MCP Documentation Section](#10-built-in-mcp-documentation-section)
 11. [Project Mail: Email Accounts, Sync & Import](#11-project-mail-email-accounts-sync--import)
 12. [The Communication View](#12-the-communication-view)
+13. [AI Reading of Mail](#13-ai-reading-of-mail)
 
 ---
 
@@ -318,3 +319,30 @@ Select **Comms** in the project's left rail, or the **Communication** tab (`?vie
   - Every change is saved to the project's and the task's history.
 - **Filters:** kind, sent or received, account, link state (in All mail; **not this project** lists the marked mail from either list), waiting on a reply, with attachments, people (the addresses that appear most in the newest 2,000 emails), and search over the subject, sender and text.
 - **In the task panel:** the **Communication** section lists the task's linked emails, newest first, with their number. **Show more** loads older ones. Each one opens in this view.
+
+---
+
+## 13. AI Reading of Mail
+
+KanbanFlow reads each new email with the configured AI model (KF-40), through the LLM connection described in `docs/ARCHITECTURE.md`. Notifications are skipped.
+
+- **What it gives you**
+  - In the reader, **AI reading** shows:
+    - a short summary
+    - whether the email needs a reply, and the next step
+    - requests: who asks whom for what, by when
+    - decisions and dates
+  - A conversation gets a running summary above its timeline.
+- **Suggestions**
+  - The model suggests which of the projects that hold the email it belongs to, and which open tasks it is about, each with a confidence and the evidence.
+  - Suggestions of 0.6 or more (`Mail:AiSuggestThreshold`) become **Suggested (AI)** links, which you verify, demote or reject like any other.
+  - AI never touches an email or conversation you already linked, verified or marked **Not this project**, and it does not suggest mail that a rule already puts in the project.
+- **Reading again**
+  - **Read again** reads one email now.
+  - Each email is read once per version of the instructions.
+  - **AI reading instructions** (at the bottom of the Communication view's filters) edits the instructions. Saving makes a new version, and mail from the last 30 days is read again with it.
+- **Switching it off**
+  - **AI reading: on/off** on an account in Project Settings keeps that account's mail away from the model, **Read again** included: for mail only such accounts hold, the reader says AI reading is off. The account's projects are no longer offered to the model, and conversation summaries that may hold its mail are written again without it.
+  - `Mail:AiReadingEnabled=false` turns off the background reading.
+- **When the model is unreachable,** an email shows **AI reading did not finish** with the reason. The background job pauses five minutes and tries again, for as long as the model stays unreachable; an outage uses up none of an email's tries. A reply that does not fit is tried three times, waiting 10 and then 20 minutes.
+  - Conversation summaries it could not write wait for the next pass, and a new email in a conversation gives its summary three more tries.

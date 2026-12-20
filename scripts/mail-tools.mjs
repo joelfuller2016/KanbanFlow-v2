@@ -1,4 +1,4 @@
-// Mail schemas mirrored from the native /mcp tools/list contract (KF-37, KF-38).
+// Mail schemas mirrored from the native /mcp tools/list contract (KF-37, KF-38, KF-40).
 // Both transports execute MailMcpTools; regenerate after changing a tool's parameters.
 export const mailTools = [
   {
@@ -73,7 +73,7 @@ export const mailTools = [
   },
   {
     "name": "update_mail_account",
-    "description": "Change a mail account's display name or own addresses. Omitted values stay; an empty ownAddresses clears them.",
+    "description": "Change a mail account's display name, own addresses, or whether AI reads its mail (aiReadingEnabled). Omitted values stay; an empty ownAddresses clears them.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -90,6 +90,13 @@ export const mailTools = [
         "ownAddresses": {
           "type": [
             "string",
+            "null"
+          ],
+          "default": null
+        },
+        "aiReadingEnabled": {
+          "type": [
+            "boolean",
             "null"
           ],
           "default": null
@@ -834,7 +841,7 @@ export const mailTools = [
   },
   {
     "name": "remove_project_mail_link",
-    "description": "Remove one email link (use list_project_mail_links for its id). Removing a rejection lets rules and suggestions apply again.",
+    "description": "Remove one email link (use list_project_mail_links for its id). Removing a rejection lets rules and suggestions apply again; removing a link AI suggested keeps that suggestion from coming back with a later reading of the email.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -891,6 +898,112 @@ export const mailTools = [
       },
       "required": [
         "projectId"
+      ]
+    }
+  },
+  {
+    "name": "get_mail_insight",
+    "description": "Get what AI read in an email: its summary, kind, importance, whether it needs a reply, the next step, people, companies, requests (who asked whom for what, by when), decisions, dates, files, and project and task suggestions with confidence and evidence. Status is Pending, Done or Failed.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "messageId": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "messageId"
+      ]
+    }
+  },
+  {
+    "name": "read_mail_with_ai",
+    "description": "Read one email with AI now, even if it was read before, and refresh its conversation's summary. Suggestions become suggested links in the projects whose accounts hold the email, never over a person's own decision.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "messageId": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "messageId"
+      ]
+    }
+  },
+  {
+    "name": "get_conversation_insight",
+    "description": "Get a conversation's AI summary: the summary, open questions and decisions.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "conversationId"
+      ]
+    }
+  },
+  {
+    "name": "summarize_conversation_with_ai",
+    "description": "Summarize a conversation with AI now.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "conversationId"
+      ]
+    }
+  },
+  {
+    "name": "run_mail_ai",
+    "description": "Read up to max waiting emails with AI now (default 10, at most 100), newest first. Emails of accounts with AI reading switched off are skipped.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "max": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "default": null
+        }
+      }
+    }
+  },
+  {
+    "name": "get_mail_ai_prompt",
+    "description": "Get the current instructions AI follows when it reads an email, with their version.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    }
+  },
+  {
+    "name": "update_mail_ai_prompt",
+    "description": "Save new instructions for AI reading as the next version. Emails from the last 30 days that were read with an older version are read again.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "actor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "text"
       ]
     }
   },

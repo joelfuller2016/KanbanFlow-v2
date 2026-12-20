@@ -207,7 +207,8 @@ const GUIDE_SECTIONS = {
 - Sync and import: \`sync_mail_account\` reads a connected Gmail account read-only; \`import_project_mail_message\` stores one email from its RFC 822 source.
 - Two lists: \`scope=project\` (default) is the project's mail; \`scope=all\` is every email in the project's accounts. Mail belongs to the project by a binding rule, a verified or suggested link on it or its conversation, or as a reply to a verified email, unless marked not this project.
 - Reading: \`list_project_mail\` (newest first; follow \`nextCursor\`; filters \`linkState\`, \`participant\`, \`waitingOnReply\`, \`hasAttachments\`, \`taskId\`), \`list_project_conversations\`, \`get_mail_message\`, \`get_mail_conversation\`, \`get_project_mail_timeline\`, \`list_project_mail_participants\`, \`list_task_mail\`, \`get_mail_message_source\` (up to 5 MB).
-- Linking: \`link_project_mail\` (an email or a whole conversation, to the project or a task or feature), \`list_project_mail_links\`, \`remove_project_mail_link\`, \`reject_project_mail\`.`,
+- Linking: \`link_project_mail\` (an email or a whole conversation, to the project or a task or feature), \`list_project_mail_links\`, \`remove_project_mail_link\`, \`reject_project_mail\`.
+- AI reading: \`get_mail_insight\`, \`read_mail_with_ai\`, \`get_conversation_insight\`, \`summarize_conversation_with_ai\`, \`run_mail_ai\`, \`get_mail_ai_prompt\`, \`update_mail_ai_prompt\`. Suggestions become suggested links (source Ai) and never overwrite a person's choice; switch an account off with \`update_mail_account(aiReadingEnabled: false)\`.`,
 
   workspaces: `## Idea & Project Workspaces
 - Call \`get_workspace_capabilities\` before creating/editing components, placements, or connectors (unknown arguments are rejected).
@@ -2527,10 +2528,10 @@ async function callTool(toolName, args) {
 
 let nativeMcpNextId = 1;
 
-// A mail sync downloads a whole mailbox page by page in one native call, so it gets a longer budget
-// than ordinary calls (KF-37 review). KANBANFLOW_MCP_TIMEOUT_MS still raises it when set higher.
+// A mail sync downloads a whole mailbox page by page, and an AI read waits on the model, in one native
+// call, so they get a longer budget than ordinary calls (KF-37 and KF-40 reviews). KANBANFLOW_MCP_TIMEOUT_MS still raises it when set higher.
 const longRunningTimeoutMs = Math.max(restTimeoutMs, 10 * 60 * 1000);
-const longRunningNativeTools = new Set(["sync_mail_account"]);
+const longRunningNativeTools = new Set(["sync_mail_account", "run_mail_ai", "read_mail_with_ai", "summarize_conversation_with_ai"]);
 
 function nativeTimeoutFor(toolName) {
   return longRunningNativeTools.has(toolName) ? longRunningTimeoutMs : restTimeoutMs;

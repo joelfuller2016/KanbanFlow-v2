@@ -6,7 +6,7 @@ namespace KanbanFlow.Services.Mail;
 
 public sealed record MailAccountInput(string Address, string? Provider = null, string? DisplayName = null, string? OwnAddresses = null);
 
-public sealed record MailAccountUpdate(string? DisplayName = null, string? OwnAddresses = null);
+public sealed record MailAccountUpdate(string? DisplayName = null, string? OwnAddresses = null, bool? AiReadingEnabled = null);
 
 /// <summary>Binds an account to a project: by <see cref="MailAccountId"/>, or by <see cref="Address"/> (created when missing).</summary>
 public sealed record MailBindingInput(
@@ -44,7 +44,8 @@ public sealed record MailAccountView(
     int MessageCount,
     IReadOnlyList<int> ProjectIds,
     DateTime CreatedAt,
-    DateTime UpdatedAt);
+    DateTime UpdatedAt,
+    bool AiReadingEnabled = true);
 
 public sealed record ProjectMailBindingView(
     int Id,
@@ -128,6 +129,9 @@ public sealed class MailAccountService(IDbContextFactory<AppDbContext> dbFactory
             ownChanged = normalized != account.OwnAddresses;
             account.OwnAddresses = normalized;
         }
+        var aiSwitchedOff = update.AiReadingEnabled == false && account.AiReadingEnabled;
+        if (update.AiReadingEnabled is bool aiReading)
+            account.AiReadingEnabled = aiReading;
         account.UpdatedAt = DateTime.UtcNow;
         if (ownChanged)
         {
@@ -139,8 +143,42 @@ public sealed class MailAccountService(IDbContextFactory<AppDbContext> dbFactory
                 if (source.Direction != direction) source.Direction = direction;
             }
         }
+        if (aiSwitchedOff)
+        {
+            // What AI wrote from this account's conversations may carry its mail: their summaries, and the readings of
+            // their emails, which had those summaries as context. They are cleared and written again from the mail AI may
+            // still read, so this account's mail never reaches the model again through them.
+            var conversations = await db.MailMessageSources.Where(s => s.MailAccountId == accountId && s.MailMessage.ConversationId != null)
+                .Select(s => s.MailMessage.ConversationId!.Value).Distinct().ToListAsync(ct);
+            await ResetAiReadingsAsync(db, conversations, ct);
+        }
         await db.SaveChangesWithAuditAsync(actor, ct);
         return (await ToViewsAsync(db, [account], ct))[0];
+    }
+
+    /// <summary>
+    /// Clears what AI wrote about <paramref name="conversationIds"/>: each summary, and the readings of their emails, which
+    /// were written with the summary as context. Each is due again, to be written from the mail AI may still read. The
+    /// suggestions a person removed are kept. The caller saves.
+    /// </summary>
+    private static async Task ResetAiReadingsAsync(AppDbContext db, IReadOnlyCollection<int> conversationIds, CancellationToken ct)
+    {
+        if (conversationIds.Count == 0) return;
+        var now = DateTime.UtcNow;
+        var readings = await db.MailInsights.Where(i => (i.MailConversationId != null && conversationIds.Contains(i.MailConversationId.Value))
+                || (i.MailMessage != null && i.MailMessage.ConversationId != null && conversationIds.Contains(i.MailMessage.ConversationId.Value)))
+            .ToListAsync(ct);
+        foreach (var reading in readings)
+        {
+            reading.Status = MailInsightStatus.Pending;
+            reading.Summary = null;
+            reading.ResultJson = null;
+            reading.InputHash = null;
+            reading.Error = null;
+            reading.Attempts = 0;
+            reading.NextAttemptAt = now;
+            reading.UpdatedAt = now;
+        }
     }
 
     public async Task<MailAccountDeletion> DeleteAccountAsync(int accountId, string? actor, CancellationToken ct = default)
@@ -173,13 +211,20 @@ public sealed class MailAccountService(IDbContextFactory<AppDbContext> dbFactory
             await db.MailMessages.Where(m => orphanIds.Contains(m.Id)).ExecuteDeleteAsync(ct);
         await db.MailMessageSources.Where(s => s.MailAccountId == accountId).ExecuteDeleteAsync(ct);
         await db.MailAccounts.Where(a => a.Id == accountId).ExecuteDeleteAsync(ct);
+        var leftConversations = new List<int>();
         foreach (var conversationId in orphans.Select(o => o.ConversationId).OfType<int>().Distinct())
         {
             if (await db.MailMessages.AnyAsync(m => m.ConversationId == conversationId, ct))
+            {
                 await MailImportService.RefreshConversationAsync(db, conversationId, ct);
+                leftConversations.Add(conversationId);
+            }
             else
                 await db.MailConversations.Where(c => c.Id == conversationId).ExecuteDeleteAsync(ct);
         }
+        // A conversation that keeps other mail keeps nothing AI wrote from the emails that went with this account.
+        await ResetAiReadingsAsync(db, leftConversations, ct);
+        await db.SaveChangesWithAuditAsync(actor, ct);
         await transaction.CommitAsync(ct);
 
         // The files go under the write lock too, and only when no stored email has the same content: an import
@@ -376,7 +421,8 @@ public sealed class MailAccountService(IDbContextFactory<AppDbContext> dbFactory
             counts.GetValueOrDefault(a.Id),
             projects.Where(p => p.MailAccountId == a.Id).Select(p => p.ProjectId).Order().ToList(),
             a.CreatedAt,
-            a.UpdatedAt)).ToList();
+            a.UpdatedAt,
+            a.AiReadingEnabled)).ToList();
     }
 
     private static async Task<List<ProjectMailBindingView>> ToBindingViewsAsync(AppDbContext db, IReadOnlyList<ProjectMailAccount> bindings,

@@ -27,8 +27,18 @@ public static class MailSchema
             "LastSyncedAtUtc" TEXT NULL,
             "LastSyncError" TEXT NULL,
             "LastSyncSummary" TEXT NULL,
+            "AiReadingEnabled" INTEGER NOT NULL DEFAULT (1),
             "CreatedAt" TEXT NOT NULL,
             "UpdatedAt" TEXT NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS "MailAiPrompts" (
+            "Id" INTEGER NOT NULL CONSTRAINT "PK_MailAiPrompts" PRIMARY KEY AUTOINCREMENT,
+            "Version" INTEGER NOT NULL,
+            "Text" TEXT NOT NULL,
+            "Actor" TEXT NULL,
+            "CreatedAt" TEXT NOT NULL
         )
         """,
         """
@@ -106,6 +116,27 @@ public static class MailSchema
         )
         """,
         """
+        CREATE TABLE IF NOT EXISTS "MailInsights" (
+            "Id" INTEGER NOT NULL CONSTRAINT "PK_MailInsights" PRIMARY KEY AUTOINCREMENT,
+            "MailMessageId" INTEGER NULL,
+            "MailConversationId" INTEGER NULL,
+            "Status" INTEGER NOT NULL,
+            "PromptVersion" INTEGER NOT NULL,
+            "Model" TEXT NULL,
+            "InputHash" TEXT NULL,
+            "ResultJson" TEXT NULL,
+            "Summary" TEXT NULL,
+            "Error" TEXT NULL,
+            "Attempts" INTEGER NOT NULL,
+            "NextAttemptAt" TEXT NULL,
+            "CreatedAt" TEXT NOT NULL,
+            "UpdatedAt" TEXT NOT NULL,
+            "DismissedSuggestions" TEXT NULL,
+            CONSTRAINT "FK_MailInsights_MailConversations_MailConversationId" FOREIGN KEY ("MailConversationId") REFERENCES "MailConversations" ("Id") ON DELETE CASCADE,
+            CONSTRAINT "FK_MailInsights_MailMessages_MailMessageId" FOREIGN KEY ("MailMessageId") REFERENCES "MailMessages" ("Id") ON DELETE CASCADE
+        )
+        """,
+        """
         CREATE TABLE IF NOT EXISTS "MailMessageSources" (
             "Id" INTEGER NOT NULL CONSTRAINT "PK_MailMessageSources" PRIMARY KEY AUTOINCREMENT,
             "MailMessageId" INTEGER NOT NULL,
@@ -145,6 +176,9 @@ public static class MailSchema
         CREATE UNIQUE INDEX IF NOT EXISTS "IX_MailAccounts_Address" ON "MailAccounts" ("Address")
         """,
         """
+        CREATE UNIQUE INDEX IF NOT EXISTS "IX_MailAiPrompts_Version" ON "MailAiPrompts" ("Version")
+        """,
+        """
         CREATE INDEX IF NOT EXISTS "IX_MailAttachments_MailMessageId" ON "MailAttachments" ("MailMessageId")
         """,
         """
@@ -152,6 +186,15 @@ public static class MailSchema
         """,
         """
         CREATE INDEX IF NOT EXISTS "IX_MailConversations_SubjectKey" ON "MailConversations" ("SubjectKey")
+        """,
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS "IX_MailInsights_MailConversationId" ON "MailInsights" ("MailConversationId") WHERE "MailConversationId" IS NOT NULL
+        """,
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS "IX_MailInsights_MailMessageId" ON "MailInsights" ("MailMessageId") WHERE "MailMessageId" IS NOT NULL
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS "IX_MailInsights_Status_NextAttemptAt" ON "MailInsights" ("Status", "NextAttemptAt")
         """,
         """
         CREATE INDEX IF NOT EXISTS "IX_MailLinks_FeatureId" ON "MailLinks" ("FeatureId")
@@ -233,6 +276,37 @@ public static class MailSchema
             command.CommandText = sql;
             command.ExecuteNonQuery();
         }
+        // Columns added after a table first shipped (KF-40), for databases made by an earlier build.
+        foreach (var (table, column, definition) in AddedColumns)
+            EnsureColumn(connection, transaction, table, column, definition);
         transaction.Commit();
+    }
+
+    /// <summary>Columns added to an existing mail table, with the same definition as the EF DDL above.</summary>
+    internal static readonly (string Table, string Column, string Definition)[] AddedColumns =
+    [
+        ("MailAccounts", "AiReadingEnabled", "INTEGER NOT NULL DEFAULT (1)"),
+        ("MailInsights", "DismissedSuggestions", "TEXT NULL"),
+    ];
+
+    private static void EnsureColumn(DbConnection connection, DbTransaction transaction, string table, string column, string definition)
+    {
+        using var check = connection.CreateCommand();
+        check.Transaction = transaction;
+        check.CommandText = "SELECT COUNT(*) FROM pragma_table_info($table) WHERE name = $column";
+        var tableParameter = check.CreateParameter();
+        tableParameter.ParameterName = "$table";
+        tableParameter.Value = table;
+        check.Parameters.Add(tableParameter);
+        var columnParameter = check.CreateParameter();
+        columnParameter.ParameterName = "$column";
+        columnParameter.Value = column;
+        check.Parameters.Add(columnParameter);
+        if (Convert.ToInt64(check.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture) > 0) return;
+        using var alter = connection.CreateCommand();
+        alter.Transaction = transaction;
+        // Table, column and definition come from the fixed list above, never from input.
+        alter.CommandText = $"ALTER TABLE \"{table}\" ADD COLUMN \"{column}\" {definition}";
+        alter.ExecuteNonQuery();
     }
 }

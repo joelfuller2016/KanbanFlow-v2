@@ -93,8 +93,15 @@ builder.Services.AddMailServices(
         new DirectoryInfo(Path.Combine(mailDataDirectory, "mail-keys")),
         protection => protection.SetApplicationName("KanbanFlow.Mail"))),
     GoogleMailOptions.FromEnvironment(Environment.GetEnvironmentVariable),
-    MailSyncOptions.Default with { BackgroundEnabled = builder.Configuration.GetValue<bool?>("Mail:BackgroundEnabled") ?? true });
+    MailSyncOptions.Default with { BackgroundEnabled = builder.Configuration.GetValue<bool?>("Mail:BackgroundEnabled") ?? true },
+    // KF-40: AI reading of mail through the LLM client above; Mail:AiReadingEnabled=false turns it off.
+    MailAiOptions.Default with
+    {
+        Enabled = builder.Configuration.GetValue<bool?>("Mail:AiReadingEnabled") ?? true,
+        SuggestThreshold = Math.Clamp(builder.Configuration.GetValue<double?>("Mail:AiSuggestThreshold") ?? MailAiOptions.Default.SuggestThreshold, 0, 1)
+    });
 builder.Services.AddHostedService<MailSyncHostedService>();
+builder.Services.AddHostedService<MailAiHostedService>();
 // Ideas inbox service (#180) — same single-audit-boundary rule as ITaskService.
 builder.Services.AddScoped<IIdeaService, IdeaService>();
 builder.Services.AddScoped<IIdeaWorkspaceService, IdeaWorkspaceService>();

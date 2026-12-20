@@ -23,7 +23,7 @@ disagrees with the code, the code wins — re-derive it with the commands below.
 - [Entity model](#entity-model)
 - [The write path & audit boundary](#the-write-path--audit-boundary)
 - [REST surface](#rest-surface)
-- [MCP surface (102 native / 118 wrapper)](#mcp-surface-102-native--118-wrapper)
+- [MCP surface (109 native / 125 wrapper)](#mcp-surface-109-native--125-wrapper)
 - [Project mail (KF-37)](#project-mail-kf-37)
 - [Who owns what](#who-owns-what)
 - [Running it locally](#running-it-locally)
@@ -504,9 +504,9 @@ Plus `GET /openapi.json` in `Program.cs`, which 302s to `/openapi/v1.json`.
 
 ---
 
-## MCP surface (102 native / 118 wrapper)
+## MCP surface (109 native / 125 wrapper)
 
-The current build exposes **102 native `[McpServerTool]` tools** (plus **5 `[McpServerResource]` URI templates** under `kanbanflow://`) via `POST /mcp` across `src/KanbanFlow/Mcp/`, and **118 Node stdio wrapper tools** in `scripts/mcp-server.mjs` (measured live with `tools/list`; the 24 project-mail tools are in both). Both expose `query_tasks`, `get_active_work`, `assign_task`, `get_step_context`, `approve_task_plan`, `create_project`, `update_project`, `list_requests`, `get_request_context`, `get_task_workflow`, `workflow_command`, and the 24 Idea/Project Workspace tools. See the [readiness guide](TASK-READINESS.md), [workflow contract](request-workflow.md#mcp-and-rest-reference), and [workspace guide](idea-workspaces.md).
+The current build exposes **109 native `[McpServerTool]` tools** (plus **5 `[McpServerResource]` URI templates** under `kanbanflow://`) via `POST /mcp` across `src/KanbanFlow/Mcp/`, and **125 Node stdio wrapper tools** in `scripts/mcp-server.mjs` (measured live with `tools/list`; the 31 project-mail tools are in both). Both expose `query_tasks`, `get_active_work`, `assign_task`, `get_step_context`, `approve_task_plan`, `create_project`, `update_project`, `list_requests`, `get_request_context`, `get_task_workflow`, `workflow_command`, and the 24 Idea/Project Workspace tools. See the [readiness guide](TASK-READINESS.md), [workflow contract](request-workflow.md#mcp-and-rest-reference), and [workspace guide](idea-workspaces.md).
 
 Two MCP servers ship, and while major gaps have closed, leaf-entity parity gaps remain (tracked in [#231](https://github.com/joelfuller2016/KanbanFlow-v2/issues/231)):
 
@@ -655,7 +655,29 @@ Projects read email accounts. Each email is kept once, as its own record, with t
   - `GET /api/projects/{id}/mail/timeline` and `GET /api/projects/{id}/mail/participants`
   - `GET|POST /api/projects/{id}/mail/links`, `POST /api/projects/{id}/mail/links/reject` and `DELETE /api/projects/{id}/mail/links/{linkId}`
   - `GET /api/tasks/{taskId}/mail?limit=&cursor=`: the task's emails, newest first, as a page with `total` and `nextCursor` (MCP `list_task_mail` likewise)
-- **MCP:** `MailMcpTools` holds 24 tools, all in the stdio wrapper too. `scripts/mail-tools.mjs` mirrors the native schemas, and the wrapper forwards those calls to `POST /mcp`. Connecting Gmail stays a browser sign-in; `get_mail_account` returns its path.
+- **AI reading (KF-40):** `MailAiService` uses `ILlmClient`; the result is checked against a schema with one repair retry.
+  - `MailInsights` keeps one row per email or conversation: status, prompt version, model, input hash, the normalized JSON result, the summary, the error, attempts and the next attempt.
+  - `MailAiPrompts` holds versioned instructions; version 1 is `MailAiService.DefaultPrompt`.
+  - `MailAccounts.AiReadingEnabled` is added to existing databases by `MailSchema.AddedColumns`.
+  - **What gets read:**
+    - `MailAiHostedService` reads 10 waiting emails every 30 seconds, newest first.
+    - Notifications and switched-off accounts are skipped.
+    - Mail from the last 30 days is read again when the instructions version changes.
+    - A reply that fails its check waits 10, then 20 minutes; after the third failure the email waits for new instructions or **Read again**. An email the provider refuses (HTTP 400, 413 or 422, such as a prompt over the model's context) counts the same way, and the pass goes on to the next email. A provider that cannot serve requests (unreachable, timed out, rate limited, a 5xx, or refusing the key or the model; `LlmResult.ProviderUnavailable`) uses up no attempt: the email is due again at once, and the job pauses five minutes.
+    - A read of an email only AI-off accounts hold is refused, by hand too; only the projects of AI-on accounts are offered (`MailAiService.CandidatesAsync`). Switching an account off, or deleting it, clears and re-queues the summaries of the conversations its mail is in (or leaves), and the readings of their emails, which had those summaries as context. An answer whose input changed while the model wrote it (an account switched off, an email came, the projects offered changed) is dropped, checked in the transaction that would save it: a reading is not stored and suggests nothing, and a summary is due again from the input as it now is.
+    - An email that cannot be read when its turn comes (its account switched off since the pass chose it, or it was removed) counts as failed, and the pass goes on. A re-read that fails keeps the reading before it, which the reader shows under the error and summaries still use.
+    - Removing a link AI suggested records it on the email's reading (`MailInsights.DismissedSuggestions`, added by `MailSchema.AddedColumns`), so a later reading never suggests it again.
+    - Each email a pass reads queues its conversation's summary right away (`PostponeSummariesAsync`), so a pass that stops early leaves it due. Summaries and errors are stored whole; a conversation summary over 2000 characters fails the check and is asked for again.
+    - Conversation summaries a pass could not write because the provider went down wait for the next pass. A summary's attempts start again when its input changes (a new email, or a new reading of one).
+  - **Suggestions:** those of `Mail:AiSuggestThreshold` (0.6) or more become `MailLinks` rows with Suggested state and source `Ai` (actor `KanbanFlow AI`), through `IMailLinkService.SuggestLinkAsync`, which checks for a person's decision in the same transaction as the write. Skipped targets:
+    - a user link, a verified link or a rejection on the same target;
+    - project suggestions for mail a rule already verified.
+  - **Config:** `Mail:AiReadingEnabled` turns it off: then no email reaches the model, by hand, in a summary or in the background, and the reader says so.
+  - **REST:**
+    - `GET /api/mail/ai/settings`, `GET|PUT /api/mail/ai/prompt` and `POST /api/mail/ai/run`
+    - `GET|POST /api/mail/messages/{id}/insight` and `GET|POST /api/mail/conversations/{id}/insight`
+    - `PUT /api/mail/accounts/{id}` takes `aiReadingEnabled`.
+- **MCP:** `MailMcpTools` holds 31 tools, all in the stdio wrapper too. `scripts/mail-tools.mjs` mirrors the native schemas, and the wrapper forwards those calls to `POST /mcp`. Connecting Gmail stays a browser sign-in; `get_mail_account` returns its path.
 
 ## Who owns what
 

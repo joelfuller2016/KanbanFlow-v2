@@ -33,6 +33,14 @@ public interface IMailLinkService
     Task<MailLinkView> SetLinkAsync(int projectId, MailLinkInput input, string? actor, CancellationToken ct = default);
 
     /// <summary>
+    /// Saves a link as <see cref="SetLinkAsync"/> does, unless a person has already decided about the email
+    /// in the project: it or its conversation is marked "not this project", or the same link (same task, or
+    /// none) was made or verified by a person. The check and the write share one transaction, so a decision
+    /// made while AI read the email always stands. Returns null when nothing was saved.
+    /// </summary>
+    Task<MailLinkView?> SuggestLinkAsync(int projectId, MailLinkInput input, string? actor, CancellationToken ct = default);
+
+    /// <summary>
     /// Changes one link between Verified and Suggested and nothing else: its email or conversation, task,
     /// feature, source, confidence and evidence stay as they are.
     /// </summary>
@@ -60,7 +68,13 @@ public interface IMailLinkService
 /// <summary>Email links (KF-38). Every change goes through the audited save boundary, so it shows in the project and task history.</summary>
 public sealed class MailLinkService(IDbContextFactory<AppDbContext> dbFactory, TimeProvider time) : IMailLinkService
 {
-    public async Task<MailLinkView> SetLinkAsync(int projectId, MailLinkInput input, string? actor, CancellationToken ct = default)
+    public async Task<MailLinkView> SetLinkAsync(int projectId, MailLinkInput input, string? actor, CancellationToken ct = default) =>
+        (await SaveLinkAsync(projectId, input, actor, keepDecisions: false, ct))!;
+
+    public Task<MailLinkView?> SuggestLinkAsync(int projectId, MailLinkInput input, string? actor, CancellationToken ct = default) =>
+        SaveLinkAsync(projectId, input, actor, keepDecisions: true, ct);
+
+    private async Task<MailLinkView?> SaveLinkAsync(int projectId, MailLinkInput input, string? actor, bool keepDecisions, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(input);
         var state = ParseState(input.State);
@@ -86,6 +100,7 @@ public sealed class MailLinkService(IDbContextFactory<AppDbContext> dbFactory, T
         // The write transaction comes before the lookup, so two requests linking the same email at once update
         // one link instead of each adding its own.
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        if (keepDecisions && await HasDecisionAsync(db, projectId, input, ct)) return null;
         if (!overridesRejection && await IsRejectedAsync(db, projectId, input.MessageId, input.ConversationId, ct))
             throw new ValidationException((input.MessageId is int rejected ? $"Email {rejected} or its conversation is" : $"Conversation {input.ConversationId} is")
                 + " marked not this project's mail, and only a verified link, or one a person makes, changes that.");
@@ -161,6 +176,14 @@ public sealed class MailLinkService(IDbContextFactory<AppDbContext> dbFactory, T
         var link = await db.MailLinks.FirstOrDefaultAsync(l => l.Id == linkId && l.ProjectId == projectId, ct)
             ?? throw new MailLinkNotFoundException(projectId, linkId);
         db.MailLinks.Remove(link);
+        if (link is { Source: MailLinkSource.Ai, State: MailLinkState.Suggested, MailMessageId: int messageId }
+            && await db.MailInsights.FirstOrDefaultAsync(i => i.MailMessageId == messageId, ct) is { } reading)
+        {
+            // A person removed what AI suggested: a later reading of the email never suggests it again (HasDecisionAsync).
+            var key = MailInsight.DismissalKey(projectId, link.TaskItemId);
+            if (reading.DismissedSuggestions?.Contains(key, StringComparison.Ordinal) != true)
+                reading.DismissedSuggestions = (reading.DismissedSuggestions ?? "").TrimEnd('|') + key;
+        }
         await db.SaveChangesWithAuditAsync(actor, ct);
     }
 
@@ -232,6 +255,30 @@ public sealed class MailLinkService(IDbContextFactory<AppDbContext> dbFactory, T
         return await db.MailLinks.AnyAsync(l => l.ProjectId == projectId && l.State == MailLinkState.Rejected
             && ((messageId != null && l.MailMessageId == messageId)
                 || (conversation != null && l.MailMessageId == null && l.MailConversationId == conversation)), ct);
+    }
+
+    /// <summary>
+    /// A person's decision that a suggestion never overrides: the email, or its conversation, marked "not this
+    /// project", a link to the same task (or to the project itself) that a person made or verified, or the same
+    /// suggestion removed from the email before.
+    /// </summary>
+    private static async Task<bool> HasDecisionAsync(AppDbContext db, int projectId, MailLinkInput input, CancellationToken ct)
+    {
+        var messageId = input.MessageId;
+        var taskId = input.TaskId;
+        if (messageId is int id)
+        {
+            var dismissed = MailInsight.DismissalKey(projectId, taskId);
+            if (await db.MailInsights.AnyAsync(i => i.MailMessageId == id && i.DismissedSuggestions != null && i.DismissedSuggestions.Contains(dismissed), ct))
+                return true;
+        }
+        var conversationId = messageId is int message
+            ? await db.MailMessages.Where(m => m.Id == message).Select(m => m.ConversationId).FirstOrDefaultAsync(ct)
+            : input.ConversationId;
+        return await db.MailLinks.AnyAsync(l => l.ProjectId == projectId
+            && ((messageId != null && l.MailMessageId == messageId) || (conversationId != null && l.MailConversationId == conversationId))
+            && (l.State == MailLinkState.Rejected
+                || (l.TaskItemId == taskId && (l.Source == MailLinkSource.User || l.State == MailLinkState.Verified))), ct);
     }
 
     /// <summary>
