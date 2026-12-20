@@ -226,6 +226,24 @@ public sealed class MailAccountAndQueryTests
     }
 
     [Fact]
+    public async Task DeletingAProject_RecordsTheRemovalOfItsAccountBindings_AndKeepsTheAccount()
+    {
+        using var kit = new MailTestKit();
+        var project = await kit.CreateProjectAsync();
+        var account = await kit.CreateAccountAsync("projects@example.com");
+        await kit.AddBindingAsync(project, account);
+
+        await new TaskService(kit.Db).DeleteProjectAsync(project, "test-deleter");
+
+        await using var db = kit.Db.CreateDbContext();
+        var removed = Assert.Single(await db.ActivityEvents.Where(a => a.EventType == "ProjectMailAccountDeleted").ToListAsync());
+        Assert.Equal(project, removed.ProjectId);
+        Assert.Equal("test-deleter", removed.Actor);
+        Assert.False(await db.ProjectMailAccounts.AnyAsync());
+        Assert.True(await db.MailAccounts.AnyAsync(a => a.Id == account));
+    }
+
+    [Fact]
     public async Task ProjectMail_AppliesEachBindingsStartDateLabelsAndParticipants()
     {
         using var kit = new MailTestKit();
