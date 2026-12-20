@@ -54,6 +54,25 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
 
 ## Entries (newest first)
 
+- 2026-12-20 05:40Z — **Owner decisions after the second review of KF-44 #661 and KF-45 #662: all four findings fixed, and the two older issues filed as cards. The gates, Codex and a browser retest are clean.**
+  - **Owner's choices:** fix all four findings as new commits and rerun the gates and the browser test, with no merge and no deploy. File the two older issues as cards.
+  - **#661** (head `d5e5e42200fdedc4356d5a7f61ec2ce4826dbb6c`):
+    - `d212d8f` gives the startup link's audit rows their own event type, `ProjectOrganizationLinked`, and keeps them out of Home's last activity. A new test fails without it.
+    - `d5e5e42` changes Home's "Unassigned" to "No organization".
+    - Gates: `scripts/verify.ps1` 2467/2467 with 0 warnings, script tests 412/412, `npm run test:ui` 68/68. Codex's code and security reviews are clean.
+  - **#662** (head `7c28d3104fc67b50b478a917340868a21cf79840`):
+    - `9c0bc98` removes the table's stray scrollbar, names the organization a duplicate clashes with (no id), and clears a stale add error.
+    - `35e8638` merges #661.
+    - `7c28d31` corrects the scrollbar test to check whether the box can scroll; it fails without the fix.
+    - Gates: `scripts/verify.ps1` 2468/2468 at `35e8638`; script tests 412/412 and `npm run test:ui` 69/69 at `7c28d31`. Codex's code and security reviews are clean.
+  - **Browser retest:** the preview was republished at `7c28d31` on the same copy of the live board.
+    - All four fixes were confirmed by hand, and the startup patch wrote no rows on the copy.
+    - The test data was removed and the copy matches its starting state. Live is untouched.
+  - **Cards:** KF-49 (#975) covers focus after Home's project dialog closes; KF-50 (#976) covers trailing punctuation in linked URLs. Results are in comment #3641 (card #966) and comment #3642 (card #969).
+  - **Next:**
+    - The owner merges #661, then #662. #662's base then moves to master, and it takes master in a merge commit.
+    - The deploy, on the owner's yes, then the approved mapping.
+    - The preview stays up until the owner is done with it.
 - 2026-12-20 05:33Z — Owner asked for another review of the KF-37 to KF-43 stack (#654 to #660), with the hands-on UI test done here rather than left to him. No code changed in this round; the fixes wait for his decision.
   - **Codex:** `@codex review` on all seven PRs at 05:05Z.
     - No new findings on #654 (761d28c), #657 (b789eef) or #659 (bdab9ca).
