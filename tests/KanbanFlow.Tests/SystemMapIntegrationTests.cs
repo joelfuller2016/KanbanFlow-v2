@@ -86,6 +86,16 @@ public sealed class SystemMapIntegrationTests
         Assert.Equal("https://systemmap.example.test", SystemMapSourceHelper.ResolveBrowserStudioUrl(null, config));
         Assert.Equal("http://127.0.0.1:5131", SystemMapSourceHelper.ResolveBrowserStudioUrl("http://127.0.0.1:5131/", config));
 
+        // A project URL that only repeats the server's configured URL still sends the browser to the public URL.
+        Assert.Equal("https://systemmap.example.test", SystemMapSourceHelper.ResolveBrowserStudioUrl("http://127.0.0.1:5199/", config));
+
+        // Linking a system found at either configured address stores no project URL, so the configured
+        // server and browser addresses both keep applying. Any other address becomes the project's own.
+        Assert.Null(SystemMapSourceHelper.ProjectStudioUrlForLink("http://127.0.0.1:5199", config));
+        Assert.Null(SystemMapSourceHelper.ProjectStudioUrlForLink("https://SYSTEMMAP.example.test", config));
+        Assert.Equal("http://127.0.0.1:5131", SystemMapSourceHelper.ProjectStudioUrlForLink("http://127.0.0.1:5131", config));
+        Assert.Equal("http://127.0.0.1:5199",
+            SystemMapSourceHelper.ProjectStudioUrlForLink("http://127.0.0.1:5199", new ConfigurationBuilder().Build()));
 
         var openUri = SystemMapSourceHelper.BuildStudioOpenUri("http://127.0.0.1:5131/", "demo-sys", "overview", "api-svc");
         Assert.Equal("http://127.0.0.1:5131/#/demo-sys/overview?node=api-svc", openUri.ToString());

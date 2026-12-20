@@ -349,21 +349,44 @@ public static partial class SystemMapSourceHelper
 
     public static string? ResolveBrowserStudioUrl(string? projectStudioUrl, IConfiguration? config)
     {
+        var configuredPublic = ConfiguredPublicStudioUrl(config);
         if (TryNormalizeStudioUrl(projectStudioUrl, out var normalizedProjectUrl, out _)
             && !string.IsNullOrWhiteSpace(normalizedProjectUrl))
         {
+            // A project URL that only repeats the server's configured Studio URL names the address
+            // the server uses; the browser reaches that same Studio through the public URL.
+            if (configuredPublic is not null
+                && SameStudioUrl(normalizedProjectUrl, ResolveEffectiveStudioUrl(null, config)))
+            {
+                return configuredPublic;
+            }
             return normalizedProjectUrl;
         }
 
-        var publicOverride = config?["KANBANFLOW_SYSTEM_MAP_PUBLIC_URL"];
-        if (TryNormalizeStudioUrl(publicOverride, out var normalizedPublic, out _)
-            && !string.IsNullOrWhiteSpace(normalizedPublic))
-        {
-            return normalizedPublic;
-        }
-
-        return ResolveEffectiveStudioUrl(projectStudioUrl, config);
+        return configuredPublic ?? ResolveEffectiveStudioUrl(projectStudioUrl, config);
     }
+
+    /// <summary>
+    /// The Studio URL to store on a project linked to a system found at <paramref name="normalizedUrl"/>.
+    /// A URL that matches the configured server URL or the configured public URL is stored as null,
+    /// so the configured pair keeps applying. Storing it would make that one URL serve both the
+    /// server's fetches and the browser's frame, which breaks a deployment that needs two addresses.
+    /// </summary>
+    public static string? ProjectStudioUrlForLink(string? normalizedUrl, IConfiguration? config) =>
+        SameStudioUrl(normalizedUrl, ResolveEffectiveStudioUrl(null, config))
+            || SameStudioUrl(normalizedUrl, ConfiguredPublicStudioUrl(config))
+            ? null
+            : normalizedUrl;
+
+    private static string? ConfiguredPublicStudioUrl(IConfiguration? config) =>
+        TryNormalizeStudioUrl(config?["KANBANFLOW_SYSTEM_MAP_PUBLIC_URL"], out var normalized, out _)
+            && !string.IsNullOrWhiteSpace(normalized)
+            ? normalized
+            : null;
+
+    private static bool SameStudioUrl(string? a, string? b) =>
+        !string.IsNullOrWhiteSpace(a) && !string.IsNullOrWhiteSpace(b)
+        && string.Equals(a.TrimEnd('/'), b.TrimEnd('/'), StringComparison.OrdinalIgnoreCase);
 
     public static Uri BuildStudioBundleUri(string studioBaseUrl, string slug)
         => new($"{studioBaseUrl.TrimEnd('/')}/api/systems/{Uri.EscapeDataString(slug.Trim())}/bundle", UriKind.Absolute);

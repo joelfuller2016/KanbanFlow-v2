@@ -1939,7 +1939,7 @@ else
             await using var db = await DbFactory.CreateDbContextAsync(_cts.Token);
             var entity = await db.Projects.FirstOrDefaultAsync(p => p.Id == project.Id, _cts.Token);
             if (entity is null) return;
-            entity.SystemMapStudioUrl = normalizedUrl;
+            entity.SystemMapStudioUrl = SystemMapSourceHelper.ProjectStudioUrlForLink(normalizedUrl, Configuration);
             entity.SystemMapSlug = normalizedSlug;
             entity.UpdatedAt = DateTime.UtcNow;
             await db.SaveChangesWithAuditAsync("User", _cts.Token);

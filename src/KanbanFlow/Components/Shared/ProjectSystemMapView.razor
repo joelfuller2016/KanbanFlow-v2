@@ -253,7 +253,8 @@
             observedProjectId = Project.Id;
             discoveredSystems = [];
             discoverError = null;
-            discoverUrlInput ??= EffectiveStudioUrl ?? SystemMapSourceHelper.ResolveEffectiveStudioUrl(null, Configuration);
+            // Discovery runs on the server, so it starts from the address the server uses.
+            discoverUrlInput ??= SystemMapSourceHelper.ResolveEffectiveStudioUrl(Project.SystemMapStudioUrl, Configuration);
         }
 
         if (!string.Equals(observedInitialView, InitialViewSlug, StringComparison.Ordinal)
