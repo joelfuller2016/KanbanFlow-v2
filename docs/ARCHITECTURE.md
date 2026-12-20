@@ -629,9 +629,9 @@ Projects read email accounts: Gmail, Microsoft 365 (and Outlook.com) and IMAP. E
     - The same email under a second id (a note to self in Inbox and Sent Items) is stored once, and each Outlook copy is a `MailMessageSources` row of it with its own labels (`IMailImportService.AddSourceCopyAsync`, nothing downloaded), so each copy's categories follow Outlook. An account's email count counts emails, not copies.
   - `MicrosoftGraphClient` makes only GET calls, and follows only links on `graph.microsoft.com`. `GraphRequestPolicy` paces them and honors `Retry-After` on 429 and 503.
   - Sign-in: `MicrosoftConnectionService` and `MicrosoftOAuthClient` run the identity platform's v2.0 authorization-code flow with PKCE (S256) over plain HTTP calls, like Google's.
-    - Scopes: `Mail.Read`, `offline_access`, and `openid profile email`.
+    - Scopes: `Mail.Read`, `offline_access`, `User.Read`, and `openid profile email`.
     - It is configured by `KANBANFLOW_MICROSOFT_CLIENT_ID`, `KANBANFLOW_MICROSOFT_CLIENT_SECRET`, `KANBANFLOW_MICROSOFT_TENANT` (default `common`) and `KANBANFLOW_PUBLIC_URL`. The redirect must be HTTPS except on `localhost` and `127.0.0.1`.
-    - The PKCE verifier travels in the protected `state`. The sign-in is kept only if it grants Mail.Read and the ID token's `email` or `preferred_username` is the account's address.
+    - The PKCE verifier travels in the protected `state`. The sign-in is kept only if it grants Mail.Read and one of the account's addresses (its address or an own address) is the ID token's `email` or `preferred_username`, or the mailbox's `mail`, `userPrincipalName` or an SMTP proxy address read from `/me`.
     - Microsoft rotates refresh tokens; the newest is saved unless the account was disconnected meanwhile.
 - **IMAP (KF-43)**
   - `ImapSyncProvider` reads INBOX and the special-use Sent folder (else a usual name) newest first, after job-email-tracker's `ImapScanner`. Each folder's UIDVALIDITY and last UID are the cursor; a new UIDVALIDITY lists the folder again.

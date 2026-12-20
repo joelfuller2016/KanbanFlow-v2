@@ -51,6 +51,17 @@ public sealed class MicrosoftConnectionService(
     }
 
     /// <summary>Exchanges the code, checks the grant and the mailbox, and saves the sign-in.</summary>
+    /// <summary>
+    /// The mailbox signed in is this account's: one of the account's addresses (its address, or an own address) is the
+    /// ID token's email or user name, or the mailbox's primary address, user principal name or one of its SMTP aliases.
+    /// </summary>
+    internal static bool SignInMatches(MailAccount account, MicrosoftSignIn? signIn, IReadOnlyList<string>? mailbox)
+    {
+        var own = MailAddressing.OwnAddresses(account);
+        return new[] { signIn?.Email, signIn?.PreferredUsername }.Concat(mailbox ?? [])
+            .Any(address => !string.IsNullOrWhiteSpace(address) && own.Contains(address.Trim()));
+    }
+
     public async Task CompleteAsync(MailOAuthState state, string code, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(state);
@@ -69,9 +80,11 @@ public sealed class MicrosoftConnectionService(
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var account = await db.MailAccounts.FirstOrDefaultAsync(a => a.Id == state.AccountId, ct)
             ?? throw new MailAccountNotFoundException(state.AccountId);
-        if (signIn is null || !signIn.Matches(account.Address))
-            throw new MailSyncException($"You signed in as {signIn?.Display ?? "an unknown account"}, but this account is {account.Address}. Connect again with {account.Address}.");
+        var mailbox = await oauth.ReadMailboxAddressesAsync(tokens.AccessToken, ct);
+        if (!SignInMatches(account, signIn, mailbox))
+            throw new MailSyncException($"You signed in as {signIn?.Display ?? mailbox?.FirstOrDefault() ?? "an unknown account"}, but this account is {account.Address}. Connect again with {account.Address}.");
 
+        await MailSyncKit.EnsureProviderChangeAllowedAsync(db, account, MailProvider.Microsoft365, ct);
         var before = MailAccountAudit.Snapshot(account);
         var now = time.GetUtcNow().UtcDateTime;
         account.ProtectedCredential = protector.ProtectCredential(new StoredMailCredential(tokens.RefreshToken, tokens.Scope, now));

@@ -19,11 +19,14 @@ public sealed partial record MicrosoftMailOptions(string? ClientId, string? Clie
     /// <summary>Delegated read-only mail access: KanbanFlow never sends, moves, flags or marks mail.</summary>
     public const string MailReadScope = "https://graph.microsoft.com/Mail.Read";
 
+    /// <summary>Reads the signed-in mailbox's own addresses (<c>/me</c>), to check it is the account's mailbox.</summary>
+    public const string UserReadScope = "https://graph.microsoft.com/User.Read";
+
     /// <summary>
     /// What a sign-in asks for. <c>offline_access</c> returns the refresh token sync needs between
-    /// visits; <c>openid profile email</c> only name the signed-in mailbox, which must match the account.
+    /// visits; <c>openid profile email</c> and <c>User.Read</c> only name the signed-in mailbox, which must match the account.
     /// </summary>
-    public const string Scopes = "openid profile email offline_access " + MailReadScope;
+    public const string Scopes = "openid profile email offline_access " + MailReadScope + " " + UserReadScope;
 
     public const string HttpClientName = "KanbanFlow.Microsoft";
     public static readonly Uri GraphApiBase = new("https://graph.microsoft.com/v1.0/me/");

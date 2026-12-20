@@ -32,6 +32,7 @@ public sealed class ImapConnectionService(
         {
             var account = await db.MailAccounts.FirstOrDefaultAsync(a => a.Id == accountId, ct)
                 ?? throw new MailAccountNotFoundException(accountId);
+            await MailSyncKit.EnsureProviderChangeAllowedAsync(db, account, MailProvider.Imap, ct);
             var current = account.Provider == MailProvider.Imap ? ImapConnectionSettings.Read(account.ProviderSettings) : null;
             var basis = current ?? (ImapProviderPreset.ForAddress(account.Address) is { } preset
                 ? new ImapConnectionSettings(preset.Host, preset.Port, preset.UseSsl, account.Address)

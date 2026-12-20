@@ -264,6 +264,7 @@ A project keeps its own copy of its email (KF-37, KF-43). Open **Project Setting
   - A project can read several email accounts, and one account can serve several projects.
   - Add an account by its mailbox address. Choose **Gmail or Google Workspace**, **Microsoft 365 or Outlook.com**, or **Other mail server (IMAP)** to sync it, or **Import only** for mail you bring in as files.
   - **Your other addresses** are the owner's aliases. Mail sent from any of them counts as sent (Outbound).
+  - An address that is already an account keeps that account's provider, and the form says so. An **Import only** account can start syncing later: use **Connect Google**, **Connect Microsoft** or **Connect IMAP** on its row, and its imported mail stays. An account that already holds mail synced from one provider is not switched to another: remove it and add it again instead.
 - **Which mail belongs to the project.** Each account's binding to the project has optional filters:
   - **Start date:** only mail sent on or after it. Sync downloads nothing older, Sync now included, even when the binding's background sync is off.
   - **Labels or folders:** only mail carrying one of them.
@@ -275,7 +276,7 @@ A project keeps its own copy of its email (KF-37, KF-43). Open **Project Setting
   - Use a published OAuth client: a client left in Testing gets sign-ins that expire after 7 days. A Google Workspace domain may have to allow the app before its users can connect.
   - When Google later refuses the saved sign-in (revoked or expired), the sync result says so: select **Reconnect Google** and sign in again.
 - **Connecting Microsoft 365 or Outlook.com**
-  - Select **Connect Microsoft** and sign in with that mailbox. KanbanFlow asks for read access to mail (`Mail.Read`) and `offline_access`, which keeps the sign-in between visits, plus `openid profile email`, which only name the mailbox you signed in with. The sign-in is kept only if that mailbox is the account's address.
+  - Select **Connect Microsoft** and sign in with that mailbox. KanbanFlow asks for read access to mail (`Mail.Read`) and `offline_access`, which keeps the sign-in between visits, plus `openid profile email` and `User.Read`, which only name the mailbox you signed in with. The sign-in is kept only if that mailbox is the account's: its address, user name or one of its aliases matches the account's address or one of its own addresses.
   - The server needs an app registration in Microsoft Entra. Set `KANBANFLOW_MICROSOFT_CLIENT_ID` and `KANBANFLOW_MICROSOFT_CLIENT_SECRET`, and `KANBANFLOW_MICROSOFT_TENANT` if needed (default `common`: work, school and personal accounts; or `organizations`, `consumers`, or one tenant's id or domain), then restart.
   - Register `<KanbanFlow address>/api/mail/oauth/microsoft/callback` as a **Web** redirect URI. Microsoft accepts it only over HTTPS, except on `localhost` and `127.0.0.1`, so set `KANBANFLOW_PUBLIC_URL` to the `https://` address people open. Otherwise **Connect Microsoft** says what to set.
   - An organization may have to allow the app before its users can connect.
@@ -287,6 +288,7 @@ A project keeps its own copy of its email (KF-37, KF-43). Open **Project Setting
   - Outlook.com and Microsoft 365 no longer accept passwords over IMAP: use **Microsoft 365 or Outlook.com** for them.
 - **Sync**
   - **Sync now** downloads the mailbox and downloads only what is missing.
+    - One email the provider refuses or gives no content for, or that cannot be read, is counted in the sync result as could not be read and skipped. The sync goes on past it. A refused sign-in, a lost connection or an outage still stops the sync, and the next one tries again.
     - Gmail: the first sync lists all mail except drafts and spam; later syncs read Gmail's change history.
     - Microsoft 365 and IMAP: sync reads the Inbox and the Sent folder. Mail kept only in other folders, such as an archive, is not read. Later syncs read only what changed: Microsoft Graph's delta of each folder, or the IMAP messages with a higher UID. If the server renumbers a folder (a new UIDVALIDITY), the folder is listed again and nothing is stored twice.
   - The background schedule checks connected accounts every 15 minutes, and again after 15 seconds while new mail keeps arriving. Set `Mail:BackgroundEnabled=false` to turn it off.

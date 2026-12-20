@@ -380,4 +380,22 @@ public sealed class MailAccountAndQueryTests
         Assert.EndsWith(".docx", MailStorage.SafeFileName(new string('x', 300) + ".docx"));
         Assert.True(MailStorage.SafeFileName(new string('x', 300) + ".docx").Length <= 120);
     }
+
+    [Fact]
+    public void AddingAnExistingAddress_SaysItKeepsItsProvider_AndHowAFilesAccountConnects()
+    {
+        var files = new MailAccountView(1, nameof(MailProvider.ImportOnly), "sam@example.org", null, [], false, null, null, null, null, 3, [1],
+            DateTime.UtcNow, DateTime.UtcNow);
+        var binding = new ProjectMailBindingView(1, 1, files, [], null, [], false, true, DateTime.UtcNow, DateTime.UtcNow);
+        static string Added(ProjectMailBindingView added, string chosen) => (string)typeof(KanbanFlow.Components.Shared.ProjectMailSettings)
+            .GetMethod("AddedMessage", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.Invoke(null, [added, chosen])!;
+
+        Assert.Equal("sam@example.org added to this project. It is already a Files account, so it keeps that provider. "
+            + "Enter its IMAP settings below to read it over IMAP.", Added(binding, nameof(MailProvider.Imap)));
+        Assert.EndsWith("Use Connect Microsoft on it below to read it through Microsoft 365.", Added(binding, nameof(MailProvider.Microsoft365)));
+        var gmail = binding with { Account = files with { Provider = nameof(MailProvider.Gmail), Connected = true } };
+        Assert.Equal("sam@example.org added to this project. It is already a Gmail account, so it keeps that provider.",
+            Added(gmail, nameof(MailProvider.Imap)));
+        Assert.Equal("sam@example.org added to this project.", Added(gmail, nameof(MailProvider.Gmail)));
+    }
 }

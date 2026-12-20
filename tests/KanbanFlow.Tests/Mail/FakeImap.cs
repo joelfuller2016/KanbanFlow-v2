@@ -29,6 +29,9 @@ internal sealed class FakeImapMailbox
     /// <summary>UIDs whose download fails (the connection drops).</summary>
     public HashSet<uint> FailingDownloads { get; } = [];
 
+    /// <summary>Messages the server refuses with NO, as for a damaged message: only that message fails.</summary>
+    public HashSet<uint> RefusedDownloads { get; } = [];
+
     /// <summary>UIDs deleted after they were listed: the download finds nothing.</summary>
     public HashSet<uint> DeletedAfterListing { get; } = [];
 
@@ -105,6 +108,8 @@ internal sealed class FakeImapMailClient(FakeImapMailbox mailbox) : IImapMailCli
         mailbox.Calls.Add($"download {folder.FullName} {uid}");
         if (mailbox.FailingDownloads.Contains(uid))
             throw new MailSyncException("The connection to imap.example.com failed during sync: connection reset.");
+        if (mailbox.RefusedDownloads.Contains(uid))
+            throw new ImapMessageUnreadableException(uid, $"The IMAP server refused message {uid}: message is damaged.");
         if (mailbox.DeletedAfterListing.Contains(uid)) return Task.FromResult<byte[]?>(null);
         return Task.FromResult(folder.Messages.FirstOrDefault(m => m.Uid == uid)?.Raw);
     }

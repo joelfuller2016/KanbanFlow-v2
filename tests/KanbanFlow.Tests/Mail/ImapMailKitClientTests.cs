@@ -79,6 +79,25 @@ public sealed class ImapMailKitClientTests
     }
 
     [Fact]
+    public async Task MailKitClient_ReportsAMessageTheServerRefusesAsThatMessagesOwnFailure()
+    {
+        await using var server = await ScriptedImapServer.StartAsync();
+        var first = Mail("Scope", "one");
+        server.Add(server.Inbox, first);
+        server.Add(server.Inbox, Mail("Damaged", "two"), SampleMail.BaseDate.AddDays(1));
+        server.RefusedFetches.Add(2);
+
+        await using var client = new MailKitImapMailClient();
+        await client.ConnectAsync(Settings(server), server.Password, CancellationToken.None);
+        await client.OpenReadOnlyAsync("INBOX", CancellationToken.None);
+
+        var refused = await Assert.ThrowsAsync<ImapMessageUnreadableException>(() => client.DownloadAsync(2, CancellationToken.None));
+        Assert.Equal(2u, refused.Uid);
+        // The connection is still good for the other messages.
+        Assert.Equal(first, await client.DownloadAsync(1, CancellationToken.None));
+    }
+
+    [Fact]
     public async Task ImapSync_ThroughMailKitStoresTheMailboxAndChangesNothingInIt()
     {
         await using var server = await ScriptedImapServer.StartAsync();

@@ -34,8 +34,17 @@ public interface IImapMailClient : IAsyncDisposable
     /// <summary>The open folder's messages with a UID above <paramref name="afterUid"/>, delivered on or after the day of <paramref name="since"/> when given.</summary>
     Task<IReadOnlyList<ImapMessageRef>> ListMessagesAsync(uint afterUid, DateTime? since, CancellationToken ct);
 
-    /// <summary>The original source of one message in the open folder, or null when it was deleted.</summary>
+    /// <summary>
+    /// The original source of one message in the open folder, or null when it was deleted. A server that refuses
+    /// this one message throws <see cref="ImapMessageUnreadableException"/>; the connection can go on.
+    /// </summary>
     Task<byte[]?> DownloadAsync(uint uid, CancellationToken ct);
+}
+
+/// <summary>The IMAP server refused one message (NO to its UID FETCH), for example a damaged one. Other messages can still be read.</summary>
+public sealed class ImapMessageUnreadableException(uint uid, string message, Exception? innerException = null) : Exception(message, innerException)
+{
+    public uint Uid { get; } = uid;
 }
 
 /// <summary>Makes one IMAP client per sync.</summary>
@@ -163,6 +172,11 @@ public sealed class MailKitImapMailClient : IImapMailClient
         catch (MessageNotFoundException)
         {
             return null; // Deleted after it was listed.
+        }
+        catch (ImapCommandException ex) when (ex.Response == ImapCommandResponse.No)
+        {
+            // The server refused this message only; Guard would turn the refusal into a failure of the whole sync.
+            throw new ImapMessageUnreadableException(uid, $"The IMAP server refused message {uid}: {FirstLine(ex.Message)}", ex);
         }
     });
 
