@@ -2514,6 +2514,7 @@
     {
         if (Task is null) return;
         impactError = null;
+        var submittedImpact = editingImpact;
         var newImpact = string.IsNullOrWhiteSpace(editingImpact) ? null : editingImpact.Trim();
         var currentImpact = string.IsNullOrWhiteSpace(Task.Impact) ? null : Task.Impact.Trim();
         if (string.Equals(newImpact, currentImpact, StringComparison.Ordinal)) return;
@@ -2528,7 +2529,10 @@
             Task.PlanApprovedBy = updated.PlanApprovedBy;
             Task.PlanApprovedAt = updated.PlanApprovedAt;
             Task.UpdatedAt = updated.UpdatedAt;
-            editingImpact = updated.Impact;
+            // The input stays editable while the save is in flight. Text typed since then is
+            // newer than what was saved, so keep it for the next save instead of replacing it.
+            if (string.Equals(editingImpact, submittedImpact, StringComparison.Ordinal))
+                editingImpact = updated.Impact;
             renderedImpactBaseline = updated.Impact;
             activityRefreshToken++;
 
@@ -2548,6 +2552,7 @@
     {
         if (Task is null) return;
         planError = null;
+        var submittedPlan = editingPlan;
         var newPlan = string.IsNullOrWhiteSpace(editingPlan) ? null : editingPlan;
         var currentPlan = string.IsNullOrWhiteSpace(Task.Plan) ? null : Task.Plan;
         if (string.Equals(newPlan, currentPlan, StringComparison.Ordinal)) return;
@@ -2564,7 +2569,10 @@
             Task.PlanApprovedBy = updated.PlanApprovedBy;
             Task.PlanApprovedAt = updated.PlanApprovedAt;
             Task.UpdatedAt = updated.UpdatedAt;
-            editingPlan = updated.Plan;
+            // The editor stays editable while the save is in flight (only the buttons are
+            // disabled). Text typed since then is newer than what was saved: keep it unsaved.
+            if (string.Equals(editingPlan, submittedPlan, StringComparison.Ordinal))
+                editingPlan = updated.Plan;
             renderedPlanBaseline = updated.Plan;
             activityRefreshToken++;
 
