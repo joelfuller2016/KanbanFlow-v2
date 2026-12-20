@@ -43,11 +43,23 @@ public interface ILlmClient
 /// <param name="Error">Fail-soft error description on failure; <c>null</c> on success.</param>
 public sealed record LlmResult(bool Ok, string? Text, string? Model, string? Error)
 {
+    /// <summary>
+    /// For a failure, whether the provider could not serve the request at all: unreachable, timed out, rate limited,
+    /// failing on its side, or refusing the sign-in or the model. <c>false</c> when it refused this request's input
+    /// (HTTP 400, 413 or 422), which says nothing about the next request. A caller can stop while the provider is
+    /// unavailable, and give up on a refused input after its own number of tries.
+    /// </summary>
+    public bool ProviderUnavailable { get; init; }
+
     /// <summary>A successful completion: <paramref name="text"/> produced by <paramref name="model"/>.</summary>
     public static LlmResult Success(string text, string? model) => new(true, text, model, null);
 
-    /// <summary>A fail-soft failure: <paramref name="error"/>, with no exception thrown to the caller.</summary>
-    public static LlmResult Failure(string error, string? model = null) => new(false, null, model, error);
+    /// <summary>
+    /// A fail-soft failure: <paramref name="error"/>, with no exception thrown to the caller. The provider is taken as
+    /// unavailable unless <paramref name="providerUnavailable"/> is <c>false</c>, for an input it refused.
+    /// </summary>
+    public static LlmResult Failure(string error, string? model = null, bool providerUnavailable = true) =>
+        new(false, null, model, error) { ProviderUnavailable = providerUnavailable };
 }
 
 /// <summary>

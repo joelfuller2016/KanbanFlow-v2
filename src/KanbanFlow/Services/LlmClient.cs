@@ -117,7 +117,7 @@ public sealed class LlmClient(IChatClient chatClient, LlmOptions config, ILogger
             {
                 // Non-transient, or the final attempt failed: fail soft with a typed result.
                 _logger.LogWarning(ex, "LLM completion failed (model {Model}); returning fail-soft result.", model);
-                return LlmResult.Failure(Describe(ex), model);
+                return LlmResult.Failure(Describe(ex), model, providerUnavailable: !RefusesInput(ex));
             }
         }
 
@@ -142,6 +142,13 @@ public sealed class LlmClient(IChatClient chatClient, LlmOptions config, ILogger
         ClientResultException => false,
         _ => false,
     };
+
+    /// <summary>
+    /// Whether the provider answered and refused this request's input: HTTP 400 (a prompt over the model's context,
+    /// for one), 413 (too large) or 422 (unprocessable). Any other failure, a 401, 403, 404 or 429 among them, says the
+    /// provider cannot serve requests now, whatever their input (<see cref="LlmResult.ProviderUnavailable"/>).
+    /// </summary>
+    private static bool RefusesInput(Exception ex) => Unwrap(ex) is ClientResultException { Status: 400 or 413 or 422 };
 
     /// <summary>Human-readable, log-safe description of a provider failure for <see cref="LlmResult.Error"/>.</summary>
     private static string Describe(Exception? ex) => (ex is null ? null : Unwrap(ex)) switch

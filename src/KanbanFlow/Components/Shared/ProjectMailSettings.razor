@@ -195,6 +195,22 @@
                                     <button type="button" class="btn btn-sm btn-outline-primary" data-testid="project-mail-imap-edit"
                                             @onclick="() => StartImapEdit(binding)">@(account.Connected ? "IMAP settings" : "Connect IMAP")</button>
                                 }
+                                @if (account.Provider == nameof(MailProvider.ImportOnly))
+                                {
+                                    @* An import-only account can start syncing through a provider; the mail imported from files stays. *@
+                                    @if (GoogleOptions.IsConfigured)
+                                    {
+                                        <a class="btn btn-sm btn-outline-secondary" data-testid="project-mail-connect-google"
+                                           href="@ConnectUrl(account.Id)">Connect Google</a>
+                                    }
+                                    @if (MicrosoftOptions.IsConfigured)
+                                    {
+                                        <a class="btn btn-sm btn-outline-secondary" data-testid="project-mail-connect-microsoft"
+                                           href="@ConnectMicrosoftUrl(account.Id)">Connect Microsoft</a>
+                                    }
+                                    <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="project-mail-imap-edit"
+                                            @onclick="() => StartImapEdit(binding)">Connect IMAP</button>
+                                }
                                 @if (account.Provider != nameof(MailProvider.ImportOnly) && account.Connected)
                                 {
                                     <button type="button" class="btn btn-sm btn-outline-primary" data-testid="project-mail-sync-now"
@@ -397,8 +413,9 @@
             var added = await MailAccounts.AddBindingAsync(ProjectId, new MailBindingInput(
                 Address: addAddress, Provider: addProvider, OwnAddresses: addOwnAddresses, Labels: addLabels,
                 StartDate: addStartDate, ParticipantFilter: addParticipants, AllMailBelongsToProject: addAllMail), "User");
-            var imapPending = added.Account.Provider == nameof(MailProvider.Imap) && !added.Account.Connected;
-            Show($"{added.Account.Address} added to this project." + (imapPending ? " Enter its IMAP settings below." : ""), false);
+            var imapPending = !added.Account.Connected && (added.Account.Provider == nameof(MailProvider.Imap)
+                || (added.Account.Provider == nameof(MailProvider.ImportOnly) && addProvider == nameof(MailProvider.Imap)));
+            Show(AddedMessage(added, addProvider), false);
             if (imapPending) StartImapEdit(added);
             addAddress = addOwnAddresses = addLabels = addParticipants = null;
             addStartDate = null;
@@ -575,6 +592,25 @@
         noticeIsError = isError;
     }
 
+    /// <summary>
+    /// What adding an account says. An address that is already an account keeps that account's provider, and the form
+    /// says so instead of dropping the choice silently; an import-only account can still connect the chosen provider.
+    /// </summary>
+    private static string AddedMessage(ProjectMailBindingView added, string chosenProvider)
+    {
+        var account = added.Account;
+        var text = $"{account.Address} added to this project.";
+        if (string.Equals(account.Provider, chosenProvider, StringComparison.Ordinal))
+            return account.Provider == nameof(MailProvider.Imap) && !account.Connected ? text + " Enter its IMAP settings below." : text;
+
+        text += $" It is already a {ProviderLabel(account.Provider)} account, so it keeps that provider.";
+        if (account.Provider != nameof(MailProvider.ImportOnly) || chosenProvider == nameof(MailProvider.ImportOnly))
+            return text;
+        return text + (chosenProvider == nameof(MailProvider.Imap)
+            ? " Enter its IMAP settings below to read it over IMAP."
+            : $" Use {(chosenProvider == nameof(MailProvider.Gmail) ? "Connect Google" : "Connect Microsoft")} on it below to read it through {ProviderLabel(chosenProvider)}.");
+    }
+
     private static string ProviderLabel(string provider) => provider switch
     {
         nameof(MailProvider.Gmail) => "Gmail",
@@ -587,7 +623,10 @@
     private static string FilterText(ProjectMailBindingView binding)
     {
         var parts = new List<string>();
-        parts.Add(binding.AllMailBelongsToProject ? "Every email belongs to this project" : "Mail from this account");
+        // A binding with no rule puts no email in the Project list by itself: it fills All mail until emails are linked.
+        var hasRule = binding.AllMailBelongsToProject || binding.Labels.Count > 0 || binding.ParticipantFilter.Count > 0;
+        parts.Add(binding.AllMailBelongsToProject ? "Every email belongs to this project"
+            : hasRule ? "Mail from this account" : "In All mail only; link an email to add it to the project");
         if (binding.StartDate is DateTime start) parts.Add($"from {start:yyyy-MM-dd}");
         if (binding.Labels.Count > 0) parts.Add("labels " + string.Join(", ", binding.Labels));
         if (binding.ParticipantFilter.Count > 0) parts.Add("only with " + string.Join(", ", binding.ParticipantFilter));

@@ -217,6 +217,50 @@ public sealed class ImapSyncTests
     }
 
     [Fact]
+    public async Task AMessageTheServerRefuses_IsCountedAndTheCheckpointMovesPastIt()
+    {
+        using var h = new Harness();
+        var (account, _, _) = await h.ConnectedAccountAsync();
+        h.Mailbox.Add(h.Mailbox.Inbox, Mail("One", "one"));
+        h.Mailbox.Add(h.Mailbox.Inbox, Mail("Two", "two"));
+        h.Mailbox.Add(h.Mailbox.Inbox, Mail("Three", "three"));
+        h.Mailbox.RefusedDownloads.Add(2);
+
+        var result = await h.Sync.SyncAccountAsync(account);
+
+        Assert.Equal("completed", result.Status);
+        Assert.Equal(2, result.Downloaded);
+        var saved = await h.AccountAsync(account);
+        Assert.NotNull(saved.SyncState);
+        Assert.Null(saved.LastSyncError);
+        Assert.Contains("1 could not be read and were skipped", saved.LastSyncSummary);
+
+        // The checkpoint is past the refused message, so the next sync does not stop on it again.
+        var next = await h.Sync.SyncAccountAsync(account);
+        Assert.Equal("completed", next.Status);
+        Assert.Equal(0, next.Downloaded);
+    }
+
+    [Fact]
+    public async Task SavingImapSettings_RefusesAnAccountWithMailFromAnotherProvider_ButAnImportOnlyAccountSwitches()
+    {
+        using var h = new Harness();
+        var gmail = await h.Kit.CreateAccountAsync("synced@example.com", provider: MailProvider.Gmail);
+        await h.Kit.ImportAsync(gmail, SampleMail.Build("jordan.ellis@example.edu", "synced@example.com", "Synced", messageId: "synced@example.edu"));
+
+        var refused = await Assert.ThrowsAsync<MailSyncException>(() =>
+            h.Settings.SaveAsync(gmail, new ImapSettingsInput(Host: "imap.example.com", Password: "app-password-1"), "User"));
+        Assert.Contains("already holds mail synced from Gmail", refused.Message);
+        Assert.Equal(MailProvider.Gmail, (await h.AccountAsync(gmail)).Provider);
+
+        // Mail imported from files stays when an import-only account starts syncing over IMAP.
+        var files = await h.Kit.CreateAccountAsync("files@example.com");
+        await h.Kit.ImportAsync(files, SampleMail.Build("jordan.ellis@example.edu", "files@example.com", "From a file", messageId: "file@example.edu"));
+        await h.Settings.SaveAsync(files, new ImapSettingsInput(Host: "imap.example.com", Password: "app-password-1"), "User");
+        Assert.Equal(MailProvider.Imap, (await h.AccountAsync(files)).Provider);
+    }
+
+    [Fact]
     public async Task DeletedMailIsCountedAndTheStartDateSkipsOlderMail()
     {
         using var h = new Harness();

@@ -82,7 +82,19 @@ public sealed class ImapSyncProvider(
                     skipped++;
                     continue;
                 }
-                var raw = await client.DownloadAsync(message.Uid, ct);
+                byte[]? raw;
+                try
+                {
+                    raw = await client.DownloadAsync(message.Uid, ct);
+                }
+                catch (ImapMessageUnreadableException ex)
+                {
+                    // One message the server refuses must not hold up the rest: it is counted and logged, and the
+                    // checkpoint still moves past it. A refused sign-in or a lost connection still stops the run.
+                    unreadable++;
+                    logger.LogWarning(ex, "[mail] IMAP message {Uid} of {Address} could not be downloaded.", message.Uid, account.Address);
+                    continue;
+                }
                 if (raw is null)
                 {
                     gone++;
@@ -93,7 +105,7 @@ public sealed class ImapSyncProvider(
                     var threadId = await ResolveThreadIdAsync(account.Id, raw, ct);
                     await importer.ImportAsync(new MailImportRequest(account.Id, raw, providerId, threadId, labels, null, message.InternalDateUtc), ct);
                 }
-                catch (ValidationException ex)
+                catch (Exception ex) when (ex is ValidationException or FormatException or ArgumentException)
                 {
                     // MimeKit reads nearly anything; an email it cannot read would fail every later sync too.
                     unreadable++;
@@ -110,7 +122,7 @@ public sealed class ImapSyncProvider(
         if (alsoLabeled.Count > 0)
             await importer.AddSourceLabelsAsync(account.Id, alsoLabeled.ToDictionary(p => p.Key, p => (IReadOnlyCollection<string>)p.Value), ct);
 
-        // Checkpoint only now that every download succeeded.
+        // Checkpoint only now that every download succeeded or was counted as that message's own failure.
         var newState = JsonSerializer.Serialize(new ImapSyncState(scope, newFolders), Json);
         var summary = MailSyncKit.Summary(incremental, downloaded, alreadyStored, gone, skipped, unreadable, "the mailbox");
         return new MailSyncOutcome(listed, downloaded, alreadyStored, gone, skipped + unreadable, incremental, newState, summary);

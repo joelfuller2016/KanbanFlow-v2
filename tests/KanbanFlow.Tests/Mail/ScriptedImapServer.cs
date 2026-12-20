@@ -40,6 +40,9 @@ internal sealed class ScriptedImapServer : IAsyncDisposable
     /// <summary>Every command received, without its tag, in order.</summary>
     public ConcurrentQueue<string> Commands { get; } = new();
 
+    /// <summary>UIDs whose body this server refuses with NO, as for a damaged message.</summary>
+    public HashSet<uint> RefusedFetches { get; } = [];
+
     public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
 
     public Folder Inbox => Folders[0];
@@ -134,6 +137,12 @@ internal sealed class ScriptedImapServer : IAsyncDisposable
                             await WriteAsync(stream, Search(selected, words) + $"{tag} OK SEARCH completed\r\n");
                             break;
                         case "UID FETCH":
+                            if (selected is not null && words.Count > 3 && words[3].Contains("BODY", StringComparison.OrdinalIgnoreCase)
+                                && selected.Messages.Any(m => RefusedFetches.Contains(m.Uid) && InSet(selected, words[2], m.Uid)))
+                            {
+                                await WriteAsync(stream, $"{tag} NO [UNAVAILABLE] The message cannot be read\r\n");
+                                break;
+                            }
                             await FetchAsync(stream, selected, words);
                             await WriteAsync(stream, $"{tag} OK FETCH completed\r\n");
                             break;
