@@ -235,6 +235,38 @@ public sealed class MailDirectoryIntegrationTests
     }
 
     [Fact]
+    public async Task ARoleOrCompanyTheEmailDoesNotState_IsNotGivenToThePerson()
+    {
+        using var kit = new MailTestKit();
+        var project = await kit.CreateProjectAsync();
+        var account = await kit.CreateAccountAsync(Me);
+        await kit.AddBindingAsync(project, account, allMail: true);
+        await kit.Directory.CreateCompanyAsync(new CompanyInput("Northwind Records", Domains: ["northwind.example"]), Actor);
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 19, 12, 0, 0, TimeSpan.Zero));
+        var email = await kit.ImportAsync(account, SampleMail.Build("Jordan Ellis <jordan.ellis@example.edu>", Me, "Kickoff",
+            "Can we start Monday? Riley (riley.chen@gmail.com) will join us.", date: clock.GetUtcNow().AddDays(-1)));
+        var llm = new FakeLlmClient();
+        llm.Responder = messages => LlmResult.Success(FakeLlmClient.IsConversation(messages) ? "{\"summary\":\"Kickoff.\"}" : JsonSerializer.Serialize(new
+        {
+            summary = "Jordan asks to start on Monday.",
+            people = new object[]
+            {
+                new { name = "Jordan Ellis", email = "jordan.ellis@example.edu", role = "Project Manager" },
+                new { name = "Riley Chen", email = "riley.chen@gmail.com", role = "Developer", company = "Northwind Records" }
+            }
+        }), "test-model");
+        var ai = new MailAiService(kit.Db, llm, new MailLinkService(kit.Db, clock), kit.Queries, kit.Matcher, MailAiOptions.Default, clock,
+            NullLogger<MailAiService>.Instance);
+
+        Assert.Equal("Done", (await ai.ReadMessageAsync(email.MessageId, force: true)).Status);
+
+        Assert.Null((await kit.Directory.ListPeopleAsync(new PersonQuery(Search: "Jordan"))).Items.Single().Title);
+        var riley = (await kit.Directory.ListPeopleAsync(new PersonQuery(Search: "riley.chen@gmail.com"))).Items.Single();
+        Assert.Null(riley.Title);
+        Assert.Null(riley.Company);
+    }
+
+    [Fact]
     public async Task PeopleTheAiFindsFillBlanksAndNeverOverwriteSavedValues()
     {
         using var kit = new MailTestKit();

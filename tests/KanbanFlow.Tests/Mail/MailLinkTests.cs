@@ -61,7 +61,8 @@ public sealed class MailLinkTests
         await links.SetLinkAsync(s.Project, new MailLinkInput(MessageId: email.MessageId), "test");
         await links.RejectAsync(s.Project, email.MessageId, null, "test");
 
-        Assert.Equal(2, probe.Lookups.Count);
+        // Linking reads the conversation's "not this project" marks, then the email's own links; rejecting reads the email's links.
+        Assert.Equal(3, probe.Lookups.Count);
         Assert.All(probe.Lookups, inTransaction => Assert.True(inTransaction, "the lookup of the email's links runs under the write lock"));
     }
 
@@ -252,7 +253,7 @@ public sealed class MailLinkTests
 
         var taskMail = await s.Kit.Queries.ListTaskMessagesAsync(s.TaskId);
 
-        Assert.Equal("Kickoff", Assert.Single(taskMail).Subject);
+        Assert.Equal("Kickoff", Assert.Single(taskMail.Items).Subject);
     }
 
     [Fact]
@@ -330,7 +331,7 @@ public sealed class MailLinkTests
         var project = await s.ListAsync();
         Assert.Equal(2, project.Count);
         Assert.All(project, m => Assert.Equal([s.TaskId], m.Link!.TaskIds));
-        Assert.Equal(2, (await s.Kit.Queries.ListTaskMessagesAsync(s.TaskId)).Count);
+        Assert.Equal(2, (await s.Kit.Queries.ListTaskMessagesAsync(s.TaskId)).Items.Count);
         Assert.Equal(2, (await s.ListAsync("all", taskId: s.TaskId)).Count);
         await using var db = s.Kit.Db.CreateDbContext();
         Assert.Equal(s.TaskId, (await db.ActivityEvents.SingleAsync(e => e.EventType == "MailLinkCreated")).TaskId);
@@ -366,7 +367,7 @@ public sealed class MailLinkTests
         Assert.Equal("Rejected", rejection.State);
         Assert.DoesNotContain(a.MessageId, (await s.ListAsync()).Select(m => m.Id));
         Assert.Equal(a.MessageId, Assert.Single(await s.ListAsync("all", linkState: "rejected")).Id);
-        Assert.Empty(await s.Kit.Queries.ListTaskMessagesAsync(s.TaskId)); // the task link went with the rejection
+        Assert.Empty((await s.Kit.Queries.ListTaskMessagesAsync(s.TaskId)).Items); // the task link went with the rejection
         Assert.Equal("Rejected", (await s.ListAsync("all")).Single(m => m.Id == a.MessageId).Link!.State);
 
         await s.Links.RemoveLinkAsync(s.Project, rejection.Id, "test");
@@ -376,6 +377,82 @@ public sealed class MailLinkTests
         await s.Links.SetLinkAsync(s.Project, new MailLinkInput(MessageId: a.MessageId), "test");
         Assert.Contains(a.MessageId, (await s.ListAsync()).Select(m => m.Id)); // linking clears the rejection
         Assert.DoesNotContain((await s.Links.ListLinksAsync(s.Project, a.MessageId, null, null)), l => l.State == "Rejected");
+    }
+
+    [Fact]
+    public async Task LinkingOneEmailOfARejectedConversation_LinksIt_AndKeepsTheRestRejected()
+    {
+        using var s = await Setup.CreateAsync(allMail: true);
+        var first = await s.ImportAsync("jordan.ellis@example.edu", "Housing form", id: "h-1@example.edu");
+        var second = await s.ImportAsync(Me, "Re: Housing form", SampleMail.BaseDate.AddHours(1), "h-2@example.com", "h-1@example.edu",
+            to: "jordan.ellis@example.edu");
+        var third = await s.ImportAsync("jordan.ellis@example.edu", "Re: Housing form", SampleMail.BaseDate.AddHours(2), "h-3@example.edu",
+            "h-2@example.com");
+        await s.Links.RejectAsync(s.Project, null, first.ConversationId, "test");
+
+        await s.Links.SetLinkAsync(s.Project, new MailLinkInput(MessageId: second.MessageId, TaskId: s.TaskId), "test");
+
+        Assert.Equal(second.MessageId, Assert.Single((await s.Kit.Queries.ListTaskMessagesAsync(s.TaskId)).Items).Id);
+        Assert.Equal("Verified", (await s.ListAsync("all")).Single(m => m.Id == second.MessageId).Link!.State);
+        Assert.Equal([first.MessageId, third.MessageId], (await s.ListAsync("all", linkState: "rejected")).Select(m => m.Id).Order());
+        Assert.Equal([second.MessageId], (await s.ListAsync()).Select(m => m.Id));
+    }
+
+    [Fact]
+    public async Task LinkingAWholeConversation_ClearsNotThisProjectOnItsEmails()
+    {
+        using var s = await Setup.CreateAsync();
+        var first = await s.ImportAsync("jordan.ellis@example.edu", "Budget", id: "bg-1@example.edu");
+        var second = await s.ImportAsync(Me, "Re: Budget", SampleMail.BaseDate.AddHours(1), "bg-2@example.com", "bg-1@example.edu",
+            to: "jordan.ellis@example.edu");
+        await s.Links.RejectAsync(s.Project, second.MessageId, null, "test");
+
+        await s.Links.SetLinkAsync(s.Project, new MailLinkInput(ConversationId: first.ConversationId, TaskId: s.TaskId), "test");
+
+        Assert.Empty(await s.ListAsync("all", linkState: "rejected"));
+        Assert.Equal(2, (await s.Kit.Queries.ListTaskMessagesAsync(s.TaskId)).Items.Count);
+    }
+
+    [Fact]
+    public async Task TaskMail_PagesNewestFirst_WithTheTotal()
+    {
+        using var s = await Setup.CreateAsync();
+        var ids = new List<int>();
+        for (var i = 0; i < 3; i++)
+        {
+            var email = await s.ImportAsync("jordan.ellis@example.edu", $"Update {i}", SampleMail.BaseDate.AddHours(i), $"u-{i}@example.edu");
+            await s.Links.SetLinkAsync(s.Project, new MailLinkInput(MessageId: email.MessageId, TaskId: s.TaskId), "test");
+            ids.Add(email.MessageId);
+        }
+
+        var first = await s.Kit.Queries.ListTaskMessagesAsync(s.TaskId, limit: 2);
+        var second = await s.Kit.Queries.ListTaskMessagesAsync(s.TaskId, limit: 2, cursor: first.NextCursor);
+
+        Assert.Equal(3, first.Total);
+        Assert.Equal([ids[2], ids[1]], first.Items.Select(m => m.Id));
+        Assert.NotNull(first.NextCursor);
+        Assert.Equal([ids[0]], second.Items.Select(m => m.Id));
+        Assert.Null(second.NextCursor);
+    }
+
+    [Fact]
+    public async Task DeletingAProject_RecordsTheRemovalOfEachOfItsEmailLinks()
+    {
+        using var s = await Setup.CreateAsync();
+        var linked = await s.ImportAsync("jordan.ellis@example.edu", "Scope", id: "sc-1@example.edu");
+        var toTask = await s.ImportAsync("jordan.ellis@example.edu", "Plan", SampleMail.BaseDate.AddHours(1), "pl-1@example.edu");
+        var rejected = await s.ImportAsync("alex.rivera@example.org", "Lunch", SampleMail.BaseDate.AddHours(2), "lu-1@example.org");
+        await s.Links.SetLinkAsync(s.Project, new MailLinkInput(MessageId: linked.MessageId), "test");
+        await s.Links.SetLinkAsync(s.Project, new MailLinkInput(MessageId: toTask.MessageId, TaskId: s.TaskId), "test");
+        await s.Links.RejectAsync(s.Project, rejected.MessageId, null, "test");
+
+        await new TaskService(s.Kit.Db).DeleteProjectAsync(s.Project, "test-deleter");
+
+        await using var db = s.Kit.Db.CreateDbContext();
+        Assert.False(await db.MailLinks.AnyAsync());
+        var removals = await db.ActivityEvents.Where(e => e.EventType == "MailLinkDeleted").ToListAsync();
+        Assert.Equal(3, removals.Count);
+        Assert.All(removals, e => Assert.Equal("test-deleter", e.Actor));
     }
 
     [Fact]
@@ -445,7 +522,7 @@ public sealed class MailLinkTests
         await using var db = s.Kit.Db.CreateDbContext();
         var conversation = await db.MailConversations.SingleAsync();
         Assert.Equal(conversation.Id, (await db.MailLinks.SingleAsync()).MailConversationId);
-        Assert.Equal(3, (await s.Kit.Queries.ListTaskMessagesAsync(s.TaskId)).Count);
+        Assert.Equal(3, (await s.Kit.Queries.ListTaskMessagesAsync(s.TaskId)).Items.Count);
         Assert.Equal(Math.Min(left.ConversationId!.Value, right.ConversationId!.Value), conversation.Id);
     }
 

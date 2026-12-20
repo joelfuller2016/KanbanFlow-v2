@@ -34,19 +34,19 @@ public sealed class GmailSyncTests
         public MailSyncService Sync { get; }
         public GmailConnectionService Connection { get; }
 
-        public async Task<int> ConnectedAccountAsync(DateTime? startDate = null)
+        public async Task<int> ConnectedAccountAsync(DateTime? startDate = null, string address = Me, bool syncEnabled = true)
         {
             var project = await Kit.CreateProjectAsync();
             await using var db = Kit.Db.CreateDbContext();
             var account = new MailAccount
             {
-                Address = Me,
+                Address = address,
                 Provider = MailProvider.Gmail,
                 ProtectedCredential = Protector.ProtectCredential(new StoredMailCredential("refresh-1", GoogleMailOptions.GmailReadOnlyScope, DateTime.UtcNow))
             };
             db.MailAccounts.Add(account);
             await db.SaveChangesAsync();
-            await Kit.AddBindingAsync(project, account.Id, startDate);
+            await Kit.AddBindingAsync(project, account.Id, startDate, syncEnabled: syncEnabled);
             return account.Id;
         }
 
@@ -254,6 +254,48 @@ public sealed class GmailSyncTests
         Assert.Equal(1, result.Skipped);
         var listing = h.Google.GmailRequests.First(r => r.Uri.AbsolutePath.EndsWith("/messages", StringComparison.Ordinal));
         Assert.Equal("in:anywhere -in:drafts -in:spam after:2026/11/30", HttpUtility.ParseQueryString(listing.Uri.Query)["q"]);
+    }
+
+    [Fact]
+    public async Task SyncNow_KeepsTheStartDate_WhenNoBindingSyncsInTheBackground()
+    {
+        using var h = new Harness();
+        var account = await h.ConnectedAccountAsync(new DateTime(2026, 12, 1), syncEnabled: false);
+        h.Google.Add("old", "t1", Mail("Old", "old"), new DateTimeOffset(2026, 11, 30, 23, 0, 0, TimeSpan.Zero));
+        h.Google.Add("new", "t2", Mail("New", "new"), new DateTimeOffset(2026, 12, 1, 9, 0, 0, TimeSpan.Zero));
+
+        var result = await h.Sync.SyncAccountAsync(account);
+
+        Assert.Equal(1, result.Downloaded);
+        Assert.Equal(1, result.Skipped);
+        var listing = h.Google.GmailRequests.First(r => r.Uri.AbsolutePath.EndsWith("/messages", StringComparison.Ordinal));
+        Assert.Equal("in:anywhere -in:drafts -in:spam after:2026/11/30", HttpUtility.ParseQueryString(listing.Uri.Query)["q"]);
+    }
+
+    [Fact]
+    public async Task AnUnexpectedError_IsSavedOnTheAccount_AndTheBackgroundPassGoesOnToTheNextAccount()
+    {
+        using var h = new Harness();
+        var first = await h.ConnectedAccountAsync();
+        // A second account, due later in the pass. Its sign-in belongs to the first address, so it fails the ordinary way.
+        var second = await h.ConnectedAccountAsync(address: "second@example.com");
+        var earlier = DateTime.UtcNow.AddDays(-1);
+        await using (var db = h.Kit.Db.CreateDbContext())
+        {
+            (await db.MailAccounts.SingleAsync(a => a.Id == second)).LastSyncedAtUtc = earlier;
+            await db.SaveChangesAsync();
+        }
+        h.Google.OnList = () => throw new IOException("The disk is full.");
+
+        await h.Sync.SyncDueAccountsAsync();
+
+        var failed = await h.AccountAsync(first);
+        Assert.NotNull(failed.LastSyncedAtUtc);
+        Assert.Contains("unexpected error", failed.LastSyncError);
+        Assert.Contains("The disk is full.", failed.LastSyncError);
+        var next = await h.AccountAsync(second);
+        Assert.True(next.LastSyncedAtUtc > earlier, "the pass went on to the next account");
+        Assert.Contains("second@example.com", next.LastSyncError);
     }
 
     [Fact]

@@ -79,6 +79,13 @@ export async function verifyProjectCommunicationView(page, api) {
     await waitForText(page, "comms-reader-subject", /^Kickoff$/);
     assert.equal(await page.getByTestId("comms-bubble").count(), 2);
 
+    // Keys typed in the task list (a task's first letter, the arrows) stay in it: the reader keeps this email.
+    await page.getByTestId("comms-link-task").focus();
+    for (const key of ["j", "k", "ArrowRight", "ArrowLeft"]) await page.keyboard.press(key);
+    await page.waitForTimeout(500);
+    await waitForText(page, "comms-thread-position", /1 of 2/);
+    await waitForText(page, "comms-reader-subject", /^Kickoff$/);
+
     // Link the whole conversation to the task.
     await page.getByTestId("comms-whole-conversation").check();
     await page.getByTestId("comms-link-task").selectOption(String(task.id));
@@ -122,7 +129,8 @@ export async function verifyProjectCommunicationView(page, api) {
     await page.waitForFunction(() => document.querySelectorAll('[data-testid="comms-row"]').length === 1, null, { timeout: 10000 });
 
     const taskMail = await api("GET", `/api/tasks/${task.id}/mail`);
-    assert.equal(taskMail.length, 2);
+    assert.equal(taskMail.total, 2);
+    assert.equal(taskMail.items.length, 2);
 
     // The task panel lists the linked emails and opens one in the Communication view.
     await page.goto(`${origin}/project/${project.id}?task=${task.id}`);

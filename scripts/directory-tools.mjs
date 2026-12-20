@@ -59,7 +59,7 @@ export const directoryTools = [
   },
   {
     "name": "get_person",
-    "description": "Get one person: name, title, company, aliases, addresses (and whether each came from the mail or a person's merge or split), which values a person saved (sync never overwrites those), email counts, the projects they appear in or are tied to, and possible duplicates to merge.",
+    "description": "Get one person: name, title, company, aliases, addresses (and whether each came from the mail or was set by a person: added, merged or split), which values a person saved (sync never overwrites those), email counts, the projects they appear in or are tied to, and possible duplicates to merge.",
     "inputSchema": {
       "type": "object",
       "properties": {

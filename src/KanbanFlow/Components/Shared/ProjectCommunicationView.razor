@@ -131,7 +131,7 @@
                         </ul>
                     </div>
                 }
-                @if (directory is { } dir && (dir.People.Count > 0 || dir.Companies.Count > 0))
+                @if (directory is { } dir && (dir.People.Count > 0 || dir.Companies.Count > 0 || personFilter is not null || companyFilter is not null))
                 {
                     <div class="comms-filter-group" data-testid="comms-directory">
                         <label class="small text-muted mb-1" for="comms-filter-person">Person</label>
@@ -142,6 +142,11 @@
                             {
                                 <option value="@entry.Id">@entry.Name (@entry.MessageCount)@(entry.Tied ? ", tied" : null)</option>
                             }
+                            @if (personFilter is int chosenPerson && dir.People.All(e => e.Id != chosenPerson))
+                            {
+                                @* Chosen in the other list and not in this one: still the filter, so still named here. *@
+                                <option value="@chosenPerson">@(personFilterName ?? $"Person {chosenPerson}") (0)</option>
+                            }
                         </select>
                         <label class="small text-muted mb-1" for="comms-filter-company">Company</label>
                         <select id="comms-filter-company" class="form-select form-select-sm mb-2" data-testid="comms-filter-company"
@@ -150,6 +155,10 @@
                             @foreach (var entry in dir.Companies)
                             {
                                 <option value="@entry.Id">@entry.Name (@entry.MessageCount)@(entry.Tied ? ", tied" : null)</option>
+                            }
+                            @if (companyFilter is int chosenCompany && dir.Companies.All(e => e.Id != chosenCompany))
+                            {
+                                <option value="@chosenCompany">@(companyFilterName ?? $"Company {chosenCompany}") (0)</option>
                             }
                         </select>
                     </div>
@@ -273,7 +282,7 @@
                             <strong>Conversation:</strong> @conversationInsight.Summary
                         </div>
                     }
-                    @if (thread is { Messages.Count: > 1 })
+                    @if (thread is { Messages.Count: > 1 } && ThreadIndex >= 0)
                     {
                         var index = ThreadIndex;
                         <div class="comms-thread" data-testid="comms-thread" aria-label="Conversation timeline">
@@ -347,9 +356,16 @@
                                 @if (aiResult.NeedsReply) { <span class="badge text-bg-warning" data-testid="comms-ai-needs-reply">Needs a reply</span> }
                                 @if (aiResult.Importance == "high") { <span class="badge text-bg-danger">High importance</span> }
                             }
-                            <button type="button" class="btn btn-sm btn-outline-secondary ms-auto" data-testid="comms-ai-read" disabled="@(busy || aiBusy)"
-                                    @onclick="ReadWithAiAsync">@(aiBusy ? "Reading..." : insight is null ? "Read with AI" : "Read again")</button>
+                            @if (aiReadable)
+                            {
+                                <button type="button" class="btn btn-sm btn-outline-secondary ms-auto" data-testid="comms-ai-read" disabled="@(busy || aiBusy)"
+                                        @onclick="ReadWithAiAsync">@(aiBusy ? "Reading..." : insight is null ? "Read with AI" : "Read again")</button>
+                            }
                         </div>
+                        @if (!aiReadable)
+                        {
+                            <div class="small text-muted" data-testid="comms-ai-off">AI reading is switched off for the accounts that hold this email.</div>
+                        }
                         @if (insight is null)
                         {
                             <div class="small text-muted" data-testid="comms-ai-none">Not read by AI yet.</div>
@@ -430,7 +446,8 @@
                         </div>
                     }
 
-                    <div class="comms-links border-top pt-2 mt-2" data-testid="comms-link-controls">
+                    @* Keys typed in these controls (a task name in the list, the arrows) stay in them, not stepping the reader. *@
+                    <div class="comms-links border-top pt-2 mt-2" data-testid="comms-link-controls" @onkeydown:stopPropagation="true">
                         <div class="small fw-semibold mb-1">In this project</div>
                         @if (link?.Evidence is not null)
                         {
@@ -543,6 +560,8 @@
     private string? participant;
     private int? personFilter;
     private int? companyFilter;
+    private string? personFilterName;
+    private string? companyFilterName;
     private string? accountFilter;
     private bool waitingOnReply;
     private bool hasAttachments;
@@ -566,6 +585,7 @@
     private MailMessageDetail? selected;
     private MailInsightView? insight;
     private MailAiResult? aiResult;
+    private bool aiReadable = true;
     private MailInsightView? conversationInsight;
     private MailAiPromptView? prompt;
     private string? promptDraft;
@@ -729,7 +749,13 @@
         await ReloadListAsync();
     }
 
-    private Task ApplyFiltersAsync() => ReloadListAsync();
+    private Task ApplyFiltersAsync()
+    {
+        // Named while the list that offered them is shown, so a later scope without them still names them.
+        if (personFilter is int person && directory?.People.FirstOrDefault(e => e.Id == person) is { } chosenPerson) personFilterName = chosenPerson.Name;
+        if (companyFilter is int company && directory?.Companies.FirstOrDefault(e => e.Id == company) is { } chosenCompany) companyFilterName = chosenCompany.Name;
+        return ReloadListAsync();
+    }
 
     private async Task ToggleParticipantAsync(string address)
     {
@@ -785,6 +811,7 @@
 
     private async Task LoadInsightAsync(MailMessageDetail detail)
     {
+        aiReadable = await Ai.CanReadMessageAsync(detail.Summary.Id);
         insight = await Ai.GetMessageInsightAsync(detail.Summary.Id);
         aiResult = insight?.Result is JsonElement result && insight.Status == "Done" ? result.Deserialize<MailAiResult>(Json) : null;
         if (aiResult is not null) aiResult = MailAiService.Normalize(aiResult);
@@ -830,11 +857,12 @@
         });
     }
 
-    private int ThreadIndex => thread is null || selected is null ? 0 : Math.Max(0, thread.Messages.ToList().FindIndex(m => m.Id == selected.Summary.Id));
+    /// <summary>The open email's place in its thread, or -1 when the thread does not hold it (it is outside the lists' scope).</summary>
+    private int ThreadIndex => thread is null || selected is null ? -1 : thread.Messages.ToList().FindIndex(m => m.Id == selected.Summary.Id);
 
     private async Task StepAsync(int delta)
     {
-        if (thread is null || selected is null) return;
+        if (thread is null || selected is null || ThreadIndex < 0) return;
         var next = ThreadIndex + delta;
         if (next < 0 || next >= thread.Messages.Count) return;
         await SelectAsync(thread.Messages[next].Id);

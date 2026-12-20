@@ -168,6 +168,8 @@ else
     }
 
     private PersonPage? results;
+    // The query of the list on screen: Show more pages it, not search text typed since without pressing Search.
+    private PersonQuery shownQuery = new();
     private readonly List<PersonSummary> people = [];
     private DirectorySuggestions? suggestions;
     private string? search;
@@ -191,7 +193,8 @@ else
         try
         {
             people.Clear();
-            results = await Directory.ListPeopleAsync(new PersonQuery(Search: search, Status: status.Length == 0 ? null : status));
+            shownQuery = new PersonQuery(Search: search, Status: status.Length == 0 ? null : status);
+            results = await Directory.ListPeopleAsync(shownQuery);
             people.AddRange(results.Items);
             suggestions = await Directory.GetSuggestionsAsync();
         }
@@ -209,7 +212,7 @@ else
         busy = true;
         try
         {
-            results = await Directory.ListPeopleAsync(new PersonQuery(Search: search, Status: status.Length == 0 ? null : status, Cursor: results.NextCursor));
+            results = await Directory.ListPeopleAsync(shownQuery with { Cursor = results.NextCursor });
             people.AddRange(results.Items);
         }
         finally

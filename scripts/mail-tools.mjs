@@ -773,12 +773,28 @@ export const mailTools = [
   },
   {
     "name": "list_task_mail",
-    "description": "List the emails linked to a task, directly or through their conversation, newest first.",
+    "description": "List the emails linked to a task, directly or through their conversation, newest first, with the total. Page with cursor = nextCursor.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "taskId": {
           "type": "integer"
+        },
+        "limit": {
+          "description": "Page size, 1-200; default 50.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "default": null
+        },
+        "cursor": {
+          "description": "nextCursor from the previous page.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         }
       },
       "required": [

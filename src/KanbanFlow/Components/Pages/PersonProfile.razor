@@ -95,7 +95,7 @@ else
                                 <input class="form-check-input" type="checkbox" id="@id" checked="@splitting.Contains(address.Address)"
                                        @onchange="e => ToggleSplit(address.Address, e.Value is true)" />
                                 <label class="form-check-label" for="@id">@address.Address</label>
-                                <span class="badge text-bg-light border">@(address.Source == "User" ? "merged or split" : "from the mail")</span>
+                                <span class="badge text-bg-light border">@(address.Source == "User" ? "set by a person" : "from the mail")</span>
                                 @if (address.IsFreeMail)
                                 {
                                     <span class="badge text-bg-light border">free mail</span>

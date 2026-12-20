@@ -223,6 +223,9 @@ public sealed partial class MailDirectoryService
         db.ChangeTracker.DetectChanges();
         db.People.RemoveRange(sources);
         await db.SaveChangesWithAuditAsync(actor, ct);
+        // Notices that waited as suggested new because several people shared this name (or an alias) now have the one
+        // person they fit, as after a create or a rename.
+        await MailDirectoryStore.ResolveNoticesAsync(db, NameKeysOf(target), now, ct);
         await transaction.CommitAsync(ct);
         return await PersonDetailAsync(db, personId, ct);
     }

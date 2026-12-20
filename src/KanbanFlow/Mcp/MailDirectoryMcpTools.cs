@@ -31,7 +31,7 @@ public static class MailDirectoryMcpTools
         Run(() => directory.ListPeopleAsync(new PersonQuery(query, status, companyId, projectId, limit, cursor), cancellationToken));
 
     [McpServerTool(Name = "get_person")]
-    [Description("Get one person: name, title, company, aliases, addresses (and whether each came from the mail or a person's merge or split), which values a person saved (sync never overwrites those), email counts, the projects they appear in or are tied to, and possible duplicates to merge.")]
+    [Description("Get one person: name, title, company, aliases, addresses (and whether each came from the mail or was set by a person: added, merged or split), which values a person saved (sync never overwrites those), email counts, the projects they appear in or are tied to, and possible duplicates to merge.")]
     public static Task<PersonDetail> GetPerson(IMailDirectoryService directory,
         [Description("The person id (from list_people).")] int personId, CancellationToken cancellationToken = default) =>
         Run(() => directory.GetPersonAsync(personId, cancellationToken));
