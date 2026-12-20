@@ -555,11 +555,11 @@ public sealed class MicrosoftSyncTests
     }
 
     [Fact]
-    public async Task CompleteConnect_RefusesToMoveAnAccountsSyncedMailToMicrosoft_ButAnAccountWithoutMailCanConnect()
+    public async Task CompleteConnect_RefusesToMoveAnAccountsSyncedMailToMicrosoft_ButAnAccountWithOnlyImportedMailCanConnect()
     {
         using var h = new Harness();
         var gmail = await h.Kit.CreateAccountAsync(Me, provider: MailProvider.Gmail);
-        await h.Kit.ImportAsync(gmail, SampleMail.Build("jordan.ellis@example.edu", Me, "Synced", messageId: "synced@example.edu"));
+        await h.Kit.ImportAsync(gmail, SampleMail.Build("jordan.ellis@example.edu", Me, "Synced", messageId: "synced@example.edu"), providerId: "gmail-1");
         var state = new MailOAuthState(gmail, "/project/1", "https://kanban.example.test" + MicrosoftConnectionService.CallbackPath, "n", "verifier-123");
 
         var refused = await Assert.ThrowsAsync<MailSyncException>(() => h.Connection.CompleteAsync(state, "good-code", CancellationToken.None));
@@ -568,11 +568,12 @@ public sealed class MicrosoftSyncTests
         Assert.Equal(MailProvider.Gmail, kept.Provider);
         Assert.Null(kept.ProtectedCredential);
 
-        // A Gmail account that holds no mail yet can still become a Microsoft 365 account.
-        var empty = await h.Kit.CreateAccountAsync("empty@example.com", provider: MailProvider.Gmail);
-        h.Microsoft.SignedInAs = h.Microsoft.SignedInEmail = "empty@example.com";
-        await h.Connection.CompleteAsync(state with { AccountId = empty }, "good-code", CancellationToken.None);
-        Assert.Equal(MailProvider.Microsoft365, (await h.AccountAsync(empty)).Provider);
+        // A Gmail account that holds only mail imported from files can still become a Microsoft 365 account.
+        var filesOnly = await h.Kit.CreateAccountAsync("files@example.com", provider: MailProvider.Gmail);
+        await h.Kit.ImportAsync(filesOnly, SampleMail.Build("jordan.ellis@example.edu", "files@example.com", "From a file", messageId: "file@example.edu"));
+        h.Microsoft.SignedInAs = h.Microsoft.SignedInEmail = "files@example.com";
+        await h.Connection.CompleteAsync(state with { AccountId = filesOnly }, "good-code", CancellationToken.None);
+        Assert.Equal(MailProvider.Microsoft365, (await h.AccountAsync(filesOnly)).Provider);
     }
 
     [Fact]

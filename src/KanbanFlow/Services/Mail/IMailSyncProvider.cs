@@ -49,14 +49,14 @@ internal static class MailSyncKit
 
     /// <summary>
     /// Connecting can make an account another provider's only while no provider sync has stored mail for it: an
-    /// import-only account, whose mail came from files, or one with no mail yet. Mail synced from one provider is kept
-    /// under that provider's ids, so another provider's sync would store all of it again. The change is refused with a
-    /// message, never made silently.
+    /// import-only account, or one that holds no mail or only mail imported from files (ids <c>import:</c> plus the
+    /// content hash). Mail synced from one provider is kept under that provider's ids, so another provider's sync would
+    /// store all of it again. The change is refused with a message, never made silently.
     /// </summary>
     public static async Task EnsureProviderChangeAllowedAsync(AppDbContext db, MailAccount account, MailProvider target, CancellationToken ct)
     {
         if (account.Provider == target || account.Provider == MailProvider.ImportOnly) return;
-        if (!await db.MailMessageSources.AnyAsync(s => s.MailAccountId == account.Id, ct)) return;
+        if (!await db.MailMessageSources.AnyAsync(s => s.MailAccountId == account.Id && !s.ProviderMessageId.StartsWith("import:"), ct)) return;
         throw new MailSyncException($"{account.Address} already holds mail synced from {ProviderName(account.Provider)}, so it stays a "
             + $"{ProviderName(account.Provider)} account. To read it through {ProviderName(target)}, remove the account and add it again.");
     }
