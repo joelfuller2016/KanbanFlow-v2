@@ -53,6 +53,11 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+- 2026-12-20 01:35Z — **Owner decisions on the KF-37 to KF-43 stack (#654 to #660).**
+  - **Security-review notes** on #656, #657 and #658 (rate limits for automatic AI reads, the IMAP password on a changed server, a recipient cap per email, the AI address scan's bound): left as they are, with no code change and no replies.
+  - **Merge prep:** when #652, #653, #661 or #662 lands on master, this session merges master into the stack without asking first (`feat/kf-37-mail-accounts` up to `feat/kf-41-files-workspace`, merge commits only, `scripts/verify.ps1` and `npm run test:ui` rerun, then pushed). Merging the drafts themselves stays the owner's.
+  - **State:** master has no code beyond the stack's base and no new review activity on the seven drafts; every latest Codex code review is clean.
+  - **Next:** watch master; the owner tests the drafts.
 - 2026-12-20 01:05Z — **Every PR in the KF-37 to KF-43 stack now has a clean latest Codex code review.**
   - #657 at `b789eefb3eced9b106b9efdefdee1cfe55a65f14` and #658 at `741270c0a298c6a134f5d58f26f70b4abe269311`: no code findings. Earlier clean code reviews stand for #654 (`761d28c`), #655 (`7fa73b4`), #656 (`ca3a533`), #659 (`7ddfbec`, merges only since) and #660 (`90b3f53`, merges only since).
   - Codex's automatic security review left advisory notes on #656, #657 and #658; they are not acted on, following the owner's rule on security items, and are listed for the owner.
