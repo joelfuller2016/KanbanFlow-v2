@@ -53,6 +53,13 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+- 2026-12-20 00:58Z — **Codex's next reviews: #656 and #660 clean; a P1 on #658 and a P2 on #657 are fixed and sent for another review.**
+  - **#657 KF-43** `b789eefb3eced9b106b9efdefdee1cfe55a65f14`: the second Outlook copy of an email (a note to self) is its own source of the one email, so a category change on that copy replaces its labels instead of only adding them; an account's email count counts emails, not copies. `scripts/verify.ps1` 2639/2639.
+  - **#658 KF-39** `741270c0a298c6a134f5d58f26f70b4abe269311` (P1): the companies that creating or splitting a person makes, and the people a new company fills in, are recorded in the history. 2730/2730.
+  - **Merges:** #659 KF-42 `bdab9ca5c74c9a58231b33dc687b1d6b10073853` 2810/2810; #660 KF-41 `3eb5995c153d50c1ef7282ff6069f7a5663537c4` 2870/2870, and `npm run test:ui` 75/75 on it. Every gate had 0 warnings; each new test fails on the code before its fix.
+  - **Reviews:** #656 at `ca3a533` and #660 at `90b3f53`: no major issues. Comments 7877857364 (#657) and 7877857587 (#658) ask for another review; board notes 3576 and 3577. Two notes from Codex's automatic security review (#656, #658) are not acted on, following the owner's rule on security items.
+  - **Merge overlap:** a dry merge of the top of the stack conflicts with #661 in `Program.cs` and `ChangeAudit.cs`, with #653 in 4 files (among them `ProjectView.razor` and `scripts/ui-e2e.mjs`), and with #652 in 6 (docs, `scripts/mcp-server.mjs`, `scripts/ui-e2e.mjs`, `KanbanMcpGuide.cs`, `PersistedEnumOrdinalTests.cs`).
+  - **Next:** read the reviews of #657 and #658; the owner tests the drafts.
 - 2026-12-20 00:52Z — **KF-45 (#662): Codex's code and security reviews are clean.**
   - **Head:** `3b346b6aefd3c020472eab18e11fe57a1d2ca388`, which adds only browser-scenario checks to `d56f67c6eaf623287de92d2f3d89d589a102e236`. The refused duplicate add and the refused rename are sent with Enter. A project that joins an organization after its delete dialog opened gets the delete refused, the dialog shows the refusal, and the organization stays.
   - **Gates at `3b346b6aefd3c020472eab18e11fe57a1d2ca388`:** `npm run test:ui` 69/69. `scripts/verify.ps1` at `d56f67c6eaf623287de92d2f3d89d589a102e236` (no C# changed since): 0 warnings, 2466/2466.
