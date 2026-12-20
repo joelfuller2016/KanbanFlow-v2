@@ -112,6 +112,8 @@ public sealed partial class MailDirectoryService
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         var person = await db.People.FirstOrDefaultAsync(p => p.Id == personId, ct) ?? throw new PersonNotFoundException(personId);
+        // The names the person went by before: a rename or a removed alias can leave one of them to one other person.
+        var namesBefore = NameKeysOf(person);
         var changed = false;
         if (update.Name is not null)
         {
@@ -161,7 +163,11 @@ public sealed partial class MailDirectoryService
         person.UpdatedAt = now;
         await db.SaveChangesWithAuditAsync(actor, ct);
         if (update.Name is not null || update.Aliases is not null)
-            await MailDirectoryStore.ResolveNoticesAsync(db, NameKeysOf(person), now, ct);
+        {
+            // A notice waits on its name until one person fits it: the names given now and those given up are both tried.
+            namesBefore.UnionWith(NameKeysOf(person));
+            await MailDirectoryStore.ResolveNoticesAsync(db, namesBefore, now, ct);
+        }
         await transaction.CommitAsync(ct);
         return await PersonDetailAsync(db, personId, ct);
     }

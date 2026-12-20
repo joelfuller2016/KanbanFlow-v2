@@ -198,6 +198,46 @@ public sealed class MailDirectoryMatchingTests
     }
 
     [Fact]
+    public async Task RenamingOneOfTwoPeopleWhoShareANoticesName_AssignsTheNoticeToTheOther()
+    {
+        using var kit = new MailTestKit();
+        var account = await kit.CreateAccountAsync(Me);
+        // Two people named by hand, with no mail under that name, so the notice carries no address of its actor.
+        var first = await kit.Directory.CreatePersonAsync(new PersonInput("Sam Lee", Addresses: ["sam.lee@example.edu"]), "Alex Rivera");
+        var second = await kit.Directory.CreatePersonAsync(new PersonInput("Sam Lee", Addresses: ["sam@example.org"]), "Alex Rivera");
+        var notice = await kit.ImportAsync(account, SampleMail.Build("\"Sam Lee (via Google Docs)\" <comments-noreply@docs.google.com>", Me,
+            "Comment on Budget", "Sam Lee commented.", date: SampleMail.BaseDate.AddHours(2)));
+        Assert.Equal(2, Assert.Single((await kit.Directory.GetSuggestionsAsync()).Notices).Candidates.Count);
+
+        // The People page says to rename one of them: the old name then fits only the other, who gets the notice.
+        await kit.Directory.UpdatePersonAsync(second.Id, new PersonUpdate(Name: "Samuel Lee"), "Alex Rivera");
+
+        var from = Assert.Single(await kit.Directory.ListParticipantsAsync([notice.MessageId])).Participants.Single(p => p.Role == "From");
+        Assert.Equal(first.Id, from.Person?.Id);
+        Assert.Empty((await kit.Directory.GetSuggestionsAsync()).Notices);
+    }
+
+    [Fact]
+    public async Task RemovingAnAliasTwoPeopleShared_AssignsTheNoticeThatWaitedOnIt()
+    {
+        using var kit = new MailTestKit();
+        var account = await kit.CreateAccountAsync(Me);
+        await kit.ImportAsync(account, SampleMail.Build("Sam Lee <sam.lee@example.edu>", Me, "One"));
+        await kit.ImportAsync(account, SampleMail.Build("Samantha Ortiz <s.ortiz@example.org>", Me, "Two", date: SampleMail.BaseDate.AddHours(1)));
+        var ortiz = Assert.Single((await kit.Directory.ListPeopleAsync(new PersonQuery(Search: "Ortiz"))).Items);
+        await kit.Directory.UpdatePersonAsync(ortiz.Id, new PersonUpdate(Aliases: ["Sam Lee"]), "Alex Rivera");
+        var notice = await kit.ImportAsync(account, SampleMail.Build("\"Sam Lee (via Google Docs)\" <comments-noreply@docs.google.com>", Me,
+            "Comment on Budget", "Sam Lee commented.", date: SampleMail.BaseDate.AddHours(2)));
+        Assert.Equal(2, Assert.Single((await kit.Directory.GetSuggestionsAsync()).Notices).Candidates.Count);
+
+        await kit.Directory.UpdatePersonAsync(ortiz.Id, new PersonUpdate(Aliases: []), "Alex Rivera");
+
+        var from = Assert.Single(await kit.Directory.ListParticipantsAsync([notice.MessageId])).Participants.Single(p => p.Role == "From");
+        Assert.Equal("Sam Lee", from.Person!.Name);
+        Assert.Empty((await kit.Directory.GetSuggestionsAsync()).Notices);
+    }
+
+    [Fact]
     public async Task Backfill_MatchesMailStoredBeforeTheDirectoryAndASecondRunChangesNothing()
     {
         using var kit = new MailTestKit();
