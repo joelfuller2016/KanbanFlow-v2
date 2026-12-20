@@ -7,7 +7,8 @@ public sealed record CompanyGroup<T>(string Key, string Label, bool IsUnassigned
 public static class ProjectCompanyHelper
 {
     public const int MaxLength = 120;
-    public const string UnassignedLabel = "Unassigned";
+    // KF-44: the same words the Organization dropdown uses for a project with none.
+    public const string UnassignedLabel = "No organization";
 
     /// <summary>
     /// Validates and normalizes an optional company name (trims whitespace; blanks become <c>null</c>).
