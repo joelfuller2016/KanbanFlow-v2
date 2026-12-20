@@ -128,6 +128,22 @@ public sealed class MailImportServiceTests
     }
 
     [Fact]
+    public async Task TwoProviderCopiesOfOneEmail_StayTwoSources_AsTheSameEmailInTwoFoldersOfAMailbox()
+    {
+        using var kit = new MailTestKit();
+        var account = await kit.CreateAccountAsync(Me, provider: MailProvider.Imap);
+        // Without a Message-ID, the IMAP sync cannot tell the copies apart before it reads them, so both come to the import.
+        var raw = SampleMail.Build("jordan.ellis@example.edu", Me, "No id", noMessageId: true);
+        await kit.ImportAsync(account, raw, providerId: "me@imap.example.org:993/INBOX/7/41", labels: ["Inbox"]);
+
+        var second = await kit.ImportAsync(account, raw, providerId: "me@imap.example.org:993/Archive/7/12", labels: ["Archive"]);
+
+        Assert.True(second.AddedSource); // recorded, so a later sync knows this copy and does not download it again
+        await using var db = kit.Db.CreateDbContext();
+        Assert.Equal(2, await db.MailMessageSources.CountAsync());
+    }
+
+    [Fact]
     public async Task Import_KeepsAFileSentInlineWithANameAndNoContentId()
     {
         using var kit = new MailTestKit();
