@@ -675,6 +675,8 @@ const tools = [
         impact: { type: "string", maxLength: 2000, description: "Optional why/value & blast-radius statement (<= 2000 chars)." },
         plan: { type: "string", description: "Optional markdown execution & verification plan mapped to acceptance criteria (AC-1..N)." },
         overrideReason: { type: "string", description: "Optional override reason if creating directly in InProgress under an enforced ReadinessPolicy." },
+        systemMapViewSlug: { type: "string", maxLength: 120, description: "Optional System Map Studio view slug linking this task to a diagram view." },
+        systemMapNodeId: { type: "string", maxLength: 120, description: "Optional System Map Studio node id linking this task to a node on the diagram." },
         actor: { type: "string", description: "Optional actor label recorded in the audit trail (default 'mcp-agent')." }
       },
       required: ["featureId", "name"]
@@ -713,6 +715,9 @@ const tools = [
         clearParentTask: { type: "boolean", description: "Set true to promote a nested subtask back to top level." },
         storyPoints: { type: "integer", minimum: 3, description: "Optional developer story points estimate (minimum 3)." },
         clearStoryPoints: { type: "boolean", description: "Set true to clear explicit story points back to unset." },
+        systemMapViewSlug: { type: ["string", "null"], maxLength: 120, description: "System Map Studio view slug: omit or null to preserve, empty/whitespace to clear." },
+        systemMapNodeId: { type: ["string", "null"], maxLength: 120, description: "System Map Studio node id: omit or null to preserve, empty/whitespace to clear." },
+        clearSystemMapLink: { type: "boolean", description: "Set true to clear both systemMapViewSlug and systemMapNodeId." },
         overrideReason: { type: "string", description: "Optional override reason when moving into InProgress under an enforced ReadinessPolicy (use update_task_status for Done overrides)." }
       },
       required: ["taskId", "name"]
@@ -2036,6 +2041,8 @@ async function callTool(toolName, args) {
           impact: optionalNonEmptyString(args, "impact"),
           plan: optionalNonEmptyString(args, "plan"),
           overrideReason: optionalNonEmptyString(args, "overrideReason"),
+          systemMapViewSlug: optionalNonEmptyString(args, "systemMapViewSlug"),
+          systemMapNodeId: optionalNonEmptyString(args, "systemMapNodeId"),
           // Actor is optional and defaults to "mcp-agent", mirroring the native tool (F2 parity fix).
           actor: optionalString(args, "actor")?.trim() || "mcp-agent"
         }
@@ -2066,6 +2073,9 @@ async function callTool(toolName, args) {
           clearParentTask: args.clearParentTask === true ? true : undefined,
           storyPoints: optionalInt(args, "storyPoints", { min: 3 }),
           clearStoryPoints: args.clearStoryPoints === true ? true : undefined,
+          systemMapViewSlug: optionalString(args, "systemMapViewSlug"),
+          systemMapNodeId: optionalString(args, "systemMapNodeId"),
+          clearSystemMapLink: args.clearSystemMapLink === true ? true : undefined,
           overrideReason: optionalNonEmptyString(args, "overrideReason")
         }
       });

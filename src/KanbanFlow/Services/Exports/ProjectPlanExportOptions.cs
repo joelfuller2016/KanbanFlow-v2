@@ -52,7 +52,9 @@ public sealed record ProjectPlanExportCapabilities(
     string? ConfiguredStudioUrl = null,
     string? ConfiguredSlug = null,
     string? ConfiguredSourcePath = null,
-    string? DefaultStudioUrl = null);
+    string? DefaultStudioUrl = null,
+    string? MainDiagramTitle = null,
+    string? SecondaryDiagramTitle = null);
 
 public sealed record ProjectPlanExportResult(
     string FileNameBase,

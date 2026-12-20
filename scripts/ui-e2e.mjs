@@ -29,6 +29,7 @@ import { verifyProjectMailProviders } from "./project-mail-providers.browser.mjs
 import { verifyPeopleAndCompanies } from "./people-companies.browser.mjs";
 import { verifyFileViewer } from "./file-viewer.browser.mjs";
 import { verifyProjectFiles } from "./project-files.browser.mjs";
+import { verifySystemMapNavigationAndLinking } from "./system-map-nav.browser.mjs";
 import { spawn, spawnSync, execSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
@@ -1429,6 +1430,8 @@ async function main() {
       () => verifyFileViewer(page, api, clickUntil, nativeMcpTool));
     await test("Files workspace: a server folder, gathered attachments and links, viewer, copy, task folder, upload, browse (KF-41)",
       () => verifyProjectFiles(page, api));
+    await test("Left-nav System Map integration, task-to-node linking, card jump badge, and embed postMessage (KF-36)",
+      () => verifySystemMapNavigationAndLinking(page, api, clickUntil));
     await test("Task readiness policy, effort/impact/plan-criteria linkage, drift, DoR gate, export, and axe WCAG 2 A/AA (KF-34)",
       () => verifyTaskReadinessAndAxe(browser, baseUrl));
 
