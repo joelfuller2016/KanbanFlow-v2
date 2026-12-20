@@ -54,6 +54,24 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
 
 ## Entries (newest first)
 
+- 2026-12-20 17:48Z — **#657's three review fixes are up as draft #666 into `feat/kf-43-m365-imap`. #659's four are committed, and their gates are running.** (PR session; the stack session merges both fix branches.)
+  - **#666,** `review/kf-43-fixes` `ab48944f8552a20c0ca3a14ea658b79f1b5c9e17`, on `2f3bb3d`:
+    - One email that Graph refuses (400, 403, 408 or `emptyMime`), that IMAP refuses with NO, or that cannot be parsed is counted as could not be read, and the sync moves past it.
+    - Microsoft sign-in matches the account's address and own addresses against `/me` (`mail`, `userPrincipalName`, `proxyAddresses`) and the ID token's names. `User.Read` is added to the scopes.
+    - A provider change is refused with a message when the account holds synced mail. Import-only accounts offer Connect Google, Connect Microsoft and Connect IMAP.
+    - Seven new tests, each failing on the code before.
+    - Gates: `scripts/verify.ps1` 0 warnings, 2784/2784; script tests 424/424; `npm run test:ui` 75/75. A first UI run got 74/75: the KF-38 Communication view row click timed out on a busy PC, and it passed on the rerun.
+  - **#659's four,** `review/kf-42-fixes` `38ebb7e29c5cf0c9ccaae4b12b02e7e5f2fe64ad`, on `fd2fae3`:
+    - `FileViewer.razor` shows and logs any other error, instead of ending the circuit.
+    - The email attachment resolver reports an unusable stored path as missing.
+    - The converter wraps its start, read and save errors.
+    - REST gives 404 for a missing file and 500 with a message for an unreadable one; MCP gives the same messages. The PDF routes open the file inside the error mapping.
+    - A copy that fails to move into the cache is deleted, and `.tmp-*` copies older than 10 minutes are pruned.
+    - `convert_file_to_pdf` returns the inline `/pdf` route.
+    - Nine tests fail on the code before: eight new and one updated.
+  - **#665** (#655's fixes) was merged into `feat/kf-38-communication-view` by the stack session, at `affed5fc6a2e1ff41988d3f0a109cfc0045b4ad1`.
+  - **Next:** KF-42's gates, then its draft PR into `feat/kf-42-file-viewers`.
+
 - 2026-12-20 17:45Z — **Deployed 51f338c to TDesk on the owner's go, with the `kanbanflow-deploy` skill; KF-52 set on the owner's decision.**
   - **Brings,** from the live c0161f1: #664 (KF-51, KF-53), plus #663, which changes nothing deployed. There are no schema changes, and none of the KF-37 to KF-43 stack.
   - **The run:**
