@@ -54,6 +54,22 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
 
 ## Entries (newest first)
 
+- 2026-12-20 14:04Z — **Owner instruction "Review fix and when green merge. Work through all PRs": the owner authorizes merging this round, in the order #663, #652, #653, #661, #662.**
+  - **Scope:** the five open PRs outside the KF-37 to KF-43 stack, one at a time:
+    - #663, Playwright 1.66.1;
+    - #652, KF-34;
+    - #653, the System Map;
+    - #661, KF-44;
+    - #662, KF-45, retargeted to master once #661 lands.
+  - **The stack (#654 to #660)** is being fixed in another session under the owner's 14:01Z decision, so it is not touched here. The owner is asked whether this round includes it.
+  - **Each PR:**
+    - a code review of the current head and a Codex review;
+    - fixes as new commits;
+    - master merged in with a merge commit when it has moved, with conflicts resolved on the PR branch;
+    - `scripts/verify.ps1`, the script tests and `npm run test:ui` on the head that merges;
+    - all threads resolved, then a squash merge.
+  - **Not in this round:** no deploy (that needs the owner's yes), and no live organization mapping (that waits for the deploy).
+
 - 2026-12-20 14:01Z — Owner decision on the seventh review of the KF-37 to KF-43 stack: fix all of the confirmed findings, the small ones included. The fixes go in as new commits on each PR's branch, merged up the stack with merge commits. Then `scripts/verify.ps1` runs on every branch, followed by the browser suite, a UI retest of the fixed screens and another Codex review. The PRs stay drafts; merging stays the owner's.
 
 - 2026-12-20 05:40Z — **Owner decisions after the second review of KF-44 #661 and KF-45 #662: all four findings fixed, and the two older issues filed as cards. The gates, Codex and a browser retest are clean.**
