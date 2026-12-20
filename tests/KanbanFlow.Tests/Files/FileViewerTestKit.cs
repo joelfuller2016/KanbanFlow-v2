@@ -125,7 +125,7 @@ internal sealed class ProviderTestResolver(string? previewUrl, string? pdfUrl) :
                 ProviderPdfUrl: pdfUrl));
 }
 
-internal enum FakeSofficeBehavior { WritePdf, FailWithoutOutput, Hang }
+internal enum FakeSofficeBehavior { WritePdf, FailWithoutOutput, Hang, NotAProgram }
 
 /// <summary>
 /// Test double for LibreOffice's <c>soffice</c>: a .cmd file on Windows, a shell script elsewhere.
@@ -138,6 +138,13 @@ internal static class FakeSoffice
     public static string Write(string directory, FakeSofficeBehavior behavior)
     {
         Directory.CreateDirectory(directory);
+        if (behavior == FakeSofficeBehavior.NotAProgram)
+        {
+            // A file, so the locator uses it, that the system refuses to run: Process.Start throws Win32Exception.
+            var text = Path.Combine(directory, "not-soffice.txt");
+            File.WriteAllText(text, "not a program");
+            return text;
+        }
         var log = Path.Combine(directory, "args.txt");
         var runs = Path.Combine(directory, "runs.txt");
         string path;

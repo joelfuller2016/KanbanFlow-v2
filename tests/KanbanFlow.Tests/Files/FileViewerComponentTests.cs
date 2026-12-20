@@ -103,10 +103,38 @@ public sealed class FileViewerComponentTests
         Assert.Contains("Attachment 4242 not found.", html, StringComparison.Ordinal);
     }
 
-    private static async Task<string> RenderAsync(FileViewerTestKit kit, FileViewerSource? source, FileViewerOptions? options = null)
+    [Fact]
+    public async Task UnexpectedErrors_AreShown_InsteadOfEndingTheCircuit()
+    {
+        using var kit = new FileViewerTestKit();
+        var (_, taskId) = await kit.CreateTaskAsync();
+        var notes = await kit.UploadTextAsync(taskId, "notes.md", "# Notes");
+        var deck = await kit.UploadAsync(taskId, "deck.pptx", [1, 2, 3]);
+        var real = kit.Service(converter: new RecordingOfficePdfConverter(available: true));
+
+        // A stored path outside the mail folder, a file the server may not read, a LibreOffice that cannot start.
+        var describe = await RenderAsync(kit, FileViewerSource.Attachment(notes.Id),
+            service: new FailingViewerService(real, describe: new InvalidOperationException("The stored mail path is outside the mail storage folder.")));
+        Assert.Contains("data-testid=\"file-viewer-error\"", describe, StringComparison.Ordinal);
+        Assert.Contains("The server could not open the file.", describe, StringComparison.Ordinal);
+
+        var markdown = await RenderAsync(kit, FileViewerSource.Attachment(notes.Id),
+            service: new FailingViewerService(real, markdown: new UnauthorizedAccessException("Access to the path is denied.")));
+        Assert.Contains("data-testid=\"file-viewer-render-error\"", markdown, StringComparison.Ordinal);
+        Assert.Contains("The server could not read the file from storage.", markdown, StringComparison.Ordinal);
+
+        var presentation = await RenderAsync(kit, FileViewerSource.Attachment(deck.Id),
+            service: new FailingViewerService(real, pdf: new System.ComponentModel.Win32Exception(193)));
+        Assert.Contains("data-testid=\"file-viewer-render-error\"", presentation, StringComparison.Ordinal);
+        Assert.Contains("The server could not convert the file.", presentation, StringComparison.Ordinal);
+    }
+
+    private static async Task<string> RenderAsync(FileViewerTestKit kit, FileViewerSource? source, FileViewerOptions? options = null,
+        IFileViewerService? service = null)
     {
         await using var services = new ServiceCollection()
-            .AddSingleton<IFileViewerService>(kit.Service(options: options))
+            .AddLogging()
+            .AddSingleton(service ?? kit.Service(options: options))
             .AddSingleton<IJSRuntime, UnusedJsRuntime>()
             .BuildServiceProvider();
         await using var renderer = new HtmlRenderer(services, NullLoggerFactory.Instance);
@@ -118,6 +146,22 @@ public sealed class FileViewerComponentTests
             }));
             return output.ToHtmlString();
         });
+    }
+
+    /// <summary>Test double: the real viewer, except for the calls given an exception to throw.</summary>
+    private sealed class FailingViewerService(IFileViewerService inner, Exception? describe = null, Exception? markdown = null, Exception? pdf = null)
+        : IFileViewerService
+    {
+        public FileViewerCapabilities GetCapabilities() => inner.GetCapabilities();
+
+        public Task<FileViewerDescriptor> DescribeAsync(FileViewerSource source, CancellationToken ct = default) =>
+            describe is null ? inner.DescribeAsync(source, ct) : Task.FromException<FileViewerDescriptor>(describe);
+
+        public Task<string> RenderMarkdownAsync(FileViewerSource source, CancellationToken ct = default) =>
+            markdown is null ? inner.RenderMarkdownAsync(source, ct) : Task.FromException<string>(markdown);
+
+        public Task<FileViewerPdf> GetPdfAsync(FileViewerSource source, CancellationToken ct = default) =>
+            pdf is null ? inner.GetPdfAsync(source, ct) : Task.FromException<FileViewerPdf>(pdf);
     }
 
     /// <summary>Test double: static rendering never runs OnAfterRender, so no JS call is made.</summary>

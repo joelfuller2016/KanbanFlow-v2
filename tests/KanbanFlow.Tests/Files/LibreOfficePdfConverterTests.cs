@@ -119,6 +119,65 @@ public sealed class LibreOfficePdfConverterTests : IDisposable
     }
 
     [Fact]
+    public async Task Convert_ReportsALibreOfficeThatCannotStart_AsAFailedConversion()
+    {
+        using var converter = Converter(WriteFakeSoffice(FakeSofficeBehavior.NotAProgram));
+
+        var error = await Assert.ThrowsAsync<OfficeConversionFailedException>(() => converter.ConvertAsync(WriteInput("deck.pptx", "x")));
+
+        Assert.Contains("Could not start LibreOffice", error.Message, StringComparison.Ordinal);
+        Assert.IsType<System.ComponentModel.Win32Exception>(error.InnerException);
+    }
+
+    [Fact]
+    public async Task Convert_ReportsAFileItCannotRead_AsAFailedConversion()
+    {
+        using var converter = Converter(WriteFakeSoffice(FakeSofficeBehavior.WritePdf));
+        var deck = WriteInput("locked.pptx", "slides");
+
+        // Held without sharing, as another program can: reading it fails with a sharing violation.
+        using var held = new FileStream(deck, FileMode.Open, FileAccess.Read, FileShare.None);
+        var error = await Assert.ThrowsAsync<OfficeConversionFailedException>(() => converter.ConvertAsync(deck));
+
+        Assert.Contains("could not read or write", error.Message, StringComparison.Ordinal);
+        Assert.IsAssignableFrom<IOException>(error.InnerException);
+    }
+
+    [Fact]
+    public async Task Convert_RemovesItsCopyInTheCache_WhenThePdfCannotBeMovedIntoPlace()
+    {
+        using var converter = Converter(WriteFakeSoffice(FakeSofficeBehavior.WritePdf));
+        var deck = WriteInput("deck.pptx", "slides to save");
+        var cache = Path.Combine(root, "cache", "pdf");
+        // A folder where the cached PDF goes: the copy into the cache works, and the move onto it fails.
+        var hash = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(await File.ReadAllBytesAsync(deck)));
+        Directory.CreateDirectory(Path.Combine(cache, hash + ".pdf"));
+
+        var error = await Assert.ThrowsAsync<OfficeConversionFailedException>(() => converter.ConvertAsync(deck));
+
+        Assert.Contains("could not read or write", error.Message, StringComparison.Ordinal);
+        Assert.Empty(Directory.EnumerateFiles(cache, ".tmp-*"));
+    }
+
+    [Fact]
+    public async Task Convert_PrunesCopiesAStoppedConversionLeftInTheCache_ButNotARecentOne()
+    {
+        using var converter = Converter(WriteFakeSoffice(FakeSofficeBehavior.WritePdf));
+        var cache = Path.Combine(root, "cache", "pdf");
+        Directory.CreateDirectory(cache);
+        var stale = Path.Combine(cache, ".tmp-stale");
+        var recent = Path.Combine(cache, ".tmp-recent");
+        await File.WriteAllTextAsync(stale, "%PDF-1.4 partial");
+        await File.WriteAllTextAsync(recent, "%PDF-1.4 partial");
+        File.SetLastWriteTimeUtc(stale, DateTime.UtcNow.AddHours(-1));
+
+        await converter.ConvertAsync(WriteInput("deck.pptx", "slides"));
+
+        Assert.False(File.Exists(stale), "a copy left by a conversion that stopped an hour ago is pruned");
+        Assert.True(File.Exists(recent), "a copy another conversion may still be moving is kept");
+    }
+
+    [Fact]
     public async Task Convert_WithoutLibreOffice_ReportsItIsUnavailable()
     {
         using var converter = Converter(Path.Combine(root, "no-such-soffice"));
