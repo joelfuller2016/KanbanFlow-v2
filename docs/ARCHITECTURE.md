@@ -607,7 +607,7 @@ Projects read email accounts. Each email is kept once, as its own record, with t
   - `MailMessageSources`: one row per account holding the email, with the provider ids, labels, web link and direction.
   - `MailConversations` and `MailAttachments`.
 - **One write path:** `MailImportService.ImportAsync` serves Gmail sync, file import and MCP import.
-  - It parses with MimeKit, dedupes by Message-ID across accounts, saves the original and attachments by content hash under `attachments/mail`, and sanitizes HTML with HtmlSanitizer. An attachment keeps its whole name (`MailStorage.AttachmentName`); only its file on disk gets the shortened safe name (`MailStorage.SafeFileName`).
+  - It parses with MimeKit, dedupes by Message-ID across accounts, saves the original and attachments by content hash under `attachments/mail`, and sanitizes HTML with HtmlSanitizer. An attachment keeps its whole name (`MailStorage.AttachmentName`); only its file on disk gets the shortened safe name (`MailStorage.SafeFileName`): at most 120 characters and 150 bytes in UTF-8, cut between whole characters, so a name of non-Latin characters still fits the 255 bytes Linux allows with the write's temporary suffix.
   - `MailClassifier` sorts each email into email, meeting, shared file or notification.
   - It assigns the conversation by provider thread id, then In-Reply-To and References (in either arrival order), then subject plus a shared participant other than the owner. Linked conversations merge into the oldest.
 - **Gmail**

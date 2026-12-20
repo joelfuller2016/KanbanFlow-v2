@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.Text;
 using KanbanFlow.Data;
 using KanbanFlow.Models.Mail;
 using KanbanFlow.Services;
@@ -379,5 +380,23 @@ public sealed class MailAccountAndQueryTests
         Assert.Equal("attachment", MailStorage.SafeFileName("..."));
         Assert.EndsWith(".docx", MailStorage.SafeFileName(new string('x', 300) + ".docx"));
         Assert.True(MailStorage.SafeFileName(new string('x', 300) + ".docx").Length <= 120);
+    }
+
+    [Fact]
+    public void SafeFileName_HoldsANameOfMultiByteCharactersToTheBytesLinuxAllows_AndNeverSplitsACharacter()
+    {
+        // 80 CJK characters (U+65E5, three bytes each in UTF-8) are under 120 characters but 240 bytes: with the
+        // write's temporary suffix (a dot, 32 hex digits and ".tmp") the name would pass the 255 bytes Linux allows.
+        var cjk = MailStorage.SafeFileName(new string('\u65E5', 80) + ".pdf");
+        Assert.EndsWith(".pdf", cjk);
+        Assert.True(Encoding.UTF8.GetByteCount(cjk) <= 150, cjk);
+        Assert.True(Encoding.UTF8.GetByteCount("99-" + cjk + "." + Guid.NewGuid().ToString("N") + ".tmp") <= 255);
+        // A character outside the basic plane (U+20000) is two UTF-16 units and four bytes; the cut keeps it whole.
+        var wide = MailStorage.SafeFileName(string.Concat(Enumerable.Repeat("\U00020000", 100)) + ".txt");
+        Assert.EndsWith(".txt", wide);
+        Assert.True(Encoding.UTF8.GetByteCount(wide) <= 150, wide);
+        Assert.Equal(wide, Encoding.UTF8.GetString(Encoding.UTF8.GetBytes(wide)));
+        // A Latin name keeps the 120-character limit.
+        Assert.Equal(120, MailStorage.SafeFileName(new string('x', 300) + ".docx").Length);
     }
 }

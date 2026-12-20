@@ -66,6 +66,25 @@ public sealed class MailImportServiceTests
     }
 
     [Fact]
+    public async Task Import_KeepsALongNonLatinAttachmentNameWhole_AndStoresTheFileUnderANameOfAtMost150Bytes()
+    {
+        using var kit = new MailTestKit();
+        var account = await kit.CreateAccountAsync(Me);
+        var name = new string('\u65E5', 80) + ".pdf"; // 84 characters, 244 bytes in UTF-8
+        var raw = SampleMail.Build("jordan.ellis@example.edu", Me, "Long non-Latin name", attachments: [(name, "application/pdf", Encoding.ASCII.GetBytes("%PDF-1.4"))]);
+
+        await kit.ImportAsync(account, raw);
+
+        await using var db = kit.Db.CreateDbContext();
+        var attachment = await db.MailAttachments.SingleAsync();
+        Assert.Equal(name, attachment.FileName);
+        var onDisk = Path.GetFileName(attachment.StoredPath);
+        Assert.EndsWith(".pdf", onDisk);
+        Assert.True(Encoding.UTF8.GetByteCount(onDisk) <= "0-".Length + 150, onDisk);
+        Assert.True(File.Exists(kit.Storage.Resolve(attachment.StoredPath)));
+    }
+
+    [Fact]
     public async Task Import_StoresTheSameEmailOnceWhenTwoAccountsHoldIt()
     {
         using var kit = new MailTestKit();
