@@ -53,6 +53,12 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+- 2026-12-20 01:03Z — **Owner instruction "Continue" (KF-44/KF-45): follow-ups held; a preview of #662 (with #661) runs on a snapshot of the live board, rehearsing the deploy's patch and the approved mapping.**
+  - **Held by the owner:** organizations on Ideas, because the inbox has 2 ideas, both promoted. Also an explicit link from KF-39's mail companies to organizations: KF-39 already finds a project's company by the organization's name, so the link waits until both stacks merge.
+  - **Snapshot:** a read-only SQLite backup of the live database on TDesk (integrity ok, 13 projects), copied to the session's machine with a matching SHA-256. The temporary file on TDesk was deleted and nothing live changed. The preview runs `3b346b6aefd3c020472eab18e11fe57a1d2ca388` with the background sync off.
+  - **Rehearsal results:** the startup patch on the live data created no organizations and linked no projects, because every company is blank. The approved mapping through MCP `update_project` assigned 13/13 projects (SBE 5, BrewTopia 2, Heystack 5, RCU 1), with `OrganizationCreated` and `ProjectUpdated` audit rows (card #966, comment #3578).
+  - **Note for the live mapping:** each assignment is a project edit, so it sets that project's `UpdatedAt` and Home's order (most recently updated first) changes once. A rename does not touch its projects' `UpdatedAt`.
+  - **Next:** the owner's UI test, for which the preview is available, and the merge. When the owner is done, the preview is stopped and the copy deleted.
 - 2026-12-20 00:58Z — **Codex's next reviews: #656 and #660 clean; a P1 on #658 and a P2 on #657 are fixed and sent for another review.**
   - **#657 KF-43** `b789eefb3eced9b106b9efdefdee1cfe55a65f14`: the second Outlook copy of an email (a note to self) is its own source of the one email, so a category change on that copy replaces its labels instead of only adding them; an account's email count counts emails, not copies. `scripts/verify.ps1` 2639/2639.
   - **#658 KF-39** `741270c0a298c6a134f5d58f26f70b4abe269311` (P1): the companies that creating or splitting a person makes, and the people a new company fills in, are recorded in the history. 2730/2730.
