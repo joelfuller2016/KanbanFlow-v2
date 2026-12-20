@@ -54,6 +54,41 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
 
 ## Entries (newest first)
 
+- 2026-12-20 17:06Z — **Owner's "Continue. Work with other sessions", for the session on the KF-37 to KF-43 stack: master's #661, #662 and #663 merged up the stack and pushed; Codex's re-review confirmed and being fixed; the PR session reviews the stack independently.**
+  - **Master merged in** (merge commits only): #661 (KF-44), #662 (KF-45) and #663 (Playwright 1.66.1).
+    - Conflicts, each resolved by keeping both sides:
+      - `ChangeAudit.cs`: `Organization` beside the stack's audited entities.
+      - `Program.cs`: both endpoint maps.
+      - ARCHITECTURE.md's MCP counts, measured on each merged build. KF-42's diagram was measured again: 79 `.razor`, 13 page routes, 222 REST operations, 133 native and 149 wrapper tools.
+    - `npm ci --offline` took Playwright 1.66.1 and `@axe-core/playwright` from the local package cache, with no download.
+  - **Gates:**
+    - `scripts/verify.ps1` exit 0 with 0 warnings on all seven branches: 2649, 2680, 2717, 2777, 2871, 2951 and 3017 tests.
+    - Script tests: 668 pass; the 1 fail and 31 cancelled are the known `trial-report.test.mjs` baseline.
+    - `npm run test:ui`: 78/78 on its own browser.
+  - **Pushed heads (fast-forwards):**
+    - #654 `9f8b20443321f7d97e2bf30802ba36303d73e4ee`
+    - #655 `2682b724be58b0940d4b62bc9378f2a506a1f7ab`
+    - #656 `98d2dc3732b6f133172dcb67b48eef02b6b6b365`
+    - #657 `2f3bb3dead655a4379a78079a32d1af86da7403c`
+    - #658 `f5422bb53674629e4656eccaed5b5c0b9ddf8ec3`
+    - #659 `fd2fae325b6517f0ce8ca771a4d191b8efff5e98`
+    - #660 `b1eb253d2afaf40ad7d543a3a89484a7f3f2fae2`
+  - **Codex's re-review of the 16:20Z heads:**
+    - No major issues on #655, #657 and #659.
+    - Seven P2 suggestions, each confirmed in the code. They are being fixed under the owner's code-change rule (verify each finding, fix the real ones):
+      - #654: on-disk attachment names limited by characters, not bytes, so a long non-Latin name can exceed Linux's 255 bytes.
+      - #656: a summary written while an account switched AI reading off is still saved; a refused input is treated as an outage and holds up the other emails.
+      - #658: a rename does not assign the notice left to the other person with that name.
+      - #660: the viewer reads the email's copy while Download returns the cloud copy; a cloud connection failure reaches the viewer unhandled; a re-upload under a name freed on disk collides with the kept record.
+    - Fixes committed locally, each with tests that fail on the code before it (pushed after their gates): KF-37 `d467361`, KF-40 `67cdbda`, KF-39 `7a80555`. KF-41's three are next.
+  - **Working with other sessions:**
+    - The Fleet session holds the KF-51/KF-53 PR (#664, merged as `de9ad5c`) and the next deploy. #664 goes into the stack after the fixes.
+    - The PR session agreed to read-only reviews of each PR's diff, with no pushes to the stack branches and no gates while the stack's chain runs.
+      - Its reviews so far: #654 five findings, #655 eight, #656 nine. Two of #656's are Codex's, already fixed.
+      - Each is checked in the code before it is fixed. The PR session was offered #655's fixes on a side branch, to be reviewed and merged here.
+    - Merging the stack stays the owner's (14:01Z). The PR session's offer to merge it bottom-up when green waits for the owner's answer.
+  - **Test environment:** the manual UAT app, the IMAP fixture, Ollama and the driver's browser are stopped.
+
 - 2026-12-20 16:49Z — **#664 (KF-51, KF-53) merged as de9ad5c on the owner's "continue reviewing and completing".**
   - **What changed:** the Plan, docs filter and folder badge attributes hold a plain `&`, and so do two docs labels; headings inside a Home card's description take the card's text size. A guard test, a stylesheet guard and a browser scenario cover them.
   - **Checks on a7eb27f:** `scripts/verify.ps1` passed (2,581 tests), and `npm run test:ui` passed 72 of 72, including the new scenario. Code and security reviews found no issues. Master had moved only in this journal since the branch point, so the merged code is the code that was tested.
