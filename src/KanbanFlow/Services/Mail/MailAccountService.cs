@@ -151,22 +151,12 @@ public sealed class MailAccountService(IDbContextFactory<AppDbContext> dbFactory
         }
         if (aiSwitchedOff)
         {
-            // A conversation summary written before may carry this account's mail. It is cleared and written again from
-            // the mail AI may still read, so it never reaches the model again through a later reading.
-            var now = DateTime.UtcNow;
-            var conversations = db.MailMessageSources.Where(s => s.MailAccountId == accountId && s.MailMessage.ConversationId != null)
-                .Select(s => s.MailMessage.ConversationId!.Value);
-            foreach (var summary in await db.MailInsights.Where(i => i.MailConversationId != null && conversations.Contains(i.MailConversationId.Value))
-                .ToListAsync(ct))
-            {
-                summary.Status = MailInsightStatus.Pending;
-                summary.Summary = null;
-                summary.ResultJson = null;
-                summary.InputHash = null;
-                summary.Attempts = 0;
-                summary.NextAttemptAt = now;
-                summary.UpdatedAt = now;
-            }
+            // What AI wrote from this account's conversations may carry its mail: their summaries, and the readings of
+            // their emails, which had those summaries as context. They are cleared and written again from the mail AI may
+            // still read, so this account's mail never reaches the model again through them.
+            var conversations = await db.MailMessageSources.Where(s => s.MailAccountId == accountId && s.MailMessage.ConversationId != null)
+                .Select(s => s.MailMessage.ConversationId!.Value).Distinct().ToListAsync(ct);
+            await ResetAiReadingsAsync(db, conversations, ct);
         }
         if (JsonSnapshot(before) != JsonSnapshot(MailAccountAudit.Snapshot(account)))
             await MailAccountAudit.RecordAsync(db, account, "MailAccountUpdated", before, actor, $"Mail account {account.Address} updated", ct);
@@ -175,6 +165,31 @@ public sealed class MailAccountService(IDbContextFactory<AppDbContext> dbFactory
     }
 
     private static string JsonSnapshot(object snapshot) => System.Text.Json.JsonSerializer.Serialize(snapshot);
+
+    /// <summary>
+    /// Clears what AI wrote about <paramref name="conversationIds"/>: each summary, and the readings of their emails, which
+    /// were written with the summary as context. Each is due again, to be written from the mail AI may still read. The
+    /// suggestions a person removed are kept. The caller saves.
+    /// </summary>
+    private static async Task ResetAiReadingsAsync(AppDbContext db, IReadOnlyCollection<int> conversationIds, CancellationToken ct)
+    {
+        if (conversationIds.Count == 0) return;
+        var now = DateTime.UtcNow;
+        var readings = await db.MailInsights.Where(i => (i.MailConversationId != null && conversationIds.Contains(i.MailConversationId.Value))
+                || (i.MailMessage != null && i.MailMessage.ConversationId != null && conversationIds.Contains(i.MailMessage.ConversationId.Value)))
+            .ToListAsync(ct);
+        foreach (var reading in readings)
+        {
+            reading.Status = MailInsightStatus.Pending;
+            reading.Summary = null;
+            reading.ResultJson = null;
+            reading.InputHash = null;
+            reading.Error = null;
+            reading.Attempts = 0;
+            reading.NextAttemptAt = now;
+            reading.UpdatedAt = now;
+        }
+    }
 
     public async Task<MailAccountDeletion> DeleteAccountAsync(int accountId, string? actor, CancellationToken ct = default)
     {
@@ -209,13 +224,20 @@ public sealed class MailAccountService(IDbContextFactory<AppDbContext> dbFactory
             await db.MailMessages.Where(m => orphanIds.Contains(m.Id)).ExecuteDeleteAsync(ct);
         await db.MailMessageSources.Where(s => s.MailAccountId == accountId).ExecuteDeleteAsync(ct);
         await db.MailAccounts.Where(a => a.Id == accountId).ExecuteDeleteAsync(ct);
+        var leftConversations = new List<int>();
         foreach (var conversationId in orphans.Select(o => o.ConversationId).OfType<int>().Distinct())
         {
             if (await db.MailMessages.AnyAsync(m => m.ConversationId == conversationId, ct))
+            {
                 await MailImportService.RefreshConversationAsync(db, conversationId, ct);
+                leftConversations.Add(conversationId);
+            }
             else
                 await db.MailConversations.Where(c => c.Id == conversationId).ExecuteDeleteAsync(ct);
         }
+        // A conversation that keeps other mail keeps nothing AI wrote from the emails that went with this account.
+        await ResetAiReadingsAsync(db, leftConversations, ct);
+        await db.SaveChangesWithAuditAsync(actor, ct);
         await transaction.CommitAsync(ct);
 
         // The files go under the write lock too, and only when no stored email has the same content: an import
@@ -331,15 +353,24 @@ public sealed class MailAccountService(IDbContextFactory<AppDbContext> dbFactory
     public async Task<ProjectMailBindingView> EnsureBindingForImportAsync(int projectId, string address, string? actor, CancellationToken ct = default)
     {
         var normalized = MailAddressing.NormalizeAddress(address);
-        await using (var db = await dbFactory.CreateDbContextAsync(ct))
-        {
-            await EnsureProjectAsync(db, projectId, ct);
-            var existing = await db.ProjectMailAccounts.AsNoTracking().Include(b => b.MailAccount)
-                .FirstOrDefaultAsync(b => b.ProjectId == projectId && b.MailAccount.Address == normalized, ct);
-            if (existing is not null) return (await ToBindingViewsAsync(db, [existing], ct))[0];
-        }
-        return await AddBindingAsync(projectId, new MailBindingInput(Address: normalized, Provider: nameof(MailProvider.ImportOnly),
-            AllMailBelongsToProject: true), actor, ct);
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        await EnsureProjectAsync(db, projectId, ct);
+        var existing = await db.ProjectMailAccounts.AsNoTracking().Include(b => b.MailAccount)
+            .FirstOrDefaultAsync(b => b.ProjectId == projectId && b.MailAccount.Address == normalized, ct);
+        if (existing is not null) return (await ToBindingViewsAsync(db, [existing], ct))[0];
+        // Only a new import-only mailbox is connected here, with all its mail in the project. An account that exists
+        // already (one that syncs, or one other projects import into) keeps its own rules: connecting it here with all
+        // its mail would bring that whole mailbox into this project.
+        if (await db.MailAccounts.AnyAsync(a => a.Address == normalized, ct))
+            throw new ValidationException($"{normalized} is already a mail account here. Connect it to this project under Email accounts, "
+                + "with the labels or people whose mail belongs to it, then import the files.");
+        var account = await CreateAccountCoreAsync(db, normalized, nameof(MailProvider.ImportOnly), null, null, ct);
+        var binding = new ProjectMailAccount { ProjectId = projectId, MailAccount = account, AllMailBelongsToProject = true, SyncEnabled = true };
+        db.ProjectMailAccounts.Add(binding);
+        await db.SaveChangesWithAuditAsync(actor, ct);
+        await transaction.CommitAsync(ct);
+        return (await ToBindingViewsAsync(db, [binding], ct))[0];
     }
 
     private static async Task<MailAccount> CreateAccountCoreAsync(AppDbContext db, string address, string? provider, string? displayName,

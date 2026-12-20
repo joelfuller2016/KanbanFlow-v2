@@ -33,6 +33,11 @@
         {
             result = ex.Message;
         }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Shown here rather than ending the page's connection.
+            result = $"Matching did not finish: {ex.Message}";
+        }
         finally
         {
             busy = false;

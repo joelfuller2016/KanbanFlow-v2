@@ -49,6 +49,7 @@ public sealed class GmailConnectionService(
         if (!string.Equals(profile.EmailAddress, account.Address, StringComparison.OrdinalIgnoreCase))
             throw new MailSyncException($"You signed in as {profile.EmailAddress}, but this account is {account.Address}. Connect again with {account.Address}.");
 
+        await MailSyncKit.EnsureProviderChangeAllowedAsync(db, account, MailProvider.Gmail, ct);
         var before = MailAccountAudit.Snapshot(account);
         var now = time.GetUtcNow().UtcDateTime;
         account.ProtectedCredential = protector.ProtectCredential(new StoredMailCredential(tokens.RefreshToken, tokens.Scope, now));

@@ -33,6 +33,13 @@ public interface IMailDirectoryMatcher
     /// </summary>
     Task<MailDirectoryMatchResult> MatchStoredMailAsync(int? messageId = null, CancellationToken ct = default);
 
+    /// <summary>
+    /// Matches the people of stored emails whose match did not finish when they arrived (an email with addresses and no
+    /// participants yet), at most <paramref name="max"/> of them, as the background sync does after each pass. Skips the
+    /// run while a stored-mail match runs. Returns how many emails it matched.
+    /// </summary>
+    Task<int> MatchUnmatchedMailAsync(int max, CancellationToken ct = default);
+
     bool IsRunning { get; }
 }
 
@@ -73,8 +80,9 @@ public sealed partial class MailDirectoryMatcher(
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            // The email itself is stored. A run of the stored-mail match picks it up again.
-            logger.LogWarning(ex, "[mail] Matching the people in email {MessageId} did not finish; the stored-mail match retries it.", messageId);
+            // The email itself is stored, with no participants yet: the background sync matches it after its next pass
+            // (MatchUnmatchedMailAsync), and so does a run of the stored-mail match.
+            logger.LogWarning(ex, "[mail] Matching the people in email {MessageId} did not finish; the next background sync pass retries it.", messageId);
             return;
         }
         try
@@ -93,10 +101,10 @@ public sealed partial class MailDirectoryMatcher(
         if (people.Count == 0) return 0;
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var mail = await db.MailMessages.AsNoTracking().Where(m => m.Id == messageId)
-            .Select(m => new { m.Subject, m.BodyText, m.FromAddress, m.ToJson, m.CcJson }).FirstOrDefaultAsync(ct);
+            .Select(m => new { m.Subject, m.BodyText, m.FromName, m.FromAddress, m.ToJson, m.CcJson }).FirstOrDefaultAsync(ct);
         if (mail is null) return 0;
         // Only an address that is in the email itself: the model must not invent people.
-        var text = string.Join('\n', mail.Subject, mail.BodyText, mail.FromAddress, mail.ToJson, mail.CcJson).ToLowerInvariant();
+        var text = string.Join('\n', mail.Subject, mail.BodyText, mail.FromName, mail.FromAddress, mail.ToJson, mail.CcJson).ToLowerInvariant();
         // Whole addresses only: "ann@example.edu" is not in "joann@example.edu".
         var addressesInText = AddressToken().Matches(text).Select(m => m.Value.TrimEnd('.')).ToHashSet(StringComparer.Ordinal);
         var counts = new Counts();
@@ -114,7 +122,9 @@ public sealed partial class MailDirectoryMatcher(
                 continue;
             }
             if (!addressesInText.Contains(address) || MailClassifier.IsAutomatedAddress(address)) continue;
-            var personId = await PersonForAddressAsync(db, address, found.Name, counts, ct);
+            // A name, too, only when the email states it: a made-up one never names a person or replaces a placeholder name.
+            var statedName = Clean(found.Name) is { } name && text.Contains(name.ToLowerInvariant(), StringComparison.Ordinal) ? name : null;
+            var personId = await PersonForAddressAsync(db, address, statedName, counts, ct);
             var person = await db.People.FirstAsync(p => p.Id == personId, ct);
             var changed = false;
             // A role or company is taken only when the email states it, as the model is told: an invented one never fills a blank.
@@ -239,6 +249,7 @@ public sealed partial class MailDirectoryMatcher(
             var total = new Counts();
             foreach (var batch in ids.Chunk(BatchSize))
                 await MatchBatchAsync(batch, total, ct);
+            await FollowFirstMatchesAsync(total.FirstMatched, ct);
             return total.ToResult();
         }
         finally
@@ -246,6 +257,75 @@ public sealed partial class MailDirectoryMatcher(
             runLock.Gate.Release();
         }
     }
+
+    public async Task<int> MatchUnmatchedMailAsync(int max, CancellationToken ct = default)
+    {
+        if (!await runLock.Gate.WaitAsync(0, ct)) return 0;
+        try
+        {
+            List<int> ids;
+            await using (var db = await dbFactory.CreateDbContextAsync(ct))
+            {
+                ids = await db.MailMessages.AsNoTracking()
+                    .Where(m => (m.FromAddress != null || m.ParticipantsKey != "|") && !db.MessageParticipants.Any(p => p.MailMessageId == m.Id))
+                    .OrderBy(m => m.Id).Select(m => m.Id).Take(Math.Clamp(max, 1, BatchSize)).ToListAsync(ct);
+            }
+            if (ids.Count == 0) return 0;
+            var counts = new Counts();
+            await MatchBatchAsync(ids, counts, ct);
+            await FollowFirstMatchesAsync(counts.FirstMatched, ct);
+            return counts.FirstMatched.Count;
+        }
+        finally
+        {
+            runLock.Gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// For emails whose people a stored-mail match matched for the first time: suggests each to the projects its people
+    /// are tied to, as an import does, and takes the people a stored AI reading found (one made before the match). One
+    /// email's failure is logged and the others go on.
+    /// </summary>
+    private async Task FollowFirstMatchesAsync(IReadOnlyList<int> messageIds, CancellationToken ct)
+    {
+        foreach (var messageId in messageIds)
+        {
+            try
+            {
+                await SuggestForTiedProjectsAsync(messageId, ct);
+                await ApplyStoredAiFindingsAsync(messageId, ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                logger.LogWarning(ex, "[mail] Following up the first match of email {MessageId} did not finish.", messageId);
+            }
+        }
+    }
+
+    private async Task ApplyStoredAiFindingsAsync(int messageId, CancellationToken ct)
+    {
+        string? json;
+        await using (var db = await dbFactory.CreateDbContextAsync(ct))
+        {
+            json = await db.MailInsights.AsNoTracking().Where(i => i.MailMessageId == messageId && i.Summary != null && i.ResultJson != null)
+                .Select(i => i.ResultJson).FirstOrDefaultAsync(ct);
+        }
+        if (json is null) return;
+        StoredPeople? reading;
+        try
+        {
+            reading = JsonSerializer.Deserialize<StoredPeople>(json, Json);
+        }
+        catch (JsonException)
+        {
+            return;
+        }
+        if (reading?.People is { Count: > 0 } people) await ApplyAiFindingsAsync(messageId, people, ct);
+    }
+
+    /// <summary>The people part of a stored AI reading (KF-40).</summary>
+    private sealed record StoredPeople(IReadOnlyList<MailAiPerson>? People);
 
     /// <summary>Matches a batch of emails in one write transaction, oldest first; retried once after a write conflict.</summary>
     private async Task MatchBatchAsync(IReadOnlyCollection<int> ids, Counts total, CancellationToken ct)
@@ -264,7 +344,7 @@ public sealed partial class MailDirectoryMatcher(
                     .ToListAsync(ct);
                 foreach (var row in rows)
                 {
-                    await MatchMessageAsync(db, row, counts, ct);
+                    if (await MatchMessageAsync(db, row, counts, ct)) counts.FirstMatched.Add(row.Id);
                     counts.MessagesScanned++;
                 }
                 counts.NoticesResolved += await MailDirectoryStore.ResolveNoticesAsync(db, counts.NewNameKeys, Now, ct);
@@ -272,17 +352,22 @@ public sealed partial class MailDirectoryMatcher(
                 total.Add(counts);
                 return;
             }
-            catch (Exception ex) when (attempt == 0 && IsWriteConflict(ex))
+            catch (Exception ex) when (IsWriteConflict(ex))
             {
-                // Another writer added the same person or participant first. Read again and add only what is missing.
+                // Another writer added the same person or participant first. Read again and add only what is missing. A second
+                // conflict in a row says the directory is busy, to try again: the button, REST and MCP all show that.
                 await transaction.RollbackAsync(CancellationToken.None);
+                if (attempt > 0)
+                    throw new MailDirectoryBusyException("Another change to the people and companies was saved at the same time. Try the match again.");
             }
         }
     }
 
-    private async Task MatchMessageAsync(AppDbContext db, MessageRow row, Counts counts, CancellationToken ct)
+    /// <summary>Matches one email's people; true when the email had none matched before and has some now.</summary>
+    private async Task<bool> MatchMessageAsync(AppDbContext db, MessageRow row, Counts counts, CancellationToken ct)
     {
         var existing = await db.MessageParticipants.Where(p => p.MailMessageId == row.Id).ToListAsync(ct);
+        var firstTime = existing.Count == 0;
         var behind = PersonBehind(row);
         var now = Now;
         foreach (var (role, address, name) in Wanted(row))
@@ -332,6 +417,7 @@ public sealed partial class MailDirectoryMatcher(
         }
         await db.SaveChangesAsync(ct);
         db.ChangeTracker.Clear();
+        return firstTime && existing.Count > 0;
     }
 
     /// <summary>
@@ -458,6 +544,9 @@ public sealed partial class MailDirectoryMatcher(
         }
     }
 
+    /// <summary>The organizer's address a calendar notice's details give, by its own field or as the organizer text, or null.</summary>
+    internal static string? OrganizerAddressOf(string? detailsJson) => Organizer(detailsJson)?.Address;
+
     private static (string Name, string? Address)? Organizer(string? detailsJson)
     {
         if (string.IsNullOrWhiteSpace(detailsJson)) return null;
@@ -510,8 +599,12 @@ public sealed partial class MailDirectoryMatcher(
         public int NoticesResolved;
         public HashSet<string> NewNameKeys { get; } = new(StringComparer.Ordinal);
 
+        /// <summary>The emails whose people this run matched for the first time.</summary>
+        public List<int> FirstMatched { get; } = [];
+
         public void Add(Counts other)
         {
+            FirstMatched.AddRange(other.FirstMatched);
             MessagesScanned += other.MessagesScanned;
             ParticipantsAdded += other.ParticipantsAdded;
             PeopleCreated += other.PeopleCreated;

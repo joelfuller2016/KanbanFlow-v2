@@ -84,6 +84,9 @@ internal static class MailDirectoryStore
         var named = await PeopleNamed(db, name).Select(p => p.Id).Take(2).ToListAsync(ct);
         if (address is null) return (named.Count == 1 ? named[0] : null, false);
         var owner = await db.PersonAddresses.AsNoTracking().Where(a => a.Address == address).Select(a => (int?)a.PersonId).FirstOrDefaultAsync(ct);
+        // Nobody has the address yet: the one person with the name, if there is exactly one, without the address; with
+        // nobody of that name the address stands for a person still to come.
+        if (owner is null) return named.Count switch { 0 => (null, true), 1 => (named[0], false), _ => (null, false) };
         // Several people with the name, or one other than the address's person: never guess between them.
         var trust = named.Count == 0 || (named.Count == 1 && named[0] == owner);
         return trust ? (owner, true) : (null, false);

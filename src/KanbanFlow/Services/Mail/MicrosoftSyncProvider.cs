@@ -11,7 +11,8 @@ namespace KanbanFlow.Services.Mail;
 /// The Microsoft 365 sync loop (KF-43). Inbox and Sent Items each sync with a Graph delta query: the
 /// first run lists the folder, later runs follow the saved delta link, and an expired link falls back
 /// to listing the folder again. Each new email's MIME source comes from <c>/messages/{id}/$value</c>.
-/// The delta links are saved only after every download succeeded. It only reads the mailbox.
+/// The delta links are saved only after every download succeeded or was counted as that email's own failure
+/// (<see cref="IsThisEmailsFailure"/>). It only reads the mailbox.
 /// </summary>
 public sealed class MicrosoftSyncProvider(
     IHttpClientFactory httpFactory,
@@ -134,6 +135,15 @@ public sealed class MicrosoftSyncProvider(
                     gone++; // Deleted after it was listed; nothing to keep.
                     continue;
                 }
+                catch (GraphApiException ex) when (IsThisEmailsFailure(ex))
+                {
+                    // One email Microsoft refuses to give, or gives no content for, must not hold up the rest: it is
+                    // counted and logged, and the delta links still move past it. A refused sign-in, throttling and
+                    // outages still stop the run.
+                    unreadable++;
+                    logger.LogWarning(ex, "[mail] Microsoft 365 message {MessageId} of {Address} could not be downloaded.", message.Id, account.Address);
+                    continue;
+                }
                 var labels = new List<string> { label, folder.DisplayName };
                 labels.AddRange(message.Categories);
                 try
@@ -141,7 +151,7 @@ public sealed class MicrosoftSyncProvider(
                     await importer.ImportAsync(new MailImportRequest(account.Id, raw, message.Id, message.ConversationId, labels, message.WebLink,
                         message.ReceivedAtUtc), ct);
                 }
-                catch (ValidationException ex)
+                catch (Exception ex) when (ex is ValidationException or FormatException or ArgumentException)
                 {
                     // MimeKit reads nearly anything; an email it cannot read would fail every later sync too.
                     unreadable++;
@@ -158,7 +168,7 @@ public sealed class MicrosoftSyncProvider(
         var labelsChanged = relisted.Count == 0 ? 0 : await importer.ReplaceSourceCategoriesAsync(account.Id,
             relisted.ToDictionary(p => p.Key, p => (IReadOnlyCollection<string>)[.. p.Value.Folders, .. p.Value.Categories]), folderLabels, ct);
 
-        // Checkpoint only now that every download succeeded.
+        // Checkpoint only now that every download succeeded or was counted as that email's own failure.
         var newState = JsonSerializer.Serialize(new MicrosoftSyncState(since, newLinks), Json);
         var summary = MailSyncKit.Summary(incremental, downloaded, alreadyStored, gone, skipped, unreadable, "Microsoft 365");
         if (labelsChanged > 0) summary = summary.TrimEnd('.') + $", labels changed on {labelsChanged}.";
@@ -210,6 +220,15 @@ public sealed class MicrosoftSyncProvider(
             next = parsed;
         }
     }
+
+    /// <summary>
+    /// A download failure that belongs to one email: Microsoft refused that message (400 or 403), timed out on its
+    /// body (408, which the request policy does not retry), or gave no content for it. A refused sign-in, throttling
+    /// and outages belong to the account or the service, and stop the run.
+    /// </summary>
+    internal static bool IsThisEmailsFailure(GraphApiException ex) =>
+        ex.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Forbidden or HttpStatusCode.RequestTimeout
+        || string.Equals(ex.Code, "emptyMime", StringComparison.Ordinal);
 
     /// <summary>Graph's answers for a delta link it no longer knows: 410 Gone, or a sync-state error code.</summary>
     internal static bool IsExpiredDelta(GraphApiException ex) =>

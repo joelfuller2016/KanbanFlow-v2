@@ -1,4 +1,6 @@
+using System.Globalization;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.RegularExpressions;
 
 namespace KanbanFlow.Services.Mail;
@@ -80,18 +82,41 @@ public sealed partial class MailStorage
         return bare.Length == 0 ? "attachment" : bare;
     }
 
-    /// <summary>A file name safe on Windows and Linux, at most 120 characters, keeping the extension.</summary>
+    /// <summary>
+    /// A file name safe on Windows and Linux, keeping the extension: at most 120 characters and 150 bytes in UTF-8.
+    /// Linux allows 255 bytes in a name and the write adds a temporary suffix, so a name of non-Latin characters,
+    /// which take two to four bytes each, is also held to its bytes. The cut falls between whole characters.
+    /// </summary>
     public static string SafeFileName(string? name)
     {
         var cleaned = UnsafeFileNameCharacters().Replace(Path.GetFileName(name ?? ""), "_").Trim(' ', '.');
         if (cleaned.Length == 0) cleaned = "attachment";
-        if (cleaned.Length > 120)
+        if (cleaned.Length <= MaxNameCharacters && Encoding.UTF8.GetByteCount(cleaned) <= MaxNameBytes) return cleaned;
+        var extension = Path.GetExtension(cleaned);
+        if (extension.Length > 20) extension = "";
+        var stem = Fit(cleaned[..^extension.Length], MaxNameCharacters - extension.Length,
+            MaxNameBytes - Encoding.UTF8.GetByteCount(extension)).TrimEnd(' ', '.');
+        return (stem.Length == 0 ? "attachment" : stem) + extension;
+    }
+
+    private const int MaxNameCharacters = 120;
+    private const int MaxNameBytes = 150;
+
+    /// <summary>The longest start of <paramref name="text"/> within both limits, cut between whole characters.</summary>
+    private static string Fit(string text, int maxCharacters, int maxBytes)
+    {
+        var kept = new StringBuilder();
+        var bytes = 0;
+        var elements = StringInfo.GetTextElementEnumerator(text);
+        while (elements.MoveNext())
         {
-            var extension = Path.GetExtension(cleaned);
-            if (extension.Length > 20) extension = "";
-            cleaned = cleaned[..(120 - extension.Length)] + extension;
+            var element = elements.GetTextElement();
+            var size = Encoding.UTF8.GetByteCount(element);
+            if (kept.Length + element.Length > maxCharacters || bytes + size > maxBytes) break;
+            kept.Append(element);
+            bytes += size;
         }
-        return cleaned;
+        return kept.ToString();
     }
 
     private async Task WriteOnceAsync(string relative, byte[] content, CancellationToken ct)

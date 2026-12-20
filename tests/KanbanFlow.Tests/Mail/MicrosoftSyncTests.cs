@@ -297,6 +297,34 @@ public sealed class MicrosoftSyncTests
     }
 
     [Fact]
+    public async Task AnEmailMicrosoftRefusesOrGivesNoContentFor_IsCountedAndTheSyncMovesPastIt()
+    {
+        using var h = new Harness();
+        var (account, _, _) = await h.ConnectedAccountAsync();
+        h.Microsoft.Add("m1", "inbox", "conv-1", Mail("One", "one"), "<one@example.edu>");
+        h.Microsoft.Add("m2", "inbox", "conv-2", Mail("Two", "two"), "<two@example.edu>");
+        h.Microsoft.Add("m3", "inbox", "conv-3", [], "<three@example.edu>");
+        h.Microsoft.Add("m4", "inbox", "conv-4", Mail("Four", "four"), "<four@example.edu>");
+        h.Microsoft.Add("m5", "inbox", "conv-5", Mail("Five", "five"), "<five@example.edu>");
+        h.Microsoft.MimeFailures["m2"] = (HttpStatusCode.BadRequest, -1);
+        h.Microsoft.MimeFailures["m4"] = (HttpStatusCode.Forbidden, -1);
+        h.Microsoft.MimeFailures["m5"] = (HttpStatusCode.RequestTimeout, -1);
+
+        var result = await h.Sync.SyncAccountAsync(account);
+
+        Assert.Equal("completed", result.Status);
+        Assert.Equal(1, result.Downloaded);
+        var saved = await h.AccountAsync(account);
+        Assert.NotNull(saved.SyncState); // the delta links moved past the four
+        Assert.Null(saved.LastSyncError);
+        Assert.Contains("4 could not be read and were skipped", saved.LastSyncSummary);
+
+        var next = await h.Sync.SyncAccountAsync(account);
+        Assert.Equal("completed", next.Status);
+        Assert.Equal(0, next.Downloaded);
+    }
+
+    [Fact]
     public async Task ThrottledRequestsAreRetriedAndDeletedMailIsCounted()
     {
         using var h = new Harness();
@@ -489,6 +517,62 @@ public sealed class MicrosoftSyncTests
         await Assert.ThrowsAsync<MicrosoftOAuthException>(() => h.Connection.CompleteAsync(state, "bad-code", CancellationToken.None));
         // A Google sign-in's state carries no PKCE verifier and is refused here.
         await Assert.ThrowsAsync<MailSyncException>(() => h.Connection.CompleteAsync(state with { CodeVerifier = null }, "good-code", CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task CompleteConnect_MatchesTheMailboxByItsGraphAddressesAndTheAccountsOwnAddresses()
+    {
+        using var h = new Harness();
+        var account = await h.Kit.CreateAccountAsync(Me);
+        var state = new MailOAuthState(account, "/project/1", "https://kanban.example.test" + MicrosoftConnectionService.CallbackPath, "n", "verifier-123");
+        // A work account: the user principal name is not the mail address, and the token carries no email claim.
+        h.Microsoft.SignedInAs = "projects@contoso.onmicrosoft.com";
+        h.Microsoft.SignedInEmail = null;
+
+        // The mailbox's primary address, read from /me, is the account's.
+        h.Microsoft.MailboxMail = Me;
+        await h.Connection.CompleteAsync(state, "good-code", CancellationToken.None);
+        Assert.NotNull((await h.AccountAsync(account)).ConnectedAtUtc);
+        Assert.Contains(h.Microsoft.Requests, r => r.Uri.AbsolutePath == "/v1.0/me" && r.Uri.Query.Contains("proxyAddresses", StringComparison.Ordinal));
+
+        // Or one of its SMTP aliases is.
+        h.Microsoft.MailboxMail = "primary@contoso.com";
+        h.Microsoft.MailboxProxyAddresses.AddRange(["SMTP:primary@contoso.com", "smtp:" + Me]);
+        await h.Connection.CompleteAsync(state, "good-code", CancellationToken.None);
+
+        // Without /me, the ID token's names still count, against the account's own addresses too.
+        h.Microsoft.MailboxReadRefused = true;
+        var refused = await Assert.ThrowsAsync<MailSyncException>(() => h.Connection.CompleteAsync(state, "good-code", CancellationToken.None));
+        Assert.Contains("projects@contoso.onmicrosoft.com", refused.Message);
+        await using (var db = h.Kit.Db.CreateDbContext())
+        {
+            var stored = await db.MailAccounts.SingleAsync(a => a.Id == account);
+            stored.OwnAddresses = "projects@contoso.onmicrosoft.com";
+            await db.SaveChangesAsync();
+        }
+        await h.Connection.CompleteAsync(state, "good-code", CancellationToken.None);
+        Assert.Contains("User.Read", MicrosoftMailOptions.Scopes, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task CompleteConnect_RefusesToMoveAnAccountsSyncedMailToMicrosoft_ButAnAccountWithoutMailCanConnect()
+    {
+        using var h = new Harness();
+        var gmail = await h.Kit.CreateAccountAsync(Me, provider: MailProvider.Gmail);
+        await h.Kit.ImportAsync(gmail, SampleMail.Build("jordan.ellis@example.edu", Me, "Synced", messageId: "synced@example.edu"));
+        var state = new MailOAuthState(gmail, "/project/1", "https://kanban.example.test" + MicrosoftConnectionService.CallbackPath, "n", "verifier-123");
+
+        var refused = await Assert.ThrowsAsync<MailSyncException>(() => h.Connection.CompleteAsync(state, "good-code", CancellationToken.None));
+        Assert.Contains("already holds mail synced from Gmail", refused.Message);
+        var kept = await h.AccountAsync(gmail);
+        Assert.Equal(MailProvider.Gmail, kept.Provider);
+        Assert.Null(kept.ProtectedCredential);
+
+        // A Gmail account that holds no mail yet can still become a Microsoft 365 account.
+        var empty = await h.Kit.CreateAccountAsync("empty@example.com", provider: MailProvider.Gmail);
+        h.Microsoft.SignedInAs = h.Microsoft.SignedInEmail = "empty@example.com";
+        await h.Connection.CompleteAsync(state with { AccountId = empty }, "good-code", CancellationToken.None);
+        Assert.Equal(MailProvider.Microsoft365, (await h.AccountAsync(empty)).Provider);
     }
 
     [Fact]

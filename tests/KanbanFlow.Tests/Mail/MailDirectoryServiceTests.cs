@@ -274,6 +274,31 @@ public sealed class MailDirectoryServiceTests
     }
 
     [Fact]
+    public async Task People_SplitTakesTheCalendarNoticesOfAMovedAddress_StoredWithTheOrganizerOnlyAsText()
+    {
+        using var kit = new MailTestKit();
+        var account = await kit.CreateAccountAsync(Me);
+        await kit.ImportAsync(account, SampleMail.Build("Office <office@example.edu>", Me, "Hours"));
+        await kit.ImportAsync(account, SampleMail.Build("Pat Lee <pat.lee@example.edu>", Me, "Hello", date: SampleMail.BaseDate.AddHours(1)));
+        var invite = await kit.ImportAsync(account, SampleMail.Build("Google Calendar <calendar-notification@google.com>", Me,
+            "Notification: Kickoff @ Thu Dec 17", "Reminder.", date: SampleMail.BaseDate.AddHours(2), calendar: SampleMail.Calendar()));
+        await using (var db = kit.Db.CreateDbContext())
+        {
+            // A notice stored before KF-39 names its organizer only as text: the address, with no organizerAddress field.
+            await db.MailMessages.Where(m => m.Id == invite.MessageId)
+                .ExecuteUpdateAsync(u => u.SetProperty(m => m.KindDetailsJson, "{\"title\":\"Kickoff\",\"organizer\":\"pat.lee@example.edu\"}"));
+        }
+        var office = await PersonIdAsync(kit, "office@example.edu");
+        await kit.Directory.MergePeopleAsync(office, [await PersonIdAsync(kit, "pat.lee@example.edu")], Actor);
+
+        var split = await kit.Directory.SplitPersonAsync(office, new PersonSplit(["pat.lee@example.edu"]), Actor);
+
+        await using var check = kit.Db.CreateDbContext();
+        var from = await check.MessageParticipants.SingleAsync(p => p.MailMessageId == invite.MessageId && p.Role == MailParticipantRole.From);
+        Assert.Equal(split.Created.Id, from.PersonId);
+    }
+
+    [Fact]
     public async Task People_SplitMovesAddressesAndTheirEmails_AndAnotherSyncKeepsTheSplit()
     {
         using var kit = new MailTestKit();
