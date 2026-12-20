@@ -4042,6 +4042,7 @@
     {
         if (Task is null || string.IsNullOrWhiteSpace(newAcceptanceCriterionText)) return;
         criteriaError = null;
+        var submittedText = newAcceptanceCriterionText;
 
         try
         {
@@ -4050,14 +4051,17 @@
                 : 0;
             var criterion = await TaskSvc.AddAcceptanceCriterionAsync(
                 Task.Id,
-                newAcceptanceCriterionText,
+                submittedText,
                 sortOrder: nextSort,
                 actor: "User");
             Task.AcceptanceCriteria.Add(criterion);
             SetCriterionPlanRefSaved(criterion.Id, criterion.PlanReference);
             Task.PlanApprovedBy = null;
             Task.PlanApprovedAt = null;
-            newAcceptanceCriterionText = null;
+            // The input stays editable while the add is in flight. Clear it only if it still holds
+            // the text just added, so a next criterion typed meanwhile is kept.
+            if (string.Equals(newAcceptanceCriterionText, submittedText, StringComparison.Ordinal))
+                newAcceptanceCriterionText = null;
             activityRefreshToken++;
 
             await OnTaskUpdated.InvokeAsync();

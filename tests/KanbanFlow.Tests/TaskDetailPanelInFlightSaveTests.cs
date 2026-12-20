@@ -112,6 +112,45 @@ public sealed class TaskDetailPanelInFlightSaveTests
         Assert.Equal("Step 2b", (await LoadAsync(factory, taskId)).AcceptanceCriteria.Single().PlanReference);
     }
 
+    [Fact]
+    public async Task NextCriterionTypedWhileAnAddIsInFlight_IsKept_AndOnlyTheSubmittedOneIsAdded()
+    {
+        using var factory = new SqliteTestFactory();
+        var taskId = await SeedAsync(factory);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var panel = CreatePanel(HeldTaskService.Wrap(
+            new TaskService(factory), release.Task, nameof(ITaskService.AddAcceptanceCriterionAsync)));
+        Show(panel, await LoadAsync(factory, taskId));
+
+        SetField(panel, "newAcceptanceCriterionText", "Saves return 204");
+        var add = Assert.IsAssignableFrom<Task>(Invoke(panel, "AddAcceptanceCriterionAsync"));
+        Assert.False(add.IsCompleted);
+
+        // Enter added the first criterion; the user starts typing the next one meanwhile.
+        SetField(panel, "newAcceptanceCriterionText", "Stale hashes return 409");
+        release.SetResult();
+        await add;
+
+        Assert.Equal("Stale hashes return 409", GetField(panel, "newAcceptanceCriterionText"));
+        Assert.Equal(["Saves return 204"],
+            (await LoadAsync(factory, taskId)).AcceptanceCriteria.Select(c => c.Text).ToList());
+    }
+
+    [Fact]
+    public async Task CriterionAddWithNoFurtherTyping_ClearsTheInput()
+    {
+        using var factory = new SqliteTestFactory();
+        var taskId = await SeedAsync(factory);
+        await using var panel = CreatePanel(new TaskService(factory));
+        Show(panel, await LoadAsync(factory, taskId));
+
+        SetField(panel, "newAcceptanceCriterionText", "Saves return 204");
+        await Assert.IsAssignableFrom<Task>(Invoke(panel, "AddAcceptanceCriterionAsync"));
+
+        Assert.Null(GetField(panel, "newAcceptanceCriterionText"));
+        Assert.Single((await LoadAsync(factory, taskId)).AcceptanceCriteria);
+    }
+
     private static async Task<int> SeedAsync(SqliteTestFactory factory, bool withCriterion = false)
     {
         await using var db = factory.CreateDbContext();
