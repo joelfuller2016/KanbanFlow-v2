@@ -10,8 +10,10 @@ internal static class MailLinkMerge
 {
     /// <summary>
     /// The links to remove from links that all have the same email or conversation as their target. Per project:
-    /// where a "not this project" mark meets a link, the latest decision wins, as when a person links or rejects.
-    /// Then one link stays per task and feature, the verified one first, then the most recent; one mark stays too.
+    /// where a "not this project" mark meets a link, the latest decision wins, as when a person links or rejects. Only
+    /// a verified link or one a person made is such a decision; a suggestion from a rule, the thread, AI or a tie never
+    /// outweighs a mark and goes with it. Then one link stays per task and feature, the verified one first, then the
+    /// most recent; one mark stays too.
     /// </summary>
     public static IReadOnlyList<MailLink> Redundant(IEnumerable<MailLink> sameTarget)
     {
@@ -22,7 +24,8 @@ internal static class MailLinkMerge
             var links = project.Where(l => l.State != MailLinkState.Rejected).ToList();
             if (rejections.Count > 0 && links.Count > 0)
             {
-                if (rejections.Max(l => l.UpdatedAt) >= links.Max(l => l.UpdatedAt))
+                var decisions = links.Where(l => l.State == MailLinkState.Verified || l.Source == MailLinkSource.User).ToList();
+                if (decisions.Count == 0 || rejections.Max(l => l.UpdatedAt) >= decisions.Max(l => l.UpdatedAt))
                 {
                     remove.AddRange(links);
                     links.Clear();

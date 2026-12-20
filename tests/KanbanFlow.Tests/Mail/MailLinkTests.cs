@@ -661,6 +661,49 @@ public sealed class MailLinkTests
     }
 
     [Fact]
+    public async Task ConversationMerges_KeepARejection_OverANewerSuggestionFromAi()
+    {
+        using var s = await Setup.CreateAsync();
+        var notes = await s.ImportAsync("sam.patel@example.edu", "Notes", id: "r-notes@example.edu");
+        var budget = await s.ImportAsync("sam.patel@example.edu", "Budget", SampleMail.BaseDate.AddHours(1), id: "r-budget@example.edu");
+        await s.Links.RejectAsync(s.Project, null, notes.ConversationId, "Alex Rivera");
+        await Task.Delay(20);
+        // A newer suggestion from AI on the other conversation is not a decision: it never brings rejected mail back.
+        await s.Links.SetLinkAsync(s.Project, new MailLinkInput(ConversationId: budget.ConversationId, State: "Suggested", Source: "Ai", Confidence: 0.9),
+            "KanbanFlow AI");
+
+        var merged = await s.Kit.ImportAsync(s.Account, SampleMail.Build("sam.patel@example.edu", Me, "Re: both", date: SampleMail.BaseDate.AddHours(2),
+            messageId: "r-both@example.edu", inReplyTo: "r-notes@example.edu", references: ["r-notes@example.edu", "r-budget@example.edu"]));
+
+        var links = await s.Links.ListLinksAsync(s.Project, null, merged.ConversationId, null);
+        Assert.Single(links, l => l.State == "Rejected");
+        Assert.DoesNotContain(links, l => l.State == "Suggested");
+    }
+
+    [Fact]
+    public async Task SuccessiveConversationMerges_KeepTheOrderOfThePeoplesDecisions()
+    {
+        using var s = await Setup.CreateAsync();
+        var oldest = await s.ImportAsync("sam.patel@example.edu", "Plan", id: "o-plan@example.edu");
+        var rejected = await s.ImportAsync("sam.patel@example.edu", "Lunch", SampleMail.BaseDate.AddHours(1), id: "o-lunch@example.edu");
+        var verified = await s.ImportAsync("sam.patel@example.edu", "Budget", SampleMail.BaseDate.AddHours(2), id: "o-budget@example.edu");
+        await s.Links.RejectAsync(s.Project, null, rejected.ConversationId, "Alex Rivera");
+        await Task.Delay(20);
+        await s.Links.SetLinkAsync(s.Project, new MailLinkInput(ConversationId: verified.ConversationId), "Alex Rivera"); // the latest decision
+
+        // First the rejected conversation joins the oldest, then the verified one joins them.
+        await s.Kit.ImportAsync(s.Account, SampleMail.Build("sam.patel@example.edu", Me, "Re: plan and lunch", date: SampleMail.BaseDate.AddHours(3),
+            messageId: "o-join1@example.edu", inReplyTo: "o-plan@example.edu", references: ["o-plan@example.edu", "o-lunch@example.edu"]));
+        await Task.Delay(20);
+        var merged = await s.Kit.ImportAsync(s.Account, SampleMail.Build("sam.patel@example.edu", Me, "Re: all", date: SampleMail.BaseDate.AddHours(4),
+            messageId: "o-join2@example.edu", inReplyTo: "o-plan@example.edu", references: ["o-plan@example.edu", "o-budget@example.edu"]));
+
+        var links = await s.Links.ListLinksAsync(s.Project, null, merged.ConversationId, null);
+        Assert.DoesNotContain(links, l => l.State == "Rejected");
+        Assert.Single(links, l => l.State == "Verified");
+    }
+
+    [Fact]
     public async Task DeletingATask_LeavesOneProjectLinkWhereTheEmailAlreadyHadOne()
     {
         using var s = await Setup.CreateAsync();
