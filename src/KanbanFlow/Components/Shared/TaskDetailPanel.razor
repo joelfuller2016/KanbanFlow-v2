@@ -4007,7 +4007,13 @@
                 actor: "User");
             criterion.PlanReference = updated.PlanReference;
             criterion.UpdatedAt = updated.UpdatedAt;
-            SetCriterionPlanRefSaved(criterion.Id, updated.PlanReference);
+            // The input stays editable while the save is in flight. Text typed since then is newer
+            // than what was saved: keep it as the draft and move only the saved baseline.
+            if (criterionPlanRefDrafts.TryGetValue(criterion.Id, out var current)
+                && !string.Equals(current, draft, StringComparison.Ordinal))
+                criterionPlanRefBaselines[criterion.Id] = updated.PlanReference ?? string.Empty;
+            else
+                SetCriterionPlanRefSaved(criterion.Id, updated.PlanReference);
             Task.PlanApprovedBy = null;
             Task.PlanApprovedAt = null;
             activityRefreshToken++;
