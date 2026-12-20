@@ -145,14 +145,20 @@ public static class SystemMapSvgRenderer
         var zoneIndexById = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         for (var i = 0; i < view.Zones.Count; i++)
         {
+            // A zone without an id cannot be looked up, and a null key would throw.
+            if (string.IsNullOrWhiteSpace(view.Zones[i].Id))
+                continue;
             zoneById[view.Zones[i].Id] = view.Zones[i];
             zoneIndexById[view.Zones[i].Id] = i;
         }
 
-        var nodeById = view.Nodes.ToDictionary(n => n.Id, StringComparer.OrdinalIgnoreCase);
+        // Studio bundles are outside input: a node with no id, or a repeated id, must not fail the
+        // whole export. Draw the nodes that have an id, keeping the first of any repeated one.
+        var nodes = SystemMapLoader.UsableNodes(view);
+        var nodeById = nodes.ToDictionary(n => n.Id, StringComparer.OrdinalIgnoreCase);
 
         // Deterministic left-to-right, top-to-bottom scan order within each zone.
-        var orderedNodes = view.Nodes
+        var orderedNodes = nodes
             .OrderBy(n => n.Zone is not null && zoneIndexById.TryGetValue(n.Zone, out var zi) ? zi : int.MaxValue)
             .ThenBy(n => (int)Math.Round(n.Y / 20.0))
             .ThenBy(n => n.X)

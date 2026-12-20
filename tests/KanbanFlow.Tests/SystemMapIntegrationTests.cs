@@ -86,6 +86,7 @@ public sealed class SystemMapIntegrationTests
         Assert.Equal("https://systemmap.example.test", SystemMapSourceHelper.ResolveBrowserStudioUrl(null, config));
         Assert.Equal("http://127.0.0.1:5131", SystemMapSourceHelper.ResolveBrowserStudioUrl("http://127.0.0.1:5131/", config));
 
+
         var openUri = SystemMapSourceHelper.BuildStudioOpenUri("http://127.0.0.1:5131/", "demo-sys", "overview", "api-svc");
         Assert.Equal("http://127.0.0.1:5131/#/demo-sys/overview?node=api-svc", openUri.ToString());
 
@@ -540,6 +541,46 @@ public sealed class SystemMapIntegrationTests
         var diagram = SystemMapSvgRenderer.RenderView(data, "overview", "Overview", "Overview", executiveMode: true);
         Assert.NotNull(diagram);
         Assert.Equal("Order processing", Assert.Single(Assert.Single(diagram.LegendZones).Entries).Title);
+    }
+
+    [Fact]
+    public void Export_SkipsNodesWithNoIdOrARepeatedId_InsteadOfFailing()
+    {
+        // Any populated Studio view can now be the export's main diagram, and a Studio bundle is
+        // outside input: an id-less node or zone, or a repeated node id, must not fail the export.
+        var data = SystemMapLoader.ParseContent("""
+            {
+              "viewOrder": [{
+                "id": "overview", "title": "Overview", "worldW": 800, "worldH": 400,
+                "zones": [{ "title": "Zone with no id", "sub": "", "x": 0, "y": 0, "w": 100, "h": 100, "accent": "#64748b" },
+                          { "id": "z1", "title": "Core tier", "sub": "", "x": 10, "y": 10, "w": 300, "h": 150, "accent": "#2563eb" }],
+                "nodes": [{ "zone": "z1", "x": 20, "y": 40, "title": "Node with no id", "sub": "", "type": "Service", "status": "Live" },
+                          { "id": "orders-api", "zone": "z1", "x": 60, "y": 40, "title": "Orders API", "sub": "", "type": "Service", "status": "Live" },
+                          { "id": "ORDERS-API", "zone": "z1", "x": 100, "y": 40, "title": "Repeated id", "sub": "", "type": "Service", "status": "Live" }],
+                "edges": [{ "from": "orders-api", "to": "missing-node", "type": "http" }]
+              }],
+              "views": {}
+            }
+            """);
+
+        var selection = SystemMapLoader.ResolveExportViews(data);
+        Assert.Equal("overview", selection.MainViewKey);
+        Assert.Equal(1, selection.MainNodeCount);
+
+        var diagram = SystemMapSvgRenderer.RenderView(data, "overview", "Overview", "Architecture");
+        Assert.NotNull(diagram);
+        Assert.Equal(1, diagram.NodeCount);
+        Assert.Contains("Orders API", diagram.SvgMarkup, StringComparison.Ordinal);
+        Assert.DoesNotContain("Repeated id", diagram.SvgMarkup, StringComparison.Ordinal);
+        Assert.DoesNotContain("Node with no id", diagram.SvgMarkup, StringComparison.Ordinal);
+
+        // A view whose nodes all lack an id has nothing to draw, so it is not picked at all.
+        var noIds = SystemMapLoader.ResolveExportViews(SystemMapLoader.ParseContent("""
+            { "views": { "overview": { "id": "overview", "title": "Overview",
+                "nodes": [{ "zone": "z1", "x": 20, "y": 40, "title": "Node with no id", "sub": "", "type": "Service", "status": "Live" }] } } }
+            """));
+        Assert.Null(noIds.MainViewKey);
+        Assert.Equal(0, noIds.MainNodeCount);
     }
 
     [Fact]

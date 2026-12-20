@@ -660,11 +660,21 @@ public sealed class SystemMapLoader(
             or HttpStatusCode.TemporaryRedirect
             or HttpStatusCode.PermanentRedirect;
 
+    /// <summary>
+    /// The nodes of a view that can be drawn and linked: those with an id, keeping the first of
+    /// any repeated id (compared case-insensitively, like the renderer's lookups).
+    /// </summary>
+    internal static List<SystemMapNode> UsableNodes(SystemMapView view) =>
+        view.Nodes
+            .Where(n => !string.IsNullOrWhiteSpace(n.Id))
+            .DistinctBy(n => n.Id, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
     public static SystemMapExportViewSelection ResolveExportViews(SystemMapData data)
     {
         ArgumentNullException.ThrowIfNull(data);
 
-        var candidates = new List<(string Key, SystemMapView View, string Title, string? Hint)>();
+        var candidates = new List<(string Key, SystemMapView View, string Title, string? Hint, int NodeCount)>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         void TryAddCandidate(string? rawKey, SystemMapView? fallbackView)
@@ -683,8 +693,10 @@ public sealed class SystemMapLoader(
             if (resolved is null)
                 return;
 
+            // Count only nodes the renderer can draw, so a view of id-less nodes is not picked.
+            var nodeCount = UsableNodes(resolved).Count;
             if (string.Equals(resolved.ViewKind, "directory", StringComparison.OrdinalIgnoreCase)
-                || resolved.Nodes.Count == 0)
+                || nodeCount == 0)
             {
                 return;
             }
@@ -702,7 +714,7 @@ public sealed class SystemMapLoader(
                 ? resolved.HintText.Trim()
                 : (!string.IsNullOrWhiteSpace(fallbackView?.HintText) ? fallbackView.HintText.Trim() : null);
 
-            candidates.Add((key, resolved, displayTitle, hint));
+            candidates.Add((key, resolved, displayTitle, hint, nodeCount));
         }
 
         foreach (var ordered in data.ViewOrder)
@@ -729,7 +741,7 @@ public sealed class SystemMapLoader(
             {
                 var migration = candidates[0];
                 return new SystemMapExportViewSelection(null, null, null, 0,
-                    migration.Key, migration.Title, migration.Hint, migration.View.Nodes.Count);
+                    migration.Key, migration.Title, migration.Hint, migration.NodeCount);
             }
         }
 
@@ -748,18 +760,18 @@ public sealed class SystemMapLoader(
                 primary.Key,
                 primary.Title,
                 primary.Hint,
-                primary.View.Nodes.Count,
+                primary.NodeCount,
                 secondary.Key,
                 secondary.Title,
                 secondary.Hint,
-                secondary.View.Nodes.Count);
+                secondary.NodeCount);
         }
 
         return new SystemMapExportViewSelection(
             primary.Key,
             primary.Title,
             primary.Hint,
-            primary.View.Nodes.Count,
+            primary.NodeCount,
             null,
             null,
             null,
