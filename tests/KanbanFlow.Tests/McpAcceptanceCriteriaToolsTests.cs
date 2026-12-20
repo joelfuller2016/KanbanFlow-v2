@@ -208,9 +208,9 @@ public sealed class McpAcceptanceCriteriaToolsTests
     /// </remarks>
     [Theory]
     [InlineData(nameof(KanbanMcpTools.ListAcceptanceCriteria), "taskId")]
-    [InlineData(nameof(KanbanMcpTools.CreateAcceptanceCriterion), "taskId,text,sortOrder")]
+    [InlineData(nameof(KanbanMcpTools.CreateAcceptanceCriterion), "taskId,text,sortOrder,completed,planReference")]
     [InlineData(nameof(KanbanMcpTools.MarkAcceptanceCriterionDone), "acId,completed")]
-    [InlineData(nameof(KanbanMcpTools.UpdateAcceptanceCriterion), "acId,text,completed,sortOrder")]
+    [InlineData(nameof(KanbanMcpTools.UpdateAcceptanceCriterion), "acId,text,completed,sortOrder,planReference,clearPlanReference")]
     public void Every_tool_argument_matches_the_node_wrapper_schema(string methodName, string expectedCsv)
     {
         var method = typeof(KanbanMcpTools).GetMethod(methodName);
@@ -269,7 +269,8 @@ public sealed class McpAcceptanceCriteriaToolsTests
     {
         using var h = new SqliteTestFactory();
         var (taskId, _) = await SeedTaskAsync(h);
-        await new TaskService(h).ChangeStatusAsync(taskId, WorkStatus.Done, "tester");
+        var svc = new TaskService(h);
+        await svc.ChangeStatusAsync(taskId, WorkStatus.Done, "tester");
 
         var created = await KanbanMcpTools.CreateAcceptanceCriterion(h, taskId, "after the fact");
 
@@ -294,5 +295,73 @@ public sealed class McpAcceptanceCriteriaToolsTests
         var missingCriterion = await Assert.ThrowsAsync<McpException>(
             () => KanbanMcpTools.MarkAcceptanceCriterionDone(h, 9999));
         Assert.Contains("list_acceptance_criteria", missingCriterion.Message);
+    }
+
+    [Fact]
+    public async Task Criteria_expose_canonical_codes_and_planReference_roundtrip()
+    {
+        using var h = new SqliteTestFactory();
+        var (taskId, _) = await SeedTaskAsync(h);
+
+        var first = await KanbanMcpTools.CreateAcceptanceCriterion(
+            h, taskId, "Step 1 passes", sortOrder: 0, completed: false, planReference: "Step 1");
+        var second = await KanbanMcpTools.CreateAcceptanceCriterion(
+            h, taskId, "Step 2 passes", sortOrder: 1, completed: true, planReference: "Step 2");
+
+        Assert.Equal("AC-1", first.Code);
+        Assert.Equal("Step 1", first.PlanReference);
+        Assert.Equal("AC-2", second.Code);
+        Assert.True(second.Completed);
+        Assert.Equal("Step 2", second.PlanReference);
+
+        var updated = await KanbanMcpTools.UpdateAcceptanceCriterion(
+            h, first.Id, planReference: "Step 1a");
+        Assert.Equal("Step 1a", updated.PlanReference);
+
+        var cleared = await KanbanMcpTools.UpdateAcceptanceCriterion(
+            h, first.Id, clearPlanReference: true);
+        Assert.Null(cleared.PlanReference);
+
+        var listed = await KanbanMcpTools.ListAcceptanceCriteria(h, taskId);
+        Assert.Equal(new[] { "AC-1", "AC-2" }, listed.Select(x => x.Code).ToArray());
+    }
+
+    [Fact]
+    public async Task Approve_task_plan_enables_EnforceWithApproval_and_blocks_without_approval_or_override()
+    {
+        using var h = new SqliteTestFactory();
+        var svc = new TaskService(h);
+
+        var project = await KanbanMcpTools.CreateProject(
+            h, "Enforced Readiness Project", readinessPolicy: "EnforceWithApproval");
+        await using (var db = await h.CreateDbContextAsync())
+        {
+            var feature = new Feature { ProjectId = project.Id, Name = "Phase 1" };
+            db.Features.Add(feature);
+            await db.SaveChangesAsync();
+
+            var created = await KanbanMcpTools.CreateTask(
+                svc, feature.Id, "Ready-gated task",
+                executiveSummary: "Plain-English summary.",
+                impact: "Ensures safe deployment.",
+                plan: "1. Build step -> AC-1",
+                storyPoints: 5);
+            await KanbanMcpTools.CreateAcceptanceCriterion(
+                h, created.Id, "Verified end-to-end", planReference: "AC-1");
+
+            // Unapproved plan blocks Backlog -> InProgress under EnforceWithApproval.
+            var refused = await Assert.ThrowsAsync<McpException>(
+                () => KanbanMcpTools.UpdateTaskStatus(svc, created.Id, "InProgress"));
+            Assert.Contains("approve_task_plan", refused.Message);
+
+            var approved = await KanbanMcpTools.ApproveTaskPlan(svc, h, created.Id, actor: "lead-reviewer");
+            Assert.Equal("lead-reviewer", approved.PlanApprovedBy);
+            Assert.NotNull(approved.Readiness);
+            Assert.True(approved.Readiness!.IsApproved);
+            Assert.True(approved.Readiness.IsReady);
+
+            var started = await KanbanMcpTools.UpdateTaskStatus(svc, created.Id, "InProgress", actor: "dev-agent");
+            Assert.Equal("InProgress", started.Status);
+        }
     }
 }

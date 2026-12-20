@@ -1,3 +1,5 @@
+using System.ComponentModel.DataAnnotations;
+
 namespace KanbanFlow.Models;
 
 public class TaskItem
@@ -12,6 +14,22 @@ public class TaskItem
     /// </summary>
     public string? ExecutiveSummary { get; set; }
     public string? Description { get; set; }
+    /// <summary>
+    /// Optional why/value statement (blast radius, affected users/systems, risk, rollback impact; max 2000 chars).
+    /// </summary>
+    [MaxLength(2000)]
+    public string? Impact { get; set; }
+    /// <summary>
+    /// Optional Markdown execution &amp; verification plan mapped to acceptance criteria (AC-1..N).
+    /// </summary>
+    public string? Plan { get; set; }
+    /// <summary>UTC timestamp when <see cref="Plan"/> was last created, edited, or cleared.</summary>
+    public DateTime? PlanUpdatedAt { get; set; }
+    /// <summary>Actor name who approved the current <see cref="Plan"/> revision.</summary>
+    [MaxLength(100)]
+    public string? PlanApprovedBy { get; set; }
+    /// <summary>UTC timestamp when the current plan revision was approved; cleared when readiness inputs change.</summary>
+    public DateTime? PlanApprovedAt { get; set; }
     public WorkStatus Status { get; set; } = WorkStatus.Backlog;
     public TaskPriority Priority { get; set; } = TaskPriority.Low;
     public string? Assignee { get; set; }
@@ -29,7 +47,7 @@ public class TaskItem
     /// </summary>
     public double? CompletionOrder { get; set; }
     /// <summary>
-    /// Optional developer effort estimate in Story Points (minimum 3 when set; leaf tasks default to 3).
+    /// Optional developer effort estimate in Story Points (minimum 3 when set; null means Unestimated).
     /// </summary>
     public int? StoryPoints { get; set; }
     public string? SystemMapViewSlug { get; set; }
