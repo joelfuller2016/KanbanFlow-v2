@@ -35,7 +35,7 @@ public sealed class McpServerInstructionsTests
         Assert.Contains("approve_task_plan", KanbanMcpGuide.ServerInstructions, StringComparison.Ordinal);
         Assert.Contains("get_step_context", KanbanMcpGuide.ServerInstructions, StringComparison.Ordinal);
         Assert.Contains("Unestimated", KanbanMcpGuide.ServerInstructions, StringComparison.Ordinal);
-        Assert.Contains("Backlog`/`Todo` -> `InProgress`", KanbanMcpGuide.ServerInstructions, StringComparison.Ordinal);
+        Assert.Contains("any move into `InProgress` from `Backlog`, `Todo`, `Review` or `Done`", KanbanMcpGuide.ServerInstructions, StringComparison.Ordinal);
         Assert.DoesNotContain("five fields", KanbanMcpGuide.ServerInstructions, StringComparison.OrdinalIgnoreCase);
 
         Assert.Contains("app", KanbanMcpGuide.AvailableTopics);

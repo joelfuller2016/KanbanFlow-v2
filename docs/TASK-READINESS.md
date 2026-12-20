@@ -35,7 +35,7 @@ One pure evaluator — [`TaskReadinessEvaluator`](../src/KanbanFlow/Services/Tas
 
 Each project configures `Project.ReadinessPolicy` (`enum ReadinessPolicy`, persisted as a raw integer):
 
-| Policy | Enum Value | Evaluation Shown? | Blocks Start (`Backlog`/`Todo` -> `InProgress`)? | Requires Plan Approval? |
+| Policy | Enum Value | Evaluation Shown? | Blocks Start (any move into `InProgress`)? | Requires Plan Approval? |
 |---|---|---|---|---|
 | **`Off`** | `0` | In API/MCP telemetry (`policy: "Off"`); board cards hide readiness pills | No | No |
 | **`Warn`** | `1` | Yes — board cards and `TaskDetailPanel` readiness strip highlight missing checks | No (advisory warnings only) | No |
@@ -46,6 +46,7 @@ Each project configures `Project.ReadinessPolicy` (`enum ReadinessPolicy`, persi
 
 - **Pre-existing SQLite databases:** [`SchemaPatcher.EnsureReadinessSchema`](../src/KanbanFlow/Data/SchemaPatcher.cs) adds `Projects.ReadinessPolicy INTEGER NOT NULL DEFAULT 0` (`Off`) alongside `Tasks.Impact`, `Tasks.Plan`, `Tasks.PlanUpdatedAt`, `Tasks.PlanApprovedBy`, `Tasks.PlanApprovedAt`, and `AcceptanceCriteria.PlanReference`. Existing boards never break unexpectedly on upgrade.
 - **Newly created projects:** `Project.ReadinessPolicy` defaults to `ReadinessPolicy.Warn` (`1`) in CLR, REST `POST /api/projects`, and MCP `create_project` unless another policy is explicitly chosen.
+- **Story points on older tasks:** before this change, a task created without story points was given `3` automatically, so older tasks hold an explicit `3` that nobody chose. The upgrade cannot tell those apart from a deliberate `3`, so it leaves them as they are: they pass `effort` and count as estimated. Re-estimate them, or clear them to make them `Unestimated`, where it matters.
 
 ---
 
@@ -80,7 +81,7 @@ In `TaskDetailPanel`, drifted criteria show a `Re-verify` badge and an amber **P
 
 ### When the Gate Fires
 
-`TaskService.GateStartTransitionAsync` runs inside the service layer's `BEGIN IMMEDIATE` transaction before reading policy, criteria, story points, hierarchy, and comments. It fires **strictly** on transitions from `WorkStatus.Backlog` or `WorkStatus.Todo` into `WorkStatus.InProgress` when the project's policy is `Enforce` or `EnforceWithApproval`. Moving within `InProgress`, moving `InProgress -> Review`, or starting under `Off` / `Warn` never blocks.
+`TaskService.GateStartTransitionAsync` runs inside the service layer's `BEGIN IMMEDIATE` transaction before reading policy, criteria, story points, hierarchy, and comments. It fires on every transition into `WorkStatus.InProgress` from another status (`Backlog`, `Todo`, `Review` or `Done`) when the project's policy is `Enforce` or `EnforceWithApproval`, so a task cannot skip the check by passing through `Review` or `Done` first. Saving a task that is already `InProgress`, moving `InProgress -> Review`, or starting under `Off` / `Warn` never blocks.
 
 All state-changing entry points share this single gate:
 
@@ -98,6 +99,7 @@ To keep human sign-off honest, `TaskService` automatically clears `PlanApprovedB
 
 - **Invalidates approval:** editing or clearing `Impact`, `Plan`, or `StoryPoints`; adding an acceptance criterion; deleting an acceptance criterion; updating a criterion's `Text`, `SortOrder`, or `PlanReference`.
 - **Preserves approval:** ticking or reopening a criterion's `Completed` checkbox alone, adding comments, claiming/releasing, or editing non-readiness metadata such as `SortOrder`.
+- **Inherited plans:** a subtask with no plan of its own is approved through the task that owns its plan. Editing the subtask's own `Impact`, `StoryPoints` or criteria does not revoke that approval; edits to the owning task's readiness inputs do.
 
 ### HTTP 422 Refusal Contract & Audited Bypass (`overrideReason`)
 

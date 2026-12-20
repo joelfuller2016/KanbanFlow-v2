@@ -46,7 +46,7 @@ public static class KanbanMcpTools
     private const int MaxCriterionTextLength = 1000;
 
     [McpServerTool(Name = "update_task")]
-    [Description("Edit an existing board task's fields (including impact, plan, storyPoints, status, priority, assignee) through the same audited service as the human task editor. Omitted fields stay unchanged. Moving Backlog/Todo -> InProgress under an enforced ReadinessPolicy requires Impact, Plan, Effort, and >= 1 Acceptance Criterion (plus plan approval under EnforceWithApproval) or overrideReason; Done still requires completed acceptance criteria. Read get_task_workflow afterward to see whether earlier evidence became historical.")]
+    [Description("Edit an existing board task's fields (including impact, plan, storyPoints, status, priority, assignee) through the same audited service as the human task editor. Omitted fields stay unchanged. Moving into InProgress from any other status under an enforced ReadinessPolicy requires Impact, Plan, Effort, and >= 1 Acceptance Criterion (plus plan approval under EnforceWithApproval) or overrideReason; Done still requires completed acceptance criteria. Read get_task_workflow afterward to see whether earlier evidence became historical.")]
     public static async Task<TaskDetailResult> UpdateTask(ITaskService service, int taskId, TaskUpdate update,
         string? actor = null, CancellationToken cancellationToken = default)
     {
@@ -996,13 +996,13 @@ public static class KanbanMcpTools
     }
 
     [McpServerTool(Name = "update_task_status")]
-    [Description("Change a task's status through the audit-aware service layer (writes a TaskStatusChanged activity event + StatusChange comment; no HTTP hop). Valid statuses: Backlog, Todo, InProgress, Review, Done. Enforces Definition of Ready when moving Backlog/Todo -> InProgress under Enforce/EnforceWithApproval, and Definition of Done when moving -> Done.")]
+    [Description("Change a task's status through the audit-aware service layer (writes a TaskStatusChanged activity event + StatusChange comment; no HTTP hop). Valid statuses: Backlog, Todo, InProgress, Review, Done. Enforces Definition of Ready when moving into InProgress from any other status under Enforce/EnforceWithApproval, and Definition of Done when moving -> Done.")]
     public static async Task<TaskStatusResult> UpdateTaskStatus(
         ITaskService taskService,
         [Description("The task id.")] int taskId,
         [Description("New status: Backlog | Todo | InProgress | Review | Done (case-insensitive).")] string status,
         [Description("Optional actor label recorded in the audit trail (default 'mcp-agent').")] string? actor = null,
-        [Description("Optional. Needed only to bypass an enforced Definition-of-Ready gate (Backlog/Todo -> InProgress) or Definition-of-Done gate (-> Done) with a short explanation recorded as an audited Verification comment.")] string? overrideReason = null,
+        [Description("Optional. Needed only to bypass an enforced Definition-of-Ready gate (any move into InProgress) or Definition-of-Done gate (-> Done) with a short explanation recorded as an audited Verification comment.")] string? overrideReason = null,
         CancellationToken cancellationToken = default)
     {
         if (!Enum.TryParse<WorkStatus>(status, ignoreCase: true, out var parsed) || !Enum.IsDefined(parsed))

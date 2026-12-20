@@ -82,7 +82,7 @@ const SERVER_INSTRUCTIONS = `KanbanFlow is a shared human + AI visual project bo
   * Estimate leaf tasks with \`storyPoints\` (\`3, 5, 8, 13, 21\`, or \`3..1000\`); \`null\` means \`Unestimated\` (not defaulted to 3).
 - Ordering separation: \`completionOrder\` sequences the Outline \`Order\` mode, card \`#step\` badges, and Executive Plan Exports independently of Kanban column \`sortOrder\`.
 - File-Explorer subtasks (\`parentTaskId\`): nested child tasks stay hidden off main board columns unless \`Subtasks\` (\`?showSubtasks=true\`) is toggled, support 3-zone drag-and-drop reorder/nesting (\`PATCH /api/tasks/{id}/move-in-folder\`), and inherit parent attachments (\`<= 25 MB\`), validated \`http\`/\`https\` links (\`/api/tasks/{id}/links\`), and linked Wiki docs downward.
-- Definition-of-Ready gate (\`ReadinessPolicy\`): Projects configure \`readinessPolicy\` (\`Off\` | \`Warn\` | \`Enforce\` | \`EnforceWithApproval\`; new projects default to \`Warn\`, existing migrated boards default to \`Off\`). \`Readiness\` checks four core items: \`impact\`, \`plan\`, Effort (\`storyPoints\`, \`Unestimated\` when null), and \`acceptanceCriteria\` (>= 1), plus \`plan_approval\` (\`approve_task_plan\`) under \`EnforceWithApproval\`. Subtasks inherit \`impact\`, \`plan\`, and ancestor plan approval while requiring their own \`storyPoints\` and acceptance criteria. Starting work (\`Backlog\`/\`Todo\` -> \`InProgress\` via \`update_task_status\`, \`assign_task(..., startWork: true)\`, \`update_task\`, \`workflow_command\`, or board drag) under \`Enforce\` / \`EnforceWithApproval\` blocks with 422 unless readiness passes (including plan approval under \`EnforceWithApproval\`) or an explicit \`overrideReason\` is supplied (audit-logged).
+- Definition-of-Ready gate (\`ReadinessPolicy\`): Projects configure \`readinessPolicy\` (\`Off\` | \`Warn\` | \`Enforce\` | \`EnforceWithApproval\`; new projects default to \`Warn\`, existing migrated boards default to \`Off\`). \`Readiness\` checks four core items: \`impact\`, \`plan\`, Effort (\`storyPoints\`, \`Unestimated\` when null), and \`acceptanceCriteria\` (>= 1), plus \`plan_approval\` (\`approve_task_plan\`) under \`EnforceWithApproval\`. Subtasks inherit \`impact\`, \`plan\`, and ancestor plan approval while requiring their own \`storyPoints\` and acceptance criteria. Starting work (any move into \`InProgress\` from \`Backlog\`, \`Todo\`, \`Review\` or \`Done\`, via \`update_task_status\`, \`assign_task(..., startWork: true)\`, \`update_task\`, \`workflow_command\`, or board drag) under \`Enforce\` / \`EnforceWithApproval\` blocks with 422 unless readiness passes (including plan approval under \`EnforceWithApproval\`) or an explicit \`overrideReason\` is supplied (audit-logged).
 - Definition-of-Done gate: tasks with incomplete acceptance criteria cannot transition to \`Done\` without checking them off (\`list_acceptance_criteria\` -> \`mark_acceptance_criterion_done\`) or passing an explicit \`overrideReason\` (\`update_task_status\`).
 - Coordinate active work with \`assign_task\` (\`claim: true, startWork: true\` atomically assigns, claims, and moves to \`InProgress\`), \`claim_task\` (automatically assigns unassigned tasks while preserving existing assignees unless \`assignToActor: true\`), and \`release_task\`; inspect full execution context with \`get_step_context(taskId)\`; log updates with \`add_task_comment\`, attach GitHub issues atomically with \`project_github_issue\`, and inspect history via \`list_project_activity\` / \`list_task_activity\`.
 
@@ -153,7 +153,7 @@ const GUIDE_SECTIONS = {
   - Projects configure \`readinessPolicy\` (\`Off\`, \`Warn\`, \`Enforce\`, or \`EnforceWithApproval\`; new projects default to \`Warn\`).
   - Readiness checks four core items: \`impact\`, \`plan\`, Effort (\`storyPoints\`, \`Unestimated\` when null), and \`acceptanceCriteria\` (>= 1), plus \`plan_approval\` under \`EnforceWithApproval\`. Subtasks inherit \`impact\`, \`plan\`, and parent approval while requiring their own \`storyPoints\` and acceptance criteria.
   - Use \`approve_task_plan(taskId, actor)\` to sign off on a concrete \`plan\`; any post-approval edit to \`plan\` or acceptance criteria surfaces \`planDrift\` (and edits to \`impact\`, \`plan\`, \`storyPoints\`, or structural acceptance criteria invalidate prior approval).
-  - Under \`Enforce\` / \`EnforceWithApproval\`, starting work (\`Backlog\`/\`Todo\` -> \`InProgress\`) fails with 422 unless readiness checks pass (plus plan approval under \`EnforceWithApproval\`) or an explicit \`overrideReason\` is provided.
+  - Under \`Enforce\` / \`EnforceWithApproval\`, starting work (any move into \`InProgress\` from \`Backlog\`, \`Todo\`, \`Review\` or \`Done\`) fails with 422 unless readiness checks pass (plus plan approval under \`EnforceWithApproval\`) or an explicit \`overrideReason\` is provided.
 - **File-Explorer Folder Resources, Ordering, Claims & Comments**
   - Upload files via \`POST /api/tasks/{id}/attachments\` (\`<= 25 MB\`), attach validated \`http\`/\`https\` links via \`POST /api/tasks/{id}/links\`, and link Wiki pages via \`POST /api/tasks/{id}/documents\`; attach shared items on the parent folder so descendants inherit automatically via \`GET /api/tasks/{id}/folder\`.
   - Keep \`Assignee\` as durable owner and use \`assign_task(..., claim: true, startWork: true)\` / \`claim_task\` / \`release_task\` when actively working on a task (claiming an unassigned task automatically assigns the actor without overwriting existing assignees unless \`assignToActor: true\`); query status across workers via \`query_tasks\` or \`get_active_work\`, set \`completionOrder\` for roadmap sequence vs. \`sortOrder\` for board/folder order, and log updates with \`Note\`, \`Decision\`, \`Question\`, \`Blocked\`, \`Handoff\`, or \`Verification\` comments.`,
@@ -180,7 +180,7 @@ const GUIDE_SECTIONS = {
   - Velocity & Schedule REST endpoints: \`GET /api/projects/{id}/velocity\`, \`PATCH /api/projects/{id}/velocity\`, and \`GET\`/\`POST\`/\`DELETE /api/projects/{id}/time-off\`.
   - REST Folder & Tree & Readiness operations: \`PATCH /api/tasks/{id}/impact\`, \`PATCH /api/tasks/{id}/plan\`, \`POST /api/tasks/{id}/plan/approve\`, \`POST /api/tasks/{id}/child-tasks\`, \`PATCH /api/tasks/{id}/move-in-folder\`, \`POST /api/tasks/{id}/links\`, \`/api/tasks/{id}/attachments\`, \`/api/tasks/{id}/documents\`, \`/api/tasks/{id}/folder\`, and \`POST /api/projects/{id}/promote-subtasks\`.
 - **Definition of Done & Acceptance Criteria**
-  - \`list_acceptance_criteria\`, \`create_acceptance_criterion\` (<= 1000 chars, optional \`completed\`, \`planReference\`), \`update_acceptance_criterion\` (supports \`planReference\`, \`clearPlanReference\`), \`mark_acceptance_criterion_done\`. Under \`Enforce\`/\`EnforceWithApproval\` \`readinessPolicy\`, moving \`Backlog\`/\`Todo\` -> \`InProgress\` requires Definition of Ready (Impact, Plan, Effort, >= 1 Acceptance Criterion, plus \`approve_task_plan\` under \`EnforceWithApproval\`) or an explicit \`overrideReason\`. Tasks with open criteria require completion or an explicit \`overrideReason\` in \`update_task_status\` before moving to \`Done\`.
+  - \`list_acceptance_criteria\`, \`create_acceptance_criterion\` (<= 1000 chars, optional \`completed\`, \`planReference\`), \`update_acceptance_criterion\` (supports \`planReference\`, \`clearPlanReference\`), \`mark_acceptance_criterion_done\`. Under \`Enforce\`/\`EnforceWithApproval\` \`readinessPolicy\`, moving into \`InProgress\` from any other status requires Definition of Ready (Impact, Plan, Effort, >= 1 Acceptance Criterion, plus \`approve_task_plan\` under \`EnforceWithApproval\`) or an explicit \`overrideReason\`. Tasks with open criteria require completion or an explicit \`overrideReason\` in \`update_task_status\` before moving to \`Done\`.
 - **Assignments, Claims, Comments & Activity**
   - \`assign_task(taskId, assignee?, actor?, claim?, startWork?, overrideReason?)\`, \`claim_task(taskId, actor, assignToActor?)\`, \`release_task(taskId, actor?)\`, \`add_task_comment\`, \`list_project_activity\`, \`list_task_activity\`.`,
 
@@ -446,7 +446,7 @@ const tools = [
   },
   {
     name: "update_task_status",
-    description: "Move a task to a different Kanban status. Moving Backlog/Todo -> InProgress under Enforce/EnforceWithApproval ReadinessPolicy refuses unready tasks (HTTP 422), and moving to Done refuses unmet acceptance criteria (HTTP 422); pass overrideReason to record an audited bypass.",
+    description: "Move a task to a different Kanban status. Moving into InProgress from any other status under Enforce/EnforceWithApproval ReadinessPolicy refuses unready tasks (HTTP 422), and moving to Done refuses unmet acceptance criteria (HTTP 422); pass overrideReason to record an audited bypass.",
     inputSchema: {
       type: "object",
       properties: {
@@ -462,7 +462,7 @@ const tools = [
         },
         overrideReason: {
           type: "string",
-          description: "Optional. Needed only to bypass an enforced Definition-of-Ready gate (Backlog/Todo -> InProgress) or Definition-of-Done gate (-> Done) with a short explanation recorded as an audited Verification comment."
+          description: "Optional. Needed only to bypass an enforced Definition-of-Ready gate (any move into InProgress) or Definition-of-Done gate (-> Done) with a short explanation recorded as an audited Verification comment."
         }
       },
       required: ["taskId", "status"]
@@ -673,7 +673,7 @@ const tools = [
         clearParentTask: { type: "boolean", description: "Set true to promote a nested subtask back to top level." },
         storyPoints: { type: "integer", minimum: 3, description: "Optional developer story points estimate (minimum 3)." },
         clearStoryPoints: { type: "boolean", description: "Set true to clear explicit story points back to unset." },
-        overrideReason: { type: "string", description: "Optional override reason when moving Backlog/Todo -> InProgress under an enforced ReadinessPolicy (use update_task_status for Done overrides)." }
+        overrideReason: { type: "string", description: "Optional override reason when moving into InProgress under an enforced ReadinessPolicy (use update_task_status for Done overrides)." }
       },
       required: ["taskId", "name"]
     }

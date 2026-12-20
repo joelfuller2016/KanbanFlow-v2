@@ -130,9 +130,10 @@ public sealed class TaskService(
     /// <summary>
     /// Definition-of-Ready gate. Runs inside the caller's <c>BEGIN IMMEDIATE</c> transaction
     /// BEFORE reading project policy, criteria, story points, hierarchy, or verification comments.
-    /// Fires strictly on transitions from <see cref="WorkStatus.Backlog"/> or <see cref="WorkStatus.Todo"/>
-    /// into <see cref="WorkStatus.InProgress"/> under <see cref="ReadinessPolicy.Enforce"/> or
-    /// <see cref="ReadinessPolicy.EnforceWithApproval"/>.
+    /// Fires on every transition into <see cref="WorkStatus.InProgress"/> from another status
+    /// (Backlog, Todo, Review or Done) under <see cref="ReadinessPolicy.Enforce"/> or
+    /// <see cref="ReadinessPolicy.EnforceWithApproval"/>. Gating only Backlog/Todo would let a task
+    /// start unchecked by passing through Review or Done first.
     /// </summary>
     private static async Task<(TaskReadinessResult? Readiness, bool WasOverridden)> GateStartTransitionAsync(
         AppDbContext db,
@@ -143,7 +144,7 @@ public sealed class TaskService(
         string? overrideReason,
         CancellationToken ct)
     {
-        if (!(oldStatus is WorkStatus.Backlog or WorkStatus.Todo && newStatus == WorkStatus.InProgress))
+        if (newStatus != WorkStatus.InProgress || oldStatus == WorkStatus.InProgress)
             return (null, false);
 
         var policy = await db.Projects

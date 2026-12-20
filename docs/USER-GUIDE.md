@@ -89,7 +89,7 @@ Every card (`KanbanCard`) uses a strict visual code so managers and engineers ca
 | **Readiness Pill (`Ready` / `Needs Approval` / `X/4 Ready`)** | **Definition of Ready** | Shown on `Backlog` and `Todo` cards when the project's `ReadinessPolicy` is `Warn`, `Enforce`, or `EnforceWithApproval` (hover tooltip lists missing checks) |
 | **Neutral Subtask Parent Pill (`↳ Parent Name`)** | Parent task context | Shown when **`Subtasks (N)`** toggle is enabled to inspect nested child tasks on the board |
 
-> **Definition-of-Ready Drag Alert:** Under `Enforce` or `EnforceWithApproval`, dragging an unready `Backlog`/`Todo` card into `InProgress` cancels the move and shows a red alert banner at the top of the board with an **`Open Task`** button so you can fill missing fields or enter an audited override reason.
+> **Definition-of-Ready Drag Alert:** Under `Enforce` or `EnforceWithApproval`, dragging an unready card into `InProgress` from any other column cancels the move and shows a red alert banner at the top of the board with an **`Open Task`** button so you can fill missing fields or enter an audited override reason.
 
 ### URL-Persisted Filtering & Default Board Declutter
 
@@ -191,7 +191,7 @@ Grab any subtask row (using the `⋮⋮` drag handle or anywhere on the row titl
 
 ## 6. Readiness, Acceptance Criteria, Assignment, Active Work & Audit Trail
 
-- **Definition of Ready (`Project.ReadinessPolicy`)**: Configurable per project as `Off` (default on migrated pre-existing SQLite databases), `Warn` (default on newly created projects), `Enforce`, or `EnforceWithApproval`. Under enforced policies, moving `Backlog`/`Todo` -> `InProgress` across the board, detail panel, REST, or MCP requires `Impact`, `Plan`, explicit `StoryPoints >= 3` (or sized child tree), and `>= 1` `AcceptanceCriterion` (plus `PlanApprovedAt >= PlanUpdatedAt` under `EnforceWithApproval`) or an audited `overrideReason` (`[Readiness Override]` Verification comment + `TaskStartOverridden` activity event). See [Task Readiness Guide](TASK-READINESS.md).
+- **Definition of Ready (`Project.ReadinessPolicy`)**: Configurable per project as `Off` (default on migrated pre-existing SQLite databases), `Warn` (default on newly created projects), `Enforce`, or `EnforceWithApproval`. Under enforced policies, moving a task into `InProgress` from any other status across the board, detail panel, REST, or MCP requires `Impact`, `Plan`, explicit `StoryPoints >= 3` (or sized child tree), and `>= 1` `AcceptanceCriterion` (plus `PlanApprovedAt >= PlanUpdatedAt` under `EnforceWithApproval`) or an audited `overrideReason` (`[Readiness Override]` Verification comment + `TaskStartOverridden` activity event). See [Task Readiness Guide](TASK-READINESS.md).
 - **Acceptance Criteria (Definition-of-Done Gate)**: Numbered `AC-1..N` checklist items that guard start readiness (`>= 1`) and completion (`Done` refuses unmet criteria unless overridden with an audited `overrideReason` recorded as a `Verification` comment and `TaskDoneOverridden` audit event).
 - **Task Assignment & Active Worker Leases (`KF-22`: `Assignee` + `ClaimedBy`)**:
   - `Assignee` tracks durable task ownership; `ClaimedBy` / `ClaimedAt` (`claim_task` / `release_task`, 24-hour TTL by default) tracks who (person or AI agent) is actively working right now. Claiming an unassigned task automatically populates `Assignee` while leaving pre-existing assignees untouched unless `assignToActor: true` is passed.

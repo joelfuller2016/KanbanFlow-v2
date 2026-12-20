@@ -747,7 +747,7 @@ test("stdio initialize instructions and guide expose accurate readiness guidance
       assert.ok(instructions.includes(token), `Missing instruction token: ${token}`);
     }
     assert.ok(!instructions.includes("five fields"), "Instructions must not claim readiness checks five fields");
-    assert.ok(!instructions.includes("InProgress` or `Done"), "Readiness gate applies to Backlog/Todo -> InProgress, not Done");
+    assert.ok(!instructions.includes("InProgress` or `Done"), "Readiness gate applies to moves into InProgress, not Done");
 
     const tasksDoc = await rpc("resources/read", { uri: "kanbanflow://docs/tasks" });
     const tasksText = tasksDoc.result.contents[0].text;
@@ -756,7 +756,7 @@ test("stdio initialize instructions and guide expose accurate readiness guidance
 
     const boardGuideCall = await callTool(rpc, "get_kanbanflow_guide", { topic: "board" });
     const boardGuide = JSON.parse(boardGuideCall.result.content[0].text);
-    assert.ok(boardGuide.guide.includes("Backlog`/`Todo` -> `InProgress"));
+    assert.ok(boardGuide.guide.includes("moving into `InProgress` from any other status"));
     assert.ok(!boardGuide.guide.includes("starting/completing unready leaf tasks"));
 
     const list = await rpc("tools/list", {});

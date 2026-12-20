@@ -349,7 +349,7 @@ public sealed class DefinitionOfReadyGateTests
     }
 
     [Fact]
-    public async Task GateBoundaries_AllowOffWarnAndRework_AndAllowInlineReadyUpdate()
+    public async Task GateBoundaries_AllowOffWarn_GateRework_AndAllowInlineReadyUpdate()
     {
         using var f = new SqliteTestFactory();
         var svc = new TaskService(f);
@@ -359,11 +359,18 @@ public sealed class DefinitionOfReadyGateTests
         await using (var db = await f.CreateDbContextAsync())
             Assert.Equal(WorkStatus.InProgress, (await db.Tasks.FindAsync(warnId))!.Status);
 
-        // Rework (Review -> InProgress, Done -> InProgress) is NOT blocked under Enforce.
+        // Rework (Review -> InProgress, Done -> InProgress) is a start like any other under
+        // Enforce: an unready task is refused, and a ready one goes back to work unhindered.
         var (_, _, reviewId) = await SeedTaskAsync(f, ReadinessPolicy.Enforce, WorkStatus.Review);
-        await svc.ChangeStatusAsync(reviewId, WorkStatus.InProgress, "alice");
+        await Assert.ThrowsAsync<DefinitionOfReadyNotMetException>(
+            () => svc.ChangeStatusAsync(reviewId, WorkStatus.InProgress, "alice"));
         var (_, _, doneId) = await SeedTaskAsync(f, ReadinessPolicy.Enforce, WorkStatus.Done);
-        await svc.ChangeStatusAsync(doneId, WorkStatus.InProgress, "alice");
+        await Assert.ThrowsAsync<DefinitionOfReadyNotMetException>(
+            () => svc.ChangeStatusAsync(doneId, WorkStatus.InProgress, "alice"));
+        var (_, _, readyReviewId) = await SeedTaskAsync(f, ReadinessPolicy.Enforce, WorkStatus.Review,
+            impact: "Reduces manual toil", plan: "1. Fix the review notes (AC-1)", storyPoints: 5, criteriaCount: 1);
+        Assert.Equal(WorkStatus.InProgress,
+            (await svc.ChangeStatusAsync(readyReviewId, WorkStatus.InProgress, "alice")).Status);
 
         // Supplying missing fields alongside Status = InProgress in UpdateAsync succeeds atomically.
         var (_, _, inlineId) = await SeedTaskAsync(f, ReadinessPolicy.Enforce, WorkStatus.Todo, criteriaCount: 1);
@@ -709,6 +716,46 @@ public sealed class DefinitionOfReadyGateTests
         // The starts went through as plain starts: no override was needed, so none was recorded.
         Assert.Empty(await db.ActivityEvents.Where(e => e.EventType == "TaskStartOverridden").ToListAsync());
         Assert.Empty(await db.TaskComments.Where(c => c.Type == CommentType.Verification).ToListAsync());
+    }
+
+    [Theory]
+    [InlineData(ReadinessPolicy.Enforce)]
+    [InlineData(ReadinessPolicy.EnforceWithApproval)]
+    public async Task UnreadyTask_CannotSkipTheGate_ThroughReviewOrDone_OnAnyEntryPoint(ReadinessPolicy policy)
+    {
+        using var f = new SqliteTestFactory();
+        var (projectId, _, taskId) = await SeedTaskAsync(f, policy, WorkStatus.Todo);
+        var svc = new TaskService(f);
+
+        // Todo -> Review is not a start, so it is allowed; the move on into InProgress is.
+        Assert.Equal(WorkStatus.Review, (await svc.ChangeStatusAsync(taskId, WorkStatus.Review, "alice")).Status);
+        await Assert.ThrowsAsync<DefinitionOfReadyNotMetException>(
+            () => svc.ChangeStatusAsync(taskId, WorkStatus.InProgress, "alice"));
+        await Assert.ThrowsAsync<DefinitionOfReadyNotMetException>(
+            () => svc.MoveOnBoardAsync(taskId, WorkStatus.InProgress, projectId, 0, "alice"));
+        await Assert.ThrowsAsync<DefinitionOfReadyNotMetException>(
+            () => svc.UpdateAsync(taskId, new TaskUpdate(Status: WorkStatus.InProgress), "alice"));
+
+        // Through Done (no criteria, so Done itself passes), reopening into InProgress is refused too.
+        Assert.Equal(WorkStatus.Done, (await svc.ChangeStatusAsync(taskId, WorkStatus.Done, "alice")).Status);
+        await Assert.ThrowsAsync<DefinitionOfReadyNotMetException>(
+            () => svc.ChangeStatusAsync(taskId, WorkStatus.InProgress, "alice"));
+
+        await using (var db = await f.CreateDbContextAsync())
+        {
+            Assert.Equal(WorkStatus.Done, (await db.Tasks.AsNoTracking().SingleAsync(t => t.Id == taskId)).Status);
+            Assert.Empty(await db.ActivityEvents.Where(e => e.EventType == "TaskStartOverridden").ToListAsync());
+        }
+
+        // The audited override still works from Done, as it does from Todo.
+        Assert.Equal(WorkStatus.InProgress,
+            (await svc.ChangeStatusAsync(taskId, WorkStatus.InProgress, "alice", overrideReason: "Reopened for a hotfix")).Status);
+        await using var verifyDb = await f.CreateDbContextAsync();
+        Assert.Single(await verifyDb.ActivityEvents
+            .Where(e => e.EntityId == taskId && e.EventType == "TaskStartOverridden").ToListAsync());
+        Assert.Single(await verifyDb.TaskComments
+            .Where(c => c.TaskItemId == taskId && c.Type == CommentType.Verification && c.Text.Contains("Reopened for a hotfix"))
+            .ToListAsync());
     }
 
     [Theory]
