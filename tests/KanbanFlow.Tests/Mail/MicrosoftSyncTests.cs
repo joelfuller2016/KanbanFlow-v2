@@ -305,23 +305,45 @@ public sealed class MicrosoftSyncTests
         h.Microsoft.Add("m2", "inbox", "conv-2", Mail("Two", "two"), "<two@example.edu>");
         h.Microsoft.Add("m3", "inbox", "conv-3", [], "<three@example.edu>");
         h.Microsoft.Add("m4", "inbox", "conv-4", Mail("Four", "four"), "<four@example.edu>");
-        h.Microsoft.Add("m5", "inbox", "conv-5", Mail("Five", "five"), "<five@example.edu>");
         h.Microsoft.MimeFailures["m2"] = (HttpStatusCode.BadRequest, -1);
         h.Microsoft.MimeFailures["m4"] = (HttpStatusCode.Forbidden, -1);
-        h.Microsoft.MimeFailures["m5"] = (HttpStatusCode.RequestTimeout, -1);
 
         var result = await h.Sync.SyncAccountAsync(account);
 
         Assert.Equal("completed", result.Status);
         Assert.Equal(1, result.Downloaded);
         var saved = await h.AccountAsync(account);
-        Assert.NotNull(saved.SyncState); // the delta links moved past the four
+        Assert.NotNull(saved.SyncState); // the delta links moved past the three
         Assert.Null(saved.LastSyncError);
-        Assert.Contains("4 could not be read and were skipped", saved.LastSyncSummary);
+        Assert.Contains("3 could not be read and were skipped", saved.LastSyncSummary);
 
         var next = await h.Sync.SyncAccountAsync(account);
         Assert.Equal("completed", next.Status);
         Assert.Equal(0, next.Downloaded);
+    }
+
+    [Fact]
+    public async Task AnEmailThatTimesOut_StopsTheSyncWithoutMovingPastIt_AndTheNextSyncDownloadsIt()
+    {
+        using var h = new Harness();
+        var (account, _, _) = await h.ConnectedAccountAsync();
+        h.Microsoft.Add("m1", "inbox", "conv-1", Mail("One", "one"), "<one@example.edu>");
+        h.Microsoft.Add("m2", "inbox", "conv-2", Mail("Two", "two"), "<two@example.edu>");
+        h.Microsoft.MimeFailures["m2"] = (HttpStatusCode.RequestTimeout, 1);
+
+        var result = await h.Sync.SyncAccountAsync(account);
+
+        // A timeout says nothing about the email: skipping it would lose it, so no delta link is saved.
+        Assert.Equal("failed", result.Status);
+        var saved = await h.AccountAsync(account);
+        Assert.Null(saved.SyncState);
+        Assert.NotNull(saved.LastSyncError);
+
+        var next = await h.Sync.SyncAccountAsync(account);
+        Assert.Equal("completed", next.Status);
+        Assert.Equal(1, next.Downloaded);
+        await using var db = h.Kit.Db.CreateDbContext();
+        Assert.Equal(["m1", "m2"], (await db.MailMessageSources.Select(s => s.ProviderMessageId).ToListAsync()).Order());
     }
 
     [Fact]
