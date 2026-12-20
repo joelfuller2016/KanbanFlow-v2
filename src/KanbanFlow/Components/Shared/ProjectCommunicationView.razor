@@ -702,11 +702,14 @@
     private async Task UndoRejectAsync()
     {
         if (selected is null) return;
+        var messageId = selected.Summary.Id;
+        // The toggle decides, as it does for linking and rejecting: this email only, or its whole conversation.
+        // Removing every rejection in the reader's links would also drop a mark on the whole conversation.
+        var whole = wholeConversation && selected.Summary.ConversationId is not null;
         await RunAsync(async () =>
         {
-            foreach (var rejection in selectedLinks.Where(l => l.State == nameof(MailLinkState.Rejected)))
-                await Links.RemoveLinkAsync(ProjectId, rejection.Id, "User");
-            Show("This email can belong to the project again.", false);
+            await Links.UndoRejectionAsync(ProjectId, messageId, whole, "User");
+            Show(whole ? "This conversation can belong to the project again." : "This email can belong to the project again.", false);
         });
     }
 

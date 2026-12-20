@@ -495,7 +495,7 @@ export const mailTools = [
           "default": null
         },
         "linkState": {
-          "description": "verified, suggested, unlinked or rejected.",
+          "description": "verified, suggested, unlinked or rejected (rejected lists the marked mail from all of the project's mail, whatever the scope).",
           "type": [
             "string",
             "null"
@@ -718,7 +718,7 @@ export const mailTools = [
   },
   {
     "name": "link_project_mail",
-    "description": "Link an email (messageId) or a whole conversation (conversationId) to the project, or to one of its tasks (taskId) or features (featureId). state is Verified (default) or Suggested; a suggestion should carry evidence and a 0-1 confidence. Linking again updates the same link. Linking clears an earlier rejection.",
+    "description": "Link an email (messageId) or a whole conversation (conversationId) to the project, or to one of its tasks (taskId) or features (featureId). state is Verified (default) or Suggested; a suggestion should carry evidence and a 0-1 confidence. Linking again updates the same link. A Verified link, or any link with source User, clears an earlier rejection; a suggestion from a rule, the thread, AI or a tie is refused on mail marked not this project.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -860,7 +860,7 @@ export const mailTools = [
   },
   {
     "name": "reject_project_mail",
-    "description": "Mark an email (messageId) or a whole conversation (conversationId) as not belonging to the project: its links here are removed and no rule or suggestion brings it back until the rejection is removed.",
+    "description": "Mark an email (messageId) or a whole conversation (conversationId) as not belonging to the project: its links here are removed (for a conversation, its emails' own links too) and no rule or suggestion brings it back until the rejection is removed.",
     "inputSchema": {
       "type": "object",
       "properties": {
