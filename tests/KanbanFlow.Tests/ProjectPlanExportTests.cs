@@ -1235,4 +1235,76 @@ public sealed class ProjectPlanExportTests
         Assert.Contains("Short executive takeaway for managers.", fullHtml, StringComparison.Ordinal);
         Assert.Contains("az webapp config appsettings set", fullHtml, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void ReportBuilder_RendersImpactInExecutiveAndFull_PlansInFullOnly_AndReadinessAndCodeSanitized()
+    {
+        var now = new DateTime(2026, 12, 17, 14, 0, 0, DateTimeKind.Utc);
+        var project = new Project
+        {
+            Id = 55,
+            Name = "Readiness Export Project",
+            ReadinessPolicy = ReadinessPolicy.EnforceWithApproval
+        };
+        var feature = new Feature { Id = 1, ProjectId = 55, Name = "Phase 1", SortOrder = 1 };
+        var task = new TaskItem
+        {
+            Id = 500,
+            FeatureId = 1,
+            Feature = feature,
+            Name = "R-01: Implement Readiness",
+            Impact = "Prevents unestimated work <script>alert(1)</script> from entering active sprint.",
+            Plan = "1. Add `GateStartTransitionAsync` for AC-1.\n2. Verify <img src=x onerror=alert(2)>.",
+            PlanUpdatedAt = now.AddMinutes(-5),
+            PlanApprovedBy = "Joel <script>x</script>",
+            PlanApprovedAt = now,
+            StoryPoints = 8,
+            Status = WorkStatus.Todo,
+            SortOrder = 1
+        };
+        task.AcceptanceCriteria.Add(new AcceptanceCriterion
+        {
+            Id = 700,
+            TaskItemId = 500,
+            Text = "Gate blocks unready starts",
+            PlanReference = "Step 1 <bad>",
+            SortOrder = 0
+        });
+        feature.Tasks.Add(task);
+        project.Features.Add(feature);
+
+        var builder = new ProjectPlanReportBuilder(new MarkdownRenderer());
+
+        // Executive mode: Impact + Readiness summary shown; Implementation Plan hidden when IncludeImplementationPlans = false.
+        var execHtml = builder.BuildHtml(project, new ProjectPlanExportOptions
+        {
+            DetailLevel = "executive",
+            IncludeImpact = true,
+            IncludeImplementationPlans = false,
+            IncludeReadinessSummary = true
+        });
+        Assert.Contains("data-testid=\"report-readiness-summary\"", execHtml, StringComparison.Ordinal);
+        Assert.Contains("EnforceWithApproval", execHtml, StringComparison.Ordinal);
+        Assert.Contains("data-testid=\"report-task-impact-500\"", execHtml, StringComparison.Ordinal);
+        Assert.Contains("Prevents unestimated work", execHtml, StringComparison.Ordinal);
+        Assert.DoesNotContain("<script>alert(1)</script>", execHtml, StringComparison.Ordinal);
+        Assert.DoesNotContain("data-testid=\"report-task-plan-500\"", execHtml, StringComparison.Ordinal);
+        Assert.Contains("Plan approved by Joel &lt;script&gt;x&lt;/script&gt;", execHtml, StringComparison.Ordinal);
+
+        // Full detail mode with plans & criteria: shows Plan + AC-1 + PlanReference (HTML-encoded).
+        var fullHtml = builder.BuildHtml(project, new ProjectPlanExportOptions
+        {
+            DetailLevel = "full",
+            IncludeImpact = true,
+            IncludeImplementationPlans = true,
+            IncludeAcceptanceCriteria = true,
+            IncludeReadinessSummary = true
+        });
+        Assert.Contains("data-testid=\"report-task-plan-500\"", fullHtml, StringComparison.Ordinal);
+        Assert.Contains("GateStartTransitionAsync", fullHtml, StringComparison.Ordinal);
+        Assert.DoesNotContain("onerror=alert(2)", fullHtml, StringComparison.Ordinal);
+        Assert.Contains("<strong>AC-1</strong>", fullHtml, StringComparison.Ordinal);
+        Assert.Contains("[Step 1 &lt;bad&gt;]", fullHtml, StringComparison.Ordinal);
+        Assert.Contains("Gate blocks unready starts", fullHtml, StringComparison.Ordinal);
+    }
 }

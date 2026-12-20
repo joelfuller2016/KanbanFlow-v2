@@ -51,5 +51,6 @@ public sealed class WorkflowCommandInput
     public bool? Archived { get; set; }
     public string? Name { get; set; }
     public string? Path { get; set; }
+    public string? OverrideReason { get; set; }
 }
 public sealed record WorkflowCommandResult(Guid? RequestId, int? Version, int? ResourceId = null);

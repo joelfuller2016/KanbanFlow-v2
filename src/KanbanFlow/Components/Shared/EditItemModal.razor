@@ -44,6 +44,17 @@
                                   placeholder="1–2 plain-English sentences exported to Executive Project Plans..."
                                   @bind="editExecutiveSummary"></textarea>
                     </div>
+
+                    <div class="mb-3">
+                        <label class="form-label small text-muted mb-1" for="edit-item-impact">Impact (why / blast radius)</label>
+                        <textarea id="edit-item-impact"
+                                  class="form-control form-control-sm"
+                                  rows="2"
+                                  maxlength="@KanbanFlow.Services.TaskService.MaxImpactLength"
+                                  data-testid="edit-item-impact"
+                                  placeholder="Who benefits, affected systems/users, risk if delayed..."
+                                  @bind="editImpact"></textarea>
+                    </div>
                 }
 
                 @* Task description (#357). The SAME component TaskDetailPanel uses — read mode
@@ -101,22 +112,36 @@
                 @* Project-only fields *@
                 @if (EditMode == EditItemType.Project)
                 {
-                    <div class="mb-3">
-                        <label class="form-label small text-muted mb-1" for="edit-project-company">Company</label>
-                        <input id="edit-project-company"
-                               type="text"
-                               class="form-control form-control-sm"
-                               list="edit-project-company-suggestions"
-                               maxlength="@ProjectCompanyHelper.MaxLength"
-                               data-testid="edit-project-company"
-                               placeholder="Company or organization (optional)"
-                               @bind="editCompany" />
-                        <datalist id="edit-project-company-suggestions">
-                            @foreach (var companyOption in companySuggestions)
-                            {
-                                <option value="@companyOption"></option>
-                            }
-                        </datalist>
+                    <div class="row g-2 mb-3">
+                        <div class="col-12 col-md-7">
+                            <label class="form-label small text-muted mb-1" for="edit-project-company">Company</label>
+                            <input id="edit-project-company"
+                                   type="text"
+                                   class="form-control form-control-sm"
+                                   list="edit-project-company-suggestions"
+                                   maxlength="@ProjectCompanyHelper.MaxLength"
+                                   data-testid="edit-project-company"
+                                   placeholder="Company or organization (optional)"
+                                   @bind="editCompany" />
+                            <datalist id="edit-project-company-suggestions">
+                                @foreach (var companyOption in companySuggestions)
+                                {
+                                    <option value="@companyOption"></option>
+                                }
+                            </datalist>
+                        </div>
+                        <div class="col-12 col-md-5">
+                            <label class="form-label small text-muted mb-1" for="project-modal-readiness-policy">Definition of Ready Policy</label>
+                            <select id="project-modal-readiness-policy"
+                                    class="form-select form-select-sm"
+                                    data-testid="project-modal-readiness-policy"
+                                    @bind="editReadinessPolicy">
+                                <option value="@ReadinessPolicy.Off">Off (no gate)</option>
+                                <option value="@ReadinessPolicy.Warn">Warn (show readiness)</option>
+                                <option value="@ReadinessPolicy.Enforce">Enforce (require readiness to start)</option>
+                                <option value="@ReadinessPolicy.EnforceWithApproval">Enforce + Approval (require approved plan)</option>
+                            </select>
+                        </div>
                     </div>
 
                     <div class="row g-2 mb-3">
@@ -437,6 +462,58 @@
                         </div>
                     </div>
 
+                    <div class="mb-3">
+                        <div class="d-flex align-items-center justify-content-between gap-2 mb-1">
+                            <label class="form-label small text-muted mb-0" for="edit-item-story-points">Story Points (min 3)</label>
+                            @if (string.IsNullOrWhiteSpace(editStoryPointsInput))
+                            {
+                                <span class="badge text-bg-light border text-secondary">Unestimated</span>
+                            }
+                        </div>
+                        <div class="d-flex flex-wrap align-items-center gap-1">
+                            @foreach (var fib in ProjectVelocityCalculator.FibonacciScale)
+                            {
+                                var isSelected = string.Equals(editStoryPointsInput?.Trim(), fib.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+                                <button type="button"
+                                        class="btn btn-sm py-0 px-2 @(isSelected ? "btn-dark" : "btn-outline-secondary")"
+                                        style="font-size: .72rem;"
+                                        data-testid="edit-item-sp-btn-@fib"
+                                        @onclick="() => SelectEditStoryPoints(fib)">
+                                    @fib
+                                </button>
+                            }
+                            <input id="edit-item-story-points"
+                                   type="number"
+                                   min="@ProjectVelocityCalculator.MinStoryPoints"
+                                   max="@ProjectVelocityCalculator.MaxStoryPoints"
+                                   step="1"
+                                   class="form-control form-control-sm ms-1"
+                                   style="width: 112px;"
+                                   placeholder="Unestimated"
+                                   data-testid="edit-item-story-points"
+                                   @bind="editStoryPointsInput"
+                                   @bind:event="oninput" />
+                            <button type="button"
+                                    class="btn btn-sm btn-outline-secondary py-0 px-2"
+                                    style="font-size: .72rem;"
+                                    disabled="@string.IsNullOrWhiteSpace(editStoryPointsInput)"
+                                    data-testid="edit-item-sp-clear"
+                                    @onclick="() => editStoryPointsInput = null">
+                                Clear
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="mb-3">
+                        <label class="form-label small text-muted mb-1" for="edit-item-plan">Plan (steps &amp; verification)</label>
+                        <textarea id="edit-item-plan"
+                                  class="form-control form-control-sm font-monospace"
+                                  rows="4"
+                                  data-testid="edit-item-plan"
+                                  placeholder="Step-by-step execution &amp; verification plan (reference AC-1, AC-2)..."
+                                  @bind="editPlan"></textarea>
+                    </div>
+
                     @* Subtasks as cards *@
                     @if (taskSubtasks.Count > 0)
                     {
@@ -548,10 +625,13 @@
     // Pre-populated values
     [Parameter] public string? InitialName { get; set; }
     [Parameter] public string? InitialExecutiveSummary { get; set; }
+    [Parameter] public string? InitialImpact { get; set; }
+    [Parameter] public string? InitialPlan { get; set; }
     [Parameter] public string? InitialDescription { get; set; }
     [Parameter] public string? InitialGoals { get; set; }
     [Parameter] public string? InitialReadme { get; set; }
     [Parameter] public string? InitialCompany { get; set; }
+    [Parameter] public ReadinessPolicy InitialReadinessPolicy { get; set; } = ReadinessPolicy.Off;
     [Parameter] public string? InitialRepositoryName { get; set; }
     [Parameter] public string? InitialRepositoryUrl { get; set; }
     [Parameter] public string? InitialSystemMapStudioUrl { get; set; }
@@ -573,6 +653,7 @@
     [Parameter] public int? InitialPriority { get; set; }
     [Parameter] public string? InitialAssignee { get; set; }
     [Parameter] public double? InitialCompletionOrder { get; set; }
+    [Parameter] public int? InitialStoryPoints { get; set; }
     [Parameter] public IReadOnlyList<ExternalWorkItemLink>? InitialExternalLinks { get; set; }
 
     [Parameter] public EventCallback OnClose { get; set; }
@@ -580,10 +661,13 @@
 
     private string? editName;
     private string? editExecutiveSummary;
+    private string? editImpact;
+    private string? editPlan;
     private string? editDescription;
     private string? editGoals;
     private string? editReadme;
     private string? editCompany;
+    private ReadinessPolicy editReadinessPolicy;
     private List<string> companySuggestions = [];
     private string? editRepositoryName;
     private string? editRepositoryUrl;
@@ -617,6 +701,7 @@
     private int editPriority;
     private string? editAssignee;
     private string? editCompletionOrder;
+    private string? editStoryPointsInput;
     private string? errorMessage;
 
     // Task subtasks + comments
@@ -650,10 +735,13 @@
         {
             editName = InitialName;
             editExecutiveSummary = InitialExecutiveSummary;
+            editImpact = InitialImpact;
+            editPlan = InitialPlan;
             editDescription = InitialDescription;
             editGoals = InitialGoals;
             editReadme = InitialReadme;
             editCompany = InitialCompany;
+            editReadinessPolicy = InitialReadinessPolicy;
             companySuggestions = [];
             editRepositoryName = InitialRepositoryName;
             editRepositoryUrl = InitialRepositoryUrl;
@@ -676,6 +764,7 @@
             editPriority = InitialPriority ?? 0;
             editAssignee = InitialAssignee;
             editCompletionOrder = InitialCompletionOrder?.ToString("G", CultureInfo.InvariantCulture);
+            editStoryPointsInput = InitialStoryPoints?.ToString(CultureInfo.InvariantCulture);
             errorMessage = null;
             newCommentText = null;
             taskSubtasks = [];
@@ -913,6 +1002,7 @@
                     project.Goals = string.IsNullOrWhiteSpace(editGoals) ? null : editGoals.Trim();
                     project.Readme = string.IsNullOrWhiteSpace(editReadme) ? null : editReadme.Trim();
                     project.Company = normalizedCompany;
+                    project.ReadinessPolicy = editReadinessPolicy;
                     project.RepositoryName = normalizedRepoName;
                     project.RepositoryUrl = normalizedRepoUrl;
                     project.SystemMapStudioUrl = normalizedStudioUrl;
@@ -962,12 +1052,33 @@
                         errorMessage = "Completion order must be a finite number.";
                         return;
                     }
+                    int? parsedStoryPoints = null;
+                    var clearStoryPoints = false;
+                    if (string.IsNullOrWhiteSpace(editStoryPointsInput))
+                    {
+                        clearStoryPoints = InitialStoryPoints.HasValue;
+                    }
+                    else if (int.TryParse(editStoryPointsInput.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedSp)
+                             && parsedSp >= ProjectVelocityCalculator.MinStoryPoints
+                             && parsedSp <= ProjectVelocityCalculator.MaxStoryPoints)
+                    {
+                        parsedStoryPoints = parsedSp;
+                    }
+                    else
+                    {
+                        errorMessage = $"Story points must be between {ProjectVelocityCalculator.MinStoryPoints} and {ProjectVelocityCalculator.MaxStoryPoints}.";
+                        return;
+                    }
                     // Route the task edit through ITaskService so every field change emits
                     // the same TaskUpdated / TaskStatusChanged audit events (and StatusChange
                     // comment) as the REST/MCP surfaces — instead of a silent SaveChanges
                     // bypass (#88). UpdateAsync handles the CompletedAt invariant internally.
                     var trimmedSummary = string.IsNullOrWhiteSpace(editExecutiveSummary) ? null : editExecutiveSummary.Trim();
                     var clearSummary = trimmedSummary is null && !string.IsNullOrWhiteSpace(InitialExecutiveSummary);
+                    var trimmedImpact = string.IsNullOrWhiteSpace(editImpact) ? null : editImpact.Trim();
+                    var clearImpact = trimmedImpact is null && !string.IsNullOrWhiteSpace(InitialImpact);
+                    var nextPlan = string.IsNullOrWhiteSpace(editPlan) ? null : editPlan;
+                    var clearPlan = nextPlan is null && !string.IsNullOrWhiteSpace(InitialPlan);
                     await TaskService.UpdateAsync(EditTaskId.Value, new TaskUpdate(
                         Name: editName,
                         Description: editDescription,
@@ -976,8 +1087,14 @@
                         Assignee: editAssignee,
                         CompletionOrder: parsedCompletionOrder,
                         ClearCompletionOrder: clearCompletionOrder,
+                        StoryPoints: parsedStoryPoints,
+                        ClearStoryPoints: clearStoryPoints,
                         ExecutiveSummary: trimmedSummary,
-                        ClearExecutiveSummary: clearSummary), actor: "User");
+                        ClearExecutiveSummary: clearSummary,
+                        Impact: trimmedImpact,
+                        ClearImpact: clearImpact,
+                        Plan: nextPlan,
+                        ClearPlan: clearPlan), actor: "User");
                     // Feature moves are a separate audit concern (TaskFeatureChanged) with a
                     // cross-project guard; no-op when the feature is unchanged.
                     await TaskService.ReassignToFeatureAsync(EditTaskId.Value, editFeatureId, actor: "User");
@@ -1033,6 +1150,8 @@
         if (!string.IsNullOrWhiteSpace(selected))
             editSystemMapSlug = selected.Trim();
     }
+
+    private void SelectEditStoryPoints(int points) => editStoryPointsInput = points.ToString(CultureInfo.InvariantCulture);
 
     private static string GetStatusDisplayName(WorkStatus status) => status switch
     {

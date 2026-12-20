@@ -7,8 +7,8 @@ namespace KanbanFlow.Services.Workflows;
 
 public sealed partial class WorkspaceService
 {
-    public Task<MutationReceipt> SetTaskStateAsync(Guid id, int expected, Guid itemId, WorkStatus state, string actor, string key, CancellationToken ct = default) =>
-        ChangeAsync(id, expected, actor, "task.state", key, new { itemId, state }, async (db, request) =>
+    public Task<MutationReceipt> SetTaskStateAsync(Guid id, int expected, Guid itemId, WorkStatus state, string actor, string key, CancellationToken ct = default, string? overrideReason = null) =>
+        ChangeAsync(id, expected, actor, "task.state", key, overrideReason is null ? (object)new { itemId, state } : new { itemId, state, overrideReason }, async (db, request) =>
         {
             if (!Enum.IsDefined(state)) throw Invalid("Select a valid task status.");
             var item = request.WorkItems.SingleOrDefault(w => w.Id == itemId) ?? throw Missing("Task");
@@ -16,7 +16,7 @@ public sealed partial class WorkspaceService
                 throw Invalid("Complete this task's dependencies before starting it.");
             if (item.Task.Status == WorkStatus.Done && state != WorkStatus.Done)
                 await InvalidateDependentsAsync(db, request, [item.TaskItemId], actor, ct);
-            await TaskService.ChangeStatusInContextAsync(db, item.TaskItemId, state, actor, ct);
+            await TaskService.ChangeStatusInContextAsync(db, item.TaskItemId, state, actor, ct, overrideReason);
         }, ct);
 
     public Task<MutationReceipt> RecordEvidenceAsync(Guid id, int expected, Guid itemId, EvidenceDraft evidence, string actor, string key, CancellationToken ct = default) =>

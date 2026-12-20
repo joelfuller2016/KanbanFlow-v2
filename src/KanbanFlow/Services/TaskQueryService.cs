@@ -54,7 +54,10 @@ public sealed record TaskQueryFilter(
     string? SortBy = null,
     string? SortDir = null,
     int Limit = 100,
-    int Offset = 0);
+    int Offset = 0,
+    bool? Ready = null,
+    bool? Estimated = null,
+    bool? PlanApproved = null);
 
 /// <summary>Parameters for <see cref="ITaskQueryService.GetActiveWorkAsync"/>.</summary>
 public sealed record ActiveWorkFilter(
@@ -105,7 +108,8 @@ public sealed record TaskQueryItem(
     DateTime UpdatedAt,
     DateTime? CompletedAt,
     IReadOnlyList<TaskQueryExternalLink> ExternalLinks,
-    string BoardPath);
+    string BoardPath,
+    TaskReadinessResult? Readiness = null);
 
 /// <summary>Aggregated status, priority, and worker counts over the full matched result set.</summary>
 public sealed record TaskQuerySummary(
@@ -116,7 +120,9 @@ public sealed record TaskQuerySummary(
     int TotalActiveClaims,
     int TotalStaleClaims,
     int TotalUnassigned,
-    int TotalBlocked);
+    int TotalBlocked,
+    int UnreadyCount = 0,
+    int UnestimatedCount = 0);
 
 /// <summary>Paginated result + summary metadata returned by <see cref="ITaskQueryService.QueryTasksAsync"/>.</summary>
 public sealed record TaskQueryResult(
@@ -215,6 +221,7 @@ public sealed class TaskQueryService(
                 .ThenInclude(f => f.Project)
             .Include(t => t.Subtasks)
             .Include(t => t.AcceptanceCriteria)
+            .Include(t => t.Comments)
             .Include(t => t.Dependencies)
                 .ThenInclude(d => d.DependsOnTaskItem)
             .Include(t => t.ExternalLinks)
@@ -261,9 +268,22 @@ public sealed class TaskQueryService(
 
         var rawTasks = await query.ToListAsync(ct);
         var now = _clock();
+        var graphByProject = await LoadReadinessGraphsAsync(
+            db,
+            rawTasks.Select(t => t.Feature?.ProjectId ?? 0),
+            ct);
 
         var projected = rawTasks
-            .Select(t => (Task: t, Item: ProjectTask(t, now, _claimTtl, filter.IncludeDescription)))
+            .Select(t =>
+            {
+                var projectId = t.Feature?.ProjectId ?? 0;
+                var policy = t.Feature?.Project?.ReadinessPolicy ?? ReadinessPolicy.Off;
+                var readiness = TaskReadinessEvaluator.EvaluateInGraph(
+                    t,
+                    policy,
+                    graphByProject.GetValueOrDefault(projectId));
+                return (Task: t, Item: ProjectTask(t, now, _claimTtl, filter.IncludeDescription, readiness));
+            })
             .Where(pair => MatchesPostFilters(pair.Item, filter, pair.Task.Description))
             .Select(pair => pair.Item)
             .ToList();
@@ -295,6 +315,7 @@ public sealed class TaskQueryService(
                 .ThenInclude(f => f.Project)
             .Include(t => t.Subtasks)
             .Include(t => t.AcceptanceCriteria)
+            .Include(t => t.Comments)
             .Include(t => t.Dependencies)
                 .ThenInclude(d => d.DependsOnTaskItem)
             .Include(t => t.ExternalLinks)
@@ -308,9 +329,22 @@ public sealed class TaskQueryService(
 
         var rawTasks = await query.ToListAsync(ct);
         var now = _clock();
+        var graphByProject = await LoadReadinessGraphsAsync(
+            db,
+            rawTasks.Select(t => t.Feature?.ProjectId ?? 0),
+            ct);
 
         var items = rawTasks
-            .Select(t => ProjectTask(t, now, _claimTtl, includeDescription: false))
+            .Select(t =>
+            {
+                var pid = t.Feature?.ProjectId ?? 0;
+                var policy = t.Feature?.Project?.ReadinessPolicy ?? ReadinessPolicy.Off;
+                var readiness = TaskReadinessEvaluator.EvaluateInGraph(
+                    t,
+                    policy,
+                    graphByProject.GetValueOrDefault(pid));
+                return ProjectTask(t, now, _claimTtl, includeDescription: false, readiness);
+            })
             .OrderByDescending(i => i.IsClaimActive)
             .ThenBy(i => StatusRank(i.Status))
             .ThenByDescending(i => PriorityRank(i.Priority))
@@ -420,7 +454,8 @@ public sealed class TaskQueryService(
         TaskItem task,
         DateTime now,
         TimeSpan claimTtl,
-        bool includeDescription)
+        bool includeDescription,
+        TaskReadinessResult? readiness = null)
     {
         var hasClaimer = !string.IsNullOrWhiteSpace(task.ClaimedBy);
         var isClaimStale = hasClaimer && ClaimPolicy.IsStale(task.ClaimedBy, task.ClaimedAt, now, claimTtl);
@@ -483,7 +518,74 @@ public sealed class TaskQueryService(
             UpdatedAt: task.UpdatedAt,
             CompletedAt: task.CompletedAt,
             ExternalLinks: externalLinks,
-            BoardPath: $"/project/{projectId}?task={task.Id}");
+            BoardPath: $"/project/{projectId}?task={task.Id}",
+            Readiness: readiness ?? TaskReadinessEvaluator.Evaluate(
+                task,
+                task.Feature?.Project?.ReadinessPolicy ?? ReadinessPolicy.Off));
+    }
+
+    // One readiness graph per project, built once and shared by every task the query evaluates.
+    private static async Task<Dictionary<int, TaskReadinessEvaluator.ProjectGraph?>> LoadReadinessGraphsAsync(
+        AppDbContext db,
+        IEnumerable<int> projectIds,
+        CancellationToken ct) =>
+        (await LoadHierarchyByProjectAsync(db, projectIds, ct))
+            .ToDictionary(p => p.Key, p => TaskReadinessEvaluator.IndexProject(p.Value));
+
+    private static async Task<Dictionary<int, List<TaskItem>>> LoadHierarchyByProjectAsync(
+        AppDbContext db,
+        IEnumerable<int> projectIds,
+        CancellationToken ct)
+    {
+        var ids = projectIds.Where(id => id > 0).Distinct().ToList();
+        if (ids.Count == 0)
+            return [];
+
+        var rows = await db.Tasks
+            .AsNoTracking()
+            .Where(t => ids.Contains(t.Feature.ProjectId))
+            .Select(t => new
+            {
+                t.Id,
+                t.FeatureId,
+                ProjectId = t.Feature.ProjectId,
+                t.ParentTaskId,
+                t.Name,
+                t.Impact,
+                t.Plan,
+                t.PlanUpdatedAt,
+                t.PlanApprovedBy,
+                t.PlanApprovedAt,
+                t.StoryPoints,
+                t.Status
+            })
+            .ToListAsync(ct);
+
+        var byProject = new Dictionary<int, List<TaskItem>>(ids.Count);
+        foreach (var r in rows)
+        {
+            if (!byProject.TryGetValue(r.ProjectId, out var list))
+            {
+                list = [];
+                byProject[r.ProjectId] = list;
+            }
+            list.Add(new TaskItem
+            {
+                Id = r.Id,
+                FeatureId = r.FeatureId,
+                ParentTaskId = r.ParentTaskId,
+                Name = r.Name,
+                Impact = r.Impact,
+                Plan = r.Plan,
+                PlanUpdatedAt = r.PlanUpdatedAt,
+                PlanApprovedBy = r.PlanApprovedBy,
+                PlanApprovedAt = r.PlanApprovedAt,
+                StoryPoints = r.StoryPoints,
+                Status = r.Status
+            });
+        }
+
+        return byProject;
     }
 
     internal static bool MatchesPostFilters(TaskQueryItem item, TaskQueryFilter filter, string? rawDescription = null) =>
@@ -567,6 +669,19 @@ public sealed class TaskQueryService(
         }
 
         if (filter.IsBlocked.HasValue && item.IsBlocked != filter.IsBlocked.Value)
+            return false;
+
+        if (filter.Ready.HasValue && (item.Readiness?.IsReady ?? false) != filter.Ready.Value)
+            return false;
+
+        if (filter.Estimated.HasValue)
+        {
+            var isEstimated = item.StoryPoints is >= ProjectVelocityCalculator.MinStoryPoints;
+            if (isEstimated != filter.Estimated.Value)
+                return false;
+        }
+
+        if (filter.PlanApproved.HasValue && (item.Readiness?.IsApproved ?? false) != filter.PlanApproved.Value)
             return false;
 
         return true;
@@ -736,7 +851,9 @@ public sealed class TaskQueryService(
             TotalActiveClaims: items.Count(i => i.IsClaimActive),
             TotalStaleClaims: items.Count(i => i.IsClaimStale),
             TotalUnassigned: items.Count(i => string.IsNullOrWhiteSpace(i.Assignee)),
-            TotalBlocked: items.Count(i => i.IsBlocked));
+            TotalBlocked: items.Count(i => i.IsBlocked),
+            UnreadyCount: items.Count(i => i.Readiness is { IsReady: false }),
+            UnestimatedCount: items.Count(i => i.StoryPoints is null));
     }
 
     private static TaskQueryResult EmptyQueryResult(DateTime now, int limit, int offset) => new(

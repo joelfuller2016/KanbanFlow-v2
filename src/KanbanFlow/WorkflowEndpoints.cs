@@ -33,6 +33,18 @@ public static class WorkflowEndpoints
             catch (WorkflowException ex) { return Problem(ex.Code == "not_found" ? 404 : ex.Code == "conflict" ? 409 : 422, ex.Message); }
             catch (ValidationException ex) { return Problem(422, ex.Message); }
             catch (DefinitionOfDoneNotMetException ex) { return Problem(422, ex.Message); }
+            catch (DefinitionOfReadyNotMetException ex)
+            {
+                // Same structured refusal fields as the task API, inside the workflow's ProblemDetails.
+                return Problem(422, ex.Message, new Dictionary<string, object?>
+                {
+                    ["taskId"] = ex.TaskId,
+                    ["policy"] = ex.Policy.ToString(),
+                    ["unmetCount"] = ex.UnmetCount,
+                    ["missing"] = ex.Missing,
+                    ["readiness"] = ex.Readiness
+                });
+            }
             catch (ProjectNotFoundException ex) { return Problem(404, ex.Message); }
             catch (IdeaNotFoundException ex) { return Problem(404, ex.Message); }
         }).WithName("ExecuteWorkflowCommand").Produces<WorkflowCommandResult>().ProducesProblem(404).ProducesProblem(409).ProducesProblem(422)
@@ -42,7 +54,8 @@ public static class WorkflowEndpoints
 
     private static async Task<IResult> Context(IWorkspaceService service, Guid id, CancellationToken ct) =>
         await service.ContextAsync(id, ct) is { } context ? Results.Ok(context) : Results.NotFound();
-    private static IResult Problem(int status, string message) => Results.Problem(statusCode: status,
-        title: status == 404 ? "Workflow not found" : status == 409 ? "Workflow conflict" : "Workflow could not be saved",
-        detail: message);
+    private static IResult Problem(int status, string message, IDictionary<string, object?>? extensions = null) =>
+        Results.Problem(statusCode: status,
+            title: status == 404 ? "Workflow not found" : status == 409 ? "Workflow conflict" : "Workflow could not be saved",
+            detail: message, extensions: extensions);
 }
