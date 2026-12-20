@@ -148,10 +148,11 @@ public sealed class MicrosoftOAuthClient(IHttpClientFactory httpFactory, Microso
         return new MicrosoftTokens(parsed.AccessToken, parsed.RefreshToken, parsed.ExpiresIn ?? 3600, parsed.Scope, parsed.IdToken);
     }
 
+    /// <summary>The first line of an error description, whole: the lines after it are trace and correlation ids.</summary>
     internal static string? FirstLine(string? text)
     {
         var line = text?.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault();
-        return string.IsNullOrEmpty(line) ? null : line.Length > 300 ? line[..300] : line;
+        return string.IsNullOrEmpty(line) ? null : line;
     }
 
     private void RequireConfigured()

@@ -36,12 +36,15 @@ public static class MailDirectoryRules
     /// <summary>A name folded for matching: trimmed, surrounding quotes removed, single spaced, lower case.</summary>
     public static string NameKey(string? name) => Collapse(name).ToLowerInvariant();
 
-    /// <summary>The display name from a header when it names someone; null when blank or just an address.</summary>
+    /// <summary>
+    /// The display name from a header when it names someone; null when blank, just an address, or longer than a name
+    /// may be (<see cref="MaxNameLength"/>): such a name is not used, never shortened, and the address names the person.
+    /// </summary>
     public static string? CleanDisplayName(string? displayName)
     {
         var cleaned = Collapse(displayName);
-        if (cleaned.Length == 0 || cleaned.Contains('@')) return null;
-        return cleaned.Length > MaxNameLength ? cleaned[..MaxNameLength].TrimEnd() : cleaned;
+        if (cleaned.Length == 0 || cleaned.Contains('@') || cleaned.Length > MaxNameLength) return null;
+        return cleaned;
     }
 
     /// <summary>A name made from an address's local part, such as "Jordan Ellis" from jordan.ellis@example.edu.</summary>
@@ -53,8 +56,7 @@ public static class MailDirectoryRules
         if (plus > 0) local = local[..plus];
         var words = local.Split(['.', '_', '-'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (words.Length == 0) return address;
-        var name = string.Join(' ', words.Select(TitleCase));
-        return name.Length > MaxNameLength ? name[..MaxNameLength] : name;
+        return string.Join(' ', words.Select(TitleCase));
     }
 
     /// <summary>The domain of an address, lower case; empty when it has none.</summary>

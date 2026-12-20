@@ -448,6 +448,26 @@ public sealed class MailDirectoryServiceTests
     }
 
     [Fact]
+    public async Task DeletingAProject_RecordsTheRemovalOfItsTies()
+    {
+        using var kit = new MailTestKit();
+        var project = await kit.CreateProjectAsync();
+        var person = await kit.Directory.CreatePersonAsync(new PersonInput("Jordan Ellis"), Actor);
+        var company = await kit.Directory.CreateCompanyAsync(new CompanyInput("Example University"), Actor);
+        await kit.Directory.TieAsync(project, person.Id, null, Actor);
+        await kit.Directory.TieAsync(project, null, company.Id, Actor);
+
+        await new TaskService(kit.Db).DeleteProjectAsync(project, "test-deleter");
+
+        await using var db = kit.Db.CreateDbContext();
+        Assert.False(await db.ProjectTies.AnyAsync());
+        var removed = await db.ActivityEvents.Where(a => a.EventType == "ProjectTieDeleted").ToListAsync();
+        Assert.Equal(2, removed.Count);
+        Assert.All(removed, a => Assert.Equal("test-deleter", a.Actor));
+        Assert.True(await db.People.AnyAsync(p => p.Id == person.Id)); // the person and company stay in the directory
+    }
+
+    [Fact]
     public async Task Ties_AreAuditedOnTheProjectAndValidated()
     {
         using var kit = new MailTestKit();

@@ -189,12 +189,12 @@ public sealed class MailDirectoryMatchingTests
         var waiting = Assert.Single((await kit.Directory.GetSuggestionsAsync()).Notices);
         Assert.Equal(2, waiting.Candidates.Count);
 
-        // Once the two are merged, exactly one person fits, and the backfill assigns the notice.
+        // Once the two are merged, exactly one person fits, and the merge itself assigns the notice.
         await kit.Directory.MergePeopleAsync(waiting.Candidates[0].Id, [waiting.Candidates[1].Id], "Alex Rivera");
-        var result = await kit.Matcher.MatchStoredMailAsync();
-        Assert.Equal(1, result.NoticesResolved);
         from = Assert.Single(await kit.Directory.ListParticipantsAsync([notice.MessageId])).Participants.Single(p => p.Role == "From");
         Assert.Equal(waiting.Candidates[0].Id, from.Person!.Id);
+        Assert.Empty((await kit.Directory.GetSuggestionsAsync()).Notices);
+        Assert.Equal(0, (await kit.Matcher.MatchStoredMailAsync()).NoticesResolved); // nothing left for the backfill
     }
 
     [Fact]

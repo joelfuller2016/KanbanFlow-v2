@@ -70,6 +70,16 @@ public sealed partial class MailStorage
         if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
     }
 
+    /// <summary>
+    /// An attachment's name as the email gives it, kept whole: only a folder part some mail programs add is dropped.
+    /// The file on disk gets <see cref="SafeFileName"/> instead, so the stored name is never shortened or rewritten.
+    /// </summary>
+    public static string AttachmentName(string? name)
+    {
+        var bare = Path.GetFileName((name ?? "").Replace('\\', '/')).Trim();
+        return bare.Length == 0 ? "attachment" : bare;
+    }
+
     /// <summary>A file name safe on Windows and Linux, at most 120 characters, keeping the extension.</summary>
     public static string SafeFileName(string? name)
     {

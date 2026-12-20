@@ -86,6 +86,7 @@ public sealed class MailLinkService(IDbContextFactory<AppDbContext> dbFactory, T
         // one link instead of each adding its own.
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         if (keepDecisions && await HasDecisionAsync(db, projectId, input, ct)) return null;
+        await OverrideRejectionsAsync(db, projectId, input.MessageId, input.ConversationId, now, ct);
         var sameTarget = await db.MailLinks.Where(l => l.ProjectId == projectId
             && l.MailMessageId == input.MessageId && l.MailConversationId == input.ConversationId).ToListAsync(ct);
         // Linking overrides an earlier "not this project" on the same email or conversation.
@@ -203,6 +204,44 @@ public sealed class MailLinkService(IDbContextFactory<AppDbContext> dbFactory, T
             && ((messageId != null && l.MailMessageId == messageId) || (conversationId != null && l.MailConversationId == conversationId))
             && (l.State == MailLinkState.Rejected
                 || (l.TaskItemId == taskId && (l.Source == MailLinkSource.User || l.State == MailLinkState.Verified))), ct);
+    }
+
+    /// <summary>
+    /// The latest decision wins across an email and its conversation. Linking one email of a conversation marked
+    /// "not this project" turns that mark into one on each of the conversation's other emails, so only this email
+    /// comes back. Linking a whole conversation clears the marks on its emails too.
+    /// </summary>
+    private static async Task OverrideRejectionsAsync(AppDbContext db, int projectId, int? messageId, int? conversationId, DateTime now,
+        CancellationToken ct)
+    {
+        if (messageId is int message)
+        {
+            var conversation = await db.MailMessages.Where(m => m.Id == message).Select(m => m.ConversationId).FirstOrDefaultAsync(ct);
+            if (conversation is not int conversationOfMessage) return;
+            var marks = await db.MailLinks.Where(l => l.ProjectId == projectId && l.MailConversationId == conversationOfMessage
+                && l.MailMessageId == null && l.State == MailLinkState.Rejected).ToListAsync(ct);
+            if (marks.Count == 0) return;
+            var marked = await db.MailLinks.Where(l => l.ProjectId == projectId && l.State == MailLinkState.Rejected && l.MailMessageId != null
+                && l.MailMessage!.ConversationId == conversationOfMessage).Select(l => l.MailMessageId!.Value).ToListAsync(ct);
+            var others = await db.MailMessages.Where(m => m.ConversationId == conversationOfMessage && m.Id != message && !marked.Contains(m.Id))
+                .Select(m => m.Id).ToListAsync(ct);
+            foreach (var other in others)
+                db.MailLinks.Add(new MailLink
+                {
+                    ProjectId = projectId,
+                    MailMessageId = other,
+                    State = MailLinkState.Rejected,
+                    Source = MailLinkSource.User,
+                    CreatedAt = now,
+                    UpdatedAt = now
+                });
+            db.MailLinks.RemoveRange(marks);
+        }
+        else if (conversationId is int conversation)
+        {
+            db.MailLinks.RemoveRange(await db.MailLinks.Where(l => l.ProjectId == projectId && l.State == MailLinkState.Rejected
+                && l.MailMessageId != null && l.MailMessage!.ConversationId == conversation).ToListAsync(ct));
+        }
     }
 
     /// <summary>The email or conversation must exist and be in the project's mail accounts (its All mail).</summary>

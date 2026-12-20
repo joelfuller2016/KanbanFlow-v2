@@ -117,12 +117,14 @@ public sealed partial class MailDirectoryMatcher(
             var personId = await PersonForAddressAsync(db, address, found.Name, counts, ct);
             var person = await db.People.FirstAsync(p => p.Id == personId, ct);
             var changed = false;
-            if (person.Title is null && !person.TitleSetByUser && Clean(found.Role) is { } role)
+            // A role or company is taken only when the email states it, as the model is told: an invented one never fills a blank.
+            if (person.Title is null && !person.TitleSetByUser && Clean(found.Role) is { } role && text.Contains(role.ToLowerInvariant(), StringComparison.Ordinal))
             {
                 person.Title = role;
                 changed = true;
             }
-            if (person.CompanyId is null && !person.CompanySetByUser && Clean(found.Company) is { } companyName)
+            if (person.CompanyId is null && !person.CompanySetByUser && Clean(found.Company) is { } companyName
+                && text.Contains(companyName.ToLowerInvariant(), StringComparison.Ordinal))
             {
                 var candidates = await MailDirectoryStore.CompaniesNamed(db, companyName).Select(c => c.Id).Take(2).ToListAsync(ct);
                 if (candidates.Count == 1)

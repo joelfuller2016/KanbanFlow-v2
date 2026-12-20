@@ -509,6 +509,116 @@ public sealed class MailAiTests
     }
 
     [Fact]
+    public async Task AReadAskedForByHand_IsRefusedToo_WhenAiIsOffForEveryAccountThatHoldsTheEmail()
+    {
+        using var s = await Setup.CreateAsync();
+        var email = await s.ImportAsync(date: s.Clock.GetUtcNow().AddDays(-1));
+        s.Answer(s.Reply());
+        Assert.True(await s.Ai.CanReadMessageAsync(email.MessageId));
+        await s.Kit.Accounts.UpdateAccountAsync(s.Account, new MailAccountUpdate(AiReadingEnabled: false), "test");
+
+        Assert.False(await s.Ai.CanReadMessageAsync(email.MessageId));
+        await Assert.ThrowsAsync<ValidationException>(() => s.Ai.ReadMessageAsync(email.MessageId, force: true));
+        Assert.Empty(s.Llm.Calls);
+    }
+
+    [Fact]
+    public async Task OnlyTheProjectsOfAccountsWithAiOn_AreOfferedToTheModel()
+    {
+        using var s = await Setup.CreateAsync();
+        var archive = await s.Kit.CreateProjectAsync("Housing office archive");
+        var quiet = await s.Kit.CreateAccountAsync("quiet@example.com");
+        await s.Kit.AddBindingAsync(archive, quiet);
+        await s.Kit.Accounts.UpdateAccountAsync(quiet, new MailAccountUpdate(AiReadingEnabled: false), "test");
+        var raw = SampleMail.Build("jordan.ellis@example.edu", Me, "Autoload rules", "Please copy the autoload rules.", cc: "quiet@example.com",
+            date: s.Clock.GetUtcNow().AddDays(-1), messageId: "both@example.edu");
+        var email = await s.Kit.ImportAsync(s.Account, raw);
+        await s.Kit.ImportAsync(quiet, raw);
+        s.Answer(s.Reply());
+
+        await s.Ai.ReadMessageAsync(email.MessageId, force: true);
+
+        var emailCall = s.Llm.Calls.First(c => !FakeLlmClient.IsConversation(c));
+        Assert.Contains("Financial aid automation", emailCall.Last().Text);
+        Assert.DoesNotContain("Housing office archive", emailCall.Last().Text);
+    }
+
+    [Fact]
+    public async Task AnOverlongConversationSummary_IsAskedForAgain_AndNeverStoredShortened()
+    {
+        using var s = await Setup.CreateAsync();
+        var email = await s.ImportAsync(date: s.Clock.GetUtcNow().AddDays(-1));
+        var overlong = JsonSerializer.Serialize(new { summary = new string('x', 2100), openQuestions = Array.Empty<string>(), decisions = Array.Empty<string>() });
+        var replies = new Queue<string>([overlong, "{\"summary\":\"A request to copy the rules.\",\"openQuestions\":[],\"decisions\":[]}"]);
+        s.Llm.Responder = messages => LlmResult.Success(FakeLlmClient.IsConversation(messages) ? replies.Dequeue() : s.Reply(), "test-model");
+
+        await s.Ai.ReadMessageAsync(email.MessageId, force: true);
+
+        var summary = await s.Ai.GetConversationInsightAsync(email.ConversationId!.Value);
+        Assert.Equal("Done", summary!.Status);
+        Assert.Equal("A request to copy the rules.", summary.Summary);
+        Assert.Equal(2, s.Llm.Calls.Count(FakeLlmClient.IsConversation));
+    }
+
+    [Fact]
+    public async Task AModelOutage_UsesUpNoAttempt_SoTheEmailIsReadWhenTheModelIsBack()
+    {
+        using var s = await Setup.CreateAsync();
+        var email = await s.ImportAsync(date: s.Clock.GetUtcNow().AddDays(-1));
+        s.Llm.Responder = _ => LlmResult.Failure("The model is unavailable.");
+        for (var pass = 0; pass < 4; pass++)
+        {
+            await s.Ai.ReadPendingAsync();
+            s.Clock.Advance(TimeSpan.FromMinutes(31));
+        }
+        Assert.Equal(0, (await s.Ai.GetMessageInsightAsync(email.MessageId))!.Attempts);
+
+        s.Answer(s.Reply());
+
+        Assert.Equal(1, (await s.Ai.ReadPendingAsync()).Read);
+        Assert.Equal("Done", (await s.Ai.GetMessageInsightAsync(email.MessageId))!.Status);
+    }
+
+    [Fact]
+    public async Task AConversationsSummary_IsStillDue_WhenAPassStopsBeforeItsSummaries()
+    {
+        using var s = await Setup.CreateAsync();
+        var first = await s.ImportAsync("Autoload rules", s.Clock.GetUtcNow().AddDays(-1));
+        await s.ImportAsync("Budget", s.Clock.GetUtcNow().AddDays(-2), "Sam Patel <sam.patel@example.edu>");
+        using var stop = new CancellationTokenSource();
+        var emailCalls = 0;
+        s.Llm.Responder = messages =>
+        {
+            if (FakeLlmClient.IsConversation(messages)) throw new InvalidOperationException("No summary runs in the pass that stopped.");
+            if (++emailCalls == 2) stop.Cancel(); // the app shuts down while the second email is read
+            return LlmResult.Success(s.Reply(), "test-model");
+        };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => s.Ai.ReadPendingAsync(null, stop.Token));
+
+        s.Answer(s.Reply());
+        s.Clock.Advance(MailAiOptions.Default.RetryDelay);
+        await s.Ai.ReadPendingAsync();
+        Assert.Equal("Done", (await s.Ai.GetConversationInsightAsync(first.ConversationId!.Value))!.Status);
+    }
+
+    [Fact]
+    public async Task SwitchingAiOffForAnAccount_ClearsTheConversationSummariesItsMailMayBeIn()
+    {
+        using var s = await Setup.CreateAsync();
+        var email = await s.ImportAsync(date: s.Clock.GetUtcNow().AddDays(-1));
+        s.Answer(s.Reply());
+        await s.Ai.ReadMessageAsync(email.MessageId, force: true);
+        Assert.Equal("Done", (await s.Ai.GetConversationInsightAsync(email.ConversationId!.Value))!.Status);
+
+        await s.Kit.Accounts.UpdateAccountAsync(s.Account, new MailAccountUpdate(AiReadingEnabled: false), "test");
+
+        var cleared = await s.Ai.GetConversationInsightAsync(email.ConversationId!.Value);
+        Assert.Equal("Pending", cleared!.Status);
+        Assert.Null(cleared.Summary);
+    }
+
+    [Fact]
     public async Task UnchangedMailIsNotReadTwiceAndANewPromptVersionRereadsRecentMail()
     {
         using var s = await Setup.CreateAsync();

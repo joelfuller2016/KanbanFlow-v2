@@ -52,10 +52,10 @@ internal sealed class MailTestKit : IDisposable
     }
 
     public async Task<int> AddBindingAsync(int projectId, int accountId, DateTime? startDate = null, string? labels = null,
-        string? participants = null, bool allMail = false)
+        string? participants = null, bool allMail = false, bool? syncEnabled = null)
     {
         var binding = await Accounts.AddBindingAsync(projectId, new MailBindingInput(MailAccountId: accountId, Labels: labels, StartDate: startDate,
-            ParticipantFilter: participants, AllMailBelongsToProject: allMail), "test");
+            ParticipantFilter: participants, AllMailBelongsToProject: allMail, SyncEnabled: syncEnabled), "test");
         return binding.Id;
     }
 

@@ -492,6 +492,15 @@ public sealed class MicrosoftSyncTests
     }
 
     [Fact]
+    public void AMicrosoftErrorsFirstLine_IsKeptWhole_AndOnlyTheTraceLinesAreLeftOut()
+    {
+        var cause = "AADSTS700082: The refresh token has expired due to inactivity. " + new string('x', 320);
+
+        Assert.Equal(cause, MicrosoftOAuthClient.FirstLine(cause + "\r\nTrace ID: 1\r\nCorrelation ID: 2"));
+        Assert.Null(MicrosoftOAuthClient.FirstLine("\r\n"));
+    }
+
+    [Fact]
     public async Task CompleteConnect_RefusesAnIdTokenMadeForAnotherApplication()
     {
         using var h = new Harness();

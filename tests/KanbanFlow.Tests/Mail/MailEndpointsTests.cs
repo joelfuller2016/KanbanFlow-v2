@@ -248,7 +248,9 @@ public sealed class MailEndpointsTests
         var link = await linked.Content.ReadFromJsonAsync<JsonElement>();
         Assert.Equal("Review scope", link.GetProperty("taskName").GetString());
         Assert.Equal(1, (await server.Client.GetFromJsonAsync<JsonElement>($"/api/projects/{project}/mail/messages")).GetProperty("total").GetInt32());
-        Assert.Single(await server.Client.GetFromJsonAsync<JsonElement[]>($"/api/tasks/{taskId}/mail") ?? []);
+        var taskMail = await server.Client.GetFromJsonAsync<JsonElement>($"/api/tasks/{taskId}/mail");
+        Assert.Equal(1, taskMail.GetProperty("total").GetInt32());
+        Assert.Equal(1, taskMail.GetProperty("items").GetArrayLength());
         Assert.Single(await server.Client.GetFromJsonAsync<JsonElement[]>($"/api/projects/{project}/mail/links?messageId={messageId}") ?? []);
         var timeline = await server.Client.GetFromJsonAsync<JsonElement>($"/api/projects/{project}/mail/timeline");
         Assert.Equal(1, timeline.GetProperty("rows").GetArrayLength());
@@ -337,7 +339,7 @@ public sealed class MailEndpointsTests
 
         var link = await MailMcpTools.LinkProjectMail(links, project, messageId: imported.MessageId, taskId: taskId);
         Assert.Equal("Verified", link.State);
-        Assert.Single(await MailMcpTools.ListTaskMail(kit.Queries, taskId));
+        Assert.Single((await MailMcpTools.ListTaskMail(kit.Queries, taskId)).Items);
         Assert.Single((await MailMcpTools.ListProjectMail(kit.Queries, project, linkState: "verified", scope: "all")).Items);
         Assert.Single(await MailMcpTools.ListProjectMailLinks(links, project, messageId: imported.MessageId));
         Assert.Single((await MailMcpTools.GetProjectMailTimeline(kit.Queries, project)).Rows);
