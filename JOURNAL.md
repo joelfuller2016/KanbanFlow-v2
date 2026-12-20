@@ -54,6 +54,85 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
 
 ## Entries (newest first)
 
+- 2026-12-20 16:22Z — **Seventh-review fixes on the KF-37 to KF-43 stack pushed, with master (#652, #653) merged in; Codex reviews requested.** The owner chose at 14:01Z to fix all findings.
+  - **Fixes** (new commits per branch, merged up with merge commits; each new test fails on the code before it):
+    - **KF-37 #654** `271d29504c3766825c5264ff85f115336c6f9a74`:
+      - Sync now keeps the binding start dates when background sync is off.
+      - Any sync failure is saved on the account, and the background pass goes on.
+      - Attachment names are stored whole.
+      - Reconnect Google.
+      - Project deletion records binding removals.
+    - **KF-38 #655** `c5c0926848019d7ed024dce3686a8e16c1aa6943`:
+      - The latest decision wins between an email and its conversation.
+      - The reader's task list keeps its keys.
+      - No wrong thread position.
+      - The task email list pages with a total.
+      - Project deletion records link removals.
+    - **KF-40 #656** `edf6b026b282b6fd34a115cf533e41fff0f372e4`:
+      - The AI switch holds for reads by hand, and only AI-on accounts' projects are offered.
+      - Summaries reset when an account opts out.
+      - Outages use no attempts.
+      - Summaries and errors are not shortened.
+      - Summaries are queued per email.
+    - **KF-43 #657** `5d5ad9438ce4fe9e75426940127ac0023ba4db78`:
+      - Reconnect per provider.
+      - Whole Microsoft error lines.
+      - The IMAP id docs.
+    - **KF-39 #658** `bf0e3fa5f20d1968e2d71ed7582025c184a1e26a`:
+      - Person and Company filters.
+      - Show more.
+      - Long names refused, not cut.
+      - A merge resolves notices.
+      - AI roles and companies only when stated.
+      - Deletion records ties.
+      - The address label.
+    - **KF-39 follow-up** `65ad7f2a52672143f2aec868b875a51ef1679adf`: the Person and Company boxes are rebuilt with each new list, so the chosen entry is selected. The browser retest found the gap.
+    - **KF-42 #659**: no findings.
+    - **KF-41 #660** `80d52fa97e0b81aceabff6209d26291012d2cd03`:
+      - A lapsed cloud sign-in is checked as No access.
+      - Upload names whole.
+      - PDFs by type.
+      - Click-word link titles.
+      - A failed save removes the server-folder copy.
+      - Deletion records files and locations.
+      - The MCP guide.
+  - **Browser retest** of the fixes on the top of the stack, in a real Chrome window against a local instance:
+    - the Sync now start date (3 of 4 downloaded);
+    - linking in a rejected conversation (now in task #7);
+    - reader keys;
+    - the AI off switch;
+    - Reconnect links only for their provider;
+    - upload names;
+    - "Shared file" instead of "here";
+    - Show more with 64 people;
+    - the Person filter after a scope switch.
+  - **Gates before master:**
+    - `scripts/verify.ps1` exit 0 with 0 warnings on all seven branches.
+    - The browser suite 75/75.
+  - **Master merged into the stack** (owner's standing yes for merge prep): #652 (`5140f11`) and #653 (`960739e`).
+    - Conflicts were resolved by keeping both sides: docs, MCP guide topics, the suite test list, enum ordinal locks, `ProjectView.razor` (Communication and Files beside System Map), `app.css` and one test file.
+    - The ARCHITECTURE.md counts were measured again on the merged builds.
+  - **Heads:**
+    - #654 `a25f9b4c5f3a827c227ea09a0db3eb811d2e8a39`
+    - #655 `ca4a2e74f4aaed9da86992daae0c870d4958f43d`
+    - #656 `6bf1a4a3a3b9fff3128e2e6fb1d2b5e82f97308b`
+    - #657 `4a7a0e2ba4a9f73f51b7775cbf17497329634a5b`
+    - #658 `f87f0554dad6c167d93fde0990766d64c62111ab`
+    - #659 `f901062ae0a6563413273e7db763bf03cca698a4`
+    - #660 `11465947cb64b6d7bb82ad811546ac04ce909d7b`
+  - **Gates after the merge:**
+    - `scripts/verify.ps1` exit 0 with 0 warnings: 2636, 2667, 2704, 2764, 2858, 2938 and 3004 tests.
+    - Script tests: 663 pass. The 1 fail and 31 cancelled are the known `trial-report.test.mjs` baseline.
+    - Browser suite: 75 of 77 on installed Chrome. Another session's Playwright update removed the 1.66.0 headless build from the shared cache.
+      - All stack tests and the System Map test pass.
+      - The KF-34 test needs `@axe-core/playwright`, which is not installed in this worktree.
+      - #641 saw Chrome's own `/favicon.ico` request.
+  - **Records:** PR comments with `@codex review` on #654 to #660; board notes 3672 to 3678.
+  - **Still to do:**
+    - #661 (KF-44) landed on master at 15:40Z, after these gates started. It is merged in next, with the gates rerun.
+    - Codex's results are to be read.
+  - Merging stays the owner's.
+
 - 2026-12-20 16:08Z — **Owner's "Yes continue reviewing and completing", for this session: the findings of the browser check after the c0161f1 deploy are filed as KF-51 to KF-53 in project 7, and KF-51 and KF-53 are fixed in one PR.**
   - **KF-51:** seven user-visible attributes in the Razor files spell an ampersand as `&amp;`: three Plan placeholders from #652, the docs filter placeholder, a folder badge's title and two docs labels. An element attribute shows the entity as text.
   - **KF-53:** a Markdown heading in a project's description shows at heading size in its Home card. This is older than the deploy.
