@@ -54,6 +54,19 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
 
 ## Entries (newest first)
 
+- 2026-12-20 16:08Z — **Owner decisions, then #663 merged: squash commit `4ff9da0788dccab528702b20cc8f012b7c377266`. This round's five PRs are all on master.**
+  - **Owner's choices:** download Playwright's Chrome Headless Shell 161.0.8219.4 (build 1260, 139 MB, from cdn.playwright.dev) and merge #663 when green; stop the KF-45 preview and delete its copy.
+  - **#663 (Playwright 1.66.1):** `df325c4` merged master after #662.
+    - Gates: build with 0 warnings; 2578/2578 tests; script tests 419/419; `npm run test:ui` 71/71 on the new browser.
+    - Codex code and security reviews are clean, with no open threads.
+    - It is a dev-only dependency, so the deployed app is unchanged.
+  - **Live board:** the Home page shows the Organizations button and the pills All 13, BrewTopia 2, Heystack 5, RCU 1 and SBE 5, grouped by organization (read-only screenshot).
+  - **Cleanup:**
+    - The preview on port 5310 is stopped, and its 70.6 MB copy of the board and its app folder are deleted.
+    - The worktrees and local branches for #652, #653, #661, #662 and #663 are removed. Their remote branches are deleted except #663's, which Heystack Hub created.
+    - The shared `rr-cache` folder is removed (60 entries, all from today), so rerere is off again.
+  - **Still open:** #654 to #660 (KF-37 to KF-43), with the stack session under the owner's 14:01Z decision.
+
 - 2026-12-20 15:58Z — **KF-44's approved organization mapping is applied on the live board, after the Fleet session's deploy of `c0161f1`.** That deploy is live and healthy since 15:53:17Z, per that session.
   - Applied through MCP `update_project` with actor `kf44-organizations`:
     - SBE (organization 1): projects 5, 6, 8, 12 and 13;
