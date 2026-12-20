@@ -54,6 +54,28 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
 
 ## Entries (newest first)
 
+- 2026-12-20 19:26Z — **KF-37 to KF-43 stack: the six P2s fixed, as the owner decided at 18:40Z; all seven heads pushed and green; handed to the PR session for the bottom-up merge into master.**
+  - **Fixes** (each new test fails on the code before it):
+    - #654 `3937a23`: named inline text and HTML files are kept; `get_mail_message_source` returns the original unchanged, or refuses it with the download path for 8-bit text in another character set.
+    - #655 `5c189c1`: in conversation merges only a verified or person-made link outweighs a "not this project" mark, and moved links keep their decision times.
+    - #656 `f286f58`: a reading whose conversation summary an opt-out cleared meanwhile is dropped.
+    - #658 `fdfb59d`: AI names, roles and companies are taken only as whole words the email states.
+  - **Heads (fast-forwards):**
+    - #654 `3937a23b4168327174d46b7925a6844894f0cf98`
+    - #655 `9d697e08fe9c857cbcbf09effb253510d4273514`
+    - #656 `065ad92c42fd069e8ef7dc5faab393ba090c6600`
+    - #657 `05e71c8bea16d66dc80165c2f931f40e84cd4eef`
+    - #658 `0dbfc8852c42e8864a51838599c71871e24653e9`
+    - #659 `8bfc51150dcf05a9cef2f11d3f4a5617813cb2ed`
+    - #660 `474f70b5e92aa75269ac94ff5b5a2f1f9c25b16e`
+  - **Gates:**
+    - `scripts/verify.ps1` exit 0 with 0 warnings: 2658, 2700, 2756, 2825, 2928, 3016 and 3090 tests.
+    - Script tests: 668 pass; the 1 fail and 31 cancelled are the known baseline.
+    - `npm run test:ui`: 78/78 on its own browser.
+  - **Not asked again:** Codex was not asked for another review, as the owner decided. Suggestions that come later become follow-up cards.
+  - **Records:** PR comments on #654, #655, #656 and #658; board notes 3698 to 3704.
+  - **Next:** the PR session, which the owner confirmed in its own chat, merges #654 to #660 bottom-up into master. It uses merge commits pinned to these heads and gates each merge. The stack branches stay in place. There is no deploy until the owner's go.
+
 - 2026-12-20 18:52Z — **Owner instruction to the PR session: "Yes, you merge (Recommended)". The PR session merges the KF-37 to KF-43 stack into `master` once the stack session reports it green.** This confirms, in the PR session's own chat, the 18:40Z decision the stack session relayed.
   - **The merge:** bottom-up with merge commits, not squash: #654 first, then each next PR retargeted to `master` and merged, through #660. The gates run on each merged result before it goes in. Merging deploys nothing.
   - **Waiting on:** the stack session's fixes for Codex's six P2s, then its report that the seven heads are pushed and green.
