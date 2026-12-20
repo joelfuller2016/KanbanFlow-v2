@@ -1768,7 +1768,7 @@ public sealed class TaskService(
         // service-layer ProjectGraphDeleter so both surfaces behave identically (#155). A single
         // SaveChanges makes the children removal, the project removal, and the audit row one
         // atomic unit.
-        await ProjectGraphDeleter.DeleteProjectChildrenAsync(db, projectId, ct);
+        await ProjectGraphDeleter.DeleteProjectChildrenAsync(db, projectId, ct, actor);
         db.Projects.Remove(project);
         await db.SaveChangesWithAuditAsync(actor, ct);
         await transaction.CommitAsync(ct);

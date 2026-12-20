@@ -795,7 +795,7 @@ Each project gathers the files in its mail and tasks and keeps file locations. `
   - `ProjectFileLocations`: project, kind (`HostFolder`, `GoogleDrive`, `SharePoint`, `OneDrive`), name, root reference (a folder name, a Drive folder id, or `driveId/itemId`), web URL, account, the protected sign-in, and the default flag.
   - `ProjectFiles`: project, title, type, size, source kind (`MailAttachment`, `GoogleLink`, `MicrosoftLink`, `WebLink`, `Upload`) and reference (unique per project), source URL, the email and person that shared it, the saved copy's location and reference with its own name, type and size (`StoredName`, `StoredMimeType`, `StoredSize`, added to older tables by `ProjectFileSchema.AddedColumns`), and access (`Unknown`, `Available`, `NoAccess`, `Missing`) with when it was last checked.
 - **History:**
-  - A file a person adds, uploads, copies or loses with a location goes through `SaveChangesWithAuditAsync` (`ProjectFile` is an audit candidate).
+  - A file a person adds, uploads, copies or loses with a location goes through `SaveChangesWithAuditAsync` (`ProjectFile` is an audit candidate). Deleting a project removes its files through the tracker and records each location's removal (`ProjectGraphDeleter`).
   - Gathering and checks only list what the mail and the providers hold, and use a plain save, as mail sync does for people.
   - Locations hold a sign-in, so, like mail accounts, they are not candidates: `FileLocationAudit` adds `ProjectFileLocationCreated`, `Updated`, `Connected` and `Deleted` events with the settings and never the sign-in, in the same save.
   - Task links go through `ITaskResourceService`.
@@ -803,9 +803,9 @@ Each project gathers the files in its mail and tasks and keeps file locations. `
   - Attachments are keyed by their SHA-256, so the same file under two names is one entry.
   - `FileLinkFinder` keys Google links by file id. It keys Microsoft links by URL without the fragment and without the view and tracking parameters (`MicrosoftViewParameters`, `wd*`, `utm_*`). The rest of the query can name the file (onedrive.live.com `?cid=&id=`, `Doc.aspx?sourcedoc=`), so it stays, sorted.
   - Two gatherings, or a gathering and a person adding the same link, can both find a file not yet listed. The unique index refuses the later save; that call reads the list again and counts the file as already listed.
-  - A share notice's title names its own link.
+  - A share notice's title names its own link. Link text that only says where to click (`FileLinkFinder.ClickWords`) is not a title.
   - New cloud links are checked when a location for their provider is connected (at most 25 per run).
-- **Host folders** (`ProjectFileStorage`) live under `attachments/workspaces/{projectId}/{folder}`. Every path is resolved inside its folder, and a taken name gets ` (2)`. Copies and uploads are capped at 100 MB (task attachments stay at 25 MB).
+- **Host folders** (`ProjectFileStorage`) live under `attachments/workspaces/{projectId}/{folder}`. Every path is resolved inside its folder, and a taken name gets ` (2)`. Copies and uploads are capped at 100 MB (task attachments stay at 25 MB). An upload keeps its whole name as its title; the stored copy gets `MailStorage.SafeFileName`. When the record of a copy fails to save, a copy written to a host folder is removed (`SaveOrDiscardCopyAsync`); one in the cloud stays, as nothing is deleted there.
 - **Google Drive** (`GoogleDriveClient`, REST over the KF-37 `GoogleOAuthClient`):
   - Scope `https://www.googleapis.com/auth/drive`, so shared files and folders can be read and copies saved.
   - Calls: `about`, `files.get`, `files.list` children, `alt=media`, `files.export` (Docs to `.docx`, Sheets to `.xlsx`, Slides to `.pptx`, Drawings and `format=pdf` to PDF), and multipart upload.
@@ -818,7 +818,7 @@ Each project gathers the files in its mail and tasks and keeps file locations. `
     - `/preview`.
   - Only `graph.microsoft.com` is called with the token. Rotated refresh tokens are saved unless the location was reconnected meanwhile.
 - **Sign-in round trips** reuse `MailCredentialProtector` with their own state purpose (`KanbanFlow.Files.OAuthState.v1`). The callbacks are `/api/files/oauth/google/callback` and `/api/files/oauth/microsoft/callback`, and they return to `?view=files&files=connected` or `&filesError=`.
-- **Accounts:** a cloud file is checked and read through each connected location of its provider in turn, the default first, until one account reaches it. When none does, the most telling failure is kept: refused over not found, either over a lapsed sign-in.
+- **Accounts:** a cloud file is checked and read through each connected location of its provider in turn, the default first, until one account reaches it. When none does, the most telling failure is kept: refused over not found, either over a lapsed sign-in. A check whose every sign-in lapsed records **No access** with the reason, so **Check all** and gathering go on. A file is a PDF by its type, or by its name only when its type is unknown, so a Google Doc titled `Report.pdf` is exported to PDF.
 - **Content** (`GET /api/projects/{id}/files/{fileId}/content`): the saved copy comes first, with its own name and type; then the source. Only PDFs and raster images are served as themselves, with `nosniff`. Everything else downloads, and `?format=pdf` returns a saved PDF copy, or the provider's PDF form. A cloud copy that is gone, no longer shared or behind a lapsed sign-in falls back to the source, except for an upload, whose copy is the file.
 - **REST:**
   - `/api/projects/{id}/files/locations`: GET and POST; PUT and DELETE by id; `/browse`, `/connect/google` and `/connect/microsoft`.

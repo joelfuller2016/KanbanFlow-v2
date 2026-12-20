@@ -90,9 +90,17 @@ public static partial class FileLinkFinder
     private static string? NiceTitle(string? title, string url)
     {
         var trimmed = title?.Trim();
-        // The link's text is kept whole: a long title is the title the email gave it.
-        return string.IsNullOrEmpty(trimmed) || trimmed.StartsWith("http", StringComparison.OrdinalIgnoreCase) ? null : trimmed;
+        // The link's text is kept whole: a long title is the title the email gave it. Text that only says where to click
+        // ("here", "this link") names nothing, so the file gets the usual title until a check reads its real name.
+        if (string.IsNullOrEmpty(trimmed) || trimmed.StartsWith("http", StringComparison.OrdinalIgnoreCase)) return null;
+        return ClickWords.Contains(trimmed.TrimEnd('.', '!', ':').Trim()) ? null : trimmed;
     }
+
+    private static readonly HashSet<string> ClickWords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "here", "click here", "this", "this link", "link", "the link", "open", "open it", "view", "see here", "this file", "the file",
+        "file", "this document", "the document", "document", "doc", "this doc", "the doc", "folder", "this folder", "the folder"
+    };
 
     private static Dictionary<string, string> AnchorTexts(string? html)
     {

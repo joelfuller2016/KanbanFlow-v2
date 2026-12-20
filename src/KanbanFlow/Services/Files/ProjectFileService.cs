@@ -613,6 +613,12 @@ public sealed class ProjectFileService(
                     file.Access = ex.StatusCode == System.Net.HttpStatusCode.NotFound ? ProjectFileAccess.Missing : ProjectFileAccess.NoAccess;
                     file.AccessDetail = ex.Message + CheckedWith(googleLocations);
                 }
+                catch (ValidationException ex) when (ex.Data.Contains(SignInRejected))
+                {
+                    // Every connected location's sign-in was refused: the file cannot be reached now, which is what the check reports.
+                    file.Access = ProjectFileAccess.NoAccess;
+                    file.AccessDetail = ex.Message + CheckedWith(googleLocations);
+                }
                 break;
             case ProjectFileSource.MicrosoftLink:
                 var microsoftLocations = await ConnectedMicrosoftLocationsAsync(db, projectId, ct);
@@ -635,6 +641,11 @@ public sealed class ProjectFileService(
                 catch (MicrosoftDriveException ex)
                 {
                     file.Access = ex.StatusCode == System.Net.HttpStatusCode.NotFound ? ProjectFileAccess.Missing : ProjectFileAccess.NoAccess;
+                    file.AccessDetail = ex.Message + CheckedWith(microsoftLocations);
+                }
+                catch (ValidationException ex) when (ex.Data.Contains(SignInRejected))
+                {
+                    file.Access = ProjectFileAccess.NoAccess;
                     file.AccessDetail = ex.Message + CheckedWith(microsoftLocations);
                 }
                 break;
@@ -693,8 +704,33 @@ public sealed class ProjectFileService(
         file.Access = ProjectFileAccess.Available;
         file.AccessDetail = null;
         file.LastCheckedAt = file.UpdatedAt = time.GetUtcNow().UtcDateTime;
-        await db.SaveChangesWithAuditAsync(Actor(actor), ct);
+        await SaveOrDiscardCopyAsync(db, location, reference, actor, ct);
         return (await ToViewsAsync(db, [file], ct))[0];
+    }
+
+    /// <summary>
+    /// Saves the record of a copy just stored. When the save fails, a copy written to a server folder is removed, so a
+    /// retry never leaves a second one behind; a copy already in Google Drive or SharePoint stays, as KanbanFlow never
+    /// deletes there.
+    /// </summary>
+    private async Task SaveOrDiscardCopyAsync(AppDbContext db, ProjectFileLocation location, string reference, string? actor, CancellationToken ct)
+    {
+        try
+        {
+            await db.SaveChangesWithAuditAsync(Actor(actor), ct);
+        }
+        catch when (location.Kind == FileLocationKind.HostFolder)
+        {
+            try
+            {
+                File.Delete(storage.Resolve(location.ProjectId, location.RootReference, reference));
+            }
+            catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException or ValidationException)
+            {
+                // The save's own error is the one to report; a copy that cannot be removed now stays in the folder.
+            }
+            throw;
+        }
     }
 
     public async Task<ProjectFileView> UploadAsync(int projectId, int? locationId, string fileName, string? contentType, Stream content, string? actor,
@@ -706,6 +742,7 @@ public sealed class ProjectFileService(
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         await EnsureProjectAsync(db, projectId, ct);
         var location = await TargetLocationAsync(db, projectId, locationId, "uploading", ct);
+        var title = MailStorage.AttachmentName(fileName);
         var name = MailStorage.SafeFileName(fileName);
         var mime = string.IsNullOrWhiteSpace(contentType) ? "application/octet-stream" : contentType.Trim();
         var (reference, url) = await StoreAsync(location, name, mime, buffer, ct);
@@ -713,7 +750,8 @@ public sealed class ProjectFileService(
         var file = new ProjectFile
         {
             ProjectId = projectId,
-            Title = location.Kind == FileLocationKind.HostFolder ? Path.GetFileName(reference) : name,
+            // The file keeps the name it was given, never shortened; the copy is stored under a safe name, which StoredName gives.
+            Title = title,
             MimeType = mime,
             Size = buffer.Length,
             SourceKind = ProjectFileSource.Upload,
@@ -728,11 +766,11 @@ public sealed class ProjectFileService(
             Access = ProjectFileAccess.Available,
             LastCheckedAt = now
         };
-        file.StoredName = file.Title;
+        file.StoredName = location.Kind == FileLocationKind.HostFolder ? Path.GetFileName(reference) : name;
         file.StoredMimeType = mime;
         file.StoredSize = buffer.LongLength;
         db.ProjectFiles.Add(file);
-        await db.SaveChangesWithAuditAsync(Actor(actor), ct);
+        await SaveOrDiscardCopyAsync(db, location, reference, actor, ct);
         return (await ToViewsAsync(db, [file], ct))[0];
     }
 
@@ -842,9 +880,11 @@ public sealed class ProjectFileService(
         throw new ValidationException($"'{file.Title}' has no PDF form from its provider.");
     }
 
+    /// <summary>A PDF by its type; by its name only when the type is unknown, so a Google Doc titled "Report.pdf" is not one.</summary>
     private static bool IsPdf(ProjectFile file) =>
         string.Equals(file.MimeType, "application/pdf", StringComparison.OrdinalIgnoreCase)
-        || string.Equals(Path.GetExtension(file.Title), ".pdf", StringComparison.OrdinalIgnoreCase);
+        || ((string.IsNullOrWhiteSpace(file.MimeType) || string.Equals(file.MimeType, "application/octet-stream", StringComparison.OrdinalIgnoreCase))
+            && string.Equals(Path.GetExtension(file.Title), ".pdf", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// The bytes a saved copy is made from: a cloud file from its provider (its PDF form when asked), an

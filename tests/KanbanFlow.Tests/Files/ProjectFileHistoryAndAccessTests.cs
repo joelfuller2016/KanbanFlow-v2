@@ -463,6 +463,126 @@ public sealed class ProjectFileHistoryAndAccessTests
     }
 
     [Fact]
+    public async Task CloudFilesWhoseSignInLapsed_AreCheckedAsNoAccess_AndCheckingAndGatheringGoOn()
+    {
+        using var kit = new FileTestKit();
+        var (project, account) = await kit.ProjectWithMailAsync();
+        kit.Google.Add("budget1234567890", "Budget.pdf", "application/pdf");
+        kit.Google.Add("minutes123456789", "Minutes.pdf", "application/pdf");
+        var drive = await kit.Files.AddGoogleDriveAsync(project, "Project Drive", null, true);
+        await kit.ConnectAsync(project, drive.Id);
+        var budget = await kit.Files.AddLinkAsync(project, "https://drive.google.com/file/d/budget1234567890/view", null, "Alex Rivera");
+        await kit.Files.AddLinkAsync(project, "https://drive.google.com/file/d/minutes123456789/view", null, "Alex Rivera");
+        kit.Google.RevokedRefreshTokens.Add("drive-refresh");
+
+        var one = await kit.Files.RefreshAsync(project, budget.Id);
+        var all = await kit.Files.RefreshAllAsync(project);
+
+        Assert.Equal("NoAccess", one.Access);
+        Assert.Contains("no longer accepts the sign-in", one.AccessDetail);
+        Assert.Equal((2, 2), (all.Checked, all.NoAccess));
+        await kit.Mail.ImportAsync(account, SampleMail.Build("Jordan Ellis <jordan.ellis@example.edu>", Me, "Plan",
+            "The plan: https://drive.google.com/file/d/plan123456789012/view"));
+        var gathered = await kit.Files.GatherAsync(project);
+        Assert.Equal((1, 1), (gathered.Added, gathered.Checked));
+    }
+
+    [Fact]
+    public async Task AnUpload_KeepsItsWholeName_AndOnlyItsStoredCopyGetsASafeName()
+    {
+        using var kit = new FileTestKit();
+        var (project, _) = await kit.ProjectWithMailAsync();
+        var host = await kit.Files.AddHostFolderAsync(project, "Project files", null);
+        const string name = "Admissions portal transcript upload step requirements and acceptance notes for the January release with registrar and finance office sign-off v2.txt";
+        Assert.True(name.Length > 120);
+
+        var uploaded = await kit.Files.UploadAsync(project, host.Id, name, "text/plain", new MemoryStream("Notes"u8.ToArray()), "Alex Rivera");
+
+        Assert.Equal(name, uploaded.Title);
+        Assert.Equal(name, (await kit.Files.GetFileAsync(project, uploaded.Id)).Title);
+        Assert.True(uploaded.StoredReference!.Length <= 120, uploaded.StoredReference);
+        Assert.Equal("Notes", Encoding.UTF8.GetString((await kit.Files.GetContentAsync(project, uploaded.Id)).Content));
+    }
+
+    [Fact]
+    public async Task AnUploadWhoseRecordFailsToSave_LeavesNoCopyInTheFolder()
+    {
+        using var kit = new FileTestKit();
+        var (project, _) = await kit.ProjectWithMailAsync();
+        var host = await kit.Files.AddHostFolderAsync(project, "Project files", null);
+        var failing = kit.FilesOver(new FailingFileSaves(kit.Mail.Db));
+
+        await Assert.ThrowsAnyAsync<Exception>(() =>
+            failing.UploadAsync(project, host.Id, "minutes.txt", "text/plain", new MemoryStream("Minutes"u8.ToArray()), "Alex Rivera"));
+
+        Assert.Empty(await kit.Files.BrowseAsync(project, host.Id, null));
+        Assert.Empty(await kit.Files.ListFilesAsync(project, null, null));
+    }
+
+    /// <summary>A database whose saves of a new workspace file fail (test double: test project only).</summary>
+    private sealed class FailingFileSaves(SqliteTestFactory inner) : IDbContextFactory<KanbanFlow.Data.AppDbContext>
+    {
+        private sealed class Refuse : Microsoft.EntityFrameworkCore.Diagnostics.SaveChangesInterceptor
+        {
+            public override ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int>> SavingChangesAsync(
+                Microsoft.EntityFrameworkCore.Diagnostics.DbContextEventData eventData,
+                Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int> result, CancellationToken cancellationToken = default) =>
+                eventData.Context!.ChangeTracker.Entries<ProjectFile>().Any(e => e.State == EntityState.Added)
+                    ? throw new DbUpdateException("The database is busy.")
+                    : base.SavingChangesAsync(eventData, result, cancellationToken);
+        }
+
+        public KanbanFlow.Data.AppDbContext CreateDbContext() =>
+            new(new DbContextOptionsBuilder<KanbanFlow.Data.AppDbContext>(inner.Options).AddInterceptors(new Refuse()).Options);
+
+        public Task<KanbanFlow.Data.AppDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default) => Task.FromResult(CreateDbContext());
+    }
+
+    [Fact]
+    public async Task AGoogleDocTitledLikeAPdf_IsExportedAsAPdf_NotServedAsOne()
+    {
+        using var kit = new FileTestKit();
+        var (project, _) = await kit.ProjectWithMailAsync();
+        kit.Google.Add("reportdoc1234567", "Report.pdf", "application/vnd.google-apps.document", null, "Report body");
+        var drive = await kit.Files.AddGoogleDriveAsync(project, "Project Drive", null, true);
+        await kit.ConnectAsync(project, drive.Id);
+        var report = await kit.Files.AddLinkAsync(project, "https://docs.google.com/document/d/reportdoc1234567/edit", null, "Alex Rivera");
+        await kit.Files.RefreshAsync(project, report.Id);
+
+        var pdf = await kit.Files.GetContentAsync(project, report.Id, asPdf: true);
+
+        Assert.Equal("exported Report.pdf as application/pdf", Encoding.UTF8.GetString(pdf.Content));
+    }
+
+    [Fact]
+    public void ALinksTextThatOnlySaysWhereToClick_IsNotItsTitle()
+    {
+        var url = $"https://docs.google.com/document/d/{FileTestKit.GoogleDocId}/edit";
+
+        Assert.Null(Assert.Single(FileLinkFinder.Find(null, $"The budget is <a href=\"{url}\">here</a>.")).Title);
+        Assert.Null(Assert.Single(FileLinkFinder.Find(null, $"<a href=\"{url}\">Click here!</a>")).Title);
+        Assert.Equal("Budget plan", Assert.Single(FileLinkFinder.Find(null, $"<a href=\"{url}\">Budget plan</a>")).Title);
+    }
+
+    [Fact]
+    public async Task DeletingAProject_RecordsTheRemovalOfItsFilesAndLocations()
+    {
+        using var kit = new FileTestKit();
+        var (project, _) = await kit.ProjectWithMailAsync();
+        var host = await kit.Files.AddHostFolderAsync(project, "Project files", null);
+        await kit.Files.AddLinkAsync(project, "https://www.example.edu/registrar/policy", "Registrar policy", "Alex Rivera");
+        await kit.Files.UploadAsync(project, host.Id, "minutes.txt", "text/plain", new MemoryStream("Minutes"u8.ToArray()), "Alex Rivera");
+
+        await new TaskService(kit.Mail.Db).DeleteProjectAsync(project, "test-deleter");
+
+        await using var db = kit.Mail.Db.CreateDbContext();
+        Assert.False(await db.ProjectFiles.AnyAsync());
+        Assert.False(await db.ProjectFileLocations.AnyAsync());
+        Assert.Equal(2, await db.ActivityEvents.CountAsync(a => a.EventType == "ProjectFileDeleted" && a.Actor == "test-deleter"));
+        Assert.Equal(1, await db.ActivityEvents.CountAsync(a => a.EventType == "ProjectFileLocationDeleted" && a.Actor == "test-deleter"));
+    }
+
+    [Fact]
     public async Task NamesAndTitlesAPersonGives_AreNeverShortened_TooLongIsRefused()
     {
         using var kit = new FileTestKit();

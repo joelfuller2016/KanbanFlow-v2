@@ -455,9 +455,10 @@ Select **Files** in the project's left rail, or the **Files** tab (`?view=files`
 - **Gather from mail** collects every attachment, and every link to a Google Doc, Sheet, Slides file, Drive file or folder, SharePoint or OneDrive item, from the project's mail. It also collects those links from the project's tasks.
   - A file shared twice is listed once, with the email and person that first shared it.
   - Running it again adds only what is new.
+  - A link's text names the file, unless it only says where to click ("here", "this link"); then the file is listed as **Shared file** until **Check** reads its real name.
 - **Each file** shows where it came from: the email (a link to it in the Communication view), who shared it and when. It also shows where its copy is saved, and its **Access**:
   - **Available:** KanbanFlow can open it.
-  - **No access:** no connected account can open it. With several Google or Microsoft locations connected, each account is tried, the default first, and **Access** names the one that can open it.
+  - **No access:** no connected account can open it, or every connected location's sign-in was refused (connect the location again). With several Google or Microsoft locations connected, each account is tried, the default first, and **Access** names the one that can open it.
   - **Missing:** it was deleted.
   - **Not checked:** no location is connected for its provider yet.
 - **Actions**
@@ -466,7 +467,7 @@ Select **Files** in the project's left rail, or the **Files** tab (`?view=files`
   - Under **More**:
     - **Save copy** saves the file into a location. Google Docs, Sheets and Slides are exported to Word, Excel or PowerPoint, or to PDF. An Office file in SharePoint or OneDrive can be saved as PDF. Any other file, an upload included, is copied as it is. The copy keeps its own name and type, so a Google Doc saved as PDF opens and downloads as that PDF.
     - **Add to a task's folder** puts the file in a task's **Subtasks & Folder**: a cloud file as a link, any other file as a stored attachment.
-  - **Upload** puts a new file into the default location, at most 100 MB.
+  - **Upload** puts a new file into the default location, at most 100 MB. The file keeps the name you gave it; only its stored copy gets a name safe on disk.
   - **Add a link** adds a link by hand.
 - **History**: adding a link, uploading, saving a copy and each change to a location (added, renamed, made the default, connected, removed) go into the project's history with who made them. A location's sign-in is never written there. Gathering and **Check** only list what the mail and the providers already hold, so they add no history entries.
 - **Setting up the sign-ins**
