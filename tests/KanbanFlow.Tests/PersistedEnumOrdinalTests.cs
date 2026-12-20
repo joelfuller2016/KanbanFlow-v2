@@ -137,6 +137,14 @@ public class PersistedEnumOrdinalTests
         ["Inbound"] = 0, ["Outbound"] = 1,
     };
 
+    private static readonly Dictionary<string, int> ReadinessPolicyLock = new()
+    {
+        ["Off"] = 0,
+        ["Warn"] = 1,
+        ["Enforce"] = 2,
+        ["EnforceWithApproval"] = 3,
+    };
+
     /// <summary>Every enum that reaches a database column, with its frozen ordinals.</summary>
     public static TheoryData<string, Type, Dictionary<string, int>> PersistedEnums() => new()
     {
@@ -157,6 +165,7 @@ public class PersistedEnumOrdinalTests
         { nameof(KanbanFlow.Models.Mail.MailProvider), typeof(KanbanFlow.Models.Mail.MailProvider), MailProviderLock },
         { nameof(KanbanFlow.Models.Mail.MailKind), typeof(KanbanFlow.Models.Mail.MailKind), MailKindLock },
         { nameof(KanbanFlow.Models.Mail.MailDirection), typeof(KanbanFlow.Models.Mail.MailDirection), MailDirectionLock },
+        { nameof(ReadinessPolicy), typeof(ReadinessPolicy), ReadinessPolicyLock },
     };
 
     /// <summary>
