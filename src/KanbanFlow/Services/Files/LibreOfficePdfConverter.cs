@@ -94,7 +94,8 @@ public static class SofficeLocator
 /// profile and a copy of the input named <c>input.ext</c> in a private temporary folder, passes
 /// arguments as a list without a shell, and is stopped after <see cref="FileViewerOptions.ConversionTimeout"/>.
 /// One conversion runs at a time. Results are cached by the SHA-256 of the input, so an unchanged
-/// file converts once.
+/// file converts once. A file or process error is reported as <see cref="OfficeConversionFailedException"/>,
+/// or <see cref="FileViewerSourceNotFoundException"/> when the file went away, never as a raw exception.
 /// </summary>
 public sealed class LibreOfficePdfConverter : IOfficePdfConverter, IDisposable
 {
@@ -102,6 +103,14 @@ public sealed class LibreOfficePdfConverter : IOfficePdfConverter, IDisposable
     private readonly ILogger<LibreOfficePdfConverter> logger;
     private readonly string cacheDirectory;
     private readonly SemaphoreSlim gate = new(1, 1);
+
+    /// <summary>A PDF is copied into the cache under this prefix, then moved into place.</summary>
+    internal const string TempFilePrefix = ".tmp-";
+
+    /// <summary>A copy older than this was left by a conversion that stopped before its move; pruning removes it.</summary>
+    internal static readonly TimeSpan StaleTempFileAge = TimeSpan.FromMinutes(10);
+
+    private const string MissingSourceMessage = "The file to convert is missing from storage.";
 
     public LibreOfficePdfConverter(FileViewerOptions options, ILogger<LibreOfficePdfConverter> logger)
     {
@@ -126,14 +135,34 @@ public sealed class LibreOfficePdfConverter : IOfficePdfConverter, IDisposable
         var executable = ExecutablePath ?? throw new OfficeConversionUnavailableException(
             "PowerPoint files show as PDF when LibreOffice is installed on the server, and it was not found. Download the file instead.");
         if (!File.Exists(sourcePath))
-            throw new FileViewerSourceNotFoundException("The file to convert is missing from storage.");
+            throw new FileViewerSourceNotFoundException(MissingSourceMessage);
 
+        try
+        {
+            return await ConvertExistingAsync(executable, sourcePath, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // The file went away during the conversion, or a file step failed: a full disk, a locked file, no permission.
+            if (!File.Exists(sourcePath))
+                throw new FileViewerSourceNotFoundException(MissingSourceMessage);
+            logger.LogWarning(ex, "[file-viewer] A PDF conversion could not read or write its files.");
+            throw new OfficeConversionFailedException(
+                "The server could not read or write the files this conversion needs. Download the file instead.", ex);
+        }
+    }
+
+    public void Dispose() => gate.Dispose();
+
+    private async Task<OfficePdfResult> ConvertExistingAsync(string executable, string sourcePath, CancellationToken ct)
+    {
         var cachedPath = Path.Combine(cacheDirectory, await HashFileAsync(sourcePath, ct).ConfigureAwait(false) + ".pdf");
         if (TryUseCached(cachedPath) is { } hit)
             return hit;
 
         await gate.WaitAsync(ct).ConfigureAwait(false);
         var workDirectory = Path.Combine(Path.GetTempPath(), $"kanbanflow-soffice-{Guid.NewGuid():N}");
+        string? tempPath = null;
         try
         {
             // A request for the same file that waited behind this one finds the finished PDF here.
@@ -156,20 +185,22 @@ public sealed class LibreOfficePdfConverter : IOfficePdfConverter, IDisposable
             }
 
             Directory.CreateDirectory(cacheDirectory);
-            var tempPath = Path.Combine(cacheDirectory, $".tmp-{Guid.NewGuid():N}");
+            tempPath = Path.Combine(cacheDirectory, TempFilePrefix + Guid.NewGuid().ToString("N"));
             File.Copy(producedPath, tempPath);
             File.Move(tempPath, cachedPath, overwrite: true);
+            tempPath = null;
             PruneCache(cachedPath);
             return new OfficePdfResult(cachedPath, new FileInfo(cachedPath).Length, FromCache: false);
         }
         finally
         {
+            // A copy that did not reach its place (a full disk, a failed move) is removed, not left in the cache.
+            if (tempPath is not null)
+                TryDeleteFile(tempPath);
             gate.Release();
             TryDeleteDirectory(workDirectory);
         }
     }
-
-    public void Dispose() => gate.Dispose();
 
     private async Task<(int ExitCode, string Output)> RunAsync(
         string executable, string inputPath, string outDirectory, string profileDirectory, CancellationToken ct)
@@ -195,8 +226,19 @@ public sealed class LibreOfficePdfConverter : IOfficePdfConverter, IDisposable
         start.ArgumentList.Add(outDirectory);
         start.ArgumentList.Add(inputPath);
 
-        using var process = Process.Start(start)
-            ?? throw new OfficeConversionFailedException($"Could not start LibreOffice at '{executable}'.");
+        Process? started;
+        try
+        {
+            started = Process.Start(start);
+        }
+        catch (System.ComponentModel.Win32Exception ex)
+        {
+            // For example a configured path that is not a program, or that this account may not run.
+            logger.LogWarning(ex, "[file-viewer] LibreOffice at '{Path}' could not be started.", executable);
+            throw new OfficeConversionFailedException($"Could not start LibreOffice at '{executable}'. Download the file instead.", ex);
+        }
+        using var process = started
+            ?? throw new OfficeConversionFailedException($"Could not start LibreOffice at '{executable}'. Download the file instead.");
         var stdout = process.StandardOutput.ReadToEndAsync(CancellationToken.None);
         var stderr = process.StandardError.ReadToEndAsync(CancellationToken.None);
 
@@ -231,29 +273,53 @@ public sealed class LibreOfficePdfConverter : IOfficePdfConverter, IDisposable
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
-        return new OfficePdfResult(cachedPath, new FileInfo(cachedPath).Length, FromCache: true);
-    }
-
-    private void PruneCache(string keep)
-    {
         try
         {
-            var stale = new DirectoryInfo(cacheDirectory)
-                .EnumerateFiles("*.pdf")
-                .Where(file => !string.Equals(file.FullName, Path.GetFullPath(keep), StringComparison.OrdinalIgnoreCase))
-                .OrderByDescending(file => file.LastWriteTimeUtc)
-                .Skip(FileViewerOptions.MaxCachedPdfs - 1)
-                .ToList();
-            foreach (var file in stale)
+            return new OfficePdfResult(cachedPath, new FileInfo(cachedPath).Length, FromCache: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Pruned since it was checked: convert again.
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Keeps the newest <see cref="FileViewerOptions.MaxCachedPdfs"/> PDFs, and removes copies older than
+    /// <see cref="StaleTempFileAge"/> that a stopped conversion left behind. A file that cannot be removed now
+    /// is skipped, and the next conversion tries again.
+    /// </summary>
+    private void PruneCache(string keep)
+    {
+        List<FileInfo> files;
+        try
+        {
+            files = new DirectoryInfo(cacheDirectory).EnumerateFiles().ToList();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            logger.LogDebug(ex, "[file-viewer] Could not list the PDF cache.");
+            return;
+        }
+
+        var keepPath = Path.GetFullPath(keep);
+        var oldPdfs = files
+            .Where(file => file.Extension.Equals(".pdf", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(file.FullName, keepPath, StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(file => file.LastWriteTimeUtc)
+            .Skip(FileViewerOptions.MaxCachedPdfs - 1);
+        var cutoff = DateTime.UtcNow - StaleTempFileAge;
+        var leftovers = files.Where(file => file.Name.StartsWith(TempFilePrefix, StringComparison.Ordinal) && file.LastWriteTimeUtc < cutoff);
+        foreach (var file in oldPdfs.Concat(leftovers).ToList())
+        {
+            try
+            {
                 file.Delete();
-        }
-        catch (IOException ex)
-        {
-            logger.LogDebug(ex, "[file-viewer] Could not prune the PDF cache.");
-        }
-        catch (UnauthorizedAccessException ex)
-        {
-            logger.LogDebug(ex, "[file-viewer] Could not prune the PDF cache.");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                logger.LogDebug(ex, "[file-viewer] Could not remove {File} from the PDF cache.", file.Name);
+            }
         }
     }
 
@@ -289,6 +355,18 @@ public sealed class LibreOfficePdfConverter : IOfficePdfConverter, IDisposable
     {
         var text = string.Join(' ', output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
         return text.Length <= 400 ? text : text[..400] + "...";
+    }
+
+    private void TryDeleteFile(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            logger.LogDebug(ex, "[file-viewer] Could not remove a partial copy from the PDF cache; the next conversion prunes it.");
+        }
     }
 
     private static void TryDeleteDirectory(string path)

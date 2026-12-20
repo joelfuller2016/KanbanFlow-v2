@@ -45,17 +45,27 @@ public static class FileViewerEndpoints
         return app;
     }
 
-    private static IResult PdfFile(HttpContext http, FileViewerPdf pdf)
+    /// <summary>
+    /// Sends the PDF. The file is opened here, inside <see cref="Run"/>, so one removed since it was found (a pruned
+    /// cache entry, a deleted attachment) is a 404 rather than a failed response; FileShare.Delete lets the cache prune
+    /// a PDF while it is being sent.
+    /// </summary>
+    internal static IResult PdfFile(HttpContext http, FileViewerPdf pdf)
     {
+        var stream = new FileStream(pdf.LocalPath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete,
+            bufferSize: 64 * 1024, useAsync: true);
         // Inline, with the file's name, so the browser and PDF.js show and save it under that name.
         var disposition = new ContentDispositionHeaderValue("inline");
         disposition.SetHttpFileName(pdf.FileName);
         http.Response.Headers.ContentDisposition = disposition.ToString();
         http.Response.Headers.XContentTypeOptions = "nosniff";
-        return Results.File(pdf.LocalPath, "application/pdf", enableRangeProcessing: true);
+        return Results.File(stream, "application/pdf", lastModified: File.GetLastWriteTimeUtc(stream.SafeFileHandle), enableRangeProcessing: true);
     }
 
-    /// <summary>Maps the viewer's exceptions to the API's status codes and <c>{ message }</c> bodies.</summary>
+    /// <summary>
+    /// Maps the viewer's exceptions to the API's status codes and <c>{ message }</c> bodies. A file that went away is
+    /// 404, and one that could not be read is 500 with a message; conversion failures, file errors included, are 502.
+    /// </summary>
     internal static async Task<IResult> Run(Func<Task<IResult>> action)
     {
         try
@@ -77,6 +87,14 @@ public static class FileViewerEndpoints
         catch (OfficeConversionFailedException ex)
         {
             return Results.Json(new { message = ex.Message }, statusCode: StatusCodes.Status502BadGateway);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return Results.NotFound(new { message = FileViewerMessages.MissingFile });
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return Results.Json(new { message = FileViewerMessages.UnreadableFile }, statusCode: StatusCodes.Status500InternalServerError);
         }
     }
 }

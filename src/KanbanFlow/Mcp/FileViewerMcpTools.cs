@@ -63,7 +63,8 @@ public static class FileViewerMcpTools
         throw new McpException("Give attachmentId for a task attachment, or projectId and assetPath for a docs asset.");
     }
 
-    private static async Task<T> Run<T>(Func<Task<T>> action)
+    /// <summary>Turns the viewer's exceptions, and storage errors, into tool errors that say what went wrong.</summary>
+    internal static async Task<T> Run<T>(Func<Task<T>> action)
     {
         try
         {
@@ -73,6 +74,14 @@ public static class FileViewerMcpTools
             or OfficeConversionUnavailableException or OfficeConversionFailedException)
         {
             throw new McpException(ex.Message);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            throw new McpException(FileViewerMessages.MissingFile);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new McpException(FileViewerMessages.UnreadableFile);
         }
     }
 }

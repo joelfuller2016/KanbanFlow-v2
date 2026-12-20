@@ -97,7 +97,16 @@ public sealed class MailAttachmentFileSourceResolver(IDbContextFactory<AppDbCont
         await using var db = await dbFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
         var attachment = await db.MailAttachments.AsNoTracking().FirstOrDefaultAsync(a => a.Id == id, ct).ConfigureAwait(false)
             ?? throw new FileViewerSourceNotFoundException($"Email attachment {id} not found.");
-        var fullPath = storage.Resolve(attachment.StoredPath);
+        string fullPath;
+        try
+        {
+            fullPath = storage.Resolve(attachment.StoredPath);
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            // A blank stored path, or one outside the mail folder, names no file this server can show.
+            throw new FileViewerSourceNotFoundException($"The file of email attachment {id} is missing from the mail folder.");
+        }
         if (!File.Exists(fullPath)) throw new FileViewerSourceNotFoundException($"The file of email attachment {id} is missing from the mail folder.");
         var download = $"/api/mail/messages/{attachment.MailMessageId}/attachments/{id}";
         var contentType = string.IsNullOrWhiteSpace(attachment.ContentType) ? "application/octet-stream" : attachment.ContentType;

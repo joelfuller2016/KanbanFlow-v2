@@ -779,8 +779,13 @@ flowchart LR
   `PATH`, then the usual install folders. Each conversion copies the input to a private temporary
   folder as `input.ext`, uses a fresh LibreOffice profile, passes arguments as a list without a
   shell, runs one at a time, and stops after `FileViewer:ConversionTimeoutSeconds` (120). PDFs are
-  cached by the SHA-256 of the input under `attachments/viewer-cache/pdf` (at most 200). Without
-  `soffice` the descriptor says `conversionAvailable: false` and the viewer offers a download.
+  cached by the SHA-256 of the input under `attachments/viewer-cache/pdf` (at most 200). A PDF is copied
+  into the cache as `.tmp-*` and then moved into place; a copy that fails to move is deleted, and pruning
+  removes `.tmp-*` copies older than 10 minutes that a stopped conversion left. A LibreOffice that cannot
+  start, or a file the conversion cannot read or write, is a failed conversion, and a file that went away is
+  missing. Without `soffice` the descriptor says `conversionAvailable: false` and the viewer offers a download.
+- **Errors in the viewer.** An error that none of the viewer's exceptions describe is shown in the
+  dialog and logged, so it never ends the Blazor circuit.
 - **Dialog.** The viewer uses `KanbanFlow.initDialog` with `documentKeydown`, `capture` and
   `stopPropagation`, so inside the task panel (itself a document-level dialog) Escape and Tab reach
   the viewer first and never close or trap the panel. Escape inside the PDF.js frame is forwarded
@@ -793,7 +798,7 @@ flowchart LR
 
 | Surface | Routes and tools |
 |---|---|
-| REST | `GET /api/file-viewer`, `GET /api/attachments/{id}/viewer`, `GET /api/attachments/{id}/pdf`, `GET /api/projects/{id}/docs/asset-viewer/{*relativePath}`, `GET /api/projects/{id}/docs/asset-pdf/{*relativePath}`. Errors are `{ message }`: 404 missing, 422 invalid or no PDF form, 502 conversion failed, 503 LibreOffice not installed. |
+| REST | `GET /api/file-viewer`, `GET /api/attachments/{id}/viewer`, `GET /api/attachments/{id}/pdf`, `GET /api/projects/{id}/docs/asset-viewer/{*relativePath}`, `GET /api/projects/{id}/docs/asset-pdf/{*relativePath}`. Errors are `{ message }`: 404 missing (also a file removed after it was found), 422 invalid or no PDF form, 500 a file the server could not read, 502 conversion failed (LibreOffice did not start, did not produce a PDF or ran too long, or its files could not be read or written), 503 LibreOffice not installed. A PDF's `pdfUrl` from `convert_file_to_pdf` is its source's inline `/pdf` route. MCP tools return the same messages as errors. |
 | Native MCP | `get_file_viewer_capabilities`, `get_file_viewer(attachmentId \| projectId + assetPath)`, `convert_file_to_pdf` in `FileViewerMcpTools`. |
 | Stdio MCP | The same three tools, forwarded to native `/mcp` (`scripts/file-viewer-tools.mjs`). |
 | Tests | `tests/KanbanFlow.Tests/Files/*` (catalog, vendoring and notices guards, service, converter with a stand-in `soffice`, REST and native MCP on Kestrel, component rendering), `scripts/file-viewer-tools.test.mjs`, `scripts/file-viewer-module.test.mjs`, and the UI scenario `scripts/file-viewer.browser.mjs`. |

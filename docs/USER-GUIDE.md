@@ -457,7 +457,8 @@ Files workspace (KF-41).
 - `GET /api/attachments/{id}/viewer`, `GET /api/projects/{id}/docs/asset-viewer/{path}` and
   `get_file_viewer`: which viewer opens a file, and the URLs the browser loads.
 - `GET /api/attachments/{id}/pdf`, `GET /api/projects/{id}/docs/asset-pdf/{path}` and
-  `convert_file_to_pdf`: a PDF or presentation in PDF form.
+  `convert_file_to_pdf`: a PDF or presentation in PDF form. Its `pdfUrl` opens the PDF in the browser,
+  an email attachment's too.
 
 The libraries, their versions and licenses are listed in
 [`THIRD-PARTY-NOTICES.md`](../THIRD-PARTY-NOTICES.md).

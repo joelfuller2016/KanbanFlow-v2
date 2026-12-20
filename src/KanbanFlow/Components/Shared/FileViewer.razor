@@ -1,6 +1,7 @@
 @using KanbanFlow.Services.Files
 @inject IFileViewerService ViewerService
 @inject IJSRuntime JS
+@inject ILogger<FileViewer> Logger
 @implements IAsyncDisposable
 
 @* One file viewer for task attachments, the task folder and docs assets (KF-42). Markdown and
@@ -213,6 +214,14 @@
         {
             return;
         }
+        catch (Exception ex)
+        {
+            // Anything else a file source throws is shown here, never left to end the circuit.
+            Logger.LogWarning(ex, "[file-viewer] Could not open a {Kind} file.", source.Kind);
+            if (current == generation)
+                loadError = "The server could not open the file.";
+            return;
+        }
 
         if (!descriptor.LargeFile)
             await PrepareAsync(current, token);
@@ -275,6 +284,12 @@
                         renderError = ex.Message;
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+                catch (Exception ex)
+                {
+                    Logger.LogWarning(ex, "[file-viewer] Could not render a Markdown file.");
+                    if (current == generation)
+                        renderError = FileViewerMessages.UnreadableFile;
+                }
                 break;
 
             case FileViewerKind.Presentation when file.ConversionAvailable == true:
@@ -296,6 +311,12 @@
                         renderError = ex.Message;
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+                catch (Exception ex)
+                {
+                    Logger.LogWarning(ex, "[file-viewer] Could not convert a presentation to PDF.");
+                    if (current == generation)
+                        renderError = "The server could not convert the file.";
+                }
                 finally
                 {
                     if (current == generation)

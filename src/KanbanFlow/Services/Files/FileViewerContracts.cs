@@ -99,8 +99,21 @@ public sealed record FileViewerCapabilities(
     OfficeConversionInfo OfficeConversion,
     IReadOnlyList<string> Sources);
 
-/// <summary>A file in PDF form: the file itself for a PDF, or a cached LibreOffice conversion.</summary>
+/// <summary>
+/// A file in PDF form: the file itself for a PDF, or a cached LibreOffice conversion. <see cref="PdfUrl"/> is the
+/// same-origin route that shows it inline.
+/// </summary>
 public sealed record FileViewerPdf(string LocalPath, string FileName, long SizeBytes, bool Converted, bool FromCache, string PdfUrl);
+
+/// <summary>What the viewer, REST and MCP say about storage errors that the viewer's own exceptions do not describe.</summary>
+public static class FileViewerMessages
+{
+    /// <summary>A file removed from storage after it was found.</summary>
+    public const string MissingFile = "The file is missing from storage.";
+
+    /// <summary>A file this server could not read, for example a locked file or one it may not open.</summary>
+    public const string UnreadableFile = "The server could not read the file from storage.";
+}
 
 /// <summary>The viewed file, attachment or docs asset, does not exist.</summary>
 public sealed class FileViewerSourceNotFoundException(string message) : Exception(message);
@@ -108,5 +121,5 @@ public sealed class FileViewerSourceNotFoundException(string message) : Exceptio
 /// <summary>No PDF converter (LibreOffice <c>soffice</c>) was found on this server.</summary>
 public sealed class OfficeConversionUnavailableException(string message) : Exception(message);
 
-/// <summary>LibreOffice ran but did not produce a PDF, or took too long.</summary>
-public sealed class OfficeConversionFailedException(string message) : Exception(message);
+/// <summary>LibreOffice did not start, did not produce a PDF or took too long, or the conversion's files could not be read or written.</summary>
+public sealed class OfficeConversionFailedException(string message, Exception? innerException = null) : Exception(message, innerException);
