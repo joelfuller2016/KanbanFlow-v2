@@ -23,7 +23,8 @@ disagrees with the code, the code wins — re-derive it with the commands below.
 - [Entity model](#entity-model)
 - [The write path & audit boundary](#the-write-path--audit-boundary)
 - [REST surface](#rest-surface)
-- [MCP surface (74 native / 90 wrapper)](#mcp-surface-74-native--90-wrapper)
+- [MCP surface (95 native / 111 wrapper)](#mcp-surface-95-native--111-wrapper)
+- [Project mail (KF-37)](#project-mail-kf-37)
 - [Who owns what](#who-owns-what)
 - [Running it locally](#running-it-locally)
   - [Keeping it running: the scheduled task](#keeping-it-running-the-scheduled-task)
@@ -503,9 +504,9 @@ Plus `GET /openapi.json` in `Program.cs`, which 302s to `/openapi/v1.json`.
 
 ---
 
-## MCP surface (74 native / 90 wrapper)
+## MCP surface (95 native / 111 wrapper)
 
-The current build exposes **74 native `[McpServerTool]` tools** (plus **5 `[McpServerResource]` URI templates** under `kanbanflow://`) via `POST /mcp` across `src/KanbanFlow/Mcp/`, and **90 Node stdio wrapper tools** in `scripts/mcp-server.mjs` (measured live via `workspace-surface-inventory.mjs`). Both expose `query_tasks`, `get_active_work`, `assign_task`, `get_step_context`, `approve_task_plan`, `create_project`, `update_project`, `list_requests`, `get_request_context`, `get_task_workflow`, `workflow_command`, and the 24 Idea/Project Workspace tools. See the [readiness guide](TASK-READINESS.md), [workflow contract](request-workflow.md#mcp-and-rest-reference), and [workspace guide](idea-workspaces.md).
+The current build exposes **95 native `[McpServerTool]` tools** (plus **5 `[McpServerResource]` URI templates** under `kanbanflow://`) via `POST /mcp` across `src/KanbanFlow/Mcp/`, and **111 Node stdio wrapper tools** in `scripts/mcp-server.mjs` (measured live with `tools/list`; the 17 project-mail tools are in both). Both expose `query_tasks`, `get_active_work`, `assign_task`, `get_step_context`, `approve_task_plan`, `create_project`, `update_project`, `list_requests`, `get_request_context`, `get_task_workflow`, `workflow_command`, and the 24 Idea/Project Workspace tools. See the [readiness guide](TASK-READINESS.md), [workflow contract](request-workflow.md#mcp-and-rest-reference), and [workspace guide](idea-workspaces.md).
 
 Two MCP servers ship, and while major gaps have closed, leaf-entity parity gaps remain (tracked in [#231](https://github.com/joelfuller2016/KanbanFlow-v2/issues/231)):
 
@@ -593,6 +594,51 @@ Both the native in-process `/mcp` endpoint (`KanbanMcpGuide.cs`) and the stdio N
 Start the web app on the matching URL **before** the agent connects.
 
 ---
+
+## Project mail (KF-37)
+
+Projects read email accounts. Each email is kept once, as its own record, with the original source on disk.
+
+- **Tables**
+  - Additive: `MailSchema.EnsureTables`, the EF-generated DDL with `IF NOT EXISTS`. `MailSchemaTests` checks that the two still match.
+  - `MailAccounts`: provider, address, own addresses, the protected sign-in, the sync cursor and the last result.
+  - `ProjectMailAccounts`: project binding with labels, start date, participant filter, all-mail switch and sync switch. Binding changes go through `SaveChangesWithAuditAsync` and appear in the project history; deleting a project removes its bindings through the tracker (`ProjectGraphDeleter`), so each removal is recorded too.
+  - `MailMessages`: headers, bodies, kind and kind details, and the participants key. Unique Message-ID; content hash when there is none.
+  - `MailMessageSources`: one row per account holding the email, with the provider ids, labels, web link and direction. A file import and a sync of the same email by one account are one source: the provider's copy takes over the file's source, with its id, thread, labels and link. Labels are stored as Gmail names them (a comma in a name becomes a space); binding label rules match them in any case.
+  - `MailConversations` and `MailAttachments`.
+- **One write path:** `MailImportService.ImportAsync` serves Gmail sync, file import and MCP import.
+  - A file import connects a new mailbox address to the project as an import-only account with all its mail in the project (`EnsureBindingForImportAsync`). An address that is already a mail account is refused until it is connected under Email accounts with its own rules, so the import never brings a whole mailbox into a project.
+  - It parses with MimeKit, dedupes by Message-ID across accounts, saves the original and attachments by content hash under `attachments/mail`, and sanitizes HTML with HtmlSanitizer. An attachment keeps its whole name (`MailStorage.AttachmentName`); only its file on disk gets the shortened safe name (`MailStorage.SafeFileName`): at most 120 characters and 150 bytes in UTF-8, cut between whole characters, so a name of non-Latin characters still fits the 255 bytes Linux allows with the write's temporary suffix.
+  - A file sent inline with a name and no Content-ID (as Apple Mail sends one) is kept as an attachment.
+  - `MailClassifier` sorts each email into email, meeting, shared file or notification.
+  - It assigns the conversation by provider thread id, then In-Reply-To and References (in either arrival order), then subject plus a shared participant other than the owner. Linked conversations merge into the oldest.
+- **Gmail**
+  - `GmailSyncProvider` is ported from job-email-tracker's durable sync and uses only GET calls with `gmail.readonly`:
+    - the first run lists `in:anywhere -in:drafts -in:spam` (plus `after:` from the earliest start date of the bindings that sync in the background, or of every binding when none does) and downloads what is missing in raw form;
+    - later runs use `history.list` from the saved history id;
+    - a 404 on history falls back to a full listing;
+    - one email Gmail refuses (HTTP 400) or gives no content for, or one that cannot be read as an email, is counted in the summary and logged, and the run goes on; a sign-in, rate limit or outage stops the run;
+    - the checkpoint moves only after every download was tried.
+  - `GmailRequestPolicy` paces the calls and retries 429, 5xx and rate-limit 403s.
+  - `MailSyncService` runs one sync per account at a time. Any failure of a sync, expected or not, is saved on the account with its whole message, so one account's error never stops the background pass. `MailSyncHostedService` polls (`Mail:BackgroundEnabled`); push needs a public webhook.
+- **Google sign-in:** `GmailConnectionService` and `GoogleOAuthClient` handle it.
+  - It is configured by `KANBANFLOW_GOOGLE_CLIENT_ID`, `KANBANFLOW_GOOGLE_CLIENT_SECRET` and `KANBANFLOW_PUBLIC_URL`.
+  - The `state` value and the saved refresh token are protected by `MailCredentialProtector`, a dedicated Data Protection key ring in `mail-keys` beside the database, so app-wide keys are untouched.
+  - The return URL must be a local path.
+- **REST**
+  - `GET /api/mail/settings`
+  - `GET|POST /api/mail/accounts`
+  - `GET|PUT|DELETE /api/mail/accounts/{id}`, `POST /api/mail/accounts/{id}/disconnect` and `POST /api/mail/accounts/{id}/sync`
+  - `GET /api/mail/accounts/{id}/connect/google` and `GET /api/mail/oauth/google/callback`
+  - `GET|POST /api/projects/{id}/mail/accounts` and `PUT|DELETE /api/projects/{id}/mail/accounts/{bindingId}`
+  - `POST /api/projects/{id}/mail/import`: multipart `accountAddress` plus `.eml`/`.mbox` files, at most 200 MB
+  - `GET /api/projects/{id}/mail/messages`: filters `limit`, `cursor`, `conversationId`, `kind`, `direction`, `accountId`, `q`, `from` and `to`
+  - `GET /api/projects/{id}/mail/conversations`
+  - `GET /api/mail/messages/{id}` and `/raw`
+  - `GET /api/mail/messages/{id}/attachments/{attachmentId}`: always downloaded
+  - `GET /api/mail/conversations/{id}?projectId=`
+  - Times are UTC, as everywhere in the API.
+- **MCP:** `MailMcpTools` holds 17 tools, all in the stdio wrapper too. `scripts/mail-tools.mjs` mirrors the native schemas, and the wrapper forwards those calls to `POST /mcp`. Connecting Gmail stays a browser sign-in; `get_mail_account` returns its path.
 
 ## Who owns what
 

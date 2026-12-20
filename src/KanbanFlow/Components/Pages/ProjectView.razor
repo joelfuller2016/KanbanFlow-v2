@@ -1044,6 +1044,9 @@ else
     [SupplyParameterFromQuery(Name = "request")] public Guid? WorkflowRequestId { get; set; }
     [SupplyParameterFromQuery(Name = "view")] public string? InitialView { get; set; }
     [SupplyParameterFromQuery(Name = "doc")] public int? InitialDocId { get; set; }
+    [SupplyParameterFromQuery(Name = "mail")] public string? MailSignInResult { get; set; }
+    [SupplyParameterFromQuery(Name = "mailError")] public string? MailSignInError { get; set; }
+    private bool mailSignInReturnApplied;
     [SupplyParameterFromQuery(Name = "mapView")] public string? InitialMapView { get; set; }
     [SupplyParameterFromQuery(Name = "mapNode")] public string? InitialMapNode { get; set; }
     [Parameter]
@@ -1485,6 +1488,19 @@ else
         }
 
         ApplyDeepLinkedTask();
+        ApplyMailSignInReturn();
+    }
+
+    /// <summary>
+    /// Back from Google sign-in (KF-37) with <c>?mail=connected</c> or <c>?mailError=...</c>: open Project
+    /// Settings once, where the Email accounts panel shows the result.
+    /// </summary>
+    private void ApplyMailSignInReturn()
+    {
+        if (!RendererInfo.IsInteractive || mailSignInReturnApplied || project is null) return;
+        if (MailSignInResult is null && MailSignInError is null) return;
+        mailSignInReturnApplied = true;
+        OpenEditModalForProject();
     }
 
     /// <summary>Opens the task named by <see cref="DeepLinkTaskId"/>, if it exists here.</summary>

@@ -13,7 +13,7 @@ namespace KanbanFlow.Mcp;
 public static class KanbanMcpGuide
 {
     public static readonly IReadOnlyList<string> AvailableTopics =
-        ["all", "app", "planning", "tasks", "rules", "board", "wiki", "sync", "workspaces", "workflows", "ideas", "memory"];
+        ["all", "app", "planning", "tasks", "rules", "board", "wiki", "sync", "mail", "workspaces", "workflows", "ideas", "memory"];
 
     /// <summary>
     /// Sent automatically in the MCP <c>initialize</c> response so any newly connected AI client
@@ -28,7 +28,7 @@ public static class KanbanMcpGuide
         - Call `get_project_context(projectId)` before planning or making board edits: it loads project docs summary, ordered features, tasks, and the first 200 current memory nodes (loop `memoryCursor: memoryNextCursor` while `memoryTruncated` is true).
         - Query & Fleet coordination: use `query_tasks(...)` to filter tasks across ALL projects or one project by `assignee`, `claimedBy`, `worker`, `status`, `priority`, `externalNumber`, `isBlocked`, `ready`, `estimated`, `planApproved`, or `q`, and use `get_active_work(projectId?, worker?)` to see who (person or AI session) is actively working on or assigned to every task.
         - Use `get_next_tasks(projectId, actor?, limit?, ready?, estimated?, planApproved?)`, `get_step_context(taskId)`, `list_project_docs(projectId)`, `list_workspaces`, `list_requests`, and `list_ideas` for deeper domain views.
-        - Built-in Documentation Section: call `get_kanbanflow_guide(topic?)` for `app`, `planning`, `tasks`, `rules`, `board`, `wiki`, `sync`, `workspaces`, `workflows`, `ideas`, or `memory`, OR read MCP resources `kanbanflow://docs/app`, `kanbanflow://docs/tasks`, `kanbanflow://docs/planning`, `kanbanflow://guide`, and `kanbanflow://guide/{topic}`.
+        - Built-in Documentation Section: call `get_kanbanflow_guide(topic?)` for `app`, `planning`, `tasks`, `rules`, `board`, `wiki`, `sync`, `mail`, `workspaces`, `workflows`, `ideas`, or `memory`, OR read MCP resources `kanbanflow://docs/app`, `kanbanflow://docs/tasks`, `kanbanflow://docs/planning`, `kanbanflow://guide`, and `kanbanflow://guide/{topic}`.
 
         2. ATTRIBUTION, ENUMS & OPERATING RULES
         - Always pass `actor` on every mutation and comment (use the human owner's name, e.g. `"Alex Rivera"`, when acting on their behalf — never label actions as AI).
@@ -64,6 +64,7 @@ public static class KanbanMcpGuide
 
         5. EXTERNAL SYNC (AZURE DEVOPS / GITHUB)
         - `sync_project(projectId, actor?)` pulls work items, attachments, images, and history according to Project Settings. Sync is read-only inbound unless outbound sync is explicitly implemented and requested; local tasks without an external link are never touched or pushed outbound.
+        - Project mail: bind email accounts with `add_project_mail_account`, read with `list_project_mail` / `get_mail_message` / `list_project_conversations`, and sync a connected Gmail account with `sync_mail_account` (read-only; see `get_kanbanflow_guide("mail")`).
 
         6. IDEA INBOX, VISUAL WORKSPACES, REQUEST WORKFLOWS & MEMORY
         - Ideas: capture and triage via `create_idea`, `list_ideas` (`1..500`), `get_idea`, `update_idea`, and `promote_idea`.
@@ -202,6 +203,15 @@ public static class KanbanMcpGuide
                 - **Local Safety Guarantee:** Pulls work items assigned/filtered for the project together with descriptions, attachments, images, and revision history into KanbanFlow. Locally created tasks without an external work item link are untouched and nothing is pushed outbound to Azure DevOps unless outbound sync is explicitly enabled and requested.
                 """,
 
+            ["mail"] = """
+                ## Project Mail (Email Accounts, Sync & Import)
+                - **Accounts:** `list_mail_accounts`, `get_mail_account(accountId)`, `create_mail_account`, `update_mail_account`, `disconnect_mail_account`, `delete_mail_account`. Connecting Gmail is a browser sign-in: give a person `connectGooglePath` from `get_mail_account`.
+                - **Project bindings:** `list_project_mail_accounts(projectId)`, `add_project_mail_account(projectId, mailAccountId | address, labels?, startDate?, participantFilter?, allMailBelongsToProject?, syncEnabled?)`, `update_project_mail_account`, `remove_project_mail_account`. A project's mail is each bound account's mail on or after `startDate`, carrying one of `labels` when set, and involving one of `participantFilter` (addresses or `@domains`) when set.
+                - **Sync & import:** `sync_mail_account(accountId)` reads a connected Gmail account (read-only: nothing is marked read, moved, labeled or sent). `import_project_mail_message(projectId, accountAddress, rawEmail)` stores one email from its RFC 822 source; humans import `.eml`/`.mbox` files in Project Settings.
+                - **Reading:** `list_project_mail(projectId, limit?, cursor?, conversationId?, kind?, direction?, accountId?, query?, sentFrom?, sentTo?)` (newest first; follow `nextCursor`), `list_project_conversations(projectId)`, `get_mail_message(messageId)`, `get_mail_conversation(conversationId, projectId?)`, `get_mail_message_source(messageId)` (up to 5 MB).
+                - **Model:** each email is its own record, stored once even when several accounts hold it. Kinds are `Email`, `Meeting`, `FileShare` and `Notification`; direction is `Outbound` when the sender is one of the account's own addresses.
+                """,
+
             ["workspaces"] = """
                 ## Idea & Project Workspaces (Visual Canvas, Discovery & Plan Publishing)
                 - **Discover First:** Call `get_workspace_capabilities` at the start of any workspace session to inspect exact component types, placement shapes, connector rules, supported `workspace_command` operations, and cursor paging bounds. Unknown tool arguments are rejected by `IdeaWorkspaceMcpArgumentValidation`.
@@ -261,7 +271,7 @@ public static class KanbanMcpGuide
             sb.AppendLine("# KanbanFlow MCP Server Guide");
             sb.AppendLine();
             sb.AppendLine("Use KanbanFlow as the single authoritative source of truth for boards, wiki docs, workspaces, request workflows, ideas, and knowledge-graph memory.");
-            foreach (var key in new[] { "app", "planning", "tasks", "rules", "board", "wiki", "sync", "workspaces", "workflows", "ideas", "memory" })
+            foreach (var key in new[] { "app", "planning", "tasks", "rules", "board", "wiki", "sync", "mail", "workspaces", "workflows", "ideas", "memory" })
             {
                 sb.AppendLine();
                 sb.AppendLine(TopicSections[key].Trim());

@@ -1,5 +1,6 @@
 using KanbanFlow.Models;
 using KanbanFlow.Models.IdeaWorkspaces;
+using KanbanFlow.Models.Mail;
 using KanbanFlow.Models.Workflows;
 using Microsoft.EntityFrameworkCore;
 
@@ -48,11 +49,18 @@ public class AppDbContext : DbContext
     public DbSet<ProjectDocument> ProjectDocuments => Set<ProjectDocument>();
     public DbSet<TaskDocumentLink> TaskDocumentLinks => Set<TaskDocumentLink>();
     public DbSet<ProjectTimeOff> ProjectTimeOffEntries => Set<ProjectTimeOff>();
+    public DbSet<MailAccount> MailAccounts => Set<MailAccount>();
+    public DbSet<ProjectMailAccount> ProjectMailAccounts => Set<ProjectMailAccount>();
+    public DbSet<MailConversation> MailConversations => Set<MailConversation>();
+    public DbSet<MailMessage> MailMessages => Set<MailMessage>();
+    public DbSet<MailMessageSource> MailMessageSources => Set<MailMessageSource>();
+    public DbSet<MailAttachment> MailAttachments => Set<MailAttachment>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         IdeaWorkspaceModelConfiguration.Configure(modelBuilder);
         WorkflowModelConfiguration.Configure(modelBuilder);
+        MailModelConfiguration.Configure(modelBuilder);
         modelBuilder.Entity<Project>(e =>
         {
             e.HasMany(p => p.Features).WithOne(f => f.Project).HasForeignKey(f => f.ProjectId).OnDelete(DeleteBehavior.Cascade);
