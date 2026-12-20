@@ -54,7 +54,7 @@ public static class KanbanMcpTools
         try
         {
             var task = await service.UpdateAsync(taskId, update, NormalizeActor(actor), cancellationToken);
-            return new(task.Id, task.FeatureId, task.Name, task.Description, task.Status.ToString(), task.Priority.ToString(), task.Assignee, task.SortOrder, "Task updated", task.CompletionOrder, task.ParentTaskId, task.StoryPoints, task.ExecutiveSummary, task.Impact, task.Plan, task.PlanUpdatedAt, task.PlanApprovedBy, task.PlanApprovedAt);
+            return new(task.Id, task.FeatureId, task.Name, task.Description, task.Status.ToString(), task.Priority.ToString(), task.Assignee, task.SortOrder, "Task updated", task.CompletionOrder, task.ParentTaskId, task.StoryPoints, task.ExecutiveSummary, task.Impact, task.Plan, task.PlanUpdatedAt, task.PlanApprovedBy, task.PlanApprovedAt, task.SystemMapViewSlug, task.SystemMapNodeId);
         }
         catch (TaskNotFoundException ex) { throw new McpException(ex.Message); }
         catch (DefinitionOfReadyNotMetException ex) { throw new McpException(FormatReadinessRefusal(ex)); }
@@ -675,7 +675,9 @@ public static class KanbanMcpTools
             task.PlanUpdatedAt,
             task.PlanApprovedBy,
             task.PlanApprovedAt,
-            readiness);
+            readiness,
+            task.SystemMapViewSlug,
+            task.SystemMapNodeId);
     }
 
     [McpServerTool(Name = "get_step_context")]
@@ -1091,6 +1093,8 @@ public static class KanbanMcpTools
         [Description("Optional why/value & blast-radius statement (<= 2000 chars).")] string? impact = null,
         [Description("Optional markdown execution & verification plan mapped to acceptance criteria (AC-1..N).")] string? plan = null,
         [Description("Optional override reason if creating directly in InProgress under an enforced ReadinessPolicy.")] string? overrideReason = null,
+        [Description("Optional System Map Studio view slug linking this task to a diagram view.")] string? systemMapViewSlug = null,
+        [Description("Optional System Map Studio node id linking this task to a node on the diagram.")] string? systemMapNodeId = null,
         CancellationToken cancellationToken = default)
     {
         WorkStatus? parsedStatus = null;
@@ -1114,7 +1118,7 @@ public static class KanbanMcpTools
         try
         {
             var created = await taskService.CreateAsync(
-                new TaskCreate(featureId, name, description, parsedStatus, parsedPriority, assignee, sortOrder, completionOrder, parentTaskId, storyPoints, ExecutiveSummary: executiveSummary, Impact: impact, Plan: plan, OverrideReason: overrideReason),
+                new TaskCreate(featureId, name, description, parsedStatus, parsedPriority, assignee, sortOrder, completionOrder, parentTaskId, storyPoints, ExecutiveSummary: executiveSummary, Impact: impact, Plan: plan, OverrideReason: overrideReason, SystemMapViewSlug: systemMapViewSlug, SystemMapNodeId: systemMapNodeId),
                 string.IsNullOrWhiteSpace(actor) ? DefaultActor : actor.Trim(),
                 cancellationToken);
             return new TaskDetailResult(
@@ -1130,7 +1134,9 @@ public static class KanbanMcpTools
                 created.Plan,
                 created.PlanUpdatedAt,
                 created.PlanApprovedBy,
-                created.PlanApprovedAt);
+                created.PlanApprovedAt,
+                created.SystemMapViewSlug,
+                created.SystemMapNodeId);
         }
         catch (FeatureNotFoundException)
         {
@@ -2381,11 +2387,11 @@ public sealed record ProjectDocDeleteResult(int Id, bool Deleted, string Message
 /// <summary>A complete current memory version with its stable reference and source metadata.</summary>
 public sealed record ProjectMemoryContext(int Id, string Reference, string Type, string Content, string? Source, DateTime ValidFrom);
 public sealed record ChecklistItem(int Id, string Text, bool Completed, string? Code = null, string? PlanReference = null);
-public sealed record TaskDetail(int Id, int FeatureId, string Name, string? Description, string Status, string Priority, string? Assignee, string? ClaimedBy, IReadOnlyList<ChecklistItem> AcceptanceCriteria, IReadOnlyList<ChecklistItem> Subtasks, IReadOnlyList<int> DependsOnTaskIds, IReadOnlyList<TaskCommentDetail>? Comments = null, double? CompletionOrder = null, int? ParentTaskId = null, int? StoryPoints = null, string? ExecutiveSummary = null, DateTime? ClaimedAt = null, string? Impact = null, string? Plan = null, DateTime? PlanUpdatedAt = null, string? PlanApprovedBy = null, DateTime? PlanApprovedAt = null, TaskReadinessResult? Readiness = null);
+public sealed record TaskDetail(int Id, int FeatureId, string Name, string? Description, string Status, string Priority, string? Assignee, string? ClaimedBy, IReadOnlyList<ChecklistItem> AcceptanceCriteria, IReadOnlyList<ChecklistItem> Subtasks, IReadOnlyList<int> DependsOnTaskIds, IReadOnlyList<TaskCommentDetail>? Comments = null, double? CompletionOrder = null, int? ParentTaskId = null, int? StoryPoints = null, string? ExecutiveSummary = null, DateTime? ClaimedAt = null, string? Impact = null, string? Plan = null, DateTime? PlanUpdatedAt = null, string? PlanApprovedBy = null, DateTime? PlanApprovedAt = null, TaskReadinessResult? Readiness = null, string? SystemMapViewSlug = null, string? SystemMapNodeId = null);
 public sealed record TaskCommentDetail(int Id, string Text, string? Author, string Type, DateTime CreatedAt);
 public sealed record NextTask(int Id, string Name, string Status, string Priority, string? ClaimedBy, string Reason, int? StoryPoints = null, TaskReadinessResult? Readiness = null);
 public sealed record TaskStatusResult(int Id, string Name, string Status, string Message);
-public sealed record TaskDetailResult(int Id, int FeatureId, string Name, string? Description, string Status, string Priority, string? Assignee, double SortOrder, string Message, double? CompletionOrder = null, int? ParentTaskId = null, int? StoryPoints = null, string? ExecutiveSummary = null, string? Impact = null, string? Plan = null, DateTime? PlanUpdatedAt = null, string? PlanApprovedBy = null, DateTime? PlanApprovedAt = null);
+public sealed record TaskDetailResult(int Id, int FeatureId, string Name, string? Description, string Status, string Priority, string? Assignee, double SortOrder, string Message, double? CompletionOrder = null, int? ParentTaskId = null, int? StoryPoints = null, string? ExecutiveSummary = null, string? Impact = null, string? Plan = null, DateTime? PlanUpdatedAt = null, string? PlanApprovedBy = null, DateTime? PlanApprovedAt = null, string? SystemMapViewSlug = null, string? SystemMapNodeId = null);
 public sealed record TaskDeleteResult(int Id, bool Deleted, string Message);
 public sealed record AcceptanceCriterionResult(int Id, int TaskItemId, string Text, bool Completed, int SortOrder, string Message, string? Code = null, string? PlanReference = null);
 public sealed record PlanApprovalResult(int Id, DateTime? PlanUpdatedAt, string? PlanApprovedBy, DateTime? PlanApprovedAt, TaskReadinessResult? Readiness, string Message);

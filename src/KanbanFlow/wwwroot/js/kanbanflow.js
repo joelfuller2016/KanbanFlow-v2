@@ -1505,5 +1505,48 @@ window.KanbanFlow = {
         }
         panelEl.classList.remove('is-resizing');
         document.body.classList.remove('kf-resizing-ew', 'kf-resizing-ns');
+    },
+
+    registerSystemMapBridge: function (dotNetRef, allowedOrigin) {
+        this.unregisterSystemMapBridge();
+        if (!dotNetRef) return;
+
+        let expectedOrigin = null;
+        if (allowedOrigin) {
+            try {
+                expectedOrigin = new URL(allowedOrigin, window.location.href).origin;
+            } catch (_) {
+                expectedOrigin = null;
+            }
+        }
+
+        const handler = function (event) {
+            if (!event || !event.data || typeof event.data !== 'object') return;
+            if (expectedOrigin && event.origin && event.origin !== expectedOrigin) return;
+
+            const payload = event.data;
+            if (payload.type === 'systemmap:open-ticket') {
+                const parsedId = Number(payload.taskId);
+                if (Number.isInteger(parsedId) && parsedId > 0) {
+                    dotNetRef.invokeMethodAsync('OnSystemMapOpenTicket', parsedId).catch(() => { });
+                }
+            } else if (payload.type === 'systemmap:node-selected') {
+                const viewSlug = typeof payload.viewSlug === 'string' ? payload.viewSlug : null;
+                const nodeId = typeof payload.nodeId === 'string' ? payload.nodeId : null;
+                dotNetRef.invokeMethodAsync('OnSystemMapNodeSelected', viewSlug, nodeId).catch(() => { });
+            }
+        };
+
+        window.addEventListener('message', handler);
+        window._kfSysMapBridge = { handler: handler, dotNetRef: dotNetRef };
+    },
+
+    unregisterSystemMapBridge: function () {
+        const existing = window._kfSysMapBridge;
+        if (!existing) return;
+        if (existing.handler) {
+            window.removeEventListener('message', existing.handler);
+        }
+        window._kfSysMapBridge = null;
     }
 };

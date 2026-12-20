@@ -1,0 +1,379 @@
+@using KanbanFlow.Services.Exports
+@using Microsoft.Extensions.Configuration
+@inject SystemMapLoader MapLoader
+@inject IConfiguration Configuration
+@inject NavigationManager Nav
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<div class="project-system-map-shell" data-testid="project-system-map-view">
+    @if (IsConfigured && EffectiveStudioUrl is not null && !string.IsNullOrWhiteSpace(Project.SystemMapSlug))
+    {
+        var openExternalUri = SystemMapSourceHelper.BuildStudioOpenUri(
+            EffectiveStudioUrl,
+            Project.SystemMapSlug,
+            ActiveViewSlug,
+            ActiveNodeId).ToString();
+        var embedUri = SystemMapSourceHelper.BuildStudioEmbedUri(
+            EffectiveStudioUrl,
+            Project.SystemMapSlug,
+            ActiveViewSlug,
+            ActiveNodeId,
+            Project.Id,
+            KanbanOrigin).ToString();
+
+        <div class="project-system-map-toolbar" data-testid="project-system-map-toolbar">
+            <div class="d-flex flex-wrap align-items-center gap-2">
+                <span class="badge text-bg-primary" data-testid="project-system-map-slug-badge">@Project.SystemMapSlug</span>
+                @if (!string.IsNullOrWhiteSpace(ActiveNodeId))
+                {
+                    <span class="badge text-bg-light border text-dark" data-testid="project-system-map-focus-badge">
+                        @(string.IsNullOrWhiteSpace(ActiveViewSlug) ? ActiveNodeId : $"{ActiveViewSlug} / {ActiveNodeId}")
+                    </span>
+                }
+                <button type="button"
+                        class="btn btn-sm @(showLinkedDrawer ? "btn-secondary" : "btn-outline-secondary") py-0 px-2"
+                        data-testid="project-system-map-linked-count"
+                        @onclick="() => showLinkedDrawer = !showLinkedDrawer">
+                    Linked tickets (@LinkedTasks.Count)
+                </button>
+            </div>
+            <div class="d-flex flex-wrap align-items-center gap-2 ms-auto">
+                <button type="button"
+                        class="btn btn-sm btn-outline-secondary"
+                        data-testid="project-system-map-reload"
+                        @onclick="ReloadFrame">
+                    Reload
+                </button>
+                <button type="button"
+                        class="btn btn-sm btn-outline-secondary"
+                        data-testid="project-system-map-configure"
+                        @onclick="OnConfigureProject">
+                    Configure
+                </button>
+                <a class="btn btn-sm btn-outline-primary"
+                   data-testid="project-system-map-open-external"
+                   href="@openExternalUri"
+                   target="_blank"
+                   rel="noopener noreferrer">
+                    Open in Studio &#x2197;
+                </a>
+            </div>
+        </div>
+
+        @if (showLinkedDrawer)
+        {
+            <div class="project-system-map-linked-drawer" data-testid="project-system-map-linked-drawer">
+                @if (LinkedTasks.Count == 0)
+                {
+                    <span class="small text-muted">
+                        No tasks in this project are linked to a System Map node yet. Open any task&rsquo;s Details panel to assign a node.
+                    </span>
+                }
+                else
+                {
+                    <div class="d-flex flex-wrap gap-2">
+                        @foreach (var linked in LinkedTasks)
+                        {
+                            <div class="project-system-map-linked-chip">
+                                <button type="button"
+                                        class="btn btn-link btn-sm p-0 text-decoration-none fw-semibold text-start"
+                                        data-testid="project-system-map-linked-task-@linked.Id"
+                                        @onclick="() => OnOpenTask.InvokeAsync(linked.Id)">
+                                    #@linked.Id @linked.Name
+                                </button>
+                                <span class="badge text-bg-light border text-secondary">@linked.Status</span>
+                                <button type="button"
+                                        class="btn btn-link btn-sm p-0 text-decoration-none text-secondary"
+                                        title="Focus this node on the map"
+                                        data-testid="project-system-map-linked-node-@linked.Id"
+                                        @onclick="() => FocusNode(linked.SystemMapViewSlug, linked.SystemMapNodeId)">
+                                    &#x2192; @linked.SystemMapNodeId
+                                </button>
+                            </div>
+                        }
+                    </div>
+                }
+            </div>
+        }
+
+        <div class="project-system-map-frame-wrap">
+            <iframe @key="iframeReloadToken"
+                    class="project-system-map-iframe"
+                    data-testid="project-system-map-iframe"
+                    title="Interactive System Map (@Project.SystemMapSlug)"
+                    src="@embedUri"
+                    allow="clipboard-read; clipboard-write"></iframe>
+        </div>
+    }
+    else
+    {
+        <div class="project-system-map-empty" data-testid="project-system-map-empty">
+            <div class="project-system-map-empty-card card shadow-sm">
+                <div class="card-body">
+                    <h2 class="h5 mb-2">Connect a System Map Studio workspace</h2>
+                    <p class="small text-muted mb-3">
+                        Link this project to a System Map Studio diagram to browse architecture views right from the left navigation rail,
+                        jump from board cards to map nodes, and see live Kanban tickets inside Studio.
+                    </p>
+                    <div class="row g-2 align-items-end mb-3">
+                        <div class="col-12 col-sm-8">
+                            <label class="form-label small text-muted mb-1" for="sysmap-discover-url-input">System Map Studio URL</label>
+                            <input id="sysmap-discover-url-input"
+                                   type="url"
+                                   class="form-control form-control-sm"
+                                   data-testid="project-system-map-discover-url"
+                                   placeholder="http://127.0.0.1:5130 or https://systemmap.heystack.studio"
+                                   @bind="discoverUrlInput" />
+                        </div>
+                        <div class="col-12 col-sm-4 d-flex gap-2">
+                            <button type="button"
+                                    class="btn btn-sm btn-primary flex-grow-1"
+                                    disabled="@discovering"
+                                    data-testid="project-system-map-discover-btn"
+                                    @onclick="DiscoverAsync">
+                                @(discovering ? "Discovering..." : "Discover Systems")
+                            </button>
+                        </div>
+                    </div>
+                    <div class="d-flex flex-wrap gap-2 mb-2">
+                        <button type="button"
+                                class="btn btn-sm btn-outline-secondary"
+                                data-testid="project-system-map-empty-configure"
+                                @onclick="OnConfigureProject">
+                            Open Project Settings
+                        </button>
+                        @if (LinkedTasks.Count > 0)
+                        {
+                            <span class="badge text-bg-light border text-dark align-self-center">
+                                @LinkedTasks.Count task(s) already reference node IDs
+                            </span>
+                        }
+                    </div>
+                    @if (!string.IsNullOrWhiteSpace(discoverError))
+                    {
+                        <div class="alert alert-warning py-2 px-3 small mt-2 mb-0" role="alert" data-testid="project-system-map-discover-error">
+                            @discoverError
+                        </div>
+                    }
+                    @if (!string.IsNullOrWhiteSpace(QuickLinkError))
+                    {
+                        <div class="alert alert-danger py-2 px-3 small mt-2 mb-0" role="alert" data-testid="project-system-map-quick-link-error">
+                            @QuickLinkError
+                        </div>
+                    }
+                    @if (discoveredSystems.Count > 0 && !string.IsNullOrWhiteSpace(discoveredStudioUrl))
+                    {
+                        <div class="mt-3" data-testid="project-system-map-discovered-list">
+                            <div class="small fw-semibold mb-2">Available Systems on @discoveredStudioUrl</div>
+                            <div class="list-group list-group-flush border rounded">
+                                @foreach (var sys in discoveredSystems)
+                                {
+                                    <div class="list-group-item d-flex align-items-center justify-content-between gap-2 py-2">
+                                        <div>
+                                            <div class="fw-semibold small">@(string.IsNullOrWhiteSpace(sys.Title) ? sys.Slug : sys.Title)</div>
+                                            <div class="text-muted" style="font-size: .74rem;">
+                                                <code>@sys.Slug</code> &middot; @sys.ViewCount views &middot; @sys.NodeCount nodes
+                                            </div>
+                                        </div>
+                                        <button type="button"
+                                                class="btn btn-sm btn-primary"
+                                                data-testid="project-system-map-quick-link-@sys.Slug"
+                                                @onclick="() => QuickLinkAsync(discoveredStudioUrl, sys.Slug)">
+                                            Link System
+                                        </button>
+                                    </div>
+                                }
+                            </div>
+                        </div>
+                    }
+                </div>
+            </div>
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public Project Project { get; set; } = default!;
+    [Parameter] public IReadOnlyList<TaskItem> ProjectTasks { get; set; } = [];
+    [Parameter] public string? InitialViewSlug { get; set; }
+    [Parameter] public string? InitialNodeId { get; set; }
+    /// <summary>Navigation-request token: a change re-applies InitialViewSlug/InitialNodeId even when they are unchanged.</summary>
+    [Parameter] public int FocusRequestId { get; set; }
+    [Parameter] public EventCallback<int> OnOpenTask { get; set; }
+    [Parameter] public EventCallback OnConfigureProject { get; set; }
+    [Parameter] public EventCallback<(string StudioUrl, string Slug)> OnQuickLinkSystem { get; set; }
+    /// <summary>Why the last "Link System" was refused or failed; shown beside the discovered list.</summary>
+    [Parameter] public string? QuickLinkError { get; set; }
+
+    private DotNetObjectReference<ProjectSystemMapView>? _dotNetRef;
+    private string? registeredBridgeOrigin;
+    private bool _disposed;
+    private int iframeReloadToken;
+    private bool showLinkedDrawer;
+
+    private string? activeViewSlug;
+    private string? activeNodeId;
+    private string? observedInitialView;
+    private string? observedInitialNode;
+    private int observedFocusRequestId;
+    private int observedProjectId;
+
+    private string? discoverUrlInput;
+    private string? discoveredStudioUrl;
+    private bool discovering;
+    private string? discoverError;
+    private List<StudioSystemOption> discoveredSystems = [];
+
+    private string? EffectiveStudioUrl => SystemMapSourceHelper.ResolveBrowserStudioUrl(Project.SystemMapStudioUrl, Configuration);
+    private bool IsConfigured => !string.IsNullOrWhiteSpace(EffectiveStudioUrl) && !string.IsNullOrWhiteSpace(Project.SystemMapSlug);
+    private string? ActiveViewSlug => activeViewSlug;
+    private string? ActiveNodeId => activeNodeId;
+
+    private string KanbanOrigin
+    {
+        get
+        {
+            if (Uri.TryCreate(Nav.BaseUri, UriKind.Absolute, out var uri))
+                return uri.GetLeftPart(UriPartial.Authority);
+            return string.Empty;
+        }
+    }
+
+    private List<TaskItem> LinkedTasks => ProjectTasks
+        .Where(t => !string.IsNullOrWhiteSpace(t.SystemMapNodeId))
+        .OrderBy(t => t.Status == WorkStatus.Done ? 1 : 0)
+        .ThenBy(t => t.Id)
+        .ToList();
+
+    protected override void OnParametersSet()
+    {
+        if (observedProjectId != Project.Id)
+        {
+            observedProjectId = Project.Id;
+            discoveredSystems = [];
+            discoverError = null;
+            // Discovery runs on the server, so it starts from the address the server uses.
+            discoverUrlInput ??= SystemMapSourceHelper.ResolveEffectiveStudioUrl(Project.SystemMapStudioUrl, Configuration);
+        }
+
+        if (!string.Equals(observedInitialView, InitialViewSlug, StringComparison.Ordinal)
+            || !string.Equals(observedInitialNode, InitialNodeId, StringComparison.Ordinal)
+            || observedFocusRequestId != FocusRequestId)
+        {
+            observedInitialView = InitialViewSlug;
+            observedInitialNode = InitialNodeId;
+            observedFocusRequestId = FocusRequestId;
+            activeViewSlug = string.IsNullOrWhiteSpace(InitialViewSlug) ? null : InitialViewSlug.Trim();
+            activeNodeId = string.IsNullOrWhiteSpace(InitialNodeId) ? null : InitialNodeId.Trim();
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        var origin = EffectiveStudioUrl;
+        if (IsConfigured && !string.IsNullOrWhiteSpace(origin))
+        {
+            if (!string.Equals(registeredBridgeOrigin, origin, StringComparison.Ordinal))
+            {
+                _dotNetRef ??= DotNetObjectReference.Create(this);
+                try
+                {
+                    await JS.InvokeVoidAsync("KanbanFlow.registerSystemMapBridge", _dotNetRef, origin);
+                    registeredBridgeOrigin = origin;
+                }
+                catch (JSDisconnectedException) { }
+                catch (TaskCanceledException) { }
+            }
+        }
+        else if (registeredBridgeOrigin is not null)
+        {
+            await UnregisterBridgeSafeAsync();
+        }
+    }
+
+    private void ReloadFrame()
+    {
+        iframeReloadToken++;
+    }
+
+    private void FocusNode(string? viewSlug, string? nodeId)
+    {
+        activeViewSlug = string.IsNullOrWhiteSpace(viewSlug) ? null : viewSlug.Trim();
+        activeNodeId = string.IsNullOrWhiteSpace(nodeId) ? null : nodeId.Trim();
+    }
+
+    private async Task DiscoverAsync()
+    {
+        discovering = true;
+        discoverError = null;
+        try
+        {
+            var res = await MapLoader.DiscoverStudioSystemsAsync(discoverUrlInput);
+            if (res.Available)
+            {
+                discoveredStudioUrl = res.StudioUrl;
+                discoveredSystems = res.Systems.ToList();
+                if (discoveredSystems.Count == 0)
+                    discoverError = $"Connected to {res.StudioUrl}, but no System Map workspaces were found.";
+            }
+            else
+            {
+                discoveredSystems = [];
+                discoverError = res.Error ?? "Could not reach System Map Studio.";
+            }
+        }
+        catch (Exception ex)
+        {
+            discoveredSystems = [];
+            discoverError = ex.Message;
+        }
+        finally
+        {
+            discovering = false;
+        }
+    }
+
+    private Task QuickLinkAsync(string studioUrl, string slug)
+        => OnQuickLinkSystem.InvokeAsync((studioUrl, slug));
+
+    [JSInvokable]
+    public Task OnSystemMapOpenTicket(int taskId)
+    {
+        if (_disposed || taskId <= 0)
+            return Task.CompletedTask;
+        return OnOpenTask.InvokeAsync(taskId);
+    }
+
+    [JSInvokable]
+    public Task OnSystemMapNodeSelected(string? viewSlug, string? nodeId)
+    {
+        if (_disposed)
+            return Task.CompletedTask;
+        activeViewSlug = string.IsNullOrWhiteSpace(viewSlug) ? null : viewSlug.Trim();
+        activeNodeId = string.IsNullOrWhiteSpace(nodeId) ? null : nodeId.Trim();
+        return InvokeAsync(StateHasChanged);
+    }
+
+    private async Task UnregisterBridgeSafeAsync()
+    {
+        if (registeredBridgeOrigin is null)
+            return;
+        registeredBridgeOrigin = null;
+        try
+        {
+            await JS.InvokeVoidAsync("KanbanFlow.unregisterSystemMapBridge");
+        }
+        catch (JSDisconnectedException) { }
+        catch (TaskCanceledException) { }
+        catch (InvalidOperationException) { }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _disposed = true;
+        await UnregisterBridgeSafeAsync();
+        _dotNetRef?.Dispose();
+        _dotNetRef = null;
+    }
+}

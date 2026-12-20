@@ -55,8 +55,8 @@ flowchart LR
     end
 
     subgraph SURFACES["App Surfaces (.NET 10 + Node Bridge)"]
-        UI["Blazor Server UI<br/>76 .razor · 12 @page routes"]
-        REST["REST Minimal API<br/>215 ops (210 app + 5 admin)<br/>/openapi/v1.json"]
+        UI["Blazor Server UI<br/>77 .razor · 12 @page routes"]
+        REST["REST Minimal API<br/>217 ops (212 app + 5 admin)<br/>/openapi/v1.json"]
         NATIVE["Native Streamable HTTP<br/>POST /mcp · 129 tools · 5 resources"]
         NODE["Node Stdio MCP Wrapper<br/>scripts/mcp-server.mjs (145 tools)"]
     end
@@ -250,7 +250,7 @@ grep -rln 'ITaskService\|IIdeaService' src/KanbanFlow/Components/
 
 The five additive workflow routes are documented with complete typed payloads in [the request workflow reference](request-workflow.md#mcp-and-rest-reference) and [workflows.http](../src/KanbanFlow/Requests/workflows.http). The original routes below remain available.
 
-The route groups below describe the earlier base checkpoint. Measured on the `feat/kf-42-file-viewers` build (`node scripts/workspace-surface-inventory.mjs`), OpenAPI exposes **210** application operations and **5** admin operations (**215 total**, alongside `/openapi.json` redirect and `POST /mcp`).
+The route groups below describe the earlier base checkpoint. Measured on the `feat/kf-42-file-viewers` build (`node scripts/workspace-surface-inventory.mjs`), OpenAPI exposes **212** application operations and **5** admin operations (**217 total**, alongside `/openapi.json` redirect and `POST /mcp`).
 Use an explicit disposable instance to reproduce the OpenAPI and both MCP counts:
 
 ```powershell
@@ -274,7 +274,7 @@ actual native and stdio `tools/list`, without calling a data-writing tool.
 | Idea and project workspaces | `/api/workspaces` and `/api/workspace-capabilities`: catalog, full context/detail, changes, creation, canvas commands, plans and publication. See the [public surface](idea-workspaces.md#public-surface) and [write contracts](idea-workspaces.md#creation-and-write-surfaces). |
 
 The route tables below retain the earlier base inventory. They are not an exhaustive list
-of the 215 current operations. Use OpenAPI and the feature references above for that list.
+of the 217 current operations. Use OpenAPI and the feature references above for that list.
 For reference, `ApiEndpoints.cs` now defines 112 `.Map*` routes alongside `IdeaWorkspaceEndpoints*.cs` (11 route-mapping calls including the `MapMethods` table), `WorkflowEndpoints.cs` (5), and `AdminEndpoints.cs` (5):
 
 ```powershell

@@ -28,6 +28,7 @@ import { verifyProjectMailAi } from "./project-mail-ai.browser.mjs";
 import { verifyProjectMailProviders } from "./project-mail-providers.browser.mjs";
 import { verifyPeopleAndCompanies } from "./people-companies.browser.mjs";
 import { verifyFileViewer } from "./file-viewer.browser.mjs";
+import { verifySystemMapNavigationAndLinking } from "./system-map-nav.browser.mjs";
 import { spawn, spawnSync, execSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
@@ -1426,6 +1427,8 @@ async function main() {
       () => verifyPeopleAndCompanies(page, api, clickUntil, nativeMcpTool));
     await test("Files open inside KanbanFlow in one viewer: PDF, Word, Excel, CSV, Markdown, image, code, PowerPoint, the large-file warning and docs assets (KF-42)",
       () => verifyFileViewer(page, api, clickUntil, nativeMcpTool));
+    await test("Left-nav System Map integration, task-to-node linking, card jump badge, and embed postMessage (KF-36)",
+      () => verifySystemMapNavigationAndLinking(page, api, clickUntil));
     await test("Task readiness policy, effort/impact/plan-criteria linkage, drift, DoR gate, export, and axe WCAG 2 A/AA (KF-34)",
       () => verifyTaskReadinessAndAxe(browser, baseUrl));
 
