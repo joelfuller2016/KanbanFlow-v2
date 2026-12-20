@@ -813,7 +813,7 @@ Each project gathers the files in its mail and tasks and keeps file locations. `
   - Only `graph.microsoft.com` is called with the token. Rotated refresh tokens are saved unless the location was reconnected meanwhile.
 - **Sign-in round trips** reuse `MailCredentialProtector` with their own state purpose (`KanbanFlow.Files.OAuthState.v1`). The callbacks are `/api/files/oauth/google/callback` and `/api/files/oauth/microsoft/callback`, and they return to `?view=files&files=connected` or `&filesError=`.
 - **Accounts:** a cloud file is checked and read through each connected location of its provider in turn, the default first, until one account reaches it. When none does, the most telling failure is kept: refused over not found, either over a lapsed sign-in.
-- **Content** (`GET /api/projects/{id}/files/{fileId}/content`): the saved copy comes first, with its own name and type; then the source. Only PDFs and raster images are served as themselves, with `nosniff`. Everything else downloads, and `?format=pdf` returns the provider's PDF form, or a saved PDF copy.
+- **Content** (`GET /api/projects/{id}/files/{fileId}/content`): the saved copy comes first, with its own name and type; then the source. Only PDFs and raster images are served as themselves, with `nosniff`. Everything else downloads, and `?format=pdf` returns a saved PDF copy, or the provider's PDF form. A cloud copy that is gone, no longer shared or behind a lapsed sign-in falls back to the source, except for an upload, whose copy is the file.
 - **REST:**
   - `/api/projects/{id}/files/locations`: GET and POST; PUT and DELETE by id; `/browse`, `/connect/google` and `/connect/microsoft`.
   - `/api/projects/{id}/files`: GET; `/gather`, `/refresh`, `/links` and `/upload` (multipart, 100 MB).

@@ -826,8 +826,17 @@ public sealed class ProjectFileService(
     private async Task<(byte[] Content, string FileName, string MimeType)> PdfFormAsync(AppDbContext db, ProjectFile file, CancellationToken ct)
     {
         if (IsPdf(file)) return await GetContentAsync(file.ProjectId, file.Id, ct);
-        if (string.Equals(file.StoredMimeType, "application/pdf", StringComparison.OrdinalIgnoreCase) && await ReadSavedCopyAsync(db, file, ct) is { } copy)
-            return copy;
+        if (string.Equals(file.StoredMimeType, "application/pdf", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                if (await ReadSavedCopyAsync(db, file, ct) is { } copy) return copy;
+            }
+            catch (Exception ex) when (IsUnavailableCopy(ex) && file.SourceKind != ProjectFileSource.Upload)
+            {
+                // The saved PDF is gone, no longer shared, or its location's sign-in lapsed; the provider still makes one.
+            }
+        }
         if (file.SourceKind is ProjectFileSource.GoogleLink or ProjectFileSource.MicrosoftLink)
             return await ReadSourceAsync(db, file, asPdf: true, ct);
         throw new ValidationException($"'{file.Title}' has no PDF form from its provider.");

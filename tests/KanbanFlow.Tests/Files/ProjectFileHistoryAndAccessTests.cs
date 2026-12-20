@@ -434,9 +434,12 @@ public sealed class ProjectFileHistoryAndAccessTests
         kit.Google.Items.Remove(saved.StoredReference!);
         var info = await kit.Files.GetViewerInfoAsync(project, doc.Id);
         var content = await kit.Files.GetContentAsync(project, doc.Id);
+        // The viewer then asks for the provider's PDF form, which no longer depends on the deleted copy.
+        var pdf = await kit.Files.GetContentAsync(project, doc.Id, asPdf: true);
 
         Assert.Equal(("Budget plan.docx", true), (info.FileName, info.HasProviderPdf));
         Assert.Equal("Budget plan.docx", content.FileName);
+        Assert.Equal("exported Budget plan as application/pdf", Encoding.UTF8.GetString(pdf.Content));
     }
 
     [Fact]
