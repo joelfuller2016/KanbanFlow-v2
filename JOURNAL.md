@@ -54,6 +54,19 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
 
 ## Entries (newest first)
 
+- 2026-12-20 16:47Z — **Owner instruction "Continue. Work with other sessions".**
+  - **State:**
+    - This session's five PRs are on master.
+    - The only open KanbanFlow-v2 PRs are the KF-37 to KF-43 stack (#654 to #660). They are drafts, and #654 conflicts with master since #661 to #663 landed.
+    - The Fleet session has KF-51 and KF-53 on `fix/kf-51-53-placeholders-card-headings`, and proposes one deploy, on the owner's go, for whatever lands next.
+  - **Coordination:**
+    - Answered the Fleet session. The `trial-report.test.mjs` failure is the known Windows baseline, excluded from every gate this round. One combined deploy suits this session, and nothing of this session's is pending.
+    - Offered the stack session review and gates on the lower PRs, or the bottom-up merges once the stack is green.
+  - **Cause found for the stack session's 16:22Z note** that another session's Playwright update removed the 1.66.0 headless build:
+    - It was this session's install of Playwright 1.66.1's Chrome Headless Shell (build 1260) for #663. Playwright's cleanup deleted the 1.66.0 builds (1259), because no registered link pointed at them; `npm ci --ignore-scripts` registers none.
+    - Branches on 1.66.1 (master since `4ff9da0`) use build 1260. Merging master and running `npm ci` fixes the stack worktrees.
+  - **Next:** take the stack work the stack session hands over, and review the Fleet session's KF-51/KF-53 PR when it opens, if that helps.
+
 - 2026-12-20 16:22Z — **Seventh-review fixes on the KF-37 to KF-43 stack pushed, with master (#652, #653) merged in; Codex reviews requested.** The owner chose at 14:01Z to fix all findings.
   - **Fixes** (new commits per branch, merged up with merge commits; each new test fails on the code before it):
     - **KF-37 #654** `271d29504c3766825c5264ff85f115336c6f9a74`:
