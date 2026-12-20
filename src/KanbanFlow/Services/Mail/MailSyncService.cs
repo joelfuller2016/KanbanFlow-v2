@@ -70,8 +70,11 @@ public sealed class MailSyncService(
             {
                 account = await db.MailAccounts.AsNoTracking().FirstOrDefaultAsync(a => a.Id == accountId, ct)
                     ?? throw new MailAccountNotFoundException(accountId);
-                var starts = await db.ProjectMailAccounts.AsNoTracking().Where(b => b.MailAccountId == accountId && b.SyncEnabled)
-                    .Select(b => b.StartDate).ToListAsync(ct);
+                var bindings = await db.ProjectMailAccounts.AsNoTracking().Where(b => b.MailAccountId == accountId)
+                    .Select(b => new { b.SyncEnabled, b.StartDate }).ToListAsync(ct);
+                // The bindings that sync in the background set the start. When none does (Sync now on an account whose
+                // background sync is off), every binding's start date still applies, so older mail is never downloaded.
+                var starts = (bindings.Any(b => b.SyncEnabled) ? bindings.Where(b => b.SyncEnabled) : bindings).Select(b => b.StartDate).ToList();
                 earliestStart = starts.Count == 0 || starts.Any(s => s is null) ? null : starts.Min();
             }
 
@@ -88,13 +91,17 @@ public sealed class MailSyncService(
                 return new MailSyncResult(accountId, account.Address, "completed", outcome.Downloaded, outcome.AlreadyStored, outcome.NoLongerAvailable,
                     outcome.Skipped, outcome.Incremental, outcome.Summary, null, finished);
             }
-            catch (Exception ex) when (ex is MailSyncException or GmailApiException or GoogleOAuthException or GraphApiException or MicrosoftOAuthException
-                or HttpRequestException or ValidationException || (ex is OperationCanceledException && !ct.IsCancellationRequested))
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
-                // An OperationCanceledException nobody asked for is a provider call that timed out.
+                // Every failure is saved on the account, with its whole message, so the account goes to the back of the
+                // background queue and an unexpected error never stops the other accounts' syncs. An OperationCanceledException
+                // nobody asked for is a provider call that timed out.
                 var finished = time.GetUtcNow().UtcDateTime;
-                var message = ex.Message.Length > 500 ? ex.Message[..500] : ex.Message;
-                logger.LogWarning(ex, "[mail] Sync of {Address} did not finish; saved mail is kept.", account.Address);
+                var expected = ex is MailSyncException or GmailApiException or GoogleOAuthException or GraphApiException or MicrosoftOAuthException
+                    or HttpRequestException or ValidationException or OperationCanceledException;
+                var message = expected ? ex.Message : $"Sync stopped on an unexpected error ({ex.GetType().Name}): {ex.Message}";
+                if (expected) logger.LogWarning(ex, "[mail] Sync of {Address} did not finish; saved mail is kept.", account.Address);
+                else logger.LogError(ex, "[mail] Sync of {Address} stopped on an unexpected error; saved mail is kept.", account.Address);
                 await SaveResultAsync(accountId, finished, null, message, null, CancellationToken.None);
                 return new MailSyncResult(accountId, account.Address, "failed", 0, 0, 0, 0, false, "Sync did not finish.", message, finished);
             }
@@ -141,6 +148,11 @@ public sealed class MailSyncService(
             catch (MailAccountNotFoundException)
             {
                 // Removed while the pass ran.
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                // A failure before the sync itself started (reading the account, say) skips only this account.
+                logger.LogError(ex, "[mail] Background sync of account {AccountId} could not start.", accountId);
             }
         }
         return downloaded;
