@@ -620,6 +620,7 @@ Projects read email accounts: Gmail, Microsoft 365 (and Outlook.com) and IMAP. E
     - The original comes from `/me/messages/{id}/$value`; the web link is Graph's `webLink`, and the thread is Graph's `conversationId`.
     - Ids are immutable (`Prefer: IdType="ImmutableId"`), so a moved email keeps its id. Entries that left a folder (`@removed`) are ignored: sync never deletes.
     - A stored email listed again (moved, or recategorized) takes the labels of the folder it is in now and its current categories, and keeps the labels of the folders it was in.
+    - The same email under a second id (a note to self in Inbox and Sent Items) is stored once, and each Outlook copy is a `MailMessageSources` row of it with its own labels (`IMailImportService.AddSourceCopyAsync`, nothing downloaded), so each copy's categories follow Outlook. An account's email count counts emails, not copies.
   - `MicrosoftGraphClient` makes only GET calls, and follows only links on `graph.microsoft.com`. `GraphRequestPolicy` paces them and honors `Retry-After` on 429 and 503.
   - Sign-in: `MicrosoftConnectionService` and `MicrosoftOAuthClient` run the identity platform's v2.0 authorization-code flow with PKCE (S256) over plain HTTP calls, like Google's.
     - Scopes: `Mail.Read`, `offline_access`, and `openid profile email`.

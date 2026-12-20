@@ -367,8 +367,10 @@ public sealed class MailAccountService(IDbContextFactory<AppDbContext> dbFactory
     private static async Task<List<MailAccountView>> ToViewsAsync(AppDbContext db, IReadOnlyList<MailAccount> accounts, CancellationToken ct)
     {
         var ids = accounts.Select(a => a.Id).ToList();
+        // Emails, not sources: an account can hold two copies of one email (a note to self in Inbox and Sent Items).
         var counts = await db.MailMessageSources.AsNoTracking().Where(s => ids.Contains(s.MailAccountId))
-            .GroupBy(s => s.MailAccountId).Select(g => new { g.Key, Count = g.Count() }).ToDictionaryAsync(g => g.Key, g => g.Count, ct);
+            .GroupBy(s => s.MailAccountId).Select(g => new { g.Key, Count = g.Select(s => s.MailMessageId).Distinct().Count() })
+            .ToDictionaryAsync(g => g.Key, g => g.Count, ct);
         var projects = await db.ProjectMailAccounts.AsNoTracking().Where(b => ids.Contains(b.MailAccountId))
             .Select(b => new { b.MailAccountId, b.ProjectId }).ToListAsync(ct);
         return accounts.Select(a => new MailAccountView(
