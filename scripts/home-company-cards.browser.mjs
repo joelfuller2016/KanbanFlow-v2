@@ -132,7 +132,8 @@ export async function verifyHomeCompanyCards(page, api, clickUntil = defaultClic
     // Wait for Blazor circuit so interactive buttons work reliably
     await page.waitForFunction(() => Boolean(window.KanbanFlow?.getHomePortfolioState));
 
-    // 1. Company sections: alphabetical order with Unassigned last
+    // 1. Organization sections: alphabetical order with "No organization" last, the words the
+    //    Organization dropdown uses for a project with none (KF-44).
     const sectionKeys = await page.evaluate(() =>
       [...document.querySelectorAll('[data-testid="company-section"]')].map((el) => ({
         key: el.getAttribute("data-company") ?? "",
@@ -142,9 +143,12 @@ export async function verifyHomeCompanyCards(page, api, clickUntil = defaultClic
     const titles = sectionKeys.map((s) => s.title);
     const brewIdx = titles.indexOf("BrewTopia");
     const sbeIdx = titles.indexOf("SBE");
-    const unIdx = titles.indexOf("Unassigned");
+    const unIdx = titles.indexOf("No organization");
     assert.ok(brewIdx >= 0 && sbeIdx > brewIdx && unIdx > sbeIdx,
-      `Expected alphabetical company order BrewTopia -> SBE -> Unassigned, got: ${JSON.stringify(titles)}`);
+      `Expected alphabetical organization order BrewTopia -> SBE -> No organization, got: ${JSON.stringify(titles)}`);
+    assert.ok(!titles.includes("Unassigned"), `Expected no "Unassigned" section, got: ${JSON.stringify(titles)}`);
+    const noOrganizationPill = await page.locator('[data-testid="company-filter-bar"] [data-company="__unassigned__"]').innerText();
+    assert.match(noOrganizationPill, /^No organization\s*\d+$/, `Expected the "No organization" filter pill, got: ${JSON.stringify(noOrganizationPill)}`);
 
     // 2. Strict uniform card sizes across rich, sparse, 3-card group, and 1-card group at 1440x900
     const geometry = await page.evaluate(() => {
