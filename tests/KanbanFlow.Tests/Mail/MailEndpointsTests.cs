@@ -19,6 +19,22 @@ namespace KanbanFlow.Tests.Mail;
 
 public sealed class MailEndpointsTests
 {
+    [Fact]
+    public async Task MessageSource_IsTheOriginalUnchanged_AndAnEightBitLatin1EmailIsRefusedRatherThanAltered()
+    {
+        using var kit = new MailTestKit();
+        var account = await kit.CreateAccountAsync(Me);
+        var utf8 = SampleMail.Build("jordan.ellis@example.edu", Me, "Caf\u00e9 plans", "Le caf\u00e9 est pr\u00eat.", messageId: "utf8@example.edu");
+        var plain = await kit.ImportAsync(account, utf8);
+        var latin1 = System.Text.Encoding.Latin1.GetBytes("From: jordan.ellis@example.edu\r\nTo: " + Me + "\r\nSubject: Cafe\r\nMessage-ID: <latin1@example.edu>\r\n"
+            + "MIME-Version: 1.0\r\nContent-Type: text/plain; charset=iso-8859-1\r\nContent-Transfer-Encoding: 8bit\r\n\r\nLe caf\u00e9 est pr\u00eat.\r\n");
+        var eightBit = await kit.ImportAsync(account, latin1);
+
+        Assert.Equal(utf8, System.Text.Encoding.UTF8.GetBytes(await MailMcpTools.GetMailMessageSource(kit.Queries, plain.MessageId)));
+        var refused = await Assert.ThrowsAsync<McpException>(() => MailMcpTools.GetMailMessageSource(kit.Queries, eightBit.MessageId));
+        Assert.Contains($"/api/mail/messages/{eightBit.MessageId}/raw", refused.Message);
+    }
+
     private const string Me = "projects@example.com";
 
     private sealed class Server : IAsyncDisposable
