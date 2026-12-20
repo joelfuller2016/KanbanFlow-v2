@@ -21,10 +21,14 @@ internal sealed class FakeLlmClient : ILlmClient
     public Task<LlmResult> CompleteAsync(string? systemPrompt, string userPrompt, CancellationToken ct = default) =>
         CompleteAsync([new ChatMessage(ChatRole.System, systemPrompt ?? ""), new ChatMessage(ChatRole.User, userPrompt)], null, ct);
 
-    public Task<LlmResult> CompleteAsync(IReadOnlyList<ChatMessage> messages, LlmCompleteOptions? options, CancellationToken ct = default)
+    /// <summary>Runs before each reply, to change the stored data while the model writes, as another request could.</summary>
+    public Func<IReadOnlyList<ChatMessage>, Task>? BeforeReply { get; set; }
+
+    public async Task<LlmResult> CompleteAsync(IReadOnlyList<ChatMessage> messages, LlmCompleteOptions? options, CancellationToken ct = default)
     {
         Calls.Add(messages.ToList());
-        return Task.FromResult(Responder(messages));
+        if (BeforeReply is not null) await BeforeReply(messages);
+        return Responder(messages);
     }
 
     public static bool IsConversation(IReadOnlyList<ChatMessage> messages) =>
@@ -659,6 +663,81 @@ public sealed class MailAiTests
         var conversationCall = Assert.Single(s.Llm.Calls, FakeLlmClient.IsConversation);
         Assert.DoesNotContain("42", conversationCall.Last().Text);
         Assert.Contains("Jordan asks to copy the autoload rules", conversationCall.Last().Text);
+    }
+
+    [Fact]
+    public async Task ASummaryWrittenWhileAnAccountSwitchesAiReadingOff_IsDropped_AndWrittenAgainWithoutThatAccountsMail()
+    {
+        using var s = await Setup.CreateAsync();
+        var quiet = await s.Kit.CreateAccountAsync("quiet@example.com");
+        await s.Kit.ImportAsync(quiet, SampleMail.Build("jordan.ellis@example.edu", "quiet@example.com", "Budget", "The private budget figure is 42.",
+            date: s.Clock.GetUtcNow().AddDays(-2), messageId: "private@example.edu"));
+        var reply = await s.Kit.ImportAsync(s.Account, SampleMail.Build("jordan.ellis@example.edu", Me, "Re: Budget", "Please confirm.",
+            date: s.Clock.GetUtcNow().AddDays(-1), messageId: "public@example.edu", inReplyTo: "private@example.edu", references: ["private@example.edu"]));
+        var conversation = reply.ConversationId!.Value;
+        // The quiet account switches AI reading off while the model writes the first summary, which still holds its mail.
+        s.Llm.BeforeReply = async messages =>
+        {
+            if (FakeLlmClient.IsConversation(messages) && messages.Last().Text!.Contains("42"))
+                await s.Kit.Accounts.UpdateAccountAsync(quiet, new MailAccountUpdate(AiReadingEnabled: false), "test");
+        };
+        s.Llm.Responder = messages => LlmResult.Success(!FakeLlmClient.IsConversation(messages) ? s.Reply()
+            : messages.Last().Text!.Contains("42") ? "{\"summary\":\"The budget figure is 42.\"}" : "{\"summary\":\"Jordan asks for a confirmation.\"}", "m");
+
+        var first = await s.Ai.SummarizeConversationAsync(conversation);
+
+        Assert.NotEqual("Done", first.Status);
+        Assert.Null((await s.Ai.GetConversationInsightAsync(conversation))!.Summary);
+        // The summary is due again: the next pass writes it from the mail an account with AI reading on holds, and the
+        // dropped answer is never sent back to the model.
+        await s.Ai.ReadPendingAsync();
+        Assert.Equal("Jordan asks for a confirmation.", (await s.Ai.GetConversationInsightAsync(conversation))!.Summary);
+        Assert.All(s.Llm.Calls.Skip(1), call => Assert.DoesNotContain("42", call.Last().Text));
+    }
+
+    [Fact]
+    public async Task AReadingAnsweredAfterTheEmailsAccountSwitchedAiReadingOff_IsDropped_WithNoSuggestions()
+    {
+        using var s = await Setup.CreateAsync();
+        var email = await s.ImportAsync(date: s.Clock.GetUtcNow().AddDays(-1));
+        s.Answer(s.Reply());
+        s.Llm.BeforeReply = async messages =>
+        {
+            if (!FakeLlmClient.IsConversation(messages))
+                await s.Kit.Accounts.UpdateAccountAsync(s.Account, new MailAccountUpdate(AiReadingEnabled: false), "test");
+        };
+
+        var reading = await s.Ai.ReadMessageAsync(email.MessageId, force: true);
+
+        Assert.NotEqual("Done", reading.Status);
+        Assert.Null(await s.Ai.GetMessageInsightAsync(email.MessageId));
+        Assert.Empty(await s.Links.ListLinksAsync(s.Project, email.MessageId, null, null));
+    }
+
+    [Fact]
+    public async Task AnEmailTheModelRefuses_UsesAnAttempt_AndTheOlderEmailsAreStillRead()
+    {
+        using var s = await Setup.CreateAsync();
+        var older = await s.ImportAsync(date: s.Clock.GetUtcNow().AddDays(-2));
+        var refused = await s.Kit.ImportAsync(s.Account, SampleMail.Build("Jordan Ellis <jordan.ellis@example.edu>", Me, "Oversized export",
+            "The export below is too long for the model.", date: s.Clock.GetUtcNow().AddDays(-1)));
+        // The real client over the SDK's own pipeline. The provider refuses the newer email with HTTP 400, as it does for
+        // a prompt over the model's context, and answers everything else.
+        var (client, handler) = LlmClientSdkShapeTests.Build();
+        handler.Respond = body => body.Contains("Oversized export")
+            ? LlmClientSdkShapeTests.Error(System.Net.HttpStatusCode.BadRequest)
+            : LlmClientSdkShapeTests.Reply(body.Contains("summarize an email conversation", StringComparison.OrdinalIgnoreCase)
+                ? "{\"summary\":\"A request to copy the rules.\"}" : s.Reply());
+        var ai = new MailAiService(s.Kit.Db, client, s.Links, s.Kit.Queries, MailAiOptions.Default, s.Clock, NullLogger<MailAiService>.Instance);
+
+        var batch = await ai.ReadPendingAsync();
+
+        Assert.False(batch.ProviderUnavailable);
+        Assert.Equal("Done", (await ai.GetMessageInsightAsync(older.MessageId))!.Status);
+        var reading = (await ai.GetMessageInsightAsync(refused.MessageId))!;
+        Assert.Equal("Failed", reading.Status);
+        Assert.Equal(1, reading.Attempts);
+        Assert.Contains("HTTP 400", reading.Error);
     }
 
     [Fact]
