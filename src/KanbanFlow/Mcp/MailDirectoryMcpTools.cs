@@ -126,7 +126,7 @@ public static class MailDirectoryMcpTools
         Run(() => directory.MergeCompaniesAsync(companyId, mergeCompanyIds, Actor(actor), cancellationToken));
 
     [McpServerTool(Name = "split_company")]
-    [Description("Split domains off a company into a new, confirmed company. People whose work addresses are all on those domains move with them, unless a person chose their company.")]
+    [Description("Split domains off a company into a new, confirmed company. People whose work addresses are all on those domains move with them, unless a person chose their company. An address is on the most specific of the company's domains that covers it, so the people of a subdomain the company keeps stay.")]
     public static Task<CompanySplitResult> SplitCompany(IMailDirectoryService directory, int companyId,
         [Description("Domains of the company to move to the new company.")] string[] domains,
         string? name = null, string? actor = null, CancellationToken cancellationToken = default) =>

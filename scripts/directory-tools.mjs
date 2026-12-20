@@ -536,7 +536,7 @@ export const directoryTools = [
   },
   {
     "name": "split_company",
-    "description": "Split domains off a company into a new, confirmed company. People whose work addresses are all on those domains move with them, unless a person chose their company.",
+    "description": "Split domains off a company into a new, confirmed company. People whose work addresses are all on those domains move with them, unless a person chose their company. An address is on the most specific of the company's domains that covers it, so the people of a subdomain the company keeps stay.",
     "inputSchema": {
       "type": "object",
       "properties": {

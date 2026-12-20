@@ -219,11 +219,14 @@ public sealed partial class MailDirectoryService
         await db.SaveChangesWithAuditAsync(actor, ct);
 
         // People whose work addresses are all on the split-off domains move with them, unless a person chose their company.
+        // An address is on the most specific of the company's domains that covers it, as new mail is matched, so the
+        // people of a subdomain the company keeps stay with it.
+        string? OwnerOf(string addressDomain) => current.Where(d => MailDirectoryStore.Covers(d, addressDomain)).MaxBy(d => d.Length);
         var people = await db.People.Include(p => p.Addresses).Where(p => p.CompanyId == companyId && !p.CompanySetByUser).ToListAsync(ct);
         foreach (var person in people)
         {
             var work = person.Addresses.Where(a => MailDirectoryRules.IsWorkDomain(a.Domain)).ToList();
-            if (work.Count > 0 && work.All(a => domains.Any(d => MailDirectoryStore.Covers(d, a.Domain))))
+            if (work.Count > 0 && work.All(a => OwnerOf(a.Domain) is { } owner && domains.Contains(owner)))
             {
                 person.CompanyId = created.Id;
                 person.UpdatedAt = now;
