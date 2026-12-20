@@ -36,7 +36,9 @@ import os from "node:os";
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(scriptDir, "..");
 const csproj = path.join(repoRoot, "src", "KanbanFlow", "KanbanFlow.csproj");
-const dll = path.join(repoRoot, "src", "KanbanFlow", "bin", "Debug", "net10.0", "KanbanFlow.dll");
+const dll = process.env.UI_E2E_DLL
+  ? path.resolve(repoRoot, process.env.UI_E2E_DLL)
+  : path.join(repoRoot, "src", "KanbanFlow", "bin", "Debug", "net10.0", "KanbanFlow.dll");
 const port = Number(process.env.UI_E2E_PORT || 5198);
 const baseUrl = `http://127.0.0.1:${port}`;
 
@@ -703,6 +705,389 @@ async function startApp() {
     (stderrTail ? `\n--- stderr ---\n${stderrTail}` : ""));
 }
 
+async function verifyTaskReadinessAndAxe(browser, baseUrl) {
+  const { default: AxeBuilder } = await import("@axe-core/playwright");
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  page.setDefaultTimeout(15000);
+  const stamp = Date.now();
+  const runtimeErrors = [];
+  const isDotnetHotReloadProbe = (url) =>
+    typeof url === "string" && url.includes("/_framework/dotnet-browser-tools/hot-reload-settings.json");
+
+  const onConsole = (msg) => {
+    if (msg.type() !== "error") return;
+    if (isDotnetHotReloadProbe(msg.location()?.url)) return;
+    runtimeErrors.push(`console.error: ${msg.text()}`);
+  };
+  const onPageError = (err) => runtimeErrors.push(`pageerror: ${err?.message || err}`);
+  const onResponse = (res) => {
+    if (res.status() === 404 && isDotnetHotReloadProbe(res.url())) return;
+    if (res.status() >= 400) {
+      runtimeErrors.push(`http ${res.status()}: ${res.request().method()} ${res.url()}`);
+    }
+  };
+
+  page.on("console", onConsole);
+  page.on("pageerror", onPageError);
+  page.on("response", onResponse);
+
+  const waitForProjectPredicate = async (projectId, predicate, label) => {
+    const deadline = Date.now() + 8000;
+    let last;
+    do {
+      last = await api("GET", `/api/projects/${projectId}`);
+      if (predicate(last)) return last;
+      await sleep(150);
+    } while (Date.now() < deadline);
+    throw new Error(`Timed out waiting for project ${projectId} (${label}); last=${JSON.stringify(last)}`);
+  };
+
+  const waitForTaskPredicate = async (taskId, predicate, label) => {
+    const deadline = Date.now() + 8000;
+    let last;
+    do {
+      last = await api("GET", `/api/tasks/${taskId}`);
+      if (predicate(last)) return last;
+      await sleep(150);
+    } while (Date.now() < deadline);
+    throw new Error(`Timed out waiting for task ${taskId} (${label}); last=${JSON.stringify(last)}`);
+  };
+
+  const assertNoSeriousAxeViolations = async (label, scopeSelector) => {
+    let builder = new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]);
+    if (scopeSelector) builder = builder.include(scopeSelector);
+    const axe = await builder.analyze();
+    const blocking = axe.violations.filter((v) => v.impact === "critical" || v.impact === "serious");
+    assert(
+      blocking.length === 0,
+      `${label} had ${blocking.length} critical/serious WCAG 2 A/AA violation(s): ` +
+      JSON.stringify(blocking.map((v) => ({
+        id: v.id,
+        impact: v.impact,
+        help: v.help,
+        nodes: v.nodes.map((n) => ({ target: n.target, summary: n.failureSummary })),
+      }))),
+    );
+  };
+
+  const proj = await api("POST", "/api/projects", {
+    name: `E2E Readiness ${stamp}`,
+    description: "Readiness policy, effort, impact, plan-to-criteria linkage, drift, approval, override, and export.",
+  });
+
+  try {
+    const feature = await api("POST", `/api/projects/${proj.id}/features`, { name: "Phase 1: Readiness" });
+    assert(proj.readinessPolicy === "Warn", `expected new project to default to Warn, got ${proj.readinessPolicy}`);
+
+    // 1. Home.razor modal switches ReadinessPolicy Off -> Warn
+    await page.goto(`${baseUrl}/`);
+    await page.locator('[data-testid="home-toolbar"][data-portfolio-hydrated="true"]').waitFor({ state: "attached" });
+    const card = page.locator(`[data-project-id="${proj.id}"]`);
+    await card.waitFor({ state: "visible" });
+
+    await clickUntil(
+      () => card.locator('[data-testid="project-card-menu-toggle"]').click(),
+      card.locator('[data-testid="project-card-menu"]'),
+    );
+    await card.locator('[data-testid="project-card-menu"]').getByRole("button", { name: "Edit", exact: true }).click();
+    const homePolicySelect = page.locator('[data-testid="home-project-modal-readiness-policy"]');
+    await homePolicySelect.waitFor({ state: "visible" });
+    assert((await homePolicySelect.inputValue()) === "Warn", "Home modal did not bind Warn policy");
+    await homePolicySelect.selectOption("Off");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await homePolicySelect.waitFor({ state: "hidden" });
+    await waitForProjectPredicate(proj.id, (p) => p.readinessPolicy === "Off", "Home modal Off");
+
+    await clickUntil(
+      () => card.locator('[data-testid="project-card-menu-toggle"]').click(),
+      card.locator('[data-testid="project-card-menu"]'),
+    );
+    await card.locator('[data-testid="project-card-menu"]').getByRole("button", { name: "Edit", exact: true }).click();
+    await homePolicySelect.waitFor({ state: "visible" });
+    await homePolicySelect.selectOption("Warn");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await homePolicySelect.waitFor({ state: "hidden" });
+    await waitForProjectPredicate(proj.id, (p) => p.readinessPolicy === "Warn", "Home modal Warn");
+
+    // 2. ProjectView EditItemModal switches ReadinessPolicy Warn -> Enforce + axe scan
+    const parentTask = await api("POST", `/api/features/${feature.id}/tasks`, {
+      name: `Rolled Up Parent ${stamp}`,
+      status: "Todo",
+      impact: "Parent blast radius",
+      plan: "1. Coordinate children",
+    });
+    await api("POST", `/api/tasks/${parentTask.id}/child-tasks`, {
+      name: `Sized Child ${stamp}`,
+      status: "Todo",
+      storyPoints: 5,
+    });
+
+    await page.goto(`${baseUrl}/project/${proj.id}`);
+    await page.locator('.project-shell[data-sidebar-hydrated="true"]').waitFor({ state: "attached" });
+
+    // Verify rolled-up parent shows board-card-{id}-story-points (not Unest.)
+    await page.locator(`[data-testid="board-card-${parentTask.id}-story-points"]`).waitFor({ state: "visible" });
+    assert(
+      (await page.locator(`[data-testid="board-card-${parentTask.id}-story-points"]`).innerText()).includes("5 pts"),
+      "rolled-up parent card did not display effective story points",
+    );
+    assert(
+      (await page.locator(`[data-testid="board-card-${parentTask.id}-story-points-unestimated"]`).count()) === 0,
+      "rolled-up parent card must not render Unest.",
+    );
+
+    await clickUntil(
+      () => page.locator('[data-testid="edit-project-button"]').click(),
+      page.locator('[data-testid="project-modal-readiness-policy"]'),
+    );
+    await assertNoSeriousAxeViolations("Project Settings modal", '[data-testid="edit-item-modal"]');
+    await page.locator('[data-testid="project-modal-readiness-policy"]').selectOption("Enforce");
+    await page.locator('[data-testid="edit-item-save-button"]').click();
+    await page.locator('[data-testid="edit-item-modal"]').waitFor({ state: "hidden" });
+    await waitForProjectPredicate(proj.id, (p) => p.readinessPolicy === "Enforce", "EditItemModal Enforce");
+
+    // 3. Create task via AddItemModal without StoryPoints -> Unest. on card + unestimated in panel
+    const taskName = `Readiness UI Task ${stamp}`;
+    await clickUntil(
+      () => page.locator('[data-testid="add-task-Todo-button"]').click(),
+      page.locator("#add-item-name"),
+    );
+    await page.locator("#add-item-name").fill(taskName);
+    await page.locator('[data-testid="add-item-create-button"]').click();
+    await page.locator('[data-testid="add-item-modal"]').waitFor({ state: "hidden" });
+
+    let createdTask = null;
+    {
+      const deadline = Date.now() + 8000;
+      while (Date.now() < deadline && !createdTask) {
+        const list = await api("GET", `/api/projects/${proj.id}/tasks`);
+        createdTask = list.find((t) => t.name === taskName) ?? null;
+        if (!createdTask) await sleep(150);
+      }
+    }
+    assert(createdTask, "AddItemModal did not create unestimated task");
+    assert(createdTask.storyPoints == null, `expected omitted storyPoints to persist null, got ${createdTask.storyPoints}`);
+
+    const unestPill = page.locator(`[data-testid="board-card-${createdTask.id}-story-points-unestimated"]`);
+    await unestPill.waitFor({ state: "visible" });
+    assert((await unestPill.innerText()).trim() === "Unest.", "unestimated card did not show Unest.");
+
+    await clickUntil(
+      () => page.locator(`[data-testid="board-card-${createdTask.id}-title"]`).click(),
+      page.locator('[data-testid="task-detail-panel"]'),
+    );
+    await clickUntil(
+      () => page.locator('[data-testid="task-detail-details-toggle"]').click(),
+      page.locator('[data-testid="task-detail-sp-unestimated"]'),
+    );
+    await page.locator('[data-testid="task-detail-close-button"]').click();
+    await page.locator('[data-testid="task-detail-panel"]').waitFor({ state: "hidden" });
+
+    // 4. Under Enforce: drag Todo -> InProgress blocks, snaps back, shows board-move-readiness-open-task
+    await waitForSortableArmed(page, "Todo");
+    await waitForSortableArmed(page, "InProgress");
+    await dragCardTo(
+      page,
+      `[data-testid="board-card-${createdTask.id}"]`,
+      `[data-testid="board-column-InProgress-cards"]`,
+    );
+
+    const openBlockedBtn = page.locator('[data-testid="board-move-readiness-open-task"]');
+    await openBlockedBtn.waitFor({ state: "visible" });
+    await page.locator(`[data-testid="board-column-Todo-cards"] [data-testid="board-card-${createdTask.id}"]`)
+      .waitFor({ state: "visible" });
+    assert((await api("GET", `/api/tasks/${createdTask.id}`)).status === "Todo", "blocked drag changed task status");
+
+    // Clicking Open Task opens TaskDetailPanel with readiness strip and description-read immediately visible
+    await openBlockedBtn.click();
+    await page.locator('[data-testid="task-detail-panel"]').waitFor({ state: "visible" });
+    await page.locator('[data-testid="task-detail-readiness-strip"]').waitFor({ state: "visible" });
+    await page.locator('[data-testid="task-detail-description-read"]').waitFor({ state: "visible" });
+
+    // Fill Impact, Plan, StoryPoints (+ Clear -> Unestimated -> 8), and AC-1 + PlanReference
+    const impactInput = page.locator('[data-testid="task-detail-impact-input"]');
+    await impactInput.fill("Prevents unready work from starting");
+    await impactInput.blur();
+    await waitForTaskPredicate(
+      createdTask.id,
+      (t) => t.impact === "Prevents unready work from starting",
+      "impact save",
+    );
+
+    const planInput = page.locator('[data-testid="task-detail-plan-input"]');
+    await planInput.fill("1. Implement readiness check\n2. Verify AC-1");
+    await page.locator('[data-testid="task-detail-plan-save"]').click();
+    await waitForTaskPredicate(
+      createdTask.id,
+      (t) => t.plan === "1. Implement readiness check\n2. Verify AC-1",
+      "plan save",
+    );
+
+    if (!(await page.locator('[data-testid="task-detail-story-points"]').isVisible().catch(() => false))) {
+      await clickUntil(
+        () => page.locator('[data-testid="task-detail-details-toggle"]').click(),
+        page.locator('[data-testid="task-detail-story-points"]'),
+      );
+    }
+    await page.locator('[data-testid="task-detail-sp-btn-5"]').click();
+    await waitForTaskPredicate(createdTask.id, (t) => t.storyPoints === 5, "story points 5");
+    await page.locator('[data-testid="task-detail-sp-clear"]').click();
+    await page.locator('[data-testid="task-detail-sp-unestimated"]').waitFor({ state: "visible" });
+    await waitForTaskPredicate(createdTask.id, (t) => t.storyPoints == null, "story points clear");
+    await page.locator('[data-testid="task-detail-sp-btn-8"]').click();
+    await waitForTaskPredicate(createdTask.id, (t) => t.storyPoints === 8, "story points 8");
+
+    if (!(await page.locator('[data-testid="task-acceptance-criterion-input"]').isVisible().catch(() => false))) {
+      await clickUntil(
+        () => page.locator('[data-testid="task-acceptance-criteria-toggle"]').click(),
+        page.locator('[data-testid="task-acceptance-criterion-input"]'),
+      );
+    }
+    await page.locator('[data-testid="task-acceptance-criterion-input"]').fill("Readiness check passes");
+    await page.locator('[data-testid="task-acceptance-criterion-add-button"]').click();
+    const afterAc = await waitForTaskPredicate(
+      createdTask.id,
+      (t) => Array.isArray(t.acceptanceCriteria) && t.acceptanceCriteria.length === 1,
+      "AC-1 add",
+    );
+    const ac1 = afterAc.acceptanceCriteria[0];
+    const ac1Code = page.locator(`[data-testid="task-acceptance-criterion-code-${ac1.id}"]`);
+    await ac1Code.waitFor({ state: "visible" });
+    assert((await ac1Code.innerText()).trim() === "AC-1", "AC-1 code badge did not render");
+
+    const ac1PlanRef = page.locator(`[data-testid="task-acceptance-criterion-planref-${ac1.id}"]`);
+    await ac1PlanRef.fill("Step 2");
+    await ac1PlanRef.press("Enter");
+    await waitForTaskPredicate(
+      createdTask.id,
+      (t) => t.acceptanceCriteria?.[0]?.planReference === "Step 2",
+      "AC-1 planReference",
+    );
+
+    await assertNoSeriousAxeViolations(
+      "TaskDetailPanel with Readiness Strip and Plan & Criteria workspace",
+      '[data-testid="task-detail-panel"]',
+    );
+
+    // 5. Mark AC-1 complete then edit Plan -> triggers plan-drift warning + stale AC badge
+    await page.locator(`[data-testid="task-acceptance-criterion-toggle-${ac1.id}"]`).click();
+    await waitForTaskPredicate(
+      createdTask.id,
+      (t) => t.acceptanceCriteria?.[0]?.completed === true,
+      "AC-1 complete",
+    );
+    await sleep(50);
+    await planInput.fill("1. Implement readiness check v2\n2. Verify AC-1");
+    await page.locator('[data-testid="task-detail-plan-save"]').click();
+    await page.locator('[data-testid="task-detail-plan-drift-warning"]').waitFor({ state: "visible" });
+    await page.locator(`[data-testid="task-acceptance-criterion-stale-${ac1.id}"]`).waitFor({ state: "visible" });
+
+    // 6. Switch to EnforceWithApproval: InProgress blocks until Plan approved, then drag succeeds
+    await page.locator('[data-testid="task-detail-close-button"]').click();
+    await page.locator('[data-testid="task-detail-panel"]').waitFor({ state: "hidden" });
+
+    await clickUntil(
+      () => page.locator('[data-testid="edit-project-button"]').click(),
+      page.locator('[data-testid="project-modal-readiness-policy"]'),
+    );
+    await page.locator('[data-testid="project-modal-readiness-policy"]').selectOption("EnforceWithApproval");
+    await page.locator('[data-testid="edit-item-save-button"]').click();
+    await page.locator('[data-testid="edit-item-modal"]').waitFor({ state: "hidden" });
+    await waitForProjectPredicate(proj.id, (p) => p.readinessPolicy === "EnforceWithApproval", "EnforceWithApproval");
+
+    await clickUntil(
+      () => page.locator(`[data-testid="board-card-${createdTask.id}-title"]`).click(),
+      page.locator('[data-testid="task-detail-panel"]'),
+    );
+    await clickUntil(
+      () => page.locator('[data-testid="task-detail-details-toggle"]').click(),
+      page.locator("#task-detail-status"),
+    );
+    await page.locator("#task-detail-status").selectOption("2");
+    await page.locator('[data-testid="task-detail-dor-block"]').waitFor({ state: "visible" });
+    await page.locator('[data-testid="task-detail-dor-cancel"]').click();
+    await page.locator('[data-testid="task-detail-dor-block"]').waitFor({ state: "hidden" });
+
+    await page.locator('[data-testid="task-detail-plan-approve"]').click();
+    await page.locator('[data-testid="task-detail-plan-approved-badge"]').waitFor({ state: "visible" });
+    await page.locator('[data-testid="task-detail-close-button"]').click();
+    await page.locator('[data-testid="task-detail-panel"]').waitFor({ state: "hidden" });
+
+    await waitForSortableArmed(page, "Todo");
+    await waitForSortableArmed(page, "InProgress");
+    await dragCardTo(
+      page,
+      `[data-testid="board-card-${createdTask.id}"]`,
+      `[data-testid="board-column-InProgress-cards"]`,
+    );
+    await waitForApiStatus(createdTask.id, "InProgress");
+
+    // Test DoR override banner flow on an unready task
+    const overrideTask = await api("POST", `/api/features/${feature.id}/tasks`, {
+      name: `Override UI Task ${stamp}`,
+      status: "Todo",
+    });
+    await page.reload();
+    await page.locator('.project-shell[data-sidebar-hydrated="true"]').waitFor({ state: "attached" });
+    await clickUntil(
+      () => page.locator(`[data-testid="board-card-${overrideTask.id}-title"]`).click(),
+      page.locator('[data-testid="task-detail-panel"]'),
+    );
+    await clickUntil(
+      () => page.locator('[data-testid="task-detail-details-toggle"]').click(),
+      page.locator("#task-detail-status"),
+    );
+    await page.locator("#task-detail-status").selectOption("2");
+    await page.locator('[data-testid="task-detail-dor-block"]').waitFor({ state: "visible" });
+    await page.locator('[data-testid="task-detail-dor-override-input"]').fill("Emergency UI override");
+    await page.locator('[data-testid="task-detail-dor-override-submit"]').click();
+    await page.locator('[data-testid="task-detail-dor-block"]').waitFor({ state: "hidden" });
+    await waitForApiStatus(overrideTask.id, "InProgress");
+    await page.locator('[data-testid="task-detail-close-button"]').click();
+    await page.locator('[data-testid="task-detail-panel"]').waitFor({ state: "hidden" });
+
+    // 7. ExportPlanModal toggles impact, plans, readinessSummary & preview includes all three
+    await clickUntil(
+      () => page.locator('[data-testid="export-plan-button"]').click(),
+      page.locator('[data-testid="export-plan-modal"]'),
+    );
+    const optImpact = page.locator('[data-testid="export-opt-impact"]');
+    const optPlans = page.locator('[data-testid="export-opt-plans"]');
+    const optReadiness = page.locator('[data-testid="export-opt-readiness"]');
+    await optImpact.waitFor({ state: "visible" });
+    if (!(await optImpact.isChecked())) await optImpact.check();
+    if (!(await optPlans.isChecked())) await optPlans.check();
+    if (!(await optReadiness.isChecked())) await optReadiness.check();
+
+    const previewLink = page.locator('[data-testid="export-preview-link"]');
+    await page.waitForFunction(() => {
+      const href = document.querySelector('[data-testid="export-preview-link"]')?.getAttribute("href") ?? "";
+      return href.includes("impact=true") && href.includes("plans=true") && href.includes("readinessSummary=true");
+    });
+    const previewHref = await previewLink.getAttribute("href");
+    assert(previewHref && previewHref.includes("impact=true") && previewHref.includes("plans=true") && previewHref.includes("readinessSummary=true"),
+      `export preview link missing readiness query params: ${previewHref}`);
+    const exportRes = await fetch(`${baseUrl}${previewHref}`);
+    assert(exportRes.ok, `export preview returned ${exportRes.status}`);
+    const exportHtml = await exportRes.text();
+    assert(exportHtml.includes("Prevents unready work from starting"), "export HTML missing Impact text");
+    assert(exportHtml.includes("Implement readiness check v2"), "export HTML missing Plan text");
+    assert(exportHtml.includes('data-testid="report-readiness-summary"'), "export HTML missing Readiness Summary block");
+
+    await page.locator('[data-testid="export-plan-close-button"]').click();
+    await page.locator('[data-testid="export-plan-modal"]').waitFor({ state: "hidden" });
+
+    assert(runtimeErrors.length === 0, `unexpected runtime errors: ${runtimeErrors.join(" | ")}`);
+  } finally {
+    page.off("console", onConsole);
+    page.off("pageerror", onPageError);
+    page.off("response", onResponse);
+    await context.close().catch(() => {});
+    await api("DELETE", `/api/projects/${proj.id}`).catch(() => {});
+  }
+}
+
 function stopApp() {
   try {
     if (appProc?.pid) {
@@ -1038,6 +1423,8 @@ async function main() {
       () => verifyProjectMailProviders(page, api, nativeMcpTool));
     await test("People and Companies from mail: suggested people, share notice, timeline steps, confirm, merge, split, rename, ties (KF-39)",
       () => verifyPeopleAndCompanies(page, api, clickUntil, nativeMcpTool));
+    await test("Task readiness policy, effort/impact/plan-criteria linkage, drift, DoR gate, export, and axe WCAG 2 A/AA (KF-34)",
+      () => verifyTaskReadinessAndAxe(browser, baseUrl));
 
     // ── Scenario A: create a project through the Home "New Project" modal ──
     const modalProjectName = `E2E Modal ${stamp}`;
@@ -1252,7 +1639,8 @@ async function main() {
         assert(await error.isVisible() && (await error.innerText()).trim() === expectedError,
           "parent render discarded the actionable save error");
         const board = await api("GET", `/api/projects/${draftProject.id}/board`);
-        assert(Object.values(board).flat().length === 0, "failed save silently created a task in another feature");
+        assert(TASK_COLUMNS.every((status) => Array.isArray(board[status]) && board[status].length === 0),
+          "failed save silently created a task in another feature");
 
         await page.locator('[data-testid="add-item-cancel-button"]').click();
         await page.locator('[data-testid="add-item-modal"]').waitFor({ state: "hidden" });
@@ -1862,6 +2250,7 @@ async function main() {
 
     await test("Outline drag ignores expanded subtask siblings and anchors to the next task", async () => {
       await page.goto(`${baseUrl}/project/${outlineProj.id}`);
+      await page.locator('.project-shell[data-sidebar-hydrated="true"]').waitFor({ state: "attached" });
       const boardOrderBtn = page.locator('[data-testid="outline-order-board"]');
       await boardOrderBtn.waitFor({ state: "visible" });
       await boardOrderBtn.click();

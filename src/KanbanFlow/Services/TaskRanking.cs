@@ -8,7 +8,12 @@ namespace KanbanFlow.Services;
 /// <c>false</c> — blocked tasks are filtered out of the recommendation list — but the field is
 /// kept explicit so callers can project it without re-deriving the value.
 /// </summary>
-public sealed record RankedTask(TaskItem Task, bool ClaimedByOther, bool IsBlocked, string Reason);
+public sealed record RankedTask(
+    TaskItem Task,
+    bool ClaimedByOther,
+    bool IsBlocked,
+    string Reason,
+    TaskReadinessResult? Readiness = null);
 
 /// <summary>
 /// The single, shared "what to work on next" ranker used by BOTH the REST endpoint
@@ -65,7 +70,9 @@ public static class TaskRanking
         string? actor,
         int limit,
         DateTime? now = null,
-        TimeSpan? claimTtl = null)
+        TimeSpan? claimTtl = null,
+        ReadinessPolicy? readinessPolicy = null,
+        IReadOnlyCollection<TaskItem>? allProjectTasks = null)
     {
         ArgumentNullException.ThrowIfNull(openTasks);
         ArgumentNullException.ThrowIfNull(statusById);
@@ -80,6 +87,10 @@ public static class TaskRanking
         // Normalize the actor exactly as ClaimedBy is normalized on write (trim, blank→null), so an
         // actor like "alice " matches a task claimed by "alice" and is NOT wrongly de-prioritised (#151 review).
         var normalizedActor = string.IsNullOrWhiteSpace(actor) ? null : actor.Trim();
+        var effectivePolicy = readinessPolicy
+            ?? openTasks.Select(t => t.Feature?.Project?.ReadinessPolicy).FirstOrDefault(p => p.HasValue)
+            ?? ReadinessPolicy.Off;
+        var graphTasks = allProjectTasks ?? openTasks;
 
         return openTasks
             .Select(task =>
@@ -103,8 +114,12 @@ public static class TaskRanking
             .ThenBy(x => x.Task.Status == WorkStatus.InProgress ? 0 : 1) // in-progress first
             .ThenBy(x => x.Task.Id)                                     // stable, oldest first
             .Take(clampedLimit)
-            .Select(x => new RankedTask(x.Task, x.ClaimedByOther, IsBlocked: false,
-                BuildReason(x.Task, x.ClaimedByOther, x.ClaimIsStale)))
+            .Select(x => new RankedTask(
+                x.Task,
+                x.ClaimedByOther,
+                IsBlocked: false,
+                BuildReason(x.Task, x.ClaimedByOther, x.ClaimIsStale),
+                TaskReadinessEvaluator.Evaluate(x.Task, effectivePolicy, graphTasks)))
             .ToList();
     }
 

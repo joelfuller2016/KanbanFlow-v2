@@ -67,7 +67,9 @@ public static class ChangeAudit
                 var entityKey = EntityKey(id!);
                 var semanticEvents = db.ChangeTracker.Entries<ActivityEvent>().Where(e => e.State == EntityState.Added &&
                     e.Entity.EntityType == type && (e.Entity.EntityKey == entityKey || (id is int intId && e.Entity.EntityId == intId)) &&
-                    e.Entity.EventType != "TaskCommentAdded" && e.Entity.EventType != "TaskDoneOverridden").ToList();
+                    e.Entity.EventType != "TaskCommentAdded" &&
+                    e.Entity.EventType != "TaskDoneOverridden" &&
+                    e.Entity.EventType != "TaskStartOverridden").ToList();
                 if (semanticEvents.Count > 0)
                 {
                     // Keep the semantic contract, but reconcile it with persisted values. An
