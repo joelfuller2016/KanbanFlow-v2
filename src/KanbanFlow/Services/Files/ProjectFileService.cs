@@ -150,6 +150,12 @@ public sealed class ProjectFileService(
     /// <summary>Marks the error raised when a provider no longer accepts a location's sign-in, so another connected account is tried.</summary>
     private const string SignInRejected = "KanbanFlow.Files.SignInRejected";
 
+    /// <summary>The HttpClient of the Drive and SharePoint calls: its timeout leaves time for a copy of up to 100 MB.</summary>
+    public const string HttpClientName = "kanbanflow-files";
+
+    /// <summary>The first wait before Google Drive is asked again after a rate limit or a 5xx; each retry doubles it.</summary>
+    internal TimeSpan DriveRetryBase { get; set; } = TimeSpan.FromSeconds(1);
+
     public async Task<IReadOnlyList<FileLocationView>> ListLocationsAsync(int projectId, CancellationToken ct = default)
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct);
@@ -303,7 +309,7 @@ public sealed class ProjectFileService(
         var tokens = await googleOAuth.ExchangeCodeAsync(code, state.RedirectUri, ct);
         if (string.IsNullOrWhiteSpace(tokens.RefreshToken))
             throw new MailSyncException("Google did not return a lasting sign-in. Remove KanbanFlow's access in your Google account settings and connect again.");
-        var drive = new GoogleDriveClient(httpFactory.CreateClient(GoogleMailOptions.HttpClientName), (_, _) => Task.FromResult(tokens.AccessToken));
+        var drive = new GoogleDriveClient(httpFactory.CreateClient(HttpClientName), (_, _) => Task.FromResult(tokens.AccessToken));
         var email = await drive.GetUserEmailAsync(ct);
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var location = await db.ProjectFileLocations.FirstOrDefaultAsync(l => l.Id == state.LocationId, ct)
@@ -357,7 +363,7 @@ public sealed class ProjectFileService(
         var signIn = MicrosoftOAuthClient.ReadSignIn(tokens.IdToken);
         if (signIn?.Audience is { } audience && !string.Equals(audience, microsoftOptions.ClientId, StringComparison.OrdinalIgnoreCase))
             throw new MailSyncException("Microsoft returned a sign-in made for another application. Start again from the Files view.");
-        var drive = new MicrosoftDriveClient(httpFactory.CreateClient(MicrosoftMailOptions.HttpClientName), (_, _) => Task.FromResult(tokens.AccessToken));
+        var drive = new MicrosoftDriveClient(httpFactory.CreateClient(HttpClientName), (_, _) => Task.FromResult(tokens.AccessToken));
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var location = await db.ProjectFileLocations.FirstOrDefaultAsync(l => l.Id == state.LocationId, ct)
             ?? throw new MailSyncException("That file location no longer exists.");
@@ -610,8 +616,14 @@ public sealed class ProjectFileService(
                 }
                 catch (GoogleDriveException ex)
                 {
-                    file.Access = ex.StatusCode == System.Net.HttpStatusCode.NotFound ? ProjectFileAccess.Missing : ProjectFileAccess.NoAccess;
+                    file.Access = AccessFor(ex.StatusCode);
                     file.AccessDetail = ex.Message + CheckedWith(googleLocations);
+                }
+                catch (Exception ex) when (IsCloudOutage(ex))
+                {
+                    // Google could not be reached, or did not answer in time: nothing is known about the file now.
+                    file.Access = ProjectFileAccess.Unknown;
+                    file.AccessDetail = "Google Drive could not be reached: " + ex.Message;
                 }
                 catch (ValidationException ex) when (ex.Data.Contains(SignInRejected))
                 {
@@ -640,8 +652,13 @@ public sealed class ProjectFileService(
                 }
                 catch (MicrosoftDriveException ex)
                 {
-                    file.Access = ex.StatusCode == System.Net.HttpStatusCode.NotFound ? ProjectFileAccess.Missing : ProjectFileAccess.NoAccess;
+                    file.Access = AccessFor(ex.StatusCode);
                     file.AccessDetail = ex.Message + CheckedWith(microsoftLocations);
+                }
+                catch (Exception ex) when (IsCloudOutage(ex))
+                {
+                    file.Access = ProjectFileAccess.Unknown;
+                    file.AccessDetail = "Microsoft could not be reached: " + ex.Message;
                 }
                 catch (ValidationException ex) when (ex.Data.Contains(SignInRejected))
                 {
@@ -693,7 +710,7 @@ public sealed class ProjectFileService(
         var file = await FindFileAsync(db, projectId, fileId, ct, tracked: true);
         var location = await TargetLocationAsync(db, projectId, locationId, "saving a copy", ct);
         var (content, name, mime) = await CopySourceAsync(db, file, asPdf, ct);
-        var (reference, url) = await StoreAsync(location, name, mime, content, ct);
+        var (reference, url) = await StoreAsync(db, location, name, mime, content, ct);
         file.FileLocationId = location.Id;
         file.StoredReference = reference;
         file.StoredUrl = url;
@@ -745,7 +762,7 @@ public sealed class ProjectFileService(
         var title = MailStorage.AttachmentName(fileName);
         var name = MailStorage.SafeFileName(fileName);
         var mime = string.IsNullOrWhiteSpace(contentType) ? "application/octet-stream" : contentType.Trim();
-        var (reference, url) = await StoreAsync(location, name, mime, buffer, ct);
+        var (reference, url) = await StoreAsync(db, location, name, mime, buffer, ct);
         var now = time.GetUtcNow().UtcDateTime;
         var file = new ProjectFile
         {
@@ -803,7 +820,8 @@ public sealed class ProjectFileService(
             && (await StoredCopyAccessAsync(db, file, ct)).Access != ProjectFileAccess.Available)
             copy = null;
         var localPath = copy is { Kind: FileLocationKind.HostFolder } host ? storage.Resolve(projectId, host.RootReference, file.StoredReference!) : null;
-        if (localPath is null && file.SourceKind == ProjectFileSource.MailAttachment && await FindAttachmentAsync(db, file, ct) is { } attachment
+        // The email's own attachment only when no saved copy gives the content: a cloud copy may have been edited since.
+        if (localPath is null && copy is null && file.SourceKind == ProjectFileSource.MailAttachment && await FindAttachmentAsync(db, file, ct) is { } attachment
             && mailStorage.Exists(attachment.StoredPath))
             localPath = mailStorage.Resolve(attachment.StoredPath);
         var view = (await ToViewsAsync(db, [file], ct))[0];
@@ -977,15 +995,19 @@ public sealed class ProjectFileService(
         }
     }
 
-    private async Task<(string Reference, string? Url)> StoreAsync(ProjectFileLocation location, string name, string? mime, byte[] content,
-        CancellationToken ct)
+    private async Task<(string Reference, string? Url)> StoreAsync(AppDbContext db, ProjectFileLocation location, string name, string? mime,
+        byte[] content, CancellationToken ct)
     {
         if (content.LongLength > MaxCopyBytes) throw new ValidationException($"A file is at most {MaxCopyBytes / (1024 * 1024)} MB.");
         switch (location.Kind)
         {
             case FileLocationKind.HostFolder:
+                // A name a kept record still names, its file since removed from the folder, is not taken again: the new
+                // file would share that record's identity, and the record would show the new file as its own.
+                var named = (await db.ProjectFiles.AsNoTracking().Where(f => f.FileLocationId == location.Id && f.StoredReference != null)
+                    .Select(f => f.StoredReference!).ToListAsync(ct)).ToHashSet(StringComparer.OrdinalIgnoreCase);
                 await using (var stream = new MemoryStream(content, writable: false))
-                    return (await storage.SaveAsync(location.ProjectId, location.RootReference, null, name, stream, ct), null);
+                    return (await storage.SaveAsync(location.ProjectId, location.RootReference, null, name, stream, ct, named.Contains), null);
             case FileLocationKind.GoogleDrive:
                 var item = await DriveFor(location).UploadAsync(location.RootReference, name, mime, content, ct);
                 return (item.Id, item.WebViewLink);
@@ -1001,7 +1023,7 @@ public sealed class ProjectFileService(
         var credential = protector.UnprotectCredential(location.ProtectedCredential)
             ?? throw new ValidationException($"{location.Name} is not connected to Google yet. Use Connect Google on the location.");
         string? cached = null;
-        return new GoogleDriveClient(httpFactory.CreateClient(GoogleMailOptions.HttpClientName), async (refresh, token) =>
+        return new GoogleDriveClient(httpFactory.CreateClient(HttpClientName), async (refresh, token) =>
         {
             if (cached is not null && !refresh) return cached;
             try
@@ -1013,7 +1035,7 @@ public sealed class ProjectFileService(
                 throw SignInRejectedError($"Google no longer accepts the sign-in of {location.Name}. Connect it again.");
             }
             return cached;
-        });
+        }, DriveRetryBase);
     }
 
     private static bool IsMicrosoft(ProjectFileLocation location) => location.Kind is FileLocationKind.SharePoint or FileLocationKind.OneDrive;
@@ -1031,7 +1053,7 @@ public sealed class ProjectFileService(
         var credential = protector.UnprotectCredential(location.ProtectedCredential)
             ?? throw new ValidationException($"{location.Name} is not connected to Microsoft yet. Use Connect Microsoft on the location.");
         string? cached = null;
-        return new MicrosoftDriveClient(httpFactory.CreateClient(MicrosoftMailOptions.HttpClientName), async (refresh, token) =>
+        return new MicrosoftDriveClient(httpFactory.CreateClient(HttpClientName), async (refresh, token) =>
         {
             if (cached is not null && !refresh) return cached;
             MicrosoftTokens tokens;
@@ -1132,9 +1154,27 @@ public sealed class ProjectFileService(
             ? (locationId, parts[2]) : null;
     }
 
-    /// <summary>A saved copy that cannot be read: gone or not shared at its provider, or its location's sign-in no longer accepted.</summary>
+    /// <summary>
+    /// A saved copy that cannot be read now: gone or not shared at its provider, its location's sign-in no longer accepted,
+    /// or the provider not reached.
+    /// </summary>
     private static bool IsUnavailableCopy(Exception ex) =>
-        ex is GoogleDriveException or MicrosoftDriveException || (ex is ValidationException && ex.Data.Contains(SignInRejected));
+        ex is GoogleDriveException or MicrosoftDriveException || (ex is ValidationException && ex.Data.Contains(SignInRejected)) || IsCloudOutage(ex);
+
+    /// <summary>
+    /// The cloud could not be reached or did not answer in time: a network error, the HttpClient's timeout (not a caller's
+    /// cancel), or a token refresh that failed for a reason other than a refused sign-in.
+    /// </summary>
+    internal static bool IsCloudOutage(Exception ex) =>
+        ex is HttpRequestException or GoogleOAuthException or MicrosoftOAuthException || ex is TaskCanceledException { InnerException: TimeoutException };
+
+    /// <summary>What a provider's answer says about a file: missing, refused, or (a rate limit, an outage) nothing yet.</summary>
+    private static ProjectFileAccess AccessFor(System.Net.HttpStatusCode status) => status switch
+    {
+        System.Net.HttpStatusCode.NotFound or System.Net.HttpStatusCode.Gone => ProjectFileAccess.Missing,
+        System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.Unauthorized => ProjectFileAccess.NoAccess,
+        _ => ProjectFileAccess.Unknown
+    };
 
     private static bool IsUniqueViolation(DbUpdateException ex) =>
         ex.InnerException is SqliteException { SqliteExtendedErrorCode: SQLitePCL.raw.SQLITE_CONSTRAINT_UNIQUE };
@@ -1192,11 +1232,15 @@ public sealed class ProjectFileService(
             }
             catch (GoogleDriveException ex)
             {
-                return (ex.StatusCode == System.Net.HttpStatusCode.NotFound ? ProjectFileAccess.Missing : ProjectFileAccess.NoAccess, ex.Message);
+                return (AccessFor(ex.StatusCode), ex.Message);
             }
             catch (MicrosoftDriveException ex)
             {
-                return (ex.StatusCode == System.Net.HttpStatusCode.NotFound ? ProjectFileAccess.Missing : ProjectFileAccess.NoAccess, ex.Message);
+                return (AccessFor(ex.StatusCode), ex.Message);
+            }
+            catch (Exception ex) when (IsCloudOutage(ex))
+            {
+                return (ProjectFileAccess.Unknown, $"{location.Name} could not be reached: {ex.Message}");
             }
             catch (ValidationException ex) when (ex.Data.Contains(SignInRejected))
             {

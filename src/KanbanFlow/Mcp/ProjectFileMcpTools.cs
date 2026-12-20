@@ -144,5 +144,9 @@ public static class ProjectFileMcpTools
         {
             throw new McpException(ex.Message);
         }
+        catch (TaskCanceledException ex) when (ex.InnerException is TimeoutException)
+        {
+            throw new McpException("The cloud location did not answer in time. Try again, or save a smaller file.");
+        }
     }
 }

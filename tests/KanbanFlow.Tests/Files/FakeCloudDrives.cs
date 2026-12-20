@@ -37,6 +37,16 @@ internal sealed class FakeGoogleDrive : HttpMessageHandler
 
     /// <summary>Refresh tokens Google no longer accepts (invalid_grant).</summary>
     public HashSet<string> RevokedRefreshTokens { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>Files whose requests fail with a network error, as when Google cannot be reached.</summary>
+    public HashSet<string> Unreachable { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>Files that answer this many more times with Google's rate-limit 403 (reason rateLimitExceeded).</summary>
+    public Dictionary<string, int> RateLimited { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>Uploads that came through a resumable session rather than one multipart request.</summary>
+    public int ResumableUploads { get; private set; }
+    private readonly Dictionary<string, (string Name, string? Parent)> _sessions = new(StringComparer.Ordinal);
     private int _next = 1;
 
     public Item Add(string id, string name, string mimeType, string? parent = null, string? content = null)
@@ -78,6 +88,22 @@ internal sealed class FakeGoogleDrive : HttpMessageHandler
         var query = HttpUtility.ParseQueryString(uri.Query);
         if (path == "/drive/v3/about")
             return Json(new { user = new { emailAddress = caller == "drive-refresh" ? SignedInAs : Accounts[caller] } });
+        if (path == "/upload/drive/v3/files" && request.Method == HttpMethod.Post && query["uploadType"] == "resumable")
+        {
+            using var json = JsonDocument.Parse(body ?? []);
+            var session = $"session{_next++}";
+            _sessions[session] = (json.RootElement.GetProperty("name").GetString()!, json.RootElement.GetProperty("parents")[0].GetString());
+            var opened = new HttpResponseMessage(HttpStatusCode.OK);
+            opened.Headers.Location = new Uri($"https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id={session}");
+            return opened;
+        }
+        if (path == "/upload/drive/v3/files" && request.Method == HttpMethod.Put && query["upload_id"] is { } uploadId && _sessions.Remove(uploadId, out var pending))
+        {
+            ResumableUploads++;
+            var created = new Item($"up{_next++}", pending.Name, request.Content?.Headers.ContentType?.MediaType ?? "application/octet-stream", pending.Parent, body ?? []);
+            Items[created.Id] = created;
+            return Json(ItemJson(created));
+        }
         if (path == "/upload/drive/v3/files" && request.Method == HttpMethod.Post)
         {
             var text = Encoding.UTF8.GetString(body ?? []);
@@ -101,6 +127,13 @@ internal sealed class FakeGoogleDrive : HttpMessageHandler
         var match = Regex.Match(path, "^/drive/v3/files/([^/]+)(/export)?$");
         if (!match.Success) return Json(new { error = new { message = "unknown route" } }, HttpStatusCode.NotFound);
         var id = Uri.UnescapeDataString(match.Groups[1].Value);
+        if (Unreachable.Contains(id)) throw new HttpRequestException("The connection to Google was reset.");
+        if (RateLimited.TryGetValue(id, out var left) && left > 0)
+        {
+            RateLimited[id] = left - 1;
+            return Json(new { error = new { code = 403, message = "Rate Limit Exceeded", errors = new[] { new { reason = "rateLimitExceeded", domain = "usageLimits" } } } },
+                HttpStatusCode.Forbidden);
+        }
         if (Forbidden.Contains(id)) return Json(new { error = new { message = "The user does not have sufficient permissions." } }, HttpStatusCode.Forbidden);
         if (!Items.TryGetValue(id, out var item) || (OnlyVisibleTo.TryGetValue(id, out var owner) && owner != caller))
             return Json(new { error = new { message = $"File not found: {id}." } }, HttpStatusCode.NotFound);

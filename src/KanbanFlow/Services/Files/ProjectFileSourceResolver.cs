@@ -27,6 +27,11 @@ public sealed class ProjectFileSourceResolver(IServiceScopeFactory scopes) : IFi
         {
             throw new FileViewerSourceNotFoundException(ex.Message);
         }
+        catch (Exception ex) when (ProjectFileService.IsCloudOutage(ex) || ex is GoogleDriveException or MicrosoftDriveException)
+        {
+            // The viewer shows a message for this, rather than ending the page's connection.
+            throw new ValidationException($"The file's cloud location could not be reached just now: {ex.Message} Try again in a moment.");
+        }
         if (!info.HasContent && !info.HasProviderPdf)
             throw new ValidationException($"'{info.FileName}' has no content KanbanFlow can open yet. Open it at its source, or connect a location and use Check.");
         var content = ContentUrl(projectId, fileId);

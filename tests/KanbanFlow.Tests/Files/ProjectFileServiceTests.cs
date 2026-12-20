@@ -283,6 +283,142 @@ public sealed class ProjectFileServiceTests
         await Assert.ThrowsAsync<ValidationException>(() => kit.Files.SaveCopyAsync(project, doc.Id, null, "rtf"));
     }
 
+    /// <summary>A project with mail and a connected Google Drive location over the fake drive's folder.</summary>
+    private static async Task<(int Project, int Account, int Drive)> WithDriveAsync(FileTestKit kit)
+    {
+        var (project, account) = await kit.ProjectWithMailAsync();
+        kit.Google.Add("folder1234567890", "Registrar", "application/vnd.google-apps.folder");
+        var drive = await kit.Files.AddGoogleDriveAsync(project, "Project Drive", "https://drive.google.com/drive/u/0/folders/folder1234567890", true);
+        await kit.ConnectAsync(project, drive.Id);
+        kit.Files.DriveRetryBase = TimeSpan.FromMilliseconds(1);
+        return (project, account, drive.Id);
+    }
+
+    private static async Task<ProjectFileView> SavedNotesAsync(FileTestKit kit, int project, int account, int drive)
+    {
+        await kit.Mail.ImportAsync(account, SampleMail.Build("Morgan Diaz <m.diaz@example.edu>", Me, "Notes", "See attached.",
+            attachments: [("notes.md", "text/markdown", Encoding.UTF8.GetBytes("# Call notes"))]));
+        await kit.Files.GatherAsync(project);
+        var notes = Assert.Single(await kit.Files.ListFilesAsync(project, "MailAttachment", null));
+        return await kit.Files.SaveCopyAsync(project, notes.Id, drive, null);
+    }
+
+    [Fact]
+    public async Task AnEmailAttachmentSavedInDrive_OpensFromThatCopy_NotFromTheEmailsOwnFile()
+    {
+        using var kit = new FileTestKit();
+        var (project, account, drive) = await WithDriveAsync(kit);
+        var notes = await SavedNotesAsync(kit, project, account, drive);
+
+        var info = await kit.Files.GetViewerInfoAsync(project, notes.Id);
+
+        // The Drive copy gives the content, which Download returns: the viewer must not read the email's own file instead.
+        Assert.Null(info.LocalPath);
+        Assert.Equal("uploaded", Encoding.UTF8.GetString((await kit.Files.GetContentAsync(project, notes.Id)).Content)); // the fake Drive copy
+    }
+
+    [Fact]
+    public async Task AFileWhoseDriveCopyCannotBeReached_StillOpens_FromTheEmailItCameIn()
+    {
+        using var kit = new FileTestKit();
+        var (project, account, drive) = await WithDriveAsync(kit);
+        var notes = await SavedNotesAsync(kit, project, account, drive);
+        kit.Google.Unreachable.Add(notes.StoredReference!);
+
+        var info = await kit.Files.GetViewerInfoAsync(project, notes.Id);
+        var content = await kit.Files.GetContentAsync(project, notes.Id);
+
+        Assert.NotNull(info.LocalPath); // the email's own attachment, as the copy cannot be asked
+        Assert.Equal("# Call notes", Encoding.UTF8.GetString(content.Content));
+        Assert.Equal("Available", (await kit.Files.RefreshAsync(project, notes.Id)).Access); // the email still holds it
+    }
+
+    [Fact]
+    public async Task AFileInDriveThatIsNotAGoogleDoc_HasNoPdfFormThere()
+    {
+        using var kit = new FileTestKit();
+        var (project, _, _) = await WithDriveAsync(kit);
+        kit.Google.Add("docx1234567890", "Intake.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+        var link = await kit.Files.AddLinkAsync(project, "https://drive.google.com/file/d/docx1234567890/view", null, "Alex Rivera");
+        await kit.Files.RefreshAsync(project, link.Id);
+
+        await Assert.ThrowsAsync<ValidationException>(() => kit.Files.GetContentAsync(project, link.Id, asPdf: true));
+        await Assert.ThrowsAsync<ValidationException>(() => kit.Files.SaveCopyAsync(project, link.Id, null, "pdf"));
+    }
+
+    [Fact]
+    public async Task AnUploadToDriveOverFiveMegabytes_GoesInAResumableSession_WithAllItsBytes()
+    {
+        using var kit = new FileTestKit();
+        var (project, _, drive) = await WithDriveAsync(kit);
+        var large = new byte[GoogleDriveClient.MultipartLimitBytes + 1024];
+        Random.Shared.NextBytes(large);
+
+        var uploaded = await kit.Files.UploadAsync(project, drive, "scan.pdf", "application/pdf", new MemoryStream(large), "Alex Rivera");
+
+        Assert.Equal(1, kit.Google.ResumableUploads);
+        var stored = kit.Google.Items[uploaded.StoredReference!];
+        Assert.Equal(("scan.pdf", "folder1234567890"), (stored.Name, stored.Parent));
+        Assert.Equal(large, stored.Content);
+    }
+
+    [Fact]
+    public async Task ADriveRateLimit_IsWaitedOut_AndOneThatLastsIsUnknownNotNoAccess()
+    {
+        using var kit = new FileTestKit();
+        var (project, _, _) = await WithDriveAsync(kit);
+        kit.Google.Add("brief123456789", "Brief.pdf", "application/pdf");
+        kit.Google.Add("plan1234567890", "Plan.pdf", "application/pdf");
+        kit.Google.RateLimited["brief123456789"] = 2;
+        kit.Google.RateLimited["plan1234567890"] = int.MaxValue;
+        var brief = await kit.Files.AddLinkAsync(project, "https://drive.google.com/file/d/brief123456789/view", null, "Alex Rivera");
+        var plan = await kit.Files.AddLinkAsync(project, "https://drive.google.com/file/d/plan1234567890/view", null, "Alex Rivera");
+
+        Assert.Equal("Available", (await kit.Files.RefreshAsync(project, brief.Id)).Access);
+        var limited = await kit.Files.RefreshAsync(project, plan.Id);
+
+        Assert.Equal("Unknown", limited.Access);
+        Assert.Contains("limiting requests", limited.AccessDetail);
+    }
+
+    [Fact]
+    public async Task OneDriveFileThatCannotBeReached_IsUnknown_AndGatherAndCheckAllGoOn()
+    {
+        using var kit = new FileTestKit();
+        var (project, account, _) = await WithDriveAsync(kit);
+        kit.Google.Add("reach123456789", "Reached.pdf", "application/pdf");
+        kit.Google.Add("lost1234567890", "Lost.pdf", "application/pdf");
+        kit.Google.Unreachable.Add("lost1234567890");
+        await kit.Mail.ImportAsync(account, SampleMail.Build("Morgan Diaz <m.diaz@example.edu>", Me, "Two files",
+            "https://drive.google.com/file/d/lost1234567890/view and https://drive.google.com/file/d/reach123456789/view"));
+
+        var gathered = await kit.Files.GatherAsync(project);
+        var all = await kit.Files.RefreshAllAsync(project);
+
+        Assert.Equal(2, gathered.Added);
+        var files = await kit.Files.ListFilesAsync(project, "GoogleLink", null);
+        Assert.Equal("Unknown", files.Single(f => f.SourceReference.Contains("lost1234567890")).Access);
+        Assert.Equal("Available", files.Single(f => f.SourceReference.Contains("reach123456789")).Access);
+        Assert.Equal(2, all.Checked);
+    }
+
+    [Fact]
+    public async Task AReuploadUnderANameFreedOnDisk_GetsANewName_AndBothRecordsStay()
+    {
+        using var kit = new FileTestKit();
+        var (project, _) = await kit.ProjectWithMailAsync();
+        var host = await kit.Files.AddHostFolderAsync(project, "Shared files", null);
+        await kit.Files.UploadAsync(project, host.Id, "report.pdf", "application/pdf", new MemoryStream(Encoding.ASCII.GetBytes("%PDF-1 first")), "Alex Rivera");
+        // The file is removed from the server folder outside KanbanFlow; its record stays, now missing.
+        File.Delete(Path.Combine(kit.Storage.LocationFolder(project, "Shared files"), "report.pdf"));
+
+        var second = await kit.Files.UploadAsync(project, host.Id, "report.pdf", "application/pdf",
+            new MemoryStream(Encoding.ASCII.GetBytes("%PDF-1 second")), "Alex Rivera");
+
+        Assert.Equal("report (2).pdf", second.StoredReference);
+        Assert.Equal(2, (await kit.Files.ListFilesAsync(project, "Upload", null)).Count);
+    }
+
     [Fact]
     public async Task SharePoint_ConnectsToAFolderLink_BrowsesChecksAndSaves()
     {

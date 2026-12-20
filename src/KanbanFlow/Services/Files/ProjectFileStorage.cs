@@ -48,20 +48,28 @@ public sealed partial class ProjectFileStorage
     }
 
     /// <summary>Saves a file in a location's folder (or a subfolder), adding " (2)" and so on when the name is taken.</summary>
-    public async Task<string> SaveAsync(int projectId, string folderName, string? subfolder, string fileName, Stream content, CancellationToken ct)
+    /// <summary>
+    /// Saves a file under a free name in the folder: the safe form of <paramref name="fileName"/>, or "name (2)" and on.
+    /// A name is taken while a file has it, or while <paramref name="taken"/> says a record still names it (by its path from
+    /// the location's root, with forward slashes).
+    /// </summary>
+    public async Task<string> SaveAsync(int projectId, string folderName, string? subfolder, string fileName, Stream content, CancellationToken ct,
+        Func<string, bool>? taken = null)
     {
         var folder = Resolve(projectId, folderName, string.IsNullOrWhiteSpace(subfolder) ? null : subfolder);
         Directory.CreateDirectory(folder);
+        var root = Resolve(projectId, folderName, null);
         var safe = MailStorage.SafeFileName(fileName);
         var stem = Path.GetFileNameWithoutExtension(safe);
         var extension = Path.GetExtension(safe);
         var candidate = safe;
-        for (var n = 2; File.Exists(Path.Combine(folder, candidate)); n++)
+        bool InUse(string name) => File.Exists(Path.Combine(folder, name))
+            || taken?.Invoke(Path.GetRelativePath(root, Path.Combine(folder, name)).Replace('\\', '/')) == true;
+        for (var n = 2; InUse(candidate); n++)
             candidate = $"{stem} ({n}){extension}";
         var full = Path.Combine(folder, candidate);
         await using (var output = new FileStream(full, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true))
             await content.CopyToAsync(output, ct);
-        var root = Resolve(projectId, folderName, null);
         return Path.GetRelativePath(root, full).Replace('\\', '/');
     }
 

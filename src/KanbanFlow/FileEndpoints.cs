@@ -191,5 +191,11 @@ public static class FileEndpoints
         {
             return Results.Json(new { message = ex.Message }, statusCode: StatusCodes.Status502BadGateway);
         }
+        catch (TaskCanceledException ex) when (ex.InnerException is TimeoutException)
+        {
+            // The HttpClient's timeout, not the caller's cancel.
+            return Results.Json(new { message = "The cloud location did not answer in time. Try again, or save a smaller file." },
+                statusCode: StatusCodes.Status504GatewayTimeout);
+        }
     }
 }

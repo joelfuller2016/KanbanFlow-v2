@@ -23,6 +23,18 @@ namespace KanbanFlow.Tests.Files;
 /// <summary>The Files workspace's REST, native MCP and viewer surfaces on one Kestrel app with the production registrations.</summary>
 public sealed class ProjectFileEndpointsTests
 {
+    [Fact]
+    public async Task ACloudCallThatTimesOut_IsA504WithAMessage_AndDriveCallsHaveTimeForALargeCopy()
+    {
+        var result = await FileEndpoints.Run(() => throw new TaskCanceledException("The request timed out.", new TimeoutException()));
+
+        Assert.Equal(504, Assert.IsAssignableFrom<Microsoft.AspNetCore.Http.IStatusCodeHttpResult>(result).StatusCode);
+        using var services = new Microsoft.Extensions.DependencyInjection.ServiceCollection()
+            .AddProjectFileServices(new ProjectFileStorage(Path.Combine(Path.GetTempPath(), "kf-files-client-check"))).BuildServiceProvider();
+        var client = services.GetRequiredService<IHttpClientFactory>().CreateClient(ProjectFileService.HttpClientName);
+        Assert.Equal(TimeSpan.FromMinutes(10), client.Timeout);
+    }
+
     private const string Me = "projects@example.com";
 
     private sealed class Server : IAsyncDisposable

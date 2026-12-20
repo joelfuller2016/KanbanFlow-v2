@@ -2,6 +2,7 @@
 @using KanbanFlow.Models
 @using KanbanFlow.Services.Files
 @using Microsoft.AspNetCore.Components.Forms
+@inject ILogger<ProjectFilesView> Logger
 @inject IProjectFileService Files
 
 @* KF-41: the project's Files workspace — its file locations (host folders, Google Drive, SharePoint
@@ -514,6 +515,11 @@
             browseItems = [];
             Show(ex.Message, true);
         }
+        catch (Exception ex)
+        {
+            browseItems = [];
+            ShowUnexpected(ex);
+        }
     }
 
     private void CloseBrowse()
@@ -555,10 +561,21 @@
         {
             Show(ex.Message, true);
         }
+        catch (Exception ex)
+        {
+            ShowUnexpected(ex);
+        }
         finally
         {
             busy = false;
         }
+    }
+
+    /// <summary>Any other failure is logged and shown here, rather than ending the page's connection.</summary>
+    private void ShowUnexpected(Exception ex)
+    {
+        Logger.LogWarning(ex, "[files] A Files view action did not finish.");
+        Show($"That did not finish: {ex.Message}", true);
     }
 
     private static bool IsExpected(Exception ex) => ex is ValidationException or ProjectFileNotFoundException or FileLocationNotFoundException

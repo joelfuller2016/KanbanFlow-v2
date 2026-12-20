@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
@@ -90,13 +91,20 @@ public sealed class GoogleDriveClient(HttpClient http, Func<bool, CancellationTo
             var name = item.Name.EndsWith(export.Extension, StringComparison.OrdinalIgnoreCase) ? item.Name : item.Name + export.Extension;
             return (bytes, name, export.MimeType);
         }
+        // Only a Google Doc, Sheet, Slides or drawing has a PDF form at Google; any other file is given as it is.
+        if (asPdf && !string.Equals(item.MimeType, "application/pdf", StringComparison.OrdinalIgnoreCase))
+            throw new ValidationException($"'{item.Name}' is not a Google Doc, Sheet, Slides or drawing, so Google Drive cannot give it as a PDF.");
         return (await GetBytesAsync($"files/{Uri.EscapeDataString(item.Id)}?alt=media&supportsAllDrives=true", ct), item.Name, item.MimeType);
     }
 
+    /// <summary>Google takes a multipart upload for a file of up to 5 MB; a larger one goes in a resumable session.</summary>
+    internal const int MultipartLimitBytes = 5 * 1024 * 1024;
+
     public async Task<DriveItem> UploadAsync(string folderId, string fileName, string? mimeType, byte[] content, CancellationToken ct)
     {
-        var boundary = "kanbanflow-" + Guid.NewGuid().ToString("N");
         var metadata = JsonSerializer.Serialize(new { name = fileName, parents = new[] { folderId } });
+        if (content.Length > MultipartLimitBytes) return await UploadResumableAsync(metadata, mimeType, content, ct);
+        var boundary = "kanbanflow-" + Guid.NewGuid().ToString("N");
         var body = new MemoryStream();
         void Write(string text) => body.Write(Encoding.UTF8.GetBytes(text));
         Write($"--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{metadata}\r\n");
@@ -116,6 +124,31 @@ public sealed class GoogleDriveClient(HttpClient http, Func<bool, CancellationTo
         return ToItem(document.RootElement);
     }
 
+    /// <summary>Opens a resumable upload session with the file's details, then sends the file to the session's address in one request.</summary>
+    private async Task<DriveItem> UploadResumableAsync(string metadata, string? mimeType, byte[] content, CancellationToken ct)
+    {
+        var type = MediaTypeHeaderValue.TryParse(mimeType, out var parsed) ? parsed : new MediaTypeHeaderValue("application/octet-stream");
+        var (_, session) = await SendCoreAsync(() =>
+        {
+            var request = new HttpRequestMessage(HttpMethod.Post, new Uri(UploadApi, $"files?uploadType=resumable&supportsAllDrives=true&fields={ItemFields}"))
+            {
+                Content = new StringContent(metadata, Encoding.UTF8, "application/json")
+            };
+            request.Headers.TryAddWithoutValidation("X-Upload-Content-Type", type.MediaType);
+            request.Headers.TryAddWithoutValidation("X-Upload-Content-Length", content.Length.ToString(CultureInfo.InvariantCulture));
+            return request;
+        }, ct);
+        var address = session ?? throw new GoogleDriveException(HttpStatusCode.BadGateway, "Google Drive did not open an upload session.");
+        var (bytes, _) = await SendCoreAsync(() =>
+        {
+            var request = new HttpRequestMessage(HttpMethod.Put, address) { Content = new ByteArrayContent(content) };
+            request.Content.Headers.ContentType = type;
+            return request;
+        }, ct);
+        using var document = JsonDocument.Parse(bytes);
+        return ToItem(document.RootElement);
+    }
+
     private async Task<JsonDocument> GetJsonAsync(string relative, CancellationToken ct)
     {
         var bytes = await GetBytesAsync(relative, ct);
@@ -125,7 +158,9 @@ public sealed class GoogleDriveClient(HttpClient http, Func<bool, CancellationTo
     private Task<byte[]> GetBytesAsync(string relative, CancellationToken ct) =>
         SendAsync(() => new HttpRequestMessage(HttpMethod.Get, new Uri(Api, relative)), ct);
 
-    private async Task<byte[]> SendAsync(Func<HttpRequestMessage> build, CancellationToken ct)
+    private async Task<byte[]> SendAsync(Func<HttpRequestMessage> build, CancellationToken ct) => (await SendCoreAsync(build, ct)).Body;
+
+    private async Task<(byte[] Body, Uri? Location)> SendCoreAsync(Func<HttpRequestMessage> build, CancellationToken ct)
     {
         var refreshed = false;
         for (var retry = 0; ; )
@@ -139,14 +174,37 @@ public sealed class GoogleDriveClient(HttpClient http, Func<bool, CancellationTo
                 continue;
             }
             var bytes = await response.Content.ReadAsByteArrayAsync(ct);
-            if (response.IsSuccessStatusCode) return bytes;
-            if (((int)response.StatusCode == 429 || (int)response.StatusCode >= 500) && retry < MaxRetries)
+            if (response.IsSuccessStatusCode) return (bytes, response.Headers.Location);
+            var text = Encoding.UTF8.GetString(bytes);
+            // Google limits requests with a 429, or with a 403 whose reason says so: both are waited out, like a 5xx.
+            var limited = (int)response.StatusCode == 429 || IsRateLimit(response.StatusCode, text);
+            if ((limited || (int)response.StatusCode >= 500) && retry < MaxRetries)
             {
                 await Task.Delay(TimeSpan.FromMilliseconds(_retryBase.TotalMilliseconds * Math.Pow(2, retry++)), ct);
                 continue;
             }
-            throw Failure(response.StatusCode, Encoding.UTF8.GetString(bytes));
+            throw limited ? new GoogleDriveException(HttpStatusCode.TooManyRequests, "Google Drive is limiting requests now. Try again in a few minutes.")
+                : Failure(response.StatusCode, text);
         }
+    }
+
+    /// <summary>A 403 that is a rate limit by the reason Google gives (rateLimitExceeded, userRateLimitExceeded), not a missing permission.</summary>
+    private static bool IsRateLimit(HttpStatusCode status, string body)
+    {
+        if (status != HttpStatusCode.Forbidden) return false;
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            if (!document.RootElement.TryGetProperty("error", out var error) || !error.TryGetProperty("errors", out var errors)
+                || errors.ValueKind != JsonValueKind.Array) return false;
+            foreach (var entry in errors.EnumerateArray())
+                if (entry.TryGetProperty("reason", out var reason) && reason.GetString() is "rateLimitExceeded" or "userRateLimitExceeded") return true;
+        }
+        catch (JsonException)
+        {
+            // Not a Google error body.
+        }
+        return false;
     }
 
     private static GoogleDriveException Failure(HttpStatusCode status, string body)
