@@ -295,7 +295,7 @@ A project keeps its own copy of its email (KF-37, KF-43). Open **Project Setting
   - Outlook.com and Microsoft 365 no longer accept passwords over IMAP: use **Microsoft 365 or Outlook.com** for them.
 - **Sync**
   - **Sync now** downloads the mailbox and downloads only what is missing.
-    - One email the provider refuses or gives no content for, or that cannot be read, is counted in the sync result as could not be read and skipped. The sync goes on past it. A refused sign-in, a lost connection or an outage still stops the sync, and the next one tries again.
+    - One email the provider refuses or gives no content for, or that cannot be read, is counted in the sync result as could not be read and skipped. The sync goes on past it. A refused sign-in, a timeout, a lost connection or an outage still stops the sync, and the next one tries again.
     - Gmail: the first sync lists all mail except drafts and spam; later syncs read Gmail's change history.
     - Microsoft 365 and IMAP: sync reads the Inbox and the Sent folder. Mail kept only in other folders, such as an archive, is not read. Later syncs read only what changed: Microsoft Graph's delta of each folder, or the IMAP messages with a higher UID. If the server renumbers a folder (a new UIDVALIDITY), the folder is listed again and nothing is stored twice.
   - The background schedule checks connected accounts every 15 minutes, and again after 15 seconds while new mail keeps arriving. Set `Mail:BackgroundEnabled=false` to turn it off.

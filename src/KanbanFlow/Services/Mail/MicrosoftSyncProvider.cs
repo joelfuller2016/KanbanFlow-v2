@@ -222,12 +222,13 @@ public sealed class MicrosoftSyncProvider(
     }
 
     /// <summary>
-    /// A download failure that belongs to one email: Microsoft refused that message (400 or 403), timed out on its
-    /// body (408, which the request policy does not retry), or gave no content for it. A refused sign-in, throttling
-    /// and outages belong to the account or the service, and stop the run.
+    /// A download failure that belongs to one email: Microsoft refused that message (400 or 403), or gave no content
+    /// for it. A refused sign-in, throttling and outages belong to the account or the service, and stop the run. So does
+    /// a timeout (408, or a body that stopped arriving): the email may be fine, and skipping it would lose it for good,
+    /// because the saved delta links never list an unchanged email again. The next run asks for it again.
     /// </summary>
     internal static bool IsThisEmailsFailure(GraphApiException ex) =>
-        ex.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Forbidden or HttpStatusCode.RequestTimeout
+        ex.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Forbidden
         || string.Equals(ex.Code, "emptyMime", StringComparison.Ordinal);
 
     /// <summary>Graph's answers for a delta link it no longer knows: 410 Gone, or a sync-state error code.</summary>

@@ -246,7 +246,7 @@ public sealed class ImapSyncTests
     {
         using var h = new Harness();
         var gmail = await h.Kit.CreateAccountAsync("synced@example.com", provider: MailProvider.Gmail);
-        await h.Kit.ImportAsync(gmail, SampleMail.Build("jordan.ellis@example.edu", "synced@example.com", "Synced", messageId: "synced@example.edu"));
+        await h.Kit.ImportAsync(gmail, SampleMail.Build("jordan.ellis@example.edu", "synced@example.com", "Synced", messageId: "synced@example.edu"), providerId: "gmail-1");
 
         var refused = await Assert.ThrowsAsync<MailSyncException>(() =>
             h.Settings.SaveAsync(gmail, new ImapSettingsInput(Host: "imap.example.com", Password: "app-password-1"), "User"));
