@@ -14,16 +14,17 @@
 | | |
 |---|---|
 | **Stack** | .NET 10 · Blazor Server · SQLite (EF Core 10) · Minimal APIs · Node 18+ for the MCP wrapper |
-| **Surfaces** | 8 UI routes · 106 REST operations · 60 native MCP tools · 79 Node-wrapper MCP tools (REST and MCP measured in a disposable app, November 26, 2026) |
-| **Sync** | GitHub → board projection, plus one explicit additive board → GitHub issue-create path. Preview is the default; live create requires `--allow-write --task <id>` and a durable journal. No edit/close/delete path — see [Who owns what](#who-owns-what) |
-| **Tests** | Post-merge follow-up: 2,182 xUnit · 444 script unit · current targeted browser and HTTP/native/stdio checks; earlier 16-suite/restart receipts remain source-pinned — [all local, no CI](#deliberate-non-features) |
-| **Runs at** | `http://127.0.0.1:5123` — localhost only, no auth, no Docker, no cloud |
+| **Surfaces** | 8 UI routes (64 `.razor` components) · 147 REST operations · 74 native MCP tools · 90 Node-wrapper MCP tools (measured live in a disposable Release app, December 18, 2026) |
+| **Sync** | GitHub / Azure DevOps inbound pull projection (`ProjectSyncService`), plus one explicit additive board → GitHub issue-create path. Preview is the default; live create requires `--allow-write --task <id>` and a durable journal. See [Who owns what](#who-owns-what) |
+| **Tests** | December 18, 2026 (`feat/kf-34-impact-plan-readiness`): 2,503 xUnit · 412 script unit tests (20 of 21 files; `trial-report.test.mjs` excluded on Windows) · Release `-warnaserror`; historical Oct 31 / Nov 1 browser & combined receipts retain their dates — [all local, no CI](#deliberate-non-features) |
+| **Runs at** | Live on Heystack (`https://kanbanflow.heystack.studio`, TDesk host); local loopback (`http://127.0.0.1:5123`) is reserved for isolated development and testing |
 | **Log book** | [`docs/BACKLOG.md`](docs/BACKLOG.md) — the authoritative record of what happened |
 | **User guide** | [`docs/USER-GUIDE.md`](docs/USER-GUIDE.md) — complete guide to how the app works in detail |
-| **Plan & task authoring** | [`docs/PROJECT-PLAN-AND-TASKS-GUIDE.md`](docs/PROJECT-PLAN-AND-TASKS-GUIDE.md) — project plan design, task/subtask authoring rules & templates |
+| **Plan & task authoring** | [`docs/PROJECT-PLAN-AND-TASKS-GUIDE.md`](docs/PROJECT-PLAN-AND-TASKS-GUIDE.md) — project plan design, `ExecutiveSummary`, task/subtask authoring rules & templates |
+| **Task readiness** | [`docs/TASK-READINESS.md`](docs/TASK-READINESS.md) — `Impact`, `Plan`, explicit `StoryPoints`, `AC-1..N` / `PlanReference`, `ReadinessPolicy` gates & overrides |
 | **Deep detail** | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) |
 
-The November 1, 2026 post-merge follow-up passed 2,182 .NET tests and 444 script tests, with zero build warnings/errors and a successful canonical verification gate; formatting drift remains advisory. Its held-render publication and delivery browser checks, workflow smoke and request/audit bridge passed on a disposable app. The earlier combined checkpoint passed 2,164 .NET tests, 444 scripts, sixteen named browser suites, actual HTTP/native/stdio checks and a same-database restart; those receipts retain their original source labels. Human usability/adoption remains pending. Historical source-specific receipts and current command evidence are recorded in [JOURNAL.md](JOURNAL.md). The counts can be reproduced with the commands in [Surfaces, verified](#surfaces-verified).
+On December 18, 2026 (`feat/kf-34-impact-plan-readiness`), the isolated Release build (`-warnaserror`), full xUnit suite (**2,503** passed, 0 failed/skipped), live surface inventory (**147** REST operations, **74** native MCP tools, **90** Node-wrapper MCP tools), and **412** Node script unit tests (20 of 21 files excluding `trial-report.test.mjs` on Windows) passed cleanly. Historical November 1 / October 31 browser and combined-checkpoint receipts retain their original source dates; human usability/adoption remains pending. Historical source-specific receipts and command evidence are recorded in [JOURNAL.md](JOURNAL.md), and live surface counts can be reproduced with [Surfaces, verified](#surfaces-verified).
 
 ---
 
@@ -58,16 +59,16 @@ ask it "what should I work on, and why".
 KanbanFlow does not ask you to move your work. It **projects** GitHub into a project knowledge
 graph and gives that graph three surfaces:
 
-1. **A board** — drag-and-drop kanban, collapsible project outline (`Phases | Tasks | Steps`, decoupled execution `CompletionOrder` vs. column `SortOrder`), unlimited-depth File-Explorer subtasks/folders (with file uploads, web links, filetype icons, ancestor inheritance, and 3-zone drag-and-drop), a nested project documentation wiki (`?view=docs`), executive/technical HTML & PDF plan exports, and an ideas inbox. A filter bar over
+1. **A board** — company-grouped portfolio cards with inline quick configuration, drag-and-drop kanban, readiness status pills (`Ready`, `Needs Approval`, `X/4 Ready`), collapsible project outline (`Phases | Tasks | Steps`, decoupled execution `CompletionOrder` vs. column `SortOrder`), unlimited-depth File-Explorer subtasks/folders (with file uploads, web links, filetype icons, ancestor inheritance, and 3-zone drag-and-drop), a nested project documentation wiki (`?view=docs`), executive/technical HTML & PDF plan exports with System Map Studio integration and `ExecutiveSummary` short summaries, and an ideas inbox. A filter bar over
    the board narrows it as you type — free-text over name and description, plus priority,
    assignee, claimed-by, hide-done, and show-subtasks (`?showSubtasks=true`), AND-combined and carried in the query string
    (`?q=&priority=&assignee=&claimedBy=&hideDone=&showSubtasks=`), so a filtered view survives a reload and
    pastes into chat as a link. Filtering never reorders anything: a drag under an active filter
    anchors on the next *visible* card's identity and the server resolves that against the full
    persisted column. For you.
-2. **A REST API** — HTTP operations over the same graph, including workspace composition, Task-as-Folder files/links/docs, nested wiki pages, and plan publication. For scripts.
-3. **An MCP server** — the same capabilities as first-class agent tools, built-in documentation topics and `kanbanflow://docs/*` resources (`get_kanbanflow_guide`), plus a direction
-   engine that answers *"what next, and why"* with a human-readable reason. For agents.
+2. **A REST API** — HTTP operations over the same graph, including Fleet cross-project workload queries (`/api/tasks`, `/api/tasks/active-work`), task assignment & readiness gates (`Impact`, `Plan`, `StoryPoints`, `AC-1..N`, `approve`), workspace composition, Task-as-Folder files/links/docs, nested wiki pages, and plan publication. For scripts.
+3. **An MCP server** — the same capabilities as first-class agent tools (`get_step_context`, `approve_task_plan`, `query_tasks`, `get_active_work`, `assign_task`), built-in documentation topics and `kanbanflow://docs/*` resources (`get_kanbanflow_guide`), plus a direction
+   engine (`get_next_tasks`, filterable by `ready`/`estimated`/`planApproved`) that answers *"what next, and why"* with a human-readable reason. For agents.
 
 The projection is deliberately **lossy in one direction and additive in the other**. GitHub
 supplies the work items and their conversation; the board supplies the structure an issue
@@ -267,7 +268,9 @@ The single most useful table here. Before you edit a field, know which side wins
 | **Comments** | **GitHub, append-only** | Issue comments, plus conversation, reviews, and inline `file:line` comments from every linked open PR, are appended and deduplicated by node ID per task. A PR that closes several issues contributes its discussion to each issue's task. Board-authored comments are never pushed |
 | **`ActivityEvent`** | **Derived** | Written by the service layer as a side effect of task writes. Never read from or sent to GitHub |
 | `TaskDependency` (DAG) | **Board** | No GitHub representation. Authored by you and by agents |
-| `AcceptanceCriterion` | **Board** | No GitHub representation |
+| `AcceptanceCriterion` (`AC-1..N`, `PlanReference`) | **Board** | Definition-of-Ready (`>= 1`) & Definition-of-Done checklist; no GitHub representation |
+| `Impact`, `Plan` & Plan Approval (`ReadinessPolicy`) | **Board** | Execution intent, blast radius, step-by-step plan, and approval timestamps never overwritten by external sync |
+| `ExecutiveSummary` & `StoryPoints` (`3..1000` / `null` `Unestimated`) | **Board** | Plain-English summary for VP reports and developer effort estimates; survives sync |
 | `Subtask` (recursive) | **Board** | No GitHub representation |
 | `Requirement` | **Board** | No GitHub representation |
 | `ClaimedBy` / `ClaimedAt` | **Board** | Agent coordination primitive. GitHub assignees do **not** populate it |
@@ -704,23 +707,24 @@ the same comment stream and history.
 ## Surfaces, verified
 
 [Issue #277](https://github.com/joelfuller2016/KanbanFlow-v2/issues/277) exists because this
-README under-reported its own surface. REST and MCP counts below were measured against the
-November 26 application with the leaf entity GET routes. UI inventories were checked in source;
-test receipts retain their execution dates and do not imply a new full browser run.
+README under-reported its own surface. REST and MCP counts below were measured live against the
+December 18, 2026 `feat/kf-34-impact-plan-readiness` Release build via
+[`workspace-surface-inventory.mjs`](scripts/workspace-surface-inventory.mjs). UI inventories were
+verified in source; historical browser E2E receipts retain their original execution dates.
 
 | Surface | Count | Command that produced it |
 |---|---:|---|
-| REST operations (app) | 101 | [Run the inventory below](#reproduce-surface-counts): `rest.application` |
+| REST operations (app) | 142 | [Run the inventory below](#reproduce-surface-counts): `rest.application` |
 | REST operations (admin) | 5 | [Run the inventory below](#reproduce-surface-counts): `rest.admin` |
-| **REST operations total** | **106** | [Run the inventory below](#reproduce-surface-counts): `rest.total` |
-| Native MCP tools (`POST /mcp`) | 60 | [Actual native `tools/list`](#reproduce-surface-counts): `nativeMcpTools` |
-| Node-wrapper MCP tools | 79 | [Actual stdio `tools/list`](#reproduce-surface-counts): `stdioMcpTools` |
-| Blazor routes | 8 | `rg '^@page' src/KanbanFlow/Components` includes the gallery, preserved `/ideas/board` and `/ideas/workspace/{Kind}/{SourceId:int}` |
-| Razor components | 60 | `rg --files src/KanbanFlow/Components -g '*.razor'` |
-| xUnit tests | 2,182 | `scripts/verify.ps1`, November 1, 2026 post-merge follow-up: 2,182 passed, 0 failed/skipped |
-| In-app integration tests | 56 | `grep -c 'results.Add(await RunTest' src/KanbanFlow/Services/TestRunnerService.cs` (28 API + 22 service + 6 UI) |
-| Playwright e2e scenarios | 56 | `npm run test:ui`, October 31, 2026: 56 passed, including gallery and preserved board checks in Settings |
-| Script unit tests (`scripts/*.test.mjs`) | 444 | `npm run test:scripts`, November 1, 2026 combined checkpoint: 444 passed, 0 failed/skipped |
+| **REST operations total** | **147** | [Run the inventory below](#reproduce-surface-counts): `rest.total` |
+| Native MCP tools (`POST /mcp`) | 74 | [Actual native `tools/list`](#reproduce-surface-counts): `nativeMcpTools` (plus 5 `[McpServerResource]` URI templates) |
+| Node-wrapper MCP tools | 90 | [Actual stdio `tools/list`](#reproduce-surface-counts): `stdioMcpTools` |
+| Blazor `@page` routes | 8 | `/`, `/Error`, `/ideas`, `/ideas/board`, `/ideas/workspace/{Kind}/{SourceId:int}`, `/memory`, `/project/{Id:int}`, `/settings` |
+| Razor components | 64 | `(Get-ChildItem src/KanbanFlow/Components -Recurse -Filter '*.razor').Count` |
+| xUnit tests | 2,503 | `dotnet test KanbanFlow.slnx -c Release --no-build --artifacts-path _sandbox/dotnet-artifacts`, December 18, 2026: 2,503 passed, 0 failed, 0 skipped |
+| In-app integration tests | 56 | `(Select-String -Path src/KanbanFlow/Services/TestRunnerService.cs -Pattern 'results\.Add\(await RunTest').Count` (28 API + 22 service + 6 UI) |
+| Playwright e2e scenarios | 56 | `npm run test:ui`, October 31, 2026 historical baseline: 56 passed (since expanded in `scripts/ui-e2e.mjs` for portfolio grouping, Active Work & readiness flows) |
+| Script unit tests (`scripts/*.test.mjs`) | 412 | `node --test` across 20 of 21 files (excluding `trial-report.test.mjs` on Windows), December 18, 2026: 412 passed, 0 failed, 0 skipped |
 
 ### Reproduce surface counts
 
@@ -912,14 +916,15 @@ them.
 
 | Doc | What it holds |
 |---|---|
-| [`docs/USER-GUIDE.md`](docs/USER-GUIDE.md) | **How the app works in detail:** all routes, collapsible 3-pane workspace, card severity & phase rules, `CompletionOrder` vs. `SortOrder`, File-Explorer subtasks/links/filetype icons, 3-zone DnD, Documentation Wiki, Executive Plan Export, and MCP documentation section |
-| [`docs/PROJECT-PLAN-AND-TASKS-GUIDE.md`](docs/PROJECT-PLAN-AND-TASKS-GUIDE.md) | **How to design a project plan & fill out tasks/subtasks:** 7-step plan design blueprint, mandatory `### Overview` + `### Technical Details & Workflow` authoring rules, severity color policy, subtask-vs-criterion decision matrix, and worked templates |
+| [`docs/TASK-READINESS.md`](docs/TASK-READINESS.md) | **Task Readiness & Definition of Ready:** `Impact`, `Plan` (`AC-1..N` mapping, `PlanDrift`), explicit `StoryPoints` vs. `Unestimated`, `PlanReference`, `ReadinessPolicy` (`Off`/`Warn`/`Enforce`/`EnforceWithApproval`), `GateStartTransitionAsync`, optimistic endpoints, Fleet filters & worked MCP sequence |
+| [`docs/USER-GUIDE.md`](docs/USER-GUIDE.md) | **How the app works in detail:** all routes, Company portfolio grouping & quick-config cards, collapsible 3-pane workspace, card severity/phase/readiness pills, `CompletionOrder` vs. `SortOrder`, File-Explorer subtasks/links/filetype icons, 3-zone DnD, Documentation Wiki, Executive Plan Export with System Map Studio, Fleet Active Work, and MCP documentation section |
+| [`docs/PROJECT-PLAN-AND-TASKS-GUIDE.md`](docs/PROJECT-PLAN-AND-TASKS-GUIDE.md) | **How to design a project plan & fill out tasks/subtasks:** 7-step plan design blueprint, `ExecutiveSummary` Short Summary, `Impact` & `Plan` linkage, mandatory `### Overview` + `### Technical Details & Workflow` authoring rules, severity color policy, subtask-vs-criterion decision matrix, and worked templates |
 | [PR-584 workflow and transport regression contract](docs/test-cases/584-workflow-transport-regressions/README.md) | Reusable report/field/snapshot and wrapper JSON/SSE checks, Settings readiness and single-click requirements, and rerun steps; [commit-pinned results and review counterexample](docs/test-cases/584-workflow-transport-regressions/runs/2026-11-01-485d1c40f760.md) retain failures, controls and pending verification |
 | [Requests, plans and results](docs/request-workflow.md) | Use the existing app and boards for original requests, briefs, real task cards, MCP updates, reviewed reports and conclusions |
 | [Central project board implementation specification](docs/plans/central-project-board-implementation.md) | Detailed issue checklist, four diagrams, existing-versus-new behavior, acceptance checks and explicit later Codex work |
 | [Central project board proposal](docs/plans/central-project-board.md) | Product direction, the same-board constraint and the proposed Codex execution path |
 | [`docs/BACKLOG.md`](docs/BACKLOG.md) | **The log book.** Authoritative record of what happened and why. Start here. |
-| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Entity model, write path, full REST route map, MCP inventory, capability matrix, known gaps |
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Entity model (`ReadinessPolicy`, `Impact`, `Plan`, `PlanReference`), Heystack-first runtime topology, write path & DoR/DoD audit boundary, REST/MCP surface counts (147 REST / 74 native / 90 wrapper), capability matrix, known gaps |
 | [`docs/GITHUB-SYNC.md`](docs/GITHUB-SYNC.md) | Full sync semantics, drift cases, comment mirroring |
 | [`.claude/skills/kanban-portfolio/reference/mapping.md`](.claude/skills/kanban-portfolio/reference/mapping.md) | GitHub → board mapping in full, with the reasoning |
 | [`docs/ci-without-actions.md`](docs/ci-without-actions.md) | How the quality gate runs with no workflow file |
@@ -931,9 +936,6 @@ them.
 | [`docs/idea-workspaces-storyboard.md`](docs/idea-workspaces-storyboard.md) | Seven-scene workflow with six screenshots from the working gallery, whiteboard, resume, plan, preview and Kanban |
 | [`docs/requirements.md`](docs/requirements.md) | Original v1 requirements — partly superseded by `ARCHITECTURE.md` |
 | [`docs/reviews/`](docs/reviews) | Historical review notes |
-
-> `docs/BACKLOG.md` and `docs/GITHUB-SYNC.md` are authored on sibling branches and land with
-> them; on a branch that has only this README the two links will 404 until those merge.
 
 ---
 

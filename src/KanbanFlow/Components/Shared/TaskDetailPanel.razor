@@ -67,6 +67,20 @@
         var phaseFlow = BuildPhaseFlow();
         var folderSnapshot = BuildFolderSnapshot();
         var ancestorList = folderSnapshot?.Ancestors ?? [];
+        var readinessComments = comments.Count > 0 ? (IReadOnlyCollection<TaskComment>)comments : Task.Comments;
+        var readiness = TaskReadinessEvaluator.Evaluate(
+            Task,
+            ProjectReadinessPolicy,
+            AllProjectTasks,
+            Task.AcceptanceCriteria,
+            readinessComments);
+        var impactCheck = readiness.Checks.FirstOrDefault(c => c.Key == "impact");
+        var planCheck = readiness.Checks.FirstOrDefault(c => c.Key == "plan");
+        var numberedCriteria = TaskReadinessEvaluator.NumberCriteria(Task.AcceptanceCriteria);
+        var criterionCodeMap = TaskReadinessEvaluator.BuildCriterionCodeMap(Task.AcceptanceCriteria);
+        var (referencedCriterionCodes, _) = TaskReadinessEvaluator.ParsePlanCriterionRefs(editingPlan ?? Task.Plan, numberedCriteria.Count);
+        var referencedCriterionCodeSet = new HashSet<string>(referencedCriterionCodes, StringComparer.OrdinalIgnoreCase);
+        var staleCriterionIdSet = readiness.PlanDrift.StaleCompletedCriterionIds.ToHashSet();
 
         <div class="offcanvas-body task-detail-body">
             @if (ancestorList.Count > 0)
@@ -130,8 +144,19 @@
                         }
                         <span class="badge text-bg-light border text-secondary"
                               data-testid="task-detail-story-points-pill"
-                              title="@(panelPointsSummary.IsRolledUpFromChildren ? "Rolled up dynamically from child subtasks (minimum 3 pts per leaf item)" : "Story points estimate (minimum 3 pts)")">
-                            @panelPointsSummary.EffectivePoints pts@(panelPointsSummary.IsRolledUpFromChildren ? " · rollup" : "")
+                              title="@(panelPointsSummary.IsRolledUpFromChildren ? "Rolled up dynamically from child subtasks (minimum 3 pts per leaf item)" : Task.StoryPoints.HasValue ? $"Story points estimate ({Task.StoryPoints.Value} pts)" : "Unestimated (3 pts baseline used for forecasts)")">
+                            @if (panelPointsSummary.IsRolledUpFromChildren)
+                            {
+                                @($"{panelPointsSummary.EffectivePoints} pts · rollup")
+                            }
+                            else if (Task.StoryPoints is int ownSp)
+                            {
+                                @($"{ownSp} pts")
+                            }
+                            else
+                            {
+                                @("Unestimated")
+                            }
                         </span>
                         @if (Task.Dependencies.Count > 0)
                         {
@@ -161,9 +186,9 @@
                             <span>Outline</span>
                         </button>
                         <button type="button"
-                                class="btn btn-sm btn-outline-secondary task-detail-toggle-btn @(detailsExpanded || _dodBlocked is not null ? "is-open" : "")"
+                                class="btn btn-sm btn-outline-secondary task-detail-toggle-btn @(detailsExpanded || _dodBlocked is not null || _dorBlocked is not null ? "is-open" : "")"
                                 data-testid="task-detail-details-toggle"
-                                aria-expanded="@(detailsExpanded || _dodBlocked is not null ? "true" : "false")"
+                                aria-expanded="@(detailsExpanded || _dodBlocked is not null || _dorBlocked is not null ? "true" : "false")"
                                 aria-controls="task-detail-details-body"
                                 title="Show or hide Feature, Status, Priority, Assignee, and Blockers"
                                 @onclick="() => detailsExpanded = !detailsExpanded">
@@ -175,7 +200,85 @@
                     </div>
                 </div>
 
-                @if (detailsExpanded || _dodBlocked is not null)
+                @* Compact 1-line Readiness Strip *@
+                <div class="task-detail-readiness-strip"
+                     role="region"
+                     aria-label="Definition of Ready status"
+                     data-testid="task-detail-readiness-strip">
+                    <span class="badge task-detail-readiness-overall @GetReadinessOverallClass(readiness)"
+                          data-testid="task-detail-readiness-status"
+                          title="Project Definition-of-Ready policy: @ProjectReadinessPolicy">
+                        @GetReadinessOverallLabel(readiness)
+                    </span>
+                    <div class="task-detail-readiness-pills">
+                        @foreach (var check in readiness.Checks)
+                        {
+                            <button type="button"
+                                    class="task-detail-readiness-pill @(check.Passed ? "is-passed" : "is-missing")"
+                                    data-testid="task-detail-readiness-pill-@check.Key"
+                                    title="@check.Detail"
+                                    @onclick="() => OnReadinessPillClickAsync(check.Key)">
+                                <span aria-hidden="true">@(check.Passed ? "✓" : "○")</span>
+                                <span>@check.Label</span>
+                                @if (check.InheritedFromParent)
+                                {
+                                    <span class="task-detail-readiness-inherited">inherited</span>
+                                }
+                            </button>
+                        }
+                    </div>
+                </div>
+
+                @* Definition-of-Ready refusal / audited override banner *@
+                @if (_dorBlocked is not null)
+                {
+                    <div class="alert alert-warning mt-2 mb-2 py-2 px-3"
+                         data-testid="task-detail-dor-block">
+                        <div role="alert">
+                            <div class="fw-semibold small mb-1">
+                                Can&rsquo;t start work &mdash; @_dorBlocked.UnmetCount readiness
+                                @(_dorBlocked.UnmetCount == 1 ? "requirement" : "requirements") unmet
+                                (@_dorBlocked.Policy)
+                            </div>
+                            <ul class="small mb-2 ps-3">
+                                @foreach (var check in _dorBlocked.Readiness.Checks.Where(c => !c.Passed))
+                                {
+                                    <li><strong>@check.Label:</strong> @check.Detail</li>
+                                }
+                            </ul>
+                        </div>
+                        <div class="input-group input-group-sm" role="group"
+                             aria-label="Start work despite unmet readiness requirements">
+                            <input type="text" class="form-control" placeholder="Reason to start anyway"
+                                   aria-label="Reason to start anyway"
+                                   data-testid="task-detail-dor-override-input"
+                                   maxlength="@MaxOverrideReasonLength"
+                                   @ref="_dorReasonInput"
+                                   @bind="_dorOverrideReason" @bind:event="oninput" />
+                            <button type="button" class="btn btn-outline-secondary"
+                                    data-testid="task-detail-dor-override-submit"
+                                    disabled="@string.IsNullOrWhiteSpace(_dorOverrideReason)"
+                                    @onclick="OverrideDefinitionOfReadyAsync">
+                                Start anyway
+                            </button>
+                            <button type="button" class="btn btn-outline-secondary"
+                                    data-testid="task-detail-dor-cancel"
+                                    @onclick="CancelDefinitionOfReadyOverride">
+                                Cancel
+                            </button>
+                        </div>
+                        @if (_dorValidationError is not null)
+                        {
+                            <div class="text-danger small mt-1" role="alert"
+                                 data-testid="task-detail-dor-validation">@_dorValidationError</div>
+                        }
+                        <div class="form-text small mt-1">
+                            The reason is recorded as a Verification comment and a TaskStartOverridden audit event.
+                        </div>
+                    </div>
+                }
+
+                @if (detailsExpanded || _dodBlocked is not null || _dorBlocked is not null)
                 {
                     <div id="task-detail-details-body" class="task-detail-collapsible-panel" data-testid="task-detail-details-body">
                         <TaskRequestContext TaskId="Task.Id" />
@@ -307,7 +410,7 @@
                                        @onchange="OnCompletionOrderChanged" />
                             </div>
 
-                            @* Story points (minimum 3 per task; parent tasks auto-roll up child subtasks) *@
+                            @* Story points (minimum 3 per task; null = Unestimated; parent tasks auto-roll up child subtasks) *@
                             <div class="task-detail-meta-field" style="grid-column: 1 / -1;">
                                 <div class="d-flex align-items-center justify-content-between gap-2 mb-1">
                                     <label class="form-label small text-muted mb-0" for="task-detail-story-points">Story points (min 3)</label>
@@ -316,13 +419,15 @@
                                         {
                                             <span>Subtask rollup: <strong>@panelPointsSummary.EffectivePoints pts</strong></span>
                                         }
-                                        else if (panelPointsSummary.UsesDefaultBaseline)
+                                        else if (Task.StoryPoints is int ownEstimate)
                                         {
-                                            <span>Baseline default: 3 pts</span>
+                                            <span>Estimated: @ownEstimate pts</span>
                                         }
                                         else
                                         {
-                                            <span>Estimated: @panelPointsSummary.EffectivePoints pts</span>
+                                            <span class="badge border task-detail-sp-unestimated"
+                                                  data-testid="task-detail-sp-unestimated"
+                                                  title="No explicit estimate yet (3 pts baseline used in velocity forecasts)">Unestimated</span>
                                         }
                                     </span>
                                 </div>
@@ -341,7 +446,7 @@
                                     <div class="d-flex flex-wrap align-items-center gap-1">
                                         @foreach (var fib in ProjectVelocityCalculator.FibonacciScale)
                                         {
-                                            var isSelected = panelPointsSummary.EffectivePoints == fib;
+                                            var isSelected = Task.StoryPoints == fib;
                                             <button type="button"
                                                     class="btn btn-sm py-0 px-2 @(isSelected ? "btn-dark" : "btn-outline-secondary")"
                                                     style="font-size: .72rem;"
@@ -356,10 +461,20 @@
                                                max="1000"
                                                step="1"
                                                class="form-control form-control-sm ms-1"
-                                               style="width: 84px;"
+                                               style="width: 108px;"
+                                               placeholder="Unestimated"
                                                data-testid="task-detail-story-points"
-                                               value="@panelPointsSummary.EffectivePoints"
+                                               @ref="_storyPointsInputRef"
+                                               value="@(Task.StoryPoints?.ToString(CultureInfo.InvariantCulture) ?? string.Empty)"
                                                @onchange="OnStoryPointsChanged" />
+                                        <button type="button"
+                                                class="btn btn-sm btn-outline-secondary py-0 px-2"
+                                                style="font-size: .72rem;"
+                                                disabled="@(Task.StoryPoints is null)"
+                                                data-testid="task-detail-sp-clear"
+                                                @onclick="ClearStoryPointsAsync">
+                                            Clear
+                                        </button>
                                     </div>
                                     @if (storyPointsErrorTaskId == Task.Id && !string.IsNullOrWhiteSpace(storyPointsError))
                                     {
@@ -486,6 +601,36 @@
                 }
             </section>
 
+            @* B0.5. Impact (why / blast radius / rollback impact) above Description *@
+            <section class="task-detail-impact-section mb-2" data-testid="task-detail-impact-section" aria-label="Task impact">
+                <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-1">
+                    <div class="d-flex align-items-center gap-2">
+                        <label class="form-label small text-muted mb-0" for="task-detail-impact-input">Impact</label>
+                        @if (impactCheck?.InheritedFromParent == true && string.IsNullOrWhiteSpace(Task.Impact))
+                        {
+                            <span class="badge text-bg-light border text-secondary"
+                                  data-testid="task-detail-impact-inherited"
+                                  title="@impactCheck.Detail">Inherited from parent</span>
+                        }
+                    </div>
+                    <span class="text-muted" style="font-size: 0.72rem;">Who benefits · blast radius · rollback (@((editingImpact?.Trim().Length ?? 0))/@TaskService.MaxImpactLength)</span>
+                </div>
+                <textarea id="task-detail-impact-input"
+                          class="form-control form-control-sm"
+                          rows="2"
+                          maxlength="@TaskService.MaxImpactLength"
+                          data-testid="task-detail-impact-input"
+                          placeholder="Who benefits, affected users/systems, risk if delayed, and rollback impact..."
+                          @ref="_impactInputRef"
+                          @bind="editingImpact"
+                          @bind:event="oninput"
+                          @onblur="SaveImpactAsync"></textarea>
+                @if (impactError is not null)
+                {
+                    <div class="text-danger small mt-1" role="alert" data-testid="task-detail-impact-error">@impactError</div>
+                }
+            </section>
+
             @* B. Description (#357) — always immediately visible at top below the summary bar. *@
             <div class="task-detail-description-section @(descriptionExpanded ? "is-expanded" : "")" data-testid="task-detail-description-section">
                 <EditableMarkdown ElementId="task-detail-description"
@@ -516,86 +661,244 @@
                 }
             </div>
 
-            @* C. Collapsible secondary sections (collapsed by default so Description + Comments fit on screen) *@
-            <div class="task-detail-disclosures">
-                @* Acceptance criteria *@
-                @{
-                    var completedCriteriaCount = Task.AcceptanceCriteria.Count(c => c.Completed);
-                    var totalCriteriaCount = Task.AcceptanceCriteria.Count;
-                }
-                <section class="task-detail-disclosure" data-testid="task-acceptance-criteria-section" aria-labelledby="task-acceptance-criteria-heading">
-                    <button type="button"
-                            class="task-detail-disclosure-trigger"
-                            data-testid="task-acceptance-criteria-toggle"
-                            aria-expanded="@(criteriaExpanded ? "true" : "false")"
-                            aria-controls="task-acceptance-criteria-body"
-                            @onclick="() => criteriaExpanded = !criteriaExpanded">
-                        <svg class="task-detail-chevron" width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-                            <path fill-rule="evenodd" d="M1.646 4.646a.5.5 0 0 1 .708 0L8 10.293l5.646-5.647a.5.5 0 0 1 .708.708l-6 6a.5.5 0 0 1-.708 0l-6-6a.5.5 0 0 1 0-.708"/>
-                        </svg>
-                        <span id="task-acceptance-criteria-heading" class="task-detail-disclosure-title">Acceptance criteria</span>
-                        @if (totalCriteriaCount > 0)
-                        {
-                            <span class="badge @(completedCriteriaCount == totalCriteriaCount ? "bg-success" : "bg-secondary") small" data-testid="task-acceptance-criteria-count">@completedCriteriaCount/@totalCriteriaCount</span>
-                        }
-                        else
-                        {
-                            <span class="small text-muted">0</span>
-                        }
-                    </button>
-
-                    @if (criteriaExpanded)
-                    {
-                        <div id="task-acceptance-criteria-body" class="task-detail-disclosure-body" data-testid="task-acceptance-criteria-body">
-                            @if (totalCriteriaCount == 0)
-                            {
-                                <div class="text-muted small border rounded p-2 mb-2" data-testid="task-acceptance-criteria-empty-state">
-                                    No acceptance criteria yet. Add a checklist item to define done for this task.
-                                </div>
-                            }
-                            else
-                            {
-                                <div class="list-group list-group-flush mb-2" data-testid="task-acceptance-criteria-list">
-                                    @foreach (var criterion in Task.AcceptanceCriteria.OrderBy(c => c.SortOrder).ThenBy(c => c.Id))
-                                    {
-                                        <div class="list-group-item px-0 py-1 border-0 d-flex align-items-start gap-2" data-testid="@($"task-acceptance-criterion-{criterion.Id}")">
-                                            <input id="@($"task-acceptance-criterion-toggle-{criterion.Id}")" class="form-check-input mt-1" type="checkbox"
-                                                   checked="@criterion.Completed"
-                                                   data-testid="@($"task-acceptance-criterion-toggle-{criterion.Id}")"
-                                                   @onchange="() => ToggleAcceptanceCriterionAsync(criterion)" />
-                                            <label class="small flex-grow-1 text-break @(criterion.Completed ? "text-decoration-line-through text-muted" : null)" for="@($"task-acceptance-criterion-toggle-{criterion.Id}")">@criterion.Text</label>
-                                            <button class="btn btn-sm text-danger p-0 ms-1" title="Delete acceptance criterion"
-                                                    aria-label="Delete acceptance criterion @criterion.Text"
-                                                    data-testid="@($"task-acceptance-criterion-delete-{criterion.Id}")"
-                                                    @onclick="() => DeleteAcceptanceCriterionAsync(criterion)">
-                                                <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
-                                                    <path d="M4.646 4.646a.5.5 0 0 1 .708 0L8 7.293l2.646-2.647a.5.5 0 0 1 .708.708L8.707 8l2.647 2.646a.5.5 0 0 1-.708.708L8 8.707l-2.646 2.647a.5.5 0 0 1-.708-.708L7.293 8 4.646 5.354a.5.5 0 0 1 0-.708"/>
-                                                </svg>
-                                            </button>
-                                        </div>
-                                    }
-                                </div>
-                            }
-
-                            <label class="visually-hidden" for="task-acceptance-criterion-input">Acceptance criterion text</label>
-                            <div class="input-group input-group-sm">
-                                <input id="task-acceptance-criterion-input" type="text" class="form-control" placeholder="Add acceptance criterion..."
-                                       data-testid="task-acceptance-criterion-input"
-                                       @bind="newAcceptanceCriterionText" @bind:event="oninput"
-                                       @onkeydown="HandleAcceptanceCriterionKeyDown" />
-                                <button class="btn btn-outline-secondary d-flex align-items-center gap-1" @onclick="AddAcceptanceCriterionAsync"
-                                        title="Add acceptance criterion to @Task.Name"
-                                        aria-label="Add acceptance criterion to @Task.Name" data-testid="task-acceptance-criterion-add-button"
-                                        disabled="@string.IsNullOrWhiteSpace(newAcceptanceCriterionText)">
-                                    <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
-                                        <path fill-rule="evenodd" d="M8 2a.5.5 0 0 1 .5.5v5h5a.5.5 0 0 1 0 1h-5v5a.5.5 0 0 1-1 0v-5h-5a.5.5 0 0 1 0-1h5v-5A.5.5 0 0 1 8 2"/>
-                                    </svg>
-                                    <span>Add criterion</span>
-                                </button>
+            @* B2. Paired Plan & Criteria Workspace *@
+            <section class="task-detail-plan-criteria-section mb-2"
+                     data-testid="task-detail-plan-criteria-section"
+                     aria-label="Implementation plan and acceptance criteria">
+                <div class="task-detail-plan-criteria-grid">
+                    @* Left pane: Implementation Plan + Drift + Approval *@
+                    <div class="task-detail-plan-pane border rounded p-2">
+                        <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-1">
+                            <div class="d-flex align-items-center gap-2">
+                                <label class="form-label small fw-semibold text-secondary mb-0" for="task-detail-plan-input">Plan</label>
+                                @if (planCheck?.InheritedFromParent == true && string.IsNullOrWhiteSpace(Task.Plan))
+                                {
+                                    <span class="badge text-bg-light border text-secondary"
+                                          data-testid="task-detail-plan-inherited"
+                                          title="@planCheck.Detail">Inherited from parent</span>
+                                }
+                            </div>
+                            <div class="d-flex align-items-center gap-1">
+                                @if (readiness.IsApproved)
+                                {
+                                    <span class="badge text-bg-success"
+                                          data-testid="task-detail-plan-approved-badge"
+                                          title="@(Task.PlanApprovedAt.HasValue ? $"Approved {ActivityTimelineBuilder.FormatTooltip(Task.PlanApprovedAt.Value)}" : "Plan approved")">
+                                        Approved@(string.IsNullOrWhiteSpace(Task.PlanApprovedBy) ? "" : $" · {Task.PlanApprovedBy}")
+                                    </span>
+                                }
+                                else if (!string.IsNullOrWhiteSpace(Task.Plan))
+                                {
+                                    <button type="button"
+                                            class="btn btn-sm btn-outline-success py-0 px-2"
+                                            style="font-size: .74rem;"
+                                            data-testid="task-detail-plan-approve"
+                                            disabled="@(planActionBusy || HasUnsavedPlanChanges)"
+                                            title="@(HasUnsavedPlanChanges ? "Save plan changes before approving" : "Approve current plan revision")"
+                                            @onclick="ApprovePlanAsync">
+                                        Approve Plan
+                                    </button>
+                                }
                             </div>
                         </div>
-                    }
-                </section>
+
+                        @if (readiness.PlanDrift.IsStale || readiness.PlanDrift.InvalidCriterionRefs.Count > 0)
+                        {
+                            <div class="alert alert-warning py-1 px-2 small mb-2" role="alert" data-testid="task-detail-plan-drift-warning">
+                                <div class="fw-semibold">Plan drift detected</div>
+                                @if (readiness.PlanDrift.StaleCompletedCriterionIds.Count > 0)
+                                {
+                                    var staleCodes = readiness.PlanDrift.StaleCompletedCriterionIds
+                                        .Select(id => criterionCodeMap.TryGetValue(id, out var code) ? code : $"#{id}");
+                                    <div>Plan changed after completion of: <strong>@string.Join(", ", staleCodes)</strong>. Re-verify those criteria.</div>
+                                }
+                                @if (readiness.PlanDrift.VerificationBeforePlanUpdate)
+                                {
+                                    <div>A prior Verification comment predates the latest plan update.</div>
+                                }
+                                @if (readiness.PlanDrift.InvalidCriterionRefs.Count > 0)
+                                {
+                                    <div>Plan cites unknown criteria: <strong>@string.Join(", ", readiness.PlanDrift.InvalidCriterionRefs)</strong>.</div>
+                                }
+                            </div>
+                        }
+
+                        <textarea id="task-detail-plan-input"
+                                  class="form-control form-control-sm font-monospace"
+                                  rows="6"
+                                  data-testid="task-detail-plan-input"
+                                  placeholder="Step-by-step execution &amp; verification plan (reference AC-1, AC-2)..."
+                                  @ref="_planInputRef"
+                                  @bind="editingPlan"
+                                  @bind:event="oninput"></textarea>
+
+                        @if (numberedCriteria.Count > 0)
+                        {
+                            <div class="d-flex flex-wrap align-items-center gap-1 mt-1" aria-label="Acceptance criterion links">
+                                <span class="text-muted" style="font-size: .72rem;">Link AC:</span>
+                                @foreach (var item in numberedCriteria)
+                                {
+                                    var isHighlighted = string.Equals(highlightedCriterionCode, item.Code, StringComparison.OrdinalIgnoreCase);
+                                    var isReferenced = referencedCriterionCodeSet.Contains(item.Code);
+                                    <button type="button"
+                                            class="btn btn-sm py-0 px-1 task-detail-ac-chip @(isHighlighted ? "is-highlighted" : isReferenced ? "is-referenced" : "")"
+                                            title="Highlight @item.Code or click to append reference to Plan"
+                                            @onmouseenter="() => highlightedCriterionCode = item.Code"
+                                            @onmouseleave="() => ClearCriterionHighlightIf(item.Code)"
+                                            @onclick="() => AppendCriterionRefToPlan(item.Code)">
+                                        @item.Code
+                                    </button>
+                                }
+                            </div>
+                        }
+
+                        <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mt-2">
+                            <button type="button"
+                                    class="btn btn-sm btn-primary py-0 px-2"
+                                    data-testid="task-detail-plan-save"
+                                    disabled="@planActionBusy"
+                                    @onclick="SavePlanAsync">
+                                @(planActionBusy ? "Saving…" : "Save Plan")
+                            </button>
+                            @if (Task.PlanUpdatedAt.HasValue)
+                            {
+                                <small class="text-muted" title="@ActivityTimelineBuilder.FormatTooltip(Task.PlanUpdatedAt.Value)">
+                                    Plan updated: @ActivityTimelineBuilder.FormatLocal(Task.PlanUpdatedAt.Value)
+                                </small>
+                            }
+                        </div>
+
+                        @if (planError is not null)
+                        {
+                            <div class="text-danger small mt-1" role="alert" data-testid="task-detail-plan-error">@planError</div>
+                        }
+                    </div>
+
+                    @* Right pane: Acceptance Criteria (with AC-N badges & PlanReference) *@
+                    <div class="task-detail-criteria-pane">
+                        @{
+                            var completedCriteriaCount = Task.AcceptanceCriteria.Count(c => c.Completed);
+                            var totalCriteriaCount = Task.AcceptanceCriteria.Count;
+                        }
+                        <section class="task-detail-disclosure" data-testid="task-acceptance-criteria-section" aria-labelledby="task-acceptance-criteria-heading">
+                            <button type="button"
+                                    class="task-detail-disclosure-trigger"
+                                    data-testid="task-acceptance-criteria-toggle"
+                                    aria-expanded="@(criteriaExpanded ? "true" : "false")"
+                                    aria-controls="task-acceptance-criteria-body"
+                                    @onclick="() => criteriaExpanded = !criteriaExpanded">
+                                <svg class="task-detail-chevron" width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                                    <path fill-rule="evenodd" d="M1.646 4.646a.5.5 0 0 1 .708 0L8 10.293l5.646-5.647a.5.5 0 0 1 .708.708l-6 6a.5.5 0 0 1-.708 0l-6-6a.5.5 0 0 1 0-.708"/>
+                                </svg>
+                                <span id="task-acceptance-criteria-heading" class="task-detail-disclosure-title">Acceptance criteria</span>
+                                @if (totalCriteriaCount > 0)
+                                {
+                                    <span class="badge @(completedCriteriaCount == totalCriteriaCount ? "bg-success" : "bg-secondary") small" data-testid="task-acceptance-criteria-count">@completedCriteriaCount/@totalCriteriaCount</span>
+                                }
+                                else
+                                {
+                                    <span class="small text-muted">0</span>
+                                }
+                            </button>
+
+                            @if (criteriaExpanded)
+                            {
+                                <div id="task-acceptance-criteria-body" class="task-detail-disclosure-body" data-testid="task-acceptance-criteria-body">
+                                    @if (totalCriteriaCount == 0)
+                                    {
+                                        <div class="text-muted small border rounded p-2 mb-2" data-testid="task-acceptance-criteria-empty-state">
+                                            No acceptance criteria yet. Add a checklist item to define done for this task.
+                                        </div>
+                                    }
+                                    else
+                                    {
+                                        <div class="list-group list-group-flush mb-2" data-testid="task-acceptance-criteria-list">
+                                            @foreach (var item in numberedCriteria)
+                                            {
+                                                var criterion = item.Criterion;
+                                                var acCode = item.Code;
+                                                var isHighlighted = string.Equals(highlightedCriterionCode, acCode, StringComparison.OrdinalIgnoreCase);
+                                                var isReferencedInPlan = referencedCriterionCodeSet.Contains(acCode);
+                                                var isStale = staleCriterionIdSet.Contains(criterion.Id);
+                                                <div class="list-group-item px-1 py-1 border-0 rounded task-detail-ac-row @(isHighlighted ? "is-ac-highlighted" : isReferencedInPlan ? "is-ac-referenced" : "")"
+                                                     data-testid="@($"task-acceptance-criterion-{criterion.Id}")">
+                                                    <div class="d-flex align-items-start gap-2">
+                                                        <input id="@($"task-acceptance-criterion-toggle-{criterion.Id}")" class="form-check-input mt-1 flex-shrink-0" type="checkbox"
+                                                               checked="@criterion.Completed"
+                                                               data-testid="@($"task-acceptance-criterion-toggle-{criterion.Id}")"
+                                                               @onchange="() => ToggleAcceptanceCriterionAsync(criterion)" />
+                                                        <button type="button"
+                                                                class="badge border-0 flex-shrink-0 mt-1 task-detail-ac-code-badge @(isHighlighted ? "is-highlighted" : isReferencedInPlan ? "is-referenced" : "")"
+                                                                data-testid="@($"task-acceptance-criterion-code-{criterion.Id}")"
+                                                                title="@(isReferencedInPlan ? $"{acCode} referenced in Plan — click to highlight" : $"Highlight {acCode}")"
+                                                                @onclick="() => ToggleHighlightCriterion(acCode)">
+                                                            @acCode
+                                                        </button>
+                                                        <label class="small flex-grow-1 text-break @(criterion.Completed ? "text-decoration-line-through text-muted" : null)" for="@($"task-acceptance-criterion-toggle-{criterion.Id}")">@criterion.Text</label>
+                                                        @if (isStale)
+                                                        {
+                                                            <span class="badge text-bg-warning text-dark flex-shrink-0"
+                                                                  style="font-size: .65rem;"
+                                                                  data-testid="@($"task-acceptance-criterion-stale-{criterion.Id}")"
+                                                                  title="Plan was updated after this criterion was completed">Re-verify</span>
+                                                        }
+                                                        <button type="button" class="btn btn-sm text-danger p-0 ms-1 flex-shrink-0" title="Delete acceptance criterion"
+                                                                aria-label="Delete acceptance criterion @criterion.Text"
+                                                                data-testid="@($"task-acceptance-criterion-delete-{criterion.Id}")"
+                                                                @onclick="() => DeleteAcceptanceCriterionAsync(criterion)">
+                                                            <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                                                                <path d="M4.646 4.646a.5.5 0 0 1 .708 0L8 7.293l2.646-2.647a.5.5 0 0 1 .708.708L8.707 8l2.647 2.646a.5.5 0 0 1-.708.708L8 8.707l-2.646 2.647a.5.5 0 0 1-.708-.708L7.293 8 4.646 5.354a.5.5 0 0 1 0-.708"/>
+                                                            </svg>
+                                                        </button>
+                                                    </div>
+                                                    <div class="ps-4 mt-1">
+                                                        <input type="text"
+                                                               class="form-control form-control-sm task-detail-ac-planref"
+                                                               maxlength="@TaskService.MaxPlanReferenceLength"
+                                                               placeholder="Plan ref (e.g. Step 2)"
+                                                               aria-label="@($"Plan reference for {acCode}")"
+                                                               data-testid="@($"task-acceptance-criterion-planref-{criterion.Id}")"
+                                                               value="@GetCriterionPlanRefDraft(criterion)"
+                                                               @oninput="e => SetCriterionPlanRefDraft(criterion.Id, e.Value?.ToString())"
+                                                               @onblur="() => SaveCriterionPlanReferenceAsync(criterion)"
+                                                               @onkeydown="e => HandleCriterionPlanRefKeyDownAsync(e, criterion)" />
+                                                    </div>
+                                                </div>
+                                            }
+                                        </div>
+                                    }
+
+                                    @if (criteriaError is not null)
+                                    {
+                                        <div class="text-danger small mb-2" role="alert" data-testid="task-acceptance-criteria-error">@criteriaError</div>
+                                    }
+
+                                    <label class="visually-hidden" for="task-acceptance-criterion-input">Acceptance criterion text</label>
+                                    <div class="input-group input-group-sm">
+                                        <input id="task-acceptance-criterion-input" type="text" class="form-control" placeholder="Add acceptance criterion..."
+                                               data-testid="task-acceptance-criterion-input"
+                                               @ref="_criterionInputRef"
+                                               @bind="newAcceptanceCriterionText" @bind:event="oninput"
+                                               @onkeydown="HandleAcceptanceCriterionKeyDown" />
+                                        <button type="button" class="btn btn-outline-secondary d-flex align-items-center gap-1" @onclick="AddAcceptanceCriterionAsync"
+                                                title="Add acceptance criterion to @Task.Name"
+                                                aria-label="Add acceptance criterion to @Task.Name" data-testid="task-acceptance-criterion-add-button"
+                                                disabled="@string.IsNullOrWhiteSpace(newAcceptanceCriterionText)">
+                                            <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                                                <path fill-rule="evenodd" d="M8 2a.5.5 0 0 1 .5.5v5h5a.5.5 0 0 1 0 1h-5v5a.5.5 0 0 1-1 0v-5h-5a.5.5 0 0 1 0-1h5v-5A.5.5 0 0 1 8 2"/>
+                                            </svg>
+                                            <span>Add criterion</span>
+                                        </button>
+                                    </div>
+                                </div>
+                            }
+                        </section>
+                    </div>
+                </div>
+            </section>
+
+            @* C. Collapsible secondary sections (Subtasks & Files) *@
+            <div class="task-detail-disclosures">
 
                 @* Subtasks & Folder Hierarchy View (Always-On Phase -> Task -> Subtask Explorer + Resources) *@
                 @{
@@ -1025,6 +1328,7 @@
     [Parameter] public IReadOnlyList<TaskItem>? AllProjectTasks { get; set; }
     [Parameter] public IReadOnlyList<ProjectDocument>? ProjectDocuments { get; set; }
     [Parameter] public ProjectVelocitySnapshot? VelocitySnapshot { get; set; }
+    [Parameter] public ReadinessPolicy ProjectReadinessPolicy { get; set; } = ReadinessPolicy.Off;
     [Parameter] public TimeSpan ClaimTtl { get; set; } = ClaimPolicy.DefaultTtl;
     [Parameter] public IReadOnlyList<string> KnownWorkers { get; set; } = [];
     [Parameter] public bool IsOpen { get; set; }
@@ -1082,8 +1386,25 @@
     // the task's last persisted Description (#357).
     private string? editingExecutiveSummary;
     private string? executiveSummaryError;
+    private string? editingImpact;
+    private string? renderedImpactBaseline;
+    private string? impactError;
+    private string? editingPlan;
+    private string? renderedPlanBaseline;
+    private string? planError;
+    private bool planActionBusy;
     private string? editingDescription;
     private int descriptionResetToken;
+    private string? highlightedCriterionCode;
+    private string? criteriaError;
+    private readonly Dictionary<int, string> criterionPlanRefDrafts = [];
+    // The PlanReference each draft was last rendered from; a draft equal to it has not been edited.
+    private readonly Dictionary<int, string> criterionPlanRefBaselines = [];
+    private ElementReference _storyPointsInputRef;
+    private ElementReference _impactInputRef;
+    private ElementReference _planInputRef;
+    private ElementReference _criterionInputRef;
+    private string? _pendingFocusTarget;
 
     // Subtask input
     private string? newSubtaskText;
@@ -1160,7 +1481,7 @@
             var samePhaseSwitch = !freshOpen && Task is not null && lastFolderFeatureId == Task.FeatureId;
 
             detailsExpanded = false;
-            criteriaExpanded = false;
+            criteriaExpanded = true;
             subtasksExpanded = previousExpandedSubtasks || AddSubtaskParentId.HasValue || ExpandSubtasksOnOpen;
             commentsExpanded = true;
             descriptionExpanded = false;
@@ -1215,9 +1536,35 @@
             }
             editingExecutiveSummary = Task?.ExecutiveSummary;
             executiveSummaryError = null;
+            editingImpact = Task?.Impact;
+            renderedImpactBaseline = Task?.Impact;
+            impactError = null;
+            editingPlan = Task?.Plan;
+            renderedPlanBaseline = Task?.Plan;
+            planError = null;
+            criteriaError = null;
+            highlightedCriterionCode = null;
+            criterionPlanRefDrafts.Clear();
+            criterionPlanRefBaselines.Clear();
             editingDescription = Task?.Description;
             descriptionResetToken++;   // a new editing session always starts in read mode (#357)
         }
+        else if (taskInstanceChanged)
+        {
+            if (string.Equals(editingImpact, renderedImpactBaseline, StringComparison.Ordinal))
+            {
+                editingImpact = Task?.Impact;
+            }
+            renderedImpactBaseline = Task?.Impact;
+
+            if (string.Equals(editingPlan, renderedPlanBaseline, StringComparison.Ordinal))
+            {
+                editingPlan = Task?.Plan;
+            }
+            renderedPlanBaseline = Task?.Plan;
+        }
+
+        SyncCriterionPlanRefDrafts();
 
         // Deliberately OUTSIDE the block above, and keyed on instance rather than id. The panel is
         // REUSED across tasks (no @key at its ProjectView call site), so a refusal left pending on
@@ -1228,6 +1575,7 @@
         if (freshOpen || taskChanged || taskInstanceChanged)
         {
             ClearDefinitionOfDoneState();
+            ClearDefinitionOfReadyState();
             deleteError = null;
             claimError = null;
             if (freshOpen || taskChanged || !string.Equals(lastSyncedClaimHolder, Task?.ClaimedBy, StringComparison.Ordinal))
@@ -1373,6 +1721,46 @@
             catch (ObjectDisposedException) { }
             catch (InvalidOperationException) { }
         }
+
+        if (_dorFocusPending && IsOpen)
+        {
+            _dorFocusPending = false;
+            try
+            {
+                await _dorReasonInput.FocusAsync();
+            }
+            catch (JSDisconnectedException) { }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
+        }
+
+        if (_pendingFocusTarget is not null && IsOpen)
+        {
+            var focusTarget = _pendingFocusTarget;
+            _pendingFocusTarget = null;
+            try
+            {
+                switch (focusTarget)
+                {
+                    case "impact":
+                        await _impactInputRef.FocusAsync();
+                        break;
+                    case "plan":
+                    case "plan_approval":
+                        await _planInputRef.FocusAsync();
+                        break;
+                    case "effort":
+                        await _storyPointsInputRef.FocusAsync();
+                        break;
+                    case "acceptance_criteria":
+                        await _criterionInputRef.FocusAsync();
+                        break;
+                }
+            }
+            catch (JSDisconnectedException) { }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
+        }
     }
 
     // ── Panel close ──
@@ -1383,6 +1771,7 @@
         confirmingDelete = false;
         subtaskError = null;
         ClearDefinitionOfDoneState();
+        ClearDefinitionOfReadyState();
         await OnClose.InvokeAsync();
     }
 
@@ -1589,6 +1978,91 @@
         statusSelectToken++;   // resync the select, which is still showing "Done"
     }
 
+    // ── Definition-of-Ready gate ──
+
+    private DefinitionOfReadyNotMetException? _dorBlocked;
+    private string? _dorOverrideReason;
+    private WorkStatus? _dorPendingStatus;
+    private string? _dorPendingAssignWorker;
+    private int? _dorPendingTaskId;
+    private string? _dorValidationError;
+    private ElementReference _dorReasonInput;
+    private bool _dorFocusPending;
+
+    private void ClearDefinitionOfReadyState()
+    {
+        _dorBlocked = null;
+        _dorOverrideReason = null;
+        _dorPendingStatus = null;
+        _dorPendingAssignWorker = null;
+        _dorPendingTaskId = null;
+        _dorValidationError = null;
+    }
+
+    private void CancelDefinitionOfReadyOverride()
+    {
+        ClearDefinitionOfReadyState();
+        statusSelectToken++;
+    }
+
+    private async Task OverrideDefinitionOfReadyAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_dorOverrideReason)) return;
+        if (Task is null || _dorPendingTaskId != Task.Id)
+        {
+            ClearDefinitionOfReadyState();
+            return;
+        }
+
+        if (_dorPendingAssignWorker is string pendingWorker)
+        {
+            await AssignAndStartWorkInternalAsync(pendingWorker, _dorOverrideReason);
+            return;
+        }
+
+        if (_dorPendingStatus is WorkStatus pendingStatus)
+        {
+            await ApplyStatusAsync(pendingStatus, _dorOverrideReason);
+        }
+    }
+
+    private static string GetReadinessOverallLabel(TaskReadinessResult readiness)
+    {
+        var coreChecks = readiness.Checks.Where(c => c.Key != "plan_approval").ToList();
+        var metCore = coreChecks.Count(c => c.Passed);
+        if (readiness.Policy == ReadinessPolicy.Off)
+            return $"Readiness {metCore}/{coreChecks.Count} · Off";
+        if (readiness.IsReady)
+            return "Ready";
+        if (readiness.NeedsApproval && readiness.Missing.Count == 1 && readiness.Missing[0] == "plan_approval")
+            return "Needs Approval";
+        return $"Not Ready ({readiness.Checks.Count - readiness.UnmetCount}/{readiness.Checks.Count})";
+    }
+
+    private static string GetReadinessOverallClass(TaskReadinessResult readiness)
+    {
+        if (readiness.Policy == ReadinessPolicy.Off)
+            return "is-off";
+        if (readiness.IsReady)
+            return "is-ready";
+        if (readiness.NeedsApproval && readiness.Missing.Count == 1 && readiness.Missing[0] == "plan_approval")
+            return "is-approval";
+        return readiness.Policy is ReadinessPolicy.Enforce or ReadinessPolicy.EnforceWithApproval
+            ? "is-blocked"
+            : "is-warn";
+    }
+
+    private Task OnReadinessPillClickAsync(string key)
+    {
+        if (key == "effort")
+            detailsExpanded = true;
+        else if (key == "acceptance_criteria")
+            criteriaExpanded = true;
+
+        _pendingFocusTarget = key;
+        return System.Threading.Tasks.Task.CompletedTask;
+    }
+
     /// <summary>
     /// Single status-application path so the plain select and the "Complete anyway" override
     /// cannot diverge. A refusal is captured into <see cref="_dodBlocked"/> and rendered inline
@@ -1618,6 +2092,7 @@
             Task.CompletedAt = updated.CompletedAt;
 
             ClearDefinitionOfDoneState();
+            ClearDefinitionOfReadyState();
 
             await OnTaskUpdated.InvokeAsync();
         }
@@ -1631,6 +2106,7 @@
             // Surface it — an opaque failure here would read as a broken control. The pending
             // status and task id are captured alongside the refusal so the override re-applies
             // the SAME transition the user asked for, on the task it was refused for.
+            ClearDefinitionOfReadyState();
             _dodBlocked = ex;
             _dodPendingStatus = newStatus;
             _dodPendingTaskId = requestedTaskId;
@@ -1639,13 +2115,31 @@
             statusSelectToken++;   // the select is still showing Done; resync it to the real status
             _dodFocusPending = true;
         }
+        catch (DefinitionOfReadyNotMetException ex)
+        {
+            if (Task is null || Task.Id != requestedTaskId)
+                return;
+
+            ClearDefinitionOfDoneState();
+            _dorBlocked = ex;
+            _dorPendingStatus = newStatus;
+            _dorPendingAssignWorker = null;
+            _dorPendingTaskId = requestedTaskId;
+            _dorValidationError = null;
+            detailsExpanded = true;
+            statusSelectToken++;
+            _dorFocusPending = true;
+        }
         catch (ValidationException ex)
         {
             // An over-length override reason. Unhandled, this would surface as an unhandled
             // component-event exception and can tear down the Blazor Server circuit.
             if (Task is null || Task.Id != requestedTaskId)
                 return;
-            _dodValidationError = ex.Message;
+            if (_dorBlocked is not null)
+                _dorValidationError = ex.Message;
+            else
+                _dodValidationError = ex.Message;
         }
         catch (TaskNotFoundException)
         {
@@ -1726,15 +2220,23 @@
 
     // ── Active worker / claim actions ──
 
-    private async Task AssignAndStartWorkAsync()
+    private Task AssignAndStartWorkAsync()
     {
-        if (Task is null) return;
+        if (Task is null) return System.Threading.Tasks.Task.CompletedTask;
         var worker = workerInput?.Trim();
         if (string.IsNullOrWhiteSpace(worker))
         {
             claimError = "Enter a person or AI worker name before assigning and starting work.";
-            return;
+            return System.Threading.Tasks.Task.CompletedTask;
         }
+
+        return AssignAndStartWorkInternalAsync(worker, overrideReason: null);
+    }
+
+    private async Task AssignAndStartWorkInternalAsync(string worker, string? overrideReason)
+    {
+        if (Task is null) return;
+        var requestedTaskId = Task.Id;
 
         claimActionBusy = true;
         claimError = null;
@@ -1745,7 +2247,8 @@
                 assignee: worker,
                 actor: worker,
                 claim: true,
-                startWork: true);
+                startWork: true,
+                overrideReason: overrideReason);
             Task.Assignee = updated.Assignee;
             Task.ClaimedBy = updated.ClaimedBy;
             Task.ClaimedAt = updated.ClaimedAt;
@@ -1755,8 +2258,23 @@
             workerInput = updated.ClaimedBy ?? updated.Assignee ?? worker;
             lastSyncedClaimHolder = updated.ClaimedBy;
             statusSelectToken++;
+            ClearDefinitionOfReadyState();
 
             await OnTaskUpdated.InvokeAsync();
+        }
+        catch (DefinitionOfReadyNotMetException ex)
+        {
+            if (Task is null || Task.Id != requestedTaskId)
+                return;
+
+            ClearDefinitionOfDoneState();
+            _dorBlocked = ex;
+            _dorPendingStatus = null;
+            _dorPendingAssignWorker = worker;
+            _dorPendingTaskId = requestedTaskId;
+            _dorValidationError = null;
+            detailsExpanded = true;
+            _dorFocusPending = true;
         }
         catch (TaskClaimConflictException ex)
         {
@@ -1764,7 +2282,10 @@
         }
         catch (ValidationException ex)
         {
-            claimError = ex.Message;
+            if (_dorBlocked is not null && _dorPendingTaskId == requestedTaskId)
+                _dorValidationError = ex.Message;
+            else
+                claimError = ex.Message;
         }
         catch (TaskNotFoundException)
         {
@@ -1915,7 +2436,7 @@
         var raw = e.Value?.ToString()?.Trim();
         if (string.IsNullOrEmpty(raw))
         {
-            await SetStoryPointsAsync(ProjectVelocityCalculator.MinStoryPoints);
+            await ClearStoryPointsAsync();
             return;
         }
 
@@ -1931,17 +2452,21 @@
         await SetStoryPointsAsync(parsed);
     }
 
-    private async Task SetStoryPointsAsync(int points)
+    private async Task ClearStoryPointsAsync()
     {
         if (Task is null) return;
         storyPointsError = null;
         storyPointsErrorTaskId = Task.Id;
 
-        var clamped = Math.Clamp(points, ProjectVelocityCalculator.MinStoryPoints, ProjectVelocityCalculator.MaxStoryPoints);
+        if (Task.StoryPoints is null)
+            return;
+
         try
         {
-            var updated = await TaskSvc.UpdateAsync(Task.Id, new TaskUpdate(StoryPoints: clamped), actor: "User");
+            var updated = await TaskSvc.UpdateAsync(Task.Id, new TaskUpdate(ClearStoryPoints: true), actor: "User");
             Task.StoryPoints = updated.StoryPoints;
+            Task.PlanApprovedBy = updated.PlanApprovedBy;
+            Task.PlanApprovedAt = updated.PlanApprovedAt;
             Task.UpdatedAt = updated.UpdatedAt;
             await OnTaskUpdated.InvokeAsync();
         }
@@ -1954,6 +2479,174 @@
             storyPointsErrorTaskId = Task.Id;
             storyPointsError = ex.Message;
         }
+    }
+
+    private async Task SetStoryPointsAsync(int points)
+    {
+        if (Task is null) return;
+        storyPointsError = null;
+        storyPointsErrorTaskId = Task.Id;
+
+        var clamped = Math.Clamp(points, ProjectVelocityCalculator.MinStoryPoints, ProjectVelocityCalculator.MaxStoryPoints);
+        try
+        {
+            var updated = await TaskSvc.UpdateAsync(Task.Id, new TaskUpdate(StoryPoints: clamped), actor: "User");
+            Task.StoryPoints = updated.StoryPoints;
+            Task.PlanApprovedBy = updated.PlanApprovedBy;
+            Task.PlanApprovedAt = updated.PlanApprovedAt;
+            Task.UpdatedAt = updated.UpdatedAt;
+            await OnTaskUpdated.InvokeAsync();
+        }
+        catch (TaskNotFoundException)
+        {
+            await OnTaskUpdated.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            storyPointsErrorTaskId = Task.Id;
+            storyPointsError = ex.Message;
+        }
+    }
+
+    // ── Impact & Plan ──
+
+    private bool HasUnsavedPlanChanges => !string.Equals(
+        string.IsNullOrWhiteSpace(editingPlan) ? null : editingPlan,
+        string.IsNullOrWhiteSpace(Task?.Plan) ? null : Task!.Plan,
+        StringComparison.Ordinal);
+
+    private async Task SaveImpactAsync()
+    {
+        if (Task is null) return;
+        impactError = null;
+        var submittedImpact = editingImpact;
+        var newImpact = string.IsNullOrWhiteSpace(editingImpact) ? null : editingImpact.Trim();
+        var currentImpact = string.IsNullOrWhiteSpace(Task.Impact) ? null : Task.Impact.Trim();
+        if (string.Equals(newImpact, currentImpact, StringComparison.Ordinal)) return;
+
+        try
+        {
+            var payload = newImpact is null
+                ? new TaskUpdate(ClearImpact: true)
+                : new TaskUpdate(Impact: newImpact);
+            var updated = await TaskSvc.UpdateAsync(Task.Id, payload, actor: "User");
+            Task.Impact = updated.Impact;
+            Task.PlanApprovedBy = updated.PlanApprovedBy;
+            Task.PlanApprovedAt = updated.PlanApprovedAt;
+            Task.UpdatedAt = updated.UpdatedAt;
+            // The input stays editable while the save is in flight. Text typed since then is
+            // newer than what was saved, so keep it for the next save instead of replacing it.
+            if (string.Equals(editingImpact, submittedImpact, StringComparison.Ordinal))
+                editingImpact = updated.Impact;
+            renderedImpactBaseline = updated.Impact;
+            activityRefreshToken++;
+
+            await OnTaskUpdated.InvokeAsync();
+        }
+        catch (ValidationException ex)
+        {
+            impactError = ex.Message;
+        }
+        catch (TaskNotFoundException)
+        {
+            await OnTaskUpdated.InvokeAsync();
+        }
+    }
+
+    private async Task SavePlanAsync()
+    {
+        if (Task is null) return;
+        planError = null;
+        var submittedPlan = editingPlan;
+        var newPlan = string.IsNullOrWhiteSpace(editingPlan) ? null : editingPlan;
+        var currentPlan = string.IsNullOrWhiteSpace(Task.Plan) ? null : Task.Plan;
+        if (string.Equals(newPlan, currentPlan, StringComparison.Ordinal)) return;
+
+        planActionBusy = true;
+        try
+        {
+            var payload = newPlan is null
+                ? new TaskUpdate(ClearPlan: true)
+                : new TaskUpdate(Plan: newPlan);
+            var updated = await TaskSvc.UpdateAsync(Task.Id, payload, actor: "User");
+            Task.Plan = updated.Plan;
+            Task.PlanUpdatedAt = updated.PlanUpdatedAt;
+            Task.PlanApprovedBy = updated.PlanApprovedBy;
+            Task.PlanApprovedAt = updated.PlanApprovedAt;
+            Task.UpdatedAt = updated.UpdatedAt;
+            // The editor stays editable while the save is in flight (only the buttons are
+            // disabled). Text typed since then is newer than what was saved: keep it unsaved.
+            if (string.Equals(editingPlan, submittedPlan, StringComparison.Ordinal))
+                editingPlan = updated.Plan;
+            renderedPlanBaseline = updated.Plan;
+            activityRefreshToken++;
+
+            await OnTaskUpdated.InvokeAsync();
+        }
+        catch (ValidationException ex)
+        {
+            planError = ex.Message;
+        }
+        catch (TaskNotFoundException)
+        {
+            await OnTaskUpdated.InvokeAsync();
+        }
+        finally
+        {
+            planActionBusy = false;
+        }
+    }
+
+    private async Task ApprovePlanAsync()
+    {
+        if (Task is null) return;
+        planError = null;
+        planActionBusy = true;
+        try
+        {
+            var updated = await TaskSvc.ApprovePlanAsync(Task.Id, actor: "User");
+            Task.PlanApprovedBy = updated.PlanApprovedBy;
+            Task.PlanApprovedAt = updated.PlanApprovedAt;
+            Task.UpdatedAt = updated.UpdatedAt;
+            activityRefreshToken++;
+
+            await OnTaskUpdated.InvokeAsync();
+        }
+        catch (ValidationException ex)
+        {
+            planError = ex.Message;
+        }
+        catch (TaskNotFoundException)
+        {
+            await OnTaskUpdated.InvokeAsync();
+        }
+        finally
+        {
+            planActionBusy = false;
+        }
+    }
+
+    private void ToggleHighlightCriterion(string code)
+    {
+        highlightedCriterionCode = string.Equals(highlightedCriterionCode, code, StringComparison.OrdinalIgnoreCase)
+            ? null
+            : code;
+    }
+
+    private void ClearCriterionHighlightIf(string code)
+    {
+        if (string.Equals(highlightedCriterionCode, code, StringComparison.OrdinalIgnoreCase))
+            highlightedCriterionCode = null;
+    }
+
+    private void AppendCriterionRefToPlan(string code)
+    {
+        highlightedCriterionCode = code;
+        var current = editingPlan ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(current))
+            editingPlan = $"- {code}: ";
+        else if (!current.Contains(code, StringComparison.OrdinalIgnoreCase))
+            editingPlan = $"{current.TrimEnd()}\n- {code}: ";
     }
 
     // ── Short Executive Summary (Project Plan Export) ──
@@ -2337,9 +3030,11 @@
                     <span class="badge text-bg-light border text-secondary flex-shrink-0" title="Attached docs">@node.TotalDocumentsInSubtree doc@(node.TotalDocumentsInSubtree == 1 ? "" : "s")</span>
                 }
                 @{
-                    var nodePoints = GetPanelTaskPointsSummary(child).EffectivePoints;
+                    var nodePointsSummary = GetPanelTaskPointsSummary(child);
                 }
-                <span class="badge text-bg-light border text-secondary flex-shrink-0" style="font-size: .64rem;" title="Story points">@nodePoints pts</span>
+                <span class="badge text-bg-light border text-secondary flex-shrink-0" style="font-size: .64rem;" title="Story points">
+                    @(!nodePointsSummary.IsRolledUpFromChildren && nodePointsSummary.UsesDefaultBaseline ? "Unest." : $"{nodePointsSummary.EffectivePoints} pts")
+                </span>
                 <span class="@GetStatusBadgeClass(child.Status) flex-shrink-0" style="font-size: .64rem;">@GetStatusDisplayName(child.Status)</span>
                 <span class="@GetPriorityBadgeClass(child.Priority) flex-shrink-0" style="font-size: .64rem;">@child.Priority</span>
 
@@ -3237,6 +3932,109 @@
 
     // ── Acceptance criteria ──
 
+    private void SyncCriterionPlanRefDrafts()
+    {
+        if (Task is null)
+        {
+            criterionPlanRefDrafts.Clear();
+            criterionPlanRefBaselines.Clear();
+            return;
+        }
+
+        var activeIds = new HashSet<int>();
+        foreach (var c in Task.AcceptanceCriteria)
+        {
+            activeIds.Add(c.Id);
+            var current = c.PlanReference ?? string.Empty;
+            // A draft still equal to the reference it was rendered from is untouched: it follows a reloaded
+            // criterion, so leaving the input cannot write a stale cached reference over a newer one saved
+            // elsewhere. A draft the user has edited is kept.
+            if (!criterionPlanRefDrafts.TryGetValue(c.Id, out var draft)
+                || (criterionPlanRefBaselines.TryGetValue(c.Id, out var baseline) && string.Equals(draft, baseline, StringComparison.Ordinal)))
+                criterionPlanRefDrafts[c.Id] = current;
+            criterionPlanRefBaselines[c.Id] = current;
+        }
+
+        var staleKeys = criterionPlanRefDrafts.Keys.Concat(criterionPlanRefBaselines.Keys)
+            .Where(id => !activeIds.Contains(id)).Distinct().ToList();
+        foreach (var k in staleKeys)
+        {
+            criterionPlanRefDrafts.Remove(k);
+            criterionPlanRefBaselines.Remove(k);
+        }
+    }
+
+    private void SetCriterionPlanRefSaved(int criterionId, string? planReference)
+    {
+        criterionPlanRefDrafts[criterionId] = planReference ?? string.Empty;
+        criterionPlanRefBaselines[criterionId] = planReference ?? string.Empty;
+    }
+
+    private void ForgetCriterionPlanRef(int criterionId)
+    {
+        criterionPlanRefDrafts.Remove(criterionId);
+        criterionPlanRefBaselines.Remove(criterionId);
+    }
+
+    private string GetCriterionPlanRefDraft(AcceptanceCriterion criterion) =>
+        criterionPlanRefDrafts.TryGetValue(criterion.Id, out var draft)
+            ? draft
+            : criterion.PlanReference ?? string.Empty;
+
+    private void SetCriterionPlanRefDraft(int criterionId, string? value)
+    {
+        criterionPlanRefDrafts[criterionId] = value ?? string.Empty;
+    }
+
+    private async Task HandleCriterionPlanRefKeyDownAsync(KeyboardEventArgs e, AcceptanceCriterion criterion)
+    {
+        if (e.Key == "Enter")
+            await SaveCriterionPlanReferenceAsync(criterion);
+    }
+
+    private async Task SaveCriterionPlanReferenceAsync(AcceptanceCriterion criterion)
+    {
+        if (Task is null) return;
+        criteriaError = null;
+        var draft = GetCriterionPlanRefDraft(criterion);
+        var nextRef = string.IsNullOrWhiteSpace(draft) ? null : draft.Trim();
+        var currentRef = string.IsNullOrWhiteSpace(criterion.PlanReference) ? null : criterion.PlanReference.Trim();
+        if (string.Equals(nextRef, currentRef, StringComparison.Ordinal))
+            return;
+
+        try
+        {
+            var updated = await TaskSvc.UpdateAcceptanceCriterionAsync(
+                Task.Id,
+                criterion.Id,
+                planReference: nextRef,
+                clearPlanReference: nextRef is null,
+                actor: "User");
+            criterion.PlanReference = updated.PlanReference;
+            criterion.UpdatedAt = updated.UpdatedAt;
+            // The input stays editable while the save is in flight. Text typed since then is newer
+            // than what was saved: keep it as the draft and move only the saved baseline.
+            if (criterionPlanRefDrafts.TryGetValue(criterion.Id, out var current)
+                && !string.Equals(current, draft, StringComparison.Ordinal))
+                criterionPlanRefBaselines[criterion.Id] = updated.PlanReference ?? string.Empty;
+            else
+                SetCriterionPlanRefSaved(criterion.Id, updated.PlanReference);
+            Task.PlanApprovedBy = null;
+            Task.PlanApprovedAt = null;
+            activityRefreshToken++;
+
+            await OnTaskUpdated.InvokeAsync();
+        }
+        catch (ValidationException ex)
+        {
+            criteriaError = ex.Message;
+        }
+        catch (AcceptanceCriterionNotFoundException)
+        {
+            await OnTaskUpdated.InvokeAsync();
+        }
+    }
+
     private async Task HandleAcceptanceCriterionKeyDown(KeyboardEventArgs e)
     {
         if (e.Key == "Enter" && !string.IsNullOrWhiteSpace(newAcceptanceCriterionText))
@@ -3248,52 +4046,91 @@
     private async Task AddAcceptanceCriterionAsync()
     {
         if (Task is null || string.IsNullOrWhiteSpace(newAcceptanceCriterionText)) return;
+        criteriaError = null;
+        var submittedText = newAcceptanceCriterionText;
 
-        var criterion = new AcceptanceCriterion
+        try
         {
-            TaskItemId = Task.Id,
-            Text = newAcceptanceCriterionText.Trim(),
-            SortOrder = Task.AcceptanceCriteria.Count
-        };
+            var nextSort = Task.AcceptanceCriteria.Count > 0
+                ? Task.AcceptanceCriteria.Max(c => c.SortOrder) + 1
+                : 0;
+            var criterion = await TaskSvc.AddAcceptanceCriterionAsync(
+                Task.Id,
+                submittedText,
+                sortOrder: nextSort,
+                actor: "User");
+            Task.AcceptanceCriteria.Add(criterion);
+            SetCriterionPlanRefSaved(criterion.Id, criterion.PlanReference);
+            Task.PlanApprovedBy = null;
+            Task.PlanApprovedAt = null;
+            // The input stays editable while the add is in flight. Clear it only if it still holds
+            // the text just added, so a next criterion typed meanwhile is kept.
+            if (string.Equals(newAcceptanceCriterionText, submittedText, StringComparison.Ordinal))
+                newAcceptanceCriterionText = null;
+            activityRefreshToken++;
 
-        using var db = await DbFactory.CreateDbContextAsync();
-        db.AcceptanceCriteria.Add(criterion);
-        await db.SaveChangesWithAuditAsync("User");
-        activityRefreshToken++;
-
-        Task.AcceptanceCriteria.Add(criterion);
-        newAcceptanceCriterionText = null;
-
-        await OnTaskUpdated.InvokeAsync();
+            await OnTaskUpdated.InvokeAsync();
+        }
+        catch (ValidationException ex)
+        {
+            criteriaError = ex.Message;
+        }
+        catch (TaskNotFoundException)
+        {
+            await OnTaskUpdated.InvokeAsync();
+        }
     }
 
     private async Task ToggleAcceptanceCriterionAsync(AcceptanceCriterion criterion)
     {
-        criterion.Completed = !criterion.Completed;
-        criterion.UpdatedAt = DateTime.UtcNow;
+        if (Task is null) return;
+        criteriaError = null;
 
-        using var db = await DbFactory.CreateDbContextAsync();
-        db.AcceptanceCriteria.Attach(criterion);
-        db.Entry(criterion).Property(c => c.Completed).IsModified = true;
-        db.Entry(criterion).Property(c => c.UpdatedAt).IsModified = true;
-        await db.SaveChangesWithAuditAsync("User");
-        activityRefreshToken++;
+        try
+        {
+            var updated = await TaskSvc.UpdateAcceptanceCriterionAsync(
+                Task.Id,
+                criterion.Id,
+                completed: !criterion.Completed,
+                actor: "User");
+            criterion.Completed = updated.Completed;
+            criterion.UpdatedAt = updated.UpdatedAt;
+            activityRefreshToken++;
 
-        await OnTaskUpdated.InvokeAsync();
+            await OnTaskUpdated.InvokeAsync();
+        }
+        catch (ValidationException ex)
+        {
+            criteriaError = ex.Message;
+        }
+        catch (AcceptanceCriterionNotFoundException)
+        {
+            await OnTaskUpdated.InvokeAsync();
+        }
     }
 
     private async Task DeleteAcceptanceCriterionAsync(AcceptanceCriterion criterion)
     {
         if (Task is null) return;
+        criteriaError = null;
 
-        Task.AcceptanceCriteria.Remove(criterion);
+        try
+        {
+            await TaskSvc.DeleteAcceptanceCriterionAsync(Task.Id, criterion.Id, actor: "User");
+            Task.AcceptanceCriteria.Remove(criterion);
+            ForgetCriterionPlanRef(criterion.Id);
+            Task.PlanApprovedBy = null;
+            Task.PlanApprovedAt = null;
+            activityRefreshToken++;
 
-        using var db = await DbFactory.CreateDbContextAsync();
-        db.AcceptanceCriteria.Remove(db.AcceptanceCriteria.Attach(criterion).Entity);
-        await db.SaveChangesWithAuditAsync("User");
-        activityRefreshToken++;
-
-        await OnTaskUpdated.InvokeAsync();
+            await OnTaskUpdated.InvokeAsync();
+        }
+        catch (AcceptanceCriterionNotFoundException)
+        {
+            Task.AcceptanceCriteria.Remove(criterion);
+            ForgetCriterionPlanRef(criterion.Id);
+            await OnTaskUpdated.InvokeAsync();
+        }
     }
 
     // ── Comments ──

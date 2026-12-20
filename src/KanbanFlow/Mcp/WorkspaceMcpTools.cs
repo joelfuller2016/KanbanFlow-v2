@@ -28,7 +28,7 @@ public static class WorkspaceMcpTools
     }
 
     [McpServerTool(Name = "workflow_command")]
-    [Description("Write to the same workflow the human manages. input.operation: capture (capture object), adopt_idea (ideaId), create_project (name), register_repository (projectId,name,path), attach_project (projectId), save_brief (brief), save_plan (tasks; for published work also taskBaselines copied from taskId/editToken in the original context read), publish_plan (planId), add_message (kind,text), set_task_state (itemId,status), report_result (itemId,evidence), accept_result (itemId,evidenceId,checkedCriterionIds), conclude (text,limitations), archive (archived). Always provide actor and a unique key. Except the first four operations, also provide requestId and expectedVersion from get_request_context. Retry the identical payload with the same key after a lost response. Refresh on conflict. Task drafts need stable GUID ids; dependencies reference draft ids. For MCP use schema enum names such as Todo and Medium; the REST command uses existing numeric enum values. Reports are caller observations, not proof of execution. No Codex process is launched.")]
+    [Description("Write to the same workflow the human manages. input.operation: capture (capture object), adopt_idea (ideaId), create_project (name), register_repository (projectId,name,path), attach_project (projectId), save_brief (brief), save_plan (tasks with optional impact, plan, storyPoints; for published work also taskBaselines copied from taskId/editToken in the original context read), publish_plan (planId), add_message (kind,text), set_task_state (itemId,status,overrideReason?), report_result (itemId,evidence), accept_result (itemId,evidenceId,checkedCriterionIds), conclude (text,limitations), archive (archived). Always provide actor and a unique key. Except the first four operations, also provide requestId and expectedVersion from get_request_context. Retry the identical payload with the same key after a lost response. Refresh on conflict. Task drafts need stable GUID ids; dependencies reference draft ids. For MCP use schema enum names such as Todo and Medium; the REST command uses existing numeric enum values. Reports are caller observations, not proof of execution. No Codex process is launched.")]
     public static async Task<WorkflowCommandResult> WorkflowCommand(WorkspaceService service, WorkflowOptions options,
         WorkflowCommandInput input, CancellationToken cancellationToken = default)
     {
@@ -36,6 +36,7 @@ public static class WorkspaceMcpTools
         catch (WorkflowException ex) { throw new McpException($"{ex.Code}: {ex.Message}"); }
         catch (ValidationException ex) { throw new McpException(ex.Message); }
         catch (DefinitionOfDoneNotMetException ex) { throw new McpException(ex.Message); }
+        catch (DefinitionOfReadyNotMetException ex) { throw new McpException(ex.Message); }
         catch (ProjectNotFoundException ex) { throw new McpException(ex.Message); }
         catch (IdeaNotFoundException ex) { throw new McpException(ex.Message); }
     }

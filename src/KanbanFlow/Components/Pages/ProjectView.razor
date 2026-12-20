@@ -739,10 +739,19 @@ else
             {
             @if (moveError is not null)
             {
-                <div class="alert alert-danger alert-dismissible fade show m-2" role="alert"
+                <div class="alert alert-danger alert-dismissible fade show m-2 d-flex flex-wrap align-items-center gap-2" role="alert"
                      aria-live="assertive" aria-atomic="true" data-testid="task-move-error">
-                    @moveError
-                    <button type="button" class="btn-close" @onclick="() => moveError = null"
+                    <span class="me-auto">@moveError</span>
+                    @if (moveBlockedTaskId is int blockedTaskId)
+                    {
+                        <button type="button"
+                                class="btn btn-sm btn-outline-danger"
+                                data-testid="board-move-readiness-open-task"
+                                @onclick="() => OpenBlockedTaskFromBoardAlert(blockedTaskId)">
+                            Open Task
+                        </button>
+                    }
+                    <button type="button" class="btn-close" @onclick="DismissMoveError"
                             aria-label="Dismiss error"></button>
                 </div>
             }
@@ -827,11 +836,22 @@ else
                        user's own click stands — a checked box on a task that is not Done.
                        Bumping the token in ToggleTaskDone's catch rebuilds the card against the
                        real state. Same technique as statusSelectToken in TaskDetailPanel. *@
+                    @{
+                        TaskPointsSummary? spSummary = null;
+                        var hasSp = projectVelocity?.ByTaskId.TryGetValue(task.Id, out spSummary) == true && spSummary is not null;
+                        int? effectiveSp = hasSp ? spSummary!.EffectivePoints : task.StoryPoints;
+                        var usesDefaultBaseline = hasSp
+                            ? (!spSummary!.IsRolledUpFromChildren && spSummary.UsesDefaultBaseline)
+                            : (!parentTaskIds.Contains(task.Id) && task.StoryPoints is null);
+                    }
                     <KanbanCard @key="(task.Id, checkboxResetToken)"
                                 Task="task"
                                 CompletionRank="@(projectCompletionRanks.TryGetValue(task.Id, out var completionRank) ? completionRank : null)"
                                 ShowCompletionRank="@(projectCompletionRanks.ContainsKey(task.Id))"
-                                EffectiveStoryPoints="@(projectVelocity?.ByTaskId.TryGetValue(task.Id, out var spSummary) == true ? spSummary.EffectivePoints : Math.Max(ProjectVelocityCalculator.MinStoryPoints, task.StoryPoints ?? ProjectVelocityCalculator.MinStoryPoints))"
+                                EffectiveStoryPoints="effectiveSp"
+                                UsesDefaultStoryPointsBaseline="usesDefaultBaseline"
+                                ProjectReadinessPolicy="project.ReadinessPolicy"
+                                Readiness="@(projectReadinessByTaskId.TryGetValue(task.Id, out var taskReadiness) ? taskReadiness : null)"
                                 PhaseColor="@(featurePhaseColors.TryGetValue(task.FeatureId, out var phaseColor) ? phaseColor : TaskVisuals.DefaultPhaseColor)"
                                 ParentTaskName="@(task.ParentTaskId is int pid && parentTaskNameById.TryGetValue(pid, out var pName) ? pName : null)"
                                 ClaimTtl="ClaimTtlSetting.Value"
@@ -926,6 +946,7 @@ else
     AllProjectTasks="allTasks"
     ProjectDocuments="project?.Documents?.ToList()"
     VelocitySnapshot="projectVelocity"
+    ProjectReadinessPolicy="@(project?.ReadinessPolicy ?? ReadinessPolicy.Off)"
     ClaimTtl="ClaimTtlSetting.Value"
     KnownWorkers="workerFilterOptions"
     IsOpen="detailPanelOpen"
@@ -948,10 +969,13 @@ else
     AllFeatures="project?.Features?.ToList()"
     InitialName="@editModalName"
     InitialExecutiveSummary="@editModalExecutiveSummary"
+    InitialImpact="@editModalImpact"
+    InitialPlan="@editModalPlan"
     InitialDescription="@editModalDescription"
     InitialGoals="@editModalGoals"
     InitialReadme="@editModalReadme"
     InitialCompany="@editModalCompany"
+    InitialReadinessPolicy="editModalReadinessPolicy"
     InitialRepositoryName="@editModalRepositoryName"
     InitialRepositoryUrl="@editModalRepositoryUrl"
     InitialSystemMapStudioUrl="@editModalSystemMapStudioUrl"
@@ -973,6 +997,7 @@ else
     InitialPriority="editModalPriority"
     InitialAssignee="@editModalAssignee"
     InitialCompletionOrder="editModalCompletionOrder"
+    InitialStoryPoints="editModalStoryPoints"
     InitialExternalLinks="editModalExternalLinks"
     OnClose="OnEditModalClose"
     OnSaved="OnEditSaved" />
@@ -1055,6 +1080,7 @@ else
     // A refused or failed MOVE (board drag or outline drag). Separate from loadError, which
     // replaces the whole page — see Ideas.razor for the same split and why it is load-bearing.
     private string? moveError;
+    private int? moveBlockedTaskId;
 
     /// <summary>
     /// Bumped whenever a refused done-toggle leaves a checkbox showing a state the task does not
@@ -1085,6 +1111,7 @@ else
     private string outlineOrderMode = "completion";
     private string boardOrderMode = "board";
     private Dictionary<int, int> projectCompletionRanks = [];
+    private Dictionary<int, TaskReadinessResult> projectReadinessByTaskId = [];
     private Dictionary<int, string> featurePhaseColors = [];
     private Dictionary<int, string> parentTaskNameById = [];
     private HashSet<int> parentTaskIds = [];
@@ -1281,10 +1308,13 @@ else
     private int? editModalTaskId;
     private string? editModalName;
     private string? editModalExecutiveSummary;
+    private string? editModalImpact;
+    private string? editModalPlan;
     private string? editModalDescription;
     private string? editModalGoals;
     private string? editModalReadme;
     private string? editModalCompany;
+    private ReadinessPolicy editModalReadinessPolicy;
     private string? editModalRepositoryName;
     private string? editModalRepositoryUrl;
     private string? editModalSystemMapStudioUrl;
@@ -1309,6 +1339,7 @@ else
     private int? editModalPriority;
     private string? editModalAssignee;
     private double? editModalCompletionOrder;
+    private int? editModalStoryPoints;
     private IReadOnlyList<ExternalWorkItemLink> editModalExternalLinks = [];
 
     // AI action bar state
@@ -1378,6 +1409,8 @@ else
             notFound = false;
             loadError = null;
             moveError = null;
+            moveBlockedTaskId = null;
+            projectReadinessByTaskId = [];
             CloseAiPanel();
             requirementsExpanded = false;
             syncingNow = false;
@@ -1605,6 +1638,19 @@ else
             snapshot => aiActiveWork = snapshot);
     }
 
+    private void DismissMoveError()
+    {
+        moveError = null;
+        moveBlockedTaskId = null;
+    }
+
+    private void OpenBlockedTaskFromBoardAlert(int taskId)
+    {
+        moveError = null;
+        moveBlockedTaskId = null;
+        OpenTaskById(taskId);
+    }
+
     private void OpenTaskById(int taskId)
     {
         var target = allTasks.FirstOrDefault(t => t.Id == taskId);
@@ -1743,6 +1789,7 @@ else
             projectCompletionRanks = TaskCompletionOrdering.ComputeRanks(allTasks);
             featurePhaseColors = TaskVisuals.BuildFeaturePhaseColors(project.Features);
             projectVelocity = ProjectVelocityCalculator.Calculate(project, project.Features.ToList(), allTasks, timeOffEntries: project.TimeOffEntries);
+            projectReadinessByTaskId = TaskReadinessEvaluator.EvaluateProject(project.ReadinessPolicy, allTasks);
             if (filter.FeatureId is int staleFeatureId && !project.Features.Any(f => f.Id == staleFeatureId))
                 filter = filter with { FeatureId = null };
             featureFilterOptions = TaskFilter.BuildFeatureOptions(project.Features);
@@ -2008,6 +2055,7 @@ else
         // successful toggle on task B leaves task A's refusal banner on screen — a stale message
         // about an unrelated task next to work that just succeeded.
         moveError = null;
+        moveBlockedTaskId = null;
 
         try
         {
@@ -2086,10 +2134,13 @@ else
         editModalExternalLinks = [];
         editModalName = project.Name;
         editModalExecutiveSummary = null;
+        editModalImpact = null;
+        editModalPlan = null;
         editModalDescription = project.Description;
         editModalGoals = project.Goals;
         editModalReadme = project.Readme;
         editModalCompany = project.Company;
+        editModalReadinessPolicy = project.ReadinessPolicy;
         editModalRepositoryName = project.RepositoryName;
         editModalRepositoryUrl = project.RepositoryUrl;
         editModalSystemMapStudioUrl = project.SystemMapStudioUrl;
@@ -2163,6 +2214,8 @@ else
         editModalExternalLinks = [];
         editModalName = feature.Name;
         editModalExecutiveSummary = null;
+        editModalImpact = null;
+        editModalPlan = null;
         editModalDescription = feature.Description;
         editModalParentFeatureId = feature.ParentFeatureId.HasValue ? feature.ParentFeatureId.Value : 0;
         editModalOpen = true;
@@ -2176,12 +2229,15 @@ else
         editModalExternalLinks = task.ExternalLinks.ToList();
         editModalName = task.Name;
         editModalExecutiveSummary = task.ExecutiveSummary;
+        editModalImpact = task.Impact;
+        editModalPlan = task.Plan;
         editModalDescription = task.Description;
         editModalTaskFeatureId = task.FeatureId;
         editModalStatus = (int)task.Status;
         editModalPriority = (int)task.Priority;
         editModalAssignee = task.Assignee;
         editModalCompletionOrder = task.CompletionOrder;
+        editModalStoryPoints = task.StoryPoints;
         editModalOpen = true;
     }
 
@@ -2350,6 +2406,7 @@ else
         }
 
         moveError = null;
+        moveBlockedTaskId = null;
         try
         {
             // One service call atomically applies status + identity-anchored ordering. The third
@@ -2360,6 +2417,13 @@ else
         }
         catch (OperationCanceledException) { }
         catch (TaskNotFoundException) { /* task vanished mid-drag — drop silently */ }
+        catch (DefinitionOfReadyNotMetException dorEx)
+        {
+            moveError = dorEx.Message;
+            moveBlockedTaskId = dorEx.TaskId;
+            await LoadProject();
+            await ReinitializeSortables();
+        }
         catch (Exception ex)
         {
             // A refused move must NOT take the load channel: loadError replaces the entire page.
@@ -2374,6 +2438,7 @@ else
     public async Task OnTaskReordered(int taskId, int newFeatureId, int beforeTaskId)
     {
         moveError = null;
+        moveBlockedTaskId = null;
         try
         {
             if (outlineOrderMode == "completion")
