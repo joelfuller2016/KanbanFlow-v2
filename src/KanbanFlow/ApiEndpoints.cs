@@ -95,6 +95,7 @@ public static class ApiEndpoints
                     p.TargetVelocityPointsPerDay,
                     p.IncludeWeekendsInForecast,
                     p.ExcludeUsHolidaysInForecast,
+                    p.ReadinessPolicy,
                     p.CreatedAt,
                     p.UpdatedAt,
                     Features = p.Features.OrderBy(f => f.SortOrder).Select(f => new
@@ -167,6 +168,7 @@ public static class ApiEndpoints
                 project.TargetVelocityPointsPerDay,
                 project.IncludeWeekendsInForecast,
                 project.ExcludeUsHolidaysInForecast,
+                ReadinessPolicy = project.ReadinessPolicy.ToString(),
                 project.CreatedAt,
                 project.UpdatedAt,
                 project.OrganizationId,
@@ -245,6 +247,9 @@ public static class ApiEndpoints
             };
 
             var tasksById = allTasks.ToDictionary(x => x.Task.Id, x => x);
+            var readinessByTaskId = Services.TaskReadinessEvaluator.EvaluateProject(
+                project.ReadinessPolicy,
+                allTasks.Select(x => x.Task).ToList());
             var dependenciesByBlockedTask = project.TaskDependencies.ToLookup(d => d.TaskItemId);
             var dependenciesByBlockingTask = project.TaskDependencies.ToLookup(d => d.DependsOnTaskItemId);
 
@@ -309,6 +314,11 @@ public static class ApiEndpoints
                     task.Name,
                     task.ExecutiveSummary,
                     task.Description,
+                    task.Impact,
+                    task.Plan,
+                    task.PlanUpdatedAt,
+                    task.PlanApprovedBy,
+                    task.PlanApprovedAt,
                     Status = task.Status.ToString(),
                     Priority = task.Priority.ToString(),
                     task.Assignee,
@@ -317,6 +327,8 @@ public static class ApiEndpoints
                     task.SortOrder,
                     task.CompletionOrder,
                     task.StoryPoints,
+                    task.SystemMapViewSlug,
+                    task.SystemMapNodeId,
                     task.CreatedAt,
                     task.UpdatedAt,
                     task.CompletedAt,
@@ -330,16 +342,18 @@ public static class ApiEndpoints
                     .Where(s => s.ParentSubtaskId == null)
                     .OrderBy(s => s.SortOrder)
                     .Select(subtask => MapSubtaskContext(subtask, task.Subtasks)),
-                AcceptanceCriteria = task.AcceptanceCriteria
-                    .OrderBy(c => c.SortOrder).ThenBy(c => c.Id)
-                    .Select(c => new
+                Readiness = readinessByTaskId.GetValueOrDefault(task.Id),
+                AcceptanceCriteria = Services.TaskReadinessEvaluator.NumberCriteria(task.AcceptanceCriteria)
+                    .Select(n => new
                     {
-                        c.Id,
-                        c.Text,
-                        c.Completed,
-                        c.SortOrder,
-                        c.CreatedAt,
-                        c.UpdatedAt
+                        n.Criterion.Id,
+                        n.Code,
+                        n.Criterion.Text,
+                        n.Criterion.Completed,
+                        n.Criterion.SortOrder,
+                        n.Criterion.PlanReference,
+                        n.Criterion.CreatedAt,
+                        n.Criterion.UpdatedAt
                     }),
                     Comments = task.Comments
                         .OrderBy(c => c.CreatedAt)
@@ -404,6 +418,7 @@ public static class ApiEndpoints
                     project.TargetVelocityPointsPerDay,
                     project.IncludeWeekendsInForecast,
                     project.ExcludeUsHolidaysInForecast,
+                    ReadinessPolicy = project.ReadinessPolicy.ToString(),
                     project.CreatedAt,
                     project.UpdatedAt,
                     project.OrganizationId,
@@ -467,15 +482,18 @@ public static class ApiEndpoints
         });
 
         // GET /api/projects/{id}/next-tasks — small ranked list of recommended next work
-        app.MapGet("/api/projects/{id:int}/next-tasks", async (int id, int? limit, string? actor, AppDbContext db, Services.ClaimTtlSetting claimTtlSetting) =>
+        app.MapGet("/api/projects/{id:int}/next-tasks", async (int id, int? limit, string? actor, bool? ready, bool? estimated, bool? planApproved, AppDbContext db, Services.ClaimTtlSetting claimTtlSetting) =>
         {
-            var projectExists = await db.Projects.AnyAsync(p => p.Id == id);
-            if (!projectExists)
+            var project = await db.Projects.AsNoTracking().FirstOrDefaultAsync(p => p.Id == id);
+            if (project is null)
                 return Results.NotFound(new { message = $"Project {id} not found." });
 
             var projectTasks = await db.Tasks
                 .Include(t => t.Feature)
+                .Include(t => t.AcceptanceCriteria)
+                .Include(t => t.Comments)
                 .Where(t => t.Feature.ProjectId == id)
+                .AsSplitQuery()
                 .AsNoTracking()
                 .ToListAsync();
 
@@ -514,11 +532,26 @@ public static class ApiEndpoints
             // blocked tasks and orders the rest. Only the result ORDER changes from the old inline
             // ranking (now actor-aware + deterministic by Id) — the response shape is unchanged.
             var openTasks = projectTasks.Where(t => t.Status != WorkStatus.Done).ToList();
+            if (ready.HasValue || estimated.HasValue || planApproved.HasValue)
+            {
+                var readinessById = Services.TaskReadinessEvaluator.EvaluateProject(project.ReadinessPolicy, projectTasks);
+                openTasks = openTasks.Where(t =>
+                {
+                    var r = readinessById.GetValueOrDefault(t.Id);
+                    if (ready.HasValue && (r?.IsReady ?? false) != ready.Value)
+                        return false;
+                    if (estimated.HasValue && (t.StoryPoints is >= Services.ProjectVelocityCalculator.MinStoryPoints) != estimated.Value)
+                        return false;
+                    if (planApproved.HasValue && (r?.IsApproved ?? false) != planApproved.Value)
+                        return false;
+                    return true;
+                }).ToList();
+            }
             var statusById = projectTasks.ToDictionary(t => t.Id, t => t.Status);
             var dependsOnByTask = dependencies.ToLookup(d => d.TaskItemId, d => d.DependsOnTaskItemId);
 
             var recommendations = Services.TaskRanking
-                .RankNextTasks(openTasks, statusById, dependsOnByTask, actor, limit ?? 5, claimTtl: claimTtlSetting.Value)
+                .RankNextTasks(openTasks, statusById, dependsOnByTask, actor, limit ?? 5, claimTtl: claimTtlSetting.Value, readinessPolicy: project.ReadinessPolicy, allProjectTasks: projectTasks)
                 .Select((ranked, index) => new
                 {
                     Rank = index + 1,
@@ -533,10 +566,12 @@ public static class ApiEndpoints
                     ranked.Task.Assignee,
                     ranked.Task.ClaimedBy,
                     ranked.Task.ClaimedAt,
+                    ranked.Task.StoryPoints,
                     ranked.Task.UpdatedAt,
                     ranked.IsBlocked,
                     BlockedByUnfinishedTasks = false,
-                    ranked.Reason
+                    ranked.Reason,
+                    ranked.Readiness
                 })
                 .ToList();
 
@@ -582,6 +617,9 @@ public static class ApiEndpoints
             {
                 return Results.UnprocessableEntity(new { message = syncErr });
             }
+
+            if (!TryParseReadinessPolicy(dto.ReadinessPolicy, out var readinessPolicy, out var readinessErr))
+                return Results.UnprocessableEntity(new { message = readinessErr });
 
             if (dto.SyncIntervalHours is < 1 or > 168)
                 return Results.UnprocessableEntity(new { message = "SyncIntervalHours must be between 1 and 168." });
@@ -669,7 +707,8 @@ public static class ApiEndpoints
                 SyncAssigneeFilter = NormalizeOptionalString(dto.SyncAssigneeFilter),
                 TargetVelocityPointsPerDay = resolvedPostTv,
                 IncludeWeekendsInForecast = dto.IncludeWeekendsInForecast ?? false,
-                ExcludeUsHolidaysInForecast = dto.ExcludeUsHolidaysInForecast ?? true
+                ExcludeUsHolidaysInForecast = dto.ExcludeUsHolidaysInForecast ?? true,
+                ReadinessPolicy = readinessPolicy ?? ReadinessPolicy.Warn
             };
             OrganizationService.Apply(project, organizationTarget);
 
@@ -704,6 +743,7 @@ public static class ApiEndpoints
                 project.TargetVelocityPointsPerDay,
                 project.IncludeWeekendsInForecast,
                 project.ExcludeUsHolidaysInForecast,
+                ReadinessPolicy = project.ReadinessPolicy.ToString(),
                 project.CreatedAt,
                 project.UpdatedAt,
                 project.OrganizationId,
@@ -726,6 +766,9 @@ public static class ApiEndpoints
             {
                 return Results.UnprocessableEntity(new { message = syncErr });
             }
+
+            if (!TryParseReadinessPolicy(dto.ReadinessPolicy, out var parsedReadinessPolicy, out var readinessErr))
+                return Results.UnprocessableEntity(new { message = readinessErr });
 
             if (dto.SyncIntervalHours is < 1 or > 168)
                 return Results.UnprocessableEntity(new { message = "SyncIntervalHours must be between 1 and 168." });
@@ -890,6 +933,11 @@ public static class ApiEndpoints
                 project.ExcludeUsHolidaysInForecast = nextExHol;
                 changed = true;
             }
+            if (parsedReadinessPolicy.HasValue && project.ReadinessPolicy != parsedReadinessPolicy.Value)
+            {
+                project.ReadinessPolicy = parsedReadinessPolicy.Value;
+                changed = true;
+            }
             if (changed) project.UpdatedAt = DateTime.UtcNow;
 
             await db.SaveChangesWithAuditAsync(ct: ct);
@@ -922,6 +970,7 @@ public static class ApiEndpoints
                 project.TargetVelocityPointsPerDay,
                 project.IncludeWeekendsInForecast,
                 project.ExcludeUsHolidaysInForecast,
+                ReadinessPolicy = project.ReadinessPolicy.ToString(),
                 project.CreatedAt,
                 project.UpdatedAt,
                 project.OrganizationId,
@@ -1844,9 +1893,12 @@ public static class ApiEndpoints
             bool? blockers,
             bool? tasks,
             bool? plainSummaries,
+            bool? impact,
             bool? descriptions,
+            bool? plans,
             bool? subtasks,
             bool? criteria,
+            bool? readinessSummary,
             bool? systemMap,
             bool? mainDiagram,
             bool? dbMigration,
@@ -1893,9 +1945,12 @@ public static class ApiEndpoints
                 IncludeBlockersAndNext = blockers ?? true,
                 IncludeTaskTable = tasks ?? true,
                 IncludePlainSummaries = plainSummaries ?? true,
+                IncludeImpact = impact ?? true,
                 IncludeDescriptions = descriptions ?? isFullDetail,
+                IncludeImplementationPlans = plans ?? isFullDetail,
                 IncludeSubtasks = subtasks ?? isFullDetail,
                 IncludeAcceptanceCriteria = criteria ?? isFullDetail,
+                IncludeReadinessSummary = readinessSummary ?? true,
                 IncludeSystemMapping = systemMap ?? false,
                 IncludeMainDiagram = mainDiagram ?? true,
                 IncludeDbMigrationDiagram = dbMigration ?? true,
@@ -2861,8 +2916,11 @@ public static class ApiEndpoints
             AppDbContext db,
             CancellationToken ct) =>
         {
-            var projectExists = await db.Projects.AnyAsync(p => p.Id == projectId, ct);
-            if (!projectExists)
+            var project = await db.Projects.AsNoTracking()
+                .Where(p => p.Id == projectId)
+                .Select(p => new { p.Id, p.ReadinessPolicy })
+                .FirstOrDefaultAsync(ct);
+            if (project is null)
                 return Results.NotFound(new { message = $"Project {projectId} not found." });
 
             if (!TryParseTaskQueryFilter(http.Request.Query, fixedProjectId: projectId, out var filter, out var errorMessage))
@@ -2886,13 +2944,18 @@ public static class ApiEndpoints
                 || !string.IsNullOrWhiteSpace(filter.ExternalProvider)
                 || filter.ExternalNumber.HasValue
                 || !string.IsNullOrWhiteSpace(filter.ExternalRepo)
-                || !string.IsNullOrWhiteSpace(filter.Query);
+                || !string.IsNullOrWhiteSpace(filter.Query)
+                || filter.Ready.HasValue
+                || filter.Estimated.HasValue
+                || filter.PlanApproved.HasValue;
 
             IQueryable<TaskItem> query = db.Tasks
                 .Where(t => t.Feature.ProjectId == projectId)
                 .Include(t => t.Feature)
+                    .ThenInclude(f => f.Project)
                 .Include(t => t.Subtasks)
                 .Include(t => t.AcceptanceCriteria)
+                .Include(t => t.Comments)
                 .Include(t => t.Dependencies)
                     .ThenInclude(d => d.DependsOnTaskItem)
                 .Include(t => t.ExternalLinks)
@@ -2933,6 +2996,17 @@ public static class ApiEndpoints
             }
 
             var tasks = await query.ToListAsync(ct);
+            // Index the hierarchy once; rebuilding it for every listed task is O(N²) on large boards.
+            var hierarchyGraph = Services.TaskReadinessEvaluator.IndexProject(
+                await LoadProjectHierarchyTasksAsync(db, projectId, ct));
+            var readinessByTaskId = new Dictionary<int, Services.TaskReadinessResult>(tasks.Count);
+            foreach (var t in tasks)
+            {
+                readinessByTaskId[t.Id] = Services.TaskReadinessEvaluator.EvaluateInGraph(
+                    t,
+                    project.ReadinessPolicy,
+                    hierarchyGraph);
+            }
             var now = DateTime.UtcNow;
             var claimTtl = http.RequestServices.GetService<Services.ClaimTtlSetting>()?.Value ?? Services.ClaimPolicy.DefaultTtl;
 
@@ -2941,7 +3015,8 @@ public static class ApiEndpoints
                 tasks = tasks
                     .Where(t =>
                     {
-                        var projected = Services.TaskQueryService.ProjectTask(t, now, claimTtl, includeDescription: false);
+                        var projected = Services.TaskQueryService.ProjectTask(
+                            t, now, claimTtl, includeDescription: false, readinessByTaskId.GetValueOrDefault(t.Id));
                         return Services.TaskQueryService.MatchesPostFilters(projected, filter!, t.Description);
                     })
                     .ToList();
@@ -2972,6 +3047,11 @@ public static class ApiEndpoints
                     t.Name,
                     t.ExecutiveSummary,
                     t.Description,
+                    t.Impact,
+                    t.Plan,
+                    t.PlanUpdatedAt,
+                    t.PlanApprovedBy,
+                    t.PlanApprovedAt,
                     Status = t.Status.ToString(),
                     Priority = t.Priority.ToString(),
                     t.Assignee,
@@ -2983,6 +3063,8 @@ public static class ApiEndpoints
                     t.SortOrder,
                     t.CompletionOrder,
                     t.StoryPoints,
+                    t.SystemMapViewSlug,
+                    t.SystemMapNodeId,
                     t.CreatedAt,
                     t.UpdatedAt,
                     t.CompletedAt,
@@ -2990,16 +3072,20 @@ public static class ApiEndpoints
                     SubtaskDoneCount = t.Subtasks.Count(s => s.Completed),
                     AcceptanceCriteriaCount = t.AcceptanceCriteria.Count,
                     AcceptanceCriteriaDoneCount = t.AcceptanceCriteria.Count(c => c.Completed),
-                    ExternalLinks = MapExternalWorkItemLinks(t.ExternalLinks)
+                    ExternalLinks = MapExternalWorkItemLinks(t.ExternalLinks),
+                    Readiness = readinessByTaskId.GetValueOrDefault(t.Id)
                 };
             }));
         });
 
         // GET /api/projects/{projectId}/board — tasks grouped by status (for board view)
-        app.MapGet("/api/projects/{projectId:int}/board", async (int projectId, AppDbContext db) =>
+        app.MapGet("/api/projects/{projectId:int}/board", async (int projectId, AppDbContext db, CancellationToken ct) =>
         {
-            var projectExists = await db.Projects.AnyAsync(p => p.Id == projectId);
-            if (!projectExists)
+            var project = await db.Projects.AsNoTracking()
+                .Where(p => p.Id == projectId)
+                .Select(p => new { p.Id, p.Name, p.ReadinessPolicy })
+                .FirstOrDefaultAsync(ct);
+            if (project is null)
                 return Results.NotFound(new { message = $"Project {projectId} not found." });
 
             var tasks = await db.Tasks
@@ -3007,63 +3093,300 @@ public static class ApiEndpoints
                 .Include(t => t.Feature)
                 .Include(t => t.Subtasks)
                 .Include(t => t.AcceptanceCriteria)
+                .Include(t => t.Comments)
                 .Include(t => t.ExternalLinks)
                 .AsSplitQuery() // #157: avoid the tasks x subtasks x criteria cartesian blow-up
                 .AsNoTracking()
-                .ToListAsync();
+                .ToListAsync(ct);
             tasks = TaskOrdering.Order(tasks).ToList();
 
-            var board = Enum.GetValues<WorkStatus>()
-                .ToDictionary(
-                    status => status.ToString(),
-                    status => tasks
-                        .Where(t => t.Status == status)
-                        .Select(t => new
-                        {
-                            t.Id,
-                            t.FeatureId,
-                            t.ParentTaskId,
-                            FeatureName = t.Feature.Name,
-                            t.Name,
-                            t.ExecutiveSummary,
-                            t.Description,
-                            Status = t.Status.ToString(),
-                            Priority = t.Priority.ToString(),
-                            t.Assignee,
-                            t.ClaimedBy,
-                            t.ClaimedAt,
-                            t.SortOrder,
-                            t.CompletionOrder,
-                            t.StoryPoints,
-                            t.CreatedAt,
-                            t.UpdatedAt,
-                            t.CompletedAt,
-                            SubtaskCount = t.Subtasks.Count,
-                            SubtaskDoneCount = t.Subtasks.Count(s => s.Completed),
-                            AcceptanceCriteriaCount = t.AcceptanceCriteria.Count,
-                            AcceptanceCriteriaDoneCount = t.AcceptanceCriteria.Count(c => c.Completed),
-                            ExternalLinks = MapExternalWorkItemLinks(t.ExternalLinks)
-                        })
-                        .ToList()
-                );
+            var readinessByTaskId = Services.TaskReadinessEvaluator.EvaluateProject(project.ReadinessPolicy, tasks);
+            var board = new Dictionary<string, object?>(StringComparer.Ordinal);
+            foreach (var status in Enum.GetValues<WorkStatus>())
+            {
+                board[status.ToString()] = tasks
+                    .Where(t => t.Status == status)
+                    .Select(t => new
+                    {
+                        t.Id,
+                        t.FeatureId,
+                        t.ParentTaskId,
+                        FeatureName = t.Feature.Name,
+                        t.Name,
+                        t.ExecutiveSummary,
+                        t.Description,
+                        t.Impact,
+                        t.Plan,
+                        t.PlanUpdatedAt,
+                        t.PlanApprovedBy,
+                        t.PlanApprovedAt,
+                        Status = t.Status.ToString(),
+                        Priority = t.Priority.ToString(),
+                        t.Assignee,
+                        t.ClaimedBy,
+                        t.ClaimedAt,
+                        t.SortOrder,
+                        t.CompletionOrder,
+                        t.StoryPoints,
+                        t.SystemMapViewSlug,
+                        t.SystemMapNodeId,
+                        t.CreatedAt,
+                        t.UpdatedAt,
+                        t.CompletedAt,
+                        SubtaskCount = t.Subtasks.Count,
+                        SubtaskDoneCount = t.Subtasks.Count(s => s.Completed),
+                        AcceptanceCriteriaCount = t.AcceptanceCriteria.Count,
+                        AcceptanceCriteriaDoneCount = t.AcceptanceCriteria.Count(c => c.Completed),
+                        ExternalLinks = MapExternalWorkItemLinks(t.ExternalLinks),
+                        Readiness = readinessByTaskId.GetValueOrDefault(t.Id)
+                    })
+                    .ToList();
+            }
+            board["project"] = new
+            {
+                project.Id,
+                project.Name,
+                ReadinessPolicy = project.ReadinessPolicy.ToString()
+            };
 
             return Results.Ok(board);
         });
 
+        // GET /api/projects/{projectId}/system-map/tickets — linked Kanban tickets for System Map Studio popovers/inspector
+        app.MapGet("/api/projects/{projectId:int}/system-map/tickets", async (
+            int projectId,
+            string? view,
+            string? nodeId,
+            bool? includeDone,
+            string? taskIds,
+            AppDbContext db,
+            CancellationToken ct) =>
+        {
+            var project = await db.Projects
+                .AsNoTracking()
+                .Where(p => p.Id == projectId)
+                .Select(p => new { p.Id, p.Name, p.SystemMapSlug })
+                .FirstOrDefaultAsync(ct);
+            if (project is null)
+                return Results.NotFound(new { message = $"Project {projectId} not found." });
+
+            var explicitIds = new HashSet<int>();
+            if (!string.IsNullOrWhiteSpace(taskIds))
+            {
+                foreach (var token in taskIds.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    if (!int.TryParse(token, out var parsedId) || parsedId <= 0)
+                        return Results.BadRequest(new { message = "taskIds must be comma-separated positive integers." });
+                    explicitIds.Add(parsedId);
+                }
+            }
+
+            var includeCompleted = includeDone ?? true;
+            var trimmedView = string.IsNullOrWhiteSpace(view) ? null : view.Trim();
+            var trimmedNodeId = string.IsNullOrWhiteSpace(nodeId) ? null : nodeId.Trim();
+
+            var query = db.Tasks
+                .AsNoTracking()
+                .Where(t => t.Feature.ProjectId == projectId);
+
+            if (!includeCompleted)
+                query = query.Where(t => t.Status != WorkStatus.Done);
+
+            if (trimmedNodeId is not null && explicitIds.Count > 0)
+            {
+                query = query.Where(t =>
+                    (t.SystemMapNodeId == trimmedNodeId
+                        && (trimmedView == null || t.SystemMapViewSlug == trimmedView || t.SystemMapViewSlug == null))
+                    || explicitIds.Contains(t.Id));
+            }
+            else if (trimmedNodeId is not null)
+            {
+                query = query.Where(t =>
+                    t.SystemMapNodeId == trimmedNodeId
+                    && (trimmedView == null || t.SystemMapViewSlug == trimmedView || t.SystemMapViewSlug == null));
+            }
+            else if (explicitIds.Count > 0)
+            {
+                query = query.Where(t => explicitIds.Contains(t.Id));
+            }
+            else
+            {
+                query = query.Where(t =>
+                    t.SystemMapNodeId != null
+                    && (trimmedView == null || t.SystemMapViewSlug == trimmedView || t.SystemMapViewSlug == null));
+            }
+
+            var rows = await query
+                .Select(t => new
+                {
+                    t.Id,
+                    t.Name,
+                    t.Status,
+                    t.Priority,
+                    t.Assignee,
+                    t.ClaimedBy,
+                    t.FeatureId,
+                    FeatureName = t.Feature.Name,
+                    t.SystemMapViewSlug,
+                    t.SystemMapNodeId,
+                    t.UpdatedAt
+                })
+                .ToListAsync(ct);
+
+            var tickets = rows
+                .OrderBy(t => t.Status == WorkStatus.Done ? 1 : 0)
+                .ThenByDescending(t => t.Priority)
+                .ThenBy(t => t.Id)
+                .Select(t => new
+                {
+                    t.Id,
+                    t.Name,
+                    Status = t.Status.ToString(),
+                    Priority = t.Priority.ToString(),
+                    t.Assignee,
+                    t.ClaimedBy,
+                    t.FeatureId,
+                    t.FeatureName,
+                    t.SystemMapViewSlug,
+                    t.SystemMapNodeId,
+                    t.UpdatedAt,
+                    Url = $"/project/{projectId}?task={t.Id}"
+                })
+                .ToList();
+
+            return Results.Ok(new
+            {
+                ProjectId = project.Id,
+                ProjectName = project.Name,
+                project.SystemMapSlug,
+                Count = tickets.Count,
+                Tickets = tickets
+            });
+        });
+
+        // GET /api/projects/{projectId}/system-map/summary — per-node ticket counts & sample tickets for Studio badges
+        app.MapGet("/api/projects/{projectId:int}/system-map/summary", async (
+            int projectId,
+            string? view,
+            bool? includeDone,
+            AppDbContext db,
+            CancellationToken ct) =>
+        {
+            var project = await db.Projects
+                .AsNoTracking()
+                .Where(p => p.Id == projectId)
+                .Select(p => new { p.Id, p.Name, p.SystemMapSlug })
+                .FirstOrDefaultAsync(ct);
+            if (project is null)
+                return Results.NotFound(new { message = $"Project {projectId} not found." });
+
+            var includeCompleted = includeDone ?? true;
+            var trimmedView = string.IsNullOrWhiteSpace(view) ? null : view.Trim();
+
+            var query = db.Tasks
+                .AsNoTracking()
+                .Where(t => t.Feature.ProjectId == projectId && t.SystemMapNodeId != null);
+
+            if (!includeCompleted)
+                query = query.Where(t => t.Status != WorkStatus.Done);
+            if (trimmedView is not null)
+                query = query.Where(t => t.SystemMapViewSlug == trimmedView || t.SystemMapViewSlug == null);
+
+            var rows = await query
+                .Select(t => new
+                {
+                    t.Id,
+                    t.Name,
+                    t.Status,
+                    t.Priority,
+                    t.Assignee,
+                    t.ClaimedBy,
+                    t.FeatureId,
+                    FeatureName = t.Feature.Name,
+                    t.SystemMapViewSlug,
+                    t.SystemMapNodeId,
+                    t.UpdatedAt,
+                    IsBlocked = t.Status != WorkStatus.Done
+                        && t.Dependencies.Any(d => d.DependsOnTaskItem != null && d.DependsOnTaskItem.Status != WorkStatus.Done)
+                })
+                .ToListAsync(ct);
+
+            var nodes = rows
+                .GroupBy(
+                    r => (ViewSlug: r.SystemMapViewSlug ?? trimmedView ?? string.Empty, NodeId: r.SystemMapNodeId!),
+                    (key, group) =>
+                    {
+                        var ordered = group
+                            .OrderBy(t => t.Status == WorkStatus.Done ? 1 : 0)
+                            .ThenByDescending(t => t.Priority)
+                            .ThenBy(t => t.Id)
+                            .ToList();
+
+                        return new
+                        {
+                            key.ViewSlug,
+                            key.NodeId,
+                            TotalCount = ordered.Count,
+                            OpenCount = ordered.Count(t => t.Status is WorkStatus.Backlog or WorkStatus.Todo),
+                            InProgressCount = ordered.Count(t => t.Status is WorkStatus.InProgress or WorkStatus.Review),
+                            BlockedCount = ordered.Count(t => t.IsBlocked),
+                            DoneCount = ordered.Count(t => t.Status == WorkStatus.Done),
+                            SampleTickets = ordered.Take(5).Select(t => new
+                            {
+                                t.Id,
+                                t.Name,
+                                Status = t.Status.ToString(),
+                                Priority = t.Priority.ToString(),
+                                t.Assignee,
+                                t.ClaimedBy,
+                                t.FeatureId,
+                                t.FeatureName,
+                                t.SystemMapViewSlug,
+                                t.SystemMapNodeId,
+                                t.UpdatedAt,
+                                Url = $"/project/{projectId}?task={t.Id}"
+                            }).ToList()
+                        };
+                    })
+                .OrderBy(n => n.ViewSlug, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(n => n.NodeId, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            return Results.Ok(new
+            {
+                ProjectId = project.Id,
+                ProjectName = project.Name,
+                project.SystemMapSlug,
+                TotalLinkedTasks = rows.Count,
+                Nodes = nodes
+            });
+        });
+
         // GET /api/tasks/{id} — get one with subtasks
-        app.MapGet("/api/tasks/{id:int}", async (int id, AppDbContext db) =>
+        app.MapGet("/api/tasks/{id:int}", async (int id, AppDbContext db, CancellationToken ct) =>
         {
             var task = await db.Tasks
                 .Include(t => t.Feature)
+                    .ThenInclude(f => f.Project)
                 .Include(t => t.Subtasks.OrderBy(s => s.SortOrder))
                 .Include(t => t.AcceptanceCriteria.OrderBy(c => c.SortOrder).ThenBy(c => c.Id))
+                .Include(t => t.Comments)
                 .Include(t => t.ExternalLinks)
                 .AsSplitQuery()
                 .AsNoTracking()
-                .FirstOrDefaultAsync(t => t.Id == id);
+                .FirstOrDefaultAsync(t => t.Id == id, ct);
 
             if (task is null)
                 return Results.NotFound(new { message = $"Task {id} not found." });
+
+            var projectTasks = await LoadProjectHierarchyTasksAsync(db, task.Feature.ProjectId, ct);
+            var readiness = Services.TaskReadinessEvaluator.Evaluate(
+                task,
+                task.Feature.Project.ReadinessPolicy,
+                projectTasks,
+                task.AcceptanceCriteria,
+                task.Comments);
+            var numberedCriteria = Services.TaskReadinessEvaluator.NumberCriteria(task.AcceptanceCriteria);
 
             return Results.Ok(new
             {
@@ -3074,6 +3397,11 @@ public static class ApiEndpoints
                 task.Name,
                 task.ExecutiveSummary,
                 task.Description,
+                task.Impact,
+                task.Plan,
+                task.PlanUpdatedAt,
+                task.PlanApprovedBy,
+                task.PlanApprovedAt,
                 Status = task.Status.ToString(),
                 Priority = task.Priority.ToString(),
                 task.Assignee,
@@ -3082,9 +3410,12 @@ public static class ApiEndpoints
                 task.SortOrder,
                 task.CompletionOrder,
                 task.StoryPoints,
+                task.SystemMapViewSlug,
+                task.SystemMapNodeId,
                 task.CreatedAt,
                 task.UpdatedAt,
                 task.CompletedAt,
+                Readiness = readiness,
                 ExternalLinks = MapExternalWorkItemLinks(task.ExternalLinks),
                 Subtasks = task.Subtasks.Select(s => new
                 {
@@ -3095,14 +3426,16 @@ public static class ApiEndpoints
                     s.SortOrder,
                     s.CreatedAt
                 }),
-                AcceptanceCriteria = task.AcceptanceCriteria.Select(c => new
+                AcceptanceCriteria = numberedCriteria.Select(n => new
                 {
-                    c.Id,
-                    c.Text,
-                    c.Completed,
-                    c.SortOrder,
-                    c.CreatedAt,
-                    c.UpdatedAt
+                    n.Criterion.Id,
+                    n.Code,
+                    n.Criterion.Text,
+                    n.Criterion.Completed,
+                    n.Criterion.SortOrder,
+                    n.Criterion.PlanReference,
+                    n.Criterion.CreatedAt,
+                    n.Criterion.UpdatedAt
                 })
             });
         });
@@ -3111,20 +3444,29 @@ public static class ApiEndpoints
         // breadcrumb + criteria + recursive subtasks + resolved dependencies + recent comments
         // + related requirements + recent activity. Designed so an agent claiming a task can
         // act with full context in one round-trip.
-        app.MapGet("/api/tasks/{id:int}/context", async (int id, AppDbContext db) =>
+        app.MapGet("/api/tasks/{id:int}/context", async (int id, AppDbContext db, CancellationToken ct) =>
         {
             var task = await db.Tasks
                 .Include(t => t.Feature).ThenInclude(f => f.Project)
                 .Include(t => t.AcceptanceCriteria.OrderBy(c => c.SortOrder).ThenBy(c => c.Id))
                 .Include(t => t.Subtasks.OrderBy(s => s.SortOrder).ThenBy(s => s.Id))
+                .Include(t => t.Comments)
                 .Include(t => t.ExternalLinks)
                 .AsSplitQuery()
                 .AsNoTracking()
-                .FirstOrDefaultAsync(t => t.Id == id);
+                .FirstOrDefaultAsync(t => t.Id == id, ct);
             if (task is null)
                 return Results.NotFound(new { message = $"Task {id} not found." });
 
             var projectId = task.Feature.ProjectId;
+            var projectTasks = await LoadProjectHierarchyTasksAsync(db, projectId, ct);
+            var readiness = Services.TaskReadinessEvaluator.Evaluate(
+                task,
+                task.Feature.Project.ReadinessPolicy,
+                projectTasks,
+                task.AcceptanceCriteria,
+                task.Comments);
+            var numberedCriteria = Services.TaskReadinessEvaluator.NumberCriteria(task.AcceptanceCriteria);
 
             // Recursive subtask materialisation. Pre-build a parent→children index so the
             // tree walk is O(n) instead of the previous O(n²) Where-scan-per-node.
@@ -3254,6 +3596,11 @@ public static class ApiEndpoints
                     task.Name,
                     task.ExecutiveSummary,
                     task.Description,
+                    task.Impact,
+                    task.Plan,
+                    task.PlanUpdatedAt,
+                    task.PlanApprovedBy,
+                    task.PlanApprovedAt,
                     Status = task.Status.ToString(),
                     Priority = task.Priority.ToString(),
                     task.Assignee,
@@ -3262,6 +3609,8 @@ public static class ApiEndpoints
                     task.SortOrder,
                     task.CompletionOrder,
                     task.StoryPoints,
+                    task.SystemMapViewSlug,
+                    task.SystemMapNodeId,
                     task.CreatedAt,
                     task.UpdatedAt,
                     task.CompletedAt,
@@ -3274,14 +3623,17 @@ public static class ApiEndpoints
                     ProjectId = projectId,
                     ProjectName = task.Feature.Project.Name
                 },
-                AcceptanceCriteria = task.AcceptanceCriteria.Select(c => new
+                Readiness = readiness,
+                AcceptanceCriteria = numberedCriteria.Select(n => new
                 {
-                    c.Id,
-                    c.Text,
-                    c.Completed,
-                    c.SortOrder,
-                    c.CreatedAt,
-                    c.UpdatedAt
+                    n.Criterion.Id,
+                    n.Code,
+                    n.Criterion.Text,
+                    n.Criterion.Completed,
+                    n.Criterion.SortOrder,
+                    n.Criterion.PlanReference,
+                    n.Criterion.CreatedAt,
+                    n.Criterion.UpdatedAt
                 }),
                 Subtasks = subtaskTree,
                 Dependencies = dependencies,
@@ -3343,7 +3695,12 @@ public static class ApiEndpoints
                     ParentTaskId: dto.ParentTaskId,
                     StoryPoints: dto.StoryPoints,
                     CompletedAt: dto.CompletedAt,
-                    ExecutiveSummary: dto.ExecutiveSummary);
+                    ExecutiveSummary: dto.ExecutiveSummary,
+                    Impact: dto.Impact,
+                    Plan: dto.Plan,
+                    OverrideReason: dto.OverrideReason,
+                    SystemMapViewSlug: dto.SystemMapViewSlug,
+                    SystemMapNodeId: dto.SystemMapNodeId);
                 var task = await taskSvc.CreateAsync(create, dto.Actor, ct);
 
                 return Results.Created($"/api/tasks/{task.Id}", new
@@ -3354,6 +3711,11 @@ public static class ApiEndpoints
                     task.Name,
                     task.ExecutiveSummary,
                     task.Description,
+                    task.Impact,
+                    task.Plan,
+                    task.PlanUpdatedAt,
+                    task.PlanApprovedBy,
+                    task.PlanApprovedAt,
                     Status = task.Status.ToString(),
                     Priority = task.Priority.ToString(),
                     task.Assignee,
@@ -3362,6 +3724,8 @@ public static class ApiEndpoints
                     task.SortOrder,
                     task.CompletionOrder,
                     task.StoryPoints,
+                    task.SystemMapViewSlug,
+                    task.SystemMapNodeId,
                     task.CreatedAt,
                     task.UpdatedAt,
                     task.CompletedAt
@@ -3370,6 +3734,10 @@ public static class ApiEndpoints
             catch (Services.FeatureNotFoundException)
             {
                 return Results.NotFound(new { message = $"Feature {featureId} not found." });
+            }
+            catch (Services.DefinitionOfReadyNotMetException ex)
+            {
+                return MapDefinitionOfReadyNotMet(ex);
             }
             catch (Services.ValidationException ex)
             {
@@ -3431,7 +3799,12 @@ public static class ApiEndpoints
                     CompletionOrder: dto.CompletionOrder,
                     ParentTaskId: parentTaskId,
                     StoryPoints: dto.StoryPoints,
-                    ExecutiveSummary: dto.ExecutiveSummary), dto.Actor, ct);
+                    ExecutiveSummary: dto.ExecutiveSummary,
+                    Impact: dto.Impact,
+                    Plan: dto.Plan,
+                    OverrideReason: dto.OverrideReason,
+                    SystemMapViewSlug: dto.SystemMapViewSlug,
+                    SystemMapNodeId: dto.SystemMapNodeId), dto.Actor, ct);
 
                 return Results.Created($"/api/tasks/{task.Id}", new
                 {
@@ -3441,6 +3814,11 @@ public static class ApiEndpoints
                     task.Name,
                     task.ExecutiveSummary,
                     task.Description,
+                    task.Impact,
+                    task.Plan,
+                    task.PlanUpdatedAt,
+                    task.PlanApprovedBy,
+                    task.PlanApprovedAt,
                     Status = task.Status.ToString(),
                     Priority = task.Priority.ToString(),
                     task.Assignee,
@@ -3449,10 +3827,16 @@ public static class ApiEndpoints
                     task.SortOrder,
                     task.CompletionOrder,
                     task.StoryPoints,
+                    task.SystemMapViewSlug,
+                    task.SystemMapNodeId,
                     task.CreatedAt,
                     task.UpdatedAt,
                     task.CompletedAt
                 });
+            }
+            catch (Services.DefinitionOfReadyNotMetException ex)
+            {
+                return MapDefinitionOfReadyNotMet(ex);
             }
             catch (Services.ValidationException ex)
             {
@@ -3564,7 +3948,15 @@ public static class ApiEndpoints
                     ClearStoryPoints: dto.ClearStoryPoints,
                     CompletedAt: dto.CompletedAt,
                     ExecutiveSummary: dto.ExecutiveSummary,
-                    ClearExecutiveSummary: dto.ClearExecutiveSummary);
+                    ClearExecutiveSummary: dto.ClearExecutiveSummary,
+                    Impact: dto.Impact,
+                    ClearImpact: dto.ClearImpact,
+                    Plan: dto.Plan,
+                    ClearPlan: dto.ClearPlan,
+                    OverrideReason: dto.OverrideReason,
+                    SystemMapViewSlug: dto.SystemMapViewSlug,
+                    SystemMapNodeId: dto.SystemMapNodeId,
+                    ClearSystemMapLink: dto.ClearSystemMapLink);
                 var task = await taskSvc.UpdateAsync(id, update, dto.Actor, ct);
 
                 return Results.Ok(new
@@ -3575,6 +3967,11 @@ public static class ApiEndpoints
                     task.Name,
                     task.ExecutiveSummary,
                     task.Description,
+                    task.Impact,
+                    task.Plan,
+                    task.PlanUpdatedAt,
+                    task.PlanApprovedBy,
+                    task.PlanApprovedAt,
                     Status = task.Status.ToString(),
                     Priority = task.Priority.ToString(),
                     task.Assignee,
@@ -3583,6 +3980,8 @@ public static class ApiEndpoints
                     task.SortOrder,
                     task.CompletionOrder,
                     task.StoryPoints,
+                    task.SystemMapViewSlug,
+                    task.SystemMapNodeId,
                     task.CreatedAt,
                     task.UpdatedAt,
                     task.CompletedAt
@@ -3595,6 +3994,10 @@ public static class ApiEndpoints
             catch (Services.ValidationException ex)
             {
                 return Results.UnprocessableEntity(new { message = ex.Message });
+            }
+            catch (Services.DefinitionOfReadyNotMetException ex)
+            {
+                return MapDefinitionOfReadyNotMet(ex);
             }
             catch (Services.DefinitionOfDoneNotMetException ex)
             {
@@ -3621,6 +4024,70 @@ public static class ApiEndpoints
                 return await taskSvc.UpdateDescriptionIfCurrentAsync(id, dto.ExpectedSha256, dto.Description, dto.Actor, ct)
                     ? Results.NoContent()
                     : Results.Conflict(new { message = "The task description changed. Read the current description before retrying." });
+            }
+            catch (Services.TaskNotFoundException)
+            {
+                return Results.NotFound(new { message = $"Task {id} not found." });
+            }
+            catch (Services.ValidationException ex)
+            {
+                return Results.UnprocessableEntity(new { message = ex.Message });
+            }
+        });
+
+        app.MapPatch("/api/tasks/{id:int}/impact", async (int id, TaskImpactUpdateDto dto,
+            Services.ITaskService taskSvc, CancellationToken ct) =>
+        {
+            try
+            {
+                return await taskSvc.UpdateImpactIfCurrentAsync(id, dto.ExpectedSha256, dto.Impact, dto.Actor, ct)
+                    ? Results.NoContent()
+                    : Results.Conflict(new { message = "The task impact changed. Read the current impact before retrying." });
+            }
+            catch (Services.TaskNotFoundException)
+            {
+                return Results.NotFound(new { message = $"Task {id} not found." });
+            }
+            catch (Services.ValidationException ex)
+            {
+                return Results.UnprocessableEntity(new { message = ex.Message });
+            }
+        });
+
+        app.MapPatch("/api/tasks/{id:int}/plan", async (int id, TaskPlanUpdateDto dto,
+            Services.ITaskService taskSvc, CancellationToken ct) =>
+        {
+            try
+            {
+                return await taskSvc.UpdatePlanIfCurrentAsync(id, dto.ExpectedSha256, dto.Plan, dto.Actor, ct)
+                    ? Results.NoContent()
+                    : Results.Conflict(new { message = "The task plan changed. Read the current plan before retrying." });
+            }
+            catch (Services.TaskNotFoundException)
+            {
+                return Results.NotFound(new { message = $"Task {id} not found." });
+            }
+            catch (Services.ValidationException ex)
+            {
+                return Results.UnprocessableEntity(new { message = ex.Message });
+            }
+        });
+
+        app.MapPost("/api/tasks/{id:int}/plan/approve", async (int id, ApprovePlanDto? dto,
+            AppDbContext db, Services.ITaskService taskSvc, CancellationToken ct) =>
+        {
+            try
+            {
+                var task = await taskSvc.ApprovePlanAsync(id, dto?.Actor, ct);
+                var readiness = await BuildTaskReadinessAsync(db, id, ct);
+                return Results.Ok(new
+                {
+                    id = task.Id,
+                    planUpdatedAt = task.PlanUpdatedAt,
+                    planApprovedBy = task.PlanApprovedBy,
+                    planApprovedAt = task.PlanApprovedAt,
+                    readiness
+                });
             }
             catch (Services.TaskNotFoundException)
             {
@@ -3683,12 +4150,16 @@ public static class ApiEndpoints
             try
             {
                 var updated = await taskSvc.AssignAsync(
-                    id, dto.Assignee, dto.Actor, dto.Claim, dto.StartWork, ct);
+                    id, dto.Assignee, dto.Actor, dto.Claim, dto.StartWork, dto.OverrideReason, ct);
                 return Results.Ok(MapTaskAssignmentState(updated, claimTtl));
             }
             catch (Services.TaskNotFoundException)
             {
                 return Results.NotFound(new { message = $"Task {id} not found." });
+            }
+            catch (Services.DefinitionOfReadyNotMetException ex)
+            {
+                return MapDefinitionOfReadyNotMet(ex);
             }
             catch (Services.ValidationException ex)
             {
@@ -3810,6 +4281,10 @@ public static class ApiEndpoints
             catch (Services.TaskNotFoundException)
             {
                 return Results.NotFound(new { message = $"Task {id} not found." });
+            }
+            catch (Services.DefinitionOfReadyNotMetException ex)
+            {
+                return MapDefinitionOfReadyNotMet(ex);
             }
             catch (Services.DefinitionOfDoneNotMetException ex)
             {
@@ -4499,61 +4974,53 @@ public static class ApiEndpoints
     private static void MapAcceptanceCriterionEndpoints(this WebApplication app)
     {
         // GET /api/tasks/{taskId}/acceptance-criteria — list acceptance criteria for a task
-        app.MapGet("/api/tasks/{taskId:int}/acceptance-criteria", async (int taskId, AppDbContext db) =>
+        app.MapGet("/api/tasks/{taskId:int}/acceptance-criteria", async (int taskId, AppDbContext db, CancellationToken ct) =>
         {
-            var taskExists = await db.Tasks.AnyAsync(t => t.Id == taskId);
+            var taskExists = await db.Tasks.AnyAsync(t => t.Id == taskId, ct);
             if (!taskExists)
                 return Results.NotFound(new { message = $"Task {taskId} not found." });
 
             var criteria = await db.AcceptanceCriteria
                 .Where(c => c.TaskItemId == taskId)
                 .AsNoTracking()
-                // ThenBy(Id) matches get_task, the MCP list tool, and the task-detail panel.
-                // Without it this endpoint alone was non-deterministic for tied SortOrders — and
-                // ties are reachable: the panel appends with SortOrder = Count, which duplicates
-                // after any delete, and every surface accepts an explicit duplicate rank. Two
-                // surfaces returning different orders for the same task is the drift this fixes.
                 .OrderBy(c => c.SortOrder).ThenBy(c => c.Id)
-                .ToListAsync();
+                .ToListAsync(ct);
 
-            return Results.Ok(criteria.Select(MapAcceptanceCriterion));
+            var numbered = Services.TaskReadinessEvaluator.NumberCriteria(criteria);
+            return Results.Ok(numbered.Select(n => MapAcceptanceCriterion(n.Criterion, n.Code)));
         });
 
-        // POST /api/tasks/{taskId}/acceptance-criteria — create
-        app.MapPost("/api/tasks/{taskId:int}/acceptance-criteria", async (int taskId, AcceptanceCriterionDto dto, AppDbContext db, CancellationToken ct) =>
+        // POST /api/tasks/{taskId}/acceptance-criteria — create via ITaskService
+        app.MapPost("/api/tasks/{taskId:int}/acceptance-criteria", async (
+            int taskId,
+            AcceptanceCriterionDto dto,
+            HttpContext http,
+            AppDbContext db,
+            Services.ITaskService taskSvc,
+            CancellationToken ct) =>
         {
-            var taskExists = await db.Tasks.AnyAsync(t => t.Id == taskId, ct);
-            if (!taskExists)
+            var actor = ResolveApiActor(http, dto.Actor);
+            try
+            {
+                var criterion = await taskSvc.AddAcceptanceCriterionAsync(
+                    taskId,
+                    dto.Text ?? string.Empty,
+                    dto.SortOrder,
+                    dto.Completed ?? false,
+                    dto.PlanReference,
+                    actor,
+                    ct);
+                var code = await ResolveCriterionCodeAsync(db, criterion.TaskItemId, criterion.Id, ct);
+                return Results.Created($"/api/acceptance-criteria/{criterion.Id}", MapAcceptanceCriterion(criterion, code));
+            }
+            catch (Services.TaskNotFoundException)
+            {
                 return Results.NotFound(new { message = $"Task {taskId} not found." });
-
-            if (string.IsNullOrWhiteSpace(dto.Text))
-                return Results.UnprocessableEntity(new { message = "Text is required." });
-
-            var maxSort = await db.AcceptanceCriteria
-                .Where(c => c.TaskItemId == taskId)
-                .MaxAsync(c => (int?)c.SortOrder, ct) ?? -1;
-
-            var criterion = new AcceptanceCriterion
+            }
+            catch (Services.ValidationException ex)
             {
-                TaskItemId = taskId,
-                Text = dto.Text.Trim(),
-                Completed = dto.Completed ?? false,
-                SortOrder = dto.SortOrder ?? maxSort + 1
-            };
-
-            db.AcceptanceCriteria.Add(criterion);
-            await db.SaveChangesWithAuditAsync(ct: ct);
-
-            return Results.Created($"/api/acceptance-criteria/{criterion.Id}", new
-            {
-                criterion.Id,
-                criterion.TaskItemId,
-                criterion.Text,
-                criterion.Completed,
-                criterion.SortOrder,
-                criterion.CreatedAt,
-                criterion.UpdatedAt
-            });
+                return Results.UnprocessableEntity(new { message = ex.Message });
+            }
         });
 
         // GET /api/acceptance-criteria/{id} — get by ID
@@ -4563,50 +5030,66 @@ public static class ApiEndpoints
             if (criterion is null)
                 return Results.NotFound(new { message = $"Acceptance criterion {id} not found." });
 
-            return Results.Ok(MapAcceptanceCriterion(criterion));
+            var code = await ResolveCriterionCodeAsync(db, criterion.TaskItemId, criterion.Id, ct);
+            return Results.Ok(MapAcceptanceCriterion(criterion, code));
         });
 
-        // PUT /api/acceptance-criteria/{id} — update
-        app.MapPut("/api/acceptance-criteria/{id:int}", async (int id, AcceptanceCriterionDto dto, AppDbContext db, CancellationToken ct) =>
+        // PUT /api/acceptance-criteria/{id} — update via ITaskService (preserves empty-payload no-op and "" -> 422)
+        app.MapPut("/api/acceptance-criteria/{id:int}", async (
+            int id,
+            AcceptanceCriterionDto dto,
+            HttpContext http,
+            AppDbContext db,
+            Services.ITaskService taskSvc,
+            CancellationToken ct) =>
         {
-            var criterion = await db.AcceptanceCriteria.FindAsync([id], ct);
-            if (criterion is null)
-                return Results.NotFound(new { message = $"Acceptance criterion {id} not found." });
-
-            if (dto.Text is not null)
+            var actor = ResolveApiActor(http, dto.Actor);
+            try
             {
-                if (string.IsNullOrWhiteSpace(dto.Text))
-                    return Results.UnprocessableEntity(new { message = "Text cannot be empty." });
-                criterion.Text = dto.Text.Trim();
+                var criterion = await taskSvc.UpdateAcceptanceCriterionAsync(
+                    taskId: 0,
+                    criterionId: id,
+                    text: dto.Text,
+                    completed: dto.Completed,
+                    sortOrder: dto.SortOrder,
+                    planReference: dto.PlanReference,
+                    clearPlanReference: dto.ClearPlanReference,
+                    actor: actor,
+                    ct: ct);
+                var code = await ResolveCriterionCodeAsync(db, criterion.TaskItemId, criterion.Id, ct);
+                return Results.Ok(MapAcceptanceCriterion(criterion, code));
             }
-            if (dto.Completed.HasValue) criterion.Completed = dto.Completed.Value;
-            if (dto.SortOrder.HasValue) criterion.SortOrder = dto.SortOrder.Value;
-            criterion.UpdatedAt = DateTime.UtcNow;
-
-            await db.SaveChangesWithAuditAsync(ct: ct);
-
-            return Results.Ok(new
+            catch (Services.AcceptanceCriterionNotFoundException)
             {
-                criterion.Id,
-                criterion.TaskItemId,
-                criterion.Text,
-                criterion.Completed,
-                criterion.SortOrder,
-                criterion.CreatedAt,
-                criterion.UpdatedAt
-            });
+                return Results.NotFound(new { message = $"Acceptance criterion {id} not found." });
+            }
+            catch (Services.ValidationException ex)
+            {
+                return Results.UnprocessableEntity(new { message = ex.Message });
+            }
         });
 
-        // DELETE /api/acceptance-criteria/{id} — delete
-        app.MapDelete("/api/acceptance-criteria/{id:int}", async (int id, AppDbContext db, CancellationToken ct) =>
+        // DELETE /api/acceptance-criteria/{id} — delete via ITaskService
+        app.MapDelete("/api/acceptance-criteria/{id:int}", async (
+            int id,
+            string? actor,
+            HttpContext http,
+            Services.ITaskService taskSvc,
+            CancellationToken ct) =>
         {
-            var criterion = await db.AcceptanceCriteria.FindAsync([id], ct);
-            if (criterion is null)
+            try
+            {
+                await taskSvc.DeleteAcceptanceCriterionAsync(
+                    taskId: 0,
+                    criterionId: id,
+                    actor: ResolveApiActor(http, actor),
+                    ct: ct);
+                return Results.NoContent();
+            }
+            catch (Services.AcceptanceCriterionNotFoundException)
+            {
                 return Results.NotFound(new { message = $"Acceptance criterion {id} not found." });
-
-            db.AcceptanceCriteria.Remove(criterion);
-            await db.SaveChangesWithAuditAsync(ct: ct);
-            return Results.NoContent();
+            }
         });
     }
 
@@ -5229,7 +5712,7 @@ public static class ApiEndpoints
             priority = parsed;
         }
         return new(new Services.TaskCreate(featureId, dto.Name!, dto.Description, status,
-            priority, dto.Assignee, dto.SortOrder), dto.RepositoryExternalId!, dto.RepositoryOwner!,
+            priority, dto.Assignee, dto.SortOrder, OverrideReason: dto.OverrideReason), dto.RepositoryExternalId!, dto.RepositoryOwner!,
             dto.RepositoryName!, dto.ExternalNodeId!, dto.ExternalNumber!.Value, dto.Url!);
     }
 
@@ -5262,6 +5745,11 @@ public static class ApiEndpoints
         catch (Services.ExternalWorkItemConflictException ex)
         {
             return MapExternalWorkItemConflict(ex);
+        }
+        catch (Services.DefinitionOfReadyNotMetException ex)
+        {
+            // Projecting straight into InProgress under an enforced ReadinessPolicy.
+            return MapDefinitionOfReadyNotMet(ex);
         }
         catch (Services.ValidationException ex)
         {
@@ -5458,13 +5946,15 @@ public static class ApiEndpoints
         subtask.CreatedAt
     };
 
-    private static object MapAcceptanceCriterion(AcceptanceCriterion criterion) => new
+    private static object MapAcceptanceCriterion(AcceptanceCriterion criterion, string? code = null) => new
     {
         criterion.Id,
         criterion.TaskItemId,
+        Code = code,
         criterion.Text,
         criterion.Completed,
         criterion.SortOrder,
+        criterion.PlanReference,
         criterion.CreatedAt,
         criterion.UpdatedAt
     };
@@ -5651,7 +6141,10 @@ public static class ApiEndpoints
             || !TryParseOptionalBool(query, "excludeDone", out var excludeDone, out errorMessage)
             || !TryParseOptionalBool(query, "isBlocked", out var isBlocked, out errorMessage)
             || !TryParseOptionalBool(query, "hasExternalLink", out var hasExternalLink, out errorMessage)
-            || !TryParseOptionalBool(query, "includeDescription", out var includeDescription, out errorMessage))
+            || !TryParseOptionalBool(query, "includeDescription", out var includeDescription, out errorMessage)
+            || !TryParseOptionalBool(query, "ready", out var ready, out errorMessage)
+            || !TryParseOptionalBool(query, "estimated", out var estimated, out errorMessage)
+            || !TryParseOptionalBool(query, "planApproved", out var planApproved, out errorMessage))
             return false;
 
         if (!TryParseEnumList<WorkStatus>(query, "status", out var statuses, out errorMessage))
@@ -5693,7 +6186,10 @@ public static class ApiEndpoints
             SortBy: NormalizeOptionalString(query["sortBy"].FirstOrDefault()),
             SortDir: NormalizeOptionalString(query["sortDir"].FirstOrDefault()),
             Limit: limit ?? Services.TaskQueryService.DefaultLimit,
-            Offset: offset ?? 0);
+            Offset: offset ?? 0,
+            Ready: ready,
+            Estimated: estimated,
+            PlanApproved: planApproved);
 
         return true;
     }
@@ -6032,6 +6528,90 @@ public static class ApiEndpoints
         });
         await db.SaveChangesWithAuditAsync(actor, ct);
     }
+
+    private static IResult MapDefinitionOfReadyNotMet(Services.DefinitionOfReadyNotMetException ex) =>
+        Results.UnprocessableEntity(new
+        {
+            message = ex.Message,
+            taskId = ex.TaskId,
+            policy = ex.Policy.ToString(),
+            unmetCount = ex.UnmetCount,
+            missing = ex.Missing,
+            readiness = ex.Readiness
+        });
+
+    private static bool TryParseReadinessPolicy(string? value, out ReadinessPolicy? parsed, out string? error)
+    {
+        parsed = null;
+        error = null;
+        if (value is null)
+            return true;
+
+        var trimmed = value.Trim();
+        if (trimmed.Length == 0
+            || !Enum.TryParse<ReadinessPolicy>(trimmed, ignoreCase: true, out var enumValue)
+            || !Enum.IsDefined(enumValue))
+        {
+            error = $"Invalid ReadinessPolicy '{value}'. Expected Off, Warn, Enforce, or EnforceWithApproval.";
+            return false;
+        }
+
+        parsed = enumValue;
+        return true;
+    }
+
+    private static string ResolveApiActor(HttpContext http, string? explicitActor)
+    {
+        if (!string.IsNullOrWhiteSpace(explicitActor))
+            return explicitActor.Trim();
+        var header = http.Request.Headers["X-KanbanFlow-Actor"].FirstOrDefault();
+        return string.IsNullOrWhiteSpace(header) ? "User" : header.Trim();
+    }
+
+    private static async Task<string> ResolveCriterionCodeAsync(
+        AppDbContext db,
+        int taskId,
+        int criterionId,
+        CancellationToken ct)
+    {
+        var siblings = await db.AcceptanceCriteria
+            .AsNoTracking()
+            .Where(c => c.TaskItemId == taskId)
+            .OrderBy(c => c.SortOrder)
+            .ThenBy(c => c.Id)
+            .ToListAsync(ct);
+        var map = Services.TaskReadinessEvaluator.BuildCriterionCodeMap(siblings);
+        return map.GetValueOrDefault(criterionId, "AC-1");
+    }
+
+    private static Task<List<TaskItem>> LoadProjectHierarchyTasksAsync(
+        AppDbContext db,
+        int projectId,
+        CancellationToken ct) => Services.TaskService.LoadReadinessHierarchyAsync(db, projectId, ct);
+
+    private static async Task<Services.TaskReadinessResult?> BuildTaskReadinessAsync(
+        AppDbContext db,
+        int taskId,
+        CancellationToken ct)
+    {
+        var task = await db.Tasks
+            .AsNoTracking()
+            .Include(t => t.Feature).ThenInclude(f => f.Project)
+            .Include(t => t.AcceptanceCriteria)
+            .Include(t => t.Comments)
+            .AsSplitQuery()
+            .FirstOrDefaultAsync(t => t.Id == taskId, ct);
+        if (task is null)
+            return null;
+
+        var projectTasks = await LoadProjectHierarchyTasksAsync(db, task.Feature.ProjectId, ct);
+        return Services.TaskReadinessEvaluator.Evaluate(
+            task,
+            task.Feature.Project.ReadinessPolicy,
+            projectTasks,
+            task.AcceptanceCriteria,
+            task.Comments);
+    }
 }
 
 // ── DTOs ───────────────────────────────────────────────────────────────
@@ -6059,6 +6639,7 @@ public record ProjectDto(
     string? Company = null,
     bool? ExcludeUsHolidaysInForecast = null,
     bool ClearTargetVelocity = false,
+    string? ReadinessPolicy = null,
     // KF-44: the project's organization. organizationName matches an organization by name or
     // creates it; a blank name or clearOrganization removes the project from its organization.
     int? OrganizationId = null,
@@ -6099,7 +6680,15 @@ public record TaskDto(
     bool ClearStoryPoints = false,
     DateTime? CompletedAt = null,
     string? ExecutiveSummary = null,
-    bool ClearExecutiveSummary = false);
+    bool ClearExecutiveSummary = false,
+    string? Impact = null,
+    bool ClearImpact = false,
+    string? Plan = null,
+    bool ClearPlan = false,
+    string? OverrideReason = null,
+    string? SystemMapViewSlug = null,
+    string? SystemMapNodeId = null,
+    bool ClearSystemMapLink = false);
 
 public sealed record UpdateAttachmentDto(
     bool? IsInline = null,
@@ -6126,6 +6715,12 @@ public sealed record FolderTaskMoveDto(
 
 public record TaskDescriptionUpdateDto(string? ExpectedSha256, string? Description, string? Actor = null);
 
+public record TaskImpactUpdateDto(string? ExpectedSha256, string? Impact, string? Actor = null);
+
+public record TaskPlanUpdateDto(string? ExpectedSha256, string? Plan, string? Actor = null);
+
+public sealed record ApprovePlanDto(string? Actor = null);
+
 /// <summary>Complete task content and verified immutable identity for atomic inbound projection.</summary>
 public sealed record ProjectInboundGitHubIssueDto(
     string? Name,
@@ -6140,7 +6735,8 @@ public sealed record ProjectInboundGitHubIssueDto(
     string? Priority = null,
     string? Assignee = null,
     double? SortOrder = null,
-    string? Actor = null);
+    string? Actor = null,
+    string? OverrideReason = null);
 
 /// <summary>Current task fields returned without exposing tracked navigation graphs.</summary>
 public sealed record ProjectedTaskResponse(int Id, int FeatureId, string Name, string? Description,
@@ -6279,13 +6875,20 @@ public sealed record AssignTaskDto(
     string? Assignee,
     string? Actor = null,
     bool Claim = false,
-    bool StartWork = false);
+    bool StartWork = false,
+    string? OverrideReason = null);
 
 public record ReassignDto(int FeatureId, string? Actor = null);
 
 public record SubtaskDto(string? Text, bool? Completed, int? SortOrder, int? ParentSubtaskId);
 
-public record AcceptanceCriterionDto(string? Text, bool? Completed, int? SortOrder);
+public record AcceptanceCriterionDto(
+    string? Text,
+    bool? Completed,
+    int? SortOrder,
+    string? PlanReference = null,
+    bool ClearPlanReference = false,
+    string? Actor = null);
 
 /// <summary>
 /// The kind of failure produced by <see cref="ApiEndpoints.ValidateRequirementLinksScopedAsync"/>,

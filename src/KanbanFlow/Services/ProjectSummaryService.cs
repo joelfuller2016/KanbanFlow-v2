@@ -100,6 +100,9 @@ public sealed record ProjectListSummary
     /// <summary>When true, observed US Federal Holidays are excluded from forecast capacity.</summary>
     public bool ExcludeUsHolidaysInForecast { get; init; } = true;
 
+    /// <summary>Definition-of-Ready policy configured on the project.</summary>
+    public ReadinessPolicy ReadinessPolicy { get; init; }
+
     /// <summary>The organization the project belongs to (KF-44), or null.</summary>
     public int? OrganizationId { get; init; }
 
@@ -179,6 +182,7 @@ public static class ProjectSummaryService
                 p.TargetVelocityPointsPerDay,
                 p.IncludeWeekendsInForecast,
                 p.ExcludeUsHolidaysInForecast,
+                p.ReadinessPolicy,
                 p.CreatedAt,
                 p.UpdatedAt,
                 FeatureCount = p.Features.Count,
@@ -354,6 +358,7 @@ public static class ProjectSummaryService
                 TargetVelocityPointsPerDay = p.TargetVelocityPointsPerDay,
                 IncludeWeekendsInForecast = p.IncludeWeekendsInForecast,
                 ExcludeUsHolidaysInForecast = p.ExcludeUsHolidaysInForecast,
+                ReadinessPolicy = p.ReadinessPolicy,
                 OrganizationId = p.OrganizationId,
                 OrganizationName = p.OrganizationName
             });

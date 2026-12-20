@@ -9,9 +9,12 @@ public sealed record ProjectPlanExportOptions
     public bool IncludeBlockersAndNext { get; init; } = true;
     public bool IncludeTaskTable { get; init; } = true;
     public bool IncludePlainSummaries { get; init; } = true;
+    public bool IncludeImpact { get; init; } = true;
     public bool IncludeDescriptions { get; init; }
+    public bool IncludeImplementationPlans { get; init; }
     public bool IncludeSubtasks { get; init; }
     public bool IncludeAcceptanceCriteria { get; init; }
+    public bool IncludeReadinessSummary { get; init; } = true;
     public bool IncludeSystemMapping { get; init; }
     public bool IncludeMainDiagram { get; init; } = true;
     public bool IncludeDbMigrationDiagram { get; init; } = true;
@@ -25,7 +28,14 @@ public sealed record ProjectPlanExportOptions
 
     public bool IsExecutiveMode => !string.Equals(DetailLevel, "full", StringComparison.OrdinalIgnoreCase);
 
-    public bool ShowTaskDetailsRow => IncludePlainSummaries || IncludeDescriptions || IncludeSubtasks || IncludeAcceptanceCriteria;
+    public bool ShowTaskDetailsRow =>
+        IncludePlainSummaries
+        || IncludeImpact
+        || IncludeDescriptions
+        || IncludeImplementationPlans
+        || IncludeSubtasks
+        || IncludeAcceptanceCriteria
+        || IncludeReadinessSummary;
 }
 
 public sealed record ProjectPlanExportCapabilities(
@@ -42,7 +52,9 @@ public sealed record ProjectPlanExportCapabilities(
     string? ConfiguredStudioUrl = null,
     string? ConfiguredSlug = null,
     string? ConfiguredSourcePath = null,
-    string? DefaultStudioUrl = null);
+    string? DefaultStudioUrl = null,
+    string? MainDiagramTitle = null,
+    string? SecondaryDiagramTitle = null);
 
 public sealed record ProjectPlanExportResult(
     string FileNameBase,

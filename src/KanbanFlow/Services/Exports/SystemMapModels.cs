@@ -17,6 +17,15 @@ public sealed record SystemMapData
     [JsonPropertyName("nodeH")]
     public double NodeH { get; init; } = 66;
 
+    [JsonPropertyName("title")]
+    public string? Title { get; init; }
+
+    [JsonPropertyName("defaultViewSlug")]
+    public string? DefaultViewSlug { get; init; }
+
+    [JsonPropertyName("viewOrder")]
+    public List<SystemMapView> ViewOrder { get; init; } = [];
+
     [JsonPropertyName("views")]
     public Dictionary<string, SystemMapView> Views { get; init; } = new(StringComparer.OrdinalIgnoreCase);
 }
@@ -34,6 +43,18 @@ public sealed record SystemMapView
 {
     [JsonPropertyName("id")]
     public string Id { get; init; } = string.Empty;
+
+    [JsonPropertyName("title")]
+    public string? Title { get; init; }
+
+    [JsonPropertyName("tabLabel")]
+    public string? TabLabel { get; init; }
+
+    [JsonPropertyName("viewKind")]
+    public string? ViewKind { get; init; }
+
+    [JsonPropertyName("hintText")]
+    public string? HintText { get; init; }
 
     [JsonPropertyName("edgeFlow")]
     public string? EdgeFlow { get; init; }
@@ -120,7 +141,21 @@ public sealed record SystemMapAvailability(
     int DbMigrationNodes,
     string? SourceKind = null,
     string? SourceDisplay = null,
-    string? DiagnosticError = null);
+    string? DiagnosticError = null,
+    string? MainDiagramViewKey = null,
+    string? MainDiagramTitle = null,
+    string? SecondaryDiagramViewKey = null,
+    string? SecondaryDiagramTitle = null);
+
+public sealed record SystemMapExportViewSelection(
+    string? MainViewKey,
+    string? MainViewTitle,
+    string? MainViewHint,
+    int MainNodeCount,
+    string? SecondaryViewKey,
+    string? SecondaryViewTitle,
+    string? SecondaryViewHint,
+    int SecondaryNodeCount);
 
 /// <summary>
 /// Tolerates non-array or null highlight entries (for example from external Studio bundles) without failing map load.
