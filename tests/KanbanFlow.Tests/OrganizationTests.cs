@@ -244,6 +244,32 @@ public sealed class OrganizationTests
     // ── Service rules and audit ───────────────────────────────────────────────────────────────
 
     [Fact]
+    public async Task Service_DuplicateName_NamesTheOrganizationThatHasIt()
+    {
+        using var factory = new SqliteTestFactory();
+        OrganizationSummary other;
+        await using (var db = await factory.CreateDbContextAsync())
+        {
+            await OrganizationService.CreateAsync(db, "Acme", null, "Joel Fuller");
+            other = await OrganizationService.CreateAsync(db, "Other", null, "Joel Fuller");
+        }
+
+        // KF-45: the Organizations page shows this name instead of the message, which carries the id.
+        await using (var db = await factory.CreateDbContextAsync())
+        {
+            var created = await Assert.ThrowsAsync<OrganizationConflictException>(
+                () => OrganizationService.CreateAsync(db, "  acme ", null, "Joel Fuller"));
+            Assert.Equal("Acme", created.ExistingName);
+        }
+        await using (var db = await factory.CreateDbContextAsync())
+        {
+            var renamed = await Assert.ThrowsAsync<OrganizationConflictException>(
+                () => OrganizationService.UpdateAsync(db, other.Id, "ACME", null, "Joel Fuller"));
+            Assert.Equal("Acme", renamed.ExistingName);
+        }
+    }
+
+    [Fact]
     public async Task Service_CreatesRenamesAndDeletesWithAudit_AndKeepsTheCompanyCopyInStep()
     {
         using var factory = new SqliteTestFactory();

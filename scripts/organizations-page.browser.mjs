@@ -54,6 +54,19 @@ export async function verifyOrganizationsPage(page, api) {
     if (expectedRowId === null) return true;
     return el.closest('[data-testid="organization-row"]')?.getAttribute("data-organization-id") === expectedRowId;
   }, [testId, rowId === undefined ? null : String(rowId)]);
+  // The table's scroll box: it may scroll sideways on a narrow screen, never up and down.
+  const tableBox = () => page.evaluate(() => {
+    const table = document.querySelector('[data-testid="organizations-table-scroll"]');
+    return {
+      scrollWidth: table?.scrollWidth ?? 0,
+      clientWidth: table?.clientWidth ?? 0,
+      scrollHeight: table?.scrollHeight ?? 0,
+      clientHeight: table?.clientHeight ?? 0,
+    };
+  });
+  const assertNoVerticalScroll = (box, where) =>
+    assert.ok(box.scrollHeight <= box.clientHeight,
+      `the organization table has a vertical scrollbar ${where}: ${box.scrollHeight} > ${box.clientHeight}`);
 
   try {
     // 0. An organization with one project, created the way an agent creates it.
@@ -88,13 +101,15 @@ export async function verifyOrganizationsPage(page, api) {
     assert.equal((await betaRow.getByTestId("organization-projects").innerText()).trim(), "No projects");
     assert.equal(await page.getByTestId("organization-new-name").inputValue(), "", "the form should clear after an add");
     await until(() => focusIs("organization-new-name"), "focus to return to the name box after an add");
+    assertNoVerticalScroll(await tableBox(), "at desktop width");
 
     // 3. A duplicate name (case and spacing fold to the same key) and a blank name are refused.
     //    The duplicate is sent with Enter: the form must submit through the page, not reload it.
     const countBefore = (await api("GET", "/api/organizations")).length;
     await page.getByTestId("organization-new-name").fill(`  ${betaName.toUpperCase().replace(" ", "   ")} `);
     await page.getByTestId("organization-new-name").press("Enter");
-    await page.getByTestId("organization-add-error").getByText("already has this name").waitFor();
+    // The message names the organization that has the name, without the id REST and MCP give.
+    await page.getByTestId("organization-add-error").getByText(`An organization named ${betaName} already exists.`, { exact: true }).waitFor();
     await waitForInteractive();
     await page.getByTestId("organization-new-name").fill("   ");
     await page.getByTestId("organization-add").click();
@@ -112,6 +127,8 @@ export async function verifyOrganizationsPage(page, api) {
     await page.getByTestId("organization-edit-name").fill(alphaRenamed);
     await page.getByTestId("organization-edit-save").click();
     await status.getByText(`Saved ${alphaRenamed}.`, { exact: true }).waitFor();
+    assert.equal(await page.getByTestId("organization-add-error").count(), 0,
+      "the refused add's error should clear once the rename succeeds");
     assert.equal((await alphaRow.getByTestId("organization-name").innerText()).trim(), alphaRenamed);
     await until(() => focusIs("organization-edit", alphaId), "focus to return to the row's Edit button after a save");
     const renamedProject = await api("GET", `/api/projects/${project.id}`);
@@ -131,7 +148,7 @@ export async function verifyOrganizationsPage(page, api) {
     await betaRow.getByTestId("organization-edit").click();
     await page.getByTestId("organization-edit-name").fill(alphaRenamed.toLowerCase());
     await page.getByTestId("organization-edit-name").press("Enter");
-    await page.getByTestId("organization-edit-error").getByText("already has this name").waitFor();
+    await page.getByTestId("organization-edit-error").getByText(`An organization named ${alphaRenamed} already exists.`, { exact: true }).waitFor();
     await until(() => focusIs("organization-edit-name"), "focus to return to the name box after a refused save");
     await page.getByTestId("organization-edit-cancel").click();
     await betaRow.getByTestId("organization-name").waitFor();
@@ -199,19 +216,16 @@ export async function verifyOrganizationsPage(page, api) {
     await page.goto(`${origin}/organizations`);
     await waitForInteractive();
     await alphaRow.waitFor();
-    const geometry = await page.evaluate(() => {
-      const table = document.querySelector('[data-testid="organizations-table-scroll"]');
-      return {
-        scrollWidth: document.documentElement.scrollWidth,
-        innerWidth: window.innerWidth,
-        tableScrollWidth: table?.scrollWidth ?? 0,
-        tableClientWidth: table?.clientWidth ?? 0,
-      };
-    });
+    const geometry = await page.evaluate(() => ({
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+    }));
     assert.ok(geometry.scrollWidth <= geometry.innerWidth,
       `phone width scrolls sideways: ${geometry.scrollWidth} > ${geometry.innerWidth}`);
-    assert.ok(geometry.tableScrollWidth <= geometry.tableClientWidth,
-      `the organization table scrolls sideways at phone width: ${geometry.tableScrollWidth} > ${geometry.tableClientWidth}`);
+    const phoneTable = await tableBox();
+    assert.ok(phoneTable.scrollWidth <= phoneTable.clientWidth,
+      `the organization table scrolls sideways at phone width: ${phoneTable.scrollWidth} > ${phoneTable.clientWidth}`);
+    assertNoVerticalScroll(phoneTable, "at phone width");
 
     assert.deepEqual(runtimeErrors, [], `Unexpected browser errors:\n${runtimeErrors.join("\n")}`);
   } finally {

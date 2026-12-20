@@ -103,8 +103,10 @@
             else
             {
                 @* position-relative keeps the visually hidden caption and header text inside this
-                   scroll box; without it they are placed against the page and widen it on a phone. *@
-                <div class="table-responsive position-relative" data-testid="organizations-table-scroll">
+                   scroll box; without it they are placed against the page and widen it on a phone.
+                   overflow-y-hidden: the table's collapsed bottom border reaches a pixel past the box,
+                   which table-responsive's overflow would turn into a vertical scrollbar. *@
+                <div class="table-responsive position-relative overflow-y-hidden" data-testid="organizations-table-scroll">
                     <table class="table align-middle mb-0">
                         <caption class="visually-hidden">Organizations and the projects that belong to each</caption>
                         <thead>
@@ -412,7 +414,7 @@
             statusMessage = $"Added {created.Name}.";
             await LoadAsync();
         }
-        catch (OrganizationConflictException ex) { addError = ex.Message; }
+        catch (OrganizationConflictException ex) { addError = ConflictMessage(ex); }
         catch (ValidationException ex) { addError = ex.Message; }
         catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
         catch (Exception) { addError = "The organization could not be added. Please retry."; }
@@ -468,6 +470,8 @@
             var saved = await OrganizationService.UpdateAsync(db, organizationId, name, editDescription, Actor, cts.Token);
             editingId = null;
             statusMessage = $"Saved {saved.Name}.";
+            // An earlier refused add no longer applies once another change succeeds.
+            addError = null;
             restoreFocusToEditOf = organizationId;
             await LoadAsync();
         }
@@ -478,7 +482,7 @@
             shouldFocusListHeading = true;
             await LoadAsync();
         }
-        catch (OrganizationConflictException ex) { editError = ex.Message; shouldFocusEdit = true; }
+        catch (OrganizationConflictException ex) { editError = ConflictMessage(ex); shouldFocusEdit = true; }
         catch (ValidationException ex) { editError = ex.Message; shouldFocusEdit = true; }
         catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
         catch (Exception) { editError = "The organization could not be saved. Please retry."; shouldFocusEdit = true; }
@@ -543,6 +547,7 @@
             await OrganizationService.DeleteAsync(db, target.Id, Actor, cts.Token);
             await CloseDeleteModalAsync();
             statusMessage = $"Deleted {target.Name}.";
+            addError = null;
             // Its row, and the Delete button that opened the dialog, are gone.
             shouldFocusListHeading = true;
             await LoadAsync();
@@ -603,6 +608,11 @@
     }
 
     private static string ProjectsText(int count) => count == 1 ? "1 project" : $"{count} projects";
+
+    // A duplicate name names the organization that has it. The service's own message also gives
+    // its id, which REST and MCP callers use but a person on this page does not need.
+    private static string ConflictMessage(OrganizationConflictException ex) =>
+        ex.ExistingName is { } name ? $"An organization named {name} already exists." : ex.Message;
 
     private async Task SafeFocusAsync(ElementReference element)
     {
