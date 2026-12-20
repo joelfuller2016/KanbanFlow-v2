@@ -31,6 +31,14 @@ public interface IMailLinkService
     Task<MailLinkView> SetLinkAsync(int projectId, MailLinkInput input, string? actor, CancellationToken ct = default);
 
     /// <summary>
+    /// Saves a link as <see cref="SetLinkAsync"/> does, unless a person has already decided about the email
+    /// in the project: it or its conversation is marked "not this project", or the same link (same task, or
+    /// none) was made or verified by a person. The check and the write share one transaction, so a decision
+    /// made while AI read the email always stands. Returns null when nothing was saved.
+    /// </summary>
+    Task<MailLinkView?> SuggestLinkAsync(int projectId, MailLinkInput input, string? actor, CancellationToken ct = default);
+
+    /// <summary>
     /// Changes one link between Verified and Suggested and nothing else: its email or conversation, task,
     /// feature, source, confidence and evidence stay as they are.
     /// </summary>
@@ -48,7 +56,13 @@ public interface IMailLinkService
 /// <summary>Email links (KF-38). Every change goes through the audited save boundary, so it shows in the project and task history.</summary>
 public sealed class MailLinkService(IDbContextFactory<AppDbContext> dbFactory, TimeProvider time) : IMailLinkService
 {
-    public async Task<MailLinkView> SetLinkAsync(int projectId, MailLinkInput input, string? actor, CancellationToken ct = default)
+    public async Task<MailLinkView> SetLinkAsync(int projectId, MailLinkInput input, string? actor, CancellationToken ct = default) =>
+        (await SaveLinkAsync(projectId, input, actor, keepDecisions: false, ct))!;
+
+    public Task<MailLinkView?> SuggestLinkAsync(int projectId, MailLinkInput input, string? actor, CancellationToken ct = default) =>
+        SaveLinkAsync(projectId, input, actor, keepDecisions: true, ct);
+
+    private async Task<MailLinkView?> SaveLinkAsync(int projectId, MailLinkInput input, string? actor, bool keepDecisions, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(input);
         var state = ParseState(input.State);
@@ -71,6 +85,7 @@ public sealed class MailLinkService(IDbContextFactory<AppDbContext> dbFactory, T
         // The write transaction comes before the lookup, so two requests linking the same email at once update
         // one link instead of each adding its own.
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        if (keepDecisions && await HasDecisionAsync(db, projectId, input, ct)) return null;
         var sameTarget = await db.MailLinks.Where(l => l.ProjectId == projectId
             && l.MailMessageId == input.MessageId && l.MailConversationId == input.ConversationId).ToListAsync(ct);
         // Linking overrides an earlier "not this project" on the same email or conversation.
@@ -171,6 +186,23 @@ public sealed class MailLinkService(IDbContextFactory<AppDbContext> dbFactory, T
         await db.SaveChangesWithAuditAsync(actor, ct);
         await transaction.CommitAsync(ct);
         return (await ToViewsAsync(db, [rejection], ct))[0];
+    }
+
+    /// <summary>
+    /// A person's decision that a suggestion never overrides: the email, or its conversation, marked "not this
+    /// project", or a link to the same task (or to the project itself) that a person made or verified.
+    /// </summary>
+    private static async Task<bool> HasDecisionAsync(AppDbContext db, int projectId, MailLinkInput input, CancellationToken ct)
+    {
+        var messageId = input.MessageId;
+        var taskId = input.TaskId;
+        var conversationId = messageId is int message
+            ? await db.MailMessages.Where(m => m.Id == message).Select(m => m.ConversationId).FirstOrDefaultAsync(ct)
+            : input.ConversationId;
+        return await db.MailLinks.AnyAsync(l => l.ProjectId == projectId
+            && ((messageId != null && l.MailMessageId == messageId) || (conversationId != null && l.MailConversationId == conversationId))
+            && (l.State == MailLinkState.Rejected
+                || (l.TaskItemId == taskId && (l.Source == MailLinkSource.User || l.State == MailLinkState.Verified))), ct);
     }
 
     /// <summary>The email or conversation must exist and be in the project's mail accounts (its All mail).</summary>
