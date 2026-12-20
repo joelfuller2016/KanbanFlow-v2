@@ -54,6 +54,12 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
 
 ## Entries (newest first)
 
+- 2026-12-20 16:08Z — **Owner's "Yes continue reviewing and completing", for this session: the findings of the browser check after the c0161f1 deploy are filed as KF-51 to KF-53 in project 7, and KF-51 and KF-53 are fixed in one PR.**
+  - **KF-51:** seven user-visible attributes in the Razor files spell an ampersand as `&amp;`: three Plan placeholders from #652, the docs filter placeholder, a folder badge's title and two docs labels. An element attribute shows the entity as text.
+  - **KF-53:** a Markdown heading in a project's description shows at heading size in its Home card. This is older than the deploy.
+  - **KF-52,** project 7's System Map Studio URL of `http://127.0.0.1:5130`, is the owner's call and is not changed.
+  - **The PR:** a code review and a Codex review, `scripts/verify.ps1`, the script tests and `npm run test:ui`, then a squash merge. A deploy waits for the owner's yes.
+
 - 2026-12-20 16:08Z — **Owner decisions, then #663 merged: squash commit `4ff9da0788dccab528702b20cc8f012b7c377266`. This round's five PRs are all on master.**
   - **Owner's choices:** download Playwright's Chrome Headless Shell 161.0.8219.4 (build 1260, 139 MB, from cdn.playwright.dev) and merge #663 when green; stop the KF-45 preview and delete its copy.
   - **#663 (Playwright 1.66.1):** `df325c4` merged master after #662.
