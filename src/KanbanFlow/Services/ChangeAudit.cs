@@ -144,7 +144,7 @@ public static class ChangeAudit
         // methods. They remain the only production writers for those operations.
         if (entry.Entity is TaskItem && entry.State == EntityState.Added) return false;
         if (entry.Entity is TaskComment && entry.State != EntityState.Deleted) return false;
-        return entry.Entity is Project or ProjectDocument or Feature or TaskItem or Subtask or AcceptanceCriterion or Requirement or TaskDependency or TaskComment
+        return entry.Entity is Project or Organization or ProjectDocument or Feature or TaskItem or Subtask or AcceptanceCriterion or Requirement or TaskDependency or TaskComment
             // A project's mail account bindings are project settings (KF-37); synced mail content is not a board edit.
             || entry.Entity is Models.Mail.ProjectMailAccount or Models.Mail.MailLink
             // People and companies a person edits, merges or splits, and project ties (KF-39). Sync writes these with a

@@ -21,6 +21,7 @@ import { verifyManagedDocAssetsAndExportMap } from "./managed-doc-assets.browser
 import { verifyIdeaPriorityCanBeCleared } from "./idea-clear-priority.browser.mjs";
 import { verifyTaskExecutiveSummary } from "./task-executive-summary.browser.mjs";
 import { verifyHomeCompanyCards } from "./home-company-cards.browser.mjs";
+import { verifyOrganizationsPage } from "./organizations-page.browser.mjs";
 import { verifyTaskAssignmentAndActiveWork } from "./task-assignments-active-work.browser.mjs";
 import { verifyProjectMailSettings } from "./project-mail-settings.browser.mjs";
 import { verifyProjectCommunicationView } from "./project-communication-view.browser.mjs";
@@ -1414,6 +1415,8 @@ async function main() {
       () => verifyTaskExecutiveSummary(page, api, clickUntil));
     await test("Home organizes projects by company, enforces uniform card sizing, and saves inline quick configuration (#688 #689 #690)",
       () => verifyHomeCompanyCards(page, api, clickUntil));
+    await test("Organizations page adds, renames and deletes organizations, and refuses duplicates and deletes with projects (KF-45)",
+      () => verifyOrganizationsPage(page, api));
     await test("Task assignment, active claim badges, Active Work panel, and Fleet query API/MCP (KF-22)",
       () => verifyTaskAssignmentAndActiveWork(page, api, clickUntil, nativeMcpTool));
     await test("Project Settings email accounts: add, import .eml files, filter and remove (KF-37)",
