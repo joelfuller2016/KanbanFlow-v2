@@ -1,3 +1,4 @@
+using System.Data;
 using System.Data.Common;
 using KanbanFlow.Services;
 using Microsoft.EntityFrameworkCore;
@@ -328,6 +329,45 @@ public static class SchemaPatcher
 
         using var transaction = connection.BeginTransaction();
         AddColumnIfMissing(connection, transaction, "Tasks", "ExecutiveSummary", "TEXT NULL");
+        transaction.Commit();
+    }
+
+    /// <summary>
+    /// Adds <c>Tasks.SystemMapViewSlug</c>, <c>Tasks.SystemMapNodeId</c>, and index
+    /// <c>IX_Tasks_SystemMapNodeId</c> idempotently on pre-existing databases.
+    /// </summary>
+    public static void EnsureTaskSystemMapColumns(AppDbContext db)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        var connection = db.Database.GetDbConnection();
+        var shouldClose = connection.State != ConnectionState.Open;
+        if (shouldClose)
+            db.Database.OpenConnection();
+        try
+        {
+            EnsureTaskSystemMapColumns(connection);
+        }
+        finally
+        {
+            if (shouldClose)
+                db.Database.CloseConnection();
+        }
+    }
+
+    /// <summary>Connection-level worker for <see cref="EnsureTaskSystemMapColumns(AppDbContext)"/>.</summary>
+    public static void EnsureTaskSystemMapColumns(DbConnection connection)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+
+        using var transaction = connection.BeginTransaction();
+        AddColumnIfMissing(connection, transaction, "Tasks", "SystemMapViewSlug", "TEXT NULL");
+        AddColumnIfMissing(connection, transaction, "Tasks", "SystemMapNodeId", "TEXT NULL");
+        using (var cmd = connection.CreateCommand())
+        {
+            cmd.Transaction = transaction;
+            cmd.CommandText = """CREATE INDEX IF NOT EXISTS "IX_Tasks_SystemMapNodeId" ON "Tasks" ("SystemMapNodeId");""";
+            cmd.ExecuteNonQuery();
+        }
         transaction.Commit();
     }
 
@@ -925,9 +965,78 @@ public static class SchemaPatcher
     }
 
     /// <summary>
+    /// Ensures <c>Projects.ReadinessPolicy</c>, task readiness columns (<c>Impact</c>, <c>Plan</c>,
+    /// <c>PlanUpdatedAt</c>, <c>PlanApprovedBy</c>, <c>PlanApprovedAt</c>), and
+    /// <c>AcceptanceCriteria.PlanReference</c> exist on pre-existing SQLite databases.
+    /// Existing <c>Projects</c> rows receive <c>0</c> (<see cref="Models.ReadinessPolicy.Off"/>).
+    /// Idempotent no-op on non-SQLite providers and already-patched databases.
+    /// </summary>
+    public static void EnsureReadinessSchema(AppDbContext db)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+
+        if (!db.Database.IsSqlite())
+            return;
+
+        db.Database.OpenConnection();
+        Exception? patchException = null;
+        try
+        {
+            EnsureReadinessSchema(db.Database.GetDbConnection());
+        }
+        catch (Exception ex)
+        {
+            patchException = ex;
+            throw;
+        }
+        finally
+        {
+            try
+            {
+                db.Database.CloseConnection();
+            }
+            catch when (patchException is not null)
+            {
+                // Preserve the patch failure; cleanup is best-effort only on failure path.
+            }
+        }
+    }
+
+    /// <summary>Connection-level worker for <see cref="EnsureReadinessSchema(AppDbContext)"/>.</summary>
+    public static void EnsureReadinessSchema(DbConnection connection)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+
+        using var transaction = connection.BeginTransaction();
+
+        AddColumnIfMissing(connection, transaction, "Projects", "ReadinessPolicy", "INTEGER NOT NULL DEFAULT 0");
+        AddColumnIfMissing(connection, transaction, "Tasks", "Impact", "TEXT NULL");
+        AddColumnIfMissing(connection, transaction, "Tasks", "Plan", "TEXT NULL");
+        AddColumnIfMissing(connection, transaction, "Tasks", "PlanUpdatedAt", "TEXT NULL");
+        AddColumnIfMissing(connection, transaction, "Tasks", "PlanApprovedBy", "TEXT NULL");
+        AddColumnIfMissing(connection, transaction, "Tasks", "PlanApprovedAt", "TEXT NULL");
+        if (TableExists(connection, transaction, "AcceptanceCriteria"))
+            AddColumnIfMissing(connection, transaction, "AcceptanceCriteria", "PlanReference", "TEXT NULL");
+
+        transaction.Commit();
+    }
+
+    /// <summary>
     /// Adds <paramref name="column"/> to <paramref name="table"/> unless <c>PRAGMA table_info</c>
     /// already lists it, so the patch is a no-op on fresh and already-patched databases.
     /// </summary>
+    private static bool TableExists(DbConnection connection, DbTransaction transaction, string table)
+    {
+        using var probe = connection.CreateCommand();
+        probe.Transaction = transaction;
+        probe.CommandText = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = @name LIMIT 1";
+        var param = probe.CreateParameter();
+        param.ParameterName = "@name";
+        param.Value = table;
+        probe.Parameters.Add(param);
+        return probe.ExecuteScalar() is not null;
+    }
+
     private static void AddColumnIfMissing(
         DbConnection connection, DbTransaction transaction, string table, string column, string definition)
     {

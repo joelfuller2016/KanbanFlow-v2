@@ -53,6 +53,189 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+
+- 2026-12-20 15:23Z — **#653 (System Map) reviewed, fixed and merged: squash commit `960739e36a262ee8cdf01192049c1d1e42ac2694`.**
+  - **Review of `7a21a1e`** (a code review found three issues; Codex found none):
+    - `5c4cd12`: the Project Plan export skips Studio nodes with no id or a repeated id instead of failing.
+    - `b341480`: Link System keeps the configured server and browser Studio addresses, storing no project URL when it matches one of them. Discovery starts from the server's address.
+    - `fc2a206`: the Blocked/Deps pill, and KF-34's Effort readiness pill, load the System Map node list when they open Details.
+  - **Merge of master** in `06d93b9`, after #652: 8 files of side-by-side additions, resolved exactly as on the scratch merge.
+  - **Gates at `fc2a206`:** build with 0 warnings; 2565/2565 tests; script tests 414/414; `npm run test:ui` 70/70. Codex code and security reviews are clean, with no open threads.
+  - **Card:** KF-36 (#856) has comment #3660 and is in Done. system-map-studio #17 is with the Fleet session. Not deployed.
+  - **Next:** #661 takes master. Its 8 conflicting files were resolved on a scratch merge first, which passed 2573/2573 tests and 419 script tests.
+
+- 2026-12-20 15:08Z — **#652 (KF-34) reviewed, fixed and merged: squash commit `5140f1124783e8801e6ea5b11a165228528ebf4f`.**
+  - **Review of `2fb1e52`** (a code review plus Codex):
+    - Fixed in `5e7fdd3`: the start-work gate now runs on every move into InProgress. An unready task could start unchecked by passing through Review or Done first. The docs and the native and stdio MCP descriptions say the same.
+    - Fixed in `f055d69` and `fa99676` (both Codex) and in `02821b2`: Plan, Impact, plan-reference and add-criterion text typed while a save is in flight is kept.
+    - Documented, not changed: older tasks' automatic 3 story points count as estimated, and a subtask's inherited plan approval follows the task that owns the plan.
+    - Kept: the board endpoint's `project` entry. A test covers it, and no client reads every key as a column.
+  - **Gates at `02821b2`:** build with 0 warnings; 2538/2538 tests; script tests 413/413; `npm run test:ui` 69/69. Three runs at `f055d69`, made while other sessions' builds loaded the machine, each failed one different timing-sensitive test that predates the PR.
+  - **Codex** code and security reviews of `02821b2` are clean, with no open threads.
+  - **Card:** KF-34 (#826) has comment #3658 and is in Done. Not deployed.
+  - **Next:** #653 takes master, with its own fixes, gates and Codex review. Its 8 conflicting files with #652 were resolved on a scratch merge first, which passed 2561/2561 tests.
+
+- 2026-12-20 14:24Z — **The owner's split of "Review fix and when green merge. Work through all PRs" for this session: the KanbanFlow-linked PRs in other repositories, three board text fixes and one deploy.**
+  - **Left to the other sessions:** #663, #652, #653, #661 and #662 stay with the 14:04Z session, and #654 to #660 with the session fixing the stack. This session touches no KanbanFlow-v2 PR or branch.
+  - **PRs in other repositories:** system-map-studio #17 (the Studio half of #653), claude-skills #201 (the `kanbanflow-deploy` skill) and brewtopia-fleet #1. Each gets a code review and a Codex review, fixes as new commits and its own gate before a squash merge.
+  - **Board text fixes:**
+    - the three API paths in KF-46 and KF-48 (project 7) shown as code, so the board stops dropping `{id}` and `{name}`;
+    - a one-line decision summary on each of the 11 D cards of projects 11 and 15;
+    - "(UTC)" on the decision heading of project 11's plan page.
+  - **One deploy:** the owner gave this session one deploy of `master` to TDesk after the last merge of this round, through the `kanbanflow-deploy` skill, with a backup first and a UI check after. The 14:04Z session says when its last merge is in, and it applies the KF-44 organization mapping once the deploy is healthy.
+
+- 2026-12-20 14:04Z — **Owner instruction "Review fix and when green merge. Work through all PRs": the owner authorizes merging this round, in the order #663, #652, #653, #661, #662.**
+  - **Scope:** the five open PRs outside the KF-37 to KF-43 stack, one at a time:
+    - #663, Playwright 1.66.1;
+    - #652, KF-34;
+    - #653, the System Map;
+    - #661, KF-44;
+    - #662, KF-45, retargeted to master once #661 lands.
+  - **The stack (#654 to #660)** is being fixed in another session under the owner's 14:01Z decision, so it is not touched here. The owner is asked whether this round includes it.
+  - **Each PR:**
+    - a code review of the current head and a Codex review;
+    - fixes as new commits;
+    - master merged in with a merge commit when it has moved, with conflicts resolved on the PR branch;
+    - `scripts/verify.ps1`, the script tests and `npm run test:ui` on the head that merges;
+    - all threads resolved, then a squash merge.
+  - **Not in this round:** no deploy (that needs the owner's yes), and no live organization mapping (that waits for the deploy).
+
+- 2026-12-20 14:01Z — Owner decision on the seventh review of the KF-37 to KF-43 stack: fix all of the confirmed findings, the small ones included. The fixes go in as new commits on each PR's branch, merged up the stack with merge commits. Then `scripts/verify.ps1` runs on every branch, followed by the browser suite, a UI retest of the fixed screens and another Codex review. The PRs stay drafts; merging stays the owner's.
+
+- 2026-12-20 05:40Z — **Owner decisions after the second review of KF-44 #661 and KF-45 #662: all four findings fixed, and the two older issues filed as cards. The gates, Codex and a browser retest are clean.**
+  - **Owner's choices:** fix all four findings as new commits and rerun the gates and the browser test, with no merge and no deploy. File the two older issues as cards.
+  - **#661** (head `d5e5e42200fdedc4356d5a7f61ec2ce4826dbb6c`):
+    - `d212d8f` gives the startup link's audit rows their own event type, `ProjectOrganizationLinked`, and keeps them out of Home's last activity. A new test fails without it.
+    - `d5e5e42` changes Home's "Unassigned" to "No organization".
+    - Gates: `scripts/verify.ps1` 2467/2467 with 0 warnings, script tests 412/412, `npm run test:ui` 68/68. Codex's code and security reviews are clean.
+  - **#662** (head `7c28d3104fc67b50b478a917340868a21cf79840`):
+    - `9c0bc98` removes the table's stray scrollbar, names the organization a duplicate clashes with (no id), and clears a stale add error.
+    - `35e8638` merges #661.
+    - `7c28d31` corrects the scrollbar test to check whether the box can scroll; it fails without the fix.
+    - Gates: `scripts/verify.ps1` 2468/2468 at `35e8638`; script tests 412/412 and `npm run test:ui` 69/69 at `7c28d31`. Codex's code and security reviews are clean.
+  - **Browser retest:** the preview was republished at `7c28d31` on the same copy of the live board.
+    - All four fixes were confirmed by hand, and the startup patch wrote no rows on the copy.
+    - The test data was removed and the copy matches its starting state. Live is untouched.
+  - **Cards:** KF-49 (#975) covers focus after Home's project dialog closes; KF-50 (#976) covers trailing punctuation in linked URLs. Results are in comment #3641 (card #966) and comment #3642 (card #969).
+  - **Next:**
+    - The owner merges #661, then #662. #662's base then moves to master, and it takes master in a merge commit.
+    - The deploy, on the owner's yes, then the approved mapping.
+    - The preview stays up until the owner is done with it.
+- 2026-12-20 05:33Z — Owner asked for another review of the KF-37 to KF-43 stack (#654 to #660), with the hands-on UI test done here rather than left to him. No code changed in this round; the fixes wait for his decision.
+  - **Codex:** `@codex review` on all seven PRs at 05:05Z.
+    - No new findings on #654 (761d28c), #657 (b789eef) or #659 (bdab9ca).
+    - New findings: #655 has three (one P1: deleting a project drops its project-level mail links with no history; P2s: reader keys and the 200-email task list). #656 has two P2s (a cached conversation summary reused after an account switches AI off; summary work lost if the app stops mid-pass). #658 has one P2 (merge leaves name notices unassigned). #660 has two P2s (expired cloud sign-in aborts Check and Gather; a Google Doc titled `.pdf` treated as a PDF).
+  - **Own review:** four independent read-only reviews of the PR diffs. Each finding was then checked in the code before it was kept.
+  - **UI test:** the top of the stack (3eb5995) in a real Chrome window, against a local instance with a fresh database, the repository's scripted IMAP mailbox and a local model for AI reading. Real clicks, typing and file-picker uploads.
+    - Mail accounts: Project Settings with Gmail, Microsoft 365, IMAP (preset) and import-only accounts; `.eml` import; Sync now; a wrong password; Remove.
+    - Communication view: lists, search, filters, conversation stepping, linking, Not this project, Timeline, Conversations, and attachments in the viewer.
+    - AI reading: the read buttons, the instructions editor and the per-account switch.
+    - People and Companies: confirm, add, merge, split, rename, tie, and Match stored mail.
+    - Files workspace: location, gather, view, save copy, add to a task, upload, browse, links, filters.
+    - Viewers: PDF, Word, Excel, CSV, Markdown, image, code, the PowerPoint fallback and the large-file warning, from email, task folders and docs assets.
+    - There were no browser errors and no server errors.
+  - **Defects confirmed in the browser:**
+    - #655: linking one email of a conversation marked Not this project reports success, but the email stays rejected and is missing from the task.
+    - #655: j, k and the arrow keys in the reader's task list move to another email.
+    - #656: Read with AI runs for an account with AI reading off.
+    - #654: Sync now ignores the binding's start date when background sync is off.
+    - #660: a 148-character upload name is stored cut to 120 characters. The same cut applies to mail attachment names.
+    - #658: after switching lists, the Communication Person filter shows a different person while still filtering by the first.
+    - #654/#657: a Gmail or Microsoft account whose sign-in was refused stays "Connected" with no reconnect control.
+  - **Defects confirmed in the code:**
+    - #656: a model outage counts as failed attempts, so the newest emails stop being read automatically after about 30 minutes down.
+    - #654: one unexpected error stops the whole background sync pass, repeatedly.
+    - #656: conversation summaries over 2000 characters and sync/AI error text are stored shortened.
+    - #654/#655/#658/#660: project deletion cascades the stack's project-level rows (bindings, mail links, ties, files) without history.
+    - #658: Show more mixes a newly typed search with the old page cursor.
+    - Several minor items.
+  - **Next:** the owner chooses which findings to fix. Merging stays the owner's.
+
+- 2026-12-20 05:19Z — **Owner instruction "Review again. You test in the ui" (KF-44 #661, KF-45 #662): a fresh code review found one issue in #661; a UI test in a real browser on the preview passed every flow and found small issues.**
+  - **Code review** (combined diff of `c838ecfe9966f7e8fa939abac64ee56fdf46f0ae` and `3b346b6aefd3c020472eab18e11fe57a1d2ca388` against master): the startup link step stamps its `ProjectUpdated` audit rows with the upgrade time. Home's last-activity label reads the newest audit row, so on a database whose projects have companies, every linked project reads "just now" after the first start. The live board has no companies, so there is no live effect. Not fixed; the owner decides.
+  - **UI test** (headless Chrome on an isolated profile, real clicks and keys, on the preview with a copy of the live board): these all work:
+    - New Project, the card's gear panel and its More… link, the card menu's Edit and the project page's Edit.
+    - Home's pills, grouping, search and empty state.
+    - The Organizations page: add, the duplicate and blank refusals, rename, Escape, description, blocked and allowed deletes, dialog focus and phone width.
+    - The test wrote 16 audit rows, all with actor User. There were no server or console errors.
+  - **Findings in #662:** a stray 1-pixel vertical scrollbar in the organizations table (fix: `overflow-y-hidden` on its wrapper); the duplicate message shows an internal id; an add-form error stays after a later save.
+  - **Finding in #661:** Home says "Unassigned" where the dropdown says "No organization".
+  - **Pre-existing, outside these PRs:** focus does not return to New Project after Home's dialog closes, and a URL in a project description is linked with a trailing semicolon.
+  - **Records:** card #966 comment #3630 and card #969 comment #3631. The test data was removed and the preview matches its starting state; live is untouched.
+  - **Next:** the owner chooses which findings to fix (fixes go in as new commits with the gates rerun). Then the merge, the deploy on the owner's yes, and the mapping.
+- 2026-12-20 01:35Z — **Owner decisions on the KF-37 to KF-43 stack (#654 to #660).**
+  - **Security-review notes** on #656, #657 and #658 (rate limits for automatic AI reads, the IMAP password on a changed server, a recipient cap per email, the AI address scan's bound): left as they are, with no code change and no replies.
+  - **Merge prep:** when #652, #653, #661 or #662 lands on master, this session merges master into the stack without asking first (`feat/kf-37-mail-accounts` up to `feat/kf-41-files-workspace`, merge commits only, `scripts/verify.ps1` and `npm run test:ui` rerun, then pushed). Merging the drafts themselves stays the owner's.
+  - **State:** master has no code beyond the stack's base and no new review activity on the seven drafts; every latest Codex code review is clean.
+  - **Next:** watch master; the owner tests the drafts.
+- 2026-12-20 01:05Z — **Every PR in the KF-37 to KF-43 stack now has a clean latest Codex code review.**
+  - #657 at `b789eefb3eced9b106b9efdefdee1cfe55a65f14` and #658 at `741270c0a298c6a134f5d58f26f70b4abe269311`: no code findings. Earlier clean code reviews stand for #654 (`761d28c`), #655 (`7fa73b4`), #656 (`ca3a533`), #659 (`7ddfbec`, merges only since) and #660 (`90b3f53`, merges only since).
+  - Codex's automatic security review left advisory notes on #656, #657 and #658; they are not acted on, following the owner's rule on security items, and are listed for the owner.
+  - **Next:** the owner tests the drafts and decides the merge order with #652, #653 and #661.
+- 2026-12-20 01:03Z — **Owner instruction "Continue" (KF-44/KF-45): follow-ups held; a preview of #662 (with #661) runs on a snapshot of the live board, rehearsing the deploy's patch and the approved mapping.**
+  - **Held by the owner:** organizations on Ideas, because the inbox has 2 ideas, both promoted. Also an explicit link from KF-39's mail companies to organizations: KF-39 already finds a project's company by the organization's name, so the link waits until both stacks merge.
+  - **Snapshot:** a read-only SQLite backup of the live database on TDesk (integrity ok, 13 projects), copied to the session's machine with a matching SHA-256. The temporary file on TDesk was deleted and nothing live changed. The preview runs `3b346b6aefd3c020472eab18e11fe57a1d2ca388` with the background sync off.
+  - **Rehearsal results:** the startup patch on the live data created no organizations and linked no projects, because every company is blank. The approved mapping through MCP `update_project` assigned 13/13 projects (SBE 5, BrewTopia 2, Heystack 5, RCU 1), with `OrganizationCreated` and `ProjectUpdated` audit rows (card #966, comment #3578).
+  - **Note for the live mapping:** each assignment is a project edit, so it sets that project's `UpdatedAt` and Home's order (most recently updated first) changes once. A rename does not touch its projects' `UpdatedAt`.
+  - **Next:** the owner's UI test, for which the preview is available, and the merge. When the owner is done, the preview is stopped and the copy deleted.
+- 2026-12-20 00:58Z — **Codex's next reviews: #656 and #660 clean; a P1 on #658 and a P2 on #657 are fixed and sent for another review.**
+  - **#657 KF-43** `b789eefb3eced9b106b9efdefdee1cfe55a65f14`: the second Outlook copy of an email (a note to self) is its own source of the one email, so a category change on that copy replaces its labels instead of only adding them; an account's email count counts emails, not copies. `scripts/verify.ps1` 2639/2639.
+  - **#658 KF-39** `741270c0a298c6a134f5d58f26f70b4abe269311` (P1): the companies that creating or splitting a person makes, and the people a new company fills in, are recorded in the history. 2730/2730.
+  - **Merges:** #659 KF-42 `bdab9ca5c74c9a58231b33dc687b1d6b10073853` 2810/2810; #660 KF-41 `3eb5995c153d50c1ef7282ff6069f7a5663537c4` 2870/2870, and `npm run test:ui` 75/75 on it. Every gate had 0 warnings; each new test fails on the code before its fix.
+  - **Reviews:** #656 at `ca3a533` and #660 at `90b3f53`: no major issues. Comments 7877857364 (#657) and 7877857587 (#658) ask for another review; board notes 3576 and 3577. Two notes from Codex's automatic security review (#656, #658) are not acted on, following the owner's rule on security items.
+  - **Merge overlap:** a dry merge of the top of the stack conflicts with #661 in `Program.cs` and `ChangeAudit.cs`, with #653 in 4 files (among them `ProjectView.razor` and `scripts/ui-e2e.mjs`), and with #652 in 6 (docs, `scripts/mcp-server.mjs`, `scripts/ui-e2e.mjs`, `KanbanMcpGuide.cs`, `PersistedEnumOrdinalTests.cs`).
+  - **Next:** read the reviews of #657 and #658; the owner tests the drafts.
+- 2026-12-20 00:52Z — **KF-45 (#662): Codex's code and security reviews are clean.**
+  - **Head:** `3b346b6aefd3c020472eab18e11fe57a1d2ca388`, which adds only browser-scenario checks to `d56f67c6eaf623287de92d2f3d89d589a102e236`. The refused duplicate add and the refused rename are sent with Enter. A project that joins an organization after its delete dialog opened gets the delete refused, the dialog shows the refusal, and the organization stays.
+  - **Gates at `3b346b6aefd3c020472eab18e11fe57a1d2ca388`:** `npm run test:ui` 69/69. `scripts/verify.ps1` at `d56f67c6eaf623287de92d2f3d89d589a102e236` (no C# changed since): 0 warnings, 2466/2466.
+  - **Review:** Codex reviewed `d56f67c` and `3b346b6`: no code issues, no security issues, no review threads.
+  - **Next:** the owner's UI test and merge, after #661. The PR stays a draft.
+- 2026-12-20 00:47Z — **KF-45 (card #969): the Organizations page is open as draft PR #662, stacked on #661.**
+  - **Head:** `d56f67c6eaf623287de92d2f3d89d589a102e236` on `feat/kf-45-organizations-page`, based on `feat/kf-44-project-organizations` (#661), so it merges after #661.
+  - **What it adds:** a `/organizations` page, linked from an Organizations button beside New Project on Home. It lists every organization with its description and projects, adds one, renames it or changes its description in place, and deletes it after a confirmation, refused while a project belongs to it. Every write goes through `OrganizationService`: audited, a rename updates each project's company copy, and duplicate and blank names are refused. No schema, REST or MCP change.
+  - **Gates at `d56f67c6eaf623287de92d2f3d89d589a102e236`:** `scripts/verify.ps1` 0 warnings, 2466/2466; `npm run test:ui` 69/69 with the new scenario; the in-app UI suite 7/7 with the new page check; script tests 412/412 (`trial-report.test.mjs` left out; it hangs on master too).
+  - **Next:** Codex's review (requested); then the owner's UI test and merge, after #661.
+- 2026-12-20 00:35Z — **Owner instruction "Continue": the five P2s left open after Codex's fourth review, and the fifth review's P2 on #660, are fixed, pushed and sent for another review.**
+  - **#656 KF-40** `ca3a5337bf61f0a90bd36b48bff3b1d5b51f363c`: postponed summaries survive a summary another reader stores meanwhile; new email starts a summary's attempts again, so a summary that ran out is written after an outage; AI suggestions are saved through `IMailLinkService.SuggestLinkAsync`, which checks for a person's decision in the write transaction. `scripts/verify.ps1` 2580/2580.
+  - **#657 KF-43** `bfe4ecf4abebcec950089463c5a7d20dc171359f`: a stored email moved to another folder takes that folder's labels; the sync summary says "labels changed on N". 2638/2638.
+  - **#658 KF-39** `da389525cefe025c3b480aa18aeb592750537482`: a company split keeps the people of a subdomain the company keeps; a tie's link check and its write share one transaction. 2728/2728.
+  - **#659 KF-42** `be3b6cc31362b9dedd706786c42dc720ae005b92`: merges only. 2808/2808.
+  - **#660 KF-41** `90b3f532bfeecde80df2d8a4dee3ad07315c5e46`: the viewer's PDF request falls back to the provider when a saved PDF copy is gone. 2868/2868; `npm run test:ui` 75/75; `npm run test:scripts` 656 pass, and the 32 that do not are the same ones in `trial-report.test.mjs`.
+  - Every gate had 0 warnings, and each new test fails on the code before its fix. Comments 7877416950, 7877417091, 7877417245 and 7877555567 ask for another review; the #656 description's AI test row is updated; board notes 3568 to 3572.
+  - **Next:** read the next reviews; the owner tests the drafts. PR #661 (KF-44) shares eight files with this stack, so whichever merges second needs a merge.
+- 2026-12-20 00:25Z — **Owner decisions on KF-44 (#661); KF-45 opened as its follow-up.**
+  - **#661:** the owner tests the UI and merges it; the deploy follows only on the owner's yes. Re-checked at `c838ecfe9966f7e8fa939abac64ee56fdf46f0ae`: no new comments, and it merges cleanly with master, which has only journal commits since.
+  - **Overlap with other open PRs:** #652 conflicts with #661 in 8 files (23 hunks, mostly neighbouring additions); the top of the mail stack (#660) conflicts only in `Program.cs` and `ChangeAudit.cs`; #653 merges cleanly. Whichever lands second rebases; this session rebases #661 if #652 lands first.
+  - **Live organizations after the deploy (approved):** SBE 5, 6, 8, 12, 13; BrewTopia 10, 11; Heystack 2, 3, 7, 9, 15; RCU 14, applied through MCP. Every live project has a blank company today, so the startup patch links none.
+  - **Attribution:** the owner chose no attribution lines, per the owner's global rule; the Attribution standing rule above stays as written.
+  - **KF-45 (card #969):** an Organizations page to add, rename and delete organizations, as its own draft PR based on `feat/kf-44-project-organizations`.
+  - **Live check:** health ok with 13 projects; the deploy script's read-only check could not reach TDesk over SSH (exit 255), and nothing changed.
+- 2026-12-19 19:28Z — **KF-44 (#661): Codex's P1 is fixed and its second review is clean.**
+  - **Finding:** the startup organization link wrote organizations and project links with no history (AGENTS.md: every saved change is logged).
+  - **Fix:** `c838ecfe9966f7e8fa939abac64ee56fdf46f0ae`. Every organization the startup link creates gets `OrganizationCreated` and every project it changes gets `ProjectUpdated` (System actor, before and after organization and company), in the patch's own transaction. A new test checks the rows and that a second start writes none.
+  - **Gates at `c838ecfe9966f7e8fa939abac64ee56fdf46f0ae`:** `scripts/verify.ps1` 0 warnings, 2466/2466.
+  - **Project page:** a browser check of the Project Settings form shows the project's organization, moves it (the header badge follows), creates a new one, refuses a blank new name, and clears it.
+  - **Review:** the reply is on the finding's thread (discussion_r4989554349) and the thread is resolved; Codex's second review of `c838ecf` found no issues. The PR body is updated.
+  - **Next:** the owner's UI test and merge; a deploy only on the owner's yes. The PR stays a draft.
+- 2026-12-19 19:12Z — **Owner instruction: every project gets its organization (company) from a dropdown, every MCP tool that creates or edits a project can set it, agents can see which projects belong to which organization, Home filters by organization, and the database update keeps all data. KF-44 is open as draft PR #661.**
+  - **Head:** `42ef9c6a7e5e842028e61cd1a59c7d5af4c329d5` on `feat/kf-44-project-organizations` (feature `dac0d0254463f420932f2f8266ee1893e06d46bb`, docs `42ef9c6a7e5e842028e61cd1a59c7d5af4c329d5`).
+  - **What it adds:**
+    - An `Organizations` table and `Projects.OrganizationId`, added by the additive `OrganizationSchema` startup patcher. It links projects from their company names; `Company` stays as the organization's name, so master runs on the patched database and clients that read `company` keep working.
+    - REST `/api/organizations`; project create and update take `organizationId`, `organizationName` and `clearOrganization`.
+    - MCP, native and stdio: `list_organizations`, `create_organization`, `update_organization`, `delete_organization`, plus organization fields on the project tools.
+    - An Organization dropdown in New Project, Edit Project and quick settings; Home groups and filters by organization.
+  - **Gates:**
+    - `scripts/verify.ps1`: 0 warnings, 2465/2465.
+    - Stdio MCP: 40/40. The other script tests: 412/412 across 21 files; `trial-report.test.mjs` hangs on this PC, as on master.
+    - `home-company-cards` PASS; `npm run test:ui` 68/68.
+  - **Data check** on a copy of the newest TDesk backup (2026-12-16, 63.5 MB): master, KF-44, master, a master company edit, then KF-44 again. All 36 tables and 11,209 rows were kept, and master served the patched database unchanged. The copy was deleted.
+  - **Board and review:** card #966 (KF-44) in Review with a Verification comment; `@codex review` requested (issue comment 7873087181).
+  - **Live:** `f948081`, 13 projects, per `kanbanflow-deploy -Check` at 19:07Z. Not deployed.
+  - **Next:** the owner's review, UI test and merge; a deploy only on the owner's yes.
+- 2026-12-19 18:09Z — **Codex's fourth review: #654 and #655 clean; the P1 on #660 and two of its P2s are fixed; five P2s on #656, #657 and #658 are left open for the owner.**
+  - **#660 KF-41** `e48af51337cbdea03099fa8d80350020dc8a9664`: folder listings read every page and fail clearly when they cannot complete (P1); the viewer falls back to the source's name and type when a cloud copy is gone; an attachment whose copy location's sign-in lapsed is read from the email. `scripts/verify.ps1` 2859/2859, 0 warnings; the Files and file viewer browser scenarios passed. Comment 7872128760 asks for a fifth review.
+  - **Open, not fixed (P2):** #656 KF-40: a postponement batch lost on an insert conflict; postponed work on a summary that used up its attempts; a person's link decision between the AI's check and its write. #657 KF-43: folder labels when a known message moves between folders. #658 KF-39: a company split that keeps a subdomain.
+  - **Next:** the owner decides on the open items and tests the drafts.
 - 2026-12-19 17:59Z — **Codex's third review of the stack found 13 more items (2 P1, on #655); all are fixed from #654 up, and a fourth review is requested.**
   - **Fixes** (new commits, no force push; each branch merges the one below):
     - #654 KF-37 `761d28cce96757e26548a4450cb96719587b8cfa`: a deleted account's files are removed under a write transaction, only when no stored email has the same content.

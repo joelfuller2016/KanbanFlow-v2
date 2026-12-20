@@ -21,7 +21,14 @@
                           title="Step #@CompletionRank.Value in completion order"
                           data-testid="board-card-@Task.Id-completion-rank">#@CompletionRank.Value</span>
                 }
-                @if (EffectiveStoryPoints is int sp && sp > 0)
+                @if (UsesDefaultStoryPointsBaseline)
+                {
+                    <span class="badge rounded-pill board-card-sp-unest flex-shrink-0"
+                          title="Unestimated (uses 3 pts baseline for velocity forecasts)"
+                          aria-label="Unestimated story points"
+                          data-testid="board-card-@Task.Id-story-points-unestimated">Unest.</span>
+                }
+                else if (EffectiveStoryPoints is int sp && sp > 0)
                 {
                     <span class="badge rounded-pill board-card-sp-pill flex-shrink-0"
                           title="Story points (@sp pts)"
@@ -58,6 +65,21 @@
                               CssClass="badge rounded-pill border text-decoration-none flex-shrink-0 board-card-gh"
                               TestId="@($"board-card-{Task.Id}-github-link")" />
         </div>
+
+        @if (!string.IsNullOrWhiteSpace(Task.SystemMapNodeId))
+        {
+            <div class="d-flex flex-wrap align-items-center gap-1 mt-1 board-card-sysmap-row">
+                <button type="button"
+                        class="badge rounded-pill border board-card-sysmap-badge text-truncate"
+                        data-testid="board-card-@Task.Id-system-map"
+                        title="@($"Open System Map node: {(string.IsNullOrWhiteSpace(Task.SystemMapViewSlug) ? Task.SystemMapNodeId : $"{Task.SystemMapViewSlug}/{Task.SystemMapNodeId}")}")"
+                        @onclick="OpenSystemMapNodeAsync"
+                        @onclick:stopPropagation="true"
+                        @onkeydown:stopPropagation="true">
+                    Map: @Task.SystemMapNodeId
+                </button>
+            </div>
+        }
 
         @* -- The reveal (hover / focus-within) -------------------------------------------------
            Hover or keyboard focus exposes the full title and a body preview. Direct child of
@@ -108,6 +130,13 @@
                       title="@(IsClaimStale ? $"Stale claim by {Task.ClaimedBy} (can be taken over)" : $"Actively claimed by {Task.ClaimedBy}")"
                       data-testid="board-card-@Task.Id-claimed">@(IsClaimStale ? "Stale:" : "Working:") @Task.ClaimedBy</span>
             }
+            @if (ShowReadinessPill)
+            {
+                <span class="badge rounded-pill @GetReadinessPillCssClass(Readiness!)"
+                      title="@GetReadinessTooltip(Readiness!)"
+                      aria-label="@GetReadinessTooltip(Readiness!)"
+                      data-testid="board-card-@Task.Id-readiness">@GetReadinessPillText(Readiness!)</span>
+            }
         </div>
     </div>
 </div>
@@ -117,11 +146,15 @@
     [Parameter] public int? CompletionRank { get; set; }
     [Parameter] public bool ShowCompletionRank { get; set; } = true;
     [Parameter] public int? EffectiveStoryPoints { get; set; }
+    [Parameter] public bool UsesDefaultStoryPointsBaseline { get; set; }
+    [Parameter] public ReadinessPolicy ProjectReadinessPolicy { get; set; } = ReadinessPolicy.Off;
+    [Parameter] public TaskReadinessResult? Readiness { get; set; }
     [Parameter] public string? PhaseColor { get; set; }
     [Parameter] public string? ParentTaskName { get; set; }
     [Parameter] public TimeSpan ClaimTtl { get; set; } = ClaimPolicy.DefaultTtl;
     [Parameter] public EventCallback<TaskItem> OnToggleTaskDone { get; set; }
     [Parameter] public EventCallback<TaskItem> OnOpenTaskDetail { get; set; }
+    [Parameter] public EventCallback<(string? ViewSlug, string? NodeId)> OnOpenSystemMapNode { get; set; }
 
     private string ResolvedPhaseColor => string.IsNullOrWhiteSpace(PhaseColor) ? TaskVisuals.DefaultPhaseColor : PhaseColor;
     private bool IsDone => Task.Status == WorkStatus.Done;
@@ -131,6 +164,39 @@
         .Where(d => d.DependsOnTaskItem is not null && d.DependsOnTaskItem.Status != WorkStatus.Done)
         .ToList();
     private bool HasIncompleteBlockers => IncompleteBlockers.Count > 0;
+    private bool ShowReadinessPill => ProjectReadinessPolicy != ReadinessPolicy.Off
+        && Readiness is not null
+        && Task.Status is WorkStatus.Backlog or WorkStatus.Todo;
+
+    private static string GetReadinessPillCssClass(TaskReadinessResult readiness)
+    {
+        if (readiness.IsReady)
+            return "board-card-readiness-ready";
+        if (readiness.NeedsApproval && readiness.Missing.Count == 1 && readiness.Missing[0] == "plan_approval")
+            return "board-card-readiness-approval";
+        return readiness.Policy is ReadinessPolicy.Enforce or ReadinessPolicy.EnforceWithApproval
+            ? "board-card-readiness-unready"
+            : "board-card-readiness-warn";
+    }
+
+    private static string GetReadinessPillText(TaskReadinessResult readiness)
+    {
+        if (readiness.IsReady)
+            return "Ready";
+        if (readiness.NeedsApproval && readiness.Missing.Count == 1 && readiness.Missing[0] == "plan_approval")
+            return "Needs Approval";
+        var coreChecks = readiness.Checks.Where(c => c.Key != "plan_approval").ToList();
+        var metCore = coreChecks.Count(c => c.Passed);
+        return $"{metCore}/{coreChecks.Count} Ready";
+    }
+
+    private static string GetReadinessTooltip(TaskReadinessResult readiness)
+    {
+        if (readiness.IsReady)
+            return "Ready to start (all Definition-of-Ready checks pass)";
+        var missingLabels = readiness.Checks.Where(c => !c.Passed).Select(c => c.Label);
+        return $"Readiness missing: {string.Join(", ", missingLabels)}";
+    }
 
     // The mirrored-description reader lives in Services/MirroredDescription.cs, not here: this
     // project has no bUnit, so logic left in a `.razor` @code block is unreachable from a test.
@@ -148,5 +214,12 @@
         parsedOnce = true;
         Excerpt = MirroredDescription.Excerpt(Task.Description);
         HasReveal = !string.IsNullOrWhiteSpace(Excerpt);
+    }
+
+    private System.Threading.Tasks.Task OpenSystemMapNodeAsync()
+    {
+        if (string.IsNullOrWhiteSpace(Task.SystemMapNodeId))
+            return System.Threading.Tasks.Task.CompletedTask;
+        return OnOpenSystemMapNode.InvokeAsync((Task.SystemMapViewSlug, Task.SystemMapNodeId));
     }
 }
