@@ -26,6 +26,7 @@ public class AppDbContext : DbContext
     public DbSet<ProjectRepository> ProjectRepositories => Set<ProjectRepository>();
     public DbSet<WorkflowReceipt> WorkflowReceipts => Set<WorkflowReceipt>();
 
+    public DbSet<Organization> Organizations => Set<Organization>();
     public DbSet<Project> Projects => Set<Project>();
     public DbSet<Feature> Features => Set<Feature>();
     public DbSet<TaskItem> Tasks => Set<TaskItem>();
@@ -65,6 +66,16 @@ public class AppDbContext : DbContext
             e.Property(p => p.WorkingHoursPerDay).HasDefaultValueSql("8.0").ValueGeneratedNever();
             e.Property(p => p.WorkdayStartTime).HasDefaultValueSql("'08:00'").ValueGeneratedNever();
             e.Property(p => p.ExcludeUsHolidaysInForecast).HasDefaultValueSql("1").ValueGeneratedNever();
+            e.Property(p => p.ReadinessPolicy).HasDefaultValue(ReadinessPolicy.Off).ValueGeneratedNever();
+            // KF-44: deleting an organization leaves its projects in place, unassigned. The
+            // OrganizationSchema patcher adds the same column, reference and index to older databases.
+            e.HasOne(p => p.Organization).WithMany(o => o.Projects).HasForeignKey(p => p.OrganizationId).OnDelete(DeleteBehavior.SetNull);
+            e.HasIndex(p => p.OrganizationId);
+        });
+
+        modelBuilder.Entity<Organization>(e =>
+        {
+            e.HasIndex(o => o.NameKey).IsUnique();
         });
 
         modelBuilder.Entity<ProjectTimeOff>(e =>
@@ -81,6 +92,8 @@ public class AppDbContext : DbContext
 
         modelBuilder.Entity<TaskItem>(e =>
         {
+            e.Property(t => t.Impact).HasMaxLength(2000);
+            e.Property(t => t.PlanApprovedBy).HasMaxLength(100);
             e.HasMany(t => t.ChildTasks).WithOne(t => t.ParentTask).HasForeignKey(t => t.ParentTaskId).OnDelete(DeleteBehavior.Restrict);
             e.HasIndex(t => t.ParentTaskId);
             e.HasMany(t => t.Subtasks).WithOne(s => s.TaskItem).HasForeignKey(s => s.TaskItemId).OnDelete(DeleteBehavior.Cascade);
@@ -90,6 +103,11 @@ public class AppDbContext : DbContext
             e.HasMany(t => t.ExternalLinks).WithOne(l => l.Task).HasForeignKey(l => l.TaskId).OnDelete(DeleteBehavior.Cascade);
             e.HasMany(t => t.Attachments).WithOne(a => a.TaskItem).HasForeignKey(a => a.TaskItemId).OnDelete(DeleteBehavior.Cascade);
             e.HasMany(t => t.DocumentLinks).WithOne(l => l.TaskItem).HasForeignKey(l => l.TaskItemId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<AcceptanceCriterion>(e =>
+        {
+            e.Property(c => c.PlanReference).HasMaxLength(64);
         });
 
         modelBuilder.Entity<TaskDocumentLink>(e =>

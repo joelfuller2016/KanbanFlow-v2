@@ -1,6 +1,8 @@
 @page "/project/{Id:int}"
 @layout ProjectViewLayout
 @rendermode InteractiveServer
+@using KanbanFlow.Services.Exports
+@using Microsoft.Extensions.Configuration
 @inject IDbContextFactory<AppDbContext> DbFactory
 @inject NavigationManager Nav
 @inject IJSRuntime JS
@@ -8,6 +10,7 @@
 @inject ClaimTtlSetting ClaimTtlSetting
 @inject IProjectSyncService ProjectSync
 @inject IHttpClientFactory HttpClientFactory
+@inject IConfiguration Configuration
 @implements IAsyncDisposable
 
 <PageTitle>@(project?.Name ?? "Project") - KanbanFlow</PageTitle>
@@ -139,6 +142,18 @@ else
                 </svg>
                 <span class="project-rail-label">Docs</span>
             </button>
+            <button type="button"
+                    class="project-rail-btn @(activeView == "system-map" ? "is-active" : null)"
+                    data-testid="rail-system-map-tab"
+                    title="System Map"
+                    aria-label="System Map"
+                    aria-pressed="@(activeView == "system-map" ? "true" : "false")"
+                    @onclick='() => SwitchViewAsync("system-map")'>
+                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                    <path d="M6 3.5A1.5 1.5 0 0 1 7.5 2h1A1.5 1.5 0 0 1 10 3.5v1A1.5 1.5 0 0 1 8.5 6v1H14a.5.5 0 0 1 .5.5v1a.5.5 0 0 1-1 0V8h-5v.5a.5.5 0 0 1-1 0V8h-5v.5a.5.5 0 0 1-1 0v-1A.5.5 0 0 1 2 7h5.5V6A1.5 1.5 0 0 1 6 4.5zm-6 8A1.5 1.5 0 0 1 1.5 10h1A1.5 1.5 0 0 1 4 11.5v1A1.5 1.5 0 0 1 2.5 14h-1A1.5 1.5 0 0 1 0 12.5zm6 0A1.5 1.5 0 0 1 7.5 10h1a1.5 1.5 0 0 1 1.5 1.5v1A1.5 1.5 0 0 1 8.5 14h-1A1.5 1.5 0 0 1 6 12.5zm6 0a1.5 1.5 0 0 1 1.5-1.5h1a1.5 1.5 0 0 1 1.5 1.5v1a1.5 1.5 0 0 1-1.5 1.5h-1a1.5 1.5 0 0 1-1.5-1.5z"/>
+                </svg>
+                <span class="project-rail-label">Map</span>
+            </button>
         </aside>
 
         <ProjectOutline @key="Id" Project="project"
@@ -223,6 +238,12 @@ else
                                 @onclick='() => SwitchViewAsync("docs")'>
                             <span>Docs</span>
                             <span class="badge @(activeView == "docs" ? "text-bg-light text-primary" : "text-bg-secondary")">@(project.Documents.Count + 1)</span>
+                        </button>
+                        <button type="button"
+                                class="btn @(activeView == "system-map" ? "btn-primary" : "btn-outline-secondary")"
+                                data-testid="project-view-system-map-tab"
+                                @onclick='() => SwitchViewAsync("system-map")'>
+                            System Map
                         </button>
                     </div>
                     <a class="btn btn-sm btn-outline-secondary w-100 text-start" href="@($"/ideas/workspace/project/{project.Id}?view=plan")" data-testid="project-workspace-link">Open idea workspace and shared plan ↗</a>
@@ -625,9 +646,20 @@ else
                                target="_blank"
                                rel="noopener noreferrer"
                                title="@repoDisplay.Url">
-                                @repoDisplay.Url <span aria-hidden="true">↗</span>
+                                @repoDisplay.Url <span aria-hidden="true">&#x2197;</span>
                             </a>
                         }
+                    }
+                    @if (!string.IsNullOrWhiteSpace(project.SystemMapSlug))
+                    {
+                        <span class="project-velocity-divider" aria-hidden="true">|</span>
+                        <button type="button"
+                                class="btn btn-link btn-sm p-0 text-decoration-none project-sysmap-banner-link"
+                                data-testid="project-repo-sysmap-badge"
+                                title="Open integrated System Map view"
+                                @onclick='() => SwitchViewAsync("system-map")'>
+                            System Map: @project.SystemMapSlug
+                        </button>
                     }
                     <button type="button"
                             class="btn btn-sm btn-link text-secondary p-0 ms-auto text-decoration-none"
@@ -720,10 +752,19 @@ else
             {
             @if (moveError is not null)
             {
-                <div class="alert alert-danger alert-dismissible fade show m-2" role="alert"
+                <div class="alert alert-danger alert-dismissible fade show m-2 d-flex flex-wrap align-items-center gap-2" role="alert"
                      aria-live="assertive" aria-atomic="true" data-testid="task-move-error">
-                    @moveError
-                    <button type="button" class="btn-close" @onclick="() => moveError = null"
+                    <span class="me-auto">@moveError</span>
+                    @if (moveBlockedTaskId is int blockedTaskId)
+                    {
+                        <button type="button"
+                                class="btn btn-sm btn-outline-danger"
+                                data-testid="board-move-readiness-open-task"
+                                @onclick="() => OpenBlockedTaskFromBoardAlert(blockedTaskId)">
+                            Open Task
+                        </button>
+                    }
+                    <button type="button" class="btn-close" @onclick="DismissMoveError"
                             aria-label="Dismiss error"></button>
                 </div>
             }
@@ -808,16 +849,28 @@ else
                        user's own click stands — a checked box on a task that is not Done.
                        Bumping the token in ToggleTaskDone's catch rebuilds the card against the
                        real state. Same technique as statusSelectToken in TaskDetailPanel. *@
+                    @{
+                        TaskPointsSummary? spSummary = null;
+                        var hasSp = projectVelocity?.ByTaskId.TryGetValue(task.Id, out spSummary) == true && spSummary is not null;
+                        int? effectiveSp = hasSp ? spSummary!.EffectivePoints : task.StoryPoints;
+                        var usesDefaultBaseline = hasSp
+                            ? (!spSummary!.IsRolledUpFromChildren && spSummary.UsesDefaultBaseline)
+                            : (!parentTaskIds.Contains(task.Id) && task.StoryPoints is null);
+                    }
                     <KanbanCard @key="(task.Id, checkboxResetToken)"
                                 Task="task"
                                 CompletionRank="@(projectCompletionRanks.TryGetValue(task.Id, out var completionRank) ? completionRank : null)"
                                 ShowCompletionRank="@(projectCompletionRanks.ContainsKey(task.Id))"
-                                EffectiveStoryPoints="@(projectVelocity?.ByTaskId.TryGetValue(task.Id, out var spSummary) == true ? spSummary.EffectivePoints : Math.Max(ProjectVelocityCalculator.MinStoryPoints, task.StoryPoints ?? ProjectVelocityCalculator.MinStoryPoints))"
+                                EffectiveStoryPoints="effectiveSp"
+                                UsesDefaultStoryPointsBaseline="usesDefaultBaseline"
+                                ProjectReadinessPolicy="project.ReadinessPolicy"
+                                Readiness="@(projectReadinessByTaskId.TryGetValue(task.Id, out var taskReadiness) ? taskReadiness : null)"
                                 PhaseColor="@(featurePhaseColors.TryGetValue(task.FeatureId, out var phaseColor) ? phaseColor : TaskVisuals.DefaultPhaseColor)"
                                 ParentTaskName="@(task.ParentTaskId is int pid && parentTaskNameById.TryGetValue(pid, out var pName) ? pName : null)"
                                 ClaimTtl="ClaimTtlSetting.Value"
                                 OnToggleTaskDone="ToggleTaskDone"
-                                OnOpenTaskDetail="OpenTaskDetail" />
+                                OnOpenTaskDetail="OpenTaskDetail"
+                                OnOpenSystemMapNode="OpenSystemMapAtNodeAsync" />
                 </CardTemplate>
                 <ColumnHeaderActions Context="status">
                     <button class="btn btn-sm btn-outline-secondary py-0 px-2 ms-auto d-flex align-items-center gap-1" style="line-height: 1;"
@@ -883,6 +936,18 @@ else
                                      OnAddTimeOff="HandleAddTimeOffAsync"
                                      OnDeleteTimeOff="HandleDeleteTimeOffAsync" />
             }
+            else if (activeView == "system-map")
+            {
+                <ProjectSystemMapView Project="project"
+                                    ProjectTasks="allTasks"
+                                    InitialViewSlug="@activeMapView"
+                                    InitialNodeId="@activeMapNode"
+                                    FocusRequestId="@mapFocusRequestId"
+                                    OnOpenTask="HandleOpenTaskByIdAsync"
+                                    OnConfigureProject="OpenEditModalForProject"
+                                    OnQuickLinkSystem="HandleQuickLinkSystemAsync"
+                                    QuickLinkError="@quickLinkError" />
+            }
             else
             {
                 <ProjectDocsWiki Project="project"
@@ -896,10 +961,12 @@ else
 
 <KanbanFlow.Components.Shared.TaskDetailPanel
     Task="selectedTask"
+    Project="project"
     Features="project?.Features?.ToList()"
     AllProjectTasks="allTasks"
     ProjectDocuments="project?.Documents?.ToList()"
     VelocitySnapshot="projectVelocity"
+    ProjectReadinessPolicy="@(project?.ReadinessPolicy ?? ReadinessPolicy.Off)"
     ClaimTtl="ClaimTtlSetting.Value"
     KnownWorkers="workerFilterOptions"
     IsOpen="detailPanelOpen"
@@ -909,6 +976,7 @@ else
     OnShowInOutline="ShowInOutline"
     OnSelectTask="SelectTaskFromDetailPanel"
     OnOpenDocument="OpenDocumentFromTaskAsync"
+    OnOpenSystemMapNode="OpenSystemMapAtNodeAsync"
     OnTaskUpdated="OnTaskUpdated"
     OnTaskDeleted="OnTaskDeleted" />
 
@@ -922,10 +990,13 @@ else
     AllFeatures="project?.Features?.ToList()"
     InitialName="@editModalName"
     InitialExecutiveSummary="@editModalExecutiveSummary"
+    InitialImpact="@editModalImpact"
+    InitialPlan="@editModalPlan"
     InitialDescription="@editModalDescription"
     InitialGoals="@editModalGoals"
     InitialReadme="@editModalReadme"
-    InitialCompany="@editModalCompany"
+    InitialOrganizationId="@editModalOrganizationId"
+    InitialReadinessPolicy="editModalReadinessPolicy"
     InitialRepositoryName="@editModalRepositoryName"
     InitialRepositoryUrl="@editModalRepositoryUrl"
     InitialSystemMapStudioUrl="@editModalSystemMapStudioUrl"
@@ -947,6 +1018,7 @@ else
     InitialPriority="editModalPriority"
     InitialAssignee="@editModalAssignee"
     InitialCompletionOrder="editModalCompletionOrder"
+    InitialStoryPoints="editModalStoryPoints"
     InitialExternalLinks="editModalExternalLinks"
     OnClose="OnEditModalClose"
     OnSaved="OnEditSaved" />
@@ -972,6 +1044,8 @@ else
     [SupplyParameterFromQuery(Name = "request")] public Guid? WorkflowRequestId { get; set; }
     [SupplyParameterFromQuery(Name = "view")] public string? InitialView { get; set; }
     [SupplyParameterFromQuery(Name = "doc")] public int? InitialDocId { get; set; }
+    [SupplyParameterFromQuery(Name = "mapView")] public string? InitialMapView { get; set; }
+    [SupplyParameterFromQuery(Name = "mapNode")] public string? InitialMapNode { get; set; }
     [Parameter]
     public int Id { get; set; }
 
@@ -995,6 +1069,13 @@ else
     private int? selectedDocId;
     private string? observedViewParam;
     private int? observedDocParam;
+    private string? activeMapView;
+    private string? activeMapNode;
+    // Bumped on every explicit "open on map" jump so the map re-applies the target even when
+    // it matches the previous InitialViewSlug/InitialNodeId (the user may have focused another node since).
+    private int mapFocusRequestId;
+    private string? observedMapViewParam;
+    private string? observedMapNodeParam;
 
     private Project? project;
     private List<TaskItem> allTasks = [];
@@ -1021,9 +1102,12 @@ else
     private CancellationTokenSource? urlSyncCts;
     private bool notFound;
     private string? loadError;
+    // A refused or failed System Map quick-link, shown inline on the map view (never the page-level loadError).
+    private string? quickLinkError;
     // A refused or failed MOVE (board drag or outline drag). Separate from loadError, which
     // replaces the whole page — see Ideas.razor for the same split and why it is load-bearing.
     private string? moveError;
+    private int? moveBlockedTaskId;
 
     /// <summary>
     /// Bumped whenever a refused done-toggle leaves a checkbox showing a state the task does not
@@ -1054,6 +1138,7 @@ else
     private string outlineOrderMode = "completion";
     private string boardOrderMode = "board";
     private Dictionary<int, int> projectCompletionRanks = [];
+    private Dictionary<int, TaskReadinessResult> projectReadinessByTaskId = [];
     private Dictionary<int, string> featurePhaseColors = [];
     private Dictionary<int, string> parentTaskNameById = [];
     private HashSet<int> parentTaskIds = [];
@@ -1250,10 +1335,13 @@ else
     private int? editModalTaskId;
     private string? editModalName;
     private string? editModalExecutiveSummary;
+    private string? editModalImpact;
+    private string? editModalPlan;
     private string? editModalDescription;
     private string? editModalGoals;
     private string? editModalReadme;
-    private string? editModalCompany;
+    private int? editModalOrganizationId;
+    private ReadinessPolicy editModalReadinessPolicy;
     private string? editModalRepositoryName;
     private string? editModalRepositoryUrl;
     private string? editModalSystemMapStudioUrl;
@@ -1278,6 +1366,7 @@ else
     private int? editModalPriority;
     private string? editModalAssignee;
     private double? editModalCompletionOrder;
+    private int? editModalStoryPoints;
     private IReadOnlyList<ExternalWorkItemLink> editModalExternalLinks = [];
 
     // AI action bar state
@@ -1323,6 +1412,7 @@ else
         if (loadedProjectId != Id)
         {
             loadedProjectId = Id;
+            quickLinkError = null;
             urlSyncCts?.Cancel();
             filter = TaskFilterState.FromUri(Nav.Uri);
             outlineHistory.Clear();
@@ -1347,6 +1437,8 @@ else
             notFound = false;
             loadError = null;
             moveError = null;
+            moveBlockedTaskId = null;
+            projectReadinessByTaskId = [];
             CloseAiPanel();
             requirementsExpanded = false;
             syncingNow = false;
@@ -1357,19 +1449,33 @@ else
             selectedDocId = InitialDocId;
             observedViewParam = InitialView;
             observedDocParam = InitialDocId;
+            activeMapView = InitialMapView;
+            activeMapNode = InitialMapNode;
+            observedMapViewParam = InitialMapView;
+            observedMapNodeParam = InitialMapNode;
             sortablesInitialized = false;
             dotNetRef?.Dispose();
             dotNetRef = null;
             await LoadProject();
         }
 
-        if (!string.Equals(observedViewParam, InitialView, StringComparison.Ordinal) || observedDocParam != InitialDocId)
+        if (!string.Equals(observedViewParam, InitialView, StringComparison.Ordinal)
+            || observedDocParam != InitialDocId
+            || !string.Equals(observedMapViewParam, InitialMapView, StringComparison.Ordinal)
+            || !string.Equals(observedMapNodeParam, InitialMapNode, StringComparison.Ordinal))
         {
             observedViewParam = InitialView;
             observedDocParam = InitialDocId;
+            observedMapViewParam = InitialMapView;
+            observedMapNodeParam = InitialMapNode;
             activeView = ResolveView(InitialView, InitialDocId);
             if (activeView == "docs")
                 selectedDocId = InitialDocId;
+            else if (activeView == "system-map")
+            {
+                activeMapView = InitialMapView;
+                activeMapNode = InitialMapNode;
+            }
         }
 
         if (observedDeepLinkTaskId != DeepLinkTaskId)
@@ -1553,6 +1659,19 @@ else
             snapshot => aiActiveWork = snapshot);
     }
 
+    private void DismissMoveError()
+    {
+        moveError = null;
+        moveBlockedTaskId = null;
+    }
+
+    private void OpenBlockedTaskFromBoardAlert(int taskId)
+    {
+        moveError = null;
+        moveBlockedTaskId = null;
+        OpenTaskById(taskId);
+    }
+
     private void OpenTaskById(int taskId)
     {
         var target = allTasks.FirstOrDefault(t => t.Id == taskId);
@@ -1691,6 +1810,7 @@ else
             projectCompletionRanks = TaskCompletionOrdering.ComputeRanks(allTasks);
             featurePhaseColors = TaskVisuals.BuildFeaturePhaseColors(project.Features);
             projectVelocity = ProjectVelocityCalculator.Calculate(project, project.Features.ToList(), allTasks, timeOffEntries: project.TimeOffEntries);
+            projectReadinessByTaskId = TaskReadinessEvaluator.EvaluateProject(project.ReadinessPolicy, allTasks);
             if (filter.FeatureId is int staleFeatureId && !project.Features.Any(f => f.Id == staleFeatureId))
                 filter = filter with { FeatureId = null };
             featureFilterOptions = TaskFilter.BuildFeatureOptions(project.Features);
@@ -1767,6 +1887,8 @@ else
             return "timeline";
         if (string.Equals(view, "calendar", StringComparison.OrdinalIgnoreCase))
             return "calendar";
+        if (string.Equals(view, "system-map", StringComparison.OrdinalIgnoreCase))
+            return "system-map";
         return "board";
     }
 
@@ -1787,13 +1909,94 @@ else
         {
             var nextUri = next switch
             {
-                "docs" => Nav.GetUriWithQueryParameters(new Dictionary<string, object?> { ["view"] = "docs" }),
-                "timeline" => Nav.GetUriWithQueryParameters(new Dictionary<string, object?> { ["view"] = "timeline", ["doc"] = null }),
-                "calendar" => Nav.GetUriWithQueryParameters(new Dictionary<string, object?> { ["view"] = "calendar", ["doc"] = null }),
-                _ => Nav.GetUriWithQueryParameters(new Dictionary<string, object?> { ["view"] = null, ["doc"] = null })
+                "docs" => Nav.GetUriWithQueryParameters(new Dictionary<string, object?> { ["view"] = "docs", ["mapView"] = null, ["mapNode"] = null }),
+                "timeline" => Nav.GetUriWithQueryParameters(new Dictionary<string, object?> { ["view"] = "timeline", ["doc"] = null, ["mapView"] = null, ["mapNode"] = null }),
+                "calendar" => Nav.GetUriWithQueryParameters(new Dictionary<string, object?> { ["view"] = "calendar", ["doc"] = null, ["mapView"] = null, ["mapNode"] = null }),
+                "system-map" => Nav.GetUriWithQueryParameters(new Dictionary<string, object?>
+                {
+                    ["view"] = "system-map",
+                    ["doc"] = null,
+                    ["mapView"] = string.IsNullOrWhiteSpace(activeMapView) ? null : activeMapView,
+                    ["mapNode"] = string.IsNullOrWhiteSpace(activeMapNode) ? null : activeMapNode
+                }),
+                _ => Nav.GetUriWithQueryParameters(new Dictionary<string, object?> { ["view"] = null, ["doc"] = null, ["mapView"] = null, ["mapNode"] = null })
             };
             Nav.NavigateTo(nextUri, replace: true);
         }
+    }
+
+    private void OpenSystemMapAtNodeAsync((string? ViewSlug, string? NodeId) target)
+    {
+        activeMapView = string.IsNullOrWhiteSpace(target.ViewSlug) ? null : target.ViewSlug.Trim();
+        activeMapNode = string.IsNullOrWhiteSpace(target.NodeId) ? null : target.NodeId.Trim();
+        mapFocusRequestId++;
+        detailPanelOpen = false;
+        selectedTask = null;
+        activeView = "system-map";
+        observedViewParam = "system-map";
+        observedMapViewParam = activeMapView;
+        observedMapNodeParam = activeMapNode;
+
+        if (hasRenderedInteractively)
+        {
+            var nextUri = Nav.GetUriWithQueryParameters(new Dictionary<string, object?>
+            {
+                ["view"] = "system-map",
+                ["doc"] = null,
+                ["task"] = null,
+                ["mapView"] = activeMapView,
+                ["mapNode"] = activeMapNode
+            });
+            Nav.NavigateTo(nextUri, replace: true);
+        }
+    }
+
+    private Task HandleOpenTaskByIdAsync(int taskId)
+    {
+        var task = allTasks.FirstOrDefault(t => t.Id == taskId);
+        if (task is not null)
+        {
+            OpenTaskDetail(task);
+        }
+        return Task.CompletedTask;
+    }
+
+    private async Task HandleQuickLinkSystemAsync((string StudioUrl, string Slug) link)
+    {
+        if (project is null) return;
+        // A refused or failed link is shown inline on the map view. loadError would replace the
+        // whole page, and an unhandled save failure would end the circuit.
+        quickLinkError = null;
+        if (!SystemMapSourceHelper.TryValidateProjectMapConfig(
+            link.StudioUrl,
+            link.Slug,
+            project.SystemMapSourcePath,
+            Configuration,
+            out var normalizedUrl,
+            out var normalizedSlug,
+            out _,
+            out var error))
+        {
+            quickLinkError = error;
+            return;
+        }
+
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync(_cts.Token);
+            var entity = await db.Projects.FirstOrDefaultAsync(p => p.Id == project.Id, _cts.Token);
+            if (entity is null) return;
+            entity.SystemMapStudioUrl = SystemMapSourceHelper.ProjectStudioUrlForLink(normalizedUrl, Configuration);
+            entity.SystemMapSlug = normalizedSlug;
+            entity.UpdatedAt = DateTime.UtcNow;
+            await db.SaveChangesWithAuditAsync("User", _cts.Token);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            quickLinkError = $"Could not link the system: {ex.Message}";
+            return;
+        }
+        await LoadProject();
     }
 
     private async Task HandleTimelineStoryPointsChangedAsync((int TaskId, int StoryPoints) args)
@@ -1953,6 +2156,7 @@ else
         // successful toggle on task B leaves task A's refusal banner on screen — a stale message
         // about an unrelated task next to work that just succeeded.
         moveError = null;
+        moveBlockedTaskId = null;
 
         try
         {
@@ -2031,10 +2235,13 @@ else
         editModalExternalLinks = [];
         editModalName = project.Name;
         editModalExecutiveSummary = null;
+        editModalImpact = null;
+        editModalPlan = null;
         editModalDescription = project.Description;
         editModalGoals = project.Goals;
         editModalReadme = project.Readme;
-        editModalCompany = project.Company;
+        editModalOrganizationId = project.OrganizationId;
+        editModalReadinessPolicy = project.ReadinessPolicy;
         editModalRepositoryName = project.RepositoryName;
         editModalRepositoryUrl = project.RepositoryUrl;
         editModalSystemMapStudioUrl = project.SystemMapStudioUrl;
@@ -2108,6 +2315,8 @@ else
         editModalExternalLinks = [];
         editModalName = feature.Name;
         editModalExecutiveSummary = null;
+        editModalImpact = null;
+        editModalPlan = null;
         editModalDescription = feature.Description;
         editModalParentFeatureId = feature.ParentFeatureId.HasValue ? feature.ParentFeatureId.Value : 0;
         editModalOpen = true;
@@ -2121,12 +2330,15 @@ else
         editModalExternalLinks = task.ExternalLinks.ToList();
         editModalName = task.Name;
         editModalExecutiveSummary = task.ExecutiveSummary;
+        editModalImpact = task.Impact;
+        editModalPlan = task.Plan;
         editModalDescription = task.Description;
         editModalTaskFeatureId = task.FeatureId;
         editModalStatus = (int)task.Status;
         editModalPriority = (int)task.Priority;
         editModalAssignee = task.Assignee;
         editModalCompletionOrder = task.CompletionOrder;
+        editModalStoryPoints = task.StoryPoints;
         editModalOpen = true;
     }
 
@@ -2295,6 +2507,7 @@ else
         }
 
         moveError = null;
+        moveBlockedTaskId = null;
         try
         {
             // One service call atomically applies status + identity-anchored ordering. The third
@@ -2305,6 +2518,13 @@ else
         }
         catch (OperationCanceledException) { }
         catch (TaskNotFoundException) { /* task vanished mid-drag — drop silently */ }
+        catch (DefinitionOfReadyNotMetException dorEx)
+        {
+            moveError = dorEx.Message;
+            moveBlockedTaskId = dorEx.TaskId;
+            await LoadProject();
+            await ReinitializeSortables();
+        }
         catch (Exception ex)
         {
             // A refused move must NOT take the load channel: loadError replaces the entire page.
@@ -2319,6 +2539,7 @@ else
     public async Task OnTaskReordered(int taskId, int newFeatureId, int beforeTaskId)
     {
         moveError = null;
+        moveBlockedTaskId = null;
         try
         {
             if (outlineOrderMode == "completion")

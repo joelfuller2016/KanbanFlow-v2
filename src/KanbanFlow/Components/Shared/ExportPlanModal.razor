@@ -128,8 +128,20 @@
                             <label class="form-check-label small" for="exp-plain">Plain-English milestone descriptions</label>
                         </div>
                         <div class="form-check">
+                            <input class="form-check-input" type="checkbox" id="exp-impact" @bind="includeImpact" disabled="@(!includeTaskTable)" data-testid="export-opt-impact" />
+                            <label class="form-check-label small" for="exp-impact">Impact &amp; value statements</label>
+                        </div>
+                        <div class="form-check">
+                            <input class="form-check-input" type="checkbox" id="exp-readiness" @bind="includeReadinessSummary" disabled="@(!includeTaskTable)" data-testid="export-opt-readiness" />
+                            <label class="form-check-label small" for="exp-readiness">Readiness summary</label>
+                        </div>
+                        <div class="form-check">
                             <input class="form-check-input" type="checkbox" id="exp-desc" @bind="includeDescriptions" disabled="@(!includeTaskTable)" data-testid="export-opt-descriptions" />
                             <label class="form-check-label small" for="exp-desc">Technical details &amp; workflows</label>
+                        </div>
+                        <div class="form-check">
+                            <input class="form-check-input" type="checkbox" id="exp-plans" @bind="includeImplementationPlans" disabled="@(!includeTaskTable)" data-testid="export-opt-plans" />
+                            <label class="form-check-label small" for="exp-plans">Implementation plans</label>
                         </div>
                         <div class="form-check">
                             <input class="form-check-input" type="checkbox" id="exp-subs" @bind="includeSubtasks" disabled="@(!includeTaskTable)" data-testid="export-opt-subtasks" />
@@ -205,11 +217,18 @@
                                        type="checkbox"
                                        id="exp-main-diag"
                                        @bind="includeMainDiagram"
-                                       disabled="@(!includeSystemMapping)"
+                                       disabled="@(!includeSystemMapping || capabilities!.MainDiagramNodes == 0)"
                                        data-testid="export-opt-main-diagram" />
                                 <label class="form-check-label small" for="exp-main-diag">
-                                    <strong>Main Diagram</strong> — Website Environments, Release Flow &amp; Databases
-                                    <span class="text-muted">(@capabilities!.MainDiagramNodes items, numbered 1–@capabilities.MainDiagramNodes)</span>
+                                    <strong>@(string.IsNullOrWhiteSpace(capabilities?.MainDiagramTitle) ? "Main Diagram — Website Environments, Release Flow & Databases" : capabilities!.MainDiagramTitle)</strong>
+                                    @if (capabilities!.MainDiagramNodes > 0)
+                                    {
+                                        <span class="text-muted">(@capabilities.MainDiagramNodes items, numbered 1–@capabilities.MainDiagramNodes)</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="text-muted">(0 items)</span>
+                                    }
                                 </label>
                             </div>
                             <div class="form-check">
@@ -217,11 +236,18 @@
                                        type="checkbox"
                                        id="exp-db-diag"
                                        @bind="includeDbMigrationDiagram"
-                                       disabled="@(!includeSystemMapping)"
+                                       disabled="@(!includeSystemMapping || capabilities!.DbMigrationNodes == 0)"
                                        data-testid="export-opt-db-migration" />
                                 <label class="form-check-label small" for="exp-db-diag">
-                                    <strong>DB &amp; Migration Diagram</strong> — How Website Content, Code &amp; Data Move Safely
-                                    <span class="text-muted">(@capabilities!.DbMigrationNodes items, numbered 1–@capabilities.DbMigrationNodes)</span>
+                                    <strong>@(string.IsNullOrWhiteSpace(capabilities?.SecondaryDiagramTitle) ? "Secondary Diagram — DB & Migration Flow" : capabilities!.SecondaryDiagramTitle)</strong>
+                                    @if (capabilities!.DbMigrationNodes > 0)
+                                    {
+                                        <span class="text-muted">(@capabilities.DbMigrationNodes items, numbered 1–@capabilities.DbMigrationNodes)</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="text-muted">(0 items — not present in this map)</span>
+                                    }
                                 </label>
                             </div>
                             <div class="form-check">
@@ -229,7 +255,7 @@
                                        type="checkbox"
                                        id="exp-legends"
                                        @bind="includeDiagramLegends"
-                                       disabled="@(!includeSystemMapping || (!includeMainDiagram && !includeDbMigrationDiagram))"
+                                       disabled="@(!includeSystemMapping || (!(includeMainDiagram && capabilities!.MainDiagramNodes > 0) && !(includeDbMigrationDiagram && capabilities!.DbMigrationNodes > 0)))"
                                        data-testid="export-opt-legends" />
                                 <label class="form-check-label small" for="exp-legends">
                                     <strong>Component Legends</strong> — Plain-English explanation matching every numbered item below each diagram
@@ -426,16 +452,19 @@
     private bool includeBlockersAndNext = true;
     private bool includeTaskTable = true;
     private bool includePlainSummaries = true;
+    private bool includeImpact = true;
     private bool includeDescriptions;
+    private bool includeImplementationPlans;
     private bool includeSubtasks;
     private bool includeAcceptanceCriteria;
+    private bool includeReadinessSummary = true;
     private bool includeSystemMapping;
     private bool includeMainDiagram = true;
     private bool includeDbMigrationDiagram = true;
     private bool includeDiagramLegends = true;
 
     private bool HasSystemMap => capabilities?.HasSystemMap == true;
-    private bool IsFullPreset => includeDescriptions || includeSubtasks || includeAcceptanceCriteria;
+    private bool IsFullPreset => includeDescriptions || includeImplementationPlans || includeSubtasks || includeAcceptanceCriteria;
 
     protected override async Task OnParametersSetAsync()
     {
@@ -477,9 +506,12 @@
         includeBlockersAndNext = true;
         includeTaskTable = true;
         includePlainSummaries = true;
+        includeImpact = true;
         includeDescriptions = false;
+        includeImplementationPlans = false;
         includeSubtasks = false;
         includeAcceptanceCriteria = false;
+        includeReadinessSummary = true;
     }
 
     private void ApplyFullDetailPreset()
@@ -489,9 +521,12 @@
         includeBlockersAndNext = true;
         includeTaskTable = true;
         includePlainSummaries = true;
+        includeImpact = true;
         includeDescriptions = true;
+        includeImplementationPlans = true;
         includeSubtasks = true;
         includeAcceptanceCriteria = true;
+        includeReadinessSummary = true;
     }
 
     private string BuildExportUrl(string format)
@@ -510,9 +545,12 @@
             $"blockers={BoolParam(includeBlockersAndNext)}",
             $"tasks={BoolParam(includeTaskTable)}",
             $"plainSummaries={BoolParam(includePlainSummaries)}",
+            $"impact={BoolParam(includeImpact)}",
             $"descriptions={BoolParam(includeDescriptions)}",
+            $"plans={BoolParam(includeImplementationPlans)}",
             $"subtasks={BoolParam(includeSubtasks)}",
             $"criteria={BoolParam(includeAcceptanceCriteria)}",
+            $"readinessSummary={BoolParam(includeReadinessSummary)}",
             $"systemMap={BoolParam(includeSystemMapping && HasSystemMap)}",
             $"mainDiagram={BoolParam(includeMainDiagram)}",
             $"dbMigration={BoolParam(includeDbMigrationDiagram)}",
@@ -555,11 +593,10 @@
             using var reader = new StreamReader(ms, leaveOpen: true);
             var raw = await reader.ReadToEndAsync();
             var parsed = SystemMapLoader.ParseContent(raw, fileName);
-            var mainCount = parsed.Views.TryGetValue("envsql", out var mv) ? mv.Nodes.Count : 0;
-            var migCount = parsed.Views.TryGetValue("dbmigration", out var dv) ? dv.Nodes.Count : 0;
-            if (mainCount == 0 && migCount == 0)
+            var selection = SystemMapLoader.ResolveExportViews(parsed);
+            if (selection.MainNodeCount == 0 && selection.SecondaryNodeCount == 0)
             {
-                loadError = "Uploaded file does not contain any 'envsql' or 'dbmigration' nodes.";
+                loadError = "Uploaded file does not contain any diagram views with nodes.";
                 return;
             }
 
@@ -587,7 +624,7 @@
             includeSystemMapping = capabilities?.HasSystemMap == true;
             if (HasSystemMap && string.IsNullOrWhiteSpace(capabilities?.SystemMapError))
                 showSourceConfig = false;
-            mapUploadStatus = $"Uploaded {saved.RelativePath} ({capabilities?.MainDiagramNodes ?? 0} main nodes, {capabilities?.DbMigrationNodes ?? 0} DB migration nodes).";
+            mapUploadStatus = $"Uploaded {saved.RelativePath} ({FormatNodeSummary(capabilities)}).";
         }
         catch (Exception ex)
         {
@@ -730,7 +767,7 @@
             else if (capabilities?.HasSystemMap == true && string.IsNullOrWhiteSpace(capabilities.SystemMapError))
             {
                 showSourceConfig = false;
-                mapUploadStatus = $"Connected {capabilities.SystemMapSourceDisplay} ({capabilities.MainDiagramNodes} main nodes, {capabilities.DbMigrationNodes} DB migration nodes).";
+                mapUploadStatus = $"Connected {capabilities.SystemMapSourceDisplay} ({FormatNodeSummary(capabilities)}).";
             }
             else
             {
@@ -764,6 +801,11 @@
             stem = "system";
         return $"{stem}-map-data{ext}";
     }
+
+    private static string FormatNodeSummary(ProjectPlanExportCapabilities? caps)
+        => caps?.DbMigrationNodes > 0
+            ? $"{caps.MainDiagramNodes} primary nodes, {caps.DbMigrationNodes} secondary nodes"
+            : $"{caps?.MainDiagramNodes ?? 0} diagram nodes";
 
     private static string BoolParam(bool value) => value ? "true" : "false";
 

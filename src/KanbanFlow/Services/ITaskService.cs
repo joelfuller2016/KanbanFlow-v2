@@ -42,6 +42,12 @@ public interface ITaskService
     Task<TaskItem> ChangeStatusAsync(int taskId, WorkStatus newStatus, string? actor, CancellationToken ct = default, string? overrideReason = null);
 
     /// <summary>
+    /// Overload accepting <paramref name="reason"/> before <paramref name="ct"/> for
+    /// callers bypassing either the Definition-of-Ready or Definition-of-Done gate.
+    /// </summary>
+    Task<TaskItem> ChangeStatusAsync(int taskId, WorkStatus newStatus, string? actor, string? reason, CancellationToken ct = default);
+
+    /// <summary>
     /// Atomically move a task on the project board and place it immediately before a stable
     /// task identity in the destination status column. <paramref name="beforeTaskId"/> is
     /// <c>0</c> to append. The destination order is resolved from the complete persisted
@@ -60,6 +66,19 @@ public interface ITaskService
         int projectId,
         int beforeTaskId,
         string? actor,
+        CancellationToken ct = default);
+
+    /// <summary>
+    /// Board move overload accepting an audited <paramref name="overrideReason"/> when starting work
+    /// under an enforced Definition-of-Ready policy.
+    /// </summary>
+    Task<TaskItem> MoveOnBoardAsync(
+        int taskId,
+        WorkStatus newStatus,
+        int projectId,
+        int beforeTaskId,
+        string? actor,
+        string? overrideReason,
         CancellationToken ct = default);
 
     /// <summary>
@@ -157,6 +176,57 @@ public interface ITaskService
     Task<bool> UpdateDescriptionIfCurrentAsync(int taskId, string? expectedSha256, string? description, string? actor,
         CancellationToken ct = default);
 
+    /// <summary>Updates only the impact if its current UTF-8 SHA-256 matches the expected value.</summary>
+    Task<bool> UpdateImpactIfCurrentAsync(int taskId, string? expectedSha256, string? impact, string? actor,
+        CancellationToken ct = default);
+
+    /// <summary>Updates only the plan if its current UTF-8 SHA-256 matches the expected value.</summary>
+    Task<bool> UpdatePlanIfCurrentAsync(int taskId, string? expectedSha256, string? plan, string? actor,
+        CancellationToken ct = default);
+
+    /// <summary>
+    /// Approves the current non-empty <see cref="TaskItem.Plan"/> revision, setting
+    /// <see cref="TaskItem.PlanApprovedBy"/> and <see cref="TaskItem.PlanApprovedAt"/> and emitting
+    /// a <c>TaskPlanApproved</c> activity event.
+    /// </summary>
+    Task<TaskItem> ApprovePlanAsync(int taskId, string? actor, CancellationToken ct = default);
+
+    /// <summary>Adds an acceptance criterion to a task and invalidates any prior plan approval.</summary>
+    Task<AcceptanceCriterion> AddAcceptanceCriterionAsync(
+        int taskId,
+        string text,
+        int? sortOrder = null,
+        bool completed = false,
+        string? planReference = null,
+        string actor = "User",
+        CancellationToken ct = default);
+
+    /// <summary>
+    /// Updates an acceptance criterion with strict partial-update and no-op semantics.
+    /// Invalidates plan approval when text, order, or <c>planReference</c> changes (not on <c>completed</c> toggle alone).
+    /// Pass <paramref name="taskId"/> as <c>0</c> when resolving solely by <paramref name="criterionId"/>.
+    /// </summary>
+    Task<AcceptanceCriterion> UpdateAcceptanceCriterionAsync(
+        int taskId,
+        int criterionId,
+        string? text = null,
+        bool? completed = null,
+        int? sortOrder = null,
+        string? planReference = null,
+        bool clearPlanReference = false,
+        string actor = "User",
+        CancellationToken ct = default);
+
+    /// <summary>
+    /// Deletes an acceptance criterion and invalidates any prior plan approval.
+    /// Pass <paramref name="taskId"/> as <c>0</c> when resolving solely by <paramref name="criterionId"/>.
+    /// </summary>
+    Task DeleteAcceptanceCriterionAsync(
+        int taskId,
+        int criterionId,
+        string actor = "User",
+        CancellationToken ct = default);
+
     /// <summary>
     /// Delete a task and cascade-clean its children. Subtasks are removed leaf-first
     /// to satisfy the self-referential <c>Subtask.ChildSubtasks</c> Restrict FK;
@@ -238,6 +308,19 @@ public interface ITaskService
         CancellationToken ct = default);
 
     /// <summary>
+    /// Assignment overload accepting an audited <paramref name="overrideReason"/> when
+    /// <paramref name="startWork"/> transitions the task into <see cref="WorkStatus.InProgress"/>.
+    /// </summary>
+    Task<TaskItem> AssignAsync(
+        int taskId,
+        string? assignee,
+        string? actor,
+        bool claim,
+        bool startWork,
+        string? overrideReason,
+        CancellationToken ct = default);
+
+    /// <summary>
     /// Release a task previously claimed by <paramref name="actor"/>. Clears
     /// <see cref="TaskItem.ClaimedBy"/>/<see cref="TaskItem.ClaimedAt"/> and emits a
     /// <c>TaskReleased</c> activity event. An already unclaimed task is returned without a write.
@@ -307,7 +390,12 @@ public sealed record TaskCreate(
     int? ParentTaskId = null,
     int? StoryPoints = null,
     DateTime? CompletedAt = null,
-    string? ExecutiveSummary = null);
+    string? ExecutiveSummary = null,
+    string? Impact = null,
+    string? Plan = null,
+    string? OverrideReason = null,
+    string? SystemMapViewSlug = null,
+    string? SystemMapNodeId = null);
 
 /// <summary>
 /// Update payload for <see cref="ITaskService.UpdateAsync"/>. Optional fields are
@@ -329,4 +417,23 @@ public sealed record TaskUpdate(
     bool ClearStoryPoints = false,
     DateTime? CompletedAt = null,
     string? ExecutiveSummary = null,
-    bool ClearExecutiveSummary = false);
+    bool ClearExecutiveSummary = false,
+    string? Impact = null,
+    bool ClearImpact = false,
+    string? Plan = null,
+    bool ClearPlan = false,
+    string? OverrideReason = null,
+    string? SystemMapViewSlug = null,
+    string? SystemMapNodeId = null,
+    bool ClearSystemMapLink = false);
+
+public sealed class AcceptanceCriterionNotFoundException : Exception
+{
+    public int CriterionId { get; }
+
+    public AcceptanceCriterionNotFoundException(int criterionId)
+        : base($"Acceptance criterion {criterionId} not found.")
+    {
+        CriterionId = criterionId;
+    }
+}

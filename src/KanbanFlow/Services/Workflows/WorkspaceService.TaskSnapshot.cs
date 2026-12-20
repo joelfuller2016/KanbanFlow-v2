@@ -54,8 +54,15 @@ public sealed partial class WorkspaceService
             var stateHash = StateHash(taskId);
             RequireCompleteTaskState(stateHash);
             var task = tasks[taskId];
-            return Hash(new { Scope = stateHash, task.Priority, task.Assignee, task.Status, task.UpdatedAt,
-                Checks = task.AcceptanceCriteria.OrderBy(c => c.Id).Select(c => c.Completed) });
+            var checks = task.AcceptanceCriteria.OrderBy(c => c.Id).Select(c => c.Completed);
+            // Criterion plan references are board-authored and outside the persisted StateHash; a
+            // reference-only edit leaves the task row untouched (the audit layer drops UpdatedAt-only
+            // writes), so the token must cover them or a stale publish would silently overwrite them.
+            // Tasks without references keep the original token shape, so existing tokens stay valid.
+            if (task.AcceptanceCriteria.All(c => c.PlanReference is null))
+                return Hash(new { Scope = stateHash, task.Priority, task.Assignee, task.Status, task.UpdatedAt, Checks = checks });
+            return Hash(new { Scope = stateHash, task.Priority, task.Assignee, task.Status, task.UpdatedAt, Checks = checks,
+                PlanReferences = task.AcceptanceCriteria.OrderBy(c => c.Id).Select(c => c.PlanReference) });
         }
 
         public string StateHash(int taskId)

@@ -24,9 +24,10 @@ public static class KanbanMcpGuide
 
         1. STARTUP ORIENTATION (READ FIRST)
         - Call `list_projects` first to discover projects, counts, and IDs.
+        - Organizations: every project can belong to one organization (company). `list_organizations` lists them with their projects; `create_project` and `update_project` take `organizationId` or `organizationName` (`clearOrganization` removes it); `create_organization`, `update_organization` and `delete_organization` manage them.
         - Call `get_project_context(projectId)` before planning or making board edits: it loads project docs summary, ordered features, tasks, and the first 200 current memory nodes (loop `memoryCursor: memoryNextCursor` while `memoryTruncated` is true).
-        - Query & Fleet coordination: use `query_tasks(...)` to filter tasks across ALL projects or one project by `assignee`, `claimedBy`, `worker`, `status`, `priority`, `externalNumber`, `isBlocked`, or `q`, and use `get_active_work(projectId?, worker?)` to see who (person or AI session) is actively working on or assigned to every task.
-        - Use `get_next_tasks(projectId, actor?, limit?)`, `list_project_docs(projectId)`, `list_workspaces`, `list_requests`, and `list_ideas` for deeper domain views.
+        - Query & Fleet coordination: use `query_tasks(...)` to filter tasks across ALL projects or one project by `assignee`, `claimedBy`, `worker`, `status`, `priority`, `externalNumber`, `isBlocked`, `ready`, `estimated`, `planApproved`, or `q`, and use `get_active_work(projectId?, worker?)` to see who (person or AI session) is actively working on or assigned to every task.
+        - Use `get_next_tasks(projectId, actor?, limit?, ready?, estimated?, planApproved?)`, `get_step_context(taskId)`, `list_project_docs(projectId)`, `list_workspaces`, `list_requests`, and `list_ideas` for deeper domain views.
         - Built-in Documentation Section: call `get_kanbanflow_guide(topic?)` for `app`, `planning`, `tasks`, `rules`, `board`, `wiki`, `sync`, `workspaces`, `workflows`, `ideas`, or `memory`, OR read MCP resources `kanbanflow://docs/app`, `kanbanflow://docs/tasks`, `kanbanflow://docs/planning`, `kanbanflow://guide`, and `kanbanflow://guide/{topic}`.
 
         2. ATTRIBUTION, ENUMS & OPERATING RULES
@@ -38,14 +39,22 @@ public static class KanbanMcpGuide
           * Priority (`TaskPriority`): `Low`, `Medium`, `High`, `Critical` (card severity palette: `Critical`=Red only, `High`=Yellow, `Medium`=Blue, `Low`=Gray)
           * Comment type (`CommentType`): `Note`, `Decision`, `Question`, `Blocked`, `Handoff`, `Verification`, `Comment`
           * Idea status (`IdeaStatus`): `New`, `Triaging`, `Promoted`, `Archived`, `Rejected`
+          * Readiness policy (`ReadinessPolicy`): `Off`, `Warn`, `Enforce`, `EnforceWithApproval` (new projects default to `Warn`; existing migrated boards default to `Off`)
 
-        3. BOARD, TASKS, FILE-EXPLORER SUBTASKS, ACCEPTANCE CRITERIA & ACTIVITY
+        3. BOARD, TASKS, READINESS (IMPACT, EFFORT, PLAN, CRITERIA) & ACTIVITY
         - Hierarchy: `Project -> Feature (Phase, nestable) -> Task -> Unlimited-depth Child Tasks (parentTaskId) / File-Explorer Attachments, Web Links & Linked Docs / AcceptanceCriteria / Comments / Dependencies`.
-        - Task summary & description standard: populate `executiveSummary` (1–2 plain-English non-technical sentences, <= 1000 chars) on every task/subtask for leadership Project Plan exports, and structure `description` with `### Overview` (fallback plain-English summary) followed by `### Technical Details & Workflow` (exact commands, systems, configs, and verification steps).
+        - Task readiness & authoring standard:
+          * `executiveSummary` (1–2 plain-English non-technical sentences, <= 1000 chars) for leadership Project Plan exports, and `description` with `### Overview` + `### Technical Details & Workflow`.
+          * `impact` (<= 2000 chars, board-owned): who benefits, blast radius, affected systems/DBs, risk, and why now (never overwritten by external sync).
+          * `plan` (Markdown, board-owned): ordered steps, files/modules, edge cases, and verification steps mapped to `AC-1..N` (`planUpdatedAt` + `readiness.planDrift` detect stale criteria/verifications after plan edits).
+          * `storyPoints` (`3..1000`, `null` = Unestimated): explicitly estimate leaf tasks; omitted `storyPoints` persists as `null` (unestimated tasks fail Readiness unless sized, or parent has all children sized).
+          * Acceptance Criteria (`AC-1..N` computed order + optional `planReference` <= 64 chars): binary Definition-of-Ready (>= 1) and Definition-of-Done checklist.
+        - Definition-of-Ready & Definition-of-Done gates:
+          * Under `Enforce` / `EnforceWithApproval`, starting work (any move into `InProgress` from `Backlog`, `Todo`, `Review` or `Done`, via `update_task_status`, `update_task`, `assign_task(..., startWork: true)`, `workflow_command`, or board drag) requires Impact, Plan, Effort, and >= 1 Acceptance Criterion (plus `approve_task_plan` / `POST /api/tasks/{id}/plan/approve` under `EnforceWithApproval`) or an explicit audited `overrideReason`.
+          * Moving to `Done` requires completing all acceptance criteria (`list_acceptance_criteria` -> `mark_acceptance_criterion_done`) or supplying an explicit `overrideReason` (`update_task_status`).
         - Ordering separation: `completionOrder` sequences the Outline `Order` mode, card `#step` badges, and Executive Plan Exports independently of Kanban column `sortOrder`.
-        - File-Explorer subtasks (`parentTaskId`): nested child tasks stay hidden off main board columns unless `Subtasks` (`?showSubtasks=true`) is toggled, support 3-zone drag-and-drop reorder/nesting (`PATCH /api/tasks/{id}/move-in-folder`), and inherit parent attachments (`<= 25 MB`), validated `http`/`https` links (`/api/tasks/{id}/links`), and linked Wiki docs downward.
-        - Definition-of-Done gate: tasks with incomplete acceptance criteria cannot transition to `Done` without checking them off (`list_acceptance_criteria` -> `mark_acceptance_criterion_done`) or supplying an explicit `overrideReason` (`update_task_status`).
-        - Claiming, assignment & audit: coordinate active work with `assign_task` (supports `claim: true, startWork: true` to atomically assign, claim, and move to `InProgress`), `claim_task` (automatically assigns unassigned tasks while preserving existing assignees unless `assignToActor: true`), and `release_task`; log progress or blockers with `add_task_comment`, attach GitHub issues atomically with `project_github_issue`, and inspect retained history (including deleted items) via `list_project_activity` / `list_task_activity`.
+        - File-Explorer subtasks (`parentTaskId`): nested child tasks stay hidden off main board columns unless `Subtasks` (`?showSubtasks=true`) is toggled, support 3-zone drag-and-drop reorder/nesting (`PATCH /api/tasks/{id}/move-in-folder`), and inherit parent attachments (`<= 25 MB`), validated `http`/`https` links (`/api/tasks/{id}/links`), and linked Wiki docs downward. Subtasks inherit `impact`, `plan`, and ancestor plan approval while requiring their own `storyPoints` and acceptance criteria.
+        - Claiming, assignment & audit: coordinate active work with `assign_task` (supports `claim: true, startWork: true, overrideReason?`), `claim_task` (automatically assigns unassigned tasks while preserving existing assignees unless `assignToActor: true`), and `release_task`; log progress or blockers with `add_task_comment`, attach GitHub issues atomically with `project_github_issue`, and inspect retained history (including deleted items) via `list_project_activity` / `list_task_activity`.
 
         4. PROJECT WIKI DOCUMENTATION (HIERARCHY, OUTLINE FORMAT & ASSETS)
         - Manage wiki nodes via `list_project_docs`, `get_project_doc`, `create_project_doc`, `update_project_doc`, and `delete_project_doc`.
@@ -96,7 +105,7 @@ public static class KanbanMcpGuide
                   - **4. Dependency DAG (`create_dependency`)**: Wire only true hard prerequisites (`B depends on A`) so `Blocked` badges, `get_next_tasks` prioritization, and Export blocker callouts stay accurate without stifling parallel work.
                   - **5. Unlimited-Depth Subtask Breakdown (`parentTaskId`)**: Decompose complex milestones into child tasks and sub-subtasks inside the File-Explorer tree (level 1 = work step/component, level 2+ = sub-deliverable or verification check); reorder or re-nest anytime via drag-and-drop or `PATCH /api/tasks/{id}/move-in-folder`.
                   - **6. Shared Context & Folder Inheritance**: Place specs/runbooks in nested Wiki folders (`isFolder: true`); attach shared files, web links, and docs at the highest milestone parent where they apply so child/grandchild subtasks inherit them automatically.
-                  - **7. Verification Gates & Executive Export**: Guard milestones with crisp binary Acceptance Criteria and verify stakeholders can read `GET /api/projects/{id}/export-plan?format=html&order=completion&detail=executive` cleanly (plain-English summaries, % complete without static bars, phase rollups, blockers, and optional numbered diagram legends).
+                  - **7. Verification Gates & Executive Export**: Guard milestones with Impact, Plan, explicit Effort (`storyPoints`), and crisp binary Acceptance Criteria (`AC-1..N` + `planReference`), configure `readinessPolicy` (`ReadinessPolicy`: `Off` | `Warn` | `Enforce` | `EnforceWithApproval`) per project, and verify stakeholders can read `GET /api/projects/{id}/export-plan?format=html&order=completion&detail=executive` cleanly (plain-English summaries, Impact, Readiness summary, % complete without static bars, phase rollups, blockers, and optional numbered diagram legends; pass `detail=full` or `plans=true` to include implementation plans).
                 """,
 
             ["tasks"] = """
@@ -112,13 +121,16 @@ public static class KanbanMcpGuide
                   - `High` (**Yellow pill**): critical-path milestone or blocker for current delivery phase.
                   - `Medium` (**Blue pill**): standard planned deliverable.
                   - `Low` (**Gray pill**): optional improvement or future cleanup.
-                - **Subtasks (`ParentTaskId`) vs. Acceptance Criteria vs. Legacy Checklists**
-                  - **Full Nested Subtask (`create_task(..., parentTaskId)` / `POST /api/tasks/{id}/child-tasks`)**: Any concrete work step or sub-deliverable needing status, priority, description, files, web links, wiki docs, comments, or nested children (still 1-click checkable and draggable in the File-Explorer tree).
-                  - **Acceptance Criterion (`create_acceptance_criterion`)**: Binary pass/fail Definition-of-Done condition that blocks moving the task to `Done` until checked off or explicitly overridden.
+                - **Impact, Plan, Acceptance Criteria & Definition of Ready**
+                  - **`impact` (`<= 2000` chars)**: Board-owned statement of who benefits, blast radius, affected systems/DBs, risk if delayed, and rollback impact (never overwritten by external sync).
+                  - **`plan` (Markdown)**: Ordered implementation and verification steps referencing `AC-1..N`; updates `PlanUpdatedAt`, triggers advisory `PlanDrift` warnings when completed criteria or `Verification` comments predate the latest plan edit, and supports optimistic updates via `PATCH /api/tasks/{id}/impact` and `PATCH /api/tasks/{id}/plan` (`expectedSha256`).
+                  - **Plan Approval (`approve_task_plan` / `POST /api/tasks/{id}/plan/approve`)**: Required before starting work under `ReadinessPolicy.EnforceWithApproval`; automatically invalidated on `Impact`, `Plan`, `StoryPoints`, or structural AC edits (not on `Completed` toggles).
+                  - **Full Nested Subtask (`create_task(..., parentTaskId)` / `POST /api/tasks/{id}/child-tasks`)**: Any concrete work step or sub-deliverable needing status, priority, description, files, web links, wiki docs, comments, or nested children. Subtasks inherit `Impact`, `Plan`, and parent approval while requiring their own `StoryPoints` and `AcceptanceCriteria`.
+                  - **Acceptance Criterion (`create_acceptance_criterion` / `update_acceptance_criterion`)**: Binary condition with computed `AC-1..N` code and optional `planReference` (`<= 64` chars). Satisfies Definition of Ready (`>= 1`) and blocks moving to `Done` until checked off or explicitly overridden.
                   - **Legacy Checklist (`Subtask` rows)**: Upgrade existing legacy checklist items into full nested tasks via `POST /api/tasks/{id}/promote-subtasks` or `POST /api/projects/{id}/promote-subtasks`.
                 - **File-Explorer Folder Resources, Ordering, Claims & Comments**
                   - Upload files via `POST /api/tasks/{id}/attachments` (`<= 25 MB`), attach validated `http`/`https` links via `POST /api/tasks/{id}/links`, and link Wiki pages via `POST /api/tasks/{id}/documents`; attach shared items on the parent folder so descendants inherit automatically via `GET /api/tasks/{id}/folder`.
-                  - **Story Points & Velocity Estimation (`storyPoints`, min `3`)**: Assign developer Fibonacci estimates (`3, 5, 8, 13, 21`, or `3..1000`) to leaf tasks and leaf subtasks; unset leaf tasks baseline at `3` pts. When child subtasks exist, parents roll up children dynamically without double-counting. Pass `storyPoints` (or `clearStoryPoints: true` on `update_task`) so the Timeline velocity graphs and exports stay accurate.
+                  - **Story Points & Velocity Estimation (`storyPoints`, min `3`, `null` = Unestimated)**: Assign developer Fibonacci estimates (`3, 5, 8, 13, 21`, or `3..1000`) to leaf tasks and leaf subtasks; omitted `storyPoints` persists as `null` (Unestimated) and fails Readiness until estimated, while velocity forecasts still baseline unestimated leaves at `3` pts. When child subtasks exist, parents roll up children dynamically without double-counting. Pass `storyPoints` (or `clearStoryPoints: true` on `update_task`) so Readiness, Timeline velocity graphs, and exports stay accurate.
                   - Keep `Assignee` as durable owner and use `assign_task(..., claim: true, startWork: true)` / `claim_task` / `release_task` when actively working on a task (claiming an unassigned task automatically assigns the actor without overwriting existing assignees unless `assignToActor: true`); query status across workers via `query_tasks` or `get_active_work`, set `completionOrder` for roadmap sequence vs. `sortOrder` for board/folder order, and log updates with `Note`, `Decision`, `Question`, `Blocked`, `Handoff`, or `Verification` comments.
                 """,
 
@@ -133,6 +145,7 @@ public static class KanbanMcpGuide
                   - `TaskPriority`: `Low`, `Medium`, `High`, `Critical`
                   - `CommentType`: `Note`, `Decision`, `Question`, `Blocked`, `Handoff`, `Verification`, `Comment`
                   - `IdeaStatus`: `New`, `Triaging`, `Promoted`, `Archived`, `Rejected`
+                  - `ReadinessPolicy`: `Off`, `Warn`, `Enforce`, `EnforceWithApproval`
                 - **Partial Updates & Idempotency**
                   - `update_task`, `update_project_doc`, `update_idea` (pass `clearPriority: true` to clear priority back to unset), `update_acceptance_criterion`, and `update_workspace_component` keep omitted/null fields unchanged.
                   - Workspace commands require a caller-supplied unique `operationId` plus `expectedRevision`; workflow commands require `actor`, unique `key`, and `requestId` + `expectedVersion` once initialized.
@@ -141,24 +154,27 @@ public static class KanbanMcpGuide
             ["board"] = """
                 ## Board, Tasks, File-Explorer Subtasks, Acceptance Criteria & Activity
                 - **Orientation, Cross-Project Filtering & Fleet Workload**
-                  - `list_projects` -> lists projects with feature/task counts.
+                  - `list_projects` -> lists projects with feature/task counts and their organization (`organizationId`, `organizationName`).
+                  - `list_organizations` (`GET /api/organizations`) -> every organization with its projects; `list_projects(organizationId?)` filters by one. `create_organization`, `update_organization` (a rename renames it on every project) and `delete_organization` (refused while it has projects).
                   - `get_project_context(projectId, memoryCursor?)` -> loads project README/goals, ordered docs summary, features, tasks, and up to 200 current memory nodes per page (`memoryTruncated` / `memoryNextCursor`).
-                  - `query_tasks(...)` (`GET /api/tasks`) -> cross-project or scoped task filter across `projectId`/`projectIds`, `featureId`, `assignee`, `claimedBy`, `worker`, `status`, `priority`, `unassignedOnly`, `claimedOnly`, `activeWorkOnly`, `isBlocked`, `externalNumber`/`externalProvider`/`externalRepo`, and free-text `q`, with status/priority/worker summary counts.
+                  - `query_tasks(...)` (`GET /api/tasks`) -> cross-project or scoped task filter across `projectId`/`projectIds`, `featureId`, `assignee`, `claimedBy`, `worker`, `status`, `priority`, `unassignedOnly`, `claimedOnly`, `activeWorkOnly`, `isBlocked`, `ready`, `estimated`, `planApproved`, `externalNumber`/`externalProvider`/`externalRepo`, and free-text `q`, with status/priority/worker/readiness summary counts.
                   - `get_active_work(projectId?, worker?, exactMatch?, includeDone?)` (`GET /api/tasks/active-work` & `GET /api/projects/{id}/active-work`) -> Fleet-ready active-worker summary grouped by worker with status breakdowns, `unclaimedInProgress`, and `staleClaims`.
-                  - `get_next_tasks(projectId, actor?, limit?)` -> recommends `1..50` open unblocked tasks ranked for pickup (excludes Done and dependency-blocked tasks).
+                  - `get_next_tasks(projectId, actor?, limit?, ready?, estimated?, planApproved?)` -> recommends `1..50` open unblocked tasks ranked for pickup (excludes Done and dependency-blocked tasks) with `storyPoints` and `readiness`.
                 - **Task & Folder Hierarchy Lifecycle**
-                  - `get_task(taskId)` -> returns full description, `executiveSummary`, status, priority, assignee, claim state, acceptance criteria, subtasks, dependencies, comments, `completionOrder`, and `parentTaskId`.
-                  - `create_task(featureId, name, ..., completionOrder?, parentTaskId?, storyPoints?, executiveSummary?)` / `update_task(taskId, update, actor?)` (supports `executiveSummary` / `clearExecutiveSummary`, `storyPoints` / `clearStoryPoints`) / `delete_task(taskId, actor?)` -> audited task mutations; pass `parentTaskId` for arbitrary-depth nested subtasks (`POST /api/tasks/{id}/child-tasks`, `PATCH /api/tasks/{id}/move-in-folder`, `POST /api/projects/{id}/promote-subtasks`).
+                  - `get_task(taskId)` & `get_step_context(taskId)` -> return full description, `executiveSummary`, `impact`, `plan`, `planUpdatedAt`, `planApprovedBy`, `planApprovedAt`, `readiness` (with `planDrift`), status, priority, assignee, claim state, numbered acceptance criteria (`AC-1..N` + `planReference`), subtasks, dependencies, comments, `completionOrder`, and `parentTaskId`.
+                  - `create_task(featureId, name, ..., completionOrder?, parentTaskId?, storyPoints?, executiveSummary?, impact?, plan?, overrideReason?)` / `update_task(taskId, update, actor?)` (supports `impact`/`clearImpact`, `plan`/`clearPlan`, `executiveSummary`/`clearExecutiveSummary`, `storyPoints`/`clearStoryPoints`, `overrideReason`) / `delete_task(taskId, actor?)` -> audited task mutations; pass `parentTaskId` for arbitrary-depth nested subtasks (`POST /api/tasks/{id}/child-tasks`, `PATCH /api/tasks/{id}/move-in-folder`, `POST /api/projects/{id}/promote-subtasks`).
+                  - Optimistic updates & plan approval: `PATCH /api/tasks/{id}/impact`, `PATCH /api/tasks/{id}/plan`, `POST /api/tasks/{id}/plan/approve` (`approve_task_plan`).
                   - Velocity & Schedule REST endpoints: `GET /api/projects/{id}/velocity`, `PATCH /api/projects/{id}/velocity` (`targetVelocityPointsPerDay`, `clearTargetVelocity`, `includeWeekendsInForecast`, `workingHoursPerDay`, `workdayStartTime`, `excludeUsHolidaysInForecast`), and `GET`/`POST`/`DELETE /api/projects/{id}/time-off`.
                   - Task-as-Folder resources on REST: `/api/tasks/{id}/attachments`, `/api/tasks/{id}/links`, `/api/tasks/{id}/documents`, and `/api/tasks/{id}/folder`.
                   - `project_github_issue(...)` -> idempotently creates a linked board task with canonical GitHub marker and audit record.
-                - **Definition of Done & Acceptance Criteria**
-                  - `list_acceptance_criteria(taskId)` -> lists completion criteria in display order.
-                  - `create_acceptance_criterion(taskId, text, sortOrder?)` -> text <= 1000 chars, rank >= 0.
-                  - `update_acceptance_criterion(taskId, criterionId, ...)` & `mark_acceptance_criterion_done(taskId, criterionId, completed?)`.
-                  - `update_task_status(taskId, status, actor?, overrideReason?)` enforces completion of all acceptance criteria before moving to `Done` unless an audited `overrideReason` is provided.
+                - **Definition of Ready, Definition of Done & Acceptance Criteria**
+                  - `list_acceptance_criteria(taskId)` -> lists completion criteria in display order with `AC-N` codes and `planReference`.
+                  - `create_acceptance_criterion(taskId, text, sortOrder?, completed?, planReference?)` -> text <= 1000 chars, rank >= 0, `planReference` <= 64 chars.
+                  - `update_acceptance_criterion(acId, text?, completed?, sortOrder?, planReference?, clearPlanReference?)` & `mark_acceptance_criterion_done(acId, completed?)`.
+                  - `approve_task_plan(taskId, actor?)` -> approves a non-empty plan revision for `ReadinessPolicy.EnforceWithApproval`.
+                  - `update_task_status(taskId, status, actor?, overrideReason?)` enforces Definition of Ready when moving into `InProgress` from any other status under `Enforce`/`EnforceWithApproval`, and Definition of Done when moving -> `Done` unless an audited `overrideReason` is provided.
                 - **Assignments, Claims, Comments & Retained Activity**
-                  - `assign_task(taskId, assignee?, actor?, claim?, startWork?)` (`PATCH /api/tasks/{id}/assignee`) -> assigns/unassigns a worker and optionally claims + starts `InProgress` work atomically.
+                  - `assign_task(taskId, assignee?, actor?, claim?, startWork?, overrideReason?)` (`PATCH /api/tasks/{id}/assignee`) -> assigns/unassigns a worker and optionally claims + starts `InProgress` work atomically.
                   - `claim_task(taskId, actor, assignToActor?)` / `release_task(taskId, actor)` -> time-bounded exclusive worker lease that also assigns unassigned tasks by default (preserving pre-existing assignees unless `assignToActor: true`).
                   - `add_task_comment(taskId, text, type?, author?, actor?)` -> posts an attributed comment (`Note` by default).
                   - `list_project_activity(projectId)` / `list_task_activity(taskId)` -> reads retained audit events (including deleted items).

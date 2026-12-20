@@ -99,6 +99,15 @@ public sealed record ProjectListSummary
 
     /// <summary>When true, observed US Federal Holidays are excluded from forecast capacity.</summary>
     public bool ExcludeUsHolidaysInForecast { get; init; } = true;
+
+    /// <summary>Definition-of-Ready policy configured on the project.</summary>
+    public ReadinessPolicy ReadinessPolicy { get; init; }
+
+    /// <summary>The organization the project belongs to (KF-44), or null.</summary>
+    public int? OrganizationId { get; init; }
+
+    /// <summary>That organization's name, read from the organization itself.</summary>
+    public string? OrganizationName { get; init; }
 }
 
 /// <summary>
@@ -165,11 +174,15 @@ public static class ProjectSummaryService
                 p.SystemMapSlug,
                 p.SystemMapSourcePath,
                 p.Company,
+                // KF-44: joined in this same query, so the budget below stays six queries.
+                p.OrganizationId,
+                OrganizationName = p.Organization != null ? p.Organization.Name : null,
                 p.RepositoryName,
                 p.RepositoryUrl,
                 p.TargetVelocityPointsPerDay,
                 p.IncludeWeekendsInForecast,
                 p.ExcludeUsHolidaysInForecast,
+                p.ReadinessPolicy,
                 p.CreatedAt,
                 p.UpdatedAt,
                 FeatureCount = p.Features.Count,
@@ -228,8 +241,11 @@ public static class ProjectSummaryService
         var dependenciesByProject = dependencies.ToLookup(d => d.ProjectId);
 
         // ── 6. last audited activity per project, aggregated in SQL ──
+        //       The KF-44 startup link's rows are history, not activity: an upgrade that links
+        //       every project to its organization must not make every project look active.
         var lastActivityByProject = (await db.ActivityEvents
                 .AsNoTracking()
+                .Where(e => e.EventType != OrganizationSchema.ProjectLinkedEventType)
                 .GroupBy(e => e.ProjectId)
                 .Select(g => new { ProjectId = g.Key, LastAt = g.Max(e => e.CreatedAt) })
                 .ToListAsync(ct))
@@ -341,7 +357,10 @@ public static class ProjectSummaryService
                 RepositoryUrl = p.RepositoryUrl,
                 TargetVelocityPointsPerDay = p.TargetVelocityPointsPerDay,
                 IncludeWeekendsInForecast = p.IncludeWeekendsInForecast,
-                ExcludeUsHolidaysInForecast = p.ExcludeUsHolidaysInForecast
+                ExcludeUsHolidaysInForecast = p.ExcludeUsHolidaysInForecast,
+                ReadinessPolicy = p.ReadinessPolicy,
+                OrganizationId = p.OrganizationId,
+                OrganizationName = p.OrganizationName
             });
         }
 

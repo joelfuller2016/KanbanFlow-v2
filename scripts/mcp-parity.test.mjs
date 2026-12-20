@@ -596,3 +596,208 @@ test("stdio list_projects, create_project, and update_project forward company", 
     }
   );
 });
+
+test("stdio create_task and update_task forward systemMapViewSlug, systemMapNodeId, and clearSystemMapLink", async () => {
+  await withTransport(200, { id: 88, featureId: 3, name: "Map Task", systemMapViewSlug: "overview", systemMapNodeId: "api-svc" }, async (rpc, requests) => {
+    await callTool(rpc, "create_task", {
+      featureId: 3,
+      name: "Map Task",
+      systemMapViewSlug: "overview",
+      systemMapNodeId: "api-svc"
+    });
+    assert.equal(requests[0].method, "POST");
+    assert.equal(requests[0].body.systemMapViewSlug, "overview");
+    assert.equal(requests[0].body.systemMapNodeId, "api-svc");
+
+    await callTool(rpc, "update_task", {
+      taskId: 88,
+      name: "Map Task",
+      systemMapViewSlug: "data",
+      systemMapNodeId: "orders-db"
+    });
+    assert.equal(requests[1].method, "PUT");
+    assert.equal(requests[1].body.systemMapViewSlug, "data");
+    assert.equal(requests[1].body.systemMapNodeId, "orders-db");
+    assert.equal(requests[1].body.clearSystemMapLink, undefined);
+
+    await callTool(rpc, "update_task", {
+      taskId: 88,
+      name: "Map Task",
+      clearSystemMapLink: true
+    });
+    assert.equal(requests[2].method, "PUT");
+    assert.equal(requests[2].body.clearSystemMapLink, true);
+  });
+});
+
+test("stdio create_project and update_project forward readinessPolicy", async () => {
+  await withTransport(200, { id: 15, name: "Policy Demo", readinessPolicy: "EnforceWithApproval" }, async (rpc, requests) => {
+    await callTool(rpc, "create_project", {
+      name: "Policy Demo",
+      readinessPolicy: "EnforceWithApproval"
+    });
+    assert.equal(requests[0].method, "POST");
+    assert.equal(requests[0].url, "/api/projects");
+    assert.equal(requests[0].body.readinessPolicy, "EnforceWithApproval");
+
+    await callTool(rpc, "update_project", {
+      projectId: 15,
+      readinessPolicy: "Enforce"
+    });
+    assert.equal(requests[1].method, "PUT");
+    assert.equal(requests[1].url, "/api/projects/15");
+    assert.equal(requests[1].body.readinessPolicy, "Enforce");
+  });
+});
+
+test("stdio create_task, update_task, assign_task, and approve_task_plan forward impact, plan, overrideReason, and approval", async () => {
+  await withTransport(200, { id: 88, featureId: 3, name: "Readiness Task" }, async (rpc, requests) => {
+    await callTool(rpc, "create_task", {
+      featureId: 3,
+      name: "Readiness Task",
+      executiveSummary: "Plain summary",
+      impact: "Why it matters",
+      plan: "1. Do step -> AC-1",
+      storyPoints: 5,
+      overrideReason: "Emergency fix"
+    });
+    assert.equal(requests[0].method, "POST");
+    assert.equal(requests[0].url, "/api/features/3/tasks");
+    assert.equal(requests[0].body.impact, "Why it matters");
+    assert.equal(requests[0].body.plan, "1. Do step -> AC-1");
+    assert.equal(requests[0].body.storyPoints, 5);
+    assert.equal(requests[0].body.overrideReason, "Emergency fix");
+
+    await callTool(rpc, "update_task", {
+      taskId: 88,
+      name: "Readiness Task",
+      impact: "Updated impact",
+      plan: "Updated plan",
+      overrideReason: "Hotfix"
+    });
+    assert.equal(requests[1].method, "PUT");
+    assert.equal(requests[1].url, "/api/tasks/88");
+    assert.equal(requests[1].body.impact, "Updated impact");
+    assert.equal(requests[1].body.plan, "Updated plan");
+    assert.equal(requests[1].body.overrideReason, "Hotfix");
+
+    await callTool(rpc, "update_task", {
+      taskId: 88,
+      name: "Readiness Task",
+      clearImpact: true,
+      clearPlan: true
+    });
+    assert.equal(requests[2].body.clearImpact, true);
+    assert.equal(requests[2].body.clearPlan, true);
+
+    await callTool(rpc, "approve_task_plan", { taskId: 88, actor: "lead-reviewer" });
+    assert.equal(requests[3].method, "POST");
+    assert.equal(requests[3].url, "/api/tasks/88/plan/approve");
+    assert.deepEqual(requests[3].body, { actor: "lead-reviewer" });
+
+    await callTool(rpc, "assign_task", {
+      taskId: 88,
+      assignee: "dev-agent",
+      startWork: true,
+      overrideReason: "Approved triage"
+    });
+    assert.equal(requests[4].method, "PATCH");
+    assert.equal(requests[4].url, "/api/tasks/88/assignee");
+    assert.equal(requests[4].body.overrideReason, "Approved triage");
+  });
+});
+
+test("stdio query_tasks and get_next_tasks forward ready, estimated, and planApproved filters", async () => {
+  await withTransport(200, { items: [] }, async (rpc, requests) => {
+    await callTool(rpc, "query_tasks", {
+      projectId: 5,
+      ready: true,
+      estimated: false,
+      planApproved: true
+    });
+    assert.equal(requests[0].method, "GET");
+    assert.ok(requests[0].url.includes("ready=true"));
+    assert.ok(requests[0].url.includes("estimated=false"));
+    assert.ok(requests[0].url.includes("planApproved=true"));
+
+    await callTool(rpc, "get_next_tasks", {
+      projectId: 5,
+      limit: 10,
+      ready: true,
+      estimated: true,
+      planApproved: false
+    });
+    assert.equal(requests[1].method, "GET");
+    assert.ok(requests[1].url.startsWith("/api/projects/5/next-tasks?"));
+    assert.ok(requests[1].url.includes("limit=10"));
+    assert.ok(requests[1].url.includes("ready=true"));
+    assert.ok(requests[1].url.includes("estimated=true"));
+    assert.ok(requests[1].url.includes("planApproved=false"));
+  });
+});
+
+test("stdio acceptance criteria tools support completed and planReference parity", async () => {
+  await withTransport(200, { id: 91, taskItemId: 88, text: "Check", completed: false, sortOrder: 0 }, async (rpc, requests) => {
+    await callTool(rpc, "create_acceptance_criterion", {
+      taskId: 88,
+      text: "Verify endpoint",
+      sortOrder: 0,
+      completed: true,
+      planReference: "Step 1"
+    });
+    assert.equal(requests[0].method, "POST");
+    assert.equal(requests[0].url, "/api/tasks/88/acceptance-criteria");
+    assert.deepEqual(requests[0].body, {
+      text: "Verify endpoint",
+      sortOrder: 0,
+      completed: true,
+      planReference: "Step 1"
+    });
+
+    await callTool(rpc, "update_acceptance_criterion", {
+      acId: 91,
+      planReference: "Step 2",
+      clearPlanReference: true
+    });
+    assert.equal(requests[1].method, "PUT");
+    assert.equal(requests[1].url, "/api/acceptance-criteria/91");
+    assert.deepEqual(requests[1].body, {
+      planReference: "Step 2",
+      clearPlanReference: true
+    });
+  });
+});
+
+test("stdio initialize instructions and guide expose accurate readiness guidance and tools", async () => {
+  await withTransport(200, {}, async (rpc) => {
+    const init = await rpc("initialize", {
+      protocolVersion: "2025-03-26",
+      capabilities: {},
+      clientInfo: { name: "parity-check", version: "1.0" }
+    });
+    const instructions = init.result.instructions;
+    for (const token of ["ReadinessPolicy", "approve_task_plan", "get_step_context", "Unestimated", "four core items", "plan_approval"]) {
+      assert.ok(instructions.includes(token), `Missing instruction token: ${token}`);
+    }
+    assert.ok(!instructions.includes("five fields"), "Instructions must not claim readiness checks five fields");
+    assert.ok(!instructions.includes("InProgress` or `Done"), "Readiness gate applies to moves into InProgress, not Done");
+
+    const tasksDoc = await rpc("resources/read", { uri: "kanbanflow://docs/tasks" });
+    const tasksText = tasksDoc.result.contents[0].text;
+    assert.ok(tasksText.includes("four core items"));
+    assert.ok(!tasksText.includes("five fields"));
+
+    const boardGuideCall = await callTool(rpc, "get_kanbanflow_guide", { topic: "board" });
+    const boardGuide = JSON.parse(boardGuideCall.result.content[0].text);
+    assert.ok(boardGuide.guide.includes("moving into `InProgress` from any other status"));
+    assert.ok(!boardGuide.guide.includes("starting/completing unready leaf tasks"));
+
+    const list = await rpc("tools/list", {});
+    const toolNames = list.result.tools.map((t) => t.name);
+    assert.ok(toolNames.includes("approve_task_plan"));
+    assert.ok(toolNames.includes("get_step_context"));
+    const updateTaskTool = list.result.tools.find((t) => t.name === "update_task");
+    assert.ok(updateTaskTool);
+    assert.ok(!updateTaskTool.inputSchema.properties.overrideReason.description.includes("or -> Done with unmet criteria"));
+  });
+});

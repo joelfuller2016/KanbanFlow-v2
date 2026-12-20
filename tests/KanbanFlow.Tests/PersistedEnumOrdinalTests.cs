@@ -121,6 +121,14 @@ public class PersistedEnumOrdinalTests
         ["ManualRetryAuthorized"] = 5,
     };
 
+    private static readonly Dictionary<string, int> ReadinessPolicyLock = new()
+    {
+        ["Off"] = 0,
+        ["Warn"] = 1,
+        ["Enforce"] = 2,
+        ["EnforceWithApproval"] = 3,
+    };
+
     /// <summary>Every enum that reaches a database column, with its frozen ordinals.</summary>
     public static TheoryData<string, Type, Dictionary<string, int>> PersistedEnums() => new()
     {
@@ -138,6 +146,7 @@ public class PersistedEnumOrdinalTests
         { nameof(ProjectSyncDirection), typeof(ProjectSyncDirection), ProjectSyncDirectionLock },
         { nameof(ExternalLinkState), typeof(ExternalLinkState), ExternalLinkStateLock },
         { nameof(ExternalWriteState), typeof(ExternalWriteState), ExternalWriteStateLock },
+        { nameof(ReadinessPolicy), typeof(ReadinessPolicy), ReadinessPolicyLock },
     };
 
     /// <summary>

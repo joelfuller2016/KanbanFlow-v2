@@ -57,7 +57,9 @@ public sealed class ProjectPlanExportService(
             ConfiguredStudioUrl: project.SystemMapStudioUrl,
             ConfiguredSlug: project.SystemMapSlug,
             ConfiguredSourcePath: project.SystemMapSourcePath,
-            DefaultStudioUrl: mapLoader.DefaultStudioUrl);
+            DefaultStudioUrl: mapLoader.DefaultStudioUrl,
+            MainDiagramTitle: mapInfo.MainDiagramTitle,
+            SecondaryDiagramTitle: mapInfo.SecondaryDiagramTitle);
     }
 
     public async Task<ProjectPlanExportResult?> ExportAsync(

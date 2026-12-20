@@ -4,8 +4,20 @@ public class Project
 {
     public int Id { get; set; }
     public required string Name { get; set; }
-    /// <summary>Optional company or organization name used to group projects on the portfolio page.</summary>
+    /// <summary>
+    /// Copy of the organization's name (KF-44), kept in step by <see cref="Services.OrganizationService"/>
+    /// so older builds and clients that read <c>company</c> still group the project. Writers set the
+    /// organization; they do not write this field on its own.
+    /// </summary>
     public string? Company { get; set; }
+    /// <summary>The organization this project belongs to (KF-44), or null when it has none.</summary>
+    public int? OrganizationId { get; set; }
+    /// <summary>
+    /// For queries only. Kept out of JSON so a serialized project, and the MCP tool schemas built
+    /// from these types, stay as they were: no Project → Organization → Projects cycle.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Organization? Organization { get; set; }
     public string? Description { get; set; }
     public string? Goals { get; set; }
     public string? Readme { get; set; }
@@ -50,6 +62,12 @@ public class Project
     /// When true, observed US Federal Holidays are blocked out with zero capacity on forecasts and calendar views.
     /// </summary>
     public bool ExcludeUsHolidaysInForecast { get; set; } = true;
+    /// <summary>
+    /// Governs Definition-of-Ready evaluation and enforcement when tasks enter <see cref="WorkStatus.InProgress"/>.
+    /// Existing SQLite databases default to <see cref="ReadinessPolicy.Off"/> via <c>SchemaPatcher</c>;
+    /// newly created projects default to <see cref="ReadinessPolicy.Warn"/>.
+    /// </summary>
+    public ReadinessPolicy ReadinessPolicy { get; set; } = ReadinessPolicy.Warn;
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 
@@ -58,6 +76,16 @@ public class Project
     public List<TaskDependency> TaskDependencies { get; set; } = [];
     public List<ProjectDocument> Documents { get; set; } = [];
     public List<ProjectTimeOff> TimeOffEntries { get; set; } = [];
+}
+
+// ON-DISK CONTRACT: persisted as a raw ordinal int. Append only; never reorder/remove.
+/// <summary>Governs Definition-of-Ready evaluation and enforcement when tasks enter InProgress.</summary>
+public enum ReadinessPolicy
+{
+    Off = 0,
+    Warn = 1,
+    Enforce = 2,
+    EnforceWithApproval = 3
 }
 
 // ON-DISK CONTRACT: persisted as a raw ordinal int. Append only; never reorder/remove.

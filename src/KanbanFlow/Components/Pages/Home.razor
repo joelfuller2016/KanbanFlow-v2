@@ -43,13 +43,6 @@ else if (projects.Count == 0)
 }
 else
 {
-    <datalist id="kf-company-suggestions">
-        @foreach (var companyName in companySuggestions)
-        {
-            <option value="@companyName"></option>
-        }
-    </datalist>
-
     <div class="kf-home-toolbar mb-3"
          data-testid="home-toolbar"
          data-portfolio-hydrated="@(portfolioStateHydrated ? "true" : "false")">
@@ -63,7 +56,7 @@ else
                 <input type="search"
                        class="form-control"
                        aria-label="Search projects"
-                       placeholder="Search projects, companies, repos..."
+                       placeholder="Search projects, organizations, repos..."
                        data-testid="home-project-search"
                        @bind="searchQuery"
                        @bind:event="oninput"
@@ -86,16 +79,16 @@ else
                         data-testid="home-group-toggle"
                         aria-pressed="@(groupByCompany ? "true" : "false")"
                         disabled="@(!hasAnyCompany)"
-                        title="@(hasAnyCompany ? "Toggle grouping by company" : "Assign a company to any project to group by company")"
+                        title="@(hasAnyCompany ? "Toggle grouping by organization" : "Choose an organization for any project to group by organization")"
                         @onclick="ToggleGroupByCompanyAsync">
-                    @(groupByCompany ? "Grouped by company" : "All projects")
+                    @(groupByCompany ? "Grouped by organization" : "All projects")
                 </button>
             </div>
         </div>
 
         @if (hasAnyCompany)
         {
-            <div class="kf-company-filter-bar" role="region" aria-label="Filter by company" data-testid="company-filter-bar">
+            <div class="kf-company-filter-bar" role="region" aria-label="Filter by organization" data-testid="company-filter-bar">
                 <button type="button"
                         class="kf-company-pill @(selectedCompany is null ? "is-active" : null)"
                         data-testid="company-filter-pill"
@@ -141,7 +134,7 @@ else
     {
         <div class="text-center py-5 border rounded bg-body-tertiary" data-testid="home-filter-empty">
             <h5 class="text-muted mb-2">No matching projects</h5>
-            <p class="text-muted small mb-3">Try adjusting your search or company filter.</p>
+            <p class="text-muted small mb-3">Try adjusting your search or organization filter.</p>
             <button type="button" class="btn btn-sm btn-outline-primary" data-testid="home-clear-filters" @onclick="ClearAllFilters">
                 Clear filters
             </button>
@@ -219,14 +212,11 @@ else
                             <InputText id="project-name" @bind-Value="editingProject.Name" class="form-control" placeholder="Project name" autofocus />
                         </div>
                         <div class="mb-3">
-                            <label class="form-label" for="project-company">Company</label>
-                            <InputText id="project-company"
-                                       @bind-Value="editingProject.Company"
-                                       class="form-control form-control-sm"
-                                       list="kf-company-suggestions"
-                                       maxlength="@ProjectCompanyHelper.MaxLength"
-                                       data-testid="project-modal-company"
-                                       placeholder="Company or organization (optional)" />
+                            <label class="form-label" for="project-organization">Organization</label>
+                            <OrganizationPicker Organizations="organizations"
+                                                Choice="editingProject.Organization"
+                                                Id="project-organization"
+                                                TestId="project-modal-organization" />
                         </div>
                         <div class="mb-3">
                             <label class="form-label" for="project-description">Description</label>
@@ -245,6 +235,18 @@ else
                                 <label class="form-label" for="project-repo-url">Repository URL</label>
                                 <InputText id="project-repo-url" @bind-Value="editingProject.RepositoryUrl" class="form-control form-control-sm" placeholder="https://github.com/owner/repo" />
                             </div>
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label" for="home-project-modal-readiness-policy">Definition of Ready Policy</label>
+                            <select id="home-project-modal-readiness-policy"
+                                    class="form-select form-select-sm"
+                                    data-testid="home-project-modal-readiness-policy"
+                                    @bind="editingProject.ReadinessPolicy">
+                                <option value="@ReadinessPolicy.Off">Off (no gate)</option>
+                                <option value="@ReadinessPolicy.Warn">Warn (show readiness, never block)</option>
+                                <option value="@ReadinessPolicy.Enforce">Enforce (require readiness to start)</option>
+                                <option value="@ReadinessPolicy.EnforceWithApproval">Enforce + Approval (require approved plan)</option>
+                            </select>
                         </div>
                     </div>
                     <div class="modal-footer">
@@ -479,16 +481,12 @@ else
 
                     <div class="kf-card-config-fields">
                         <div>
-                            <label class="form-label kf-card-config-label" for="@($"card-config-company-{p.Id}")">Company</label>
-                            <input id="@($"card-config-company-{p.Id}")"
-                                   type="text"
-                                   class="form-control form-control-sm"
-                                   list="kf-company-suggestions"
-                                   maxlength="@ProjectCompanyHelper.MaxLength"
-                                   placeholder="Company or organization"
-                                   data-testid="card-config-company"
-                                   @ref="quickConfigFirstInput"
-                                   @bind="quickConfig.Company" />
+                            <label class="form-label kf-card-config-label" for="@($"card-config-organization-{p.Id}")">Organization</label>
+                            <OrganizationPicker @ref="quickConfigOrganizationPicker"
+                                                Organizations="organizations"
+                                                Choice="quickConfig.Organization"
+                                                Id="@($"card-config-organization-{p.Id}")"
+                                                TestId="card-config-organization" />
                         </div>
 
                         <div class="row g-2">
@@ -576,7 +574,9 @@ else
     private List<HomeProjectCard> filteredProjects = [];
     private List<HomeCompanySection> companyGroups = [];
     private List<CompanyFilterOption> companyFilterOptions = [];
-    private List<string> companySuggestions = [];
+    // KF-44: every organization, for the dropdowns. The sections and filter pills group by each
+    // project's organization name (its company copy), so an organization with no project has none.
+    private List<OrganizationOption> organizations = [];
     private bool hasAnyCompany;
     private int unassignedCount;
     private bool showGroupedSections;
@@ -596,7 +596,7 @@ else
     private QuickConfigModel? initialQuickConfig;
     private bool isQuickSaving;
     private string? quickConfigError;
-    private ElementReference quickConfigFirstInput;
+    private OrganizationPicker? quickConfigOrganizationPicker;
     private bool shouldFocusQuickConfig;
     private int? restoreConfigFocusProjectId;
 
@@ -628,10 +628,10 @@ else
             await HydratePortfolioStateAsync();
         }
 
-        if (shouldFocusQuickConfig && configuringProjectId.HasValue)
+        if (shouldFocusQuickConfig && configuringProjectId.HasValue && quickConfigOrganizationPicker is not null)
         {
             shouldFocusQuickConfig = false;
-            try { await quickConfigFirstInput.FocusAsync(preventScroll: true); }
+            try { await quickConfigOrganizationPicker.FocusAsync(preventScroll: true); }
             catch (JSDisconnectedException) { }
             catch (InvalidOperationException) { }
         }
@@ -702,6 +702,7 @@ else
         {
             await using var db = await DbFactory.CreateDbContextAsync(cts.Token);
             var summaries = await ProjectSummaryService.LoadAsync(db, actor: null, cts.Token, ClaimTtlSetting.Value);
+            organizations = await OrganizationOption.LoadAsync(db, cts.Token);
             var nowUtc = DateTime.UtcNow;
 
             projects = summaries
@@ -724,7 +725,6 @@ else
             filteredProjects = [];
             companyGroups = [];
             companyFilterOptions = [];
-            companySuggestions = [];
             hasAnyCompany = false;
             unassignedCount = 0;
             showGroupedSections = false;
@@ -736,7 +736,6 @@ else
             .Where(static g => !g.IsUnassigned)
             .Select(static g => new CompanyFilterOption(g.Label, g.Items.Count))
             .ToList();
-        companySuggestions = companyFilterOptions.Select(static c => c.Label).ToList();
         unassignedCount = allGroups.FirstOrDefault(static g => g.IsUnassigned)?.Items.Count ?? 0;
         hasAnyCompany = companyFilterOptions.Count > 0;
 
@@ -853,7 +852,8 @@ else
         {
             Id = s.Id,
             Name = s.Name,
-            Company = s.Company,
+            Company = s.OrganizationName ?? s.Company,
+            OrganizationId = s.OrganizationId,
             Description = s.Description,
             ExplicitRepositoryName = s.RepositoryName,
             ExplicitRepositoryUrl = s.RepositoryUrl,
@@ -902,7 +902,7 @@ else
         quickConfig = new QuickConfigModel
         {
             ProjectId = p.Id,
-            Company = p.Company,
+            Organization = OrganizationChoice.For(p.OrganizationId),
             RepositoryName = p.ExplicitRepositoryName,
             RepositoryUrl = p.ExplicitRepositoryUrl,
             TargetVelocityInput = initialVelocity,
@@ -912,7 +912,7 @@ else
         initialQuickConfig = new QuickConfigModel
         {
             ProjectId = p.Id,
-            Company = p.Company,
+            Organization = OrganizationChoice.For(p.OrganizationId),
             RepositoryName = p.ExplicitRepositoryName,
             RepositoryUrl = p.ExplicitRepositoryUrl,
             TargetVelocityInput = initialVelocity,
@@ -945,7 +945,7 @@ else
         var draft = new QuickConfigModel
         {
             ProjectId = p.Id,
-            Company = quickConfig.Company,
+            Organization = quickConfig.Organization.Clone(),
             RepositoryName = quickConfig.RepositoryName,
             RepositoryUrl = quickConfig.RepositoryUrl
         };
@@ -966,11 +966,11 @@ else
         {
             var initial = initialQuickConfig ?? new QuickConfigModel { ProjectId = projectId };
 
-            var companyEdited = !string.Equals(quickConfig.Company?.Trim(), initial.Company?.Trim(), StringComparison.Ordinal);
-            string? normalizedCompany = null;
-            if (companyEdited && !ProjectCompanyHelper.TryNormalize(quickConfig.Company, out normalizedCompany, out var companyErr))
+            var organizationEdited = !quickConfig.Organization.SameAs(initial.Organization);
+            var organizationRequest = OrganizationRequest.Keep;
+            if (organizationEdited && !quickConfig.Organization.TryCreateRequest(out organizationRequest, out var organizationErr))
             {
-                quickConfigError = companyErr;
+                quickConfigError = organizationErr;
                 return;
             }
 
@@ -1015,6 +1015,9 @@ else
             var holidaysEdited = quickConfig.ExcludeUsHolidaysInForecast != initial.ExcludeUsHolidaysInForecast;
 
             await using var db = await DbFactory.CreateDbContextAsync(cts.Token);
+            // A new organization saves first, then the project; one transaction keeps them together.
+            await using var transaction = await db.Database.BeginTransactionAsync(cts.Token);
+            var organizationTarget = await OrganizationService.ResolveAsync(db, organizationRequest, "User", cts.Token);
             var project = await db.Projects.FindAsync([projectId], cts.Token);
             if (project is null)
             {
@@ -1022,12 +1025,7 @@ else
                 return;
             }
 
-            var changed = false;
-            if (companyEdited && !string.Equals(project.Company, normalizedCompany, StringComparison.Ordinal))
-            {
-                project.Company = normalizedCompany;
-                changed = true;
-            }
+            var changed = OrganizationService.Apply(project, organizationTarget);
             if (repoNameEdited && !string.Equals(project.RepositoryName, normalizedRepoName, StringComparison.Ordinal))
             {
                 project.RepositoryName = normalizedRepoName;
@@ -1059,6 +1057,7 @@ else
                 project.UpdatedAt = DateTime.UtcNow;
                 await db.SaveChangesWithAuditAsync("User", cts.Token);
             }
+            await transaction.CommitAsync(cts.Token);
 
             CloseQuickConfig();
             await LoadProjects();
@@ -1066,6 +1065,11 @@ else
         catch (OperationCanceledException)
         {
             // Component disposed mid-save.
+        }
+        catch (OrganizationNotFoundException)
+        {
+            quickConfigError = MissingOrganizationMessage;
+            await ReloadOrganizationsAsync();
         }
         catch (Exception ex)
         {
@@ -1082,7 +1086,11 @@ else
     private void OpenCreateModal()
     {
         CloseQuickConfig();
-        editingProject = new ProjectFormModel();
+        // With the Home page filtered to one organization, a new project starts in it.
+        var filteredOrganizationId = string.IsNullOrEmpty(selectedCompany)
+            ? null
+            : organizations.FirstOrDefault(o => string.Equals(o.Name, selectedCompany, StringComparison.OrdinalIgnoreCase))?.Id;
+        editingProject = new ProjectFormModel { Organization = OrganizationChoice.For(filteredOrganizationId) };
         saveError = null;
         showEditModal = true;
         shouldFocusProjectModal = true;
@@ -1108,11 +1116,12 @@ else
                 {
                     Id = project.Id,
                     Name = project.Name,
-                    Company = quickDraft is not null ? quickDraft.Company : project.Company,
+                    Organization = quickDraft is not null ? quickDraft.Organization.Clone() : OrganizationChoice.For(project.OrganizationId),
                     Description = project.Description,
                     Goals = project.Goals,
                     RepositoryName = quickDraft is not null ? quickDraft.RepositoryName : project.RepositoryName,
-                    RepositoryUrl = quickDraft is not null ? quickDraft.RepositoryUrl : project.RepositoryUrl
+                    RepositoryUrl = quickDraft is not null ? quickDraft.RepositoryUrl : project.RepositoryUrl,
+                    ReadinessPolicy = project.ReadinessPolicy
                 };
                 saveError = null;
                 showEditModal = true;
@@ -1145,9 +1154,9 @@ else
 
         try
         {
-            if (!ProjectCompanyHelper.TryNormalize(editingProject.Company, out var normalizedCompany, out var companyErr))
+            if (!editingProject.Organization.TryCreateRequest(out var organizationRequest, out var organizationErr))
             {
-                saveError = companyErr;
+                saveError = organizationErr;
                 return;
             }
             if (!ProjectRepositoryHelper.TryNormalizeName(editingProject.RepositoryName, out var normalizedRepoName, out var repoNameErr))
@@ -1165,39 +1174,56 @@ else
             var normalizedGoals = string.IsNullOrWhiteSpace(editingProject.Goals) ? null : editingProject.Goals.Trim();
 
             using var db = await DbFactory.CreateDbContextAsync();
+            // A new organization saves first, then the project; one transaction keeps them together.
+            await using var transaction = await db.Database.BeginTransactionAsync();
+            var organizationTarget = await OrganizationService.ResolveAsync(db, organizationRequest, "User");
 
             if (editingProject.Id == 0)
             {
                 var project = new Project
                 {
                     Name = editingProject.Name.Trim(),
-                    Company = normalizedCompany,
                     Description = normalizedDescription,
                     Goals = normalizedGoals,
                     RepositoryName = normalizedRepoName,
-                    RepositoryUrl = normalizedRepoUrl
+                    RepositoryUrl = normalizedRepoUrl,
+                    ReadinessPolicy = editingProject.ReadinessPolicy
                 };
+                OrganizationService.Apply(project, organizationTarget);
                 db.Projects.Add(project);
                 await db.SaveChangesWithAuditAsync("User");
             }
             else
             {
                 var project = await db.Projects.FindAsync(editingProject.Id);
-                if (project is not null)
+                if (project is null)
+                {
+                    // Deleted meanwhile: say so; the transaction rolls back any new organization.
+                    saveError = "Project was not found.";
+                    return;
+                }
+                else
                 {
                     project.Name = editingProject.Name.Trim();
-                    project.Company = normalizedCompany;
+                    OrganizationService.Apply(project, organizationTarget);
                     project.Description = normalizedDescription;
                     project.Goals = normalizedGoals;
                     project.RepositoryName = normalizedRepoName;
                     project.RepositoryUrl = normalizedRepoUrl;
+                    project.ReadinessPolicy = editingProject.ReadinessPolicy;
                     project.UpdatedAt = DateTime.UtcNow;
                     await db.SaveChangesWithAuditAsync("User");
                 }
             }
+            await transaction.CommitAsync();
 
             showEditModal = false;
             await LoadProjects();
+        }
+        catch (OrganizationNotFoundException)
+        {
+            saveError = MissingOrganizationMessage;
+            await ReloadOrganizationsAsync();
         }
         catch (Exception ex)
         {
@@ -1261,6 +1287,22 @@ else
         }
     }
 
+    private const string MissingOrganizationMessage =
+        "That organization no longer exists. Choose another organization or a new one.";
+
+    private async Task ReloadOrganizationsAsync()
+    {
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync(cts.Token);
+            organizations = await OrganizationOption.LoadAsync(db, cts.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            // Component disposed.
+        }
+    }
+
     // ── View models ──
 
     private sealed record CompanyFilterOption(string Label, int Count);
@@ -1284,7 +1326,9 @@ else
     {
         public required int Id { get; init; }
         public required string Name { get; init; }
+        /// <summary>The organization's name; the sections and filter pills group by it.</summary>
         public string? Company { get; init; }
+        public int? OrganizationId { get; init; }
         public string? Description { get; init; }
         public string? ExplicitRepositoryName { get; init; }
         public string? ExplicitRepositoryUrl { get; init; }
@@ -1312,7 +1356,7 @@ else
     private sealed class QuickConfigModel
     {
         public int ProjectId { get; set; }
-        public string? Company { get; set; }
+        public OrganizationChoice Organization { get; set; } = new();
         public string? RepositoryName { get; set; }
         public string? RepositoryUrl { get; set; }
         public string? TargetVelocityInput { get; set; }
@@ -1324,10 +1368,11 @@ else
     {
         public int Id { get; set; }
         public string? Name { get; set; }
-        public string? Company { get; set; }
+        public OrganizationChoice Organization { get; set; } = new();
         public string? Description { get; set; }
         public string? Goals { get; set; }
         public string? RepositoryName { get; set; }
         public string? RepositoryUrl { get; set; }
+        public ReadinessPolicy ReadinessPolicy { get; set; } = ReadinessPolicy.Warn;
     }
 }

@@ -54,6 +54,65 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
 
 ## Entries (newest first)
 
+- 2026-12-20 15:44Z — **#661 (KF-44) merged: squash commit `825bbeda663ed04bc7f6891dd1e90eb38c950092`. #662 (KF-45) now targets master.**
+  - **Merge of master** in `8efb510`, after #652 and #653. The 8 conflicting files each paired KF-34's `ReadinessPolicy` with the organizations:
+    - Shared parameter lists take master's members first and the organization members after them, and positional constructors follow that order.
+    - The Edit Project dialog shows the Organization picker beside the Definition of Ready Policy select and saves both.
+    - The real merge's 8 files are identical to the scratch merge rehearsed first.
+  - **Gates at `8efb510`:** build with 0 warnings; 2577/2577 tests; script tests 419/419; `npm run test:ui` 70/70. The first browser run failed one KF-34 scenario only because the worktree's packages predated `@axe-core/playwright`; after `npm ci` the suite passed in full.
+  - **Codex** code and security reviews of `8efb510` are clean. The security review needed its own `@codex security review` request.
+  - **Card:** KF-44 (#966) has comment #3662 and is in Done. Not deployed. The approved organization mapping goes onto the live board after the deploy.
+  - **#662:** base moved to master. `9b6d01b` merged #661's final head, and `3e079c8` merged master. Only OrganizationService.cs and OrganizationTests.cs met; master's copies equal #661's final versions, so KF-45's copies were kept. The code matches the gated `9b6d01b` (2578/2578 tests, 419 script tests, 71/71 browser tests).
+  - **Housekeeping:** the scratch merge's `-c rerere.enabled=true` created the shared `rr-cache` folder, which switches rerere on for every worktree. It is removed when no merge is in progress.
+
+- 2026-12-20 15:23Z — **#653 (System Map) reviewed, fixed and merged: squash commit `960739e36a262ee8cdf01192049c1d1e42ac2694`.**
+  - **Review of `7a21a1e`** (a code review found three issues; Codex found none):
+    - `5c4cd12`: the Project Plan export skips Studio nodes with no id or a repeated id instead of failing.
+    - `b341480`: Link System keeps the configured server and browser Studio addresses, storing no project URL when it matches one of them. Discovery starts from the server's address.
+    - `fc2a206`: the Blocked/Deps pill, and KF-34's Effort readiness pill, load the System Map node list when they open Details.
+  - **Merge of master** in `06d93b9`, after #652: 8 files of side-by-side additions, resolved exactly as on the scratch merge.
+  - **Gates at `fc2a206`:** build with 0 warnings; 2565/2565 tests; script tests 414/414; `npm run test:ui` 70/70. Codex code and security reviews are clean, with no open threads.
+  - **Card:** KF-36 (#856) has comment #3660 and is in Done. system-map-studio #17 is with the Fleet session. Not deployed.
+  - **Next:** #661 takes master. Its 8 conflicting files were resolved on a scratch merge first, which passed 2573/2573 tests and 419 script tests.
+
+- 2026-12-20 15:08Z — **#652 (KF-34) reviewed, fixed and merged: squash commit `5140f1124783e8801e6ea5b11a165228528ebf4f`.**
+  - **Review of `2fb1e52`** (a code review plus Codex):
+    - Fixed in `5e7fdd3`: the start-work gate now runs on every move into InProgress. An unready task could start unchecked by passing through Review or Done first. The docs and the native and stdio MCP descriptions say the same.
+    - Fixed in `f055d69` and `fa99676` (both Codex) and in `02821b2`: Plan, Impact, plan-reference and add-criterion text typed while a save is in flight is kept.
+    - Documented, not changed: older tasks' automatic 3 story points count as estimated, and a subtask's inherited plan approval follows the task that owns the plan.
+    - Kept: the board endpoint's `project` entry. A test covers it, and no client reads every key as a column.
+  - **Gates at `02821b2`:** build with 0 warnings; 2538/2538 tests; script tests 413/413; `npm run test:ui` 69/69. Three runs at `f055d69`, made while other sessions' builds loaded the machine, each failed one different timing-sensitive test that predates the PR.
+  - **Codex** code and security reviews of `02821b2` are clean, with no open threads.
+  - **Card:** KF-34 (#826) has comment #3658 and is in Done. Not deployed.
+  - **Next:** #653 takes master, with its own fixes, gates and Codex review. Its 8 conflicting files with #652 were resolved on a scratch merge first, which passed 2561/2561 tests.
+
+- 2026-12-20 14:24Z — **The owner's split of "Review fix and when green merge. Work through all PRs" for this session: the KanbanFlow-linked PRs in other repositories, three board text fixes and one deploy.**
+  - **Left to the other sessions:** #663, #652, #653, #661 and #662 stay with the 14:04Z session, and #654 to #660 with the session fixing the stack. This session touches no KanbanFlow-v2 PR or branch.
+  - **PRs in other repositories:** system-map-studio #17 (the Studio half of #653), claude-skills #201 (the `kanbanflow-deploy` skill) and brewtopia-fleet #1. Each gets a code review and a Codex review, fixes as new commits and its own gate before a squash merge.
+  - **Board text fixes:**
+    - the three API paths in KF-46 and KF-48 (project 7) shown as code, so the board stops dropping `{id}` and `{name}`;
+    - a one-line decision summary on each of the 11 D cards of projects 11 and 15;
+    - "(UTC)" on the decision heading of project 11's plan page.
+  - **One deploy:** the owner gave this session one deploy of `master` to TDesk after the last merge of this round, through the `kanbanflow-deploy` skill, with a backup first and a UI check after. The 14:04Z session says when its last merge is in, and it applies the KF-44 organization mapping once the deploy is healthy.
+
+- 2026-12-20 14:04Z — **Owner instruction "Review fix and when green merge. Work through all PRs": the owner authorizes merging this round, in the order #663, #652, #653, #661, #662.**
+  - **Scope:** the five open PRs outside the KF-37 to KF-43 stack, one at a time:
+    - #663, Playwright 1.66.1;
+    - #652, KF-34;
+    - #653, the System Map;
+    - #661, KF-44;
+    - #662, KF-45, retargeted to master once #661 lands.
+  - **The stack (#654 to #660)** is being fixed in another session under the owner's 14:01Z decision, so it is not touched here. The owner is asked whether this round includes it.
+  - **Each PR:**
+    - a code review of the current head and a Codex review;
+    - fixes as new commits;
+    - master merged in with a merge commit when it has moved, with conflicts resolved on the PR branch;
+    - `scripts/verify.ps1`, the script tests and `npm run test:ui` on the head that merges;
+    - all threads resolved, then a squash merge.
+  - **Not in this round:** no deploy (that needs the owner's yes), and no live organization mapping (that waits for the deploy).
+
+- 2026-12-20 14:01Z — Owner decision on the seventh review of the KF-37 to KF-43 stack: fix all of the confirmed findings, the small ones included. The fixes go in as new commits on each PR's branch, merged up the stack with merge commits. Then `scripts/verify.ps1` runs on every branch, followed by the browser suite, a UI retest of the fixed screens and another Codex review. The PRs stay drafts; merging stays the owner's.
+
 - 2026-12-20 05:40Z — **Owner decisions after the second review of KF-44 #661 and KF-45 #662: all four findings fixed, and the two older issues filed as cards. The gates, Codex and a browser retest are clean.**
   - **Owner's choices:** fix all four findings as new commits and rerun the gates and the browser test, with no merge and no deploy. File the two older issues as cards.
   - **#661** (head `d5e5e42200fdedc4356d5a7f61ec2ce4826dbb6c`):

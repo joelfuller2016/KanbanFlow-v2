@@ -232,12 +232,16 @@ using (var scope = app.Services.CreateScope())
     SchemaPatcher.EnsureExternalWorkItemTables(db);
     SchemaPatcher.EnsureNestingSchema(db);
     SchemaPatcher.EnsureProjectSyncColumns(db);
+    // KF-44: after EnsureProjectSyncColumns, which adds the Company column it links from.
+    OrganizationSchema.EnsureSchema(db);
     SchemaPatcher.EnsureTaskAttachmentsTable(db);
     SchemaPatcher.EnsureProjectDocumentsTable(db);
     SchemaPatcher.EnsureTaskHierarchyAndResourcesSchema(db);
     SchemaPatcher.EnsureEstimationAndVelocitySchema(db);
     SchemaPatcher.EnsureCalendarScheduleSchema(db);
     SchemaPatcher.EnsureTaskExecutiveSummaryColumn(db);
+    SchemaPatcher.EnsureTaskSystemMapColumns(db);
+    SchemaPatcher.EnsureReadinessSchema(db);
     IdeaWorkspaceSchema.EnsureTables(db);
     SeedData.Initialize(db);
 }
@@ -271,6 +275,7 @@ app.MapGet("/openapi.json", (HttpContext ctx) =>
 });
 
 app.MapApiEndpoints();
+app.MapOrganizationEndpoints();
 app.MapIdeaWorkspaceEndpoints();
 app.MapWorkflowEndpoints();
 app.MapAdminEndpoints();
@@ -343,6 +348,7 @@ CREATE TABLE IF NOT EXISTS AcceptanceCriteria (
     Text TEXT NOT NULL,
     Completed INTEGER NOT NULL,
     SortOrder INTEGER NOT NULL,
+    PlanReference TEXT NULL,
     CreatedAt TEXT NOT NULL,
     UpdatedAt TEXT NOT NULL,
     CONSTRAINT FK_AcceptanceCriteria_Tasks_TaskItemId FOREIGN KEY (TaskItemId) REFERENCES Tasks (Id) ON DELETE CASCADE

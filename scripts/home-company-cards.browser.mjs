@@ -68,7 +68,11 @@ export async function verifyHomeCompanyCards(page, api, clickUntil = defaultClic
     await page.screenshot({ path: path.join(screenshotDir, name), fullPage: true });
   }
 
+  // Organizations this run creates (KF-44) are removed afterwards; ones that existed are kept.
+  let organizationIdsBefore = null;
+
   try {
+    organizationIdsBefore = new Set((await api("GET", "/api/organizations")).map((o) => o.id));
     const brewA = await api("POST", "/api/projects", {
       name: `BrewTopia Payroll Core ${stamp}`,
       company: "BrewTopia",
@@ -128,7 +132,8 @@ export async function verifyHomeCompanyCards(page, api, clickUntil = defaultClic
     // Wait for Blazor circuit so interactive buttons work reliably
     await page.waitForFunction(() => Boolean(window.KanbanFlow?.getHomePortfolioState));
 
-    // 1. Company sections: alphabetical order with Unassigned last
+    // 1. Organization sections: alphabetical order with "No organization" last, the words the
+    //    Organization dropdown uses for a project with none (KF-44).
     const sectionKeys = await page.evaluate(() =>
       [...document.querySelectorAll('[data-testid="company-section"]')].map((el) => ({
         key: el.getAttribute("data-company") ?? "",
@@ -138,9 +143,12 @@ export async function verifyHomeCompanyCards(page, api, clickUntil = defaultClic
     const titles = sectionKeys.map((s) => s.title);
     const brewIdx = titles.indexOf("BrewTopia");
     const sbeIdx = titles.indexOf("SBE");
-    const unIdx = titles.indexOf("Unassigned");
+    const unIdx = titles.indexOf("No organization");
     assert.ok(brewIdx >= 0 && sbeIdx > brewIdx && unIdx > sbeIdx,
-      `Expected alphabetical company order BrewTopia -> SBE -> Unassigned, got: ${JSON.stringify(titles)}`);
+      `Expected alphabetical organization order BrewTopia -> SBE -> No organization, got: ${JSON.stringify(titles)}`);
+    assert.ok(!titles.includes("Unassigned"), `Expected no "Unassigned" section, got: ${JSON.stringify(titles)}`);
+    const noOrganizationPill = await page.locator('[data-testid="company-filter-bar"] [data-company="__unassigned__"]').innerText();
+    assert.match(noOrganizationPill, /^No organization\s*\d+$/, `Expected the "No organization" filter pill, got: ${JSON.stringify(noOrganizationPill)}`);
 
     // 2. Strict uniform card sizes across rich, sparse, 3-card group, and 1-card group at 1440x900
     const geometry = await page.evaluate(() => {
@@ -235,6 +243,30 @@ export async function verifyHomeCompanyCards(page, api, clickUntil = defaultClic
     await page.locator('[data-testid="company-filter-pill"][data-company="__all__"]').click();
     await page.locator('[data-testid="company-section"][data-company="SBE"]').waitFor({ state: "visible" });
 
+    // 6b. KF-44: with the SBE filter on, New Project starts in SBE; the dropdown lists the
+    // organizations, and the saved project joins SBE.
+    const sbeOrg = (await api("GET", "/api/organizations")).find((o) => o.name === "SBE");
+    assert.ok(sbeOrg, "The SBE organization was not created from the company field");
+    await sbePill.click();
+    await page.waitForFunction(() => document.querySelectorAll('[data-testid="company-section"]').length === 0);
+    const orgSelect = page.getByTestId("project-modal-organization");
+    await clickUntil(() => page.getByRole("button", { name: "New Project" }).first().click(), orgSelect);
+    assert.equal(await orgSelect.inputValue(), String(sbeOrg.id), "New Project did not start in the filtered organization");
+    const optionTexts = (await orgSelect.locator("option").allInnerTexts()).map((t) => t.trim());
+    assert.ok(optionTexts.includes("BrewTopia") && optionTexts.includes("SBE") && optionTexts.includes("No organization"),
+      `Unexpected organization options: ${JSON.stringify(optionTexts)}`);
+    const dropdownProjectName = `SBE Dropdown Project ${stamp}`;
+    await page.locator("#project-name").fill(dropdownProjectName);
+    await page.locator('.modal-footer button[type="submit"]').click();
+    await orgSelect.waitFor({ state: "detached" });
+    const createdViaDropdown = (await api("GET", `/api/projects?organizationId=${sbeOrg.id}`))
+      .find((p) => p.name === dropdownProjectName);
+    assert.ok(createdViaDropdown, "The project saved from the dropdown is not in SBE");
+    createdIds.push(createdViaDropdown.id);
+    assert.equal(createdViaDropdown.organizationName, "SBE");
+    await page.locator('[data-testid="company-filter-pill"][data-company="__all__"]').click();
+    await page.locator('[data-testid="company-section"][data-company="SBE"]').waitFor({ state: "visible" });
+
     // Grouped / All toggle persists across reload
     const groupToggle = page.getByTestId("home-group-toggle");
     await groupToggle.click();
@@ -287,8 +319,10 @@ export async function verifyHomeCompanyCards(page, api, clickUntil = defaultClic
     await cfgOverlay.getByTestId("card-config-error").waitFor({ state: "visible" });
     assert.ok(await cfgOverlay.isVisible(), "Quick-config closed on validation error");
 
-    // Valid quick-config edit -> moves card to Heystack & persists
-    await cfgOverlay.getByTestId("card-config-company").fill("Heystack");
+    // Valid quick-config edit -> moves card to a new Heystack organization & persists (KF-44:
+    // the organization is chosen from a dropdown; "New organization…" names a new one)
+    await cfgOverlay.getByTestId("card-config-organization").selectOption("new");
+    await cfgOverlay.getByTestId("card-config-organization-new-name").fill("Heystack");
     await cfgOverlay.getByTestId("card-config-repo-name").fill("joelfuller2016/brew-c");
     await cfgOverlay.getByTestId("card-config-repo-url").fill("https://github.com/joelfuller2016/brew-c");
     await cfgOverlay.getByTestId("card-config-velocity").fill("15.5");
@@ -299,6 +333,10 @@ export async function verifyHomeCompanyCards(page, api, clickUntil = defaultClic
 
     const persisted = await api("GET", `/api/projects/${brewC.id}`);
     assert.equal(persisted.company, "Heystack");
+    assert.equal(persisted.organizationName, "Heystack");
+    const heystackOrg = (await api("GET", "/api/organizations")).find((o) => o.name === "Heystack");
+    assert.ok(heystackOrg, "Quick-config did not create the Heystack organization");
+    assert.equal(persisted.organizationId, heystackOrg.id);
     assert.equal(persisted.repositoryName, "joelfuller2016/brew-c");
     assert.equal(persisted.repositoryUrl, "https://github.com/joelfuller2016/brew-c");
     assert.equal(persisted.targetVelocityPointsPerDay, 15.5);
@@ -315,7 +353,8 @@ export async function verifyHomeCompanyCards(page, api, clickUntil = defaultClic
     const heystackOverlay = heystackCard.getByTestId("project-card-config");
     await clickUntil(() => heystackCard.getByTestId("project-card-config-toggle").click(), heystackOverlay);
     await api("PUT", `/api/projects/${brewC.id}`, { repositoryName: "joelfuller2016/brew-c-concurrent" });
-    await heystackOverlay.getByTestId("card-config-company").fill("Heystack Labs");
+    await heystackOverlay.getByTestId("card-config-organization").selectOption("new");
+    await heystackOverlay.getByTestId("card-config-organization-new-name").fill("Heystack Labs");
     await heystackOverlay.getByTestId("card-config-save").click();
     await heystackOverlay.waitFor({ state: "detached" });
     const afterConcurrent = await api("GET", `/api/projects/${brewC.id}`);
@@ -329,12 +368,16 @@ export async function verifyHomeCompanyCards(page, api, clickUntil = defaultClic
     const reHeystackCard = page.locator(`[data-testid="company-section"][data-company="Heystack"] [data-testid="project-card"][data-project-id="${brewC.id}"]`);
     await reHeystackCard.waitFor({ state: "visible" });
     await clickUntil(() => reHeystackCard.getByTestId("project-card-config-toggle").click(), reHeystackCard.getByTestId("project-card-config"));
-    await reHeystackCard.getByTestId("card-config-company").fill("Draft Carried Forward");
+    await reHeystackCard.getByTestId("card-config-organization").selectOption("new");
+    await reHeystackCard.getByTestId("card-config-organization-new-name").fill("Draft Carried Forward");
     await reHeystackCard.getByTestId("card-config-more").click();
-    await page.getByTestId("project-modal-company").waitFor({ state: "visible" });
-    assert.equal(await page.getByTestId("project-modal-company").inputValue(), "Draft Carried Forward");
+    await page.getByTestId("project-modal-organization").waitFor({ state: "visible" });
+    assert.equal(await page.getByTestId("project-modal-organization").inputValue(), "new");
+    assert.equal(await page.getByTestId("project-modal-organization-new-name").inputValue(), "Draft Carried Forward");
     await page.getByRole("button", { name: "Close project dialog" }).click();
-    await page.getByTestId("project-modal-company").waitFor({ state: "detached" });
+    await page.getByTestId("project-modal-organization").waitFor({ state: "detached" });
+    assert.equal((await api("GET", "/api/organizations")).some((o) => o.name === "Draft Carried Forward"), false,
+      "Closing the dialog without saving must not create the drafted organization");
 
     // Escape cancels open quick-config cleanly and restores focus to the card's gear button
     await clickUntil(() => reHeystackCard.getByTestId("project-card-config-toggle").click(), reHeystackCard.getByTestId("project-card-config"));
@@ -385,6 +428,14 @@ export async function verifyHomeCompanyCards(page, api, clickUntil = defaultClic
     }
     for (const id of createdIds) {
       await api("DELETE", `/api/projects/${id}`).catch(() => {});
+    }
+    if (organizationIdsBefore) {
+      const organizationsAfter = await api("GET", "/api/organizations").catch(() => []);
+      for (const organization of organizationsAfter) {
+        if (!organizationIdsBefore.has(organization.id)) {
+          await api("DELETE", `/api/organizations/${organization.id}`).catch(() => {});
+        }
+      }
     }
   }
 }

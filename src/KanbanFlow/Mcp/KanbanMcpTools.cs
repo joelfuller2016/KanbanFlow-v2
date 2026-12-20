@@ -46,7 +46,7 @@ public static class KanbanMcpTools
     private const int MaxCriterionTextLength = 1000;
 
     [McpServerTool(Name = "update_task")]
-    [Description("Edit an existing board task's fields through the same audited service as the human task editor. Omitted fields stay unchanged. Done still requires completed acceptance criteria. Read get_task_workflow afterward to see whether earlier evidence became historical.")]
+    [Description("Edit an existing board task's fields (including impact, plan, storyPoints, status, priority, assignee) through the same audited service as the human task editor. Omitted fields stay unchanged. Moving into InProgress from any other status under an enforced ReadinessPolicy requires Impact, Plan, Effort, and >= 1 Acceptance Criterion (plus plan approval under EnforceWithApproval) or overrideReason; Done still requires completed acceptance criteria. Read get_task_workflow afterward to see whether earlier evidence became historical.")]
     public static async Task<TaskDetailResult> UpdateTask(ITaskService service, int taskId, TaskUpdate update,
         string? actor = null, CancellationToken cancellationToken = default)
     {
@@ -54,23 +54,28 @@ public static class KanbanMcpTools
         try
         {
             var task = await service.UpdateAsync(taskId, update, NormalizeActor(actor), cancellationToken);
-            return new(task.Id, task.FeatureId, task.Name, task.Description, task.Status.ToString(), task.Priority.ToString(), task.Assignee, task.SortOrder, "Task updated", task.CompletionOrder, task.ParentTaskId, task.StoryPoints, task.ExecutiveSummary);
+            return new(task.Id, task.FeatureId, task.Name, task.Description, task.Status.ToString(), task.Priority.ToString(), task.Assignee, task.SortOrder, "Task updated", task.CompletionOrder, task.ParentTaskId, task.StoryPoints, task.ExecutiveSummary, task.Impact, task.Plan, task.PlanUpdatedAt, task.PlanApprovedBy, task.PlanApprovedAt, task.SystemMapViewSlug, task.SystemMapNodeId);
         }
         catch (TaskNotFoundException ex) { throw new McpException(ex.Message); }
+        catch (DefinitionOfReadyNotMetException ex) { throw new McpException(FormatReadinessRefusal(ex)); }
         catch (DefinitionOfDoneNotMetException ex) { throw new McpException(ex.Message); }
         catch (ValidationException ex) { throw new McpException(ex.Message); }
     }
 
     [McpServerTool(Name = "list_projects")]
-    [Description("List all projects with id, name, company, description, goals, and counts of features and tasks. Optionally filter by company name (case-insensitive). Start here to discover which project to work in.")]
+    [Description("List all projects with id, name, organization (organizationId, organizationName; company is the same name), description, goals, and counts of features and tasks. Optionally filter by organizationId or by company/organization name (case-insensitive). Start here to discover which project to work in; list_organizations shows every organization with its projects.")]
     public static async Task<IReadOnlyList<ProjectSummary>> ListProjects(
         IDbContextFactory<AppDbContext> dbFactory,
-        [Description("Optional company name filter (case-insensitive).")] string? company = null,
+        [Description("Optional company or organization name filter (case-insensitive).")] string? company = null,
+        [Description("Optional organization id filter (from list_organizations).")] int? organizationId = null,
         CancellationToken cancellationToken = default)
     {
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
 
-        var projects = await db.Projects.AsNoTracking()
+        var query = db.Projects.AsNoTracking().Include(p => p.Organization).AsQueryable();
+        if (organizationId is int orgId)
+            query = query.Where(p => p.OrganizationId == orgId);
+        var projects = await query
             .OrderBy(p => p.Id)
             .ToListAsync(cancellationToken);
 
@@ -110,29 +115,36 @@ public static class KanbanMcpTools
                 p.SystemMapStudioUrl,
                 p.SystemMapSlug,
                 p.SystemMapSourcePath,
-                p.Company))
+                p.Company,
+                p.ReadinessPolicy.ToString(),
+                p.OrganizationId,
+                p.Organization?.Name))
             .ToList();
     }
 
     [McpServerTool(Name = "create_project")]
-    [Description("Create a new project with optional company grouping, living documentation (description, goals, readme), and repository metadata.")]
+    [Description("Create a new project in an organization (organizationId from list_organizations, or organizationName, which matches an organization by name or creates it), with living documentation (description, goals, readme), repository metadata and Definition-of-Ready readinessPolicy. company is the older name for organizationName.")]
     public static async Task<ProjectSummary> CreateProject(
         IDbContextFactory<AppDbContext> dbFactory,
         [Description("Project name (required, non-blank).")] string name,
-        [Description("Optional company or organization name for portfolio grouping (<= 120 chars).")] string? company = null,
+        [Description("Older name for organizationName: the company or organization name (<= 120 chars).")] string? company = null,
         [Description("Optional markdown description.")] string? description = null,
         [Description("Optional markdown goals.")] string? goals = null,
         [Description("Optional living markdown README.")] string? readme = null,
         [Description("Optional repository display name (e.g., owner/repo).")] string? repositoryName = null,
         [Description("Optional repository URL (http/https).")] string? repositoryUrl = null,
+        [Description("Optional organization id (from list_organizations) the project belongs to.")] int? organizationId = null,
+        [Description("Optional organization name (<= 120 chars): an existing organization with this name (case-insensitive), or a new one.")] string? organizationName = null,
         [Description("Optional actor label recorded in the audit trail (default 'mcp-agent').")] string? actor = null,
+        [Description("Optional Definition-of-Ready policy: Off | Warn | Enforce | EnforceWithApproval (defaults to Warn).")] string? readinessPolicy = null,
         CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(name))
             throw new McpException("Project name is required.");
 
-        if (!ProjectCompanyHelper.TryNormalize(company, out var normalizedCompany, out var companyErr))
-            throw new McpException(companyErr!);
+        if (!OrganizationService.TryCreateRequest(organizationId, organizationName, company, clearOrganization: false,
+                out var organizationRequest, out var organizationErr))
+            throw new McpException(organizationErr!);
 
         if (!ProjectRepositoryHelper.TryNormalizeName(repositoryName, out var normalizedRepoName, out var repoNameErr))
             throw new McpException(repoNameErr!);
@@ -140,20 +152,27 @@ public static class KanbanMcpTools
         if (!ProjectRepositoryHelper.TryNormalizeUrl(repositoryUrl, out var normalizedRepoUrl, out var repoUrlErr))
             throw new McpException(repoUrlErr!);
 
+        var parsedPolicy = ParseReadinessPolicy(readinessPolicy) ?? ReadinessPolicy.Warn;
+
+        var normalizedActor = NormalizeActor(actor);
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var organizationTarget = await ResolveOrganizationAsync(db, organizationRequest, normalizedActor, cancellationToken);
         var project = new Project
         {
             Name = name.Trim(),
-            Company = normalizedCompany,
             Description = string.IsNullOrWhiteSpace(description) ? null : description,
             Goals = string.IsNullOrWhiteSpace(goals) ? null : goals,
             Readme = string.IsNullOrWhiteSpace(readme) ? null : readme,
             RepositoryName = normalizedRepoName,
-            RepositoryUrl = normalizedRepoUrl
+            RepositoryUrl = normalizedRepoUrl,
+            ReadinessPolicy = parsedPolicy
         };
+        OrganizationService.Apply(project, organizationTarget);
 
         db.Projects.Add(project);
-        await db.SaveChangesWithAuditAsync(NormalizeActor(actor), cancellationToken);
+        await db.SaveChangesWithAuditAsync(normalizedActor, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
 
         return new ProjectSummary(
             project.Id,
@@ -167,16 +186,19 @@ public static class KanbanMcpTools
             project.SystemMapStudioUrl,
             project.SystemMapSlug,
             project.SystemMapSourcePath,
-            project.Company);
+            project.Company,
+            project.ReadinessPolicy.ToString(),
+            project.OrganizationId,
+            project.OrganizationId is null ? null : project.Company);
     }
 
     [McpServerTool(Name = "update_project")]
-    [Description("Update project metadata (name, company, description, goals, repository, and forecast velocity/schedule settings). Omit or pass null to preserve existing values; pass empty/whitespace to clear optional text fields.")]
+    [Description("Update project metadata (name, organization, description, goals, repository, forecast velocity/schedule settings, and readinessPolicy). Move a project to an organization with organizationId (from list_organizations) or organizationName (an existing organization by name, or a new one); clearOrganization removes it from its organization. company is the older name for organizationName. Omit or pass null to preserve existing values; pass empty/whitespace to clear optional text fields.")]
     public static async Task<ProjectUpdateResult> UpdateProject(
         IDbContextFactory<AppDbContext> dbFactory,
         [Description("The project id (from list_projects).")] int projectId,
         [Description("Optional new project name (must be non-blank if provided).")] string? name = null,
-        [Description("Optional company name (<= 120 chars): omit or null to preserve, empty/whitespace to clear.")] string? company = null,
+        [Description("Older name for organizationName (<= 120 chars): omit or null to preserve, empty/whitespace to clear.")] string? company = null,
         [Description("Optional markdown description: omit or null to preserve, empty/whitespace to clear.")] string? description = null,
         [Description("Optional markdown goals: omit or null to preserve, empty/whitespace to clear.")] string? goals = null,
         [Description("Optional repository display name (e.g., owner/repo): omit or null to preserve, empty/whitespace to clear.")] string? repositoryName = null,
@@ -185,20 +207,27 @@ public static class KanbanMcpTools
         [Description("Set true to clear targetVelocityPointsPerDay back to automatic measured velocity.")] bool clearTargetVelocity = false,
         [Description("Optional flag to count weekends (7-day weeks) in timeline forecasts.")] bool? includeWeekendsInForecast = null,
         [Description("Optional flag to exclude US Federal Holidays from timeline forecasts.")] bool? excludeUsHolidaysInForecast = null,
+        [Description("Optional organization id (from list_organizations) to move the project to.")] int? organizationId = null,
+        [Description("Optional organization name (<= 120 chars) to move the project to: an existing organization (case-insensitive) or a new one. Empty/whitespace clears.")] string? organizationName = null,
+        [Description("Set true to remove the project from its organization.")] bool clearOrganization = false,
         [Description("Optional actor label recorded in the audit trail (default 'mcp-agent').")] string? actor = null,
+        [Description("Optional Definition-of-Ready policy: Off | Warn | Enforce | EnforceWithApproval.")] string? readinessPolicy = null,
         CancellationToken cancellationToken = default)
     {
         if (name is not null && string.IsNullOrWhiteSpace(name))
             throw new McpException("Project name cannot be blank.");
 
-        if (!ProjectCompanyHelper.TryNormalize(company, out var normalizedCompany, out var companyErr))
-            throw new McpException(companyErr!);
+        if (!OrganizationService.TryCreateRequest(organizationId, organizationName, company, clearOrganization,
+                out var organizationRequest, out var organizationErr))
+            throw new McpException(organizationErr!);
 
         if (!ProjectRepositoryHelper.TryNormalizeName(repositoryName, out var normalizedRepoName, out var repoNameErr))
             throw new McpException(repoNameErr!);
 
         if (!ProjectRepositoryHelper.TryNormalizeUrl(repositoryUrl, out var normalizedRepoUrl, out var repoUrlErr))
             throw new McpException(repoUrlErr!);
+
+        var parsedPolicy = ParseReadinessPolicy(readinessPolicy);
 
         double? validatedTargetVelocity = null;
         if (!clearTargetVelocity && targetVelocityPointsPerDay is { } tv)
@@ -210,9 +239,15 @@ public static class KanbanMcpTools
                 throw new McpException("targetVelocityPointsPerDay must round to at least 0.01.");
         }
 
+        var normalizedActor = NormalizeActor(actor);
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
         var project = await db.Projects.FindAsync([projectId], cancellationToken)
             ?? throw new McpException($"Project {projectId} not found. Call list_projects to see valid ids.");
+
+        // The organization resolves before any field changes, so a new organization saves on its
+        // own; the transaction commits it with the project or not at all.
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var organizationTarget = await ResolveOrganizationAsync(db, organizationRequest, normalizedActor, cancellationToken);
 
         var changed = false;
         if (name is not null)
@@ -224,11 +259,8 @@ public static class KanbanMcpTools
                 changed = true;
             }
         }
-        if (company is not null && !string.Equals(project.Company, normalizedCompany, StringComparison.Ordinal))
-        {
-            project.Company = normalizedCompany;
+        if (OrganizationService.Apply(project, organizationTarget))
             changed = true;
-        }
         if (description is not null)
         {
             var nextDesc = string.IsNullOrWhiteSpace(description) ? null : description;
@@ -280,12 +312,18 @@ public static class KanbanMcpTools
             project.ExcludeUsHolidaysInForecast = nextHol;
             changed = true;
         }
+        if (parsedPolicy.HasValue && project.ReadinessPolicy != parsedPolicy.Value)
+        {
+            project.ReadinessPolicy = parsedPolicy.Value;
+            changed = true;
+        }
 
         if (changed)
         {
             project.UpdatedAt = DateTime.UtcNow;
-            await db.SaveChangesWithAuditAsync(NormalizeActor(actor), cancellationToken);
+            await db.SaveChangesWithAuditAsync(normalizedActor, cancellationToken);
         }
+        await transaction.CommitAsync(cancellationToken);
 
         return new ProjectUpdateResult(
             project.Id,
@@ -298,7 +336,22 @@ public static class KanbanMcpTools
             project.TargetVelocityPointsPerDay,
             project.IncludeWeekendsInForecast,
             project.ExcludeUsHolidaysInForecast,
-            "Project updated");
+            "Project updated",
+            project.ReadinessPolicy.ToString(),
+            project.OrganizationId,
+            project.OrganizationId is null ? null : project.Company);
+    }
+
+    /// <summary>Resolves a project write's organization choice, turning service errors into tool errors.</summary>
+    private static async Task<OrganizationTarget> ResolveOrganizationAsync(
+        AppDbContext db, OrganizationRequest request, string actor, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await OrganizationService.ResolveAsync(db, request, actor, cancellationToken);
+        }
+        catch (OrganizationNotFoundException ex) { throw new McpException(ex.Message); }
+        catch (ValidationException ex) { throw new McpException(ex.Message); }
     }
 
     [McpServerTool(Name = "sync_project")]
@@ -398,11 +451,14 @@ public static class KanbanMcpTools
             features, tasks)
         {
             Company = project.Company,
+            OrganizationId = project.OrganizationId,
+            OrganizationName = project.OrganizationId is null ? null : project.Company,
             RepositoryName = project.RepositoryName,
             RepositoryUrl = project.RepositoryUrl,
             SystemMapStudioUrl = project.SystemMapStudioUrl,
             SystemMapSlug = project.SystemMapSlug,
             SystemMapSourcePath = project.SystemMapSourcePath,
+            ReadinessPolicy = project.ReadinessPolicy.ToString(),
             Documents = documents,
             Memory = memory.Take(200).Select(m => new ProjectMemoryContext(
                 m.Id, $"MemoryNode:{m.Id}", m.Type.ToString(), m.Content, m.Source, m.ValidFrom)).ToList(),
@@ -606,7 +662,7 @@ public static class KanbanMcpTools
     }
 
     [McpServerTool(Name = "get_task")]
-    [Description("Return one task in detail: description, status, priority, claim, acceptance criteria, subtasks, and the ids of tasks it depends on. Call before working a task.")]
+    [Description("Return one task in detail: description, impact, plan, approval, readiness evaluation, status, priority, claim, acceptance criteria (with AC-N codes and planReference), subtasks, and the ids of tasks it depends on. Call before working a task.")]
     public static async Task<TaskDetail> GetTask(
         IDbContextFactory<AppDbContext> dbFactory,
         [Description("The task id.")] int taskId,
@@ -614,9 +670,11 @@ public static class KanbanMcpTools
     {
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
 
-        // AsSplitQuery: three collection Includes would otherwise produce a cartesian
+        // AsSplitQuery: collection Includes would otherwise produce a cartesian
         // JOIN that explodes row counts for tasks with many children.
         var task = await db.Tasks.AsNoTracking()
+            .Include(t => t.Feature)
+                .ThenInclude(f => f.Project)
             .Include(t => t.AcceptanceCriteria)
             .Include(t => t.Subtasks)
             .Include(t => t.Dependencies)
@@ -625,12 +683,22 @@ public static class KanbanMcpTools
             .FirstOrDefaultAsync(t => t.Id == taskId, cancellationToken)
             ?? throw new McpException($"Task {taskId} not found.");
 
+        var projectTasks = await LoadProjectHierarchyTasksAsync(db, task.Feature.ProjectId, cancellationToken);
+        var readiness = TaskReadinessEvaluator.Evaluate(
+            task,
+            task.Feature.Project.ReadinessPolicy,
+            projectTasks,
+            task.AcceptanceCriteria,
+            task.Comments);
+        var numberedCriteria = TaskReadinessEvaluator.NumberCriteria(task.AcceptanceCriteria);
+
         // Stable, deterministic ordering for agent payloads: SortOrder, then Id as a tie-break.
         return new TaskDetail(
             task.Id, task.FeatureId, task.Name, task.Description,
             task.Status.ToString(), task.Priority.ToString(), task.Assignee, task.ClaimedBy,
-            task.AcceptanceCriteria.OrderBy(c => c.SortOrder).ThenBy(c => c.Id)
-                .Select(c => new ChecklistItem(c.Id, c.Text, c.Completed)).ToList(),
+            numberedCriteria
+                .Select(n => new ChecklistItem(n.Criterion.Id, n.Criterion.Text, n.Criterion.Completed, n.Code, n.Criterion.PlanReference))
+                .ToList(),
             task.Subtasks.OrderBy(s => s.SortOrder).ThenBy(s => s.Id)
                 .Select(s => new ChecklistItem(s.Id, s.Text, s.Completed)).ToList(),
             task.Dependencies.Select(d => d.DependsOnTaskItemId).OrderBy(id => id).ToList(),
@@ -640,7 +708,127 @@ public static class KanbanMcpTools
             task.ParentTaskId,
             task.StoryPoints,
             task.ExecutiveSummary,
-            task.ClaimedAt);
+            task.ClaimedAt,
+            task.Impact,
+            task.Plan,
+            task.PlanUpdatedAt,
+            task.PlanApprovedBy,
+            task.PlanApprovedAt,
+            readiness,
+            task.SystemMapViewSlug,
+            task.SystemMapNodeId);
+    }
+
+    [McpServerTool(Name = "get_step_context")]
+    [Description("AI agent's primary entry point: returns one task (including impact, plan, approval, readiness evaluation, storyPoints) plus feature breadcrumb, numbered acceptance criteria (AC-N + planReference), recursive subtasks, resolved dependencies, recent comments, related requirements, and recent activity events in one call.")]
+    public static async Task<StepContextResult> GetStepContext(
+        IDbContextFactory<AppDbContext> dbFactory,
+        [Description("Task id to bundle context for.")] int taskId,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
+
+        var task = await db.Tasks
+            .Include(t => t.Feature).ThenInclude(f => f.Project)
+            .Include(t => t.AcceptanceCriteria.OrderBy(c => c.SortOrder).ThenBy(c => c.Id))
+            .Include(t => t.Subtasks.OrderBy(s => s.SortOrder).ThenBy(s => s.Id))
+            .Include(t => t.Comments)
+            .Include(t => t.ExternalLinks)
+            .AsSplitQuery()
+            .AsNoTracking()
+            .FirstOrDefaultAsync(t => t.Id == taskId, cancellationToken)
+            ?? throw new McpException($"Task {taskId} not found. Call get_project_context to see valid task ids.");
+
+        var projectId = task.Feature.ProjectId;
+        var projectTasks = await LoadProjectHierarchyTasksAsync(db, projectId, cancellationToken);
+        var readiness = TaskReadinessEvaluator.Evaluate(
+            task,
+            task.Feature.Project.ReadinessPolicy,
+            projectTasks,
+            task.AcceptanceCriteria,
+            task.Comments);
+        var numberedCriteria = TaskReadinessEvaluator.NumberCriteria(task.AcceptanceCriteria);
+
+        var subtasksFlat = task.Subtasks.ToList();
+        var subtasksByParent = subtasksFlat
+            .Where(s => s.ParentSubtaskId.HasValue)
+            .GroupBy(s => s.ParentSubtaskId!.Value)
+            .ToDictionary(g => g.Key, g => g.OrderBy(c => c.SortOrder).ThenBy(c => c.Id).ToList());
+
+        StepSubtaskNode MapSubtask(Subtask s) => new(
+            s.Id, s.ParentSubtaskId, s.Text, s.Completed, s.SortOrder, s.CreatedAt,
+            subtasksByParent.TryGetValue(s.Id, out var kids) ? kids.Select(MapSubtask).ToList() : []);
+
+        var subtaskTree = subtasksFlat
+            .Where(s => s.ParentSubtaskId == null)
+            .OrderBy(s => s.SortOrder).ThenBy(s => s.Id)
+            .Select(MapSubtask)
+            .ToList();
+
+        var deps = await db.TaskDependencies
+            .Where(d => d.TaskItemId == taskId || d.DependsOnTaskItemId == taskId)
+            .Include(d => d.TaskItem)
+            .Include(d => d.DependsOnTaskItem)
+            .OrderBy(d => d.Id)
+            .AsNoTracking()
+            .ToListAsync(cancellationToken);
+
+        var dependencies = deps.Select(d =>
+        {
+            var other = d.TaskItemId == taskId ? d.DependsOnTaskItem! : d.TaskItem!;
+            return new StepDependencyItem(
+                d.Id,
+                d.TaskItemId == taskId ? "DependsOn" : "Blocks",
+                d.Type.ToString(),
+                new StepDependencyOther(other.Id, other.Name, other.Status.ToString(), other.ClaimedBy, other.Status == WorkStatus.Done),
+                d.CreatedAt);
+        }).ToList();
+        var openBlockerCount = dependencies.Count(x => x.Direction == "DependsOn" && !x.Other.IsComplete);
+
+        var recentComments = await db.TaskComments
+            .Where(c => c.TaskItemId == taskId)
+            .OrderByDescending(c => c.CreatedAt)
+            .Take(20)
+            .AsNoTracking()
+            .Select(c => new TaskCommentDetail(c.Id, c.Text, c.Author, c.Type.ToString(), c.CreatedAt))
+            .ToListAsync(cancellationToken);
+
+        var relatedRequirements = await db.Requirements
+            .Where(r => r.ProjectId == projectId && (r.TaskItemId == taskId || r.FeatureId == task.FeatureId))
+            .OrderBy(r => r.Priority).ThenBy(r => r.SortOrder).ThenBy(r => r.Id)
+            .AsNoTracking()
+            .Select(r => new StepRequirementItem(
+                r.Id, r.Text, r.Description, r.Priority.ToString(), r.Status.ToString(),
+                r.TaskItemId == taskId ? "Task" : "Feature"))
+            .ToListAsync(cancellationToken);
+
+        var recentActivity = await db.ActivityEvents
+            .Where(e => (e.EntityType == "Task" && e.EntityId == taskId) || e.TaskId == taskId || e.RelatedTaskId == taskId)
+            .OrderByDescending(e => e.CreatedAt).ThenByDescending(e => e.Id)
+            .Take(20)
+            .AsNoTracking()
+            .Select(e => new StepActivityItem(e.Id, e.EventType, e.Actor, e.Message, e.BeforeJson, e.AfterJson, e.CreatedAt))
+            .ToListAsync(cancellationToken);
+
+        return new StepContextResult(
+            new StepTaskInfo(
+                task.Id, task.FeatureId, task.Name, task.ExecutiveSummary, task.Description,
+                task.Impact, task.Plan, task.PlanUpdatedAt, task.PlanApprovedBy, task.PlanApprovedAt,
+                task.Status.ToString(), task.Priority.ToString(), task.Assignee, task.ClaimedBy, task.ClaimedAt,
+                task.SortOrder, task.CompletionOrder, task.StoryPoints, task.CreatedAt, task.UpdatedAt, task.CompletedAt,
+                ApiEndpoints.MapExternalWorkItemLinks(task.ExternalLinks)),
+            new StepFeatureBreadcrumb(task.Feature.Id, task.Feature.Name, projectId, task.Feature.Project.Name),
+            readiness,
+            numberedCriteria.Select(n => new StepAcceptanceCriterionItem(
+                n.Criterion.Id, n.Code, n.Criterion.Text, n.Criterion.Completed, n.Criterion.SortOrder,
+                n.Criterion.PlanReference, n.Criterion.CreatedAt, n.Criterion.UpdatedAt)).ToList(),
+            subtaskTree,
+            dependencies,
+            openBlockerCount,
+            openBlockerCount > 0,
+            recentComments,
+            relatedRequirements,
+            recentActivity);
     }
 
     [McpServerTool(Name = "query_tasks")]
@@ -675,6 +863,9 @@ public static class KanbanMcpTools
         [Description("Optional sort direction: asc or desc.")] string? sortDir = null,
         [Description("Maximum tasks to return (default 100, clamped 1-500).")] int limit = 100,
         [Description("Offset for paging (default 0).")] int offset = 0,
+        [Description("True for Definition-of-Ready tasks only; false for unready tasks only.")] bool? ready = null,
+        [Description("True for tasks with explicit StoryPoints (>= 3); false for unestimated tasks.")] bool? estimated = null,
+        [Description("True for tasks whose current plan revision is approved; false otherwise.")] bool? planApproved = null,
         CancellationToken cancellationToken = default)
     {
         List<int>? parsedProjectIds = null;
@@ -746,7 +937,10 @@ public static class KanbanMcpTools
                 SortBy: sortBy,
                 SortDir: sortDir,
                 Limit: limit,
-                Offset: offset);
+                Offset: offset,
+                Ready: ready,
+                Estimated: estimated,
+                PlanApproved: planApproved);
 
             return await queryService.QueryTasksAsync(filter, cancellationToken);
         }
@@ -779,55 +973,77 @@ public static class KanbanMcpTools
     /// so a crashed agent cannot park work permanently.
     /// </summary>
     [McpServerTool(Name = "get_next_tasks")]
-    [Description("Recommend unfinished, unblocked project tasks by priority (Critical first), de-prioritising only tasks with fresh claims held by other actors. Claims past their TTL rank as available, and each result includes the reason.")]
+    [Description("Recommend unfinished, unblocked project tasks by priority (Critical first), de-prioritising only tasks with fresh claims held by other actors. Claims past their TTL rank as available, and each result includes the reason, storyPoints, and readiness evaluation.")]
     public static async Task<IReadOnlyList<NextTask>> GetNextTasks(
         IDbContextFactory<AppDbContext> dbFactory,
         ClaimTtlSetting claimTtlSetting,
         [Description("The project id.")] int projectId,
         [Description("Optional actor label. Only fresh claims held by a different actor are de-prioritised.")] string? actor = null,
         [Description("Maximum results (default 5, clamped to 1-50).")] int limit = 5,
+        [Description("Optional filter: true for Definition-of-Ready tasks only; false for unready tasks only.")] bool? ready = null,
+        [Description("Optional filter: true for tasks with explicit StoryPoints (>= 3); false for unestimated tasks.")] bool? estimated = null,
+        [Description("Optional filter: true for tasks whose current plan revision is approved; false otherwise.")] bool? planApproved = null,
         CancellationToken cancellationToken = default)
     {
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
 
-        if (!await db.Projects.AsNoTracking().AnyAsync(p => p.Id == projectId, cancellationToken))
-            throw new McpException($"Project {projectId} not found.");
+        var project = await db.Projects.AsNoTracking()
+            .FirstOrDefaultAsync(p => p.Id == projectId, cancellationToken)
+            ?? throw new McpException($"Project {projectId} not found.");
 
-        // Status of every task in the project, to resolve dependency completion.
-        var statusById = (await db.Tasks.AsNoTracking()
-                .Where(t => t.Feature.ProjectId == projectId)
-                .Select(t => new { t.Id, t.Status })
-                .ToListAsync(cancellationToken))
-            .ToDictionary(x => x.Id, x => x.Status);
-
-        var openTasks = await db.Tasks.AsNoTracking()
-            .Where(t => t.Feature.ProjectId == projectId && t.Status != WorkStatus.Done)
+        var allProjectTasks = await db.Tasks.AsNoTracking()
+            .Where(t => t.Feature.ProjectId == projectId)
+            .Include(t => t.Feature)
+            .Include(t => t.AcceptanceCriteria)
+            .Include(t => t.Comments)
             .Include(t => t.Dependencies)
+            .AsSplitQuery()
             .ToListAsync(cancellationToken);
+
+        var statusById = allProjectTasks.ToDictionary(x => x.Id, x => x.Status);
+        var openTasks = allProjectTasks.Where(t => t.Status != WorkStatus.Done).ToList();
+
+        if (ready.HasValue || estimated.HasValue || planApproved.HasValue)
+        {
+            var readinessById = TaskReadinessEvaluator.EvaluateProject(project.ReadinessPolicy, allProjectTasks);
+            openTasks = openTasks.Where(t =>
+            {
+                var r = readinessById.GetValueOrDefault(t.Id);
+                if (ready.HasValue && (r?.IsReady ?? false) != ready.Value)
+                    return false;
+                if (estimated.HasValue && (t.StoryPoints is >= ProjectVelocityCalculator.MinStoryPoints) != estimated.Value)
+                    return false;
+                if (planApproved.HasValue && (r?.IsApproved ?? false) != planApproved.Value)
+                    return false;
+                return true;
+            }).ToList();
+        }
 
         // Shared ranker (#151/#188): identical canonical order, actor de-prioritisation, reason
         // strings, and 1–50 limit clamp as the REST GET /api/projects/{id}/next-tasks endpoint.
-        // Build the depends-on lookup from each open task's Dependencies navigation
-        // (TaskItemId → DependsOnTaskItemId).
         var dependsOnByTask = openTasks
             .SelectMany(t => t.Dependencies)
             .ToLookup(d => d.TaskItemId, d => d.DependsOnTaskItemId);
 
-        return TaskRanking.RankNextTasks(openTasks, statusById, dependsOnByTask, actor, limit, claimTtl: claimTtlSetting.Value)
+        return TaskRanking.RankNextTasks(
+                openTasks, statusById, dependsOnByTask, actor, limit,
+                claimTtl: claimTtlSetting.Value,
+                readinessPolicy: project.ReadinessPolicy,
+                allProjectTasks: allProjectTasks)
             .Select(r => new NextTask(
                 r.Task.Id, r.Task.Name, r.Task.Status.ToString(), r.Task.Priority.ToString(),
-                r.Task.ClaimedBy, r.Reason))
+                r.Task.ClaimedBy, r.Reason, r.Task.StoryPoints, r.Readiness))
             .ToList();
     }
 
     [McpServerTool(Name = "update_task_status")]
-    [Description("Change a task's status through the audit-aware service layer (writes a TaskStatusChanged activity event + StatusChange comment; no HTTP hop). Valid statuses: Backlog, Todo, InProgress, Review, Done.")]
+    [Description("Change a task's status through the audit-aware service layer (writes a TaskStatusChanged activity event + StatusChange comment; no HTTP hop). Valid statuses: Backlog, Todo, InProgress, Review, Done. Enforces Definition of Ready when moving into InProgress from any other status under Enforce/EnforceWithApproval, and Definition of Done when moving -> Done.")]
     public static async Task<TaskStatusResult> UpdateTaskStatus(
         ITaskService taskService,
         [Description("The task id.")] int taskId,
         [Description("New status: Backlog | Todo | InProgress | Review | Done (case-insensitive).")] string status,
         [Description("Optional actor label recorded in the audit trail (default 'mcp-agent').")] string? actor = null,
-        [Description("Optional. Only needed when moving to Done with unmet acceptance criteria: a short reason why the task is done anyway. Recorded as an audited Verification comment. Leave unset to have the Definition-of-Done gate enforce the criteria.")] string? overrideReason = null,
+        [Description("Optional. Needed only to bypass an enforced Definition-of-Ready gate (any move into InProgress) or Definition-of-Done gate (-> Done) with a short explanation recorded as an audited Verification comment.")] string? overrideReason = null,
         CancellationToken cancellationToken = default)
     {
         if (!Enum.TryParse<WorkStatus>(status, ignoreCase: true, out var parsed) || !Enum.IsDefined(parsed))
@@ -845,6 +1061,10 @@ public static class KanbanMcpTools
         catch (TaskNotFoundException)
         {
             throw new McpException($"Task {taskId} not found.");
+        }
+        catch (DefinitionOfReadyNotMetException ex)
+        {
+            throw new McpException(FormatReadinessRefusal(ex));
         }
         catch (DefinitionOfDoneNotMetException ex)
         {
@@ -872,13 +1092,14 @@ public static class KanbanMcpTools
         string repositoryName, string externalNodeId, int externalNumber, string url,
         string? description = null, string? status = null, string? priority = null,
         string? assignee = null, double? sortOrder = null, string? actor = null,
+        [Description("Optional override reason when projecting straight into InProgress under an enforced ReadinessPolicy; recorded as an audited Verification comment.")] string? overrideReason = null,
         CancellationToken cancellationToken = default)
     {
         try
         {
             var dto = new ProjectInboundGitHubIssueDto(name, repositoryExternalId, repositoryOwner,
                 repositoryName, externalNodeId, externalNumber, url, description, status, priority,
-                assignee, sortOrder, actor ?? DefaultActor);
+                assignee, sortOrder, actor ?? DefaultActor, overrideReason);
             var result = await service.ProjectInboundGitHubIssueAsync(
                 ApiEndpoints.ToInboundGitHubIssueRequest(featureId, dto), dto.Actor, cancellationToken);
             return ApiEndpoints.MapExternalWorkItemProjection(result);
@@ -887,6 +1108,7 @@ public static class KanbanMcpTools
         {
             throw new McpException($"{ex.ConflictCode}: {ex.Message}");
         }
+        catch (DefinitionOfReadyNotMetException ex) { throw new McpException(FormatReadinessRefusal(ex)); }
         catch (FeatureNotFoundException ex) { throw new McpException(ex.Message); }
         catch (ValidationException ex) { throw new McpException(ex.Message); }
     }
@@ -905,8 +1127,13 @@ public static class KanbanMcpTools
         [Description("Optional actor label recorded in the audit trail (default 'mcp-agent').")] string? actor = null,
         [Description("Optional finite execution/completion order rank (decoupled from board sortOrder).")] double? completionOrder = null,
         [Description("Optional parent task id in the same feature for nested child subtasks.")] int? parentTaskId = null,
-        [Description("Optional developer story points estimate (minimum 3; defaults to 3).")] int? storyPoints = null,
+        [Description("Optional developer story points estimate (minimum 3; omit for null/Unestimated).")] int? storyPoints = null,
         [Description("Optional short non-technical summary (<= 1000 chars) exported to Executive Project Plans.")] string? executiveSummary = null,
+        [Description("Optional why/value & blast-radius statement (<= 2000 chars).")] string? impact = null,
+        [Description("Optional markdown execution & verification plan mapped to acceptance criteria (AC-1..N).")] string? plan = null,
+        [Description("Optional override reason if creating directly in InProgress under an enforced ReadinessPolicy.")] string? overrideReason = null,
+        [Description("Optional System Map Studio view slug linking this task to a diagram view.")] string? systemMapViewSlug = null,
+        [Description("Optional System Map Studio node id linking this task to a node on the diagram.")] string? systemMapNodeId = null,
         CancellationToken cancellationToken = default)
     {
         WorkStatus? parsedStatus = null;
@@ -930,7 +1157,7 @@ public static class KanbanMcpTools
         try
         {
             var created = await taskService.CreateAsync(
-                new TaskCreate(featureId, name, description, parsedStatus, parsedPriority, assignee, sortOrder, completionOrder, parentTaskId, storyPoints, ExecutiveSummary: executiveSummary),
+                new TaskCreate(featureId, name, description, parsedStatus, parsedPriority, assignee, sortOrder, completionOrder, parentTaskId, storyPoints, ExecutiveSummary: executiveSummary, Impact: impact, Plan: plan, OverrideReason: overrideReason, SystemMapViewSlug: systemMapViewSlug, SystemMapNodeId: systemMapNodeId),
                 string.IsNullOrWhiteSpace(actor) ? DefaultActor : actor.Trim(),
                 cancellationToken);
             return new TaskDetailResult(
@@ -941,11 +1168,22 @@ public static class KanbanMcpTools
                 created.CompletionOrder,
                 created.ParentTaskId,
                 created.StoryPoints,
-                created.ExecutiveSummary);
+                created.ExecutiveSummary,
+                created.Impact,
+                created.Plan,
+                created.PlanUpdatedAt,
+                created.PlanApprovedBy,
+                created.PlanApprovedAt,
+                created.SystemMapViewSlug,
+                created.SystemMapNodeId);
         }
         catch (FeatureNotFoundException)
         {
             throw new McpException($"Feature {featureId} not found. Call get_project_context to see valid feature ids.");
+        }
+        catch (DefinitionOfReadyNotMetException ex)
+        {
+            throw new McpException(FormatReadinessRefusal(ex));
         }
         catch (ValidationException ex)
         {
@@ -1018,7 +1256,7 @@ public static class KanbanMcpTools
     }
 
     [McpServerTool(Name = "assign_task")]
-    [Description("Assign or unassign a task through the audit-aware service layer, optionally claiming it (claim=true) and moving Backlog/Todo tasks to InProgress (startWork=true) atomically so AI agents, humans, and Fleet know who owns and is working on the task.")]
+    [Description("Assign or unassign a task through the audit-aware service layer, optionally claiming it (claim=true) and moving Backlog/Todo tasks to InProgress (startWork=true) atomically so AI agents, humans, and Fleet know who owns and is working on the task. When startWork=true under an enforced ReadinessPolicy, pass overrideReason if readiness requirements are unmet.")]
     public static async Task<TaskAssignmentResult> AssignTask(
         ITaskService taskService,
         ClaimTtlSetting claimTtlSetting,
@@ -1027,12 +1265,13 @@ public static class KanbanMcpTools
         [Description("Optional actor label recorded in the audit trail (default 'mcp-agent').")] string? actor = null,
         [Description("When true, also claim/renew an active worker lease on this task in the same transaction.")] bool claim = false,
         [Description("When true, move Backlog or Todo tasks to InProgress in the same transaction.")] bool startWork = false,
+        [Description("Optional override reason when startWork=true transitions Backlog/Todo -> InProgress under an enforced ReadinessPolicy.")] string? overrideReason = null,
         CancellationToken cancellationToken = default)
     {
         try
         {
             var updated = await taskService.AssignAsync(
-                taskId, assignee, NormalizeActor(actor), claim, startWork, cancellationToken);
+                taskId, assignee, NormalizeActor(actor), claim, startWork, overrideReason, cancellationToken);
             var now = DateTime.UtcNow;
             var isClaimActive = ClaimPolicy.IsActiveClaim(
                 updated.ClaimedBy, updated.ClaimedAt, now, claimTtlSetting.Value);
@@ -1056,10 +1295,45 @@ public static class KanbanMcpTools
         {
             throw new McpException($"Task {taskId} not found.");
         }
+        catch (DefinitionOfReadyNotMetException ex)
+        {
+            throw new McpException(FormatReadinessRefusal(ex));
+        }
         catch (TaskClaimConflictException ex)
         {
             throw new McpException(
                 $"Task {taskId} has a fresh claim held by {ex.ClaimedBy}. Retry claim_task once the claim has passed its configured TTL.");
+        }
+        catch (ValidationException ex)
+        {
+            throw new McpException(ex.Message);
+        }
+    }
+
+    [McpServerTool(Name = "approve_task_plan")]
+    [Description("Approve a task's current non-empty implementation plan revision for Definition-of-Ready enforcement (EnforceWithApproval). Emits a TaskPlanApproved activity event.")]
+    public static async Task<PlanApprovalResult> ApproveTaskPlan(
+        ITaskService taskService,
+        IDbContextFactory<AppDbContext> dbFactory,
+        [Description("The task id whose plan to approve.")] int taskId,
+        [Description("Optional actor label recorded as PlanApprovedBy (default 'mcp-agent').")] string? actor = null,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var approved = await taskService.ApprovePlanAsync(taskId, NormalizeActor(actor), cancellationToken);
+            var readiness = await BuildTaskReadinessAsync(dbFactory, taskId, cancellationToken);
+            return new PlanApprovalResult(
+                approved.Id,
+                approved.PlanUpdatedAt,
+                approved.PlanApprovedBy,
+                approved.PlanApprovedAt,
+                readiness,
+                $"Plan approved by {approved.PlanApprovedBy}; TaskPlanApproved activity event recorded.");
+        }
+        catch (TaskNotFoundException)
+        {
+            throw new McpException($"Task {taskId} not found.");
         }
         catch (ValidationException ex)
         {
@@ -1150,7 +1424,7 @@ public static class KanbanMcpTools
     // Their events retain task context so both MCP readers and the card show the same history.
 
     [McpServerTool(Name = "list_acceptance_criteria")]
-    [Description("List a task's acceptance criteria with their completion state, ordered as they appear on the card. Call this when update_task_status refuses a move to Done, to see exactly which criteria are unmet and get the ids to pass to mark_acceptance_criterion_done.")]
+    [Description("List a task's acceptance criteria with their canonical AC-N codes, planReference, and completion state, ordered as they appear on the card. Call this when update_task_status refuses a move to Done, to see exactly which criteria are unmet and get the ids to pass to mark_acceptance_criterion_done.")]
     public static async Task<IReadOnlyList<AcceptanceCriterionResult>> ListAcceptanceCriteria(
         IDbContextFactory<AppDbContext> dbFactory,
         [Description("The task id.")] int taskId,
@@ -1161,14 +1435,16 @@ public static class KanbanMcpTools
         if (!await db.Tasks.AnyAsync(t => t.Id == taskId, cancellationToken))
             throw new McpException($"Task {taskId} not found. Call get_project_context to see valid task ids.");
 
-        // Same ordering as get_task and the REST endpoint: SortOrder, then Id as a tie-break, so
-        // the list an agent reads matches the card a human sees.
-        return await db.AcceptanceCriteria.AsNoTracking()
+        var criteria = await db.AcceptanceCriteria.AsNoTracking()
             .Where(c => c.TaskItemId == taskId)
             .OrderBy(c => c.SortOrder).ThenBy(c => c.Id)
-            .Select(c => new AcceptanceCriterionResult(
-                c.Id, c.TaskItemId, c.Text, c.Completed, c.SortOrder, "Listed."))
             .ToListAsync(cancellationToken);
+
+        return TaskReadinessEvaluator.NumberCriteria(criteria)
+            .Select(n => new AcceptanceCriterionResult(
+                n.Criterion.Id, n.Criterion.TaskItemId, n.Criterion.Text, n.Criterion.Completed, n.Criterion.SortOrder,
+                "Listed.", n.Code, n.Criterion.PlanReference))
+            .ToList();
     }
 
     [McpServerTool(Name = "list_project_activity")]
@@ -1204,50 +1480,43 @@ public static class KanbanMcpTools
     }
 
     [McpServerTool(Name = "create_acceptance_criterion")]
-    [Description("Add an acceptance criterion to a task. Criteria are the task's Definition of Done: once a task has any, update_task_status refuses to move it to Done until they are all complete (or an overrideReason is given). Returns the new criterion.")]
+    [Description("Add an acceptance criterion to a task (with optional planReference linking to Task.Plan). Criteria are part of Definition of Ready (>= 1) and Definition of Done: once a task has any, update_task_status refuses to move it to Done until they are all complete (or an overrideReason is given). Returns the new criterion with its AC-N code.")]
     public static async Task<AcceptanceCriterionResult> CreateAcceptanceCriterion(
         IDbContextFactory<AppDbContext> dbFactory,
         [Description("The task id this criterion belongs to.")] int taskId,
         [Description("The criterion text (required, <= 1000 chars) — a checkable statement.")] string text,
         [Description("Optional rank within the task's criteria, 0 or greater. Defaults to appending after the last one.")] int? sortOrder = null,
+        [Description("Optional initial completion state (defaults to false).")] bool completed = false,
+        [Description("Optional reference into the task's Plan (<= 64 chars, e.g. 'Step 2').")] string? planReference = null,
         CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(text))
             throw new McpException("Text is required and cannot be blank.");
-        // The wrapper's schema declares `minimum: 0`, so a negative rank is rejected there and was
-        // silently persisted here — the same cross-transport split as the acId naming. (CodeRabbit.)
         if (sortOrder is < 0)
             throw new McpException("sortOrder must be 0 or greater.");
         if (text.Trim().Length > MaxCriterionTextLength)
             throw new McpException($"Text must be {MaxCriterionTextLength} characters or fewer.");
 
-        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
-
-        if (!await db.Tasks.AnyAsync(t => t.Id == taskId, cancellationToken))
-            throw new McpException($"Task {taskId} not found. Call get_project_context to see valid task ids.");
-
-        // Append after the current last criterion when no rank is given. MaxAsync over an empty
-        // set throws, so the projection is nullable — it yields null for a task with none yet.
-        var resolvedSortOrder = sortOrder ?? ((await db.AcceptanceCriteria
-            .Where(c => c.TaskItemId == taskId)
-            .Select(c => (int?)c.SortOrder)
-            .MaxAsync(cancellationToken)) ?? -1) + 1;
-
-        var criterion = new AcceptanceCriterion
+        ITaskService taskService = new TaskService(dbFactory);
+        AcceptanceCriterion criterion;
+        try
         {
-            TaskItemId = taskId,
-            Text = text.Trim(),
-            Completed = false,
-            SortOrder = resolvedSortOrder
-        };
-        db.AcceptanceCriteria.Add(criterion);
-        await db.SaveChangesWithAuditAsync(DefaultActor, cancellationToken);
+            criterion = await taskService.AddAcceptanceCriterionAsync(
+                taskId, text, sortOrder, completed, planReference, DefaultActor, cancellationToken);
+        }
+        catch (TaskNotFoundException)
+        {
+            throw new McpException($"Task {taskId} not found. Call get_project_context to see valid task ids.");
+        }
+        catch (ValidationException ex)
+        {
+            throw new McpException(ex.Message);
+        }
 
-        // The Definition-of-Done gate is TRANSITION-only (GateDoneTransitionAsync returns
-        // immediately when oldStatus == Done), so a criterion added to an already-Done task
-        // changes nothing about it. Saying otherwise would be a lie in exactly that case.
-        var taskStatus = await db.Tasks.Where(t => t.Id == taskId)
+        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
+        var taskStatus = await db.Tasks.AsNoTracking().Where(t => t.Id == taskId)
             .Select(t => t.Status).FirstAsync(cancellationToken);
+        var code = await ResolveCriterionCodeAsync(db, taskId, criterion.Id, cancellationToken);
         var message = taskStatus == WorkStatus.Done
             ? $"Criterion created, but task {taskId} is already Done — the Definition-of-Done gate "
               + "only runs on a transition INTO Done, so this does not reopen it or block anything."
@@ -1255,7 +1524,7 @@ public static class KanbanMcpTools
 
         return new AcceptanceCriterionResult(
             criterion.Id, criterion.TaskItemId, criterion.Text, criterion.Completed, criterion.SortOrder,
-            message);
+            message, code, criterion.PlanReference);
     }
 
     [McpServerTool(Name = "mark_acceptance_criterion_done")]
@@ -1266,43 +1535,51 @@ public static class KanbanMcpTools
         [Description("Optional. true (the default) completes the criterion; false reopens it.")] bool completed = true,
         CancellationToken cancellationToken = default)
     {
-        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
-
-        var criterion = await db.AcceptanceCriteria.FirstOrDefaultAsync(c => c.Id == acId, cancellationToken)
-            ?? throw new McpException(
+        ITaskService taskService = new TaskService(dbFactory);
+        AcceptanceCriterion criterion;
+        try
+        {
+            criterion = await taskService.UpdateAcceptanceCriterionAsync(
+                taskId: 0,
+                criterionId: acId,
+                completed: completed,
+                actor: DefaultActor,
+                ct: cancellationToken);
+        }
+        catch (AcceptanceCriterionNotFoundException)
+        {
+            throw new McpException(
                 $"Acceptance criterion {acId} not found. Call list_acceptance_criteria for a task to see valid ids.");
+        }
 
-        criterion.Completed = completed;
-        criterion.UpdatedAt = DateTime.UtcNow;
-        await db.SaveChangesWithAuditAsync(DefaultActor, cancellationToken);
-
-        // Tell the agent whether the task is now clear to move, so it does not have to call
-        // list_acceptance_criteria again just to find out.
+        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
         var remaining = await db.AcceptanceCriteria
             .CountAsync(c => c.TaskItemId == criterion.TaskItemId && !c.Completed, cancellationToken);
+        var code = await ResolveCriterionCodeAsync(db, criterion.TaskItemId, criterion.Id, cancellationToken);
         var verb = completed ? "completed" : "reopened";
         var message = remaining == 0
             ? $"Criterion {verb}. No unmet criteria remain on task {criterion.TaskItemId} — update_task_status can now move it to Done."
             : $"Criterion {verb}. {remaining} criterion/criteria still unmet on task {criterion.TaskItemId}.";
 
         return new AcceptanceCriterionResult(
-            criterion.Id, criterion.TaskItemId, criterion.Text, criterion.Completed, criterion.SortOrder, message);
+            criterion.Id, criterion.TaskItemId, criterion.Text, criterion.Completed, criterion.SortOrder,
+            message, code, criterion.PlanReference);
     }
 
     [McpServerTool(Name = "update_acceptance_criterion")]
-    [Description("Update an acceptance criterion's text, completion, or rank. Omitted arguments are left unchanged. To only tick a criterion off, prefer mark_acceptance_criterion_done.")]
+    [Description("Update an acceptance criterion's text, completion, rank, or planReference. Omitted arguments are left unchanged. To only tick a criterion off, prefer mark_acceptance_criterion_done.")]
     public static async Task<AcceptanceCriterionResult> UpdateAcceptanceCriterion(
         IDbContextFactory<AppDbContext> dbFactory,
         [Description("The acceptance criterion id.")] int acId,
         [Description("Optional new text (<= 1000 chars). Omit to leave unchanged; blank is rejected.")] string? text = null,
         [Description("Optional new completion state. Omit to leave unchanged.")] bool? completed = null,
         [Description("Optional new rank within the task's criteria, 0 or greater. Omit to leave unchanged.")] int? sortOrder = null,
+        [Description("Optional reference into the task's Plan (<= 64 chars). Omit to leave unchanged.")] string? planReference = null,
+        [Description("Set true to clear planReference back to null.")] bool clearPlanReference = false,
         CancellationToken cancellationToken = default)
     {
         if (sortOrder is < 0)
             throw new McpException("sortOrder must be 0 or greater.");
-        // Omitted PRESERVES, blank REJECTS — the same partial-update rule the REST endpoint applies
-        // (#203/#260): a rename that omits a field must never wipe it.
         if (text is not null)
         {
             if (string.IsNullOrWhiteSpace(text))
@@ -1311,20 +1588,37 @@ public static class KanbanMcpTools
                 throw new McpException($"Text must be {MaxCriterionTextLength} characters or fewer.");
         }
 
-        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
-
-        var criterion = await db.AcceptanceCriteria.FirstOrDefaultAsync(c => c.Id == acId, cancellationToken)
-            ?? throw new McpException(
+        ITaskService taskService = new TaskService(dbFactory);
+        AcceptanceCriterion criterion;
+        try
+        {
+            criterion = await taskService.UpdateAcceptanceCriterionAsync(
+                taskId: 0,
+                criterionId: acId,
+                text: text,
+                completed: completed,
+                sortOrder: sortOrder,
+                planReference: planReference,
+                clearPlanReference: clearPlanReference,
+                actor: DefaultActor,
+                ct: cancellationToken);
+        }
+        catch (AcceptanceCriterionNotFoundException)
+        {
+            throw new McpException(
                 $"Acceptance criterion {acId} not found. Call list_acceptance_criteria for a task to see valid ids.");
+        }
+        catch (ValidationException ex)
+        {
+            throw new McpException(ex.Message);
+        }
 
-        if (text is not null) criterion.Text = text.Trim();
-        if (completed.HasValue) criterion.Completed = completed.Value;
-        if (sortOrder.HasValue) criterion.SortOrder = sortOrder.Value;
-        criterion.UpdatedAt = DateTime.UtcNow;
-        await db.SaveChangesWithAuditAsync(DefaultActor, cancellationToken);
+        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
+        var code = await ResolveCriterionCodeAsync(db, criterion.TaskItemId, criterion.Id, cancellationToken);
 
         return new AcceptanceCriterionResult(
-            criterion.Id, criterion.TaskItemId, criterion.Text, criterion.Completed, criterion.SortOrder, "Criterion updated.");
+            criterion.Id, criterion.TaskItemId, criterion.Text, criterion.Completed, criterion.SortOrder,
+            "Criterion updated.", code, criterion.PlanReference);
     }
 
     // ── Ideas inbox tools (#180 Phase 3) — native parity with the /api/ideas REST surface ──
@@ -1994,6 +2288,109 @@ public static class KanbanMcpTools
         return parsed;
     }
 
+    private static ReadinessPolicy? ParseReadinessPolicy(string? policy)
+    {
+        if (policy is null) return null;
+        if (string.IsNullOrWhiteSpace(policy)
+            || !Enum.TryParse<ReadinessPolicy>(policy.Trim(), ignoreCase: true, out var parsed)
+            || !Enum.IsDefined(parsed))
+        {
+            throw new McpException(
+                $"Invalid readinessPolicy '{policy}'. Valid values: {string.Join(", ", Enum.GetNames<ReadinessPolicy>())}.");
+        }
+        return parsed;
+    }
+
+    private static string FormatReadinessRefusal(DefinitionOfReadyNotMetException ex)
+    {
+        var missing = string.Join(", ", ex.Missing);
+        var fix = new List<string>();
+        if (ex.Missing.Contains("impact") || ex.Missing.Contains("plan") || ex.Missing.Contains("effort"))
+            fix.Add("update_task (to populate impact, plan, storyPoints)");
+        if (ex.Missing.Contains("acceptance_criteria"))
+            fix.Add("create_acceptance_criterion (to add >= 1 criterion)");
+        if (ex.Missing.Contains("plan_approval"))
+            fix.Add("approve_task_plan (to approve the current plan)");
+        var remedies = fix.Count > 0 ? $" Remedies: {string.Join("; ", fix)}." : string.Empty;
+        return $"{ex.Message}{remedies} Or pass overrideReason to bypass with an audited Verification comment.";
+    }
+
+    private static async Task<string> ResolveCriterionCodeAsync(
+        AppDbContext db,
+        int taskId,
+        int criterionId,
+        CancellationToken ct)
+    {
+        var siblings = await db.AcceptanceCriteria.AsNoTracking()
+            .Where(c => c.TaskItemId == taskId)
+            .OrderBy(c => c.SortOrder).ThenBy(c => c.Id)
+            .ToListAsync(ct);
+        return TaskReadinessEvaluator.BuildCriterionCodeMap(siblings).GetValueOrDefault(criterionId, "AC-1");
+    }
+
+    private static async Task<List<TaskItem>> LoadProjectHierarchyTasksAsync(
+        AppDbContext db,
+        int projectId,
+        CancellationToken ct)
+    {
+        var rows = await db.Tasks.AsNoTracking()
+            .Where(t => t.Feature.ProjectId == projectId)
+            .Select(t => new
+            {
+                t.Id,
+                t.FeatureId,
+                t.ParentTaskId,
+                t.Name,
+                t.Impact,
+                t.Plan,
+                t.PlanUpdatedAt,
+                t.PlanApprovedBy,
+                t.PlanApprovedAt,
+                t.StoryPoints,
+                t.Status
+            })
+            .ToListAsync(ct);
+
+        return rows.Select(r => new TaskItem
+        {
+            Id = r.Id,
+            FeatureId = r.FeatureId,
+            ParentTaskId = r.ParentTaskId,
+            Name = r.Name,
+            Impact = r.Impact,
+            Plan = r.Plan,
+            PlanUpdatedAt = r.PlanUpdatedAt,
+            PlanApprovedBy = r.PlanApprovedBy,
+            PlanApprovedAt = r.PlanApprovedAt,
+            StoryPoints = r.StoryPoints,
+            Status = r.Status
+        }).ToList();
+    }
+
+    private static async Task<TaskReadinessResult?> BuildTaskReadinessAsync(
+        IDbContextFactory<AppDbContext> dbFactory,
+        int taskId,
+        CancellationToken ct)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        var task = await db.Tasks.AsNoTracking()
+            .Include(t => t.Feature).ThenInclude(f => f.Project)
+            .Include(t => t.AcceptanceCriteria)
+            .Include(t => t.Comments)
+            .AsSplitQuery()
+            .FirstOrDefaultAsync(t => t.Id == taskId, ct);
+        if (task is null)
+            return null;
+
+        var projectTasks = await LoadProjectHierarchyTasksAsync(db, task.Feature.ProjectId, ct);
+        return TaskReadinessEvaluator.Evaluate(
+            task,
+            task.Feature.Project.ReadinessPolicy,
+            projectTasks,
+            task.AcceptanceCriteria,
+            task.Comments);
+    }
+
     // Mirrors the REST MapIdea projection (ApiEndpoints) so MCP and HTTP return the same idea shape.
     // Enums → strings via .ToString()/?.ToString(); the repo has no JsonStringEnumConverter.
     private static IdeaResult MapIdea(Idea idea) => new(
@@ -2002,8 +2399,8 @@ public static class KanbanMcpTools
 }
 
 // ── Response DTOs (records → serialised to JSON by the MCP SDK) ────────────────────
-public sealed record ProjectSummary(int Id, string Name, string? Description, string? Goals, int FeatureCount, int TaskCount, string? RepositoryName = null, string? RepositoryUrl = null, string? SystemMapStudioUrl = null, string? SystemMapSlug = null, string? SystemMapSourcePath = null, string? Company = null);
-public sealed record ProjectUpdateResult(int Id, string Name, string? Company, string? Description, string? Goals, string? RepositoryName, string? RepositoryUrl, double? TargetVelocityPointsPerDay, bool IncludeWeekendsInForecast, bool ExcludeUsHolidaysInForecast, string Message);
+public sealed record ProjectSummary(int Id, string Name, string? Description, string? Goals, int FeatureCount, int TaskCount, string? RepositoryName = null, string? RepositoryUrl = null, string? SystemMapStudioUrl = null, string? SystemMapSlug = null, string? SystemMapSourcePath = null, string? Company = null, string? ReadinessPolicy = null, int? OrganizationId = null, string? OrganizationName = null);
+public sealed record ProjectUpdateResult(int Id, string Name, string? Company, string? Description, string? Goals, string? RepositoryName, string? RepositoryUrl, double? TargetVelocityPointsPerDay, bool IncludeWeekendsInForecast, bool ExcludeUsHolidaysInForecast, string Message, string? ReadinessPolicy = null, int? OrganizationId = null, string? OrganizationName = null);
 public sealed record FeatureNode(int Id, int? ParentFeatureId, string Name, string? Description);
 public sealed record TaskNode(int Id, int FeatureId, string Name, string Status, string Priority, string? Assignee, string? ClaimedBy, string? ExecutiveSummary = null, DateTime? ClaimedAt = null);
 /// <summary>Project records and one memory page; use MemoryNextCursor to retrieve remaining current memory.</summary>
@@ -2012,11 +2409,14 @@ public sealed record ProjectContext(int Id, string Name, string? Description, st
     public string Authority => "KanbanFlow";
     public string Reference => $"Project:{Id}";
     public string? Company { get; init; }
+    public int? OrganizationId { get; init; }
+    public string? OrganizationName { get; init; }
     public string? RepositoryName { get; init; }
     public string? RepositoryUrl { get; init; }
     public string? SystemMapStudioUrl { get; init; }
     public string? SystemMapSlug { get; init; }
     public string? SystemMapSourcePath { get; init; }
+    public string? ReadinessPolicy { get; init; }
     public IReadOnlyList<ProjectDocSummary> Documents { get; init; } = [];
     public IReadOnlyList<ProjectMemoryContext> Memory { get; init; } = [];
     public bool MemoryTruncated { get; init; }
@@ -2027,14 +2427,24 @@ public sealed record ProjectDocDetail(int Id, int ProjectId, string Title, strin
 public sealed record ProjectDocDeleteResult(int Id, bool Deleted, string Message);
 /// <summary>A complete current memory version with its stable reference and source metadata.</summary>
 public sealed record ProjectMemoryContext(int Id, string Reference, string Type, string Content, string? Source, DateTime ValidFrom);
-public sealed record ChecklistItem(int Id, string Text, bool Completed);
-public sealed record TaskDetail(int Id, int FeatureId, string Name, string? Description, string Status, string Priority, string? Assignee, string? ClaimedBy, IReadOnlyList<ChecklistItem> AcceptanceCriteria, IReadOnlyList<ChecklistItem> Subtasks, IReadOnlyList<int> DependsOnTaskIds, IReadOnlyList<TaskCommentDetail>? Comments = null, double? CompletionOrder = null, int? ParentTaskId = null, int? StoryPoints = null, string? ExecutiveSummary = null, DateTime? ClaimedAt = null);
+public sealed record ChecklistItem(int Id, string Text, bool Completed, string? Code = null, string? PlanReference = null);
+public sealed record TaskDetail(int Id, int FeatureId, string Name, string? Description, string Status, string Priority, string? Assignee, string? ClaimedBy, IReadOnlyList<ChecklistItem> AcceptanceCriteria, IReadOnlyList<ChecklistItem> Subtasks, IReadOnlyList<int> DependsOnTaskIds, IReadOnlyList<TaskCommentDetail>? Comments = null, double? CompletionOrder = null, int? ParentTaskId = null, int? StoryPoints = null, string? ExecutiveSummary = null, DateTime? ClaimedAt = null, string? Impact = null, string? Plan = null, DateTime? PlanUpdatedAt = null, string? PlanApprovedBy = null, DateTime? PlanApprovedAt = null, TaskReadinessResult? Readiness = null, string? SystemMapViewSlug = null, string? SystemMapNodeId = null);
 public sealed record TaskCommentDetail(int Id, string Text, string? Author, string Type, DateTime CreatedAt);
-public sealed record NextTask(int Id, string Name, string Status, string Priority, string? ClaimedBy, string Reason);
+public sealed record NextTask(int Id, string Name, string Status, string Priority, string? ClaimedBy, string Reason, int? StoryPoints = null, TaskReadinessResult? Readiness = null);
 public sealed record TaskStatusResult(int Id, string Name, string Status, string Message);
-public sealed record TaskDetailResult(int Id, int FeatureId, string Name, string? Description, string Status, string Priority, string? Assignee, double SortOrder, string Message, double? CompletionOrder = null, int? ParentTaskId = null, int? StoryPoints = null, string? ExecutiveSummary = null);
+public sealed record TaskDetailResult(int Id, int FeatureId, string Name, string? Description, string Status, string Priority, string? Assignee, double SortOrder, string Message, double? CompletionOrder = null, int? ParentTaskId = null, int? StoryPoints = null, string? ExecutiveSummary = null, string? Impact = null, string? Plan = null, DateTime? PlanUpdatedAt = null, string? PlanApprovedBy = null, DateTime? PlanApprovedAt = null, string? SystemMapViewSlug = null, string? SystemMapNodeId = null);
 public sealed record TaskDeleteResult(int Id, bool Deleted, string Message);
-public sealed record AcceptanceCriterionResult(int Id, int TaskItemId, string Text, bool Completed, int SortOrder, string Message);
+public sealed record AcceptanceCriterionResult(int Id, int TaskItemId, string Text, bool Completed, int SortOrder, string Message, string? Code = null, string? PlanReference = null);
+public sealed record PlanApprovalResult(int Id, DateTime? PlanUpdatedAt, string? PlanApprovedBy, DateTime? PlanApprovedAt, TaskReadinessResult? Readiness, string Message);
+public sealed record StepContextResult(StepTaskInfo Task, StepFeatureBreadcrumb Feature, TaskReadinessResult Readiness, IReadOnlyList<StepAcceptanceCriterionItem> AcceptanceCriteria, IReadOnlyList<StepSubtaskNode> Subtasks, IReadOnlyList<StepDependencyItem> Dependencies, int OpenBlockerCount, bool IsBlocked, IReadOnlyList<TaskCommentDetail> RecentComments, IReadOnlyList<StepRequirementItem> RelatedRequirements, IReadOnlyList<StepActivityItem> RecentActivity);
+public sealed record StepTaskInfo(int Id, int FeatureId, string Name, string? ExecutiveSummary, string? Description, string? Impact, string? Plan, DateTime? PlanUpdatedAt, string? PlanApprovedBy, DateTime? PlanApprovedAt, string Status, string Priority, string? Assignee, string? ClaimedBy, DateTime? ClaimedAt, double SortOrder, double? CompletionOrder, int? StoryPoints, DateTime CreatedAt, DateTime UpdatedAt, DateTime? CompletedAt, IReadOnlyList<ExternalWorkItemLinkResponse> ExternalLinks);
+public sealed record StepFeatureBreadcrumb(int Id, string Name, int ProjectId, string ProjectName);
+public sealed record StepAcceptanceCriterionItem(int Id, string Code, string Text, bool Completed, int SortOrder, string? PlanReference, DateTime CreatedAt, DateTime UpdatedAt);
+public sealed record StepSubtaskNode(int Id, int? ParentSubtaskId, string Text, bool Completed, int SortOrder, DateTime CreatedAt, IReadOnlyList<StepSubtaskNode> Children);
+public sealed record StepDependencyItem(int Id, string Direction, string Type, StepDependencyOther Other, DateTime CreatedAt);
+public sealed record StepDependencyOther(int Id, string Name, string Status, string? ClaimedBy, bool IsComplete);
+public sealed record StepRequirementItem(int Id, string Text, string? Description, string Priority, string Status, string Linkage);
+public sealed record StepActivityItem(int Id, string EventType, string? Actor, string? Message, string? BeforeJson, string? AfterJson, DateTime OccurredAt);
 public sealed record TaskCommentResult(int Id, int TaskItemId, string Text, string? Author, string Type, DateTime CreatedAt);
 public sealed record TaskClaimResult(int Id, string Name, string? ClaimedBy, DateTime? ClaimedAt, string Message, string? Assignee = null, bool IsClaimActive = true);
 public sealed record TaskAssignmentResult(int Id, string Name, string Status, string? Assignee, string? ClaimedBy, DateTime? ClaimedAt, bool IsClaimActive, string? ActiveWorker, string Message);
