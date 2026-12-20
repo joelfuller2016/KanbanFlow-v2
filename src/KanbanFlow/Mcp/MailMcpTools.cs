@@ -139,7 +139,7 @@ public static class MailMcpTools
         });
 
     [McpServerTool(Name = "list_project_mail")]
-    [Description("List a project's emails, newest first, each with its sender, recipients, date, kind (Email, Meeting, FileShare, Notification), direction, snippet and link state in the project (Verified, Suggested, None, Rejected). scope=project (default) lists the project's mail; scope=all lists every email in the project's accounts. Page with cursor = nextCursor. Filter by conversationId, kind, direction (Inbound or Outbound), accountId, query text, sentFrom/sentTo, linkState (verified, suggested, unlinked, rejected), participant (address or @domain), waitingOnReply, hasAttachments and taskId.")]
+    [Description("List a project's emails, newest first, each with its sender, recipients, date, kind (Email, Meeting, FileShare, Notification), direction, snippet and link state in the project (Verified, Suggested, None, Rejected). scope=project (default) lists the project's mail; scope=all lists every email in the project's accounts. Page with cursor = nextCursor. Filter by conversationId, kind, direction (Inbound or Outbound), accountId, query text, sentFrom/sentTo, linkState (verified, suggested, unlinked, rejected), participant (address or @domain), waitingOnReply, hasAttachments, taskId, personId and companyId (from list_people and list_companies).")]
     public static Task<MailMessagePage> ListProjectMail(IMailQueryService mail,
         [Description("The project id (from list_projects).")] int projectId,
         [Description("Page size, 1-200; default 50.")] int? limit = null,
@@ -153,9 +153,11 @@ public static class MailMcpTools
         [Description("Only emails still waiting on a reply: the latest in their conversation, received, not a notice.")] bool? waitingOnReply = null,
         bool? hasAttachments = null,
         [Description("Only emails linked to this task.")] int? taskId = null,
+        [Description("Only emails this person sent or received (from list_people).")] int? personId = null,
+        [Description("Only emails any of this company's people sent or received (from list_companies).")] int? companyId = null,
         CancellationToken cancellationToken = default) =>
         Run(() => mail.ListProjectMessagesAsync(projectId, new MailMessageQuery(limit, cursor, conversationId, kind, direction, accountId, query,
-            sentFrom, sentTo, scope, linkState, participant, waitingOnReply, hasAttachments, taskId), cancellationToken));
+            sentFrom, sentTo, scope, linkState, participant, waitingOnReply, hasAttachments, taskId, personId, companyId), cancellationToken));
 
     [McpServerTool(Name = "list_project_conversations")]
     [Description("List the conversations holding a project's emails, most recent first, with participants and the latest email. scope=project (default) or all. Page with cursor = nextCursor.")]

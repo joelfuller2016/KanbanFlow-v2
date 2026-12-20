@@ -58,12 +58,18 @@ public class AppDbContext : DbContext
     public DbSet<MailLink> MailLinks => Set<MailLink>();
     public DbSet<MailInsight> MailInsights => Set<MailInsight>();
     public DbSet<MailAiPrompt> MailAiPrompts => Set<MailAiPrompt>();
+    public DbSet<Company> Companies => Set<Company>();
+    public DbSet<Person> People => Set<Person>();
+    public DbSet<PersonAddress> PersonAddresses => Set<PersonAddress>();
+    public DbSet<MessageParticipant> MessageParticipants => Set<MessageParticipant>();
+    public DbSet<ProjectTie> ProjectTies => Set<ProjectTie>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         IdeaWorkspaceModelConfiguration.Configure(modelBuilder);
         WorkflowModelConfiguration.Configure(modelBuilder);
         MailModelConfiguration.Configure(modelBuilder);
+        MailDirectoryModelConfiguration.Configure(modelBuilder);
         modelBuilder.Entity<Project>(e =>
         {
             e.HasMany(p => p.Features).WithOne(f => f.Project).HasForeignKey(f => f.ProjectId).OnDelete(DeleteBehavior.Cascade);

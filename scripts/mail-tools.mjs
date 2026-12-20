@@ -1,4 +1,4 @@
-// Mail schemas mirrored from the native /mcp tools/list contract (KF-37, KF-38, KF-40, KF-43).
+// Mail schemas mirrored from the native /mcp tools/list contract (KF-37, KF-38, KF-39, KF-40, KF-43).
 // Both transports execute MailMcpTools; regenerate after changing a tool's parameters.
 export const mailTools = [
   {
@@ -480,7 +480,7 @@ export const mailTools = [
   },
   {
     "name": "list_project_mail",
-    "description": "List a project's emails, newest first, each with its sender, recipients, date, kind (Email, Meeting, FileShare, Notification), direction, snippet and link state in the project (Verified, Suggested, None, Rejected). scope=project (default) lists the project's mail; scope=all lists every email in the project's accounts. Page with cursor = nextCursor. Filter by conversationId, kind, direction (Inbound or Outbound), accountId, query text, sentFrom/sentTo, linkState (verified, suggested, unlinked, rejected), participant (address or @domain), waitingOnReply, hasAttachments and taskId.",
+    "description": "List a project's emails, newest first, each with its sender, recipients, date, kind (Email, Meeting, FileShare, Notification), direction, snippet and link state in the project (Verified, Suggested, None, Rejected). scope=project (default) lists the project's mail; scope=all lists every email in the project's accounts. Page with cursor = nextCursor. Filter by conversationId, kind, direction (Inbound or Outbound), accountId, query text, sentFrom/sentTo, linkState (verified, suggested, unlinked, rejected), participant (address or @domain), waitingOnReply, hasAttachments, taskId, personId and companyId (from list_people and list_companies).",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -597,6 +597,22 @@ export const mailTools = [
         },
         "taskId": {
           "description": "Only emails linked to this task.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "default": null
+        },
+        "personId": {
+          "description": "Only emails this person sent or received (from list_people).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "default": null
+        },
+        "companyId": {
+          "description": "Only emails any of this company's people sent or received (from list_companies).",
           "type": [
             "integer",
             "null"

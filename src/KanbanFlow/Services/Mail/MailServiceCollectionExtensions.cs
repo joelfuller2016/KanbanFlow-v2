@@ -26,6 +26,10 @@ public static class MailServiceCollectionExtensions
         services.AddSingleton<GoogleOAuthClient>();
         services.AddSingleton<MicrosoftOAuthClient>();
         services.AddSingleton<IImapMailClientFactory, MailKitImapMailClientFactory>();
+        // KF-39: the people and companies directory built from the mail.
+        services.AddSingleton<MailDirectoryRunLock>();
+        services.AddScoped<IMailDirectoryMatcher, MailDirectoryMatcher>();
+        services.AddScoped<IMailDirectoryService, MailDirectoryService>();
         services.AddScoped<IMailAccountService, MailAccountService>();
         services.AddScoped<IMailImportService, MailImportService>();
         services.AddScoped<IMailQueryService, MailQueryService>();

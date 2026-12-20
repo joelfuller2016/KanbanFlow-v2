@@ -53,7 +53,7 @@ public sealed class MailAiTests
         private Setup()
         {
             Links = new MailLinkService(Kit.Db, Clock);
-            Ai = new MailAiService(Kit.Db, Llm, Links, Kit.Queries, MailAiOptions.Default, Clock, NullLogger<MailAiService>.Instance);
+            Ai = new MailAiService(Kit.Db, Llm, Links, Kit.Queries, Kit.Matcher, MailAiOptions.Default, Clock, NullLogger<MailAiService>.Instance);
         }
 
         public static async Task<Setup> CreateAsync(bool allMail = false)
@@ -209,7 +209,7 @@ public sealed class MailAiTests
             : modelUp || ++emailCalls <= 2 ? LlmResult.Success(s.Reply(), "test-model") : LlmResult.Failure("The model is unavailable.");
         var firstConversation = first.ConversationId!.Value;
         var meanwhile = new SummaryStoredMeanwhile(s.Kit.Db, firstConversation);
-        var ai = new MailAiService(new ProbedFactory(s.Kit.Db, meanwhile), s.Llm, s.Links, s.Kit.Queries, MailAiOptions.Default, s.Clock,
+        var ai = new MailAiService(new ProbedFactory(s.Kit.Db, meanwhile), s.Llm, s.Links, s.Kit.Queries, s.Kit.Matcher, MailAiOptions.Default, s.Clock,
             NullLogger<MailAiService>.Instance);
 
         Assert.True((await ai.ReadPendingAsync()).ProviderUnavailable);
@@ -414,7 +414,7 @@ public sealed class MailAiTests
         var links = new DecisionBeforeSuggestion(s.Links, () => reject
             ? s.Links.RejectAsync(s.Project, email.MessageId, null, "Alex Rivera")
             : s.Links.SetLinkAsync(s.Project, new MailLinkInput(MessageId: email.MessageId), "Alex Rivera"));
-        var ai = new MailAiService(s.Kit.Db, s.Llm, links, s.Kit.Queries, MailAiOptions.Default, s.Clock, NullLogger<MailAiService>.Instance);
+        var ai = new MailAiService(s.Kit.Db, s.Llm, links, s.Kit.Queries, s.Kit.Matcher, MailAiOptions.Default, s.Clock, NullLogger<MailAiService>.Instance);
 
         await ai.ReadMessageAsync(email.MessageId, force: true);
 
@@ -731,7 +731,7 @@ public sealed class MailAiTests
             ? LlmClientSdkShapeTests.Error(System.Net.HttpStatusCode.BadRequest)
             : LlmClientSdkShapeTests.Reply(body.Contains("summarize an email conversation", StringComparison.OrdinalIgnoreCase)
                 ? "{\"summary\":\"A request to copy the rules.\"}" : s.Reply());
-        var ai = new MailAiService(s.Kit.Db, client, s.Links, s.Kit.Queries, MailAiOptions.Default, s.Clock, NullLogger<MailAiService>.Instance);
+        var ai = new MailAiService(s.Kit.Db, client, s.Links, s.Kit.Queries, s.Kit.Matcher, MailAiOptions.Default, s.Clock, NullLogger<MailAiService>.Instance);
 
         var batch = await ai.ReadPendingAsync();
 
@@ -749,7 +749,7 @@ public sealed class MailAiTests
         using var s = await Setup.CreateAsync();
         var email = await s.ImportAsync(date: s.Clock.GetUtcNow().AddDays(-1));
         s.Answer(s.Reply());
-        var off = new MailAiService(s.Kit.Db, s.Llm, s.Links, s.Kit.Queries, MailAiOptions.Default with { Enabled = false }, s.Clock,
+        var off = new MailAiService(s.Kit.Db, s.Llm, s.Links, s.Kit.Queries, s.Kit.Matcher, MailAiOptions.Default with { Enabled = false }, s.Clock,
             NullLogger<MailAiService>.Instance);
 
         Assert.False(await off.CanReadMessageAsync(email.MessageId));

@@ -4,6 +4,7 @@ import { createUsageLogger } from "./usage-log.mjs";
 import { workspaceReadTools, workspaceWriteTools, workspaceWriteActions } from "./workspace-mcp-tools.mjs";
 import { workflowTools } from "./workflow-tools.mjs";
 import { mailTools, mailToolNames } from "./mail-tools.mjs";
+import { directoryTools, directoryToolNames } from "./directory-tools.mjs";
 
 const apiBaseUrl = (process.env.KANBANFLOW_API_URL || "http://127.0.0.1:5123").replace(/\/$/, "");
 const defaultRestTimeoutMs = 10000;
@@ -53,7 +54,7 @@ const inFlightRequestIds = new Set();
 // call. Construction and record() are both non-throwing by contract in usage-log.mjs.
 const usageLogger = createUsageLogger();
 
-const AVAILABLE_GUIDE_TOPICS = ["all", "app", "planning", "tasks", "rules", "board", "wiki", "sync", "mail", "workspaces", "workflows", "ideas", "memory"];
+const AVAILABLE_GUIDE_TOPICS = ["all", "app", "planning", "tasks", "rules", "board", "wiki", "sync", "mail", "people", "workspaces", "workflows", "ideas", "memory"];
 
 const SERVER_INSTRUCTIONS = `KanbanFlow is a shared human + AI visual project board, documentation wiki, idea workspace, workflow manager, and knowledge-graph memory server backed by SQLite + EF Core.
 
@@ -63,7 +64,7 @@ const SERVER_INSTRUCTIONS = `KanbanFlow is a shared human + AI visual project bo
 - Call \`get_project_context(projectId)\` before planning or making board edits: it loads project docs summary, ordered features, tasks, and current project memory nodes (paginate \`memoryNextCursor\` if \`memoryTruncated\` is true).
 - Query & Fleet coordination: use \`query_tasks(...)\` to filter tasks across ALL projects or one project by \`assignee\`, \`claimedBy\`, \`worker\`, \`status\`, \`priority\`, \`externalNumber\`, \`isBlocked\`, \`ready\`, \`estimated\`, \`planApproved\`, or \`q\`, and use \`get_active_work(projectId?, worker?)\` to see who (person or AI session) is actively working on or assigned to every task.
 - Use \`get_next_tasks\` (supports \`ready\`, \`estimated\`, \`planApproved\` filters), \`get_step_context\`, \`list_project_docs\`, \`list_workspaces\`, \`list_requests\`, and \`list_ideas\` for deeper domain views.
-- Built-in Documentation Section: call \`get_kanbanflow_guide(topic?)\` for \`app\`, \`planning\`, \`tasks\`, \`rules\`, \`board\`, \`wiki\`, \`sync\`, \`mail\`, \`workspaces\`, \`workflows\`, \`ideas\`, or \`memory\`, OR read MCP resources \`kanbanflow://docs/app\`, \`kanbanflow://docs/tasks\`, \`kanbanflow://docs/planning\`, \`kanbanflow://guide\`, and \`kanbanflow://guide/{topic}\`.
+- Built-in Documentation Section: call \`get_kanbanflow_guide(topic?)\` for \`app\`, \`planning\`, \`tasks\`, \`rules\`, \`board\`, \`wiki\`, \`sync\`, \`mail\`, \`people\`, \`workspaces\`, \`workflows\`, \`ideas\`, or \`memory\`, OR read MCP resources \`kanbanflow://docs/app\`, \`kanbanflow://docs/tasks\`, \`kanbanflow://docs/planning\`, \`kanbanflow://guide\`, and \`kanbanflow://guide/{topic}\`.
 
 2. ATTRIBUTION, ENUMS & OPERATING RULES
 - Always pass \`actor\` on every mutation and comment (use the human owner's name, e.g. "Alex Rivera", when acting on their behalf — never label actions as AI).
@@ -97,6 +98,7 @@ const SERVER_INSTRUCTIONS = `KanbanFlow is a shared human + AI visual project bo
 5. EXTERNAL SYNC (AZURE DEVOPS / GITHUB)
 - \`sync_project(projectId, actor?)\` pulls work items, attachments, images, and history according to Project Settings. Sync is read-only inbound unless outbound sync is explicitly implemented and requested; local tasks without an external link are never pushed outbound.
 - Project mail: bind email accounts with \`add_project_mail_account\`, read with \`list_project_mail\` (\`scope\` project or all) / \`get_mail_message\` / \`list_project_conversations\`, link email to tasks with \`link_project_mail\`, and sync a connected Gmail, Microsoft 365 or IMAP account with \`sync_mail_account\` (read-only; see \`get_kanbanflow_guide("mail")\`).
+- People and companies: every sender and recipient is matched to a person (\`list_people\`, \`get_person_timeline\`) and, by work domain, a company (\`list_companies\`, \`get_company_timeline\`); merge, split and confirm them, and tie them to projects (see \`get_kanbanflow_guide("people")\`).
 
 6. IDEA INBOX, VISUAL WORKSPACES, REQUEST WORKFLOWS & MEMORY
 - Ideas: capture and triage via \`create_idea\`, \`list_ideas\` (1..500), \`get_idea\`, \`update_idea\`, and \`promote_idea\`.
@@ -206,9 +208,17 @@ const GUIDE_SECTIONS = {
 - Project bindings: \`list_project_mail_accounts\`, \`add_project_mail_account\` (by \`mailAccountId\` or \`address\`; filters \`labels\`, \`startDate\`, \`participantFilter\`, \`allMailBelongsToProject\`, \`syncEnabled\`), \`update_project_mail_account\`, \`remove_project_mail_account\`.
 - Sync and import: \`sync_mail_account\` reads a connected Gmail, Microsoft 365 or IMAP account read-only; \`import_project_mail_message\` stores one email from its RFC 822 source.
 - Two lists: \`scope=project\` (default) is the project's mail; \`scope=all\` is every email in the project's accounts. Mail belongs to the project by a binding rule, a verified or suggested link on it or its conversation, or as a reply to a verified email, unless marked not this project.
-- Reading: \`list_project_mail\` (newest first; follow \`nextCursor\`; filters \`linkState\`, \`participant\`, \`waitingOnReply\`, \`hasAttachments\`, \`taskId\`), \`list_project_conversations\`, \`get_mail_message\`, \`get_mail_conversation\`, \`get_project_mail_timeline\`, \`list_project_mail_participants\`, \`list_task_mail\`, \`get_mail_message_source\` (up to 5 MB).
+- Reading: \`list_project_mail\` (newest first; follow \`nextCursor\`; filters \`linkState\`, \`participant\`, \`waitingOnReply\`, \`hasAttachments\`, \`taskId\`, \`personId\`, \`companyId\`), \`list_project_conversations\`, \`get_mail_message\`, \`get_mail_conversation\`, \`get_project_mail_timeline\`, \`list_project_mail_participants\`, \`list_task_mail\`, \`get_mail_message_source\` (up to 5 MB).
 - Linking: \`link_project_mail\` (an email or a whole conversation, to the project or a task or feature), \`list_project_mail_links\`, \`remove_project_mail_link\`, \`reject_project_mail\`.
 - AI reading: \`get_mail_insight\`, \`read_mail_with_ai\`, \`get_conversation_insight\`, \`summarize_conversation_with_ai\`, \`run_mail_ai\`, \`get_mail_ai_prompt\`, \`update_mail_ai_prompt\`. Suggestions become suggested links (source Ai) and never overwrite a person's choice; switch an account off with \`update_mail_account(aiReadingEnabled: false)\`.`,
+
+  people: `## People & Companies (Directory from the Mail)
+- Matching: every sender and recipient of stored mail is matched as each email arrives. An exact address is a person; a work domain is a company; free-mail domains (gmail.com, outlook.com, yahoo.com and the like) never become one. A notice sent for someone ("Name (via Google Sheets)", calendar notices) resolves to the person behind it. A match is made only when exactly one candidate fits; otherwise the entry is \`Suggested\` or, for a notice, \`SuggestedNew\`.
+- People: \`list_people\`, \`get_person\`, \`create_person\`, \`update_person\` (saving confirms; pass only \`status: "Confirmed"\` to confirm), \`merge_people\`, \`split_person\`, \`get_person_timeline\`.
+- Companies: \`list_companies\`, \`get_company\`, \`create_company\`, \`update_company\`, \`merge_companies\`, \`split_company\`, \`get_company_timeline\`.
+- Saved values (\`nameSetByUser\`, \`titleSetByUser\`, \`companySetByUser\`), merges and splits are never overwritten by later syncs or AI runs.
+- Projects: \`get_project_directory\` (people and companies in the project's mail, ties, and the project's Company text matched by name), \`tie_to_project\`, \`untie_from_project\`.
+- Mail: \`list_mail_participants(messageIds)\`, \`match_mail_directory(messageId?)\` (idempotent backfill), \`get_directory_suggestions\`.`,
 
   workspaces: `## Idea & Project Workspaces
 - Call \`get_workspace_capabilities\` before creating/editing components, placements, or connectors (unknown arguments are rejected).
@@ -233,7 +243,7 @@ function getGuideContent(rawTopic) {
     : "all";
 
   if (normalized === "all") {
-    const sections = ["app", "planning", "tasks", "rules", "board", "wiki", "sync", "mail", "workspaces", "workflows", "ideas", "memory"]
+    const sections = ["app", "planning", "tasks", "rules", "board", "wiki", "sync", "mail", "people", "workspaces", "workflows", "ideas", "memory"]
       .map(key => GUIDE_SECTIONS[key]);
     return {
       topic: "all",
@@ -264,6 +274,7 @@ const tools = [
   ...workspaceWriteTools,
   ...workflowTools,
   ...mailTools,
+  ...directoryTools,
   {
     name: "list_projects",
     description: "List all projects with feature and task counts and their organization (organizationId, organizationName; company is the same name). Optionally filter by organizationId or by company/organization name (case-insensitive). list_organizations shows every organization with its projects.",
@@ -1791,8 +1802,8 @@ function isPlainObject(value) {
 }
 
 async function callTool(toolName, args) {
-  // Project mail (KF-37) runs in the native MCP server; forward it unchanged.
-  if (mailToolNames.has(toolName)) return nativeMcpToolCall(toolName, args);
+  // Project mail (KF-37) and people and companies (KF-39) run in the native MCP server; forward them unchanged.
+  if (mailToolNames.has(toolName) || directoryToolNames.has(toolName)) return nativeMcpToolCall(toolName, args);
   switch (toolName) {
     case "list_requests":
     case "get_request_context":
@@ -2531,7 +2542,8 @@ let nativeMcpNextId = 1;
 // A mail sync downloads a whole mailbox page by page, and an AI read waits on the model, in one native
 // call, so they get a longer budget than ordinary calls (KF-37 and KF-40 reviews). KANBANFLOW_MCP_TIMEOUT_MS still raises it when set higher.
 const longRunningTimeoutMs = Math.max(restTimeoutMs, 10 * 60 * 1000);
-const longRunningNativeTools = new Set(["sync_mail_account", "run_mail_ai", "read_mail_with_ai", "summarize_conversation_with_ai"]);
+const longRunningNativeTools = new Set(["sync_mail_account", "run_mail_ai", "read_mail_with_ai", "summarize_conversation_with_ai",
+  "match_mail_directory"]);
 
 function nativeTimeoutFor(toolName) {
   return longRunningNativeTools.has(toolName) ? longRunningTimeoutMs : restTimeoutMs;

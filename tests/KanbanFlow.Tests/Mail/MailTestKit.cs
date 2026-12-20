@@ -2,6 +2,7 @@ using KanbanFlow.Data;
 using KanbanFlow.Models;
 using KanbanFlow.Models.Mail;
 using KanbanFlow.Services.Mail;
+using Microsoft.Extensions.Logging.Abstractions;
 using MimeKit;
 
 namespace KanbanFlow.Tests.Mail;
@@ -17,8 +18,10 @@ internal sealed class MailTestKit : IDisposable
         Root = Path.Combine(Path.GetTempPath(), "kf-mail-tests", Guid.NewGuid().ToString("N"));
         Storage = new MailStorage(Root);
         Accounts = new MailAccountService(Db, Storage);
-        Importer = new MailImportService(Db, Storage, new MailHtmlSanitizer(), Accounts, TimeProvider.System);
+        Matcher = new MailDirectoryMatcher(Db, new MailDirectoryRunLock(), TimeProvider.System, NullLogger<MailDirectoryMatcher>.Instance);
+        Importer = new MailImportService(Db, Storage, new MailHtmlSanitizer(), Accounts, Matcher, TimeProvider.System);
         Queries = new MailQueryService(Db, Storage);
+        Directory = new MailDirectoryService(Db, TimeProvider.System);
     }
 
     public SqliteTestFactory Db { get; } = new();
@@ -27,6 +30,8 @@ internal sealed class MailTestKit : IDisposable
     public MailAccountService Accounts { get; }
     public MailImportService Importer { get; }
     public MailQueryService Queries { get; }
+    public MailDirectoryMatcher Matcher { get; }
+    public MailDirectoryService Directory { get; }
 
     public async Task<int> CreateProjectAsync(string name = "Mail project")
     {
@@ -63,7 +68,7 @@ internal sealed class MailTestKit : IDisposable
         Db.Dispose();
         try
         {
-            if (Directory.Exists(Root)) Directory.Delete(Root, recursive: true);
+            if (System.IO.Directory.Exists(Root)) System.IO.Directory.Delete(Root, recursive: true);
         }
         catch (IOException)
         {

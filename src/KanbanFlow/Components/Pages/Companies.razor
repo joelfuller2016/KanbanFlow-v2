@@ -1,0 +1,242 @@
+@page "/companies"
+@rendermode InteractiveServer
+@using KanbanFlow.Services.Mail
+@inject IMailDirectoryService Directory
+@inject NavigationManager Navigation
+
+<PageTitle>Companies - KanbanFlow</PageTitle>
+<span hidden data-testid="directory-ready" data-page="companies" data-interactive="@(interactive ? "true" : "false")"></span>
+
+@* KF-39: the companies of the stored mail. Sync suggests one for each work domain; free-mail domains never become one. *@
+<header class="d-flex flex-wrap align-items-start gap-3 mb-3">
+    <div class="me-auto">
+        <div class="text-uppercase text-primary fw-bold small">Mail directory</div>
+        <h1 class="mb-1">Companies</h1>
+        <p class="text-muted mb-0">One company for each work domain in the stored mail. Free-mail domains such as gmail.com never become a company.</p>
+    </div>
+    <DirectoryTabs Current="companies" />
+    <DirectoryMatchButton OnMatched="ReloadAsync" />
+</header>
+
+@if (notice is not null)
+{
+    <div class="alert @(noticeIsError ? "alert-danger" : "alert-success") py-2 small" role="status" data-testid="companies-notice">@notice</div>
+}
+
+@if (suggestions is { ProjectCompanies.Count: > 0 })
+{
+    <section class="card border-warning mb-3" data-testid="companies-suggestions" aria-labelledby="companies-suggestions-heading">
+        <div class="card-header"><h2 class="h6 mb-0" id="companies-suggestions-heading">Suggested new: companies named by projects</h2></div>
+        <div class="card-body small">
+            <p class="text-muted mb-2">A project's Company field names these, and no single company in the directory has that name or alias. The projects' own text is not changed.</p>
+            <ul class="list-unstyled mb-0">
+                @foreach (var named in suggestions.ProjectCompanies)
+                {
+                    <li @key="named.Name" class="d-flex flex-wrap align-items-center gap-2 mb-1" data-testid="companies-suggestion">
+                        <span class="fw-semibold">@named.Name</span>
+                        <span class="text-muted">named by @string.Join(", ", named.Projects.Select(p => p.Name))</span>
+                        @if (named.Candidates.Count == 0)
+                        {
+                            <button type="button" class="btn btn-sm btn-outline-primary" data-testid="companies-suggestion-add" disabled="@busy"
+                                    @onclick="() => AddNamedAsync(named.Name)">Add company</button>
+                        }
+                        else
+                        {
+                            <span>fits several companies:</span>
+                            @foreach (var candidate in named.Candidates)
+                            {
+                                <a @key="candidate.Id" href="@($"/companies/{candidate.Id}")">@candidate.Name</a>
+                            }
+                        }
+                    </li>
+                }
+            </ul>
+        </div>
+    </section>
+}
+
+<form class="row g-2 align-items-end mb-3" @onsubmit="ReloadAsync" @onsubmit:preventDefault data-testid="companies-filters">
+    <div class="col-12 col-md">
+        <label class="form-label small mb-1" for="companies-search">Search</label>
+        <input id="companies-search" class="form-control form-control-sm" data-testid="companies-search" @bind="search" placeholder="Name, alias or domain" />
+    </div>
+    <div class="col-auto">
+        <label class="form-label small mb-1" for="companies-status">Status</label>
+        <select id="companies-status" class="form-select form-select-sm" @bind="status" @bind:after="ReloadAsync">
+            <option value="">All</option>
+            <option value="Suggested">Suggested</option>
+            <option value="Confirmed">Confirmed</option>
+        </select>
+    </div>
+    <div class="col-auto">
+        <button type="submit" class="btn btn-sm btn-outline-primary">Search</button>
+    </div>
+</form>
+
+@if (results is null)
+{
+    <div class="text-muted small">Loading companies...</div>
+}
+else if (companies.Count == 0)
+{
+    <div class="text-muted small" data-testid="companies-empty">No companies yet. They appear as work-domain mail is synced or imported.</div>
+}
+else
+{
+    <div class="small text-muted mb-1">@results.Total @(results.Total == 1 ? "company" : "companies")</div>
+    <div class="table-responsive">
+        <table class="table table-sm align-middle" data-testid="companies-table">
+            <thead>
+                <tr>
+                    <th scope="col">Name</th>
+                    <th scope="col">Domains</th>
+                    <th scope="col" class="text-end">People</th>
+                    <th scope="col" class="text-end">Emails</th>
+                    <th scope="col">Last email</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var company in companies)
+                {
+                    <tr @key="company.Id" data-testid="companies-row" data-company-id="@company.Id">
+                        <td>
+                            <a href="@($"/companies/{company.Id}")" data-testid="companies-link">@company.Name</a>
+                            @if (company.Status == "Suggested")
+                            {
+                                <span class="badge text-bg-warning ms-1">Suggested</span>
+                            }
+                        </td>
+                        <td class="small text-break">@string.Join(", ", company.Domains)</td>
+                        <td class="text-end">@company.PeopleCount</td>
+                        <td class="text-end">@company.MessageCount</td>
+                        <td class="small">@(company.LastMessageAt is DateTime last ? Local(last).ToString("d MMM yyyy") : "")</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+    @if (results.NextCursor is not null)
+    {
+        <button type="button" class="btn btn-sm btn-outline-secondary mb-3" data-testid="companies-more" disabled="@busy" @onclick="LoadMoreAsync">Show more</button>
+    }
+}
+
+<details class="card card-body mt-2" data-testid="companies-add">
+    <summary class="fw-semibold small">Add a company</summary>
+    <form class="row g-2 mt-1" @onsubmit="AddAsync" @onsubmit:preventDefault>
+        <div class="col-12 col-md-5">
+            <label class="form-label small mb-1" for="companies-add-name">Name</label>
+            <input id="companies-add-name" class="form-control form-control-sm" data-testid="companies-add-name" @bind="addName" maxlength="200" />
+        </div>
+        <div class="col-12 col-md-7">
+            <label class="form-label small mb-1" for="companies-add-domains">Mail domains, comma separated</label>
+            <input id="companies-add-domains" class="form-control form-control-sm" data-testid="companies-add-domains" @bind="addDomains" placeholder="example.edu" />
+        </div>
+        <div class="col-12">
+            <button type="submit" class="btn btn-sm btn-primary" data-testid="companies-add-submit" disabled="@busy">Add company</button>
+        </div>
+    </form>
+</details>
+
+@code {
+    private bool interactive;
+
+    protected override void OnAfterRender(bool firstRender)
+    {
+        // Only runs once the circuit is live (not while prerendering), so tests can wait for it.
+        if (!firstRender) return;
+        interactive = true;
+        StateHasChanged();
+    }
+
+    private CompanyPage? results;
+    // The query of the list on screen: Show more pages it, not search text typed since without pressing Search.
+    private CompanyQuery shownQuery = new();
+    private readonly List<CompanySummary> companies = [];
+    private DirectorySuggestions? suggestions;
+    private string? search;
+    private string status = "";
+    private string? notice;
+    private bool noticeIsError;
+    private bool busy;
+    private string? addName;
+    private string? addDomains;
+
+    protected override Task OnInitializedAsync() => ReloadAsync();
+
+    private async Task ReloadAsync()
+    {
+        try
+        {
+            companies.Clear();
+            shownQuery = new CompanyQuery(Search: search, Status: status.Length == 0 ? null : status);
+            results = await Directory.ListCompaniesAsync(shownQuery);
+            companies.AddRange(results.Items);
+            suggestions = await Directory.GetSuggestionsAsync();
+        }
+        catch (ValidationException ex)
+        {
+            Show(ex.Message, true);
+        }
+    }
+
+    private async Task LoadMoreAsync()
+    {
+        if (results?.NextCursor is null) return;
+        busy = true;
+        try
+        {
+            results = await Directory.ListCompaniesAsync(shownQuery with { Cursor = results.NextCursor });
+            companies.AddRange(results.Items);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task AddAsync()
+    {
+        busy = true;
+        try
+        {
+            var created = await Directory.CreateCompanyAsync(new CompanyInput(addName, Domains: MailDirectoryRules.SplitList(addDomains)), "User");
+            Navigation.NavigateTo($"/companies/{created.Id}");
+        }
+        catch (ValidationException ex)
+        {
+            Show(ex.Message, true);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task AddNamedAsync(string name)
+    {
+        busy = true;
+        try
+        {
+            var created = await Directory.CreateCompanyAsync(new CompanyInput(name), "User");
+            Show($"{created.Name} added. Add its mail domains on its page.", false);
+            await ReloadAsync();
+        }
+        catch (ValidationException ex)
+        {
+            Show(ex.Message, true);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private void Show(string text, bool isError)
+    {
+        notice = text;
+        noticeIsError = isError;
+    }
+
+    private static DateTime Local(DateTime utc) => DateTime.SpecifyKind(utc, DateTimeKind.Utc).ToLocalTime();
+}

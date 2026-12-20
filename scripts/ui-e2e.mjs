@@ -27,6 +27,7 @@ import { verifyProjectMailSettings } from "./project-mail-settings.browser.mjs";
 import { verifyProjectCommunicationView } from "./project-communication-view.browser.mjs";
 import { verifyProjectMailAi } from "./project-mail-ai.browser.mjs";
 import { verifyProjectMailProviders } from "./project-mail-providers.browser.mjs";
+import { verifyPeopleAndCompanies } from "./people-companies.browser.mjs";
 import { verifySystemMapNavigationAndLinking } from "./system-map-nav.browser.mjs";
 import { verifyTextAttributesAndCardHeadings } from "./text-attributes-card-headings.browser.mjs";
 import { spawn, spawnSync, execSync } from "node:child_process";
@@ -1425,6 +1426,8 @@ async function main() {
       () => verifyProjectMailAi(page, api));
     await test("Project Settings email accounts: Microsoft 365 and IMAP, IMAP settings and Sync now through MailKit (KF-43)",
       () => verifyProjectMailProviders(page, api, nativeMcpTool));
+    await test("People and Companies from mail: suggested people, share notice, timeline steps, confirm, merge, split, rename, ties (KF-39)",
+      () => verifyPeopleAndCompanies(page, api, clickUntil, nativeMcpTool));
     await test("Left-nav System Map integration, task-to-node linking, card jump badge, and embed postMessage (KF-36)",
       () => verifySystemMapNavigationAndLinking(page, api, clickUntil));
     await test("Task readiness policy, effort/impact/plan-criteria linkage, drift, DoR gate, export, and axe WCAG 2 A/AA (KF-34)",

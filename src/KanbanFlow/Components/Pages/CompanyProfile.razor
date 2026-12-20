@@ -1,0 +1,305 @@
+@page "/companies/{Id:int}"
+@rendermode InteractiveServer
+@using KanbanFlow.Services.Mail
+@inject IMailDirectoryService Directory
+@inject NavigationManager Navigation
+
+<PageTitle>@(company?.Name ?? "Company") - KanbanFlow</PageTitle>
+<span hidden data-testid="directory-ready" data-page="@($"company-{Id}")" data-interactive="@(interactive ? "true" : "false")"></span>
+
+@* KF-39: one company — confirm, rename, merge and split it, its people and projects, and the timeline of their mail. *@
+<nav aria-label="Breadcrumb" class="small mb-2"><a href="/companies" data-testid="company-back">Companies</a></nav>
+
+@if (loadError is not null)
+{
+    <div class="alert alert-warning" role="alert" data-testid="company-missing">@loadError</div>
+}
+else if (company is null)
+{
+    <div class="text-muted">Loading...</div>
+}
+else
+{
+    <header class="d-flex flex-wrap align-items-center gap-2 mb-3">
+        <h1 class="mb-0" data-testid="company-name">@company.Name</h1>
+        @if (company.Status == "Suggested")
+        {
+            <span class="badge text-bg-warning" data-testid="company-status" title="Made by sync from a work domain; nobody has confirmed this company yet.">Suggested</span>
+            <button type="button" class="btn btn-sm btn-success" data-testid="company-confirm" disabled="@busy" @onclick="ConfirmAsync">Confirm</button>
+        }
+        else
+        {
+            <span class="badge text-bg-success" data-testid="company-status">Confirmed</span>
+        }
+        @foreach (var domain in company.Domains)
+        {
+            <span class="badge text-bg-light border" data-testid="company-domain">@domain</span>
+        }
+        <span class="small text-muted ms-auto">@company.PeopleCount @(company.PeopleCount == 1 ? "person" : "people"), @company.MessageCount email@(company.MessageCount == 1 ? "" : "s")</span>
+    </header>
+
+    @if (notice is not null)
+    {
+        <div class="alert @(noticeIsError ? "alert-danger" : "alert-success") py-2 small" role="status" data-testid="company-notice">@notice</div>
+    }
+
+    <div class="row g-3">
+        <div class="col-12 col-lg-5">
+            <section class="card mb-3" aria-labelledby="company-details-heading">
+                <div class="card-header"><h2 class="h6 mb-0" id="company-details-heading">Details</h2></div>
+                <div class="card-body">
+                    <form @onsubmit="SaveAsync" @onsubmit:preventDefault data-testid="company-details">
+                        <div class="mb-2">
+                            <label class="form-label small mb-1" for="company-edit-name">Name</label>
+                            <input id="company-edit-name" class="form-control form-control-sm" data-testid="company-edit-name" @bind="editName" maxlength="200" />
+                            @if (company.NameSetByUser)
+                            {
+                                <div class="form-text">Saved by a person; sync keeps it.</div>
+                            }
+                        </div>
+                        <div class="mb-2">
+                            <label class="form-label small mb-1" for="company-edit-aliases">Other names, one per line</label>
+                            <textarea id="company-edit-aliases" class="form-control form-control-sm" rows="2" data-testid="company-edit-aliases" @bind="editAliases"></textarea>
+                        </div>
+                        <div class="mb-2">
+                            <label class="form-label small mb-1" for="company-edit-domains">Mail domains, one per line</label>
+                            <textarea id="company-edit-domains" class="form-control form-control-sm" rows="2" data-testid="company-edit-domains" @bind="editDomains"></textarea>
+                        </div>
+                        <button type="submit" class="btn btn-sm btn-primary" data-testid="company-save" disabled="@busy">Save</button>
+                    </form>
+                </div>
+            </section>
+
+            <section class="card mb-3" aria-labelledby="company-people-heading">
+                <div class="card-header"><h2 class="h6 mb-0" id="company-people-heading">People</h2></div>
+                <div class="card-body">
+                    @if (company.People.Count == 0)
+                    {
+                        <div class="small text-muted">Nobody yet.</div>
+                    }
+                    <ul class="list-unstyled small mb-0" data-testid="company-people">
+                        @foreach (var person in company.People)
+                        {
+                            <li @key="person.Id" class="d-flex flex-wrap align-items-baseline gap-1 mb-1" data-testid="company-person">
+                                <a href="@($"/people/{person.Id}")">@person.Name</a>
+                                @if (person.Status == "Suggested")
+                                {
+                                    <span class="badge text-bg-warning">Suggested</span>
+                                }
+                                <span class="text-muted">@person.MessageCount email@(person.MessageCount == 1 ? "" : "s")</span>
+                            </li>
+                        }
+                    </ul>
+                </div>
+            </section>
+
+            <section class="card mb-3" aria-labelledby="company-split-heading">
+                <div class="card-header"><h2 class="h6 mb-0" id="company-split-heading">Merge and split</h2></div>
+                <div class="card-body">
+                    <form class="input-group input-group-sm mb-2" @onsubmit="SearchMergeAsync" @onsubmit:preventDefault>
+                        <label class="input-group-text" for="company-merge-search">Find</label>
+                        <input id="company-merge-search" class="form-control" data-testid="company-merge-search" @bind="mergeSearch" placeholder="Name, alias or domain" />
+                        <button type="submit" class="btn btn-outline-secondary" data-testid="company-merge-find">Search</button>
+                    </form>
+                    @if (mergeResults is not null)
+                    {
+                        @if (mergeResults.Count == 0)
+                        {
+                            <div class="small text-muted mb-2">No other company matches.</div>
+                        }
+                        <ul class="list-unstyled small" data-testid="company-merge-results">
+                            @foreach (var result in mergeResults)
+                            {
+                                <li @key="result.Id" class="d-flex flex-wrap align-items-center gap-2 mb-1" data-testid="company-merge-result">
+                                    <a href="@($"/companies/{result.Id}")">@result.Name</a>
+                                    <span class="text-muted">@string.Join(", ", result.Domains)</span>
+                                    @if (mergeConfirmId == result.Id)
+                                    {
+                                        <button type="button" class="btn btn-sm btn-danger" data-testid="company-merge-confirm" disabled="@busy"
+                                                @onclick="() => MergeAsync(result.Id, result.Name)">Merge into @company.Name</button>
+                                        <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => mergeConfirmId = null">Keep</button>
+                                    }
+                                    else
+                                    {
+                                        <button type="button" class="btn btn-sm btn-outline-primary" data-testid="company-merge" @onclick="() => mergeConfirmId = result.Id">Merge here</button>
+                                    }
+                                </li>
+                            }
+                        </ul>
+                    }
+                    @if (company.Domains.Count > 1)
+                    {
+                        <fieldset class="small mb-2">
+                            <legend class="small fw-semibold mb-1">Split domains off into a new company</legend>
+                            @foreach (var domain in company.Domains)
+                            {
+                                var id = $"company-split-{domain}";
+                                <div class="form-check" @key="domain">
+                                    <input class="form-check-input" type="checkbox" id="@id" checked="@splitting.Contains(domain)"
+                                           @onchange="e => ToggleSplit(domain, e.Value is true)" />
+                                    <label class="form-check-label" for="@id">@domain</label>
+                                </div>
+                            }
+                        </fieldset>
+                        <div class="input-group input-group-sm">
+                            <label class="input-group-text" for="company-split-name">New company</label>
+                            <input id="company-split-name" class="form-control" data-testid="company-split-name" @bind="splitName" placeholder="Name" />
+                            <button type="button" class="btn btn-outline-primary" data-testid="company-split" disabled="@(busy || splitting.Count == 0)" @onclick="SplitAsync">Split off</button>
+                        </div>
+                    }
+                    <div class="form-text">Merging moves the other company's domains, people and ties here and keeps its name as another name. Splitting moves the people whose work addresses are only on those domains.</div>
+                </div>
+            </section>
+
+            <DirectoryProjects Projects="company.Projects" CompanyId="company.Id" OnChanged="ReloadAsync" />
+        </div>
+        <div class="col-12 col-lg-7">
+            <DirectoryTimeline Loader="LoadTimeline" ShowPeople="true" Version="@version" />
+        </div>
+    </div>
+}
+
+@code {
+    private bool interactive;
+
+    protected override void OnAfterRender(bool firstRender)
+    {
+        // Only runs once the circuit is live (not while prerendering), so tests can wait for it.
+        if (!firstRender) return;
+        interactive = true;
+        StateHasChanged();
+    }
+
+    [Parameter] public int Id { get; set; }
+
+    private CompanyDetail? company;
+    private string? loadError;
+    private string? notice;
+    private bool noticeIsError;
+    private bool busy;
+    private string version = "";
+    private string? editName;
+    private string? editAliases;
+    private string? editDomains;
+    private readonly HashSet<string> splitting = new(StringComparer.Ordinal);
+    private string? splitName;
+    private string? mergeSearch;
+    private List<CompanySummary>? mergeResults;
+    private int? mergeConfirmId;
+    private int loadedId;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (Id == loadedId) return;
+        loadedId = Id;
+        notice = null;
+        mergeResults = null;
+        await ReloadAsync();
+    }
+
+    private async Task ReloadAsync()
+    {
+        try
+        {
+            company = await Directory.GetCompanyAsync(Id);
+            loadError = null;
+            editName = company.Name;
+            editAliases = string.Join('\n', company.Aliases);
+            editDomains = string.Join('\n', company.Domains);
+            splitting.Clear();
+            splitName = null;
+            mergeConfirmId = null;
+            version = $"{company.Id}:{company.UpdatedAt.Ticks}:{company.MessageCount}:{company.PeopleCount}";
+        }
+        catch (CompanyNotFoundException)
+        {
+            company = null;
+            loadError = $"Company {Id} is not in the directory. It may have been merged into another company.";
+        }
+    }
+
+    private Task<DirectoryTimelinePage> LoadTimeline(TimelineQuery query) => Directory.GetCompanyTimelineAsync(Id, query);
+
+    private async Task ConfirmAsync() => await RunAsync(async () =>
+    {
+        await Directory.UpdateCompanyAsync(Id, new CompanyUpdate(Status: "Confirmed"), "User");
+        Show("Confirmed.", false);
+    });
+
+    private async Task SaveAsync() => await RunAsync(async () =>
+    {
+        // Only changed values are saved.
+        var current = company!;
+        var name = (editName ?? "").Trim();
+        var aliases = MailDirectoryRules.SplitLines(editAliases);
+        var domains = MailDirectoryRules.SplitLines(editDomains);
+        var update = new CompanyUpdate(
+            Name: name != current.Name ? name : null,
+            Aliases: aliases.SequenceEqual(current.Aliases) ? null : aliases,
+            Domains: domains.SequenceEqual(current.Domains) ? null : domains);
+        if (update == new CompanyUpdate())
+        {
+            Show("Nothing changed.", false);
+            return;
+        }
+        await Directory.UpdateCompanyAsync(Id, update, "User");
+        Show("Saved. Later syncs keep these values.", false);
+    });
+
+    private void ToggleSplit(string domain, bool on)
+    {
+        if (on) splitting.Add(domain);
+        else splitting.Remove(domain);
+    }
+
+    private async Task SplitAsync() => await RunAsync(async () =>
+    {
+        var result = await Directory.SplitCompanyAsync(Id, new CompanySplit(splitting.ToList(), splitName), "User");
+        Show($"Split off {result.Created.Name}.", false);
+        Navigation.NavigateTo($"/companies/{result.Created.Id}");
+    });
+
+    private async Task SearchMergeAsync()
+    {
+        if (string.IsNullOrWhiteSpace(mergeSearch))
+        {
+            mergeResults = null;
+            return;
+        }
+        var page = await Directory.ListCompaniesAsync(new CompanyQuery(Search: mergeSearch, Limit: 20));
+        mergeResults = page.Items.Where(c => c.Id != Id).ToList();
+        mergeConfirmId = null;
+    }
+
+    private async Task MergeAsync(int otherId, string otherName) => await RunAsync(async () =>
+    {
+        await Directory.MergeCompaniesAsync(Id, [otherId], "User");
+        mergeResults = null;
+        mergeSearch = null;
+        Show($"{otherName} merged into {company!.Name}.", false);
+    });
+
+    private async Task RunAsync(Func<Task> action)
+    {
+        busy = true;
+        try
+        {
+            await action();
+        }
+        catch (Exception ex) when (ex is ValidationException or CompanyNotFoundException)
+        {
+            Show(ex.Message, true);
+        }
+        finally
+        {
+            busy = false;
+            if (loadedId == Id) await ReloadAsync();
+        }
+    }
+
+    private void Show(string text, bool isError)
+    {
+        notice = text;
+        noticeIsError = isError;
+    }
+}

@@ -61,8 +61,14 @@ export async function verifyProjectCommunicationView(page, api) {
     await page.getByTestId("comms-list-empty").waitFor({ state: "visible" });
 
     // All mail: open the kickoff and step through its conversation.
-    await page.getByTestId("comms-scope-all").click();
-    await page.getByTestId("comms-row").filter({ hasText: "Can we start Monday?" }).click();
+    // The page is drawn before Blazor connects, and a click before that is lost: switch lists until the row shows.
+    const kickoffRow = page.getByTestId("comms-row").filter({ hasText: "Can we start Monday?" });
+    for (let attempt = 1; !(await kickoffRow.isVisible()); attempt++) {
+      if (attempt > 10) throw new Error("The All mail list never showed the kickoff email.");
+      await page.getByTestId("comms-scope-all").click();
+      await kickoffRow.waitFor({ state: "visible", timeout: 1500 }).catch(() => {});
+    }
+    await kickoffRow.click();
     await waitForText(page, "comms-reader-subject", /^Kickoff$/);
     await waitForText(page, "comms-thread-position", /1 of 2/);
     await page.getByTestId("comms-reader").focus();
