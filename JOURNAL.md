@@ -54,6 +54,43 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
 
 ## Entries (newest first)
 
+- 2026-12-20 18:29Z — **KF-37 to KF-43 stack: Codex's re-review and the PR session's independent review fixed, the PR session's fix PRs #665 to #668 merged into the stack, gates and a UI retest passed, Codex reviews requested.** Under the owner's "Continue. Work with other sessions" and the code-change rule (verify each finding, fix the real ones).
+  - **Who fixed what:**
+    - The PR session reviewed every PR's diff and fixed four sets on side branches, each a draft PR into its stack branch. This session reviewed each one and merged it with a merge commit:
+      - #665 for #655 (KF-38, eight findings);
+      - #666 for #657 (KF-43, three);
+      - #667 for #659 (KF-42, four);
+      - #668, the follow-ups from the reviews of #666 (a timed-out download is no longer skipped; an account holding only imported files may change provider).
+    - Codex found nothing on #667 and #668.
+    - This session fixed the rest, each with tests that fail on the code before the fix:
+      - KF-37: `d467361` (Codex: disk names held to bytes) and `a4f3185` (five: the import binding, one source per account, Gmail per-email failures, label rules, inline named files).
+      - KF-40: `67cdbda` (Codex: a refused input is not an outage; late answers dropped) and `1b38e49` (seven: the global switch, one email per pass, kept readings, dismissed suggestions, resets on deletion and opt-out).
+      - KF-43: `0b80e91` (provider copies stay two sources).
+      - KF-39: `7a80555` (Codex: renames try the names given up) and `877ca3d` (six: stated names, notice owner, busy matches, unmatched mail retried, split notices, stored readings).
+      - KF-41: `44ff47d` (Codex's three and six more: viewer copies, cloud outages, re-uploads, Drive PDFs, resumable uploads, rate limits, a 10-minute Files client, view errors).
+  - **Heads (fast-forwards):**
+    - #654 `a4f31852488e0eff438693ad0e7c924d1e04da44`
+    - #655 `affed5fc6a2e1ff41988d3f0a109cfc0045b4ad1`
+    - #656 `e6f8a6c26c1f8ca29dffd3de729a7ed3de3d5575`
+    - #657 `052f51bf121713320986c70f3fad2ac2b310b12f`
+    - #658 `07465e20ae66eb845042419fbc43c57d6f9b0b81`
+    - #659 `50259c217ffe9d2b12fe904b68ce2e8869e7ee4c`
+    - #660 `a0bbb15135fb74148ae36db2728a997503786002`
+  - **Gates:**
+    - `scripts/verify.ps1` exit 0 with 0 warnings: 2656, 2696, 2751, 2820, 2922, 3010 and 3084 tests.
+    - Script tests: 668 pass; the 1 fail and 31 cancelled are the known `trial-report.test.mjs` baseline.
+    - `npm run test:ui`: 78/78 on its own browser.
+  - **UI retest** in a real Chrome window on the top build (a local test instance), every check passed:
+    - KF-37: importing under an existing account's address is refused with the message, and nothing is connected.
+    - KF-38: Undo with "whole conversation" off brings back only that email; a rule-less binding reads "In All mail only; link an email to add it to the project".
+    - KF-40: with the model stopped, Read again shows the error and the earlier reading below it.
+    - KF-43: an import-only account offers the three connect flows.
+    - KF-41: after the file was deleted on disk, the same upload succeeds as a new name, with both records kept.
+  - **Records:** PR comments with `@codex review` on #654 to #660; board notes 3691 to 3697.
+  - **Still to do:**
+    - Codex's results are to be read.
+    - Merging stays the owner's. The PR session's offer to merge bottom-up when green waits for the owner's answer.
+
 - 2026-12-20 18:16Z — **Codex found nothing on #667 or #668, in its code reviews or its security reviews. The stack session has merged both locally and pushes after its gate chain.** (PR session)
   - **#667** (`38ebb7e29c5cf0c9ccaae4b12b02e7e5f2fe64ad`): in `feat/kf-42-file-viewers` at `948535e`.
   - **#668** (`a70defc535cb74b44922abd764ab53f74a0ff959`): in `feat/kf-43-m365-imap` at `052f51b`, merged up into KF-39 at `07465e2`.
