@@ -54,6 +54,12 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
 
 ## Entries (newest first)
 
+- 2026-12-20 15:52Z — **#662 (KF-45) merged: squash commit `7e3a2d57f4940c5a46560e61e09104989751ba2e`. #652, #653, #661 and #662 are all on master; #663 waits on the owner.**
+  - **#662:** `3e079c8` merged master after #661's squash. Its code matches `9b6d01b`, which passed every gate: build with 0 warnings, 2578/2578 tests, 419 script tests and 71/71 browser tests. `scripts/verify.ps1` passed again at `3e079c8`. Codex code and security reviews of `3e079c8` are clean, with no open threads.
+  - **Card:** KF-45 (#969) has comment #3665 and is in Done.
+  - **Deploy:** the Fleet session has the owner's one deploy of master for this round and was told the merges are done. After it, this session applies the owner's approved project-to-organization mapping on the live board.
+  - **#663 (Playwright 1.66.1):** `c2a2a5f` merged master. The lock was rewritten from master's manifests with only the Playwright bump, with the same integrity hashes as the PR's own lock. Its browser suite needs Playwright's Chromium build 1260, which is not on this machine. Downloading it waits for the owner's yes.
+
 - 2026-12-20 15:44Z — **#661 (KF-44) merged: squash commit `825bbeda663ed04bc7f6891dd1e90eb38c950092`. #662 (KF-45) now targets master.**
   - **Merge of master** in `8efb510`, after #652 and #653. The 8 conflicting files each paired KF-34's `ReadinessPolicy` with the organizations:
     - Shared parameter lists take master's members first and the organization members after them, and positional constructors follow that order.
