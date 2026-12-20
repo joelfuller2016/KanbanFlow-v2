@@ -54,6 +54,8 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
 
 ## Entries (newest first)
 
+- 2026-12-20 14:01Z — Owner decision on the seventh review of the KF-37 to KF-43 stack: fix all of the confirmed findings, the small ones included. The fixes go in as new commits on each PR's branch, merged up the stack with merge commits. Then `scripts/verify.ps1` runs on every branch, followed by the browser suite, a UI retest of the fixed screens and another Codex review. The PRs stay drafts; merging stays the owner's.
+
 - 2026-12-20 05:40Z — **Owner decisions after the second review of KF-44 #661 and KF-45 #662: all four findings fixed, and the two older issues filed as cards. The gates, Codex and a browser retest are clean.**
   - **Owner's choices:** fix all four findings as new commits and rerun the gates and the browser test, with no merge and no deploy. File the two older issues as cards.
   - **#661** (head `d5e5e42200fdedc4356d5a7f61ec2ce4826dbb6c`):
