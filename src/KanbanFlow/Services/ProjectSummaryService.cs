@@ -237,8 +237,11 @@ public static class ProjectSummaryService
         var dependenciesByProject = dependencies.ToLookup(d => d.ProjectId);
 
         // ── 6. last audited activity per project, aggregated in SQL ──
+        //       The KF-44 startup link's rows are history, not activity: an upgrade that links
+        //       every project to its organization must not make every project look active.
         var lastActivityByProject = (await db.ActivityEvents
                 .AsNoTracking()
+                .Where(e => e.EventType != OrganizationSchema.ProjectLinkedEventType)
                 .GroupBy(e => e.ProjectId)
                 .Select(g => new { ProjectId = g.Key, LastAt = g.Max(e => e.CreatedAt) })
                 .ToListAsync(ct))

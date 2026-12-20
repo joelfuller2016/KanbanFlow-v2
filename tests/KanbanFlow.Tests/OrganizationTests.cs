@@ -157,7 +157,7 @@ public sealed class OrganizationTests
             Assert.Null(created.BeforeJson);
             Assert.Contains("\"name\":\"Acme\"", created.AfterJson);
 
-            var linked = events.Where(e => e.EventType == "ProjectUpdated").ToList();
+            var linked = events.Where(e => e.EventType == OrganizationSchema.ProjectLinkedEventType).ToList();
             Assert.Equal(2, linked.Count);
             Assert.All(linked, e =>
             {
@@ -170,6 +170,51 @@ public sealed class OrganizationTests
             });
             Assert.Contains(linked, e => e.BeforeJson!.Contains("\"company\":\"acme\"") && e.AfterJson!.Contains("\"company\":\"Acme\""));
             Assert.Equal(3, events.Count);
+        }
+    }
+
+    [Fact]
+    public async Task Schema_StartupLink_IsHistory_NotProjectActivity()
+    {
+        using var factory = new SqliteTestFactory();
+        var earlier = new DateTime(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc);
+        int activeId, quietId;
+        await using (var db = await factory.CreateDbContextAsync())
+        {
+            // Companies without organizations, as a build from before KF-44 leaves them: one
+            // project has older activity, the other has none.
+            var active = new Project { Name = "Active", Company = "Acme" };
+            var quiet = new Project { Name = "Quiet", Company = "Acme" };
+            db.Projects.AddRange(active, quiet);
+            await db.SaveChangesAsync();
+            db.ActivityEvents.Add(new ActivityEvent
+            {
+                ProjectId = active.Id,
+                EntityType = "Project",
+                EntityId = active.Id,
+                Actor = "Joel Fuller",
+                EventType = "ProjectUpdated",
+                CreatedAt = earlier
+            });
+            await db.SaveChangesAsync();
+            (activeId, quietId) = (active.Id, quiet.Id);
+        }
+
+        await using (var db = await factory.CreateDbContextAsync())
+        {
+            db.Database.OpenConnection();
+            OrganizationSchema.EnsureSchema(db.Database.GetDbConnection());
+        }
+
+        await using (var db = await factory.CreateDbContextAsync())
+        {
+            // The link is in each project's history...
+            Assert.Equal(2, await db.ActivityEvents.CountAsync(e => e.EventType == OrganizationSchema.ProjectLinkedEventType));
+
+            // ...but Home's last activity is what it was before the upgrade.
+            var summaries = await ProjectSummaryService.LoadAsync(db);
+            Assert.Equal((DateTime?)earlier, summaries.Single(s => s.Id == activeId).LastActivityAt);
+            Assert.Null(summaries.Single(s => s.Id == quietId).LastActivityAt);
         }
     }
 
