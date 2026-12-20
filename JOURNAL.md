@@ -53,6 +53,13 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
   - S7, for #549.
 
 ## Entries (newest first)
+- 2026-12-20 00:25Z — **Owner decisions on KF-44 (#661); KF-45 opened as its follow-up.**
+  - **#661:** the owner tests the UI and merges it; the deploy follows only on the owner's yes. Re-checked at `c838ecfe9966f7e8fa939abac64ee56fdf46f0ae`: no new comments, and it merges cleanly with master, which has only journal commits since.
+  - **Overlap with other open PRs:** #652 conflicts with #661 in 8 files (23 hunks, mostly neighbouring additions); the top of the mail stack (#660) conflicts only in `Program.cs` and `ChangeAudit.cs`; #653 merges cleanly. Whichever lands second rebases; this session rebases #661 if #652 lands first.
+  - **Live organizations after the deploy (approved):** SBE 5, 6, 8, 12, 13; BrewTopia 10, 11; Heystack 2, 3, 7, 9, 15; RCU 14, applied through MCP. Every live project has a blank company today, so the startup patch links none.
+  - **Attribution:** the owner chose no attribution lines, per the owner's global rule; the Attribution standing rule above stays as written.
+  - **KF-45 (card #969):** an Organizations page to add, rename and delete organizations, as its own draft PR based on `feat/kf-44-project-organizations`.
+  - **Live check:** health ok with 13 projects; the deploy script's read-only check could not reach TDesk over SSH (exit 255), and nothing changed.
 - 2026-12-19 19:28Z — **KF-44 (#661): Codex's P1 is fixed and its second review is clean.**
   - **Finding:** the startup organization link wrote organizations and project links with no history (AGENTS.md: every saved change is logged).
   - **Fix:** `c838ecfe9966f7e8fa939abac64ee56fdf46f0ae`. Every organization the startup link creates gets `OrganizationCreated` and every project it changes gets `ProjectUpdated` (System actor, before and after organization and company), in the patch's own transaction. A new test checks the rows and that a second start writes none.
