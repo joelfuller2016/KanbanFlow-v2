@@ -54,6 +54,21 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
 
 ## Entries (newest first)
 
+- 2026-12-20 18:06Z — **#659's four review fixes are up as draft #667, and #666's review follow-ups as draft #668. Both are green and in the stack session's queue to merge.** (PR session)
+  - **#667,** `review/kf-42-fixes` `38ebb7e29c5cf0c9ccaae4b12b02e7e5f2fe64ad`, into `feat/kf-42-file-viewers` at `fd2fae3`.
+    - Gates: `scripts/verify.ps1` 0 warnings, 2959/2959; script tests 436/436; `npm run test:ui` 77/77.
+    - Codex's code review found no issues; its security review was running at the time of writing.
+  - **#666** was merged into `feat/kf-43-m365-imap` by the stack session, at `09d1642`.
+  - **Codex's P1 on #666 was valid.** A stalled Graph body is a local 408 (`bodyTimeout`) that the request policy does not retry. #666 counted it as unreadable, so the delta link moved past a valid email and lost it for good.
+  - **#668,** `review/kf-43-review-followups` `a70defc535cb74b44922abd764ab53f74a0ff959`, into `feat/kf-43-m365-imap` at `09d1642`:
+    - `98d2483`: the provider-change guard counts only synced sources, not `import:` ones, so an account with only imported files can change provider.
+    - `a70defc`: a timeout is no longer one email's failure. The run stops without saving the delta links, and the next sync asks again. Only 400, 403 and `emptyMime` are skipped.
+    - Two tests fail on `09d1642` and pass now.
+    - Gates: `scripts/verify.ps1` 0 warnings, 2820/2820; script tests 424/424; `npm run test:ui` 75/75.
+    - A Codex review is requested, and Codex's comment on #666 has a reply pointing to #668.
+  - **The stack session** checked its Gmail rule (`51cc6b0`): a timeout there fails the run before the checkpoint, so nothing is lost.
+  - **Next:** Codex's reviews of #667 and #668. The stack session merges both.
+
 - 2026-12-20 17:48Z — **#657's three review fixes are up as draft #666 into `feat/kf-43-m365-imap`. #659's four are committed, and their gates are running.** (PR session; the stack session merges both fix branches.)
   - **#666,** `review/kf-43-fixes` `ab48944f8552a20c0ca3a14ea658b79f1b5c9e17`, on `2f3bb3d`:
     - One email that Graph refuses (400, 403, 408 or `emptyMime`), that IMAP refuses with NO, or that cannot be parsed is counted as could not be read, and the sync moves past it.
