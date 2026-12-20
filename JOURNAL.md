@@ -54,6 +54,18 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
 
 ## Entries (newest first)
 
+- 2026-12-20 18:40Z — **Owner decision on the KF-37 to KF-43 stack: "Fix six, then merge".** Asked by the stack session after Codex's latest pass.
+  - **The six:** Codex's latest P2 suggestions on the 18:29Z heads, all confirmed in the code:
+    - #654 (2): named inline `.txt` and `.html` files are dropped; `get_mail_message_source` decodes 8-bit originals as UTF-8.
+    - #655 (2): a newer automated suggestion can outrank a rejection when conversations merge; moved links get the import time, which can reverse the order of decisions.
+    - #656 (1): the stale-answer check leaves out the conversation summary sent with the email.
+    - #658 (1): an AI name is accepted inside another word.
+  - **The decision:**
+    - The stack session fixes them, each with tests and the gates.
+    - Then the stack merges into master bottom-up with merge commits. The PR session offered to do it.
+    - Suggestions that come later become follow-up cards; there is no new review round before the merge.
+    - Merging does not deploy.
+
 - 2026-12-20 18:29Z — **KF-37 to KF-43 stack: Codex's re-review and the PR session's independent review fixed, the PR session's fix PRs #665 to #668 merged into the stack, gates and a UI retest passed, Codex reviews requested.** Under the owner's "Continue. Work with other sessions" and the code-change rule (verify each finding, fix the real ones).
   - **Who fixed what:**
     - The PR session reviewed every PR's diff and fixed four sets on side branches, each a draft PR into its stack branch. This session reviewed each one and merged it with a merge commit:
