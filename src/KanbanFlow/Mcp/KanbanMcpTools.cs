@@ -63,15 +63,19 @@ public static class KanbanMcpTools
     }
 
     [McpServerTool(Name = "list_projects")]
-    [Description("List all projects with id, name, company, description, goals, and counts of features and tasks. Optionally filter by company name (case-insensitive). Start here to discover which project to work in.")]
+    [Description("List all projects with id, name, organization (organizationId, organizationName; company is the same name), description, goals, and counts of features and tasks. Optionally filter by organizationId or by company/organization name (case-insensitive). Start here to discover which project to work in; list_organizations shows every organization with its projects.")]
     public static async Task<IReadOnlyList<ProjectSummary>> ListProjects(
         IDbContextFactory<AppDbContext> dbFactory,
-        [Description("Optional company name filter (case-insensitive).")] string? company = null,
+        [Description("Optional company or organization name filter (case-insensitive).")] string? company = null,
+        [Description("Optional organization id filter (from list_organizations).")] int? organizationId = null,
         CancellationToken cancellationToken = default)
     {
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
 
-        var projects = await db.Projects.AsNoTracking()
+        var query = db.Projects.AsNoTracking().Include(p => p.Organization).AsQueryable();
+        if (organizationId is int orgId)
+            query = query.Where(p => p.OrganizationId == orgId);
+        var projects = await query
             .OrderBy(p => p.Id)
             .ToListAsync(cancellationToken);
 
@@ -112,21 +116,25 @@ public static class KanbanMcpTools
                 p.SystemMapSlug,
                 p.SystemMapSourcePath,
                 p.Company,
-                p.ReadinessPolicy.ToString()))
+                p.ReadinessPolicy.ToString(),
+                p.OrganizationId,
+                p.Organization?.Name))
             .ToList();
     }
 
     [McpServerTool(Name = "create_project")]
-    [Description("Create a new project with optional company grouping, living documentation (description, goals, readme), repository metadata, and Definition-of-Ready readinessPolicy.")]
+    [Description("Create a new project in an organization (organizationId from list_organizations, or organizationName, which matches an organization by name or creates it), with living documentation (description, goals, readme), repository metadata and Definition-of-Ready readinessPolicy. company is the older name for organizationName.")]
     public static async Task<ProjectSummary> CreateProject(
         IDbContextFactory<AppDbContext> dbFactory,
         [Description("Project name (required, non-blank).")] string name,
-        [Description("Optional company or organization name for portfolio grouping (<= 120 chars).")] string? company = null,
+        [Description("Older name for organizationName: the company or organization name (<= 120 chars).")] string? company = null,
         [Description("Optional markdown description.")] string? description = null,
         [Description("Optional markdown goals.")] string? goals = null,
         [Description("Optional living markdown README.")] string? readme = null,
         [Description("Optional repository display name (e.g., owner/repo).")] string? repositoryName = null,
         [Description("Optional repository URL (http/https).")] string? repositoryUrl = null,
+        [Description("Optional organization id (from list_organizations) the project belongs to.")] int? organizationId = null,
+        [Description("Optional organization name (<= 120 chars): an existing organization with this name (case-insensitive), or a new one.")] string? organizationName = null,
         [Description("Optional actor label recorded in the audit trail (default 'mcp-agent').")] string? actor = null,
         [Description("Optional Definition-of-Ready policy: Off | Warn | Enforce | EnforceWithApproval (defaults to Warn).")] string? readinessPolicy = null,
         CancellationToken cancellationToken = default)
@@ -134,8 +142,9 @@ public static class KanbanMcpTools
         if (string.IsNullOrWhiteSpace(name))
             throw new McpException("Project name is required.");
 
-        if (!ProjectCompanyHelper.TryNormalize(company, out var normalizedCompany, out var companyErr))
-            throw new McpException(companyErr!);
+        if (!OrganizationService.TryCreateRequest(organizationId, organizationName, company, clearOrganization: false,
+                out var organizationRequest, out var organizationErr))
+            throw new McpException(organizationErr!);
 
         if (!ProjectRepositoryHelper.TryNormalizeName(repositoryName, out var normalizedRepoName, out var repoNameErr))
             throw new McpException(repoNameErr!);
@@ -145,11 +154,13 @@ public static class KanbanMcpTools
 
         var parsedPolicy = ParseReadinessPolicy(readinessPolicy) ?? ReadinessPolicy.Warn;
 
+        var normalizedActor = NormalizeActor(actor);
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var organizationTarget = await ResolveOrganizationAsync(db, organizationRequest, normalizedActor, cancellationToken);
         var project = new Project
         {
             Name = name.Trim(),
-            Company = normalizedCompany,
             Description = string.IsNullOrWhiteSpace(description) ? null : description,
             Goals = string.IsNullOrWhiteSpace(goals) ? null : goals,
             Readme = string.IsNullOrWhiteSpace(readme) ? null : readme,
@@ -157,9 +168,11 @@ public static class KanbanMcpTools
             RepositoryUrl = normalizedRepoUrl,
             ReadinessPolicy = parsedPolicy
         };
+        OrganizationService.Apply(project, organizationTarget);
 
         db.Projects.Add(project);
-        await db.SaveChangesWithAuditAsync(NormalizeActor(actor), cancellationToken);
+        await db.SaveChangesWithAuditAsync(normalizedActor, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
 
         return new ProjectSummary(
             project.Id,
@@ -174,16 +187,18 @@ public static class KanbanMcpTools
             project.SystemMapSlug,
             project.SystemMapSourcePath,
             project.Company,
-            project.ReadinessPolicy.ToString());
+            project.ReadinessPolicy.ToString(),
+            project.OrganizationId,
+            project.OrganizationId is null ? null : project.Company);
     }
 
     [McpServerTool(Name = "update_project")]
-    [Description("Update project metadata (name, company, description, goals, repository, forecast velocity/schedule settings, and readinessPolicy). Omit or pass null to preserve existing values; pass empty/whitespace to clear optional text fields.")]
+    [Description("Update project metadata (name, organization, description, goals, repository, forecast velocity/schedule settings, and readinessPolicy). Move a project to an organization with organizationId (from list_organizations) or organizationName (an existing organization by name, or a new one); clearOrganization removes it from its organization. company is the older name for organizationName. Omit or pass null to preserve existing values; pass empty/whitespace to clear optional text fields.")]
     public static async Task<ProjectUpdateResult> UpdateProject(
         IDbContextFactory<AppDbContext> dbFactory,
         [Description("The project id (from list_projects).")] int projectId,
         [Description("Optional new project name (must be non-blank if provided).")] string? name = null,
-        [Description("Optional company name (<= 120 chars): omit or null to preserve, empty/whitespace to clear.")] string? company = null,
+        [Description("Older name for organizationName (<= 120 chars): omit or null to preserve, empty/whitespace to clear.")] string? company = null,
         [Description("Optional markdown description: omit or null to preserve, empty/whitespace to clear.")] string? description = null,
         [Description("Optional markdown goals: omit or null to preserve, empty/whitespace to clear.")] string? goals = null,
         [Description("Optional repository display name (e.g., owner/repo): omit or null to preserve, empty/whitespace to clear.")] string? repositoryName = null,
@@ -192,6 +207,9 @@ public static class KanbanMcpTools
         [Description("Set true to clear targetVelocityPointsPerDay back to automatic measured velocity.")] bool clearTargetVelocity = false,
         [Description("Optional flag to count weekends (7-day weeks) in timeline forecasts.")] bool? includeWeekendsInForecast = null,
         [Description("Optional flag to exclude US Federal Holidays from timeline forecasts.")] bool? excludeUsHolidaysInForecast = null,
+        [Description("Optional organization id (from list_organizations) to move the project to.")] int? organizationId = null,
+        [Description("Optional organization name (<= 120 chars) to move the project to: an existing organization (case-insensitive) or a new one. Empty/whitespace clears.")] string? organizationName = null,
+        [Description("Set true to remove the project from its organization.")] bool clearOrganization = false,
         [Description("Optional actor label recorded in the audit trail (default 'mcp-agent').")] string? actor = null,
         [Description("Optional Definition-of-Ready policy: Off | Warn | Enforce | EnforceWithApproval.")] string? readinessPolicy = null,
         CancellationToken cancellationToken = default)
@@ -199,8 +217,9 @@ public static class KanbanMcpTools
         if (name is not null && string.IsNullOrWhiteSpace(name))
             throw new McpException("Project name cannot be blank.");
 
-        if (!ProjectCompanyHelper.TryNormalize(company, out var normalizedCompany, out var companyErr))
-            throw new McpException(companyErr!);
+        if (!OrganizationService.TryCreateRequest(organizationId, organizationName, company, clearOrganization,
+                out var organizationRequest, out var organizationErr))
+            throw new McpException(organizationErr!);
 
         if (!ProjectRepositoryHelper.TryNormalizeName(repositoryName, out var normalizedRepoName, out var repoNameErr))
             throw new McpException(repoNameErr!);
@@ -220,9 +239,15 @@ public static class KanbanMcpTools
                 throw new McpException("targetVelocityPointsPerDay must round to at least 0.01.");
         }
 
+        var normalizedActor = NormalizeActor(actor);
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
         var project = await db.Projects.FindAsync([projectId], cancellationToken)
             ?? throw new McpException($"Project {projectId} not found. Call list_projects to see valid ids.");
+
+        // The organization resolves before any field changes, so a new organization saves on its
+        // own; the transaction commits it with the project or not at all.
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var organizationTarget = await ResolveOrganizationAsync(db, organizationRequest, normalizedActor, cancellationToken);
 
         var changed = false;
         if (name is not null)
@@ -234,11 +259,8 @@ public static class KanbanMcpTools
                 changed = true;
             }
         }
-        if (company is not null && !string.Equals(project.Company, normalizedCompany, StringComparison.Ordinal))
-        {
-            project.Company = normalizedCompany;
+        if (OrganizationService.Apply(project, organizationTarget))
             changed = true;
-        }
         if (description is not null)
         {
             var nextDesc = string.IsNullOrWhiteSpace(description) ? null : description;
@@ -299,8 +321,9 @@ public static class KanbanMcpTools
         if (changed)
         {
             project.UpdatedAt = DateTime.UtcNow;
-            await db.SaveChangesWithAuditAsync(NormalizeActor(actor), cancellationToken);
+            await db.SaveChangesWithAuditAsync(normalizedActor, cancellationToken);
         }
+        await transaction.CommitAsync(cancellationToken);
 
         return new ProjectUpdateResult(
             project.Id,
@@ -314,7 +337,21 @@ public static class KanbanMcpTools
             project.IncludeWeekendsInForecast,
             project.ExcludeUsHolidaysInForecast,
             "Project updated",
-            project.ReadinessPolicy.ToString());
+            project.ReadinessPolicy.ToString(),
+            project.OrganizationId,
+            project.OrganizationId is null ? null : project.Company);
+    }
+
+    /// <summary>Resolves a project write's organization choice, turning service errors into tool errors.</summary>
+    private static async Task<OrganizationTarget> ResolveOrganizationAsync(
+        AppDbContext db, OrganizationRequest request, string actor, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await OrganizationService.ResolveAsync(db, request, actor, cancellationToken);
+        }
+        catch (OrganizationNotFoundException ex) { throw new McpException(ex.Message); }
+        catch (ValidationException ex) { throw new McpException(ex.Message); }
     }
 
     [McpServerTool(Name = "sync_project")]
@@ -414,6 +451,8 @@ public static class KanbanMcpTools
             features, tasks)
         {
             Company = project.Company,
+            OrganizationId = project.OrganizationId,
+            OrganizationName = project.OrganizationId is null ? null : project.Company,
             RepositoryName = project.RepositoryName,
             RepositoryUrl = project.RepositoryUrl,
             SystemMapStudioUrl = project.SystemMapStudioUrl,
@@ -2360,8 +2399,8 @@ public static class KanbanMcpTools
 }
 
 // ── Response DTOs (records → serialised to JSON by the MCP SDK) ────────────────────
-public sealed record ProjectSummary(int Id, string Name, string? Description, string? Goals, int FeatureCount, int TaskCount, string? RepositoryName = null, string? RepositoryUrl = null, string? SystemMapStudioUrl = null, string? SystemMapSlug = null, string? SystemMapSourcePath = null, string? Company = null, string? ReadinessPolicy = null);
-public sealed record ProjectUpdateResult(int Id, string Name, string? Company, string? Description, string? Goals, string? RepositoryName, string? RepositoryUrl, double? TargetVelocityPointsPerDay, bool IncludeWeekendsInForecast, bool ExcludeUsHolidaysInForecast, string Message, string? ReadinessPolicy = null);
+public sealed record ProjectSummary(int Id, string Name, string? Description, string? Goals, int FeatureCount, int TaskCount, string? RepositoryName = null, string? RepositoryUrl = null, string? SystemMapStudioUrl = null, string? SystemMapSlug = null, string? SystemMapSourcePath = null, string? Company = null, string? ReadinessPolicy = null, int? OrganizationId = null, string? OrganizationName = null);
+public sealed record ProjectUpdateResult(int Id, string Name, string? Company, string? Description, string? Goals, string? RepositoryName, string? RepositoryUrl, double? TargetVelocityPointsPerDay, bool IncludeWeekendsInForecast, bool ExcludeUsHolidaysInForecast, string Message, string? ReadinessPolicy = null, int? OrganizationId = null, string? OrganizationName = null);
 public sealed record FeatureNode(int Id, int? ParentFeatureId, string Name, string? Description);
 public sealed record TaskNode(int Id, int FeatureId, string Name, string Status, string Priority, string? Assignee, string? ClaimedBy, string? ExecutiveSummary = null, DateTime? ClaimedAt = null);
 /// <summary>Project records and one memory page; use MemoryNextCursor to retrieve remaining current memory.</summary>
@@ -2370,6 +2409,8 @@ public sealed record ProjectContext(int Id, string Name, string? Description, st
     public string Authority => "KanbanFlow";
     public string Reference => $"Project:{Id}";
     public string? Company { get; init; }
+    public int? OrganizationId { get; init; }
+    public string? OrganizationName { get; init; }
     public string? RepositoryName { get; init; }
     public string? RepositoryUrl { get; init; }
     public string? SystemMapStudioUrl { get; init; }
