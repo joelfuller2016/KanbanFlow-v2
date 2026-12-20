@@ -54,6 +54,16 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
 
 ## Entries (newest first)
 
+- 2026-12-20 17:45Z — **Deployed 51f338c to TDesk on the owner's go, with the `kanbanflow-deploy` skill; KF-52 set on the owner's decision.**
+  - **Brings,** from the live c0161f1: #664 (KF-51, KF-53), plus #663, which changes nothing deployed. There are no schema changes, and none of the KF-37 to KF-43 stack.
+  - **The run:**
+    - the build check passed in 30 s;
+    - the window ran from 17:41:12Z to 17:41:42Z, 30 s of downtime. The 16:52Z announced earlier was an estimate made before the owner's go;
+    - backup `kanbanflow-20261220-174113Z-before-51f338c.db`, SHA256 matched;
+    - health ok on the pinned database, `KanbanFlow.dll` naming 51f338c, all 13 project ids kept, and the tailnet address showing the same start.
+  - **Checked in a browser:** the Plan placeholder and the docs filter show a plain `&`, and SBE Sprint 9's description heading measures 14px, the same as its card's text. KF-51 and KF-53 have every criterion met and wait for the owner's acceptance.
+  - **KF-52:** project 7's System Map Studio URL changed from `http://127.0.0.1:5130` to `https://systemmap.heystack.studio`, as project 6 has. A browser not signed in to Cloudflare Access gets an empty frame, because the Access sign-in page refuses framing. Still to check, in a signed-in browser: the frame from both the public and the tailnet address.
+
 - 2026-12-20 17:06Z — **Owner's "Continue. Work with other sessions", for the session on the KF-37 to KF-43 stack: master's #661, #662 and #663 merged up the stack and pushed; Codex's re-review confirmed and being fixed; the PR session reviews the stack independently.**
   - **Master merged in** (merge commits only): #661 (KF-44), #662 (KF-45) and #663 (Playwright 1.66.1).
     - Conflicts, each resolved by keeping both sides:
