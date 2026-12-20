@@ -243,7 +243,7 @@ A project keeps its own copy of its email (KF-37). Open **Project Settings** and
   - Add an account by its mailbox address. Choose **Gmail or Google Workspace** to sync it, or **Import only** for mail you bring in as files.
   - **Your other addresses** are the owner's aliases. Mail sent from any of them counts as sent (Outbound).
 - **Which mail belongs to the project.** Each account's binding to the project has optional filters:
-  - **Start date:** only mail sent on or after it.
+  - **Start date:** only mail sent on or after it. Sync downloads nothing older, Sync now included, even when the binding's background sync is off.
   - **Labels or folders:** only mail carrying one of them.
   - **Only mail with these addresses or @domains:** for an account several projects share, such as a personal mailbox. A bare domain such as `example.edu` is saved as `@example.edu`.
   - **Every email in this account belongs to this project:** for an account kept for one project.
@@ -251,13 +251,15 @@ A project keeps its own copy of its email (KF-37). Open **Project Settings** and
   - Select **Connect Google** and sign in with that mailbox. KanbanFlow asks only for read access (`gmail.readonly`).
   - The server needs a Google OAuth client: set `KANBANFLOW_GOOGLE_CLIENT_ID` and `KANBANFLOW_GOOGLE_CLIENT_SECRET`, and `KANBANFLOW_PUBLIC_URL` when KanbanFlow is reached through another name, then restart. Without them the panel says sign-in is not set up, and import still works.
   - Use a published OAuth client: a client left in Testing gets sign-ins that expire after 7 days. A Google Workspace domain may have to allow the app before its users can connect.
+  - When Google later refuses the saved sign-in (revoked or expired), the sync result says so: select **Reconnect Google** and sign in again.
 - **Sync**
   - **Sync now** downloads the mailbox. The first sync lists all mail except drafts and spam and downloads only what is missing. Later syncs read Gmail's change history.
   - The background schedule checks connected accounts every 15 minutes, and again after 15 seconds while new mail keeps arriving. Set `Mail:BackgroundEnabled=false` to turn it off.
   - Sync only reads. Nothing in the mailbox is marked read, moved, labeled or sent.
+  - A sync that fails, for any reason, shows its whole error on the account, and the other accounts keep syncing.
 - **Import:** choose the mailbox the files came from, then one or more `.eml` or `.mbox` files. Importing the same email again adds nothing.
 - **What is kept**
-  - Each email is its own record: sender, recipients, date, subject, text and cleaned HTML body, attachments, and the original source.
+  - Each email is its own record: sender, recipients, date, subject, text and cleaned HTML body, attachments under their full names, and the original source.
   - An email held by two accounts is stored once.
   - Emails are grouped into conversations by Gmail's thread, then by reply headers, then by subject plus a shared participant other than you.
   - Each email is classified as an email, a meeting invite (with its time, organizer, guests and meeting link), a shared-file notice (with the file and the person who shared it), or a notification.
@@ -284,14 +286,15 @@ Select **Comms** in the project's left rail, or the **Communication** tab (`?vie
   - The pane shows the sender, recipients, date and kind. Meeting invites show the time, organizer, guests and join link; shared files show the file and who shared it.
   - The body opens in a sandboxed frame that blocks remote images and scripts. Toggles switch to plain text and show or hide quoted text.
   - Attachments download, and links open the email in Gmail or download the original `.eml`.
-- **Conversation timeline:** for a conversation, a strip of dots runs across the top, spaced by the time between emails. Select a dot, or use **Older** and **Newer** or the arrow keys, to step back through it. A chat-style history below shows received mail on the left and sent mail on the right.
+- **Conversation timeline:** for a conversation, a strip of dots runs across the top, spaced by the time between emails. Select a dot, or use **Older** and **Newer** or the arrow keys, to step back through it. Keys typed in the linking controls, such as a task's first letter in the task list, stay there. An email opened from a link that is outside both lists shows without the strip. A chat-style history below shows received mail on the left and sent mail on the right.
 - **Linking**
   - **Add to project** or **Verify** links the email. With **Apply to the whole conversation** switched on, the link covers the conversation and its later replies.
   - **Link to task** links it to one of the project's tasks.
   - **Demote to suggested** and **Not this project** do what they say, and **Undo** reverses a rejection.
+  - The latest choice wins between an email and its conversation. Linking one email of a conversation marked **Not this project** brings back only that email; the rest stays marked. Linking a whole conversation clears the mark on any of its emails.
   - Every change is saved to the project's and the task's history.
 - **Filters:** kind, sent or received, account, link state (in All mail), waiting on a reply, with attachments, people (the addresses that appear most), and search over the subject, sender and text.
-- **In the task panel:** the **Communication** section lists the task's linked emails. Each one opens in this view.
+- **In the task panel:** the **Communication** section lists the task's linked emails, newest first, with their number. **Show more** loads older ones. Each one opens in this view.
 
 ---
 

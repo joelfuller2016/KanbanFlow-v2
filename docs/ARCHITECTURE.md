@@ -593,22 +593,22 @@ Projects read email accounts. Each email is kept once, as its own record, with t
 - **Tables**
   - Additive: `MailSchema.EnsureTables`, the EF-generated DDL with `IF NOT EXISTS`. `MailSchemaTests` checks that the two still match.
   - `MailAccounts`: provider, address, own addresses, the protected sign-in, the sync cursor and the last result.
-  - `ProjectMailAccounts`: project binding with labels, start date, participant filter, all-mail switch and sync switch. Binding changes go through `SaveChangesWithAuditAsync` and appear in the project history.
+  - `ProjectMailAccounts`: project binding with labels, start date, participant filter, all-mail switch and sync switch. Binding changes go through `SaveChangesWithAuditAsync` and appear in the project history; deleting a project removes its bindings through the tracker (`ProjectGraphDeleter`), so each removal is recorded too.
   - `MailMessages`: headers, bodies, kind and kind details, and the participants key. Unique Message-ID; content hash when there is none.
   - `MailMessageSources`: one row per account holding the email, with the provider ids, labels, web link and direction.
   - `MailConversations` and `MailAttachments`.
 - **One write path:** `MailImportService.ImportAsync` serves Gmail sync, file import and MCP import.
-  - It parses with MimeKit, dedupes by Message-ID across accounts, saves the original and attachments by content hash under `attachments/mail`, and sanitizes HTML with HtmlSanitizer.
+  - It parses with MimeKit, dedupes by Message-ID across accounts, saves the original and attachments by content hash under `attachments/mail`, and sanitizes HTML with HtmlSanitizer. An attachment keeps its whole name (`MailStorage.AttachmentName`); only its file on disk gets the shortened safe name (`MailStorage.SafeFileName`).
   - `MailClassifier` sorts each email into email, meeting, shared file or notification.
   - It assigns the conversation by provider thread id, then In-Reply-To and References (in either arrival order), then subject plus a shared participant other than the owner. Linked conversations merge into the oldest.
 - **Gmail**
   - `GmailSyncProvider` is ported from job-email-tracker's durable sync and uses only GET calls with `gmail.readonly`:
-    - the first run lists `in:anywhere -in:drafts -in:spam` (plus `after:` from the earliest binding start date) and downloads what is missing in raw form;
+    - the first run lists `in:anywhere -in:drafts -in:spam` (plus `after:` from the earliest start date of the bindings that sync in the background, or of every binding when none does) and downloads what is missing in raw form;
     - later runs use `history.list` from the saved history id;
     - a 404 on history falls back to a full listing;
     - the checkpoint moves only after every download succeeded.
   - `GmailRequestPolicy` paces the calls and retries 429, 5xx and rate-limit 403s.
-  - `MailSyncService` runs one sync per account at a time. `MailSyncHostedService` polls (`Mail:BackgroundEnabled`); push needs a public webhook.
+  - `MailSyncService` runs one sync per account at a time. Any failure of a sync, expected or not, is saved on the account with its whole message, so one account's error never stops the background pass. `MailSyncHostedService` polls (`Mail:BackgroundEnabled`); push needs a public webhook.
 - **Google sign-in:** `GmailConnectionService` and `GoogleOAuthClient` handle it.
   - It is configured by `KANBANFLOW_GOOGLE_CLIENT_ID`, `KANBANFLOW_GOOGLE_CLIENT_SECRET` and `KANBANFLOW_PUBLIC_URL`.
   - The `state` value and the saved refresh token are protected by `MailCredentialProtector`, a dedicated Data Protection key ring in `mail-keys` beside the database, so app-wide keys are untouched.
@@ -631,6 +631,8 @@ Projects read email accounts. Each email is kept once, as its own record, with t
   - **Project:** All mail, minus Rejected links on the email or its conversation, among emails that match a binding rule (all-mail, labels or participants), have a Verified or Suggested `MailLinks` row on them or their conversation, or reply in a conversation that has a Verified email.
   - `MailLinks` holds project, message or conversation, optional feature or task, state (Suggested/Verified/Rejected), source (User/Rule/Thread/Ai/Tie), confidence and evidence. Changes go through `SaveChangesWithAuditAsync` and show in the project and task history.
   - Conversation merges move their links to the surviving conversation.
+  - The latest decision wins between an email and its conversation (`MailLinkService.OverrideRejectionsAsync`). Linking one email of a conversation rejected as a whole replaces that rejection with one on each of its other emails; linking a whole conversation removes the rejections of its emails.
+  - Deleting a project removes its links through the tracker (`ProjectGraphDeleter`), so each removal is in the history.
   - Each item's `link` gives its state, source and task ids.
 - **Communication view:** `ProjectCommunicationView.razor` (`?view=comms`, `&email={id}`) and `TaskMailSection.razor` in the task panel.
   - Bodies render in a sandboxed `srcdoc` iframe with `default-src 'none'` and `img-src 'self' data:`, so remote images are blocked.
@@ -640,7 +642,7 @@ Projects read email accounts. Each email is kept once, as its own record, with t
   - `GET /api/projects/{id}/mail/conversations` gains `scope`.
   - `GET /api/projects/{id}/mail/timeline` and `GET /api/projects/{id}/mail/participants`
   - `GET|POST /api/projects/{id}/mail/links`, `POST /api/projects/{id}/mail/links/reject` and `DELETE /api/projects/{id}/mail/links/{linkId}`
-  - `GET /api/tasks/{taskId}/mail`
+  - `GET /api/tasks/{taskId}/mail?limit=&cursor=`: the task's emails, newest first, as a page with `total` and `nextCursor` (MCP `list_task_mail` likewise)
 - **AI reading (KF-40):** `MailAiService` uses `ILlmClient`; the result is checked against a schema with one repair retry.
   - `MailInsights` keeps one row per email or conversation: status, prompt version, model, input hash, the normalized JSON result, the summary, the error, attempts and the next attempt.
   - `MailAiPrompts` holds versioned instructions; version 1 is `MailAiService.DefaultPrompt`.

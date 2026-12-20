@@ -174,8 +174,8 @@ public static class MailEndpoints
         app.MapGet("/api/mail/messages/{id:int}", (int id, int? projectId, IMailQueryService mail, CancellationToken ct) =>
             Run(async () => Results.Ok(await mail.GetMessageAsync(id, ct, projectId))));
 
-        app.MapGet("/api/tasks/{taskId:int}/mail", (int taskId, IMailQueryService mail, CancellationToken ct) =>
-            Run(async () => Results.Ok(await mail.ListTaskMessagesAsync(taskId, ct))));
+        app.MapGet("/api/tasks/{taskId:int}/mail", (int taskId, int? limit, string? cursor, IMailQueryService mail, CancellationToken ct) =>
+            Run(async () => Results.Ok(await mail.ListTaskMessagesAsync(taskId, limit, cursor, ct))));
 
         // ── Links (KF-38) ────────────────────────────────────────────────
         app.MapGet("/api/projects/{projectId:int}/mail/links", (int projectId, int? messageId, int? conversationId, int? taskId,

@@ -177,9 +177,12 @@ public static class MailMcpTools
             .Select(p => new MailParticipantCount(p.Participant.Name, p.Participant.Address, p.Count)).ToList());
 
     [McpServerTool(Name = "list_task_mail")]
-    [Description("List the emails linked to a task, directly or through their conversation, newest first.")]
-    public static Task<IReadOnlyList<MailMessageSummary>> ListTaskMail(IMailQueryService mail, int taskId, CancellationToken cancellationToken = default) =>
-        Run(() => mail.ListTaskMessagesAsync(taskId, cancellationToken));
+    [Description("List the emails linked to a task, directly or through their conversation, newest first, with the total. Page with cursor = nextCursor.")]
+    public static Task<MailMessagePage> ListTaskMail(IMailQueryService mail, int taskId,
+        [Description("Page size, 1-200; default 50.")] int? limit = null,
+        [Description("nextCursor from the previous page.")] string? cursor = null,
+        CancellationToken cancellationToken = default) =>
+        Run(() => mail.ListTaskMessagesAsync(taskId, limit, cursor, cancellationToken));
 
     [McpServerTool(Name = "link_project_mail")]
     [Description("Link an email (messageId) or a whole conversation (conversationId) to the project, or to one of its tasks (taskId) or features (featureId). state is Verified (default) or Suggested; a suggestion should carry evidence and a 0-1 confidence. Linking again updates the same link. Linking clears an earlier rejection.")]
