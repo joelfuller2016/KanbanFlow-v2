@@ -112,6 +112,8 @@ public sealed partial class MailDirectoryService
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         var person = await db.People.FirstOrDefaultAsync(p => p.Id == personId, ct) ?? throw new PersonNotFoundException(personId);
+        // The names the person went by before: a rename or a removed alias can leave one of them to one other person.
+        var namesBefore = NameKeysOf(person);
         var changed = false;
         if (update.Name is not null)
         {
@@ -161,7 +163,11 @@ public sealed partial class MailDirectoryService
         person.UpdatedAt = now;
         await db.SaveChangesWithAuditAsync(actor, ct);
         if (update.Name is not null || update.Aliases is not null)
-            await MailDirectoryStore.ResolveNoticesAsync(db, NameKeysOf(person), now, ct);
+        {
+            // A notice waits on its name until one person fits it: the names given now and those given up are both tried.
+            namesBefore.UnionWith(NameKeysOf(person));
+            await MailDirectoryStore.ResolveNoticesAsync(db, namesBefore, now, ct);
+        }
         await transaction.CommitAsync(ct);
         return await PersonDetailAsync(db, personId, ct);
     }
@@ -298,7 +304,7 @@ public sealed partial class MailDirectoryService
         var organized = (await db.MessageParticipants.AsNoTracking()
                 .Where(p => p.PersonId == personId && p.Via != null && p.MailMessage.Kind == MailKind.Meeting && p.MailMessage.KindDetailsJson != null)
                 .Select(p => new { p.Id, p.MailMessage.KindDetailsJson }).ToListAsync(ct))
-            .Where(p => OrganizerAddress(p.KindDetailsJson) is { } organizer && addresses.Contains(organizer)).Select(p => p.Id).ToList();
+            .Where(p => MailDirectoryMatcher.OrganizerAddressOf(p.KindDetailsJson) is { } organizer && addresses.Contains(organizer)).Select(p => p.Id).ToList();
         await db.MessageParticipants
             .Where(p => p.PersonId == personId && (addresses.Contains(p.Address)
                 || (p.Via != null && p.MailMessage.ActorAddress != null && addresses.Contains(p.MailMessage.ActorAddress))
@@ -306,22 +312,6 @@ public sealed partial class MailDirectoryService
             .ExecuteUpdateAsync(u => u.SetProperty(p => p.PersonId, created.Id).SetProperty(p => p.UpdatedAt, now), ct);
         await transaction.CommitAsync(ct);
         return new PersonSplitResult(await PersonDetailAsync(db, personId, ct), await PersonDetailAsync(db, created.Id, ct));
-    }
-
-    /// <summary>The organizer address a calendar notice's details name, lower case, or null.</summary>
-    private static string? OrganizerAddress(string? kindDetailsJson)
-    {
-        if (string.IsNullOrWhiteSpace(kindDetailsJson)) return null;
-        try
-        {
-            using var details = System.Text.Json.JsonDocument.Parse(kindDetailsJson);
-            return details.RootElement.TryGetProperty("organizerAddress", out var organizer) && organizer.GetString() is { Length: > 0 } address
-                ? address.Trim().ToLowerInvariant() : null;
-        }
-        catch (System.Text.Json.JsonException)
-        {
-            return null;
-        }
     }
 
     public async Task<DirectoryTimelinePage> GetPersonTimelineAsync(int personId, TimelineQuery query, CancellationToken ct = default)

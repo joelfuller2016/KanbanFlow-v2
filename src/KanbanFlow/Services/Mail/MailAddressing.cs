@@ -66,13 +66,34 @@ public static class MailAddressing
         return entries.Count == 0 ? null : string.Join(',', entries);
     }
 
-    /// <summary>Labels as stored on a source: <c>,A,B,</c>, so one label matches with a plain substring test.</summary>
+    /// <summary>
+    /// Labels as stored on a source: <c>,A,B,</c>, so one label matches with a plain substring test. A comma in a label's
+    /// name, and any run of spaces, becomes one space. The case is kept for display; rules match it in any case
+    /// (<see cref="LabelRuleKey"/>).
+    /// </summary>
     public static string? LabelsKey(IEnumerable<string>? labels)
     {
-        var entries = (labels ?? []).Select(l => l.Trim().Replace(",", " ")).Where(l => l.Length > 0)
+        var entries = (labels ?? []).Select(LabelText).Where(l => l.Length > 0)
             .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         return entries.Count == 0 ? null : "," + string.Join(',', entries) + ",";
     }
+
+    /// <summary>
+    /// What a binding's label rule looks for in a stored labels key in lower case: <c>,label,</c>, spaced as
+    /// <see cref="LabelsKey"/> spaces it, with its letters A to Z in lower case, as SQLite's <c>lower()</c> folds them.
+    /// So "Inbox" matches Gmail's INBOX, and "Client Acme" a label named "Client, Acme".
+    /// </summary>
+    public static string LabelRuleKey(string label)
+    {
+        var text = LabelText(label);
+        return "," + string.Create(text.Length, text, (span, source) =>
+        {
+            for (var i = 0; i < source.Length; i++) span[i] = source[i] is >= 'A' and <= 'Z' ? (char)(source[i] + 32) : source[i];
+        }) + ",";
+    }
+
+    private static string LabelText(string label) =>
+        string.Join(' ', label.Replace(',', ' ').Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 
     public static IReadOnlyList<string> LabelsFromKey(string? key) =>
         (key ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);

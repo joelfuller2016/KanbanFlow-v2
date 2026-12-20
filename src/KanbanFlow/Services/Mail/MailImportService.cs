@@ -190,6 +190,9 @@ public sealed class MailImportService(
         return changed;
     }
 
+    /// <summary>The provider id of a source made by importing a file, followed by the email's content hash.</summary>
+    private const string FileImportPrefix = "import:";
+
     public async Task<MailImportResult> ImportAsync(MailImportRequest request, CancellationToken ct = default)
     {
         var result = await StoreAsync(request, ct);
@@ -204,7 +207,7 @@ public sealed class MailImportService(
         if (request.Raw is null || request.Raw.Length == 0)
             throw new ValidationException("The email is empty.");
         var hash = MailStorage.HashOf(request.Raw);
-        var providerId = string.IsNullOrWhiteSpace(request.ProviderMessageId) ? "import:" + hash : request.ProviderMessageId.Trim();
+        var providerId = string.IsNullOrWhiteSpace(request.ProviderMessageId) ? FileImportPrefix + hash : request.ProviderMessageId.Trim();
         var parsed = MailMessageParser.Parse(request.Raw);
 
         for (var attempt = 0; ; attempt++)
@@ -241,6 +244,27 @@ public sealed class MailImportService(
             {
                 if (existing is not null)
                 {
+                    // A file imported into an account that then syncs the same email (or the reverse) is that email again: the
+                    // provider's copy takes over the file's source, with its id, thread, labels and link, and a file of an email
+                    // the account holds adds nothing, so the email is never counted twice. Two provider copies of one email,
+                    // such as the same email in two folders of a mailbox, stay two sources: each provider tracks its own copy.
+                    var held = await db.MailMessageSources.Where(s => s.MailMessageId == existing.Id && s.MailAccountId == account.Id).ToListAsync(ct);
+                    var fileImport = providerId.StartsWith(FileImportPrefix, StringComparison.Ordinal);
+                    var heldFile = held.FirstOrDefault(s => s.ProviderMessageId.StartsWith(FileImportPrefix, StringComparison.Ordinal));
+                    if (held.Count > 0 && (fileImport || heldFile is not null))
+                    {
+                        if (!fileImport && heldFile is not null)
+                        {
+                            heldFile.ProviderMessageId = providerId;
+                            heldFile.ProviderThreadId = source.ProviderThreadId;
+                            heldFile.Labels = source.Labels;
+                            heldFile.WebLink = source.WebLink;
+                            await db.SaveChangesAsync(ct);
+                            await AssignConversationAsync(db, existing, parsed, account.Id, heldFile.ProviderThreadId, own, ct);
+                        }
+                        await transaction.CommitAsync(ct);
+                        return new(existing.Id, false, false, existing.ConversationId);
+                    }
                     source.MailMessageId = existing.Id;
                     db.MailMessageSources.Add(source);
                     await db.SaveChangesAsync(ct);
@@ -482,7 +506,13 @@ public sealed class MailImportService(
                 var moved = await db.MailLinks.Where(l => l.MailConversationId != null && merged.Contains(l.MailConversationId.Value)).ToListAsync(ct);
                 if (moved.Count > 0)
                 {
-                    foreach (var link in moved)
+                    // The joined conversation may have links of its own. One stays per project, task and feature,
+                    // and where a "not this project" mark meets a link the latest decision wins, judged on the
+                    // links' own times before the move stamps them.
+                    var existing = await db.MailLinks.Where(l => l.MailConversationId == target && l.MailMessageId == null).ToListAsync(ct);
+                    var redundant = MailLinkMerge.Redundant(existing.Concat(moved)).ToHashSet();
+                    db.MailLinks.RemoveRange(redundant);
+                    foreach (var link in moved.Where(l => !redundant.Contains(l)))
                     {
                         link.MailConversationId = target;
                         link.UpdatedAt = DateTime.UtcNow;

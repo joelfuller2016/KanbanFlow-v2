@@ -198,6 +198,141 @@ public sealed class MailDirectoryMatchingTests
     }
 
     [Fact]
+    public async Task RenamingOneOfTwoPeopleWhoShareANoticesName_AssignsTheNoticeToTheOther()
+    {
+        using var kit = new MailTestKit();
+        var account = await kit.CreateAccountAsync(Me);
+        // Two people named by hand, with no mail under that name, so the notice carries no address of its actor.
+        var first = await kit.Directory.CreatePersonAsync(new PersonInput("Sam Lee", Addresses: ["sam.lee@example.edu"]), "Alex Rivera");
+        var second = await kit.Directory.CreatePersonAsync(new PersonInput("Sam Lee", Addresses: ["sam@example.org"]), "Alex Rivera");
+        var notice = await kit.ImportAsync(account, SampleMail.Build("\"Sam Lee (via Google Docs)\" <comments-noreply@docs.google.com>", Me,
+            "Comment on Budget", "Sam Lee commented.", date: SampleMail.BaseDate.AddHours(2)));
+        Assert.Equal(2, Assert.Single((await kit.Directory.GetSuggestionsAsync()).Notices).Candidates.Count);
+
+        // The People page says to rename one of them: the old name then fits only the other, who gets the notice.
+        await kit.Directory.UpdatePersonAsync(second.Id, new PersonUpdate(Name: "Samuel Lee"), "Alex Rivera");
+
+        var from = Assert.Single(await kit.Directory.ListParticipantsAsync([notice.MessageId])).Participants.Single(p => p.Role == "From");
+        Assert.Equal(first.Id, from.Person?.Id);
+        Assert.Empty((await kit.Directory.GetSuggestionsAsync()).Notices);
+    }
+
+    [Fact]
+    public async Task RemovingAnAliasTwoPeopleShared_AssignsTheNoticeThatWaitedOnIt()
+    {
+        using var kit = new MailTestKit();
+        var account = await kit.CreateAccountAsync(Me);
+        await kit.ImportAsync(account, SampleMail.Build("Sam Lee <sam.lee@example.edu>", Me, "One"));
+        await kit.ImportAsync(account, SampleMail.Build("Samantha Ortiz <s.ortiz@example.org>", Me, "Two", date: SampleMail.BaseDate.AddHours(1)));
+        var ortiz = Assert.Single((await kit.Directory.ListPeopleAsync(new PersonQuery(Search: "Ortiz"))).Items);
+        await kit.Directory.UpdatePersonAsync(ortiz.Id, new PersonUpdate(Aliases: ["Sam Lee"]), "Alex Rivera");
+        var notice = await kit.ImportAsync(account, SampleMail.Build("\"Sam Lee (via Google Docs)\" <comments-noreply@docs.google.com>", Me,
+            "Comment on Budget", "Sam Lee commented.", date: SampleMail.BaseDate.AddHours(2)));
+        Assert.Equal(2, Assert.Single((await kit.Directory.GetSuggestionsAsync()).Notices).Candidates.Count);
+
+        await kit.Directory.UpdatePersonAsync(ortiz.Id, new PersonUpdate(Aliases: []), "Alex Rivera");
+
+        var from = Assert.Single(await kit.Directory.ListParticipantsAsync([notice.MessageId])).Participants.Single(p => p.Role == "From");
+        Assert.Equal("Sam Lee", from.Person!.Name);
+        Assert.Empty((await kit.Directory.GetSuggestionsAsync()).Notices);
+    }
+
+    [Fact]
+    public async Task AiFindings_NameAPersonOnlyWithANameTheEmailStates()
+    {
+        using var kit = new MailTestKit();
+        var account = await kit.CreateAccountAsync(Me);
+        var email = await kit.ImportAsync(account, SampleMail.Build("Jordan Ellis <jordan.ellis@example.edu>", Me, "Intro",
+            "Please write to registrar.office@example.edu, or to Pat Moreno at pat.moreno@example.edu."));
+
+        await kit.Matcher.ApplyAiFindingsAsync(email.MessageId, [
+            new MailAiPerson("Dana Whitfield", "registrar.office@example.edu", null, null), // a name the email never states
+            new MailAiPerson("Pat Moreno", "pat.moreno@example.edu", null, null)]);
+
+        await using var db = kit.Db.CreateDbContext();
+        async Task<string> NameOf(string address) =>
+            await db.PersonAddresses.Where(a => a.Address == address).Select(a => a.Person.Name).SingleAsync();
+        Assert.NotEqual("Dana Whitfield", await NameOf("registrar.office@example.edu"));
+        Assert.Equal("Pat Moreno", await NameOf("pat.moreno@example.edu"));
+    }
+
+    [Fact]
+    public async Task ANoticeWhoseAddressNobodyHasYet_GoesToTheOnePersonWithItsName()
+    {
+        using var kit = new MailTestKit();
+        var sam = await kit.Directory.CreatePersonAsync(new PersonInput("Sam Lee", Addresses: ["sam.lee@example.edu"]), "Alex Rivera");
+        await using var db = kit.Db.CreateDbContext();
+
+        Assert.Equal((sam.Id, false), await MailDirectoryStore.PersonBehindAsync(db, "Sam Lee", "sam@new.example.org", CancellationToken.None));
+        // With nobody of that name the address stands for a person still to come; with two, nobody is guessed.
+        Assert.Equal(((int?)null, true), await MailDirectoryStore.PersonBehindAsync(db, "Riley Chen", "riley@new.example.org", CancellationToken.None));
+        await kit.Directory.CreatePersonAsync(new PersonInput("Sam Lee", Addresses: ["sam@old.example.org"]), "Alex Rivera");
+        Assert.Equal(((int?)null, false), await MailDirectoryStore.PersonBehindAsync(db, "Sam Lee", "sam@new.example.org", CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task StoredMailMatch_SuggestsAnEmailItMatchesForTheFirstTime_ToTheProjectsItsPeopleAreTiedTo()
+    {
+        using var kit = new MailTestKit();
+        var project = await kit.CreateProjectAsync();
+        var account = await kit.CreateAccountAsync(Me);
+        await kit.AddBindingAsync(project, account);
+        var email = await kit.ImportAsync(account, SampleMail.Build("Jordan Ellis <jordan.ellis@example.edu>", Me, "Hello"));
+        var jordan = (await kit.Directory.ListPeopleAsync(new PersonQuery(Search: "Jordan"))).Items.Single();
+        await using (var db = kit.Db.CreateDbContext())
+        {
+            // Mail stored before KF-39 has no participants yet; the tie predates the email.
+            await db.MessageParticipants.ExecuteDeleteAsync();
+            db.ProjectTies.Add(new ProjectTie { ProjectId = project, PersonId = jordan.Id, CreatedAt = DateTime.UnixEpoch });
+            await db.SaveChangesAsync();
+        }
+
+        await kit.Matcher.MatchStoredMailAsync();
+
+        Assert.Contains(await new MailLinkService(kit.Db, TimeProvider.System).ListLinksAsync(project, email.MessageId, null, null), l => l.Source == "Tie");
+    }
+
+    [Fact]
+    public async Task AnEmailWhoseMatchDidNotFinish_IsMatchedByTheBackgroundRetry()
+    {
+        using var kit = new MailTestKit();
+        var account = await kit.CreateAccountAsync(Me);
+        var email = await kit.ImportAsync(account, SampleMail.Build("Jordan Ellis <jordan.ellis@example.edu>", Me, "Hello"));
+        await using (var db = kit.Db.CreateDbContext())
+            await db.MessageParticipants.ExecuteDeleteAsync(); // as when the match at import did not finish
+
+        Assert.Equal(1, await kit.Matcher.MatchUnmatchedMailAsync(100));
+
+        Assert.Contains(Assert.Single(await kit.Directory.ListParticipantsAsync([email.MessageId])).Participants, p => p.Role == "From");
+        Assert.Equal(0, await kit.Matcher.MatchUnmatchedMailAsync(100)); // nothing is left to match
+    }
+
+    [Fact]
+    public async Task StoredMailMatch_TakesThePeopleAStoredAiReadingFound()
+    {
+        using var kit = new MailTestKit();
+        var account = await kit.CreateAccountAsync(Me);
+        var email = await kit.ImportAsync(account, SampleMail.Build("Jordan Ellis <jordan.ellis@example.edu>", Me, "Transcripts",
+            "Best, Jordan Ellis, Registrar"));
+        await using (var db = kit.Db.CreateDbContext())
+        {
+            // A reading made before the directory, and mail with no participants yet.
+            db.MailInsights.Add(new MailInsight
+            {
+                MailMessageId = email.MessageId, Status = MailInsightStatus.Done, Summary = "Jordan writes about transcripts.",
+                ResultJson = "{\"summary\":\"Jordan writes about transcripts.\",\"people\":[{\"name\":\"Jordan Ellis\",\"email\":\"jordan.ellis@example.edu\",\"role\":\"Registrar\",\"company\":null}]}"
+            });
+            await db.SaveChangesAsync();
+            await db.MessageParticipants.ExecuteDeleteAsync();
+        }
+
+        await kit.Matcher.MatchStoredMailAsync();
+
+        var jordan = (await kit.Directory.ListPeopleAsync(new PersonQuery(Search: "Jordan"))).Items.Single();
+        Assert.Equal("Registrar", (await kit.Directory.GetPersonAsync(jordan.Id)).Title);
+    }
+
+    [Fact]
     public async Task Backfill_MatchesMailStoredBeforeTheDirectoryAndASecondRunChangesNothing()
     {
         using var kit = new MailTestKit();

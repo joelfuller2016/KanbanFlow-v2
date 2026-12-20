@@ -12,10 +12,6 @@ public sealed record MicrosoftSignIn(string? PreferredUsername, string? Email, s
 {
     /// <summary>The signed-in name to show the user.</summary>
     public string Display => Email ?? PreferredUsername ?? "an account without an email address";
-
-    public bool Matches(string address) =>
-        string.Equals(Email, address, StringComparison.OrdinalIgnoreCase)
-        || string.Equals(PreferredUsername, address, StringComparison.OrdinalIgnoreCase);
 }
 
 /// <summary>Microsoft refused a token request. <see cref="Error"/> is its error code, such as <c>invalid_grant</c>.</summary>
@@ -122,6 +118,47 @@ public sealed class MicrosoftOAuthClient(IHttpClientFactory httpFactory, Microso
         {
             return null;
         }
+    }
+
+    /// <summary>The signed-in mailbox's addresses: its primary address, user principal name and SMTP aliases.</summary>
+    internal static readonly Uri MailboxAddressesUri = new("https://graph.microsoft.com/v1.0/me?$select=mail,userPrincipalName,proxyAddresses");
+
+    /// <summary>
+    /// The signed-in mailbox's own addresses from Microsoft Graph: its primary SMTP address, its user principal name and
+    /// its SMTP aliases. A work account's user principal name often differs from its mail address, and the ID token may
+    /// carry neither. Null when Graph does not give them (for example without User.Read); the ID token is then all there is.
+    /// </summary>
+    public async Task<IReadOnlyList<string>?> ReadMailboxAddressesAsync(string accessToken, CancellationToken ct)
+    {
+        try
+        {
+            var http = httpFactory.CreateClient(MicrosoftMailOptions.HttpClientName);
+            using var request = new HttpRequestMessage(HttpMethod.Get, MailboxAddressesUri);
+            request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", accessToken);
+            using var response = await http.SendAsync(request, ct);
+            if (!response.IsSuccessStatusCode) return null;
+            var mailbox = JsonSerializer.Deserialize<MailboxResponse>(await response.Content.ReadAsStringAsync(ct));
+            if (mailbox is null) return null;
+            var addresses = new List<string>();
+            if (!string.IsNullOrWhiteSpace(mailbox.Mail)) addresses.Add(mailbox.Mail.Trim());
+            if (!string.IsNullOrWhiteSpace(mailbox.UserPrincipalName)) addresses.Add(mailbox.UserPrincipalName.Trim());
+            foreach (var proxy in mailbox.ProxyAddresses ?? [])
+            {
+                if (proxy.StartsWith("smtp:", StringComparison.OrdinalIgnoreCase) && proxy.Length > 5) addresses.Add(proxy[5..].Trim());
+            }
+            return addresses;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException)
+        {
+            return null;
+        }
+    }
+
+    private sealed class MailboxResponse
+    {
+        [JsonPropertyName("mail")] public string? Mail { get; set; }
+        [JsonPropertyName("userPrincipalName")] public string? UserPrincipalName { get; set; }
+        [JsonPropertyName("proxyAddresses")] public List<string>? ProxyAddresses { get; set; }
     }
 
     private async Task<MicrosoftTokens> PostAsync(Dictionary<string, string> form, CancellationToken ct)

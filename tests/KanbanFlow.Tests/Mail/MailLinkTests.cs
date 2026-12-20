@@ -1,7 +1,11 @@
+using System.Data.Common;
+using System.Reflection;
 using KanbanFlow.Models;
+using KanbanFlow.Models.Mail;
 using KanbanFlow.Services;
 using KanbanFlow.Services.Mail;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 
 namespace KanbanFlow.Tests.Mail;
 
@@ -565,5 +569,199 @@ public sealed class MailLinkTests
         Assert.Equal("Jordan Ellis", people[0].Participant.Name);
         Assert.Equal(2, people[0].Count);
         Assert.DoesNotContain(people, p => p.Participant.Address == Me); // the mailbox owner is not a "person" here
+    }
+    // ── KF-38 review fixes ──
+
+    [Fact]
+    public async Task ASuggestionFromARuleTheThreadAiOrATie_NeverBringsBackMailMarkedNotThisProject()
+    {
+        using var s = await Setup.CreateAsync(allMail: true);
+        var first = await s.ImportAsync("jordan.ellis@example.edu", "Housing form", id: "s-1@example.edu");
+        var reply = await s.ImportAsync(Me, "Re: Housing form", SampleMail.BaseDate.AddHours(1), "s-2@example.com", "s-1@example.edu",
+            to: "jordan.ellis@example.edu");
+        await s.Links.RejectAsync(s.Project, first.MessageId, null, "Alex Rivera");
+        await s.Links.RejectAsync(s.Project, null, reply.ConversationId, "Alex Rivera");
+
+        foreach (var source in new[] { "Ai", "Rule", "Thread", "Tie" })
+        {
+            await Assert.ThrowsAsync<ValidationException>(() => s.Links.SetLinkAsync(s.Project,
+                new MailLinkInput(MessageId: first.MessageId, State: "Suggested", Source: source, Confidence: 0.6), "Mail AI"));
+            await Assert.ThrowsAsync<ValidationException>(() => s.Links.SetLinkAsync(s.Project,
+                new MailLinkInput(ConversationId: reply.ConversationId, State: "Suggested", Source: source), "Mail AI"));
+        }
+        Assert.Empty(await s.ListAsync());
+        Assert.Equal(2, (await s.Links.ListLinksAsync(s.Project, null, reply.ConversationId, null)).Count(l => l.State == "Rejected"));
+
+        // A person's own suggestion, like a verified link, still overrides the mark.
+        await s.Links.SetLinkAsync(s.Project, new MailLinkInput(MessageId: first.MessageId, State: "Suggested"), "Alex Rivera");
+        Assert.Equal([first.MessageId], (await s.ListAsync()).Select(m => m.Id));
+    }
+
+    [Fact]
+    public async Task RejectingAConversation_RemovesItsEmailsOwnLinksHere_AndKeepsAMarkOnOneEmail()
+    {
+        using var s = await Setup.CreateAsync();
+        var first = await s.ImportAsync("jordan.ellis@example.edu", "Budget", id: "r-1@example.edu");
+        var reply = await s.ImportAsync(Me, "Re: Budget", SampleMail.BaseDate.AddHours(1), "r-2@example.com", "r-1@example.edu",
+            to: "jordan.ellis@example.edu");
+        await s.Links.SetLinkAsync(s.Project, new MailLinkInput(MessageId: reply.MessageId, TaskId: s.TaskId), "Alex Rivera");
+        await s.Links.RejectAsync(s.Project, first.MessageId, null, "Alex Rivera");
+
+        var rejection = await s.Links.RejectAsync(s.Project, null, first.ConversationId, "Alex Rivera");
+        await s.Links.RemoveLinkAsync(s.Project, rejection.Id, "Alex Rivera");
+
+        Assert.Empty((await s.Kit.Queries.ListTaskMessagesAsync(s.TaskId)).Items);
+        var left = await s.Links.ListLinksAsync(s.Project, null, first.ConversationId, null);
+        Assert.Equal([(first.MessageId, "Rejected")], left.Select(l => (l.MessageId, l.State)));
+    }
+
+    [Fact]
+    public async Task UndoOnOneEmail_BringsBackOnlyIt_AndTheToggleBringsBackTheWholeConversation()
+    {
+        using var s = await Setup.CreateAsync(allMail: true);
+        var first = await s.ImportAsync("jordan.ellis@example.edu", "Offer", id: "u-1@example.edu");
+        var second = await s.ImportAsync("jordan.ellis@example.edu", "Re: Offer", SampleMail.BaseDate.AddHours(1), "u-2@example.edu", "u-1@example.edu");
+        var third = await s.ImportAsync("jordan.ellis@example.edu", "Re: Offer", SampleMail.BaseDate.AddHours(2), "u-3@example.edu", "u-2@example.edu");
+        await s.Links.RejectAsync(s.Project, null, first.ConversationId, "Alex Rivera");
+
+        await s.Links.UndoRejectionAsync(s.Project, second.MessageId, wholeConversation: false, "Alex Rivera");
+
+        Assert.Equal([second.MessageId], (await s.ListAsync()).Select(m => m.Id));
+        Assert.Equal([first.MessageId, third.MessageId], (await s.ListAsync("all", linkState: "rejected")).Select(m => m.Id).Order());
+
+        await s.Links.UndoRejectionAsync(s.Project, third.MessageId, wholeConversation: true, "Alex Rivera");
+
+        Assert.Equal(3, (await s.ListAsync()).Count);
+        Assert.Empty(await s.Links.ListLinksAsync(s.Project, null, first.ConversationId, null));
+    }
+
+    [Fact]
+    public async Task ConversationMerges_KeepOneLinkPerTask_AndTheLatestDecisionBetweenAMarkAndALink()
+    {
+        using var s = await Setup.CreateAsync();
+        var scope = await s.ImportAsync("jordan.ellis@example.edu", "Scope", id: "m-scope@example.edu");
+        var budget = await s.ImportAsync("sam.patel@example.edu", "Budget", SampleMail.BaseDate.AddHours(1), id: "m-budget@example.edu");
+        var notes = await s.ImportAsync("sam.patel@example.edu", "Notes", SampleMail.BaseDate.AddHours(2), id: "m-notes@example.edu");
+        await s.Links.SetLinkAsync(s.Project, new MailLinkInput(ConversationId: scope.ConversationId, TaskId: s.TaskId), "Alex Rivera");
+        await s.Links.SetLinkAsync(s.Project, new MailLinkInput(ConversationId: budget.ConversationId, TaskId: s.TaskId), "Alex Rivera");
+        // "Not this project" on the notes, then a newer verified link on the budget: the link is the latest decision.
+        await s.Links.RejectAsync(s.Project, null, notes.ConversationId, "Alex Rivera");
+        await Task.Delay(20);
+        await s.Links.SetLinkAsync(s.Project, new MailLinkInput(ConversationId: budget.ConversationId), "Alex Rivera");
+
+        var merged = await s.Kit.ImportAsync(s.Account, SampleMail.Build("jordan.ellis@example.edu", Me, "Re: all of it",
+            date: SampleMail.BaseDate.AddHours(3), messageId: "m-all@example.edu", inReplyTo: "m-scope@example.edu",
+            references: ["m-scope@example.edu", "m-budget@example.edu", "m-notes@example.edu"]));
+
+        var links = await s.Links.ListLinksAsync(s.Project, null, merged.ConversationId, null);
+        Assert.DoesNotContain(links, l => l.State == "Rejected");
+        Assert.Single(links, l => l.TaskId == s.TaskId);
+        Assert.Single(links, l => l.TaskId is null);
+        Assert.Equal(4, (await s.ListAsync()).Count);
+    }
+
+    [Fact]
+    public async Task DeletingATask_LeavesOneProjectLinkWhereTheEmailAlreadyHadOne()
+    {
+        using var s = await Setup.CreateAsync();
+        var email = await s.ImportAsync("jordan.ellis@example.edu", "Scope", id: "d-1@example.edu");
+        await s.Links.SetLinkAsync(s.Project, new MailLinkInput(MessageId: email.MessageId), "Alex Rivera");
+        await s.Links.SetLinkAsync(s.Project, new MailLinkInput(MessageId: email.MessageId, TaskId: s.TaskId), "Alex Rivera");
+
+        await new TaskService(s.Kit.Db).DeleteAsync(s.TaskId, "Alex Rivera");
+
+        var link = Assert.Single(await s.Links.ListLinksAsync(s.Project, email.MessageId, null, null));
+        Assert.Null(link.TaskId);
+        await using var db = s.Kit.Db.CreateDbContext();
+        Assert.Single(await db.ActivityEvents.Where(e => e.EntityType == "MailLink" && e.EventType == "MailLinkDeleted").ToListAsync());
+    }
+
+    [Fact]
+    public async Task ConversationLists_SkipAConversationThatLeavesTheScopeBetweenTheirTwoReads()
+    {
+        using var s = await Setup.CreateAsync(allMail: true);
+        var kept = await s.ImportAsync("jordan.ellis@example.edu", "Kept", id: "kept@example.edu");
+        var leaving = await s.ImportAsync("sam.patel@example.edu", "Leaving", SampleMail.BaseDate.AddHours(1), id: "leaving@example.edu");
+        // Someone marks one conversation "not this project" after its id is read and before its emails are.
+        var probe = new RejectBeforeTheEmailsAreRead(s.Kit.Db.Options, s.Project, leaving.ConversationId!.Value);
+        var queries = new MailQueryService(new ProbedFactory(s.Kit.Db, probe), s.Kit.Storage);
+
+        var timeline = await queries.GetProjectTimelineAsync(s.Project, "project", 50);
+        Assert.Equal([kept.ConversationId!.Value], timeline.Rows.Select(r => r.ConversationId));
+
+        await using (var db = s.Kit.Db.CreateDbContext())
+            await db.MailLinks.Where(l => l.ProjectId == s.Project).ExecuteDeleteAsync();
+        probe.Arm();
+        var conversations = await queries.ListProjectConversationsAsync(s.Project, 50, null, default, "project");
+        Assert.Equal([kept.ConversationId!.Value], conversations.Items.Select(c => c.Id));
+    }
+
+    /// <summary>Marks a conversation "not this project" just before the conversations' subjects are read (test double).</summary>
+    private sealed class RejectBeforeTheEmailsAreRead(DbContextOptions<KanbanFlow.Data.AppDbContext> options, int projectId, int conversationId)
+        : DbCommandInterceptor
+    {
+        private bool armed = true;
+
+        public void Arm() => armed = true;
+
+        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command, CommandEventData eventData,
+            InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            if (armed && command.CommandText.Contains("FROM \"MailConversations\"", StringComparison.Ordinal))
+            {
+                armed = false;
+                await using var db = new KanbanFlow.Data.AppDbContext(options);
+                db.MailLinks.Add(new MailLink
+                {
+                    ProjectId = projectId,
+                    MailConversationId = conversationId,
+                    State = MailLinkState.Rejected,
+                    Source = MailLinkSource.User,
+                    CreatedAt = DateTime.UtcNow,
+                    UpdatedAt = DateTime.UtcNow
+                });
+                await db.SaveChangesAsync(cancellationToken);
+            }
+            return await base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+        }
+    }
+
+    [Fact]
+    public async Task RejectedFilter_ListsMarkedMailFromTheProjectScopeToo()
+    {
+        using var s = await Setup.CreateAsync(allMail: true);
+        var newsletter = await s.ImportAsync("jordan.ellis@example.edu", "Newsletter");
+        await s.ImportAsync("sam.patel@example.edu", "Real work", SampleMail.BaseDate.AddHours(1));
+        await s.Links.RejectAsync(s.Project, newsletter.MessageId, null, "Alex Rivera");
+
+        Assert.Equal([newsletter.MessageId], (await s.ListAsync("project", linkState: "rejected")).Select(m => m.Id));
+        Assert.Equal([newsletter.MessageId], (await s.ListAsync("all", linkState: "rejected")).Select(m => m.Id));
+    }
+
+    [Fact]
+    public async Task PeopleCounts_ReadOnlyTheNewestEmails()
+    {
+        using var s = await Setup.CreateAsync(allMail: true);
+        await s.ImportAsync("oldest@example.edu", "First", SampleMail.BaseDate);
+        await s.ImportAsync("middle@example.edu", "Second", SampleMail.BaseDate.AddHours(1));
+        await s.ImportAsync("newest@example.edu", "Third", SampleMail.BaseDate.AddHours(2));
+
+        var people = await s.Kit.Queries.ListProjectParticipantsAsync(s.Project, "project", 10, scanLimit: 2, CancellationToken.None);
+
+        Assert.Equal(["middle@example.edu", "newest@example.edu"], people.Select(p => p.Participant.Address).Order());
+        Assert.Equal(2000, MailQueryService.ParticipantScanLimit);
+    }
+
+    [Fact]
+    public void ProjectSettings_DescribeABindingWithoutARuleAsAllMailOnly()
+    {
+        var account = new MailAccountView(1, "ImportOnly", Me, null, [], false, null, null, null, null, 0, [1], DateTime.UtcNow, DateTime.UtcNow);
+        var bare = new ProjectMailBindingView(1, 1, account, [], null, [], false, true, DateTime.UtcNow, DateTime.UtcNow);
+        static string Describe(ProjectMailBindingView binding) => (string)typeof(KanbanFlow.Components.Shared.ProjectMailSettings)
+            .GetMethod("FilterText", BindingFlags.NonPublic | BindingFlags.Static)!.Invoke(null, [binding])!;
+
+        Assert.Equal("In All mail only; link an email to add it to the project.", Describe(bare));
+        Assert.Equal("Mail from this account; labels Clients.", Describe(bare with { Labels = ["Clients"] }));
+        Assert.Equal("Every email belongs to this project.", Describe(bare with { AllMailBelongsToProject = true }));
     }
 }

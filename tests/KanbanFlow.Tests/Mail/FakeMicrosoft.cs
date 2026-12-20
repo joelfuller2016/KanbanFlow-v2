@@ -24,6 +24,14 @@ internal sealed class FakeMicrosoft : HttpMessageHandler
     public string SignedInAs { get; set; } = "projects@example.com";
     public string? SignedInEmail { get; set; } = "projects@example.com";
     public string GrantedScope { get; set; } = "Mail.Read openid profile email";
+
+    /// <summary>What /me returns; null mail or user principal name falls back to the signed-in identity.</summary>
+    public string? MailboxMail { get; set; }
+    public string? MailboxUserPrincipalName { get; set; }
+    public List<string> MailboxProxyAddresses { get; } = [];
+
+    /// <summary>/me answers 403, as Graph does without User.Read.</summary>
+    public bool MailboxReadRefused { get; set; }
     public bool OmitRefreshTokenOnExchange { get; set; }
     public bool RefreshTokenRevoked { get; set; }
     public bool RotateRefreshTokens { get; set; } = true;
@@ -73,6 +81,13 @@ internal sealed class FakeMicrosoft : HttpMessageHandler
             return Json(HttpStatusCode.Unauthorized, new { error = new { code = "InvalidAuthenticationToken", message = "no token" } });
         if (request.Method != HttpMethod.Get)
             return Json(HttpStatusCode.MethodNotAllowed, new { error = new { code = "notAllowed", message = "read only" } });
+
+        if (Uri.UnescapeDataString(uri.AbsolutePath) is "/v1.0/me" or "/v1.0/me/")
+        {
+            return MailboxReadRefused
+                ? Json(HttpStatusCode.Forbidden, new { error = new { code = "Authorization_RequestDenied", message = "Insufficient privileges to complete the operation." } })
+                : Json(HttpStatusCode.OK, new { mail = MailboxMail ?? SignedInEmail, userPrincipalName = MailboxUserPrincipalName ?? SignedInAs, proxyAddresses = MailboxProxyAddresses });
+        }
 
         // Graph's own links name a folder as mailFolders('id'); the first request uses mailFolders/id.
         var path = System.Text.RegularExpressions.Regex.Replace(Uri.UnescapeDataString(uri.AbsolutePath).Replace("/v1.0/me/", ""),

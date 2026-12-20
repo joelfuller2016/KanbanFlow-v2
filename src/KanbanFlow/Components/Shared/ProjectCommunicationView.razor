@@ -365,7 +365,9 @@
                         </div>
                         @if (!aiReadable)
                         {
-                            <div class="small text-muted" data-testid="comms-ai-off">AI reading is switched off for the accounts that hold this email.</div>
+                            <div class="small text-muted" data-testid="comms-ai-off">@(Ai.Settings(0).Enabled
+                                ? "AI reading is switched off for the accounts that hold this email."
+                                : MailAiService.AiReadingOffEverywhere)</div>
                         }
                         @if (insight is null)
                         {
@@ -373,9 +375,9 @@
                         }
                         else if (insight.Status == "Failed")
                         {
-                            <div class="small text-danger" data-testid="comms-ai-error">AI reading did not finish: @insight.Error</div>
+                            <div class="small text-danger" data-testid="comms-ai-error">AI reading did not finish: @insight.Error@(aiResult is null ? "" : " The reading below is the one before it.")</div>
                         }
-                        else if (aiResult is not null)
+                        @if (insight is not null && aiResult is not null)
                         {
                             <p class="small mb-1" data-testid="comms-ai-summary">@aiResult.Summary</p>
                             @if (!string.IsNullOrWhiteSpace(aiResult.NextStep)) { <div class="small"><strong>Next step:</strong> @aiResult.NextStep</div> }
@@ -399,7 +401,10 @@
                                 <div class="small"><strong>Dates</strong></div>
                                 <ul class="small mb-1">@foreach (var date in aiResult.Dates) { <li>@date.What: @date.When</li> }</ul>
                             }
-                            <div class="text-muted" style="font-size:.75rem">Read by @(insight.Model ?? "the model") with instructions version @insight.PromptVersion, @Long(insight.UpdatedAt).</div>
+                            @if (insight.Status == "Done")
+                            {
+                                <div class="text-muted" style="font-size:.75rem">Read by @(insight.Model ?? "the model") with instructions version @insight.PromptVersion, @Long(insight.UpdatedAt).</div>
+                            }
                         }
                     </div>
 
@@ -817,7 +822,8 @@
     {
         aiReadable = await Ai.CanReadMessageAsync(detail.Summary.Id);
         insight = await Ai.GetMessageInsightAsync(detail.Summary.Id);
-        aiResult = insight?.Result is JsonElement result && insight.Status == "Done" ? result.Deserialize<MailAiResult>(Json) : null;
+        // A re-read that failed keeps the reading before it, which still shows under the error.
+        aiResult = insight?.Result is JsonElement result ? result.Deserialize<MailAiResult>(Json) : null;
         if (aiResult is not null) aiResult = MailAiService.Normalize(aiResult);
         conversationInsight = detail.Summary.ConversationId is int conversationId ? await Ai.GetConversationInsightAsync(conversationId) : null;
     }
@@ -825,14 +831,16 @@
     private async Task ReadWithAiAsync()
     {
         if (selected is null) return;
+        // The reading can take a while: by its end another email or another project may be open, which stays as it is.
+        var messageId = selected.Summary.Id;
         aiBusy = true;
         try
         {
-            var read = await Ai.ReadMessageAsync(selected.Summary.Id, force: true);
+            var read = await Ai.ReadMessageAsync(messageId, force: true);
             Show(read.Status == "Done" ? "AI read this email." : $"AI reading did not finish: {read.Error}", read.Status != "Done");
             await LoadCountsAsync();
             await ReloadListAsync();
-            await SelectAsync(selected.Summary.Id);
+            if (selected?.Summary.Id == messageId) await SelectAsync(messageId);
         }
         catch (Exception ex) when (ex is ValidationException or MailMessageNotFoundException)
         {
@@ -928,11 +936,14 @@
     private async Task UndoRejectAsync()
     {
         if (selected is null) return;
+        var messageId = selected.Summary.Id;
+        // The toggle decides, as it does for linking and rejecting: this email only, or its whole conversation.
+        // Removing every rejection in the reader's links would also drop a mark on the whole conversation.
+        var whole = wholeConversation && selected.Summary.ConversationId is not null;
         await RunAsync(async () =>
         {
-            foreach (var rejection in selectedLinks.Where(l => l.State == nameof(MailLinkState.Rejected)))
-                await Links.RemoveLinkAsync(ProjectId, rejection.Id, "User");
-            Show("This email can belong to the project again.", false);
+            await Links.UndoRejectionAsync(ProjectId, messageId, whole, "User");
+            Show(whole ? "This conversation can belong to the project again." : "This email can belong to the project again.", false);
         });
     }
 
