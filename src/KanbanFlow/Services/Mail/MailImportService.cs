@@ -44,11 +44,13 @@ public interface IMailImportService
         CancellationToken ct = default);
 
     /// <summary>
-    /// Sets the categories of emails the account already holds, by provider message id (Outlook categories
-    /// changed after a sync). The folder labels in <paramref name="folderLabels"/> stay; every other label is
-    /// replaced by the email's current categories. Returns how many stored emails changed.
+    /// Updates the labels of emails the account already holds, by provider message id, when the provider lists
+    /// them again (moved to another folder, or their Outlook categories changed). The folder labels in
+    /// <paramref name="folderLabels"/> stay; every other label is replaced by the labels given for the email:
+    /// those of the folder it is in now, which join its folder labels, and its current categories. Returns how
+    /// many stored emails changed.
     /// </summary>
-    Task<int> ReplaceSourceCategoriesAsync(int accountId, IReadOnlyDictionary<string, IReadOnlyCollection<string>> categoriesByProviderId,
+    Task<int> ReplaceSourceCategoriesAsync(int accountId, IReadOnlyDictionary<string, IReadOnlyCollection<string>> labelsByProviderId,
         IReadOnlyCollection<string> folderLabels,
         CancellationToken ct = default);
 
@@ -121,20 +123,20 @@ public sealed class MailImportService(
         return changed;
     }
 
-    public async Task<int> ReplaceSourceCategoriesAsync(int accountId, IReadOnlyDictionary<string, IReadOnlyCollection<string>> categoriesByProviderId,
+    public async Task<int> ReplaceSourceCategoriesAsync(int accountId, IReadOnlyDictionary<string, IReadOnlyCollection<string>> labelsByProviderId,
         IReadOnlyCollection<string> folderLabels, CancellationToken ct = default)
     {
-        ArgumentNullException.ThrowIfNull(categoriesByProviderId);
+        ArgumentNullException.ThrowIfNull(labelsByProviderId);
         ArgumentNullException.ThrowIfNull(folderLabels);
-        if (categoriesByProviderId.Count == 0) return 0;
+        if (labelsByProviderId.Count == 0) return 0;
         var folders = folderLabels.ToHashSet(StringComparer.OrdinalIgnoreCase);
         await using var db = await dbFactory.CreateDbContextAsync(ct);
-        var ids = categoriesByProviderId.Keys.ToList();
+        var ids = labelsByProviderId.Keys.ToList();
         var changed = 0;
         foreach (var source in await db.MailMessageSources.Where(s => s.MailAccountId == accountId && ids.Contains(s.ProviderMessageId)).ToListAsync(ct))
         {
             var labels = MailAddressing.LabelsFromKey(source.Labels).Where(folders.Contains)
-                .Union(categoriesByProviderId[source.ProviderMessageId], StringComparer.OrdinalIgnoreCase).ToList();
+                .Union(labelsByProviderId[source.ProviderMessageId], StringComparer.OrdinalIgnoreCase).ToList();
             var key = MailAddressing.LabelsKey(labels);
             if (source.Labels == key) continue;
             source.Labels = key;

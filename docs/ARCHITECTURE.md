@@ -615,6 +615,7 @@ Projects read email accounts: Gmail, Microsoft 365 (and Outlook.com) and IMAP. E
     - It does not use `$filter`, which caps a delta at 5,000 messages; the binding start date is applied to each message instead, and a changed start date lists the folders again.
     - The original comes from `/me/messages/{id}/$value`; the web link is Graph's `webLink`, and the thread is Graph's `conversationId`.
     - Ids are immutable (`Prefer: IdType="ImmutableId"`), so a moved email keeps its id. Entries that left a folder (`@removed`) are ignored: sync never deletes.
+    - A stored email listed again (moved, or recategorized) takes the labels of the folder it is in now and its current categories, and keeps the labels of the folders it was in.
   - `MicrosoftGraphClient` makes only GET calls, and follows only links on `graph.microsoft.com`. `GraphRequestPolicy` paces them and honors `Retry-After` on 429 and 503.
   - Sign-in: `MicrosoftConnectionService` and `MicrosoftOAuthClient` run the identity platform's v2.0 authorization-code flow with PKCE (S256) over plain HTTP calls, like Google's.
     - Scopes: `Mail.Read`, `offline_access`, and `openid profile email`.
