@@ -19,6 +19,9 @@ public sealed record MailImportRequest(
 
 public sealed record MailImportResult(int MessageId, bool CreatedMessage, bool AddedSource, int? ConversationId);
 
+/// <summary>Another copy of an email the account already holds: the provider's id for it, its thread, labels and web link.</summary>
+public sealed record MailSourceCopy(string ProviderMessageId, string? ProviderThreadId, IReadOnlyCollection<string> Labels, string? WebLink);
+
 /// <summary>An uploaded file: one .eml email, or an .mbox file holding many.</summary>
 public sealed record MailUploadFile(string FileName, Stream Content);
 
@@ -34,6 +37,32 @@ public interface IMailImportService
     /// reports a label change. Returns how many stored emails changed.
     /// </summary>
     Task<int> UpdateSourceLabelsAsync(int accountId, IReadOnlyDictionary<string, IReadOnlyList<string>> labelsByProviderId,
+        CancellationToken ct = default);
+
+    /// <summary>
+    /// Adds labels to an account's stored emails, by Message-ID, when the provider shows the same email in
+    /// another folder (a note to self in Inbox and Sent). Returns how many stored emails changed.
+    /// </summary>
+    Task<int> AddSourceLabelsAsync(int accountId, IReadOnlyDictionary<string, IReadOnlyCollection<string>> labelsByMessageId,
+        CancellationToken ct = default);
+
+    /// <summary>
+    /// Records another copy of an email the account already holds, found by Message-ID, as a source of that email with
+    /// the copy's own labels: the provider lists the same email under a second id, as Outlook does for a note to self in
+    /// Inbox and Sent Items. Later changes to that copy (its Outlook categories) then replace that copy's labels like any
+    /// stored email's. Nothing is downloaded. Returns false when the account holds no email with that Message-ID.
+    /// </summary>
+    Task<bool> AddSourceCopyAsync(int accountId, string messageIdHeader, MailSourceCopy copy, CancellationToken ct = default);
+
+    /// <summary>
+    /// Updates the labels of emails the account already holds, by provider message id, when the provider lists
+    /// them again (moved to another folder, or their Outlook categories changed). The folder labels in
+    /// <paramref name="folderLabels"/> stay; every other label is replaced by the labels given for the email:
+    /// those of the folder it is in now, which join its folder labels, and its current categories. Returns how
+    /// many stored emails changed.
+    /// </summary>
+    Task<int> ReplaceSourceCategoriesAsync(int accountId, IReadOnlyDictionary<string, IReadOnlyCollection<string>> labelsByProviderId,
+        IReadOnlyCollection<string> folderLabels,
         CancellationToken ct = default);
 
     /// <summary>
@@ -73,6 +102,85 @@ public sealed class MailImportService(
         foreach (var source in await db.MailMessageSources.Where(s => s.MailAccountId == accountId && ids.Contains(s.ProviderMessageId)).ToListAsync(ct))
         {
             var key = MailAddressing.LabelsKey(labelsByProviderId[source.ProviderMessageId]);
+            if (source.Labels == key) continue;
+            source.Labels = key;
+            changed++;
+        }
+        await db.SaveChangesAsync(ct);
+        return changed;
+    }
+
+    public async Task<int> AddSourceLabelsAsync(int accountId, IReadOnlyDictionary<string, IReadOnlyCollection<string>> labelsByMessageId,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(labelsByMessageId);
+        if (labelsByMessageId.Count == 0) return 0;
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        var ids = labelsByMessageId.Keys.ToList();
+        var sources = await db.MailMessageSources.Include(s => s.MailMessage)
+            .Where(s => s.MailAccountId == accountId && s.MailMessage.MessageIdHeader != null && ids.Contains(s.MailMessage.MessageIdHeader))
+            .ToListAsync(ct);
+        var changed = 0;
+        foreach (var source in sources)
+        {
+            var merged = MailAddressing.LabelsFromKey(source.Labels).Union(labelsByMessageId[source.MailMessage.MessageIdHeader!], StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            var key = MailAddressing.LabelsKey(merged);
+            if (source.Labels == key) continue;
+            source.Labels = key;
+            changed++;
+        }
+        await db.SaveChangesAsync(ct);
+        return changed;
+    }
+
+    public async Task<bool> AddSourceCopyAsync(int accountId, string messageIdHeader, MailSourceCopy copy, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(messageIdHeader);
+        ArgumentNullException.ThrowIfNull(copy);
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        var held = await db.MailMessageSources.AsNoTracking()
+            .Where(s => s.MailAccountId == accountId && s.MailMessage.MessageIdHeader == messageIdHeader)
+            .OrderBy(s => s.Id).Select(s => new { s.MailMessageId, s.Direction }).FirstOrDefaultAsync(ct);
+        if (held is null) return false;
+        if (await db.MailMessageSources.AnyAsync(s => s.MailAccountId == accountId && s.ProviderMessageId == copy.ProviderMessageId, ct)) return true;
+        db.MailMessageSources.Add(new MailMessageSource
+        {
+            MailMessageId = held.MailMessageId,
+            MailAccountId = accountId,
+            ProviderMessageId = copy.ProviderMessageId,
+            ProviderThreadId = string.IsNullOrWhiteSpace(copy.ProviderThreadId) ? null : copy.ProviderThreadId.Trim(),
+            Labels = MailAddressing.LabelsKey(copy.Labels),
+            WebLink = copy.WebLink,
+            Direction = held.Direction, // the same email in the same account: the same sender
+            ImportedAt = time.GetUtcNow().UtcDateTime
+        });
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is SqliteException { SqliteErrorCode: 19 })
+        {
+            // Another writer recorded the same copy first.
+        }
+        return true;
+    }
+
+    public async Task<int> ReplaceSourceCategoriesAsync(int accountId, IReadOnlyDictionary<string, IReadOnlyCollection<string>> labelsByProviderId,
+        IReadOnlyCollection<string> folderLabels, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(labelsByProviderId);
+        ArgumentNullException.ThrowIfNull(folderLabels);
+        if (labelsByProviderId.Count == 0) return 0;
+        var folders = folderLabels.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        var ids = labelsByProviderId.Keys.ToList();
+        var changed = 0;
+        foreach (var source in await db.MailMessageSources.Where(s => s.MailAccountId == accountId && ids.Contains(s.ProviderMessageId)).ToListAsync(ct))
+        {
+            var labels = MailAddressing.LabelsFromKey(source.Labels).Where(folders.Contains)
+                .Union(labelsByProviderId[source.ProviderMessageId], StringComparer.OrdinalIgnoreCase).ToList();
+            var key = MailAddressing.LabelsKey(labels);
             if (source.Labels == key) continue;
             source.Labels = key;
             changed++;
@@ -127,21 +235,23 @@ public sealed class MailImportService(
             {
                 if (existing is not null)
                 {
-                    // An email has one source for each account that holds it. A file imported into an account that then
-                    // syncs the same email (or the reverse) is that email again: the provider's copy takes over the file's
-                    // source, with its id, thread, labels and link, and the email is neither counted twice nor added again.
-                    var held = await db.MailMessageSources.FirstOrDefaultAsync(s => s.MailMessageId == existing.Id && s.MailAccountId == account.Id, ct);
-                    if (held is not null)
+                    // A file imported into an account that then syncs the same email (or the reverse) is that email again: the
+                    // provider's copy takes over the file's source, with its id, thread, labels and link, and a file of an email
+                    // the account holds adds nothing, so the email is never counted twice. Two provider copies of one email,
+                    // such as the same email in two folders of a mailbox, stay two sources: each provider tracks its own copy.
+                    var held = await db.MailMessageSources.Where(s => s.MailMessageId == existing.Id && s.MailAccountId == account.Id).ToListAsync(ct);
+                    var fileImport = providerId.StartsWith(FileImportPrefix, StringComparison.Ordinal);
+                    var heldFile = held.FirstOrDefault(s => s.ProviderMessageId.StartsWith(FileImportPrefix, StringComparison.Ordinal));
+                    if (held.Count > 0 && (fileImport || heldFile is not null))
                     {
-                        if (held.ProviderMessageId.StartsWith(FileImportPrefix, StringComparison.Ordinal)
-                            && !providerId.StartsWith(FileImportPrefix, StringComparison.Ordinal))
+                        if (!fileImport && heldFile is not null)
                         {
-                            held.ProviderMessageId = providerId;
-                            held.ProviderThreadId = source.ProviderThreadId;
-                            held.Labels = source.Labels;
-                            held.WebLink = source.WebLink;
+                            heldFile.ProviderMessageId = providerId;
+                            heldFile.ProviderThreadId = source.ProviderThreadId;
+                            heldFile.Labels = source.Labels;
+                            heldFile.WebLink = source.WebLink;
                             await db.SaveChangesAsync(ct);
-                            await AssignConversationAsync(db, existing, parsed, account.Id, held.ProviderThreadId, own, ct);
+                            await AssignConversationAsync(db, existing, parsed, account.Id, heldFile.ProviderThreadId, own, ct);
                         }
                         await transaction.CommitAsync(ct);
                         return new(existing.Id, false, false, existing.ConversationId);

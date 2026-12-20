@@ -96,6 +96,61 @@ public sealed class MailSchemaTests
         }
     }
 
+    [Fact]
+    public async Task EnsureTables_AddsProviderSettingsToAMailAccountsTableFromKf37AndKeepsItsRows()
+    {
+        using var factory = new SqliteFileTestFactory();
+        await using (var db = factory.CreateDbContext())
+        {
+            // The KF-37 MailAccounts table, before KF-40 and KF-43 added their columns. Later mail tables
+            // keep foreign keys to the tables dropped here, so foreign keys are off on this connection.
+            await db.Database.ExecuteSqlRawAsync("""
+                PRAGMA foreign_keys = OFF;
+                DROP TABLE "MailAttachments"; DROP TABLE "MailMessageSources"; DROP TABLE "MailMessages";
+                DROP TABLE "MailConversations"; DROP TABLE "ProjectMailAccounts"; DROP TABLE "MailAccounts";
+                CREATE TABLE "MailAccounts" (
+                    "Id" INTEGER NOT NULL CONSTRAINT "PK_MailAccounts" PRIMARY KEY AUTOINCREMENT,
+                    "Provider" INTEGER NOT NULL, "Address" TEXT NOT NULL, "DisplayName" TEXT NULL, "OwnAddresses" TEXT NULL,
+                    "ProtectedCredential" TEXT NULL, "ConnectedAtUtc" TEXT NULL, "SyncState" TEXT NULL, "LastSyncedAtUtc" TEXT NULL,
+                    "LastSyncError" TEXT NULL, "LastSyncSummary" TEXT NULL, "CreatedAt" TEXT NOT NULL, "UpdatedAt" TEXT NOT NULL);
+                INSERT INTO "MailAccounts" ("Provider", "Address", "CreatedAt", "UpdatedAt")
+                VALUES (0, 'kept@example.com', '2026-12-01 00:00:00', '2026-12-01 00:00:00');
+                """);
+        }
+
+        await using (var db = factory.CreateDbContext())
+        {
+            MailSchema.EnsureTables(db);
+            MailSchema.EnsureTables(db);
+        }
+
+        await using (var db = factory.CreateDbContext())
+        {
+            var columns = await db.Database.SqlQueryRaw<string>("SELECT name AS Value FROM pragma_table_info('MailAccounts')").ToListAsync();
+            Assert.Single(columns, c => c == "ProviderSettings");
+            var kept = await db.MailAccounts.SingleAsync();
+            Assert.Equal("kept@example.com", kept.Address);
+            Assert.Null(kept.ProviderSettings);
+            kept.ProviderSettings = "{\"imap\":{\"host\":\"imap.example.com\"}}";
+            await db.SaveChangesAsync();
+        }
+
+        await using (var db = factory.CreateDbContext())
+            Assert.Contains("imap.example.com", (await db.MailAccounts.SingleAsync()).ProviderSettings);
+    }
+
+    [Fact]
+    public void AddedColumns_AreDeclaredInTheModelSoAFreshTableHasThem()
+    {
+        using var factory = new SqliteTestFactory();
+        using var db = factory.CreateDbContext();
+        foreach (var (table, column, _) in MailSchema.AddedColumns)
+        {
+            var entity = db.Model.GetEntityTypes().Single(e => e.GetTableName() == table);
+            Assert.Contains(entity.GetProperties(), p => p.GetColumnName() == column);
+        }
+    }
+
     private static bool IsMailIndexOrTable(string statement, string table) =>
         statement.StartsWith($"CREATE TABLE \"{table}\"", StringComparison.Ordinal)
         || (statement.Contains("INDEX", StringComparison.Ordinal) && statement.Contains($"ON \"{table}\"", StringComparison.Ordinal));

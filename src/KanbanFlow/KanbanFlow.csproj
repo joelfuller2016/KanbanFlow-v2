@@ -37,6 +37,9 @@
          gate and generated OpenAPI code. OpenApiEndpointTests also exercises real HTTP
          document generation so future dependency changes must preserve that integration. -->
     <PackageReference Include="Microsoft.OpenApi" Version="2.13.1" />
+    <!-- IMAP mail sync (KF-43). MailKit 5.1.1 depends on MimeKit.Core 5.1.1, the same line as
+         MimeKit below. -->
+    <PackageReference Include="MailKit" Version="5.1.1" />
     <PackageReference Include="MimeKit" Version="5.1.1" />
     <PackageReference Include="ModelContextProtocol.AspNetCore" Version="2.4.1" />
     <!-- Security pin (#214): EF Core Sqlite 10.0.9 drags in the native SQLite binary

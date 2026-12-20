@@ -23,8 +23,8 @@ disagrees with the code, the code wins — re-derive it with the commands below.
 - [Entity model](#entity-model)
 - [The write path & audit boundary](#the-write-path--audit-boundary)
 - [REST surface](#rest-surface)
-- [MCP surface (109 native / 125 wrapper)](#mcp-surface-109-native--125-wrapper)
-- [Project mail (KF-37)](#project-mail-kf-37)
+- [MCP surface (110 native / 126 wrapper)](#mcp-surface-110-native--126-wrapper)
+- [Project mail (KF-37, KF-43)](#project-mail-kf-37-kf-43)
 - [Who owns what](#who-owns-what)
 - [Running it locally](#running-it-locally)
   - [Keeping it running: the scheduled task](#keeping-it-running-the-scheduled-task)
@@ -504,9 +504,9 @@ Plus `GET /openapi.json` in `Program.cs`, which 302s to `/openapi/v1.json`.
 
 ---
 
-## MCP surface (109 native / 125 wrapper)
+## MCP surface (110 native / 126 wrapper)
 
-The current build exposes **109 native `[McpServerTool]` tools** (plus **5 `[McpServerResource]` URI templates** under `kanbanflow://`) via `POST /mcp` across `src/KanbanFlow/Mcp/`, and **125 Node stdio wrapper tools** in `scripts/mcp-server.mjs` (measured live with `tools/list`; the 31 project-mail tools are in both). Both expose `query_tasks`, `get_active_work`, `assign_task`, `get_step_context`, `approve_task_plan`, `create_project`, `update_project`, `list_requests`, `get_request_context`, `get_task_workflow`, `workflow_command`, and the 24 Idea/Project Workspace tools. See the [readiness guide](TASK-READINESS.md), [workflow contract](request-workflow.md#mcp-and-rest-reference), and [workspace guide](idea-workspaces.md).
+The current build exposes **110 native `[McpServerTool]` tools** (plus **5 `[McpServerResource]` URI templates** under `kanbanflow://`) via `POST /mcp` across `src/KanbanFlow/Mcp/`, and **126 Node stdio wrapper tools** in `scripts/mcp-server.mjs` (measured live with `tools/list`; the 32 project-mail tools are in both). Both expose `query_tasks`, `get_active_work`, `assign_task`, `get_step_context`, `approve_task_plan`, `create_project`, `update_project`, `list_requests`, `get_request_context`, `get_task_workflow`, `workflow_command`, and the 24 Idea/Project Workspace tools. See the [readiness guide](TASK-READINESS.md), [workflow contract](request-workflow.md#mcp-and-rest-reference), and [workspace guide](idea-workspaces.md).
 
 Two MCP servers ship, and while major gaps have closed, leaf-entity parity gaps remain (tracked in [#231](https://github.com/joelfuller2016/KanbanFlow-v2/issues/231)):
 
@@ -595,18 +595,18 @@ Start the web app on the matching URL **before** the agent connects.
 
 ---
 
-## Project mail (KF-37)
+## Project mail (KF-37, KF-43)
 
-Projects read email accounts. Each email is kept once, as its own record, with the original source on disk.
+Projects read email accounts: Gmail, Microsoft 365 (and Outlook.com) and IMAP. Each email is kept once, as its own record, with the original source on disk.
 
 - **Tables**
   - Additive: `MailSchema.EnsureTables`, the EF-generated DDL with `IF NOT EXISTS`. `MailSchemaTests` checks that the two still match.
-  - `MailAccounts`: provider, address, own addresses, the protected sign-in, the sync cursor and the last result.
+  - `MailAccounts`: provider, address, own addresses, the protected sign-in (OAuth refresh token or IMAP password), the sync cursor, the last result, and `ProviderSettings` (KF-43: the IMAP host, port, SSL and username as JSON; never the password). `MailSchema.AddedColumns` adds that column to tables created before it.
   - `ProjectMailAccounts`: project binding with labels, start date, participant filter, all-mail switch and sync switch. Binding changes go through `SaveChangesWithAuditAsync` and appear in the project history; deleting a project removes its bindings through the tracker (`ProjectGraphDeleter`), so each removal is recorded too.
   - `MailMessages`: headers, bodies, kind and kind details, and the participants key. Unique Message-ID; content hash when there is none.
   - `MailMessageSources`: one row per account holding the email, with the provider ids, labels, web link and direction. A file import and a sync of the same email by one account are one source: the provider's copy takes over the file's source, with its id, thread, labels and link. Labels are stored as Gmail names them (a comma in a name becomes a space); binding label rules match them in any case.
   - `MailConversations` and `MailAttachments`.
-- **One write path:** `MailImportService.ImportAsync` serves Gmail sync, file import and MCP import.
+- **One write path:** `MailImportService.ImportAsync` serves every provider's sync, file import and MCP import.
   - A file import connects a new mailbox address to the project as an import-only account with all its mail in the project (`EnsureBindingForImportAsync`). An address that is already a mail account is refused until it is connected under Email accounts with its own rules, so the import never brings a whole mailbox into a project.
   - It parses with MimeKit, dedupes by Message-ID across accounts, saves the original and attachments by content hash under `attachments/mail`, and sanitizes HTML with HtmlSanitizer. An attachment keeps its whole name (`MailStorage.AttachmentName`); only its file on disk gets the shortened safe name (`MailStorage.SafeFileName`): at most 120 characters and 150 bytes in UTF-8, cut between whole characters, so a name of non-Latin characters still fits the 255 bytes Linux allows with the write's temporary suffix.
   - A file sent inline with a name and no Content-ID (as Apple Mail sends one) is kept as an attachment.
@@ -620,16 +620,39 @@ Projects read email accounts. Each email is kept once, as its own record, with t
     - one email Gmail refuses (HTTP 400) or gives no content for, or one that cannot be read as an email, is counted in the summary and logged, and the run goes on; a sign-in, rate limit or outage stops the run;
     - the checkpoint moves only after every download was tried.
   - `GmailRequestPolicy` paces the calls and retries 429, 5xx and rate-limit 403s.
-  - `MailSyncService` runs one sync per account at a time. Any failure of a sync, expected or not, is saved on the account with its whole message, so one account's error never stops the background pass. `MailSyncHostedService` polls (`Mail:BackgroundEnabled`); push needs a public webhook.
+  - `MailSyncService` runs one sync per account at a time (`MailSyncLocks`, one per app) and picks the account's `IMailSyncProvider`: `GmailSyncProvider`, `MicrosoftSyncProvider` or `ImapSyncProvider`. Each returns its new cursor, saved only when the sync succeeded. `MailSyncHostedService` polls every connected account (`Mail:BackgroundEnabled`); push needs a public webhook.
+    - Any failure of a sync, expected or not, is saved on the account with its whole message, so one account's error never stops the background pass.
+- **Microsoft 365 (KF-43)**
+  - `MicrosoftSyncProvider` reads Inbox and Sent Items (`inbox`, `sentitems`) with Graph delta queries (`/me/mailFolders/{folder}/messages/delta`, `$select` of id, conversation id, Message-ID, web link, received date, draft flag and categories) and keeps each folder's `@odata.deltaLink` in `SyncState`.
+    - A 410 or a `syncStateNotFound`, `syncStateInvalid` or `resyncRequired` error lists the folder again.
+    - It does not use `$filter`, which caps a delta at 5,000 messages; the binding start date is applied to each message instead, and a changed start date lists the folders again.
+    - The original comes from `/me/messages/{id}/$value`; the web link is Graph's `webLink`, and the thread is Graph's `conversationId`.
+    - Ids are immutable (`Prefer: IdType="ImmutableId"`), so a moved email keeps its id. Entries that left a folder (`@removed`) are ignored: sync never deletes.
+    - A stored email listed again (moved, or recategorized) takes the labels of the folder it is in now and its current categories, and keeps the labels of the folders it was in.
+    - The same email under a second id (a note to self in Inbox and Sent Items) is stored once, and each Outlook copy is a `MailMessageSources` row of it with its own labels (`IMailImportService.AddSourceCopyAsync`, nothing downloaded), so each copy's categories follow Outlook. An account's email count counts emails, not copies.
+  - `MicrosoftGraphClient` makes only GET calls, and follows only links on `graph.microsoft.com`. `GraphRequestPolicy` paces them and honors `Retry-After` on 429 and 503.
+  - Sign-in: `MicrosoftConnectionService` and `MicrosoftOAuthClient` run the identity platform's v2.0 authorization-code flow with PKCE (S256) over plain HTTP calls, like Google's.
+    - Scopes: `Mail.Read`, `offline_access`, `User.Read`, and `openid profile email`.
+    - It is configured by `KANBANFLOW_MICROSOFT_CLIENT_ID`, `KANBANFLOW_MICROSOFT_CLIENT_SECRET`, `KANBANFLOW_MICROSOFT_TENANT` (default `common`) and `KANBANFLOW_PUBLIC_URL`. The redirect must be HTTPS except on `localhost` and `127.0.0.1`.
+    - The PKCE verifier travels in the protected `state`. The sign-in is kept only if it grants Mail.Read and one of the account's addresses (its address or an own address) is the ID token's `email` or `preferred_username`, or the mailbox's `mail`, `userPrincipalName` or an SMTP proxy address read from `/me`.
+    - Microsoft rotates refresh tokens; the newest is saved unless the account was disconnected meanwhile.
+- **IMAP (KF-43)**
+  - `ImapSyncProvider` reads INBOX and the special-use Sent folder (else a usual name) newest first, after job-email-tracker's `ImapScanner`. Each folder's UIDVALIDITY and last UID are the cursor; a new UIDVALIDITY lists the folder again.
+    - The provider message id is `{username}@{host}:{port}/{folder}/{uidvalidity}/{uid}` (the username escaped, the folder's full name), as IMAP promises a UID only within one named mailbox of one login on one server (RFC 3501, 2.3.1.1); changing the login or server never makes another mailbox's mail look already stored. An email the account already holds by Message-ID is not downloaded again, so the same email in INBOX and Sent, or a renumbered folder, is kept once.
+    - The thread id ports `ImapScanner.ResolveThreadId`: the stored thread of the email replied to, else the first reference (the thread's root), else the email's own Message-ID.
+  - `IImapMailClient` has only read calls. `MailKitImapMailClient` opens folders with `FolderAccess.ReadOnly` (EXAMINE) and downloads with `UID FETCH n (BODY.PEEK[])`, so no flag changes. SSL off means STARTTLS is required, except for a server on this machine. `ImapMailKitClientTests` checks the commands on the wire against a scripted IMAP server.
+  - `ImapConnectionService` saves the host, port, SSL and username (`ImapProviderPreset` fills them for known domains) and the password. The password is protected under its own Data Protection purpose and never returned.
 - **Google sign-in:** `GmailConnectionService` and `GoogleOAuthClient` handle it.
   - It is configured by `KANBANFLOW_GOOGLE_CLIENT_ID`, `KANBANFLOW_GOOGLE_CLIENT_SECRET` and `KANBANFLOW_PUBLIC_URL`.
   - The `state` value and the saved refresh token are protected by `MailCredentialProtector`, a dedicated Data Protection key ring in `mail-keys` beside the database, so app-wide keys are untouched.
   - The return URL must be a local path.
 - **REST**
-  - `GET /api/mail/settings`
+  - `GET /api/mail/settings`: whether Google and Microsoft sign-in are set up, the Microsoft tenant, and the IMAP presets
   - `GET|POST /api/mail/accounts`
   - `GET|PUT|DELETE /api/mail/accounts/{id}`, `POST /api/mail/accounts/{id}/disconnect` and `POST /api/mail/accounts/{id}/sync`
   - `GET /api/mail/accounts/{id}/connect/google` and `GET /api/mail/oauth/google/callback`
+  - `GET /api/mail/accounts/{id}/connect/microsoft` and `GET /api/mail/oauth/microsoft/callback`
+  - `PUT /api/mail/accounts/{id}/imap`: `host`, `port`, `useSsl`, `username` and `password`; omitted values stay, and the response never holds the password
   - `GET|POST /api/projects/{id}/mail/accounts` and `PUT|DELETE /api/projects/{id}/mail/accounts/{bindingId}`
   - `POST /api/projects/{id}/mail/import`: multipart `accountAddress` plus `.eml`/`.mbox` files, at most 200 MB
   - `GET /api/projects/{id}/mail/messages`: filters `limit`, `cursor`, `conversationId`, `kind`, `direction`, `accountId`, `q`, `from` and `to`
@@ -677,7 +700,7 @@ Projects read email accounts. Each email is kept once, as its own record, with t
     - `GET /api/mail/ai/settings`, `GET|PUT /api/mail/ai/prompt` and `POST /api/mail/ai/run`
     - `GET|POST /api/mail/messages/{id}/insight` and `GET|POST /api/mail/conversations/{id}/insight`
     - `PUT /api/mail/accounts/{id}` takes `aiReadingEnabled`.
-- **MCP:** `MailMcpTools` holds 31 tools, all in the stdio wrapper too. `scripts/mail-tools.mjs` mirrors the native schemas, and the wrapper forwards those calls to `POST /mcp`. Connecting Gmail stays a browser sign-in; `get_mail_account` returns its path.
+- **MCP:** `MailMcpTools` holds 32 tools, all in the stdio wrapper too. `scripts/mail-tools.mjs` mirrors the native schemas, and the wrapper forwards those calls to `POST /mcp`. Connecting Gmail or Microsoft 365 stays a browser sign-in; `get_mail_account` returns `connectGooglePath` and `connectMicrosoftPath`. `set_mail_account_imap` saves IMAP settings and the password.
 
 ## Who owns what
 

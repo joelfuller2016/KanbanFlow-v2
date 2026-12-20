@@ -16,8 +16,9 @@ public record MailLinkDto(int? MessageId, int? ConversationId, int? TaskId, int?
 public record MailRejectDto(int? MessageId, int? ConversationId, string? Actor);
 public record MailAiPromptDto(string? Text, string? Actor);
 public record MailAiRunDto(int? Max);
+public record MailImapSettingsDto(string? Host, int? Port, bool? UseSsl, string? Username, string? Password, string? Actor);
 
-/// <summary>REST surface for mail accounts, project bindings, sync, import and reading mail (KF-37).</summary>
+/// <summary>REST surface for mail accounts, project bindings, sync, import and reading mail (KF-37, KF-43).</summary>
 public static class MailEndpoints
 {
     /// <summary>Largest upload accepted by the import endpoint.</summary>
@@ -25,11 +26,15 @@ public static class MailEndpoints
 
     public static WebApplication MapMailEndpoints(this WebApplication app)
     {
-        app.MapGet("/api/mail/settings", (GoogleMailOptions google) => Results.Ok(new
+        app.MapGet("/api/mail/settings", (GoogleMailOptions google, MicrosoftMailOptions microsoft) => Results.Ok(new
         {
             googleConfigured = google.IsConfigured,
             publicUrl = google.PublicBaseUrl,
-            requiredVariables = new[] { GoogleMailOptions.ClientIdVariable, GoogleMailOptions.ClientSecretVariable }
+            requiredVariables = new[] { GoogleMailOptions.ClientIdVariable, GoogleMailOptions.ClientSecretVariable },
+            microsoftConfigured = microsoft.IsConfigured,
+            microsoftTenant = microsoft.Tenant,
+            microsoftRequiredVariables = new[] { MicrosoftMailOptions.ClientIdVariable, MicrosoftMailOptions.ClientSecretVariable },
+            imapPresets = ImapProviderPreset.Defaults
         }));
 
         // ── Accounts ─────────────────────────────────────────────────────
@@ -86,6 +91,44 @@ public static class MailEndpoints
                 return Results.Redirect(GmailConnectionService.WithQuery(parsed.ReturnUrl, "mailError", ex.Message));
             }
         });
+
+        // ── Microsoft sign-in (KF-43) ────────────────────────────────────
+        app.MapGet("/api/mail/accounts/{id:int}/connect/microsoft", (int id, string? returnUrl, HttpContext http, MicrosoftConnectionService connect,
+            CancellationToken ct) => Run(async () =>
+            {
+                var baseUrl = $"{http.Request.Scheme}://{http.Request.Host}{http.Request.PathBase}";
+                return Results.Redirect(await connect.BeginAsync(id, returnUrl, baseUrl, ct));
+            }));
+
+        app.MapGet(MicrosoftConnectionService.CallbackPath, async (string? code, string? state, string? error,
+            [FromQuery(Name = "error_description")] string? errorDescription, MailCredentialProtector protector, MicrosoftConnectionService connect,
+            ILogger<MicrosoftConnectionService> logger, CancellationToken ct) =>
+        {
+            var parsed = protector.UnprotectState(state);
+            if (parsed is null)
+                return Results.BadRequest(new { message = "The Microsoft sign-in link expired or was changed. Start again from Project Settings." });
+            if (!string.IsNullOrWhiteSpace(error))
+            {
+                var reason = MicrosoftOAuthClient.FirstLine(errorDescription) is { } description ? $"{error} ({description})" : error;
+                return Results.Redirect(GmailConnectionService.WithQuery(parsed.ReturnUrl, "mailError", reason));
+            }
+            try
+            {
+                await connect.CompleteAsync(parsed, code ?? "", ct);
+                return Results.Redirect(GmailConnectionService.WithQuery(parsed.ReturnUrl, "mail", "connected"));
+            }
+            catch (Exception ex) when (ex is MailSyncException or MicrosoftOAuthException or MailAccountNotFoundException or HttpRequestException)
+            {
+                logger.LogWarning(ex, "[mail] Microsoft sign-in for account {AccountId} did not complete.", parsed.AccountId);
+                return Results.Redirect(GmailConnectionService.WithQuery(parsed.ReturnUrl, "mailError", ex.Message));
+            }
+        });
+
+        // ── IMAP settings (KF-43) ────────────────────────────────────────
+        app.MapPut("/api/mail/accounts/{id:int}/imap", (int id, MailImapSettingsDto dto, HttpContext http, ImapConnectionService imap,
+            CancellationToken ct) => Run(async () =>
+                Results.Ok(await imap.SaveAsync(id, new ImapSettingsInput(dto.Host, dto.Port, dto.UseSsl, dto.Username, dto.Password),
+                    Actor(http, dto.Actor), ct))));
 
         // ── Project bindings ─────────────────────────────────────────────
         app.MapGet("/api/projects/{projectId:int}/mail/accounts", (int projectId, IMailAccountService accounts, CancellationToken ct) =>

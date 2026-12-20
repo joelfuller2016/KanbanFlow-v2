@@ -6,7 +6,7 @@ import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 import { mailTools, mailToolNames } from "./mail-tools.mjs";
 
-// KF-37: the stdio wrapper lists the mail tools with the native schemas and forwards each call,
+// KF-37, KF-43: the stdio wrapper lists the mail tools with the native schemas and forwards each call,
 // unchanged, to the native POST /mcp endpoint. Real stdio JSON-RPC; the fixture replaces only the app.
 async function withWrapper(nativeResult, check, { delayMs = 0, env = {} } = {}) {
   const requests = [];
@@ -61,12 +61,26 @@ test("the wrapper lists every mail tool with the native schema", async () => {
   await withWrapper({}, async rpc => {
     const listing = await rpc("tools/list", {});
     const listed = new Map(listing.result.tools.map(tool => [tool.name, tool]));
-    assert.equal(mailTools.length, 31);
+    assert.equal(mailTools.length, 32);
     for (const tool of mailTools) {
       assert.ok(listed.has(tool.name), `${tool.name} is listed`);
       assert.deepEqual(listed.get(tool.name).inputSchema, tool.inputSchema);
     }
     assert.ok(mailToolNames.has("list_project_mail"));
+    assert.ok(mailToolNames.has("set_mail_account_imap"));
+  });
+});
+
+test("the IMAP settings call reaches the native endpoint unchanged and nothing else", async () => {
+  const account = { id: 3, provider: "Imap", connected: true, imap: { host: "imap.example.org", port: 993, useSsl: true, username: "sam" } };
+  await withWrapper({ content: [{ type: "text", text: JSON.stringify(account) }] }, async (rpc, requests) => {
+    const args = { accountId: 3, host: "imap.example.org", username: "sam", password: "app-password-1", actor: "Alex Rivera" };
+    const call = await rpc("tools/call", { name: "set_mail_account_imap", arguments: args });
+    assert.equal(call.error, undefined);
+    assert.deepEqual(JSON.parse(call.result.content[0].text), account);
+    assert.deepEqual(requests.map(r => `${r.method} ${r.url}`), ["POST /mcp"]);
+    assert.equal(requests[0].body.params.name, "set_mail_account_imap");
+    assert.deepEqual(requests[0].body.params.arguments, args);
   });
 });
 

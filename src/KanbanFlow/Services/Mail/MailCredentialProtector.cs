@@ -4,26 +4,35 @@ using Microsoft.AspNetCore.DataProtection;
 
 namespace KanbanFlow.Services.Mail;
 
-/// <summary>A provider sign-in kept for an account: for Gmail, the OAuth refresh token.</summary>
+/// <summary>A provider sign-in kept for an account: the Google or Microsoft OAuth refresh token.</summary>
 public sealed record StoredMailCredential(string RefreshToken, string? Scope, DateTime ObtainedAtUtc);
 
-/// <summary>What the Google sign-in round trip carries in its <c>state</c> value.</summary>
-public sealed record MailOAuthState(int AccountId, string ReturnUrl, string RedirectUri, string Nonce);
+/// <summary>An IMAP account's password or app password (KF-43). Kept protected; never returned.</summary>
+public sealed record StoredImapPassword(string Password, DateTime SavedAtUtc);
+
+/// <summary>
+/// What a sign-in round trip carries in its <c>state</c> value. <see cref="CodeVerifier"/> is the
+/// PKCE verifier of a Microsoft sign-in (KF-43); Google sign-ins have none.
+/// </summary>
+public sealed record MailOAuthState(int AccountId, string ReturnUrl, string RedirectUri, string Nonce, string? CodeVerifier = null);
 
 /// <summary>
 /// Protects account sign-ins at rest and the OAuth <c>state</c> value in transit (KF-37), with
-/// ASP.NET Core Data Protection. The state expires after 15 minutes.
+/// ASP.NET Core Data Protection. The state expires after 15 minutes. IMAP passwords (KF-43) use
+/// their own purpose, so an OAuth sign-in can never be read back as a password or the reverse.
 /// </summary>
 public sealed class MailCredentialProtector
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private readonly IDataProtector _credentials;
+    private readonly IDataProtector _imapPasswords;
     private readonly ITimeLimitedDataProtector _state;
 
     public MailCredentialProtector(IDataProtectionProvider provider)
     {
         ArgumentNullException.ThrowIfNull(provider);
         _credentials = provider.CreateProtector("KanbanFlow.Mail.Credentials.v1");
+        _imapPasswords = provider.CreateProtector("KanbanFlow.Mail.ImapPasswords.v1");
         _state = provider.CreateProtector("KanbanFlow.Mail.OAuthState.v1").ToTimeLimitedDataProtector();
     }
 
@@ -39,6 +48,24 @@ public sealed class MailCredentialProtector
         try
         {
             return JsonSerializer.Deserialize<StoredMailCredential>(_credentials.Unprotect(protectedText), Json);
+        }
+        catch (Exception ex) when (ex is CryptographicException or JsonException)
+        {
+            return null;
+        }
+    }
+
+    public string ProtectImapPassword(StoredImapPassword password) =>
+        _imapPasswords.Protect(JsonSerializer.Serialize(password, Json));
+
+    /// <summary>The saved IMAP password, or null when it is missing, not an IMAP password, or can no longer be read.</summary>
+    public StoredImapPassword? UnprotectImapPassword(string? protectedText)
+    {
+        if (string.IsNullOrWhiteSpace(protectedText)) return null;
+        try
+        {
+            var stored = JsonSerializer.Deserialize<StoredImapPassword>(_imapPasswords.Unprotect(protectedText), Json);
+            return string.IsNullOrEmpty(stored?.Password) ? null : stored;
         }
         catch (Exception ex) when (ex is CryptographicException or JsonException)
         {

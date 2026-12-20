@@ -1,4 +1,4 @@
-// Mail schemas mirrored from the native /mcp tools/list contract (KF-37, KF-38, KF-40).
+// Mail schemas mirrored from the native /mcp tools/list contract (KF-37, KF-38, KF-40, KF-43).
 // Both transports execute MailMcpTools; regenerate after changing a tool's parameters.
 export const mailTools = [
   {
@@ -11,7 +11,7 @@ export const mailTools = [
   },
   {
     "name": "get_mail_account",
-    "description": "Get one mail account. connectGooglePath is the page a person opens in a browser to connect the account to Google; googleConfigured says whether this server has a Google client id and secret.",
+    "description": "Get one mail account. connectGooglePath and connectMicrosoftPath are the pages a person opens in a browser to connect the account to Google or to Microsoft 365; googleConfigured and microsoftConfigured say whether this server has that provider's client id and secret. An IMAP account's server settings are in account.imap; its password is never returned.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -138,7 +138,7 @@ export const mailTools = [
   },
   {
     "name": "disconnect_mail_account",
-    "description": "Forget a mail account's saved Google sign-in. Stored mail stays; sync stops until someone connects it again.",
+    "description": "Forget a mail account's saved sign-in: its Google or Microsoft sign-in, or its IMAP password (the IMAP server settings stay). Stored mail stays; sync stops until someone connects it again.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -370,8 +370,71 @@ export const mailTools = [
     }
   },
   {
+    "name": "set_mail_account_imap",
+    "description": "Save an IMAP account's server settings and its password or app password, and make it an IMAP account. Omitted values stay; host, port and useSsl default to the preset for the address's domain (Gmail, Yahoo Mail, AOL, iCloud, Proton Mail Bridge) and username to the address. The password is stored encrypted and never returned; omit it to keep the saved one. Then sync with sync_mail_account, which checks the sign-in.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "accountId": {
+          "description": "The mail account id (from list_mail_accounts).",
+          "type": "integer"
+        },
+        "host": {
+          "description": "The IMAP server, such as imap.example.com.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "port": {
+          "description": "The IMAP port: 993 with SSL, 143 without.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "default": null
+        },
+        "useSsl": {
+          "description": "TLS from the start of the connection (port 993). Without it the connection must upgrade with STARTTLS, except to a server on this machine.",
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "default": null
+        },
+        "username": {
+          "description": "The IMAP username; default the mailbox address.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "password": {
+          "description": "The password or app password. Omit to keep the saved one.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "actor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "accountId"
+      ]
+    }
+  },
+  {
     "name": "sync_mail_account",
-    "description": "Sync a connected Gmail account now. It only reads the mailbox: the first sync lists all mail, later syncs read Gmail's history. Returns how many emails were downloaded. Fails when a sync of the account is already running.",
+    "description": "Sync a connected Gmail, Microsoft 365 or IMAP account now. It only reads the mailbox: the first sync lists all mail (Gmail) or the Inbox and Sent folders (Microsoft 365, IMAP); later syncs read only what changed. Returns how many emails were downloaded. Fails when a sync of the account is already running.",
     "inputSchema": {
       "type": "object",
       "properties": {

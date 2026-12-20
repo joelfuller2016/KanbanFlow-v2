@@ -4,9 +4,11 @@
 @inject IMailSyncService MailSync
 @inject IMailImportService MailImport
 @inject GoogleMailOptions GoogleOptions
+@inject MicrosoftMailOptions MicrosoftOptions
+@inject ImapConnectionService ImapConnect
 @inject NavigationManager Navigation
 
-@* KF-37: the project's email accounts — connect, filter, sync and import. *@
+@* KF-37, KF-43: the project's email accounts (Gmail, Microsoft 365, IMAP, files): connect, filter, sync and import. *@
 <div class="card border bg-light-subtle mb-3" data-testid="project-mail-settings">
     <div class="card-header py-2 d-flex align-items-center justify-content-between">
         <span class="small fw-semibold">Email accounts</span>
@@ -104,6 +106,59 @@
                                 </div>
                             </div>
                         }
+                        else if (imapEditingId == binding.Id)
+                        {
+                            <div class="row g-2 mt-1" data-testid="project-mail-imap-form">
+                                <div class="col-12 col-md-4">
+                                    <label class="form-label small text-muted mb-1" for="mail-imap-preset-@binding.Id">Mail provider</label>
+                                    <select id="mail-imap-preset-@binding.Id" class="form-select form-select-sm" data-testid="project-mail-imap-preset"
+                                            @bind="imapPreset" @bind:after="ApplyImapPreset">
+                                        <option value="">Other mail server</option>
+                                        @foreach (var preset in ImapProviderPreset.Defaults)
+                                        {
+                                            <option value="@preset.Name">@preset.Name</option>
+                                        }
+                                    </select>
+                                </div>
+                                <div class="col-12 col-md-5">
+                                    <label class="form-label small text-muted mb-1" for="mail-imap-host-@binding.Id">IMAP server</label>
+                                    <input id="mail-imap-host-@binding.Id" class="form-control form-control-sm" data-testid="project-mail-imap-host"
+                                           @bind="imapHost" placeholder="imap.example.com" autocomplete="off" spellcheck="false" />
+                                </div>
+                                <div class="col-6 col-md-3">
+                                    <label class="form-label small text-muted mb-1" for="mail-imap-port-@binding.Id">Port</label>
+                                    <input id="mail-imap-port-@binding.Id" type="number" min="1" max="65535" class="form-control form-control-sm"
+                                           data-testid="project-mail-imap-port" @bind="imapPort" />
+                                </div>
+                                <div class="col-12 col-md-5">
+                                    <label class="form-label small text-muted mb-1" for="mail-imap-username-@binding.Id">Username</label>
+                                    <input id="mail-imap-username-@binding.Id" class="form-control form-control-sm" data-testid="project-mail-imap-username"
+                                           @bind="imapUsername" autocomplete="off" spellcheck="false" />
+                                </div>
+                                <div class="col-12 col-md-5">
+                                    <label class="form-label small text-muted mb-1" for="mail-imap-password-@binding.Id">Password or app password</label>
+                                    <input id="mail-imap-password-@binding.Id" type="password" class="form-control form-control-sm" data-testid="project-mail-imap-password"
+                                           @bind="imapPassword" autocomplete="new-password"
+                                           placeholder="@(account.Connected ? "Saved; leave blank to keep it" : "")" />
+                                </div>
+                                <div class="col-6 col-md-2 d-flex align-items-end">
+                                    <div class="form-check form-switch small mb-1">
+                                        <input id="mail-imap-ssl-@binding.Id" class="form-check-input" type="checkbox" data-testid="project-mail-imap-ssl"
+                                               @bind="imapUseSsl" @bind:after="OnImapSslChanged" />
+                                        <label class="form-check-label" for="mail-imap-ssl-@binding.Id">SSL</label>
+                                    </div>
+                                </div>
+                                <div class="col-12 small text-muted">
+                                    The password is stored encrypted on this server and never shown again. Sync opens Inbox and Sent read-only,
+                                    so nothing is marked read or moved. For Outlook.com and Microsoft 365 mailboxes, use Microsoft 365 instead.
+                                </div>
+                                <div class="col-12 d-flex gap-2">
+                                    <button type="button" class="btn btn-sm btn-primary" data-testid="project-mail-imap-save" disabled="@busy"
+                                            @onclick="() => SaveImapAsync(binding)">Save</button>
+                                    <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="CancelImapEdit">Cancel</button>
+                                </div>
+                            </div>
+                        }
                         else
                         {
                             <div class="d-flex flex-wrap gap-2 mt-2">
@@ -121,17 +176,57 @@
                                         </span>
                                     }
                                 }
-                                @if (account.Provider == nameof(MailProvider.Gmail) && account.Connected)
+                                @if (account.Provider == nameof(MailProvider.Microsoft365) && !account.Connected)
+                                {
+                                    @if (MicrosoftOptions.IsConfigured)
+                                    {
+                                        <a class="btn btn-sm btn-outline-primary" data-testid="project-mail-connect-microsoft"
+                                           href="@ConnectMicrosoftUrl(account.Id)">Connect Microsoft</a>
+                                    }
+                                    else
+                                    {
+                                        <span class="small text-muted" data-testid="project-mail-microsoft-not-configured">
+                                            Microsoft sign-in is not set up on this server (@MicrosoftMailOptions.ClientIdVariable and @MicrosoftMailOptions.ClientSecretVariable).
+                                        </span>
+                                    }
+                                }
+                                @if (account.Provider == nameof(MailProvider.Imap))
+                                {
+                                    <button type="button" class="btn btn-sm btn-outline-primary" data-testid="project-mail-imap-edit"
+                                            @onclick="() => StartImapEdit(binding)">@(account.Connected ? "IMAP settings" : "Connect IMAP")</button>
+                                }
+                                @if (account.Provider == nameof(MailProvider.ImportOnly))
+                                {
+                                    @* An import-only account can start syncing through a provider; the mail imported from files stays. *@
+                                    @if (GoogleOptions.IsConfigured)
+                                    {
+                                        <a class="btn btn-sm btn-outline-secondary" data-testid="project-mail-connect-google"
+                                           href="@ConnectUrl(account.Id)">Connect Google</a>
+                                    }
+                                    @if (MicrosoftOptions.IsConfigured)
+                                    {
+                                        <a class="btn btn-sm btn-outline-secondary" data-testid="project-mail-connect-microsoft"
+                                           href="@ConnectMicrosoftUrl(account.Id)">Connect Microsoft</a>
+                                    }
+                                    <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="project-mail-imap-edit"
+                                            @onclick="() => StartImapEdit(binding)">Connect IMAP</button>
+                                }
+                                @if (account.Provider != nameof(MailProvider.ImportOnly) && account.Connected)
                                 {
                                     <button type="button" class="btn btn-sm btn-outline-primary" data-testid="project-mail-sync-now"
                                             disabled="@(busy || MailSync.IsRunning(account.Id))" @onclick="() => SyncNowAsync(account)">
                                         @(syncingId == account.Id ? "Syncing..." : "Sync now")
                                     </button>
-                                    @* A saved sign-in Google later refuses ("Reconnect it in Project Settings") is replaced here. *@
-                                    @if (GoogleOptions.IsConfigured)
+                                    @* A saved sign-in the provider later refuses ("Reconnect it in Project Settings") is replaced here. *@
+                                    @if (account.Provider == nameof(MailProvider.Gmail) && GoogleOptions.IsConfigured)
                                     {
                                         <a class="btn btn-sm btn-outline-secondary" data-testid="project-mail-reconnect-google"
                                            href="@ConnectUrl(account.Id)">Reconnect Google</a>
+                                    }
+                                    else if (account.Provider == nameof(MailProvider.Microsoft365) && MicrosoftOptions.IsConfigured)
+                                    {
+                                        <a class="btn btn-sm btn-outline-secondary" data-testid="project-mail-reconnect-microsoft"
+                                           href="@ConnectMicrosoftUrl(account.Id)">Reconnect Microsoft</a>
                                     }
                                 }
                                 <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="project-mail-edit" @onclick="() => StartEdit(binding)">Filters</button>
@@ -168,6 +263,8 @@
                     <label class="form-label small text-muted mb-1" for="mail-add-provider">Provider</label>
                     <select id="mail-add-provider" class="form-select form-select-sm" data-testid="project-mail-add-provider" @bind="addProvider">
                         <option value="@nameof(MailProvider.Gmail)">Gmail or Google Workspace</option>
+                        <option value="@nameof(MailProvider.Microsoft365)">Microsoft 365 or Outlook.com</option>
+                        <option value="@nameof(MailProvider.Imap)">Other mail server (IMAP)</option>
                         <option value="@nameof(MailProvider.ImportOnly)">Import only (.eml or .mbox files)</option>
                     </select>
                 </div>
@@ -240,6 +337,14 @@
     private int? removingId;
     private int? syncingId;
 
+    private int? imapEditingId;
+    private string imapPreset = "";
+    private string? imapHost;
+    private int? imapPort;
+    private bool imapUseSsl = true;
+    private string? imapUsername;
+    private string? imapPassword;
+
     private string? editLabels;
     private DateTime? editStartDate;
     private string? editParticipants;
@@ -286,15 +391,19 @@
         var query = new Uri(Navigation.Uri).Query;
         var values = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(query);
         if (values.TryGetValue("mail", out var mail) && mail == "connected")
-            Show("Google account connected. Select Sync now to download its mail.", false);
+            Show("Email account connected. Select Sync now to download its mail.", false);
         else if (values.TryGetValue("mailError", out var error))
-            Show($"Google sign-in did not finish: {error}", true);
+            Show($"Sign-in did not finish: {error}", true);
     }
 
-    private string ConnectUrl(int accountId)
+    private string ConnectUrl(int accountId) => SignInUrl(accountId, "google");
+
+    private string ConnectMicrosoftUrl(int accountId) => SignInUrl(accountId, "microsoft");
+
+    private string SignInUrl(int accountId, string provider)
     {
         var returnPath = "/" + Navigation.ToBaseRelativePath(Navigation.Uri).Split('?')[0];
-        return $"/api/mail/accounts/{accountId}/connect/google?returnUrl={Uri.EscapeDataString(returnPath)}";
+        return $"/api/mail/accounts/{accountId}/connect/{provider}?returnUrl={Uri.EscapeDataString(returnPath)}";
     }
 
     private async Task AddAsync()
@@ -304,10 +413,60 @@
             var added = await MailAccounts.AddBindingAsync(ProjectId, new MailBindingInput(
                 Address: addAddress, Provider: addProvider, OwnAddresses: addOwnAddresses, Labels: addLabels,
                 StartDate: addStartDate, ParticipantFilter: addParticipants, AllMailBelongsToProject: addAllMail), "User");
-            Show($"{added.Account.Address} added to this project.", false);
+            var imapPending = !added.Account.Connected && (added.Account.Provider == nameof(MailProvider.Imap)
+                || (added.Account.Provider == nameof(MailProvider.ImportOnly) && addProvider == nameof(MailProvider.Imap)));
+            Show(AddedMessage(added, addProvider), false);
+            if (imapPending) StartImapEdit(added);
             addAddress = addOwnAddresses = addLabels = addParticipants = null;
             addStartDate = null;
             addAllMail = false;
+        });
+    }
+
+    private void StartImapEdit(ProjectMailBindingView binding)
+    {
+        imapEditingId = binding.Id;
+        editingId = null;
+        removingId = null;
+        var account = binding.Account;
+        var preset = ImapProviderPreset.ForAddress(account.Address);
+        imapHost = account.Imap?.Host ?? preset?.Host;
+        imapUseSsl = account.Imap?.UseSsl ?? preset?.UseSsl ?? true;
+        imapPort = account.Imap?.Port ?? preset?.Port ?? ImapConnectionSettings.DefaultPort(imapUseSsl);
+        imapUsername = account.Imap?.Username ?? account.Address;
+        imapPassword = null;
+        imapPreset = ImapProviderPreset.Defaults.FirstOrDefault(p => p.Host == imapHost && p.Port == imapPort)?.Name ?? "";
+    }
+
+    private void ApplyImapPreset()
+    {
+        if (ImapProviderPreset.Defaults.FirstOrDefault(p => p.Name == imapPreset) is not { } preset) return;
+        imapHost = preset.Host;
+        imapPort = preset.Port;
+        imapUseSsl = preset.UseSsl;
+    }
+
+    /// <summary>Moves the port to the usual one for the new SSL setting, unless someone typed another.</summary>
+    private void OnImapSslChanged()
+    {
+        if (imapPort is null || imapPort == ImapConnectionSettings.DefaultPort(!imapUseSsl))
+            imapPort = ImapConnectionSettings.DefaultPort(imapUseSsl);
+    }
+
+    private void CancelImapEdit()
+    {
+        imapEditingId = null;
+        imapPassword = null;
+    }
+
+    private async Task SaveImapAsync(ProjectMailBindingView binding)
+    {
+        await RunAsync(async () =>
+        {
+            await ImapConnect.SaveAsync(binding.Account.Id, new ImapSettingsInput(imapHost, imapPort, imapUseSsl, imapUsername, imapPassword), "User");
+            imapEditingId = null;
+            imapPassword = null;
+            Show($"IMAP settings saved for {binding.Account.Address}. Select Sync now to check the sign-in and download its mail.", false);
         });
     }
 
@@ -315,6 +474,7 @@
     {
         editingId = binding.Id;
         removingId = null;
+        CancelImapEdit();
         editLabels = string.Join(", ", binding.Labels);
         editStartDate = binding.StartDate;
         editParticipants = string.Join(", ", binding.ParticipantFilter);
@@ -430,6 +590,25 @@
     {
         notice = text;
         noticeIsError = isError;
+    }
+
+    /// <summary>
+    /// What adding an account says. An address that is already an account keeps that account's provider, and the form
+    /// says so instead of dropping the choice silently; an import-only account can still connect the chosen provider.
+    /// </summary>
+    private static string AddedMessage(ProjectMailBindingView added, string chosenProvider)
+    {
+        var account = added.Account;
+        var text = $"{account.Address} added to this project.";
+        if (string.Equals(account.Provider, chosenProvider, StringComparison.Ordinal))
+            return account.Provider == nameof(MailProvider.Imap) && !account.Connected ? text + " Enter its IMAP settings below." : text;
+
+        text += $" It is already a {ProviderLabel(account.Provider)} account, so it keeps that provider.";
+        if (account.Provider != nameof(MailProvider.ImportOnly) || chosenProvider == nameof(MailProvider.ImportOnly))
+            return text;
+        return text + (chosenProvider == nameof(MailProvider.Imap)
+            ? " Enter its IMAP settings below to read it over IMAP."
+            : $" Use {(chosenProvider == nameof(MailProvider.Gmail) ? "Connect Google" : "Connect Microsoft")} on it below to read it through {ProviderLabel(chosenProvider)}.");
     }
 
     private static string ProviderLabel(string provider) => provider switch

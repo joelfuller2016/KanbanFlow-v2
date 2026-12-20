@@ -458,7 +458,7 @@
                     </div>
 
                     <div class="comms-sources small mt-2" data-testid="comms-sources">
-                        @foreach (var source in selected.Sources.Where(s => s.WebLink is not null))
+                        @foreach (var source in selected.Sources.Where(s => s.WebLink is not null).DistinctBy(s => s.AccountId))
                         {
                             <a class="me-2" href="@source.WebLink" target="_blank" rel="noopener noreferrer">Open in @(source.WebLink!.Contains("mail.google.com") ? "Gmail" : "the mailbox") (@source.AccountAddress)</a>
                         }

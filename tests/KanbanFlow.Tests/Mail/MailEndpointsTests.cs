@@ -55,7 +55,8 @@ public sealed class MailEndpointsTests
         public WebApplication App { get; }
         public HttpClient Client { get; }
 
-        public static async Task<Server> StartAsync(GoogleMailOptions? google = null)
+        public static async Task<Server> StartAsync(GoogleMailOptions? google = null, MicrosoftMailOptions? microsoft = null,
+            Action<IServiceCollection>? replace = null)
         {
             var db = new SqliteFileTestFactory();
             var root = Path.Combine(Path.GetTempPath(), "kf-mail-endpoints", Guid.NewGuid().ToString("N"));
@@ -66,10 +67,13 @@ public sealed class MailEndpointsTests
             builder.Services.AddDbContextFactory<AppDbContext>(options => options.UseSqlite(db.ConnectionString));
             builder.Services.AddSingleton(TimeProvider.System);
             builder.Services.AddHttpClient();
+            // The production registrations, so a missing service fails here as it would in the app.
             builder.Services.AddMailServices(new MailStorage(root), new MailCredentialProtector(new EphemeralDataProtectionProvider()),
-                google ?? new GoogleMailOptions(null, null, null), MailSyncOptions.Default with { BackgroundEnabled = false });
+                google ?? new GoogleMailOptions(null, null, null), microsoft ?? new MicrosoftMailOptions(null, null, MicrosoftMailOptions.DefaultTenant, null),
+                MailSyncOptions.Default with { BackgroundEnabled = false });
             builder.Services.AddSingleton(Llm);
             builder.Services.AddSingleton<ILlmClient>(Llm);
+            replace?.Invoke(builder.Services);
             var app = builder.Build();
             app.MapMailEndpoints();
             await app.StartAsync();
@@ -361,6 +365,112 @@ public sealed class MailEndpointsTests
         await MailMcpTools.RemoveProjectMailLink(links, project, rejection.Id);
         await Assert.ThrowsAsync<McpException>(() => MailMcpTools.RemoveProjectMailLink(links, project, rejection.Id));
         await Assert.ThrowsAsync<McpException>(() => MailMcpTools.ListTaskMail(kit.Queries, 9999));
+    }
+
+    [Fact]
+    public async Task MicrosoftConnect_RedirectsToTheIdentityPlatformAndTheCallbackReportsTheResult()
+    {
+        await using var server = await Server.StartAsync(microsoft: new MicrosoftMailOptions("client-id-ms", "secret", "organizations", null));
+        var project = await server.ProjectAsync();
+        using var created = await server.Client.PostAsJsonAsync($"/api/projects/{project}/mail/accounts", new { address = Me, provider = "Microsoft365" });
+        var accountId = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("account").GetProperty("id").GetInt32();
+
+        using var connect = await server.Client.GetAsync($"/api/mail/accounts/{accountId}/connect/microsoft?returnUrl=/project/{project}");
+
+        Assert.Equal(HttpStatusCode.Redirect, connect.StatusCode);
+        var location = connect.Headers.Location!;
+        Assert.Equal("login.microsoftonline.com", location.Host);
+        Assert.Equal("/organizations/oauth2/v2.0/authorize", location.AbsolutePath);
+        var query = System.Web.HttpUtility.ParseQueryString(location.Query);
+        // The test server listens on 127.0.0.1 over HTTP, which Microsoft accepts as a loopback redirect.
+        Assert.Equal(server.App.Urls.Single() + MicrosoftConnectionService.CallbackPath, query["redirect_uri"]);
+        Assert.Contains(MicrosoftMailOptions.MailReadScope, query["scope"]!.Split(' '));
+
+        using var denied = await server.Client.GetAsync($"{MicrosoftConnectionService.CallbackPath}?error=access_denied"
+            + $"&error_description={Uri.EscapeDataString("AADSTS65004: User declined to consent.\r\nTrace ID: 1")}&state={Uri.EscapeDataString(query["state"]!)}");
+        Assert.Equal(HttpStatusCode.Redirect, denied.StatusCode);
+        var back = System.Web.HttpUtility.ParseQueryString(new Uri(new Uri("http://x"), denied.Headers.Location!).Query);
+        Assert.Equal("access_denied (AADSTS65004: User declined to consent.)", back["mailError"]);
+        Assert.StartsWith($"/project/{project}?", denied.Headers.Location!.OriginalString);
+
+        using var forged = await server.Client.GetAsync($"{MicrosoftConnectionService.CallbackPath}?code=x&state=forged");
+        Assert.Equal(HttpStatusCode.BadRequest, forged.StatusCode);
+
+        var detail = await MailMcpTools.GetMailAccount(server.App.Services.CreateScope().ServiceProvider.GetRequiredService<IMailAccountService>(),
+            new GoogleMailOptions(null, null, null), new MicrosoftMailOptions("client-id-ms", "secret", "organizations", null), accountId);
+        Assert.True(detail.MicrosoftConfigured);
+        Assert.Equal($"/api/mail/accounts/{accountId}/connect/microsoft", detail.ConnectMicrosoftPath);
+    }
+
+    [Fact]
+    public async Task MicrosoftConnect_WithoutSettingsOrOverPlainHttpSaysWhatToSet()
+    {
+        await using (var unconfigured = await Server.StartAsync())
+        {
+            var project = await unconfigured.ProjectAsync();
+            using var created = await unconfigured.Client.PostAsJsonAsync($"/api/projects/{project}/mail/accounts", new { address = Me, provider = "Microsoft365" });
+            var accountId = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("account").GetProperty("id").GetInt32();
+            using var connect = await unconfigured.Client.GetAsync($"/api/mail/accounts/{accountId}/connect/microsoft");
+            Assert.Equal(HttpStatusCode.Conflict, connect.StatusCode);
+            Assert.Contains(MicrosoftMailOptions.ClientIdVariable, await connect.Content.ReadAsStringAsync());
+            var settings = await unconfigured.Client.GetFromJsonAsync<JsonElement>("/api/mail/settings");
+            Assert.False(settings.GetProperty("microsoftConfigured").GetBoolean());
+            Assert.Equal("common", settings.GetProperty("microsoftTenant").GetString());
+            Assert.Contains(settings.GetProperty("imapPresets").EnumerateArray(), p => p.GetProperty("host").GetString() == "imap.gmail.com");
+        }
+
+        await using var plain = await Server.StartAsync(microsoft: new MicrosoftMailOptions("client-id-ms", "secret", "common", "http://kanban.example.test"));
+        var plainProject = await plain.ProjectAsync();
+        using var plainCreated = await plain.Client.PostAsJsonAsync($"/api/projects/{plainProject}/mail/accounts", new { address = Me, provider = "Microsoft365" });
+        var plainAccount = (await plainCreated.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("account").GetProperty("id").GetInt32();
+        using var refused = await plain.Client.GetAsync($"/api/mail/accounts/{plainAccount}/connect/microsoft");
+        Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
+        Assert.Contains("HTTPS", (await refused.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("message").GetString());
+    }
+
+    [Fact]
+    public async Task ImapSettings_AreSavedOverRestWithoutEverReturningThePassword()
+    {
+        await using var server = await Server.StartAsync();
+        var project = await server.ProjectAsync();
+        using var created = await server.Client.PostAsJsonAsync($"/api/projects/{project}/mail/accounts",
+            // Gmail usernames cannot hold "_" or "-", so this address cannot be anyone's real mailbox.
+            new { address = "kf_sample-user@gmail.com", provider = "Imap", allMailBelongsToProject = true });
+        var accountId = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("account").GetProperty("id").GetInt32();
+
+        using var missing = await server.Client.PutAsJsonAsync($"/api/mail/accounts/{accountId}/imap", new { host = "imap.gmail.com" });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, missing.StatusCode);
+        using var saved = await server.Client.PutAsJsonAsync($"/api/mail/accounts/{accountId}/imap",
+            new { password = "app-password-1", actor = "Alex Rivera" });
+        var body = await saved.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+        Assert.DoesNotContain("app-password-1", body);
+        var view = JsonSerializer.Deserialize<JsonElement>(body);
+        Assert.Equal("Imap", view.GetProperty("provider").GetString());
+        Assert.True(view.GetProperty("connected").GetBoolean());
+        Assert.Equal("imap.gmail.com", view.GetProperty("imap").GetProperty("host").GetString());
+        Assert.Equal(993, view.GetProperty("imap").GetProperty("port").GetInt32());
+        Assert.False(view.GetProperty("imap").TryGetProperty("password", out _));
+        Assert.DoesNotContain("app-password-1", await server.Client.GetStringAsync("/api/mail/accounts"));
+        Assert.DoesNotContain("app-password-1", await server.Client.GetStringAsync($"/api/projects/{project}/mail/accounts"));
+        Assert.Equal(HttpStatusCode.NotFound, (await server.Client.PutAsJsonAsync("/api/mail/accounts/999/imap", new { password = "x" })).StatusCode);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await server.Client.PutAsJsonAsync($"/api/mail/accounts/{accountId}/imap",
+            new { host = "imap.example.org", port = 0 })).StatusCode);
+
+        // The server is unreachable from the test, so the sync fails with the reason and keeps nothing half done.
+        using var unreachable = await server.Client.PutAsJsonAsync($"/api/mail/accounts/{accountId}/imap", new { host = "127.0.0.1", port = 1, useSsl = false });
+        Assert.Equal(HttpStatusCode.OK, unreachable.StatusCode);
+        var sync = await (await server.Client.PostAsync($"/api/mail/accounts/{accountId}/sync", null)).Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("failed", sync.GetProperty("status").GetString());
+        Assert.Contains("127.0.0.1:1", sync.GetProperty("error").GetString());
+
+        var mcp = await MailMcpTools.SetMailAccountImap(server.App.Services.CreateScope().ServiceProvider.GetRequiredService<ImapConnectionService>(),
+            accountId, username: "pat", password: "app-password-2");
+        Assert.Equal("pat", mcp.Imap!.Username);
+        Assert.Equal("127.0.0.1", mcp.Imap.Host);
+        await Assert.ThrowsAsync<McpException>(() => MailMcpTools.SetMailAccountImap(
+            server.App.Services.CreateScope().ServiceProvider.GetRequiredService<ImapConnectionService>(), accountId + 50, password: "x"));
     }
 
     [Fact]

@@ -8,10 +8,11 @@ using ModelContextProtocol.Server;
 namespace KanbanFlow.Mcp;
 
 /// <summary>
-/// Native MCP tools for project mail (KF-37). They call the same services as the REST endpoints in
-/// <see cref="MailEndpoints"/>; the stdio wrapper forwards the same tool names here
-/// (<c>scripts/mail-tools.mjs</c>). Connecting a Gmail account is a browser sign-in, so it stays in
-/// the UI: <c>get_mail_account</c> returns the path a person opens.
+/// Native MCP tools for project mail (KF-37, KF-43). They call the same services as the REST endpoints
+/// in <see cref="MailEndpoints"/>; the stdio wrapper forwards the same tool names here
+/// (<c>scripts/mail-tools.mjs</c>). Connecting a Gmail or Microsoft 365 account is a browser sign-in,
+/// so it stays in the UI: <c>get_mail_account</c> returns the paths a person opens. IMAP settings and
+/// passwords are saved with <c>set_mail_account_imap</c>.
 /// </summary>
 [McpServerToolType]
 public static class MailMcpTools
@@ -21,7 +22,8 @@ public static class MailMcpTools
     /// <summary>Largest original source returned inline by <see cref="GetMailMessageSource"/>.</summary>
     public const int MaxInlineSourceBytes = 5 * 1024 * 1024;
 
-    public sealed record MailAccountDetail(MailAccountView Account, bool GoogleConfigured, string ConnectGooglePath);
+    public sealed record MailAccountDetail(MailAccountView Account, bool GoogleConfigured, string ConnectGooglePath, bool MicrosoftConfigured,
+        string ConnectMicrosoftPath);
 
     [McpServerTool(Name = "list_mail_accounts")]
     [Description("List every mail account KanbanFlow reads, with its provider, connection state, last sync result, message count and the projects it is bound to. Bind one to a project with add_project_mail_account.")]
@@ -29,11 +31,11 @@ public static class MailMcpTools
         Run(() => accounts.ListAccountsAsync(cancellationToken));
 
     [McpServerTool(Name = "get_mail_account")]
-    [Description("Get one mail account. connectGooglePath is the page a person opens in a browser to connect the account to Google; googleConfigured says whether this server has a Google client id and secret.")]
-    public static Task<MailAccountDetail> GetMailAccount(IMailAccountService accounts, GoogleMailOptions google,
+    [Description("Get one mail account. connectGooglePath and connectMicrosoftPath are the pages a person opens in a browser to connect the account to Google or to Microsoft 365; googleConfigured and microsoftConfigured say whether this server has that provider's client id and secret. An IMAP account's server settings are in account.imap; its password is never returned.")]
+    public static Task<MailAccountDetail> GetMailAccount(IMailAccountService accounts, GoogleMailOptions google, MicrosoftMailOptions microsoft,
         [Description("The mail account id (from list_mail_accounts).")] int accountId, CancellationToken cancellationToken = default) =>
         Run(async () => new MailAccountDetail(await accounts.GetAccountAsync(accountId, cancellationToken), google.IsConfigured,
-            $"/api/mail/accounts/{accountId}/connect/google"));
+            $"/api/mail/accounts/{accountId}/connect/google", microsoft.IsConfigured, $"/api/mail/accounts/{accountId}/connect/microsoft"));
 
     [McpServerTool(Name = "create_mail_account")]
     [Description("Create a mail account without binding it to a project. provider is Gmail (default), ImportOnly, Microsoft365 or Imap. ownAddresses lists the owner's other addresses (aliases), which count as sent mail.")]
@@ -58,7 +60,7 @@ public static class MailMcpTools
         Run(() => accounts.DeleteAccountAsync(accountId, Actor(actor), cancellationToken));
 
     [McpServerTool(Name = "disconnect_mail_account")]
-    [Description("Forget a mail account's saved Google sign-in. Stored mail stays; sync stops until someone connects it again.")]
+    [Description("Forget a mail account's saved sign-in: its Google or Microsoft sign-in, or its IMAP password (the IMAP server settings stay). Stored mail stays; sync stops until someone connects it again.")]
     public static Task<MailAccountView> DisconnectMailAccount(IMailAccountService accounts, int accountId, string? actor = null,
         CancellationToken cancellationToken = default) =>
         Run(() => accounts.DisconnectAsync(accountId, Actor(actor), cancellationToken));
@@ -106,8 +108,20 @@ public static class MailMcpTools
             return $"Binding {bindingId} removed from project {projectId}.";
         });
 
+    [McpServerTool(Name = "set_mail_account_imap")]
+    [Description("Save an IMAP account's server settings and its password or app password, and make it an IMAP account. Omitted values stay; host, port and useSsl default to the preset for the address's domain (Gmail, Yahoo Mail, AOL, iCloud, Proton Mail Bridge) and username to the address. The password is stored encrypted and never returned; omit it to keep the saved one. Then sync with sync_mail_account, which checks the sign-in.")]
+    public static Task<MailAccountView> SetMailAccountImap(ImapConnectionService imap,
+        [Description("The mail account id (from list_mail_accounts).")] int accountId,
+        [Description("The IMAP server, such as imap.example.com.")] string? host = null,
+        [Description("The IMAP port: 993 with SSL, 143 without.")] int? port = null,
+        [Description("TLS from the start of the connection (port 993). Without it the connection must upgrade with STARTTLS, except to a server on this machine.")] bool? useSsl = null,
+        [Description("The IMAP username; default the mailbox address.")] string? username = null,
+        [Description("The password or app password. Omit to keep the saved one.")] string? password = null,
+        string? actor = null, CancellationToken cancellationToken = default) =>
+        Run(() => imap.SaveAsync(accountId, new ImapSettingsInput(host, port, useSsl, username, password), Actor(actor), cancellationToken));
+
     [McpServerTool(Name = "sync_mail_account")]
-    [Description("Sync a connected Gmail account now. It only reads the mailbox: the first sync lists all mail, later syncs read Gmail's history. Returns how many emails were downloaded. Fails when a sync of the account is already running.")]
+    [Description("Sync a connected Gmail, Microsoft 365 or IMAP account now. It only reads the mailbox: the first sync lists all mail (Gmail) or the Inbox and Sent folders (Microsoft 365, IMAP); later syncs read only what changed. Returns how many emails were downloaded. Fails when a sync of the account is already running.")]
     public static Task<MailSyncResult> SyncMailAccount(IMailSyncService sync, int accountId, CancellationToken cancellationToken = default) =>
         Run(() => sync.SyncAccountAsync(accountId, cancellationToken));
 
