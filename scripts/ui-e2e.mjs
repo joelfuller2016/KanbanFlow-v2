@@ -24,6 +24,7 @@ import { verifyHomeCompanyCards } from "./home-company-cards.browser.mjs";
 import { verifyOrganizationsPage } from "./organizations-page.browser.mjs";
 import { verifyTaskAssignmentAndActiveWork } from "./task-assignments-active-work.browser.mjs";
 import { verifyProjectMailSettings } from "./project-mail-settings.browser.mjs";
+import { verifyProjectCommunicationView } from "./project-communication-view.browser.mjs";
 import { verifySystemMapNavigationAndLinking } from "./system-map-nav.browser.mjs";
 import { verifyTextAttributesAndCardHeadings } from "./text-attributes-card-headings.browser.mjs";
 import { spawn, spawnSync, execSync } from "node:child_process";
@@ -1416,6 +1417,8 @@ async function main() {
       () => verifyTaskAssignmentAndActiveWork(page, api, clickUntil, nativeMcpTool));
     await test("Project Settings email accounts: add, import .eml files, filter and remove (KF-37)",
       () => verifyProjectMailSettings(page, api, clickUntil));
+    await test("Communication view: All mail and Project lists, conversation timeline, task links, project timeline and rejection (KF-38)",
+      () => verifyProjectCommunicationView(page, api));
     await test("Left-nav System Map integration, task-to-node linking, card jump badge, and embed postMessage (KF-36)",
       () => verifySystemMapNavigationAndLinking(page, api, clickUntil));
     await test("Task readiness policy, effort/impact/plan-criteria linkage, drift, DoR gate, export, and axe WCAG 2 A/AA (KF-34)",

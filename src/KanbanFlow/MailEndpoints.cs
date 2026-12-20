@@ -11,6 +11,9 @@ public record MailBindingCreateDto(int? MailAccountId, string? Address, string? 
 public record MailBindingUpdateDto(string? Labels, DateTime? StartDate, bool? ClearStartDate, string? ParticipantFilter,
     bool? AllMailBelongsToProject, bool? SyncEnabled, string? Actor);
 public record MailActorDto(string? Actor);
+public record MailLinkDto(int? MessageId, int? ConversationId, int? TaskId, int? FeatureId, string? State, string? Source, double? Confidence,
+    string? Evidence, string? Actor);
+public record MailRejectDto(int? MessageId, int? ConversationId, string? Actor);
 
 /// <summary>REST surface for mail accounts, project bindings, sync, import and reading mail (KF-37).</summary>
 public static class MailEndpoints
@@ -150,15 +153,47 @@ public static class MailEndpoints
 
         // ── Reading mail ─────────────────────────────────────────────────
         app.MapGet("/api/projects/{projectId:int}/mail/messages", (int projectId, int? limit, string? cursor, int? conversationId, string? kind,
-            string? direction, int? accountId, string? q, DateTime? from, DateTime? to, IMailQueryService mail, CancellationToken ct) =>
+            string? direction, int? accountId, string? q, DateTime? from, DateTime? to, string? scope, string? linkState, string? participant,
+            bool? waitingOnReply, bool? hasAttachments, int? taskId, IMailQueryService mail, CancellationToken ct) =>
             Run(async () => Results.Ok(await mail.ListProjectMessagesAsync(projectId,
-                new MailMessageQuery(limit, cursor, conversationId, kind, direction, accountId, q, from, to), ct))));
+                new MailMessageQuery(limit, cursor, conversationId, kind, direction, accountId, q, from, to, scope, linkState, participant,
+                    waitingOnReply, hasAttachments, taskId), ct))));
 
-        app.MapGet("/api/projects/{projectId:int}/mail/conversations", (int projectId, int? limit, string? cursor, IMailQueryService mail,
-            CancellationToken ct) => Run(async () => Results.Ok(await mail.ListProjectConversationsAsync(projectId, limit, cursor, ct))));
+        app.MapGet("/api/projects/{projectId:int}/mail/conversations", (int projectId, int? limit, string? cursor, string? scope, IMailQueryService mail,
+            CancellationToken ct) => Run(async () => Results.Ok(await mail.ListProjectConversationsAsync(projectId, limit, cursor, ct, scope))));
 
-        app.MapGet("/api/mail/messages/{id:int}", (int id, IMailQueryService mail, CancellationToken ct) =>
-            Run(async () => Results.Ok(await mail.GetMessageAsync(id, ct))));
+        app.MapGet("/api/projects/{projectId:int}/mail/timeline", (int projectId, string? scope, int? limit, IMailQueryService mail,
+            CancellationToken ct) => Run(async () => Results.Ok(await mail.GetProjectTimelineAsync(projectId, scope, limit, ct))));
+
+        app.MapGet("/api/projects/{projectId:int}/mail/participants", (int projectId, string? scope, int? limit, IMailQueryService mail,
+            CancellationToken ct) => Run(async () => Results.Ok((await mail.ListProjectParticipantsAsync(projectId, scope, limit ?? 50, ct))
+                .Select(p => new { p.Participant.Name, p.Participant.Address, p.Count }))));
+
+        app.MapGet("/api/mail/messages/{id:int}", (int id, int? projectId, IMailQueryService mail, CancellationToken ct) =>
+            Run(async () => Results.Ok(await mail.GetMessageAsync(id, ct, projectId))));
+
+        app.MapGet("/api/tasks/{taskId:int}/mail", (int taskId, int? limit, string? cursor, IMailQueryService mail, CancellationToken ct) =>
+            Run(async () => Results.Ok(await mail.ListTaskMessagesAsync(taskId, limit, cursor, ct))));
+
+        // ── Links (KF-38) ────────────────────────────────────────────────
+        app.MapGet("/api/projects/{projectId:int}/mail/links", (int projectId, int? messageId, int? conversationId, int? taskId,
+            IMailLinkService links, CancellationToken ct) => Run(async () =>
+                Results.Ok(await links.ListLinksAsync(projectId, messageId, conversationId, taskId, ct))));
+
+        app.MapPost("/api/projects/{projectId:int}/mail/links", (int projectId, MailLinkDto dto, HttpContext http, IMailLinkService links,
+            CancellationToken ct) => Run(async () => Results.Ok(await links.SetLinkAsync(projectId, new MailLinkInput(dto.MessageId, dto.ConversationId,
+                dto.TaskId, dto.FeatureId, dto.State, dto.Source, dto.Confidence, dto.Evidence), Actor(http, dto.Actor), ct))));
+
+        app.MapPost("/api/projects/{projectId:int}/mail/links/reject", (int projectId, MailRejectDto dto, HttpContext http, IMailLinkService links,
+            CancellationToken ct) => Run(async () => Results.Ok(await links.RejectAsync(projectId, dto.MessageId, dto.ConversationId,
+                Actor(http, dto.Actor), ct))));
+
+        app.MapDelete("/api/projects/{projectId:int}/mail/links/{linkId:int}", (int projectId, int linkId, string? actor, HttpContext http,
+            IMailLinkService links, CancellationToken ct) => Run(async () =>
+            {
+                await links.RemoveLinkAsync(projectId, linkId, Actor(http, actor), ct);
+                return Results.NoContent();
+            }));
 
         app.MapGet("/api/mail/messages/{id:int}/raw", (int id, IMailQueryService mail, CancellationToken ct) => Run(async () =>
         {
@@ -174,8 +209,20 @@ public static class MailEndpoints
                 return Results.File(path, "application/octet-stream", attachment.FileName);
             }));
 
-        app.MapGet("/api/mail/conversations/{id:int}", (int id, int? projectId, IMailQueryService mail, CancellationToken ct) =>
-            Run(async () => Results.Ok(await mail.GetConversationAsync(id, projectId, ct))));
+        app.MapGet("/api/mail/conversations/{id:int}", (int id, int? projectId, string? scope, IMailQueryService mail, CancellationToken ct) =>
+            Run(async () => Results.Ok(await mail.GetConversationAsync(id, projectId, ct, scope))));
+
+        // Inline images for the reader's sandboxed frame: raster images only, shown inline, never sniffed.
+        app.MapGet("/api/mail/messages/{id:int}/attachments/{attachmentId:int}/inline", (int id, int attachmentId, HttpContext http,
+            IMailQueryService mail, CancellationToken ct) => Run(async () =>
+            {
+                var (attachment, path) = await mail.GetAttachmentFileAsync(id, attachmentId, ct);
+                var type = attachment.ContentType?.ToLowerInvariant();
+                if (type is not ("image/png" or "image/jpeg" or "image/gif" or "image/webp" or "image/bmp"))
+                    return Results.NotFound(new { message = "Only raster images are shown inline. Download the attachment instead." });
+                http.Response.Headers.XContentTypeOptions = "nosniff";
+                return Results.File(path, type);
+            }));
 
         return app;
     }
@@ -195,7 +242,7 @@ public static class MailEndpoints
             return await action();
         }
         catch (Exception ex) when (ex is ProjectNotFoundException or MailAccountNotFoundException or MailBindingNotFoundException
-            or MailMessageNotFoundException or MailConversationNotFoundException)
+            or MailMessageNotFoundException or MailConversationNotFoundException or MailLinkNotFoundException or TaskNotFoundException)
         {
             return Results.NotFound(new { message = ex.Message });
         }

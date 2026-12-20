@@ -23,7 +23,7 @@ disagrees with the code, the code wins — re-derive it with the commands below.
 - [Entity model](#entity-model)
 - [The write path & audit boundary](#the-write-path--audit-boundary)
 - [REST surface](#rest-surface)
-- [MCP surface (95 native / 111 wrapper)](#mcp-surface-95-native--111-wrapper)
+- [MCP surface (102 native / 118 wrapper)](#mcp-surface-102-native--118-wrapper)
 - [Project mail (KF-37)](#project-mail-kf-37)
 - [Who owns what](#who-owns-what)
 - [Running it locally](#running-it-locally)
@@ -504,9 +504,9 @@ Plus `GET /openapi.json` in `Program.cs`, which 302s to `/openapi/v1.json`.
 
 ---
 
-## MCP surface (95 native / 111 wrapper)
+## MCP surface (102 native / 118 wrapper)
 
-The current build exposes **95 native `[McpServerTool]` tools** (plus **5 `[McpServerResource]` URI templates** under `kanbanflow://`) via `POST /mcp` across `src/KanbanFlow/Mcp/`, and **111 Node stdio wrapper tools** in `scripts/mcp-server.mjs` (measured live with `tools/list`; the 17 project-mail tools are in both). Both expose `query_tasks`, `get_active_work`, `assign_task`, `get_step_context`, `approve_task_plan`, `create_project`, `update_project`, `list_requests`, `get_request_context`, `get_task_workflow`, `workflow_command`, and the 24 Idea/Project Workspace tools. See the [readiness guide](TASK-READINESS.md), [workflow contract](request-workflow.md#mcp-and-rest-reference), and [workspace guide](idea-workspaces.md).
+The current build exposes **102 native `[McpServerTool]` tools** (plus **5 `[McpServerResource]` URI templates** under `kanbanflow://`) via `POST /mcp` across `src/KanbanFlow/Mcp/`, and **118 Node stdio wrapper tools** in `scripts/mcp-server.mjs` (measured live with `tools/list`; the 24 project-mail tools are in both). Both expose `query_tasks`, `get_active_work`, `assign_task`, `get_step_context`, `approve_task_plan`, `create_project`, `update_project`, `list_requests`, `get_request_context`, `get_task_workflow`, `workflow_command`, and the 24 Idea/Project Workspace tools. See the [readiness guide](TASK-READINESS.md), [workflow contract](request-workflow.md#mcp-and-rest-reference), and [workspace guide](idea-workspaces.md).
 
 Two MCP servers ship, and while major gaps have closed, leaf-entity parity gaps remain (tracked in [#231](https://github.com/joelfuller2016/KanbanFlow-v2/issues/231)):
 
@@ -638,7 +638,24 @@ Projects read email accounts. Each email is kept once, as its own record, with t
   - `GET /api/mail/messages/{id}/attachments/{attachmentId}`: always downloaded
   - `GET /api/mail/conversations/{id}?projectId=`
   - Times are UTC, as everywhere in the API.
-- **MCP:** `MailMcpTools` holds 17 tools, all in the stdio wrapper too. `scripts/mail-tools.mjs` mirrors the native schemas, and the wrapper forwards those calls to `POST /mcp`. Connecting Gmail stays a browser sign-in; `get_mail_account` returns its path.
+- **The two lists (KF-38).** `MailProjectScope` builds both as SQL predicates.
+  - **All mail:** an email in a bound account, on or after that binding's start date.
+  - **Project:** All mail, minus Rejected links on the email or its conversation, among emails that match a binding rule (all-mail, labels or participants), have a Verified or Suggested `MailLinks` row on them or their conversation, or reply in a conversation that has a Verified email.
+  - `MailLinks` holds project, message or conversation, optional feature or task, state (Suggested/Verified/Rejected), source (User/Rule/Thread/Ai/Tie), confidence and evidence. Changes go through `SaveChangesWithAuditAsync` and show in the project and task history.
+  - Conversation merges move their links to the surviving conversation.
+  - The latest decision wins between an email and its conversation (`MailLinkService.OverrideRejectionsAsync`). Linking one email of a conversation rejected as a whole replaces that rejection with one on each of its other emails; linking a whole conversation removes the rejections of its emails.
+  - Deleting a project removes its links through the tracker (`ProjectGraphDeleter`), so each removal is in the history.
+  - Each item's `link` gives its state, source and task ids.
+- **Communication view:** `ProjectCommunicationView.razor` (`?view=comms`, `&email={id}`) and `TaskMailSection.razor` in the task panel.
+  - Bodies render in a sandboxed `srcdoc` iframe with `default-src 'none'` and `img-src 'self' data:`, so remote images are blocked.
+  - Inline images come from `GET /api/mail/messages/{id}/attachments/{attachmentId}/inline`: raster types only, `nosniff`.
+- **More REST (KF-38)**
+  - `GET /api/projects/{id}/mail/messages` gains `scope`, `linkState`, `participant`, `waitingOnReply`, `hasAttachments` and `taskId`.
+  - `GET /api/projects/{id}/mail/conversations` gains `scope`.
+  - `GET /api/projects/{id}/mail/timeline` and `GET /api/projects/{id}/mail/participants`
+  - `GET|POST /api/projects/{id}/mail/links`, `POST /api/projects/{id}/mail/links/reject` and `DELETE /api/projects/{id}/mail/links/{linkId}`
+  - `GET /api/tasks/{taskId}/mail?limit=&cursor=`: the task's emails, newest first, as a page with `total` and `nextCursor` (MCP `list_task_mail` likewise)
+- **MCP:** `MailMcpTools` holds 24 tools, all in the stdio wrapper too. `scripts/mail-tools.mjs` mirrors the native schemas, and the wrapper forwards those calls to `POST /mcp`. Connecting Gmail stays a browser sign-in; `get_mail_account` returns its path.
 
 ## Who owns what
 

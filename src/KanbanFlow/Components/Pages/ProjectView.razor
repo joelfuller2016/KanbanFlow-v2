@@ -142,6 +142,19 @@ else
                 </svg>
                 <span class="project-rail-label">Docs</span>
             </button>
+
+            <button type="button"
+                    class="project-rail-btn @(activeView == "comms" ? "is-active" : null)"
+                    data-testid="rail-comms-tab"
+                    title="Communication"
+                    aria-label="Communication"
+                    aria-pressed="@(activeView == "comms" ? "true" : "false")"
+                    @onclick='() => SwitchViewAsync("comms")'>
+                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                    <path d="M0 4a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H2a2 2 0 0 1-2-2zm2-1a1 1 0 0 0-1 1v.217l7 4.2 7-4.2V4a1 1 0 0 0-1-1zm13 2.383-4.708 2.825L15 11.105zm-.034 6.876-5.64-3.471L8 9.583l-1.326-.795-5.64 3.47A1 1 0 0 0 2 13h12a1 1 0 0 0 .966-.741M1 11.105l4.708-2.897L1 5.383z"/>
+                </svg>
+                <span class="project-rail-label">Comms</span>
+            </button>
             <button type="button"
                     class="project-rail-btn @(activeView == "system-map" ? "is-active" : null)"
                     data-testid="rail-system-map-tab"
@@ -238,6 +251,12 @@ else
                                 @onclick='() => SwitchViewAsync("docs")'>
                             <span>Docs</span>
                             <span class="badge @(activeView == "docs" ? "text-bg-light text-primary" : "text-bg-secondary")">@(project.Documents.Count + 1)</span>
+                        </button>
+                        <button type="button"
+                                class="btn @(activeView == "comms" ? "btn-primary" : "btn-outline-secondary")"
+                                data-testid="project-view-comms-tab"
+                                @onclick='() => SwitchViewAsync("comms")'>
+                            Communication
                         </button>
                         <button type="button"
                                 class="btn @(activeView == "system-map" ? "btn-primary" : "btn-outline-secondary")"
@@ -936,6 +955,13 @@ else
                                      OnAddTimeOff="HandleAddTimeOffAsync"
                                      OnDeleteTimeOff="HandleDeleteTimeOffAsync" />
             }
+            else if (activeView == "comms")
+            {
+                <ProjectCommunicationView ProjectId="project.Id"
+                                          Tasks="allTasks"
+                                          InitialMessageId="InitialEmailId"
+                                          OnOpenTask="OpenTaskDetailById" />
+            }
             else if (activeView == "system-map")
             {
                 <ProjectSystemMapView Project="project"
@@ -1046,6 +1072,8 @@ else
     [SupplyParameterFromQuery(Name = "doc")] public int? InitialDocId { get; set; }
     [SupplyParameterFromQuery(Name = "mail")] public string? MailSignInResult { get; set; }
     [SupplyParameterFromQuery(Name = "mailError")] public string? MailSignInError { get; set; }
+    /// <summary><c>?view=comms&amp;email={id}</c> opens that email in the Communication view (KF-38).</summary>
+    [SupplyParameterFromQuery(Name = "email")] public int? InitialEmailId { get; set; }
     private bool mailSignInReturnApplied;
     [SupplyParameterFromQuery(Name = "mapView")] public string? InitialMapView { get; set; }
     [SupplyParameterFromQuery(Name = "mapNode")] public string? InitialMapNode { get; set; }
@@ -1503,6 +1531,14 @@ else
         OpenEditModalForProject();
     }
 
+    /// <summary>Opens a task's detail panel from the Communication view's task links (KF-38).</summary>
+    private Task OpenTaskDetailById(int taskId)
+    {
+        var task = allTasks.FirstOrDefault(t => t.Id == taskId);
+        if (task is not null) OpenTaskDetail(task);
+        return Task.CompletedTask;
+    }
+
     /// <summary>Opens the task named by <see cref="DeepLinkTaskId"/>, if it exists here.</summary>
     private void ApplyDeepLinkedTask()
     {
@@ -1903,6 +1939,8 @@ else
             return "timeline";
         if (string.Equals(view, "calendar", StringComparison.OrdinalIgnoreCase))
             return "calendar";
+        if (string.Equals(view, "comms", StringComparison.OrdinalIgnoreCase))
+            return "comms";
         if (string.Equals(view, "system-map", StringComparison.OrdinalIgnoreCase))
             return "system-map";
         return "board";
@@ -1928,6 +1966,7 @@ else
                 "docs" => Nav.GetUriWithQueryParameters(new Dictionary<string, object?> { ["view"] = "docs", ["mapView"] = null, ["mapNode"] = null }),
                 "timeline" => Nav.GetUriWithQueryParameters(new Dictionary<string, object?> { ["view"] = "timeline", ["doc"] = null, ["mapView"] = null, ["mapNode"] = null }),
                 "calendar" => Nav.GetUriWithQueryParameters(new Dictionary<string, object?> { ["view"] = "calendar", ["doc"] = null, ["mapView"] = null, ["mapNode"] = null }),
+                "comms" => Nav.GetUriWithQueryParameters(new Dictionary<string, object?> { ["view"] = "comms", ["doc"] = null, ["mapView"] = null, ["mapNode"] = null }),
                 "system-map" => Nav.GetUriWithQueryParameters(new Dictionary<string, object?>
                 {
                     ["view"] = "system-map",

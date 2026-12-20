@@ -26,6 +26,7 @@ Every feature in KanbanFlow reads and writes one shared SQLite graph through fou
 9. [Ideas, Visual Workspaces, Request Workflows, External Sync & Memory](#9-ideas-visual-workspaces-request-workflows-external-sync--memory)
 10. [Built-in MCP Documentation Section](#10-built-in-mcp-documentation-section)
 11. [Project Mail: Email Accounts, Sync & Import](#11-project-mail-email-accounts-sync--import)
+12. [The Communication View](#12-the-communication-view)
 
 ---
 
@@ -285,3 +286,35 @@ A project keeps its own copy of its email (KF-37). Open **Project Settings** and
   - Each email is classified as an email, a meeting invite (with its time, organizer, guests and meeting link), a shared-file notice (with the file and the person who shared it), or a notification.
 - **Where it lives:** originals and attachments are stored in `attachments/mail` beside the database. Account sign-ins are encrypted with a key ring in `mail-keys` beside the database.
 - **Removing:** **Remove** unbinds an account from the project, and its stored mail stays. Deleting the account itself (REST or MCP) removes the mail only that account held.
+
+---
+
+## 12. The Communication View
+
+Select **Comms** in the project's left rail, or the **Communication** tab (`?view=comms`). Open one email directly with `?view=comms&email={id}` (KF-38).
+
+- **Two lists**
+  - **Project** is the project's mail. An email belongs to the project when one of these holds, unless it was marked **Not this project**:
+    - an account binding's rule says so: every email in the account, or the binding's labels or participant filter match;
+    - it, or its conversation, is linked to the project;
+    - it replies in a conversation that has a linked email. These show as suggested.
+  - **All mail** is every email in the project's accounts, with each email's state in the project: in the project, suggested, not linked, or not this project.
+- **Messages, Conversations and Timeline**
+  - **Messages** is a Gmail-like list with a reading pane.
+  - **Conversations** shows one row per thread.
+  - **Timeline** shows each conversation as a span over the project's dates, with received mail in blue and sent mail in orange. Select a point to read that email.
+- **Reading an email**
+  - The pane shows the sender, recipients, date and kind. Meeting invites show the time, organizer, guests and join link; shared files show the file and who shared it.
+  - The body opens in a sandboxed frame that blocks remote images and scripts. Toggles switch to plain text and show or hide quoted text.
+  - Attachments download, and links open the email in Gmail or download the original `.eml`.
+- **Conversation timeline:** for a conversation, a strip of dots runs across the top, spaced by the time between emails. Select a dot, or use **Older** and **Newer** or the arrow keys, to step back through it. Keys typed in the linking controls, such as a task's first letter in the task list, stay there. An email opened from a link that is outside both lists shows without the strip. A chat-style history below shows received mail on the left and sent mail on the right.
+- **Linking**
+  - **Add to project** or **Verify** links the email. With **Apply to the whole conversation** switched on, the link covers the conversation and its later replies.
+  - **Link to task** links it to one of the project's tasks.
+  - **Demote to suggested** and **Not this project** do what they say. **Not this project** on a whole conversation also removes the links its emails had in the project.
+  - **Undo** reverses a rejection for this email only. With **Apply to the whole conversation** switched on, it reverses it for the whole conversation.
+  - The latest choice wins between an email and its conversation. Linking one email of a conversation marked **Not this project** brings back only that email; the rest stays marked. Linking a whole conversation clears the mark on any of its emails.
+  - A suggestion from AI, a rule, the thread or a tie never brings back mail marked **Not this project**. Only verifying it, or linking it yourself, does.
+  - Every change is saved to the project's and the task's history.
+- **Filters:** kind, sent or received, account, link state (in All mail; **not this project** lists the marked mail from either list), waiting on a reply, with attachments, people (the addresses that appear most in the newest 2,000 emails), and search over the subject, sender and text.
+- **In the task panel:** the **Communication** section lists the task's linked emails, newest first, with their number. **Show more** loads older ones. Each one opens in this view.

@@ -121,6 +121,27 @@ public static class MailSchema
         )
         """,
         """
+        CREATE TABLE IF NOT EXISTS "MailLinks" (
+            "Id" INTEGER NOT NULL CONSTRAINT "PK_MailLinks" PRIMARY KEY AUTOINCREMENT,
+            "ProjectId" INTEGER NOT NULL,
+            "MailMessageId" INTEGER NULL,
+            "MailConversationId" INTEGER NULL,
+            "FeatureId" INTEGER NULL,
+            "TaskItemId" INTEGER NULL,
+            "State" INTEGER NOT NULL,
+            "Source" INTEGER NOT NULL,
+            "Confidence" REAL NULL,
+            "Evidence" TEXT NULL,
+            "CreatedAt" TEXT NOT NULL,
+            "UpdatedAt" TEXT NOT NULL,
+            CONSTRAINT "FK_MailLinks_Features_FeatureId" FOREIGN KEY ("FeatureId") REFERENCES "Features" ("Id") ON DELETE SET NULL,
+            CONSTRAINT "FK_MailLinks_MailConversations_MailConversationId" FOREIGN KEY ("MailConversationId") REFERENCES "MailConversations" ("Id") ON DELETE CASCADE,
+            CONSTRAINT "FK_MailLinks_MailMessages_MailMessageId" FOREIGN KEY ("MailMessageId") REFERENCES "MailMessages" ("Id") ON DELETE CASCADE,
+            CONSTRAINT "FK_MailLinks_Projects_ProjectId" FOREIGN KEY ("ProjectId") REFERENCES "Projects" ("Id") ON DELETE CASCADE,
+            CONSTRAINT "FK_MailLinks_Tasks_TaskItemId" FOREIGN KEY ("TaskItemId") REFERENCES "Tasks" ("Id") ON DELETE SET NULL
+        )
+        """,
+        """
         CREATE UNIQUE INDEX IF NOT EXISTS "IX_MailAccounts_Address" ON "MailAccounts" ("Address")
         """,
         """
@@ -131,6 +152,24 @@ public static class MailSchema
         """,
         """
         CREATE INDEX IF NOT EXISTS "IX_MailConversations_SubjectKey" ON "MailConversations" ("SubjectKey")
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS "IX_MailLinks_FeatureId" ON "MailLinks" ("FeatureId")
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS "IX_MailLinks_MailConversationId" ON "MailLinks" ("MailConversationId")
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS "IX_MailLinks_MailMessageId" ON "MailLinks" ("MailMessageId")
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS "IX_MailLinks_ProjectId_MailConversationId" ON "MailLinks" ("ProjectId", "MailConversationId")
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS "IX_MailLinks_ProjectId_MailMessageId" ON "MailLinks" ("ProjectId", "MailMessageId")
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS "IX_MailLinks_TaskItemId" ON "MailLinks" ("TaskItemId")
         """,
         """
         CREATE INDEX IF NOT EXISTS "IX_MailMessages_ContentHash" ON "MailMessages" ("ContentHash")

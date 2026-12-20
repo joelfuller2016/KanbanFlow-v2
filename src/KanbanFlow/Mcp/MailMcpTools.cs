@@ -125,7 +125,7 @@ public static class MailMcpTools
         });
 
     [McpServerTool(Name = "list_project_mail")]
-    [Description("List a project's emails, newest first: each email's sender, recipients, date, kind (Email, Meeting, FileShare, Notification), direction and snippet. Page with cursor = nextCursor. Filter by conversationId, kind, direction (Inbound or Outbound), accountId, query text and sentFrom/sentTo.")]
+    [Description("List a project's emails, newest first, each with its sender, recipients, date, kind (Email, Meeting, FileShare, Notification), direction, snippet and link state in the project (Verified, Suggested, None, Rejected). scope=project (default) lists the project's mail; scope=all lists every email in the project's accounts. Page with cursor = nextCursor. Filter by conversationId, kind, direction (Inbound or Outbound), accountId, query text, sentFrom/sentTo, linkState (verified, suggested, unlinked, rejected), participant (address or @domain), waitingOnReply, hasAttachments and taskId.")]
     public static Task<MailMessagePage> ListProjectMail(IMailQueryService mail,
         [Description("The project id (from list_projects).")] int projectId,
         [Description("Page size, 1-200; default 50.")] int? limit = null,
@@ -133,26 +133,88 @@ public static class MailMcpTools
         int? conversationId = null, string? kind = null, string? direction = null, int? accountId = null,
         [Description("Text to find in the subject, sender or snippet.")] string? query = null,
         DateTime? sentFrom = null, DateTime? sentTo = null,
+        [Description("project (default) or all.")] string? scope = null,
+        [Description("verified, suggested, unlinked or rejected (rejected lists the marked mail from all of the project's mail, whatever the scope).")] string? linkState = null,
+        [Description("An address or @domain among the sender and recipients.")] string? participant = null,
+        [Description("Only emails still waiting on a reply: the latest in their conversation, received, not a notice.")] bool? waitingOnReply = null,
+        bool? hasAttachments = null,
+        [Description("Only emails linked to this task.")] int? taskId = null,
         CancellationToken cancellationToken = default) =>
         Run(() => mail.ListProjectMessagesAsync(projectId, new MailMessageQuery(limit, cursor, conversationId, kind, direction, accountId, query,
-            sentFrom, sentTo), cancellationToken));
+            sentFrom, sentTo, scope, linkState, participant, waitingOnReply, hasAttachments, taskId), cancellationToken));
 
     [McpServerTool(Name = "list_project_conversations")]
-    [Description("List the conversations holding a project's emails, most recent first, with participants and the latest email. Page with cursor = nextCursor.")]
+    [Description("List the conversations holding a project's emails, most recent first, with participants and the latest email. scope=project (default) or all. Page with cursor = nextCursor.")]
     public static Task<MailConversationPage> ListProjectConversations(IMailQueryService mail, int projectId, int? limit = null, string? cursor = null,
-        CancellationToken cancellationToken = default) =>
-        Run(() => mail.ListProjectConversationsAsync(projectId, limit, cursor, cancellationToken));
+        [Description("project (default) or all.")] string? scope = null, CancellationToken cancellationToken = default) =>
+        Run(() => mail.ListProjectConversationsAsync(projectId, limit, cursor, cancellationToken, scope));
 
     [McpServerTool(Name = "get_mail_message")]
-    [Description("Get one email in full: headers, text and sanitized HTML body, meeting or shared-file details, attachments with download paths, and the accounts that hold it.")]
-    public static Task<MailMessageDetail> GetMailMessage(IMailQueryService mail, int messageId, CancellationToken cancellationToken = default) =>
-        Run(() => mail.GetMessageAsync(messageId, cancellationToken));
+    [Description("Get one email in full: headers, text and sanitized HTML body, meeting or shared-file details, attachments with download paths, and the accounts that hold it. With projectId, the result includes its link state in that project.")]
+    public static Task<MailMessageDetail> GetMailMessage(IMailQueryService mail, int messageId, int? projectId = null,
+        CancellationToken cancellationToken = default) =>
+        Run(() => mail.GetMessageAsync(messageId, cancellationToken, projectId));
 
     [McpServerTool(Name = "get_mail_conversation")]
-    [Description("Get a conversation's emails in date order. With projectId, only that project's emails are listed.")]
+    [Description("Get a conversation's emails in date order. With projectId, only that project's emails are listed (scope=all lists every email of the conversation in the project's accounts).")]
     public static Task<MailConversationDetail> GetMailConversation(IMailQueryService mail, int conversationId, int? projectId = null,
+        string? scope = null, CancellationToken cancellationToken = default) =>
+        Run(() => mail.GetConversationAsync(conversationId, projectId, cancellationToken, scope));
+
+    [McpServerTool(Name = "get_project_mail_timeline")]
+    [Description("Get the project timeline: one row per conversation, most recent first, with each email's date, direction, kind and sender. scope=project (default) or all; limit 1-500, default 100.")]
+    public static Task<MailTimeline> GetProjectMailTimeline(IMailQueryService mail, int projectId, string? scope = null, int? limit = null,
         CancellationToken cancellationToken = default) =>
-        Run(() => mail.GetConversationAsync(conversationId, projectId, cancellationToken));
+        Run(() => mail.GetProjectTimelineAsync(projectId, scope, limit, cancellationToken));
+
+    public sealed record MailParticipantCount(string? Name, string Address, int Count);
+
+    [McpServerTool(Name = "list_project_mail_participants")]
+    [Description("List the people who appear most in a project's mail (senders and recipients, the person behind a 'via' notice, never the mailbox owner), with how many emails each appears in.")]
+    public static Task<IReadOnlyList<MailParticipantCount>> ListProjectMailParticipants(IMailQueryService mail, int projectId, string? scope = null,
+        int? limit = null, CancellationToken cancellationToken = default) =>
+        Run(async () => (IReadOnlyList<MailParticipantCount>)(await mail.ListProjectParticipantsAsync(projectId, scope, limit ?? 50, cancellationToken))
+            .Select(p => new MailParticipantCount(p.Participant.Name, p.Participant.Address, p.Count)).ToList());
+
+    [McpServerTool(Name = "list_task_mail")]
+    [Description("List the emails linked to a task, directly or through their conversation, newest first, with the total. Page with cursor = nextCursor.")]
+    public static Task<MailMessagePage> ListTaskMail(IMailQueryService mail, int taskId,
+        [Description("Page size, 1-200; default 50.")] int? limit = null,
+        [Description("nextCursor from the previous page.")] string? cursor = null,
+        CancellationToken cancellationToken = default) =>
+        Run(() => mail.ListTaskMessagesAsync(taskId, limit, cursor, cancellationToken));
+
+    [McpServerTool(Name = "link_project_mail")]
+    [Description("Link an email (messageId) or a whole conversation (conversationId) to the project, or to one of its tasks (taskId) or features (featureId). state is Verified (default) or Suggested; a suggestion should carry evidence and a 0-1 confidence. Linking again updates the same link. A Verified link, or any link with source User, clears an earlier rejection; a suggestion from a rule, the thread, AI or a tie is refused on mail marked not this project.")]
+    public static Task<MailLinkView> LinkProjectMail(IMailLinkService links, int projectId, int? messageId = null, int? conversationId = null,
+        int? taskId = null, int? featureId = null,
+        [Description("Verified (default) or Suggested.")] string? state = null,
+        [Description("User (default), Rule, Thread, Ai or Tie.")] string? source = null,
+        double? confidence = null, string? evidence = null, string? actor = null, CancellationToken cancellationToken = default) =>
+        Run(() => links.SetLinkAsync(projectId, new MailLinkInput(messageId, conversationId, taskId, featureId, state, source, confidence, evidence),
+            Actor(actor), cancellationToken));
+
+    [McpServerTool(Name = "list_project_mail_links")]
+    [Description("List a project's email links, optionally for one email (with its conversation's links), one conversation or one task.")]
+    public static Task<IReadOnlyList<MailLinkView>> ListProjectMailLinks(IMailLinkService links, int projectId, int? messageId = null,
+        int? conversationId = null, int? taskId = null, CancellationToken cancellationToken = default) =>
+        Run(() => links.ListLinksAsync(projectId, messageId, conversationId, taskId, cancellationToken));
+
+    [McpServerTool(Name = "remove_project_mail_link")]
+    [Description("Remove one email link (use list_project_mail_links for its id). Removing a rejection lets rules and suggestions apply again.")]
+    public static Task<string> RemoveProjectMailLink(IMailLinkService links, int projectId, int linkId, string? actor = null,
+        CancellationToken cancellationToken = default) =>
+        Run(async () =>
+        {
+            await links.RemoveLinkAsync(projectId, linkId, Actor(actor), cancellationToken);
+            return $"Link {linkId} removed from project {projectId}.";
+        });
+
+    [McpServerTool(Name = "reject_project_mail")]
+    [Description("Mark an email (messageId) or a whole conversation (conversationId) as not belonging to the project: its links here are removed (for a conversation, its emails' own links too) and no rule or suggestion brings it back until the rejection is removed.")]
+    public static Task<MailLinkView> RejectProjectMail(IMailLinkService links, int projectId, int? messageId = null, int? conversationId = null,
+        string? actor = null, CancellationToken cancellationToken = default) =>
+        Run(() => links.RejectAsync(projectId, messageId, conversationId, Actor(actor), cancellationToken));
 
     [McpServerTool(Name = "get_mail_message_source")]
     [Description("Get an email's original RFC 822 source as text, up to 5 MB, unchanged. Larger emails, and ones with 8-bit text in a character set other than UTF-8, fail with the REST path to download instead.")]
@@ -187,7 +249,8 @@ public static class MailMcpTools
             return await action();
         }
         catch (Exception ex) when (ex is ProjectNotFoundException or MailAccountNotFoundException or MailBindingNotFoundException
-            or MailMessageNotFoundException or MailConversationNotFoundException or ValidationException or MailSyncBusyException or MailSyncException)
+            or MailMessageNotFoundException or MailConversationNotFoundException or MailLinkNotFoundException or TaskNotFoundException
+            or ValidationException or MailSyncBusyException or MailSyncException)
         {
             throw new McpException(ex.Message);
         }

@@ -61,7 +61,7 @@ test("the wrapper lists every mail tool with the native schema", async () => {
   await withWrapper({}, async rpc => {
     const listing = await rpc("tools/list", {});
     const listed = new Map(listing.result.tools.map(tool => [tool.name, tool]));
-    assert.equal(mailTools.length, 17);
+    assert.equal(mailTools.length, 24);
     for (const tool of mailTools) {
       assert.ok(listed.has(tool.name), `${tool.name} is listed`);
       assert.deepEqual(listed.get(tool.name).inputSchema, tool.inputSchema);

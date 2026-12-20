@@ -12,7 +12,10 @@ public class ProjectMailAccount
     public int ProjectId { get; set; }
     public int MailAccountId { get; set; }
 
-    /// <summary>Labels or folders to include, comma separated; empty means all mail.</summary>
+    /// <summary>
+    /// Labels or folders whose mail belongs to the project, comma separated. With no labels, no participant filter
+    /// and <see cref="AllMailBelongsToProject"/> off, the account's mail is in All mail only until an email is linked.
+    /// </summary>
     public string? Labels { get; set; }
 
     /// <summary>Only mail sent on or after this date (UTC) belongs to the project; null means all.</summary>

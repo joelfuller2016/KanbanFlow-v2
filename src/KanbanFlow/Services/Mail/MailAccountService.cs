@@ -157,10 +157,18 @@ public sealed class MailAccountService(IDbContextFactory<AppDbContext> dbFactory
             .Select(m => new { m.Id, m.ContentHash, m.RawPath, m.ConversationId })
             .ToListAsync(ct);
 
-        // Remove bindings through the audited boundary so the project history records them.
+        // Remove bindings through the audited boundary so the project history records them. The links of the
+        // emails that go, and of the conversations they leave empty, go the same way, before the bulk deletes.
         db.ProjectMailAccounts.RemoveRange(account.ProjectBindings);
-        await db.SaveChangesWithAuditAsync(actor, ct);
         var orphanIds = orphans.Select(o => o.Id).ToList();
+        var touchedConversations = orphans.Select(o => o.ConversationId).OfType<int>().Distinct().ToList();
+        var emptiedConversations = touchedConversations.Count == 0 ? []
+            : await db.MailConversations.Where(c => touchedConversations.Contains(c.Id)
+                && !db.MailMessages.Any(m => m.ConversationId == c.Id && !orphanIds.Contains(m.Id))).Select(c => c.Id).ToListAsync(ct);
+        if (orphanIds.Count > 0)
+            db.MailLinks.RemoveRange(await db.MailLinks.Where(l => (l.MailMessageId != null && orphanIds.Contains(l.MailMessageId.Value))
+                || (l.MailConversationId != null && emptiedConversations.Contains(l.MailConversationId.Value))).ToListAsync(ct));
+        await db.SaveChangesWithAuditAsync(actor, ct);
         if (orphanIds.Count > 0)
             await db.MailMessages.Where(m => orphanIds.Contains(m.Id)).ExecuteDeleteAsync(ct);
         await db.MailMessageSources.Where(s => s.MailAccountId == accountId).ExecuteDeleteAsync(ct);

@@ -8,7 +8,7 @@ namespace KanbanFlow.Tests.Mail;
 public sealed class MailSchemaTests
 {
     private static readonly string[] MailTables =
-        ["MailAccounts", "ProjectMailAccounts", "MailConversations", "MailMessages", "MailMessageSources", "MailAttachments"];
+        ["MailAccounts", "ProjectMailAccounts", "MailConversations", "MailMessages", "MailMessageSources", "MailAttachments", "MailLinks"];
 
     [Fact]
     public void Statements_AreTheEfModelsOwnDdlWithIfNotExists()
@@ -36,7 +36,7 @@ public sealed class MailSchemaTests
             projectId = await db.Projects.Select(p => p.Id).SingleAsync();
             // A database created before KF-37 has none of the mail tables.
             await db.Database.ExecuteSqlRawAsync("""
-                DROP TABLE "MailAttachments"; DROP TABLE "MailMessageSources"; DROP TABLE "MailMessages";
+                DROP TABLE "MailLinks"; DROP TABLE "MailAttachments"; DROP TABLE "MailMessageSources"; DROP TABLE "MailMessages";
                 DROP TABLE "MailConversations"; DROP TABLE "ProjectMailAccounts"; DROP TABLE "MailAccounts";
                 """);
         }

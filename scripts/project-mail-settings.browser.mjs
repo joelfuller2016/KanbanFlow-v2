@@ -86,10 +86,11 @@ export async function verifyProjectMailSettings(page, api, clickUntil) {
       (address) => [...document.querySelectorAll('[data-testid="project-mail-account"]')]
         .some(el => el.textContent.includes(address) && el.querySelector('[data-testid="project-mail-count"]')?.textContent.trim() === "2 emails"),
       mailbox, { timeout: 10000 });
-    const mail = await api("GET", `/api/projects/${project.id}/mail/messages`);
+    // The account was added without a rule, so its mail is in All mail (KF-38) until linked.
+    const mail = await api("GET", `/api/projects/${project.id}/mail/messages?scope=all`);
     assert.equal(mail.total, 2);
     assert.deepEqual(mail.items.map(m => m.direction), ["Outbound", "Inbound"]);
-    const conversations = await api("GET", `/api/projects/${project.id}/mail/conversations`);
+    const conversations = await api("GET", `/api/projects/${project.id}/mail/conversations?scope=all`);
     assert.equal(conversations.total, 1, "the reply joins the kickoff conversation");
 
     // Change the filters.

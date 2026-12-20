@@ -1264,6 +1264,11 @@
                 </section>
             </div>
 
+            @if ((Task.Feature?.ProjectId ?? Features?.FirstOrDefault(f => f.Id == Task.FeatureId)?.ProjectId) is int mailProjectId)
+            {
+                <TaskMailSection TaskId="Task.Id" ProjectId="mailProjectId" />
+            }
+
             @* ── D. Comments & History: collapsible disclosure panel + collapsible timeline items (#328) ── *@
             <section class="task-detail-comments-section task-detail-disclosure mt-2" data-testid="task-comments-section" aria-labelledby="task-comments-heading">
                 <button type="button"

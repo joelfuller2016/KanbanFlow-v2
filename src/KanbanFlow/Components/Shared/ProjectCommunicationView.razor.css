@@ -1,0 +1,381 @@
+.comms-view {
+    display: flex;
+    flex-direction: column;
+    gap: .5rem;
+    min-height: 0;
+    /* The view sits beside the outline pane, so lay out by its own width, not the window's. */
+    container-type: inline-size;
+}
+
+.comms-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .5rem;
+}
+
+.comms-search input {
+    min-width: 14rem;
+}
+
+.comms-body {
+    display: grid;
+    grid-template-columns: 13rem minmax(16rem, 24rem) minmax(0, 1fr);
+    gap: .75rem;
+    align-items: start;
+}
+
+/* The project timeline takes the full width; the reader follows below it. */
+.comms-body.is-timeline {
+    grid-template-columns: 13rem minmax(0, 1fr);
+}
+
+.comms-body.is-timeline .comms-reader {
+    grid-column: 2;
+}
+
+.comms-body.is-timeline .comms-list {
+    max-height: none;
+}
+
+.comms-filters {
+    display: flex;
+    flex-direction: column;
+    gap: .5rem;
+    font-size: .875rem;
+}
+
+.comms-person {
+    font-size: .8125rem;
+    text-decoration: none;
+}
+
+.comms-list {
+    max-height: 75vh;
+    overflow-y: auto;
+    border: 1px solid var(--bs-border-color);
+    border-radius: .375rem;
+    padding: .25rem;
+    background: var(--bs-body-bg);
+}
+
+.comms-row {
+    display: flex;
+    flex-direction: column;
+    gap: .125rem;
+    width: 100%;
+    text-align: left;
+    border: 0;
+    border-bottom: 1px solid var(--bs-border-color-translucent);
+    background: transparent;
+    padding: .375rem .5rem;
+    color: inherit;
+}
+
+.comms-row:hover, .comms-row:focus-visible {
+    background: var(--bs-tertiary-bg);
+}
+
+.comms-row.is-selected {
+    background: var(--bs-primary-bg-subtle);
+    box-shadow: inset 3px 0 0 var(--bs-primary);
+}
+
+.comms-row-top {
+    display: flex;
+    justify-content: space-between;
+    gap: .5rem;
+    font-size: .8125rem;
+}
+
+.comms-row-from {
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.comms-row-date {
+    color: var(--bs-secondary-color);
+    white-space: nowrap;
+}
+
+.comms-row-subject {
+    font-size: .875rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.comms-row-snippet {
+    font-size: .75rem;
+    color: var(--bs-secondary-color);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.comms-row-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .25rem;
+}
+
+.comms-kind {
+    background: var(--bs-info-bg-subtle);
+    color: var(--bs-info-text-emphasis);
+}
+
+.comms-in {
+    background: #e7f1fd;
+    color: #0b4a91;
+}
+
+.comms-out {
+    background: #fdeee4;
+    color: #8a3a0c;
+}
+
+.comms-reader {
+    border: 1px solid var(--bs-border-color);
+    border-radius: .375rem;
+    padding: .75rem;
+    background: var(--bs-body-bg);
+    min-height: 16rem;
+}
+
+.comms-reader:focus-visible {
+    outline: 2px solid var(--bs-primary);
+    outline-offset: 2px;
+}
+
+.comms-thread {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .5rem;
+    margin: .25rem 0 .5rem;
+    padding: .375rem;
+    background: var(--bs-tertiary-bg);
+    border-radius: .375rem;
+}
+
+.comms-thread-dots {
+    display: flex;
+    align-items: center;
+    list-style: none;
+    margin: 0;
+    padding: 0 .25rem;
+    overflow-x: auto;
+}
+
+.comms-dot {
+    width: 1.125rem;
+    height: 1.125rem;
+    border-radius: 50%;
+    border: 2px solid var(--bs-body-bg);
+    box-shadow: 0 0 0 1px var(--bs-border-color);
+    padding: 0;
+    cursor: pointer;
+}
+
+.comms-dot.is-in {
+    background: #257de0;
+}
+
+.comms-dot.is-out {
+    background: #f47230;
+}
+
+.comms-dot.is-current {
+    box-shadow: 0 0 0 3px var(--bs-emphasis-color);
+}
+
+.comms-fields {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: .125rem .75rem;
+    font-size: .8125rem;
+    margin-bottom: .5rem;
+}
+
+.comms-fields dt {
+    color: var(--bs-secondary-color);
+    font-weight: 500;
+}
+
+.comms-fields dd {
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+
+.comms-frame {
+    width: 100%;
+    min-height: 120px;
+    height: 360px;
+    border: 1px solid var(--bs-border-color-translucent);
+    border-radius: .25rem;
+    background: #fff;
+}
+
+.comms-text {
+    white-space: pre-wrap;
+    font-family: inherit;
+    font-size: .875rem;
+    margin: 0;
+    max-height: 60vh;
+    overflow-y: auto;
+}
+
+.comms-history {
+    display: flex;
+    flex-direction: column;
+    gap: .375rem;
+}
+
+.comms-bubble {
+    display: flex;
+    flex-direction: column;
+    max-width: 85%;
+    text-align: left;
+    border: 1px solid var(--bs-border-color-translucent);
+    border-radius: .75rem;
+    padding: .375rem .625rem;
+    font-size: .8125rem;
+    color: inherit;
+}
+
+.comms-bubble.is-in {
+    align-self: flex-start;
+    background: #e7f1fd;
+}
+
+.comms-bubble.is-out {
+    align-self: flex-end;
+    background: #fdeee4;
+}
+
+.comms-bubble.is-current {
+    outline: 2px solid var(--bs-emphasis-color);
+}
+
+.comms-bubble-meta {
+    font-size: .75rem;
+    color: #495057;
+}
+
+::deep .comms-timeline svg {
+    width: 100%;
+    min-width: 760px;
+    height: auto;
+}
+
+::deep .comms-timeline {
+    overflow-x: auto;
+}
+
+::deep .comms-legend {
+    display: flex;
+    align-items: center;
+    gap: .25rem;
+    margin-bottom: .25rem;
+}
+
+::deep .comms-key {
+    display: inline-block;
+    width: .625rem;
+    height: .625rem;
+    border-radius: 50%;
+}
+
+::deep .comms-key.is-in {
+    background: #257de0;
+}
+
+::deep .comms-key.is-out {
+    background: #f47230;
+}
+
+::deep .comms-axis {
+    font-size: 11px;
+    fill: var(--bs-secondary-color);
+}
+
+::deep .comms-row-label {
+    font-size: 11px;
+    fill: var(--bs-body-color);
+}
+
+::deep .comms-span {
+    stroke: var(--bs-border-color);
+    stroke-width: 2;
+}
+
+::deep .comms-hit {
+    fill: transparent;
+    cursor: pointer;
+}
+
+::deep .comms-mark {
+    stroke: var(--bs-body-bg);
+    stroke-width: 2;
+    pointer-events: none;
+}
+
+::deep .comms-mark.is-in {
+    fill: #257de0;
+}
+
+::deep .comms-mark.is-out {
+    fill: #f47230;
+}
+
+::deep .comms-mark.is-current {
+    stroke: var(--bs-emphasis-color);
+    stroke-width: 3;
+}
+
+::deep .comms-point:focus-visible .comms-hit {
+    stroke: var(--bs-primary);
+    stroke-width: 2;
+}
+
+/* Container rules last, so they override the base rules above. */
+@container (max-width: 1000px) {
+    .comms-body, .comms-body.is-timeline {
+        grid-template-columns: minmax(14rem, 18rem) minmax(0, 1fr);
+    }
+
+    .comms-filters {
+        grid-column: 1 / -1;
+        flex-direction: row;
+        flex-wrap: wrap;
+        align-items: flex-start;
+        justify-content: flex-start;
+        column-gap: 1rem;
+    }
+
+    .comms-filter-group {
+        min-width: 11rem;
+    }
+
+    .comms-body.is-timeline .comms-list,
+    .comms-body.is-timeline .comms-reader {
+        grid-column: 1 / -1;
+    }
+}
+
+@container (max-width: 640px) {
+    .comms-body, .comms-body.is-timeline {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .comms-filters, .comms-list, .comms-reader {
+        grid-column: 1;
+    }
+
+    .comms-filters {
+        flex-direction: column;
+        align-items: stretch;
+    }
+}

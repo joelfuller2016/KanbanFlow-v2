@@ -1,5 +1,7 @@
 using KanbanFlow.Data;
 using KanbanFlow.Models;
+using KanbanFlow.Models.Mail;
+using KanbanFlow.Services.Mail;
 using Microsoft.EntityFrameworkCore;
 
 namespace KanbanFlow.Services;
@@ -48,6 +50,9 @@ internal static class ProjectGraphDeleter
         // The project's email account bindings go with it, removed through the tracker so the history records each
         // one, as the database cascade would not (KF-37). The accounts and their stored mail stay.
         db.ProjectMailAccounts.RemoveRange(await db.ProjectMailAccounts.Where(b => b.ProjectId == projectId).ToListAsync(ct).ConfigureAwait(false));
+        // So do its email links, the project-level ones and those to its features and tasks (made project links above),
+        // and its "not this project" marks (KF-38).
+        db.MailLinks.RemoveRange(await db.MailLinks.Where(l => l.ProjectId == projectId).ToListAsync(ct).ConfigureAwait(false));
         await DeleteProjectDocumentsLeafFirstAsync(db, projectId, ct).ConfigureAwait(false);
         foreach (var request in await db.WorkRequests.Where(r => r.ProjectId == projectId).ToListAsync(ct).ConfigureAwait(false))
             request.ProjectId = null;
@@ -107,6 +112,13 @@ internal static class ProjectGraphDeleter
             if (requirement.TaskItemId.HasValue && taskIds.Contains(requirement.TaskItemId.Value))
                 requirement.TaskItemId = null;
         }
+
+        // Email links to these features become project links, as the foreign key's SET NULL would make them,
+        // but tracked, so the change is in the history (KF-38). Task links are handled in DeleteTaskLinksAsync.
+        var featureMailLinks = await db.MailLinks.Where(l => l.FeatureId != null && featureIds.Contains(l.FeatureId.Value)).ToListAsync(ct).ConfigureAwait(false);
+        foreach (var link in featureMailLinks)
+            link.FeatureId = null;
+        await RemoveRepeatedMailLinksAsync(db, featureMailLinks, ct).ConfigureAwait(false);
 
         if (taskIds.Count > 0)
         {
@@ -207,9 +219,36 @@ internal static class ProjectGraphDeleter
             .Where(d => taskIds.Contains(d.TaskItemId) || taskIds.Contains(d.DependsOnTaskItemId)).ToListAsync(ct).ConfigureAwait(false));
         foreach (var requirement in await db.Requirements.Where(r => r.TaskItemId != null && taskIds.Contains(r.TaskItemId.Value)).ToListAsync(ct).ConfigureAwait(false))
             requirement.TaskItemId = null;
+        // Email links to these tasks become links to the project, tracked so the history records the change (KF-38).
+        var taskMailLinks = await db.MailLinks.Where(l => l.TaskItemId != null && taskIds.Contains(l.TaskItemId.Value)).ToListAsync(ct).ConfigureAwait(false);
+        foreach (var link in taskMailLinks)
+            link.TaskItemId = null;
+        await RemoveRepeatedMailLinksAsync(db, taskMailLinks, ct).ConfigureAwait(false);
         var mappings = await db.PlannedTasks.Include(w => w.Evidence).Where(w => taskIds.Contains(w.TaskItemId)).ToListAsync(ct).ConfigureAwait(false);
         db.TaskEvidence.RemoveRange(mappings.SelectMany(w => w.Evidence));
         db.PlannedTasks.RemoveRange(mappings);
+    }
+
+    /// <summary>
+    /// Email links of a deleted task or feature that became project links can repeat a project link their email or
+    /// conversation already has. One stays per target, as when conversations merge; the removals are tracked, so
+    /// the history records them.
+    /// </summary>
+    private static async Task RemoveRepeatedMailLinksAsync(AppDbContext db, IReadOnlyList<MailLink> changed, CancellationToken ct)
+    {
+        if (changed.Count == 0) return;
+        var projectIds = changed.Select(l => l.ProjectId).Distinct().ToList();
+        var messageIds = changed.Select(l => l.MailMessageId).OfType<int>().Distinct().ToList();
+        var conversationIds = changed.Select(l => l.MailConversationId).OfType<int>().Distinct().ToList();
+        // Tracked instances come back with their unsaved change (the task or feature now null).
+        var sameTargets = await db.MailLinks.Where(l => projectIds.Contains(l.ProjectId)
+            && ((l.MailMessageId != null && messageIds.Contains(l.MailMessageId.Value))
+                || (l.MailConversationId != null && conversationIds.Contains(l.MailConversationId.Value)))).ToListAsync(ct).ConfigureAwait(false);
+        var redundant = sameTargets.Where(l => db.Entry(l).State != EntityState.Deleted)
+            .GroupBy(l => (l.ProjectId, l.MailMessageId, l.MailConversationId))
+            .SelectMany(MailLinkMerge.Redundant)
+            .ToList();
+        db.MailLinks.RemoveRange(redundant);
     }
 
     public static async Task DeleteIdeaRequestsAsync(AppDbContext db, int ideaId, CancellationToken ct = default)

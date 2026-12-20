@@ -1,0 +1,98 @@
+@using System.Globalization
+@using KanbanFlow.Services.Mail
+@inject IMailQueryService Mail
+
+@* KF-38: the emails linked to this task, each opening in the project's Communication view. *@
+<section class="task-detail-disclosure mt-2" data-testid="task-mail-section" aria-labelledby="task-mail-heading-@TaskId">
+    <button type="button" class="task-detail-disclosure-trigger" aria-expanded="@(expanded ? "true" : "false")"
+            aria-controls="task-mail-body-@TaskId" @onclick="() => expanded = !expanded">
+        <span id="task-mail-heading-@TaskId" class="task-detail-disclosure-title">Communication</span>
+        <span class="badge text-bg-secondary ms-1" data-testid="task-mail-count">@total</span>
+    </button>
+    <div id="task-mail-body-@TaskId" class="pt-1" style="@(expanded ? null : "display:none;")">
+        @if (messages is null)
+        {
+            <div class="small text-muted">Loading...</div>
+        }
+        else if (messages.Count == 0)
+        {
+            <div class="small text-muted" data-testid="task-mail-empty">No emails are linked to this task. Link them from the project's Communication view.</div>
+        }
+        else
+        {
+            <ul class="list-unstyled small mb-0">
+                @foreach (var message in messages)
+                {
+                    <li @key="message.Id" class="mb-1" data-testid="task-mail-item">
+                        <a href="@($"/project/{ProjectId}?view=comms&email={message.Id}")">@(string.IsNullOrWhiteSpace(message.Subject) ? "(no subject)" : message.Subject)</a>
+                        <div class="text-muted">
+                            @(message.ActorName ?? message.From?.Name ?? message.From?.Address),
+                            @DateTime.SpecifyKind(message.SentAt, DateTimeKind.Utc).ToLocalTime().ToString("MMM d, yyyy", CultureInfo.InvariantCulture)
+                        </div>
+                    </li>
+                }
+            </ul>
+            @if (nextCursor is not null)
+            {
+                <button type="button" class="btn btn-sm btn-link p-0 mt-1" data-testid="task-mail-more" disabled="@loadingMore" @onclick="LoadMoreAsync">
+                    Show more (@(total - messages.Count) older)
+                </button>
+            }
+        }
+    </div>
+</section>
+
+@code {
+    [Parameter] public int TaskId { get; set; }
+    [Parameter] public int ProjectId { get; set; }
+
+    private List<MailMessageSummary>? messages;
+    private int total;
+    private string? nextCursor;
+    private bool loadingMore;
+    private bool expanded = true;
+    private int loadedTaskId;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (TaskId <= 0 || TaskId == loadedTaskId) return;
+        loadedTaskId = TaskId;
+        messages = null;
+        total = 0;
+        nextCursor = null;
+        try
+        {
+            var page = await Mail.ListTaskMessagesAsync(TaskId);
+            messages = page.Items.ToList();
+            total = page.Total;
+            nextCursor = page.NextCursor;
+        }
+        catch (TaskNotFoundException)
+        {
+            messages = [];
+        }
+    }
+
+    private async Task LoadMoreAsync()
+    {
+        if (nextCursor is null || messages is null) return;
+        var taskId = TaskId;
+        loadingMore = true;
+        try
+        {
+            var page = await Mail.ListTaskMessagesAsync(taskId, cursor: nextCursor);
+            if (taskId != TaskId) return; // another task was opened meanwhile
+            messages.AddRange(page.Items.Where(m => messages.All(seen => seen.Id != m.Id)));
+            total = page.Total;
+            nextCursor = page.NextCursor;
+        }
+        catch (TaskNotFoundException)
+        {
+            nextCursor = null;
+        }
+        finally
+        {
+            loadingMore = false;
+        }
+    }
+}
