@@ -82,9 +82,11 @@ export async function verifyTextAttributesAndCardHeadings(page, api, clickUntil 
     assert.equal(await planBox.getAttribute("placeholder"),
       "Step-by-step execution & verification plan (reference AC-1, AC-2)...");
 
-    // KF-51: the docs filter.
+    // KF-51: the docs filter. The page opens the docs view from its address, so no rail or tab button
+    // has to be visible at this viewport.
+    await page.goto(`${origin}/project/${project.id}?view=docs`);
     const docsFilter = page.locator('[data-testid="wiki-search-input"]');
-    await clickUntil(() => page.locator('[data-testid="rail-docs-tab"]').click(), docsFilter);
+    await docsFilter.waitFor({ state: "attached" });
     assert.equal(await docsFilter.getAttribute("placeholder"), "Filter pages, folders & links\u2026");
 
     assert.deepEqual(runtimeErrors, [], `Unexpected browser errors:\n${runtimeErrors.join("\n")}`);
