@@ -78,7 +78,7 @@ public sealed partial class MailDirectoryService
         };
         db.Companies.Add(company);
         await db.SaveChangesWithAuditAsync(actor, ct);
-        await MailDirectoryStore.FillCompanyForDomainsAsync(db, company.Id, domains, now, ct);
+        await MailDirectoryStore.FillCompanyForDomainsAsync(db, company.Id, domains, now, actor, ct);
         await transaction.CommitAsync(ct);
         return await CompanyDetailAsync(db, company.Id, ct);
     }
@@ -122,7 +122,7 @@ public sealed partial class MailDirectoryService
         else if (changed) company.Status = DirectoryStatus.Confirmed;
         company.UpdatedAt = now;
         await db.SaveChangesWithAuditAsync(actor, ct);
-        await MailDirectoryStore.FillCompanyForDomainsAsync(db, companyId, added, now, ct);
+        await MailDirectoryStore.FillCompanyForDomainsAsync(db, companyId, added, now, actor, ct);
         await transaction.CommitAsync(ct);
         return await CompanyDetailAsync(db, companyId, ct);
     }

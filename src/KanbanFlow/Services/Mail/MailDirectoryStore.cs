@@ -16,8 +16,13 @@ internal static class MailDirectoryStore
     /// <paramref name="create"/>, a work domain no company holds gets a new suggested company. Free-mail
     /// domains never have one.
     /// </summary>
+    /// <param name="audited">
+    /// For a person's own operation (creating or splitting a person): the new company goes through the audited save
+    /// boundary, inside the operation's transaction, as <paramref name="actor"/>'s change. Sync leaves it out and saves
+    /// plainly, like synced mail.
+    /// </param>
     public static async Task<(int? CompanyId, bool Created)> CompanyForDomainAsync(AppDbContext db, string domain, bool create, DateTime now,
-        CancellationToken ct)
+        CancellationToken ct, bool audited = false, string? actor = null)
     {
         if (!MailDirectoryRules.IsWorkDomain(domain)) return (null, false);
         foreach (var candidate in MailDirectoryRules.DomainAndParents(domain))
@@ -46,7 +51,8 @@ internal static class MailDirectoryStore
             UpdatedAt = now
         };
         db.Companies.Add(company);
-        await db.SaveChangesAsync(ct);
+        if (audited) await db.SaveChangesWithAuditAsync(actor, ct);
+        else await db.SaveChangesAsync(ct);
         return (company.Id, true);
     }
 
@@ -111,7 +117,7 @@ internal static class MailDirectoryStore
     /// address domains (the fill-blanks rule: a value a person saved is never replaced).
     /// </summary>
     public static async Task<int> FillCompanyForDomainsAsync(AppDbContext db, int companyId, IReadOnlyCollection<string> domains, DateTime now,
-        CancellationToken ct)
+        string? actor, CancellationToken ct)
     {
         if (domains.Count == 0) return 0;
         var candidates = await db.PersonAddresses.AsNoTracking()
@@ -119,8 +125,15 @@ internal static class MailDirectoryStore
             .Select(a => new { a.PersonId, a.Domain }).ToListAsync(ct);
         var ids = candidates.Where(c => domains.Any(d => Covers(d, c.Domain))).Select(c => c.PersonId).Distinct().ToList();
         if (ids.Count == 0) return 0;
-        return await db.People.Where(p => ids.Contains(p.Id) && p.CompanyId == null && !p.CompanySetByUser)
-            .ExecuteUpdateAsync(u => u.SetProperty(p => p.CompanyId, companyId).SetProperty(p => p.UpdatedAt, now), ct);
+        var people = await db.People.Where(p => ids.Contains(p.Id) && p.CompanyId == null && !p.CompanySetByUser).ToListAsync(ct);
+        foreach (var person in people)
+        {
+            person.CompanyId = companyId;
+            person.UpdatedAt = now;
+        }
+        // A person's change to a company's domains: each person it fills is recorded in the history with it.
+        await db.SaveChangesWithAuditAsync(actor, ct);
+        return people.Count;
     }
 
     /// <summary>True when a company domain covers an address domain: the same domain or one of its subdomains.</summary>
