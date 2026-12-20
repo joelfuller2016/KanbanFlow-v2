@@ -91,7 +91,7 @@ public sealed partial class WorkspaceService
             "save_plan" => SavePlanAsync(id, version, input.Tasks ?? throw Invalid("Tasks are required."), actor, key, ct, input.TaskBaselines),
             "publish_plan" => PublishPlanAsync(id, version, Need(input.PlanId, "PlanId"), actor, key, ct),
             "add_message" => AddMessageAsync(id, version, Text(input.Kind, "Kind"), Text(input.Text, "Text"), actor, key, ct),
-            "set_task_state" => SetTaskStateAsync(id, version, Need(input.ItemId, "ItemId"), Need(input.Status, "Status"), actor, key, ct),
+            "set_task_state" => SetTaskStateAsync(id, version, Need(input.ItemId, "ItemId"), Need(input.Status, "Status"), actor, key, ct, input.OverrideReason),
             "report_result" => RecordEvidenceAsync(id, version, Need(input.ItemId, "ItemId"), input.Evidence ?? throw Invalid("Evidence is required."), actor, key, ct),
             "accept_result" => AcceptEvidenceAsync(id, version, Need(input.ItemId, "ItemId"), Need(input.EvidenceId, "EvidenceId"), input.CheckedCriterionIds ?? throw Invalid("CheckedCriterionIds are required."), actor, key, ct),
             "conclude" => ConcludeAsync(id, version, Text(input.Text, "Text"), input.Limitations ?? string.Empty, actor, key, ct),
