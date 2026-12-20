@@ -295,6 +295,11 @@ The machine-readable source of truth is the OpenAPI document at `/openapi/v1.jso
 | `/api/projects/{id}/tasks` | `GET` — flat list |
 | `/api/projects/{id}/requirements` | `GET` · `POST` |
 
+The organization routes are in the summary table above. The UI route `/organizations` (KF-45, linked
+from Home) adds, renames and deletes organizations through the same `OrganizationService` as REST and
+MCP, so each write is audited and the page refuses what they refuse: a duplicate name, and a delete while
+a project belongs to the organization.
+
 ### Features & tasks
 
 | Route | Methods |

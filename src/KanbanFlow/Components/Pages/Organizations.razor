@@ -1,0 +1,630 @@
+@page "/organizations"
+@rendermode InteractiveServer
+@implements IAsyncDisposable
+@inject IDbContextFactory<AppDbContext> DbFactory
+@inject IJSRuntime JS
+
+<PageTitle>Organizations - KanbanFlow</PageTitle>
+
+@* KF-45: add, rename and delete the organizations projects belong to (KF-44). Every write goes
+   through OrganizationService, so it is audited, a rename updates each project's company copy in
+   the same transaction, and the rules match REST and MCP: unique names, and no delete while a
+   project belongs to the organization. *@
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+    <h1 class="mb-0">Organizations</h1>
+    <a class="btn btn-outline-secondary" href="/" data-testid="organizations-back">Back to projects</a>
+</div>
+
+<p class="text-muted">
+    Each project belongs to at most one organization. Home groups and filters projects by organization,
+    and each project's Organization dropdown picks one of these.
+</p>
+
+<div data-testid="organizations-page" data-interactive="@(isInteractive ? "true" : "false")">
+    <div aria-live="polite" aria-atomic="true">
+        @if (statusMessage is not null)
+        {
+            <div class="alert alert-success py-2" role="status" data-testid="organizations-status">@statusMessage</div>
+        }
+    </div>
+    @if (pageError is not null)
+    {
+        <div class="alert alert-warning py-2" role="alert" data-testid="organizations-error">@pageError</div>
+    }
+
+    <div class="card mb-4" data-testid="organizations-add-form">
+        <div class="card-header"><h2 class="h6 fw-bold mb-0">New organization</h2></div>
+        <div class="card-body">
+            <form @onsubmit="AddAsync">
+                <div class="row g-2">
+                    <div class="col-12 col-md-4">
+                        <label class="form-label" for="organization-new-name">Name</label>
+                        <input id="organization-new-name"
+                               class="form-control"
+                               maxlength="@OrganizationService.MaxNameLength"
+                               autocomplete="off"
+                               @ref="newNameInput"
+                               @bind="newName"
+                               @bind:event="oninput"
+                               data-testid="organization-new-name" />
+                    </div>
+                    <div class="col-12 col-md-8">
+                        <label class="form-label" for="organization-new-description">Description <span class="text-muted small">(optional)</span></label>
+                        <textarea id="organization-new-description"
+                                  class="form-control"
+                                  rows="1"
+                                  @bind="newDescription"
+                                  @bind:event="oninput"
+                                  data-testid="organization-new-description"></textarea>
+                    </div>
+                </div>
+                @if (addError is not null)
+                {
+                    <div class="alert alert-danger py-2 mt-2 mb-0" role="alert" data-testid="organization-add-error">@addError</div>
+                }
+                <button type="submit" class="btn btn-primary mt-3" disabled="@(!isInteractive || isBusy)" data-testid="organization-add">
+                    Add organization
+                </button>
+            </form>
+        </div>
+    </div>
+
+    <div class="card" data-testid="organizations-list">
+        <div class="card-header d-flex justify-content-between align-items-center">
+            <h2 class="h6 fw-bold mb-0" tabindex="-1" @ref="listHeading" data-testid="organizations-list-heading">All organizations</h2>
+            @if (organizations is not null)
+            {
+                <span class="badge text-bg-secondary" data-testid="organizations-count">@organizations.Count</span>
+            }
+        </div>
+        <div class="card-body">
+            @if (loadError is not null)
+            {
+                <div class="alert alert-danger py-2" role="alert" data-testid="organizations-load-error">@loadError</div>
+            }
+
+            @if (organizations is null)
+            {
+                @if (loadError is null)
+                {
+                    <div class="text-center py-4">
+                        <div class="spinner-border text-primary" role="status">
+                            <span class="visually-hidden">Loading...</span>
+                        </div>
+                    </div>
+                }
+            }
+            else if (organizations.Count == 0)
+            {
+                <p class="text-muted mb-0" data-testid="organizations-empty">
+                    No organizations yet. Add one above, or choose "New organization…" in a project's Organization dropdown.
+                </p>
+            }
+            else
+            {
+                @* position-relative keeps the visually hidden caption and header text inside this
+                   scroll box; without it they are placed against the page and widen it on a phone. *@
+                <div class="table-responsive position-relative" data-testid="organizations-table-scroll">
+                    <table class="table align-middle mb-0">
+                        <caption class="visually-hidden">Organizations and the projects that belong to each</caption>
+                        <thead>
+                            <tr>
+                                <th scope="col">Organization</th>
+                                <th scope="col">Projects</th>
+                                <th scope="col" class="text-end"><span class="visually-hidden">Actions</span></th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var organization in organizations)
+                            {
+                                <tr @key="organization.Id" data-testid="organization-row" data-organization-id="@organization.Id">
+                                    @if (editingId == organization.Id)
+                                    {
+                                        <td colspan="3">
+                                            <form @onsubmit="SaveEditAsync" @onkeydown="HandleEditKeyDown" data-testid="organization-edit-form">
+                                                <div class="row g-2">
+                                                    <div class="col-12 col-md-4">
+                                                        <label class="form-label small" for="organization-edit-name">Name</label>
+                                                        <input id="organization-edit-name"
+                                                               class="form-control"
+                                                               maxlength="@OrganizationService.MaxNameLength"
+                                                               autocomplete="off"
+                                                               @ref="editNameInput"
+                                                               @bind="editName"
+                                                               @bind:event="oninput"
+                                                               data-testid="organization-edit-name" />
+                                                    </div>
+                                                    <div class="col-12 col-md-8">
+                                                        <label class="form-label small" for="organization-edit-description">Description</label>
+                                                        <textarea id="organization-edit-description"
+                                                                  class="form-control"
+                                                                  rows="2"
+                                                                  @bind="editDescription"
+                                                                  @bind:event="oninput"
+                                                                  data-testid="organization-edit-description"></textarea>
+                                                    </div>
+                                                </div>
+                                                @if (organization.ProjectCount > 0)
+                                                {
+                                                    <div class="form-text">A new name also shows on its @ProjectsText(organization.ProjectCount).</div>
+                                                }
+                                                @if (editError is not null)
+                                                {
+                                                    <div class="alert alert-danger py-2 mt-2 mb-0" role="alert" data-testid="organization-edit-error">@editError</div>
+                                                }
+                                                <div class="d-flex gap-2 mt-2">
+                                                    <button type="submit" class="btn btn-sm btn-primary" disabled="@isBusy" data-testid="organization-edit-save">Save</button>
+                                                    <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@isBusy" @onclick="CancelEdit" data-testid="organization-edit-cancel">Cancel</button>
+                                                </div>
+                                            </form>
+                                        </td>
+                                    }
+                                    else
+                                    {
+                                        <td>
+                                            <div class="fw-semibold text-break" data-testid="organization-name">@organization.Name</div>
+                                            @if (!string.IsNullOrWhiteSpace(organization.Description))
+                                            {
+                                                <div class="small text-muted text-break" style="white-space: pre-line;" data-testid="organization-description">@organization.Description</div>
+                                            }
+                                        </td>
+                                        <td data-testid="organization-projects">
+                                            @if (organization.ProjectCount == 0)
+                                            {
+                                                <span class="text-muted small">No projects</span>
+                                            }
+                                            else
+                                            {
+                                                <ul class="list-unstyled small mb-0">
+                                                    @foreach (var project in organization.Projects)
+                                                    {
+                                                        <li @key="project.Id"><a href="@($"/project/{project.Id}")" data-testid="organization-project-link">@project.Name</a></li>
+                                                    }
+                                                </ul>
+                                            }
+                                        </td>
+                                        <td class="text-end">
+                                            @* The buttons stack on a narrow screen instead of widening the table. *@
+                                            <div class="d-flex flex-wrap justify-content-end gap-1">
+                                                <button type="button"
+                                                        class="btn btn-sm btn-outline-primary"
+                                                        disabled="@(!isInteractive || isBusy || editingId is not null)"
+                                                        aria-label="@($"Edit {organization.Name}")"
+                                                        @ref="editButtons[organization.Id]"
+                                                        @onclick="() => StartEdit(organization)"
+                                                        data-testid="organization-edit">
+                                                    Edit
+                                                </button>
+                                                <button type="button"
+                                                        class="btn btn-sm btn-outline-danger"
+                                                        disabled="@(!isInteractive || isBusy || editingId is not null)"
+                                                        aria-label="@($"Delete {organization.Name}")"
+                                                        @onclick="() => OpenDeleteAsync(organization)"
+                                                        data-testid="organization-delete">
+                                                    Delete
+                                                </button>
+                                            </div>
+                                        </td>
+                                    }
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+        </div>
+    </div>
+</div>
+
+@* ── Delete confirmation (mirrors the Home and Ideas delete modals, with KanbanFlow.initDialog) ── *@
+@if (deleting is not null)
+{
+    <div class="modal fade show d-block" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="delete-organization-modal-title" style="background-color: rgba(0,0,0,0.5);" data-testid="organization-delete-modal">
+        <div class="modal-dialog">
+            <div class="modal-content" tabindex="-1" @ref="deleteModalDialog">
+                <div class="modal-header">
+                    <h5 class="modal-title" id="delete-organization-modal-title">Delete organization</h5>
+                    <button type="button" class="btn-close" aria-label="Close delete confirmation dialog" disabled="@isBusy" @onclick="CloseDeleteModalAsync"></button>
+                </div>
+                <div class="modal-body">
+                    @if (deleteError is not null)
+                    {
+                        <div class="alert alert-danger" role="alert" aria-live="assertive" aria-atomic="true" data-testid="organization-delete-error">@deleteError</div>
+                    }
+                    @if (deleting.ProjectCount > 0)
+                    {
+                        <p class="mb-0" data-testid="organization-delete-blocked">
+                            <strong>@deleting.Name</strong> still has @ProjectsText(deleting.ProjectCount).
+                            @(deleting.ProjectCount == 1
+                                ? "Move that project to another organization, or clear its organization, before deleting this one."
+                                : "Move those projects to another organization, or clear their organization, before deleting this one.")
+                        </p>
+                    }
+                    else
+                    {
+                        <p>Delete <strong>@deleting.Name</strong>?</p>
+                        <p class="text-muted small mb-0">No project belongs to it. This action cannot be undone.</p>
+                    }
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" disabled="@isBusy" @onclick="CloseDeleteModalAsync" data-testid="organization-delete-cancel">
+                        @(deleting.ProjectCount > 0 ? "Close" : "Cancel")
+                    </button>
+                    @if (deleting.ProjectCount == 0)
+                    {
+                        <button type="button" class="btn btn-danger" @onclick="ConfirmDeleteAsync" disabled="@isBusy" data-testid="organization-delete-confirm">
+                            @if (isBusy)
+                            {
+                                <span class="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true"></span>
+                            }
+                            Delete
+                        </button>
+                    }
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    // The actor the other UI writes use (Home, the project page), so the audit log reads the same.
+    private const string Actor = "User";
+
+    private readonly CancellationTokenSource cts = new();
+    private IReadOnlyList<OrganizationSummary>? organizations;
+    private string? loadError;
+    private string? pageError;
+    private string? statusMessage;
+    private bool isInteractive;
+    private bool isBusy;
+
+    // ── Focus ──
+    // A control disabled while a write runs loses focus, so each move below waits for the render
+    // after the write, when the controls are enabled again.
+    private ElementReference newNameInput;
+    private bool shouldFocusNewName;
+    private ElementReference listHeading;
+    private bool shouldFocusListHeading;
+
+    // ── New organization ──
+    private string newName = string.Empty;
+    private string newDescription = string.Empty;
+    private string? addError;
+
+    // ── Inline edit (one row at a time) ──
+    private int? editingId;
+    private string editName = string.Empty;
+    private string editDescription = string.Empty;
+    private string? editError;
+    private ElementReference editNameInput;
+    private bool shouldFocusEdit;
+    private readonly Dictionary<int, ElementReference> editButtons = [];
+    private int? restoreFocusToEditOf;
+
+    // ── Delete confirmation ──
+    private OrganizationSummary? deleting;
+    private string? deleteError;
+    private ElementReference deleteModalDialog;
+    private bool deleteDialogInited;
+    private bool shouldFocusDeleteDialog;
+    private DotNetObjectReference<Organizations>? selfRef;
+
+    protected override async Task OnInitializedAsync() => await LoadAsync();
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            // Static prerendering cannot accept these clicks. Enable the controls only after the
+            // interactive render has attached its handlers, as the Settings page does.
+            isInteractive = true;
+            StateHasChanged();
+            return;
+        }
+
+        // Mid-write renders keep their controls disabled; move focus on the render after the write.
+        if (isBusy)
+            return;
+
+        // Arm the confirm as a real dialog the moment it opens: initDialog owns the autofocus, the Tab
+        // trap, Escape (CloseFromJs) and the focus it hands back to the Delete button on close.
+        if (deleting is not null && !deleteDialogInited)
+        {
+            deleteDialogInited = true;
+            shouldFocusDeleteDialog = false;
+            selfRef ??= DotNetObjectReference.Create(this);
+            try { await JS.InvokeVoidAsync("KanbanFlow.initDialog", deleteModalDialog, selfRef); }
+            catch (JSDisconnectedException) { }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
+        }
+
+        if (shouldFocusDeleteDialog && deleting is not null)
+        {
+            shouldFocusDeleteDialog = false;
+            await SafeFocusAsync(deleteModalDialog);
+        }
+
+        if (shouldFocusEdit && editingId is not null)
+        {
+            shouldFocusEdit = false;
+            await SafeFocusAsync(editNameInput);
+        }
+
+        if (restoreFocusToEditOf is int organizationId)
+        {
+            restoreFocusToEditOf = null;
+            if (editButtons.TryGetValue(organizationId, out var button))
+                await SafeFocusAsync(button);
+        }
+
+        if (shouldFocusNewName)
+        {
+            shouldFocusNewName = false;
+            await SafeFocusAsync(newNameInput);
+        }
+
+        if (shouldFocusListHeading)
+        {
+            shouldFocusListHeading = false;
+            await SafeFocusAsync(listHeading);
+        }
+    }
+
+    private async Task LoadAsync()
+    {
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync(cts.Token);
+            organizations = await OrganizationService.ListAsync(db, cts.Token);
+            loadError = null;
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
+        catch (Exception)
+        {
+            loadError = "The organizations could not be loaded. Reload the page to try again.";
+        }
+    }
+
+    // ── Add ──
+
+    private async Task AddAsync()
+    {
+        if (!isInteractive || isBusy)
+            return;
+        ClearMessages();
+        addError = null;
+        // After an add, or a refusal, the name box is where the next keystroke belongs.
+        shouldFocusNewName = true;
+        if (!OrganizationService.TryNormalizeName(newName, out var name, out var error))
+        {
+            addError = error;
+            return;
+        }
+
+        isBusy = true;
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync(cts.Token);
+            var created = await OrganizationService.CreateAsync(db, name, newDescription, Actor, cts.Token);
+            newName = string.Empty;
+            newDescription = string.Empty;
+            statusMessage = $"Added {created.Name}.";
+            await LoadAsync();
+        }
+        catch (OrganizationConflictException ex) { addError = ex.Message; }
+        catch (ValidationException ex) { addError = ex.Message; }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
+        catch (Exception) { addError = "The organization could not be added. Please retry."; }
+        finally { isBusy = false; }
+    }
+
+    // ── Rename / describe ──
+
+    private void StartEdit(OrganizationSummary organization)
+    {
+        if (!isInteractive || isBusy || editingId is not null)
+            return;
+        ClearMessages();
+        editingId = organization.Id;
+        editName = organization.Name;
+        editDescription = organization.Description ?? string.Empty;
+        editError = null;
+        shouldFocusEdit = true;
+    }
+
+    private void CancelEdit()
+    {
+        if (isBusy || editingId is not int organizationId)
+            return;
+        editingId = null;
+        editError = null;
+        restoreFocusToEditOf = organizationId;
+    }
+
+    private void HandleEditKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape")
+            CancelEdit();
+    }
+
+    private async Task SaveEditAsync()
+    {
+        if (isBusy || editingId is not int organizationId)
+            return;
+        editError = null;
+        if (!OrganizationService.TryNormalizeName(editName, out var name, out var error))
+        {
+            editError = error;
+            shouldFocusEdit = true;
+            return;
+        }
+
+        isBusy = true;
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync(cts.Token);
+            // A blank description clears it, as in REST and MCP.
+            var saved = await OrganizationService.UpdateAsync(db, organizationId, name, editDescription, Actor, cts.Token);
+            editingId = null;
+            statusMessage = $"Saved {saved.Name}.";
+            restoreFocusToEditOf = organizationId;
+            await LoadAsync();
+        }
+        catch (OrganizationNotFoundException)
+        {
+            editingId = null;
+            pageError = "That organization no longer exists. The list now shows the current organizations.";
+            shouldFocusListHeading = true;
+            await LoadAsync();
+        }
+        catch (OrganizationConflictException ex) { editError = ex.Message; shouldFocusEdit = true; }
+        catch (ValidationException ex) { editError = ex.Message; shouldFocusEdit = true; }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
+        catch (Exception) { editError = "The organization could not be saved. Please retry."; shouldFocusEdit = true; }
+        finally { isBusy = false; }
+    }
+
+    // ── Delete ──
+
+    private async Task OpenDeleteAsync(OrganizationSummary organization)
+    {
+        if (!isInteractive || isBusy || editingId is not null || deleting is not null)
+            return;
+        ClearMessages();
+        deleteError = null;
+        // Not marked busy: that would disable the Delete button that has focus, and initDialog hands
+        // focus back to whatever had it when the dialog opened.
+        try
+        {
+            // Read it again so the dialog shows its projects as they are now, not as the list loaded them.
+            await using var db = await DbFactory.CreateDbContextAsync(cts.Token);
+            deleting = await OrganizationService.GetAsync(db, organization.Id, cts.Token);
+        }
+        catch (OrganizationNotFoundException)
+        {
+            pageError = $"{organization.Name} no longer exists. The list now shows the current organizations.";
+            shouldFocusListHeading = true;
+            await LoadAsync();
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
+        catch (Exception)
+        {
+            pageError = "The organization could not be read. Please retry.";
+        }
+    }
+
+    // Every close goes through here (Cancel, Close, the X, Escape and a finished delete) so the dialog
+    // is torn down while its node still exists: destroyDialog finds the element in the live DOM and
+    // hands focus back to the Delete button that opened it (see the note in Ideas.razor).
+    private async Task CloseDeleteModalAsync()
+    {
+        if (deleteDialogInited)
+        {
+            deleteDialogInited = false;
+            try { await JS.InvokeVoidAsync("KanbanFlow.destroyDialog", deleteModalDialog); }
+            catch (JSDisconnectedException) { }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
+        }
+        deleting = null;
+        deleteError = null;
+    }
+
+    private async Task ConfirmDeleteAsync()
+    {
+        if (isBusy || deleting is not { } target)
+            return;
+        isBusy = true;
+        deleteError = null;
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync(cts.Token);
+            await OrganizationService.DeleteAsync(db, target.Id, Actor, cts.Token);
+            await CloseDeleteModalAsync();
+            statusMessage = $"Deleted {target.Name}.";
+            // Its row, and the Delete button that opened the dialog, are gone.
+            shouldFocusListHeading = true;
+            await LoadAsync();
+        }
+        catch (OrganizationNotFoundException)
+        {
+            await CloseDeleteModalAsync();
+            statusMessage = $"{target.Name} was already deleted.";
+            shouldFocusListHeading = true;
+            await LoadAsync();
+        }
+        catch (OrganizationConflictException ex)
+        {
+            // A project joined it after the dialog opened. Show the dialog's refusal with the current count.
+            deleteError = ex.Message;
+            await RefreshDeletingAsync(target.Id);
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
+        catch (Exception) { deleteError = "Delete failed. Please retry."; }
+        finally { isBusy = false; }
+    }
+
+    private async Task RefreshDeletingAsync(int organizationId)
+    {
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync(cts.Token);
+            deleting = await OrganizationService.GetAsync(db, organizationId, cts.Token);
+            deleteError = null;
+        }
+        catch (Exception) when (!cts.IsCancellationRequested)
+        {
+            // Keep the refusal message from the delete; it already names the projects' count.
+        }
+        // The Delete button that had focus is gone from the dialog; keep focus inside it.
+        shouldFocusDeleteDialog = true;
+        await LoadAsync();
+    }
+
+    /// <summary>
+    /// Escape, from initDialog's keydown trap. Never closes while the delete is running, so the dialog
+    /// does not vanish under a write whose outcome would then go unseen. A JSInvokable gets no
+    /// automatic render, so it asks for one.
+    /// </summary>
+    [JSInvokable]
+    public async Task CloseFromJs()
+    {
+        if (deleting is null || isBusy)
+            return;
+        await CloseDeleteModalAsync();
+        StateHasChanged();
+    }
+
+    private void ClearMessages()
+    {
+        statusMessage = null;
+        pageError = null;
+    }
+
+    private static string ProjectsText(int count) => count == 1 ? "1 project" : $"{count} projects";
+
+    private async Task SafeFocusAsync(ElementReference element)
+    {
+        try { await element.FocusAsync(preventScroll: true); }
+        catch (JSDisconnectedException) { }
+        catch (JSException) { }
+        catch (ObjectDisposedException) { }
+        catch (InvalidOperationException) { }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        cts.Cancel();
+        if (deleteDialogInited)
+        {
+            deleteDialogInited = false;
+            try { await JS.InvokeVoidAsync("KanbanFlow.destroyDialog", deleteModalDialog); }
+            catch (JSDisconnectedException) { }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
+        }
+        selfRef?.Dispose();
+        cts.Dispose();
+    }
+}
