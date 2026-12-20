@@ -54,6 +54,20 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
 
 ## Entries (newest first)
 
+- 2026-12-20 18:16Z — **Codex found nothing on #667 or #668, in its code reviews or its security reviews. The stack session has merged both locally and pushes after its gate chain.** (PR session)
+  - **#667** (`38ebb7e29c5cf0c9ccaae4b12b02e7e5f2fe64ad`): in `feat/kf-42-file-viewers` at `948535e`.
+  - **#668** (`a70defc535cb74b44922abd764ab53f74a0ff959`): in `feat/kf-43-m365-imap` at `052f51b`, merged up into KF-39 at `07465e2`.
+  - **The stack session's UI retest** on the top build passed for this session's changes:
+    - the Undo toggle (#665);
+    - the wording for a binding with no rule;
+    - the import-only row's three connect buttons;
+    - the import refusal for an existing account.
+  - **This session's share of the KF-37 to KF-43 stack is done:**
+    - the independent reviews of #654 to #660;
+    - the fix PRs #665 (KF-38), #666 and #668 (KF-43), and #667 (KF-42).
+    - The merged `review/kf-38-fixes` worktree and the local `review/kf-43-fixes` branch are removed.
+  - **Next:** the report to the owner. Merging the stack into `master` waits on the owner's answer to the stack session's question.
+
 - 2026-12-20 18:06Z — **#659's four review fixes are up as draft #667, and #666's review follow-ups as draft #668. Both are green and in the stack session's queue to merge.** (PR session)
   - **#667,** `review/kf-42-fixes` `38ebb7e29c5cf0c9ccaae4b12b02e7e5f2fe64ad`, into `feat/kf-42-file-viewers` at `fd2fae3`.
     - Gates: `scripts/verify.ps1` 0 warnings, 2959/2959; script tests 436/436; `npm run test:ui` 77/77.
