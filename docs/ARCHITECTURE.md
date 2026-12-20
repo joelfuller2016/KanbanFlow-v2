@@ -604,10 +604,12 @@ Projects read email accounts. Each email is kept once, as its own record, with t
   - `MailAccounts`: provider, address, own addresses, the protected sign-in, the sync cursor and the last result.
   - `ProjectMailAccounts`: project binding with labels, start date, participant filter, all-mail switch and sync switch. Binding changes go through `SaveChangesWithAuditAsync` and appear in the project history; deleting a project removes its bindings through the tracker (`ProjectGraphDeleter`), so each removal is recorded too.
   - `MailMessages`: headers, bodies, kind and kind details, and the participants key. Unique Message-ID; content hash when there is none.
-  - `MailMessageSources`: one row per account holding the email, with the provider ids, labels, web link and direction.
+  - `MailMessageSources`: one row per account holding the email, with the provider ids, labels, web link and direction. A file import and a sync of the same email by one account are one source: the provider's copy takes over the file's source, with its id, thread, labels and link. Labels are stored as Gmail names them (a comma in a name becomes a space); binding label rules match them in any case.
   - `MailConversations` and `MailAttachments`.
 - **One write path:** `MailImportService.ImportAsync` serves Gmail sync, file import and MCP import.
+  - A file import connects a new mailbox address to the project as an import-only account with all its mail in the project (`EnsureBindingForImportAsync`). An address that is already a mail account is refused until it is connected under Email accounts with its own rules, so the import never brings a whole mailbox into a project.
   - It parses with MimeKit, dedupes by Message-ID across accounts, saves the original and attachments by content hash under `attachments/mail`, and sanitizes HTML with HtmlSanitizer. An attachment keeps its whole name (`MailStorage.AttachmentName`); only its file on disk gets the shortened safe name (`MailStorage.SafeFileName`): at most 120 characters and 150 bytes in UTF-8, cut between whole characters, so a name of non-Latin characters still fits the 255 bytes Linux allows with the write's temporary suffix.
+  - A file sent inline with a name and no Content-ID (as Apple Mail sends one) is kept as an attachment.
   - `MailClassifier` sorts each email into email, meeting, shared file or notification.
   - It assigns the conversation by provider thread id, then In-Reply-To and References (in either arrival order), then subject plus a shared participant other than the owner. Linked conversations merge into the oldest.
 - **Gmail**
@@ -615,7 +617,8 @@ Projects read email accounts. Each email is kept once, as its own record, with t
     - the first run lists `in:anywhere -in:drafts -in:spam` (plus `after:` from the earliest start date of the bindings that sync in the background, or of every binding when none does) and downloads what is missing in raw form;
     - later runs use `history.list` from the saved history id;
     - a 404 on history falls back to a full listing;
-    - the checkpoint moves only after every download succeeded.
+    - one email Gmail refuses (HTTP 400) or gives no content for, or one that cannot be read as an email, is counted in the summary and logged, and the run goes on; a sign-in, rate limit or outage stops the run;
+    - the checkpoint moves only after every download was tried.
   - `GmailRequestPolicy` paces the calls and retries 429, 5xx and rate-limit 403s.
   - `MailSyncService` runs one sync per account at a time. Any failure of a sync, expected or not, is saved on the account with its whole message, so one account's error never stops the background pass. `MailSyncHostedService` polls (`Mail:BackgroundEnabled`); push needs a public webhook.
 - **Google sign-in:** `GmailConnectionService` and `GoogleOAuthClient` handle it.

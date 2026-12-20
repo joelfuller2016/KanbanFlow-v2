@@ -215,7 +215,7 @@ export const mailTools = [
           "default": null
         },
         "labels": {
-          "description": "Gmail labels or folder names, comma separated; empty means all mail.",
+          "description": "Gmail labels or folder names, comma separated, matched in any case (a comma in a label's name is written as a space); empty means all mail.",
           "type": [
             "string",
             "null"

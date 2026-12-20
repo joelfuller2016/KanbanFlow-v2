@@ -78,7 +78,7 @@ public static class MailMcpTools
         [Description("Provider for a new account: Gmail (default), ImportOnly, Microsoft365 or Imap.")] string? provider = null,
         string? displayName = null,
         string? ownAddresses = null,
-        [Description("Gmail labels or folder names, comma separated; empty means all mail.")] string? labels = null,
+        [Description("Gmail labels or folder names, comma separated, matched in any case (a comma in a label's name is written as a space); empty means all mail.")] string? labels = null,
         [Description("Only mail sent on or after this date belongs to the project.")] DateTime? startDate = null,
         [Description("Addresses or @domains, comma separated; when set, only mail with a matching sender or recipient belongs to the project.")] string? participantFilter = null,
         [Description("Every email in this account belongs to this project.")] bool? allMailBelongsToProject = null,

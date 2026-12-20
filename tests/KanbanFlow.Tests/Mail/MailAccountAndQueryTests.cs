@@ -177,6 +177,30 @@ public sealed class MailAccountAndQueryTests
     }
 
     [Fact]
+    public async Task LabelRules_MatchInAnyCase_AndReadACommaInALabelsNameAsASpace()
+    {
+        using var kit = new MailTestKit();
+        var project = await kit.CreateProjectAsync();
+        var inbox = await kit.CreateAccountAsync("inbox@example.com");
+        var client = await kit.CreateAccountAsync("client@example.com");
+        await kit.AddBindingAsync(project, inbox, labels: "Inbox");
+        await kit.AddBindingAsync(project, client, labels: "Client Acme");
+        var fromInbox = (await kit.ImportAsync(inbox, SampleMail.Build("jordan.ellis@example.edu", "inbox@example.com", "In the inbox"),
+            labels: ["INBOX"])).MessageId;
+        var fromClient = (await kit.ImportAsync(client, SampleMail.Build("pat@acme.example", "client@example.com", "Acme"),
+            labels: ["Client, Acme"])).MessageId;
+        var otherLabel = (await kit.ImportAsync(client, SampleMail.Build("pat@acme.example", "client@example.com", "Elsewhere",
+            date: SampleMail.BaseDate.AddHours(1)), labels: ["Client"])).MessageId;
+
+        var page = await kit.Queries.ListProjectMessagesAsync(project, new MailMessageQuery(Limit: 200));
+
+        Assert.Equal(new[] { fromInbox, fromClient }.Order(), page.Items.Select(m => m.Id).Order());
+        Assert.DoesNotContain(otherLabel, page.Items.Select(m => m.Id));
+        await using var db = kit.Db.CreateDbContext();
+        Assert.Equal(",Client Acme,", (await db.MailMessageSources.SingleAsync(s => s.MailMessageId == fromClient)).Labels);
+    }
+
+    [Fact]
     public async Task UpdateBinding_ChangesOnlyWhatWasSentAndCanClearTheStartDate()
     {
         using var kit = new MailTestKit();

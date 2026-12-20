@@ -275,7 +275,8 @@ public sealed class MailQueryService(IDbContextFactory<AppDbContext> dbFactory, 
                 var labelProperty = Expression.Property(source, nameof(MailMessageSource.Labels));
                 clause = Expression.AndAlso(clause, Expression.AndAlso(
                     Expression.NotEqual(labelProperty, Expression.Constant(null, typeof(string))),
-                    AnyContains(labelProperty, labels.Select(l => "," + l + ","))));
+                    AnyContains(Expression.Call(labelProperty, typeof(string).GetMethod(nameof(string.ToLower), Type.EmptyTypes)!),
+                        labels.Select(MailAddressing.LabelRuleKey))));
             }
             var participants = MailAddressing.SplitList(binding.ParticipantFilter);
             if (participants.Count > 0)
