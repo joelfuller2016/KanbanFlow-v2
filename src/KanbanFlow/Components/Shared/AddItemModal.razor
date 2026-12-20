@@ -104,6 +104,79 @@
                                   placeholder="1–2 plain-English sentences exported to Executive Project Plans..."
                                   @bind="itemExecutiveSummary"></textarea>
                     </div>
+
+                    <div class="mb-3">
+                        <div class="d-flex align-items-center justify-content-between gap-2 mb-1">
+                            <label class="form-label small text-muted mb-0" for="add-item-story-points">Story Points (optional, min 3)</label>
+                            @if (string.IsNullOrWhiteSpace(itemStoryPointsInput))
+                            {
+                                <span class="badge text-bg-light border text-secondary">Unestimated</span>
+                            }
+                        </div>
+                        <div class="d-flex flex-wrap align-items-center gap-1">
+                            @foreach (var fib in ProjectVelocityCalculator.FibonacciScale)
+                            {
+                                var isSelected = string.Equals(itemStoryPointsInput?.Trim(), fib.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
+                                <button type="button"
+                                        class="btn btn-sm py-0 px-2 @(isSelected ? "btn-dark" : "btn-outline-secondary")"
+                                        style="font-size: .72rem;"
+                                        data-testid="add-item-sp-btn-@fib"
+                                        @onclick="() => SelectAddStoryPoints(fib)">
+                                    @fib
+                                </button>
+                            }
+                            <input id="add-item-story-points"
+                                   type="number"
+                                   min="@ProjectVelocityCalculator.MinStoryPoints"
+                                   max="@ProjectVelocityCalculator.MaxStoryPoints"
+                                   step="1"
+                                   class="form-control form-control-sm ms-1"
+                                   style="width: 112px;"
+                                   placeholder="Unestimated"
+                                   data-testid="add-item-story-points"
+                                   @bind="itemStoryPointsInput"
+                                   @bind:event="oninput" />
+                            @if (!string.IsNullOrWhiteSpace(itemStoryPointsInput))
+                            {
+                                <button type="button"
+                                        class="btn btn-sm btn-outline-secondary py-0 px-2"
+                                        style="font-size: .72rem;"
+                                        data-testid="add-item-sp-clear"
+                                        @onclick="() => itemStoryPointsInput = null">
+                                    Clear
+                                </button>
+                            }
+                        </div>
+                    </div>
+
+                    <details class="mb-3 border rounded px-2 py-2 bg-body-tertiary" data-testid="add-modal-readiness-section">
+                        <summary class="small fw-semibold text-secondary" style="cursor: pointer;">
+                            Readiness (Impact &amp; Plan, optional)
+                        </summary>
+                        <div class="mt-2 d-flex flex-column gap-2">
+                            <div>
+                                <label class="form-label small text-muted mb-1" for="add-modal-impact">Impact (why / blast radius)</label>
+                                <textarea id="add-modal-impact"
+                                          class="form-control form-control-sm"
+                                          rows="2"
+                                          maxlength="@KanbanFlow.Services.TaskService.MaxImpactLength"
+                                          data-testid="add-modal-impact"
+                                          placeholder="Who benefits, affected systems/users, risk if delayed..."
+                                          @bind="itemImpact"
+                                          @bind:event="oninput"></textarea>
+                            </div>
+                            <div>
+                                <label class="form-label small text-muted mb-1" for="add-modal-plan">Plan (steps &amp; verification)</label>
+                                <textarea id="add-modal-plan"
+                                          class="form-control form-control-sm font-monospace"
+                                          rows="3"
+                                          data-testid="add-modal-plan"
+                                          placeholder="Step-by-step execution &amp; verification plan (reference AC-1, AC-2)..."
+                                          @bind="itemPlan"
+                                          @bind:event="oninput"></textarea>
+                            </div>
+                        </div>
+                    </details>
                 }
 
                 @* Description *@
@@ -146,6 +219,9 @@
     private string itemType = "task";
     private string? itemName;
     private string? itemExecutiveSummary;
+    private string? itemStoryPointsInput;
+    private string? itemImpact;
+    private string? itemPlan;
     private string? itemDescription;
     private int selectedFeatureId;
     private int selectedStatus;
@@ -166,6 +242,9 @@
             selectedPriority = (int)TaskPriority.Medium;
             itemName = null;
             itemExecutiveSummary = null;
+            itemStoryPointsInput = null;
+            itemImpact = null;
+            itemPlan = null;
             itemDescription = null;
             errorMessage = null;
         }
@@ -177,6 +256,7 @@
 
     private void SelectFeatureType() => itemType = FeatureType;
     private void SelectTaskType() => itemType = TaskType;
+    private void SelectAddStoryPoints(int points) => itemStoryPointsInput = points.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
     private WorkStatus SelectedWorkStatus => Enum.IsDefined(typeof(WorkStatus), selectedStatus)
         ? (WorkStatus)selectedStatus
@@ -286,6 +366,19 @@
                     return;
                 }
 
+                int? parsedStoryPoints = null;
+                if (!string.IsNullOrWhiteSpace(itemStoryPointsInput))
+                {
+                    if (!int.TryParse(itemStoryPointsInput.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var sp)
+                        || sp < ProjectVelocityCalculator.MinStoryPoints
+                        || sp > ProjectVelocityCalculator.MaxStoryPoints)
+                    {
+                        errorMessage = $"Story points must be between {ProjectVelocityCalculator.MinStoryPoints} and {ProjectVelocityCalculator.MaxStoryPoints}.";
+                        return;
+                    }
+                    parsedStoryPoints = sp;
+                }
+
                 // Route task creation through ITaskService so the UI emits the same
                 // Created comment + TaskCreated audit event as the REST/MCP surfaces (#88).
                 // The service computes SortOrder and CompletedAt internally.
@@ -295,7 +388,10 @@
                     Description: itemDescription,
                     Status: (WorkStatus)selectedStatus,
                     Priority: (TaskPriority)selectedPriority,
-                    ExecutiveSummary: itemExecutiveSummary), actor: "User");
+                    StoryPoints: parsedStoryPoints,
+                    ExecutiveSummary: itemExecutiveSummary,
+                    Impact: itemImpact,
+                    Plan: itemPlan), actor: "User");
             }
 
             await OnItemCreated.InvokeAsync();

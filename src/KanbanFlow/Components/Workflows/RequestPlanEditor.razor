@@ -85,7 +85,8 @@
     {
         Rebase();
         drafts = (Context.Plans.LastOrDefault()?.Tasks ?? []).Select(d => new EditableTask { Id = d.Id, Title = d.Title, Description = d.Description,
-            Acceptance = d.Acceptance, RepositoryId = d.RepositoryId, Files = d.FileReferences, Priority = d.Priority, Assignee = d.Assignee, Dependencies = d.Dependencies.ToHashSet() }).ToList();
+            Acceptance = d.Acceptance, RepositoryId = d.RepositoryId, Files = d.FileReferences, Priority = d.Priority, Assignee = d.Assignee, Dependencies = d.Dependencies.ToHashSet(),
+            Impact = d.Impact, StoryPoints = d.StoryPoints, Plan = d.Plan }).ToList();
     }
     private void Rebase() { version = Context.Version; taskBaselines = Context.Tasks.ToDictionary(t => t.TaskId, t => t.EditToken); }
     private static bool Differs(EditableTask draft, WorkflowTaskContext task) => draft.Title.Trim() != task.Name || draft.Description != (task.Description ?? "")
@@ -100,7 +101,7 @@
     private async Task Save()
     {
         var submission = new WorkflowSubmission(new() { Operation = "save_plan", ExpectedVersion = version, TaskBaselines = taskBaselines,
-            Tasks = drafts.Select(d => new TaskDraft(d.Id, d.Title, d.Description, d.Acceptance, d.RepositoryId, d.Files, d.Priority, d.Assignee, d.Dependencies.Order().ToArray())).ToArray() })
+            Tasks = drafts.Select(d => new TaskDraft(d.Id, d.Title, d.Description, d.Acceptance, d.RepositoryId, d.Files, d.Priority, d.Assignee, d.Dependencies.Order().ToArray(), d.Impact, d.Plan, d.StoryPoints)).ToArray() })
             { OnConfirmed = AdoptSavedTokens };
         await OnSubmit.InvokeAsync(submission);
     }
@@ -125,5 +126,8 @@
         public TaskPriority Priority { get; set; } = TaskPriority.Medium;
         public string Assignee { get; set; } = "";
         public HashSet<Guid> Dependencies { get; set; } = [];
+        public string? Impact { get; set; }
+        public int? StoryPoints { get; set; }
+        public string? Plan { get; set; }
     }
 }
