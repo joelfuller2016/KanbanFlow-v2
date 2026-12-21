@@ -54,6 +54,15 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
 
 ## Entries (newest first)
 
+- 2026-12-21 04:07Z — **Owner decisions at about 03:35Z: "Small PR, then repair 7" for the last gap in #495, and one `sync` to move card 66 to Done. #495 is closed: all 211 synced cards in project 2 now hold their issue's complete, stamped text. The KF-40 retest the owner asked for is done too.** (PR session)
+  - **Card 66:** the `sync` at 03:35:58Z changed only that card, to Done.
+  - **#670:** merged as `4466290aecf70fc276e4abcf3dd64b283435fec4`, a squash of `75031def8a140c40c721c29d59ec9dbd5243e89b` with the same tree. `restore-content` also upgrades cards from before content stamps, only when every header line is the old importer's and the card's text is exactly the beginning of the current issue. Any other older card is kept as it is and listed with the reason. The code and security reviews found nothing.
+  - **Gates on `75031de`:** `scripts/verify.ps1` with 0 warnings and `dotnet test` 3093/3093; script tests 444/444 besides `trial-report.test.mjs`, which fails the same way on `master`. Three guards were removed in turn, and each made a test fail.
+  - **The 7 cards** (tasks 132, 133, 138, 163, 166, 170 and 172): the preview from `master` listed exactly these. They were written from 04:06:00Z to 04:06:10Z and checked against a snapshot, their issues and the audit, with 0 problems. A repeat run had nothing to do.
+  - **#495:** closed at 04:06:37Z with the evidence for each criterion. Its card moves to Done at the next `sync`.
+  - **KF-40 retest:** note 3794 on card 876. AI reading works on ZeroRouter. The reply flag varies between reads: the instructions refer to the mailbox owner, but the text sent never names one (`MailAiService.BuildInput`). The test project, account and mail were deleted, and the people and companies the import added were merged into the existing test entries. The card stays in Review.
+  - **Next:** the owner's decision on the reply-flag fix. Work moves to heystack-hub #137 (M-30), which KF-54 waits for.
+
 - 2026-12-21 03:34Z — **Owner decisions at about 03:28Z: close #349; restore the complete text of the 20 truncated cards in project 2 ("Dry run, then write"); then retest KF-40 before M-30. #349 is closed and the 20 cards are restored and checked. #495 stays open for 7 older cards, which are the owner's call.** (PR session)
   - **#349:** closed at 03:30:36Z with the evidence (PR #669, merge `32af3666969aa46f11a8d7975aaeb71f753d9315`). Card 66 waits for the next `sync` to move it to Done. A dry run shows that move as the only change a sync would make now.
   - **Comparison run:** `trial-report.test.mjs` on `master` `eedb589` gives 229 passed, 1 failed and 31 cancelled, the same failing tests as #669's head. It is environmental and posted on the PR.
