@@ -54,6 +54,12 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
 
 ## Entries (newest first)
 
+- 2026-12-21 02:41Z — **Owner decision for board card 66 (#349): the safe fix the PR session offered — "Refresh a card's text when the issue changed and nobody edited the card (its text still matches the hash stored with it). When both changed, keep the board text and list the clash in the run report. Also print how many empty reviews were filtered out." Tests, PR, review and merge, then a dry run on project 2; a real run only on the owner's yes.** (PR session)
+  - **Correction:** the PR session had told the owner that #349 kept edited issue text off the hub's cards. It does not. Project 3 (heystack-hub) is filled by the app's own GitHub sync, which rewrites a card when its issue text changes (`ProjectSyncService`). `scripts/portfolio-sync.mjs`, the subject of #349, fills only project 2.
+  - **Scope, read on `master` `a14b926`:** #349's headline half is already fixed: the comment count comes from `collectComments`. Its description half is the design in #495 (fingerprint the synced text and never rewrite a hand edit), which the fix follows, including `status` reporting the same drift as `sync` and a note on the audit cost. Every sync header already stamps `**Source SHA-256:**`, but nothing compared it.
+  - **Measured read-only on the live board:** 211 of project 2's 212 cards carry a sync header. 184 are complete, and all 184 still match both their stamp and their GitHub issue, so a run today would refresh none.
+  - **Next:** branch `fix/portfolio-sync-body-edits`, tests, PR, Codex review, merge, then `sync --dry-run` for project 2.
+
 - 2026-12-20 21:04Z — **Owner instruction to the PR session: "We are working on the apps in the hub.heystack.studio, any other repos let me know before you work on them. finish what you are doing and commit and push a PR and review the hub.heystack.studio".** (PR session)
   - **Scope:** the PR session works only on the hub's apps (KanbanFlow among them) and asks the owner before touching any other repository. The two items already in flight in other repositories were finished, and nothing else was started.
   - **KanbanFlow in the hub (read-only review):** the hub records KanbanFlow as "master at c42f016, deployed 2026-12-15" with "264 commits the app does not run yet". The live build is `51f338c`, deployed with the `kanbanflow-deploy` skill outside the hub. The KF-37 to KF-43 stack is on `master` and not deployed; the deploy waits for the owner's go.
