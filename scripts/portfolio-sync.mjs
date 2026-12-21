@@ -991,6 +991,25 @@ function sourceShaOf(header) {
   return stamps.length === 1 ? stamps[0][1] : null;
 }
 
+// The header descriptionFor writes, line by line. Text a person adds inside the header, such as
+// a decision under the issue line, matches none of these, and authored text is never discarded.
+const GENERATED_HEADER_LINES = [
+  /^<!-- kanbanflow-sync -->$/,
+  /^\*\*Issue:\*\* \S+$/,
+  /^\*\*State:\*\* .* · \*\*Milestone:\*\* .* · \*\*Labels:\*\* .*$/,
+  null, // the open-PR record: isGeneratedOpenPrRecord
+  /^\*\*Synced:\*\* \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/,
+  /^\*\*Content:\*\* complete$/,
+  /^\*\*Source SHA-256:\*\* [0-9a-f]{64}$/,
+  /^<!-- \/kanbanflow-sync -->$/,
+];
+
+function isGeneratedHeader(header) {
+  const lines = header.split(/\r?\n/);
+  return lines.length === GENERATED_HEADER_LINES.length && lines.every((line, i) =>
+    GENERATED_HEADER_LINES[i] ? GENERATED_HEADER_LINES[i].test(line) : isGeneratedOpenPrRecord(line));
+}
+
 function sameGitHubIssue(left, right) {
   const a = parseGitHubIssueUrl(left);
   const b = parseGitHubIssueUrl(right);
@@ -1000,11 +1019,12 @@ function sameGitHubIssue(left, right) {
 }
 
 // Follow an edited issue into a complete import (#495, the second half of #349). The header
-// stamps the SHA-256 of the issue text the sync wrote, so a body that still hashes to the stamp
-// is exactly the sync's copy and nobody has touched it. Only then is it rewritten, and only when
-// GitHub's text now hashes differently. A body edited on the board is never rewritten; if GitHub
-// changed as well, that is drift for a person to settle. Returns null when there is nothing to
-// do. keepPrRecord keeps the stored open-PR record when the PR read may be incomplete.
+// stamps the SHA-256 of the issue text the sync wrote. A card is exactly the sync's copy, and
+// nobody has touched it, only when every header line is one the sync generates and the body still
+// hashes to the stamp. Only then is it rewritten, and only when GitHub's text now hashes
+// differently. A card edited on the board is never rewritten; if GitHub changed as well, that is
+// drift for a person to settle. Returns null when there is nothing to do. keepPrRecord keeps the
+// stored open-PR record when the PR read may be incomplete.
 function completeDescriptionRefreshFor(storedDescription, regeneratedDescription, { keepPrRecord = false } = {}) {
   const old = syncDescriptionParts(storedDescription);
   const next = syncDescriptionParts(regeneratedDescription);
@@ -1013,7 +1033,7 @@ function completeDescriptionRefreshFor(storedDescription, regeneratedDescription
   const synced = sourceShaOf(old.header);
   const current = sourceShaOf(next.header);
   if (!synced || !current || synced === current) return null;
-  if (sha256Hex(old.body) !== synced) return { kind: "conflict" };
+  if (!isGeneratedHeader(old.header) || sha256Hex(old.body) !== synced) return { kind: "conflict" };
   if (!keepPrRecord) return { kind: "refresh", description: regeneratedDescription };
   const kept = [...old.header.matchAll(/^\*\*Open PRs?:\*\*[^\r\n]*/gm)];
   const fresh = [...next.header.matchAll(/^\*\*Open PRs?:\*\*[^\r\n]*/gm)];

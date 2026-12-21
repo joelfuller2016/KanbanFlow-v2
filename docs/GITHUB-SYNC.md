@@ -69,15 +69,17 @@ affected task and leaves its description intact. Discussion import can still pro
 
 A complete stored description also follows its issue when the issue's text is edited on GitHub
 (#495, the second half of #349). Every sync header stamps the SHA-256 of the issue text it holds
-(`**Source SHA-256:**`). Sync rewrites a description only when the text below the header still
-hashes to that stamp, so the card holds exactly what the sync wrote, and GitHub's text now hashes
-differently. The new description is the complete current issue with a fresh header; after an
-incomplete open-PR read, the stored open-PR record is kept. The write uses the same conditional
-update, so a board edit made during the run is never overwritten. A card whose text was edited on the
-board is never rewritten: if its issue changed too, `sync` and `status` both report it as drift, and
-the board text stays until a person copies the change across. Each refresh is one audited
-description update, like the open-PR refresh: the task gets an "Updated: Description" note and the
-activity log keeps the full text before and after. It happens only when an issue's text changed.
+(`**Source SHA-256:**`). Sync rewrites a description only when the card holds exactly what the
+sync wrote and GitHub's text now hashes differently. The card counts as untouched only if every
+header line is one the sync generates and the text below the header still hashes to the stamp, so
+a note written inside the header is board text too. The new description is the complete current
+issue with a fresh header; after an incomplete open-PR read, the stored open-PR record is kept.
+The write uses the same conditional update, so a board edit made during the run is never
+overwritten. A card whose text was edited on the board is never rewritten: if its issue changed
+too, `sync` and `status` both report it as drift, and the board text stays until a person copies
+the change across. Each refresh is one audited description update, like the open-PR refresh: the
+task gets an "Updated: Description" note and the activity log keeps the full text before and
+after. It happens only when an issue's text changed.
 
 ### Legacy prefix → durable link
 

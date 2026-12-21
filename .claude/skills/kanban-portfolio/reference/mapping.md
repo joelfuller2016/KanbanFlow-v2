@@ -157,9 +157,10 @@ stored description to match its original SHA-256 before accepting the audited up
 a concurrent edit or unsupported board version and leaves the existing description intact.
 
 When an issue's text is edited on GitHub, sync rewrites its complete description through the same
-conditional update, but only while the text below the header still hashes to its `Source SHA-256`
-stamp, which means nobody edited the card. A card edited on the board is never rewritten; if its
-issue changed too, `sync` and `status` report the same drift (#495).
+conditional update, but only while nobody edited the card: every header line is one the sync
+generates, and the text below the header still hashes to its `Source SHA-256` stamp. A card
+edited on the board is never rewritten; if its issue changed too, `sync` and `status` report the
+same drift (#495).
 
 ## Closed issues — fetched even when not mirrored
 

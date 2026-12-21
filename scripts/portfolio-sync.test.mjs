@@ -497,6 +497,14 @@ test("a complete card follows an edited issue only while it still holds the sync
   assert.deepEqual(completeDescriptionRefreshFor(edited, after), { kind: "conflict" });
   // Changed line endings are an edit too, so the card is kept.
   assert.deepEqual(completeDescriptionRefreshFor(before.replace(/\r\n/g, "\n"), after), { kind: "conflict" });
+  // A note written inside the header is board text as well: kept, and a clash once GitHub changes.
+  const noted = before.replace("<!-- /kanbanflow-sync -->", "**Board decision:** wait for customer sign-off\n<!-- /kanbanflow-sync -->");
+  assert.equal(completeDescriptionRefreshFor(noted, descriptionFor(issue(original), [])), null);
+  assert.deepEqual(completeDescriptionRefreshFor(noted, after), { kind: "conflict" });
+  // A header saved with CRLF line endings and an untouched body is still the sync's own copy.
+  const crlfHeader = before.replace(/^([\s\S]*?<!-- \/kanbanflow-sync -->)\n\n/, (_, header) => `${header.replace(/\n/g, "\r\n")}\r\n\r\n`);
+  assert.notEqual(crlfHeader, before);
+  assert.equal(completeDescriptionRefreshFor(crlfHeader, after).kind, "refresh");
   // Not this refresh's business: an incomplete legacy import, another issue, a missing or doubled
   // stamp, and plain board text.
   const stamp = /^\*\*Source SHA-256:\*\* [0-9a-f]{64}$/m;
