@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import {
-  commentTextFor, completeCommentIds, descriptionFor, descriptionRefreshFor,
+  commentTextFor, completeCommentIds, completeDescriptionRefreshFor, descriptionFor, descriptionRefreshFor,
   needsContentRestoration, restoreContent, syncComments,
   fetchOpenIssues, fetchClosedIssues, fetchOpenPrs, statusRepo,
 } from "./portfolio-sync.mjs";
@@ -231,6 +231,9 @@ test("sync mirrors both PR discussions to each linked issue and reports only the
     assert.ok([...savedComments.values()].flat().every(comment => comment.text.endsWith(`\n\n${body}`)));
     assert.ok(log.some(line => /2 issues with linked PRs.*2 linked PRs.*9 GitHub comment imports/.test(line)));
     assert.ok(log.some(line => /! 1 comment\(s\) on PRs/.test(line)));
+    // PR 102's empty COMMENTED review is left out of the 9 imports and reported on its own line;
+    // PR 103's is on a PR with no linked issue, so it is not counted.
+    assert.ok(log.some(line => /· 1 empty review record\(s\) left out of the imports/.test(line)));
     assert.equal(mod.stats.commentsCreated, 9);
     prs.reverse();
     await mod.syncRepo("octo/board", { ...args, dryRun: true }, opts);
@@ -282,6 +285,110 @@ test("sync mirrors both PR discussions to each linked issue and reports only the
   } finally {
     globalThis.fetch = realFetch;
     console.log = realLog;
+  }
+});
+
+test("sync and status agree on an edited issue: an untouched card follows it, a card edited on both sides is kept and reported", async () => {
+  const mod = await import("./portfolio-sync.mjs?edited-issue-text");
+  const sha = text => createHash("sha256").update(text, "utf8").digest("hex");
+  const source = { ...issue("first GitHub text  \r\n", 42), url: "https://github.com/octo/board/issues/42" };
+  const project = { id: 1, name: "board", description: "<!-- github-node: R_fixture -->\n<!-- github: octo/board -->" };
+  const read = async args => {
+    if (args[0] === "api" && args[1] === "repos/octo/board") return { node_id: "R_fixture", owner: { login: "octo" }, name: "board" };
+    if (args[0] === "issue") return args.includes("open") ? [structuredClone(source)] : [];
+    return [];
+  };
+  const tasks = [];
+  const links = [];
+  const writes = [];
+  let patchStatus = 204;
+  const realFetch = globalThis.fetch;
+  const realLog = console.log;
+  const realError = console.error;
+  globalThis.fetch = async (url, init = {}) => {
+    const path = new URL(url).pathname;
+    const method = init.method || "GET";
+    const payload = init.body ? JSON.parse(init.body) : null;
+    if (path === "/api/projects" && method === "GET") return Response.json([project]);
+    if (path === "/api/projects/1/features" && method === "GET") return Response.json([{ id: 10, name: "M1" }]);
+    if (path === "/api/projects/1/tasks" && method === "GET") return Response.json(structuredClone(tasks));
+    if (path === "/api/projects/1/external-work-item-links" && method === "GET") return Response.json(links);
+    if (path === "/api/projects/1/activity" && method === "GET") return Response.json([]);
+    if (path === "/api/external-work-item-links/github/by-node" && method === "GET") return new Response("", { status: 404 });
+    if (path === "/api/features/10/external-work-item-projections/github" && method === "POST") {
+      const task = { id: 42, featureId: 10, featureName: "M1", name: payload.name, description: payload.description,
+        status: payload.status, priority: payload.priority };
+      tasks.push(task);
+      links.push({ ...payload, id: 542, taskId: 42, provider: "GitHub", state: "Active" });
+      return Response.json({ task, link: links[0], created: true });
+    }
+    if (path === "/api/tasks/42/description" && method === "PATCH") {
+      writes.push(payload);
+      // The board's own check: refuse unless the card still holds the text the sync read.
+      assert.equal(payload.expectedSha256, sha(tasks[0].description));
+      if (patchStatus === 409) {
+        tasks[0].description += "\n\nBoard note: agreed in the meeting.";
+        return new Response(null, { status: 409 });
+      }
+      tasks[0].description = payload.description;
+      return new Response(null, { status: 204 });
+    }
+    assert.fail(`Unexpected board request: ${method} ${path}`);
+  };
+  console.log = () => {};
+  console.error = () => {};
+  const opts = { repoIdentity: { externalId: "R_fixture", owner: "octo", name: "board", fullName: "octo/board" }, read };
+  const args = { actor: "tester", comments: false };
+  const status = () => mod.statusRepo("octo/board", { actor: "tester" }, [project], read);
+  const syncDrift = async () => {
+    const before = mod.stats.drift.length;
+    await mod.syncRepo("octo/board", args, opts);
+    return mod.stats.drift.slice(before);
+  };
+  try {
+    await mod.syncRepo("octo/board", args, opts);
+    assert.equal(bodyOf(tasks[0].description), source.body);
+    assert.deepEqual((await status()).pending, []);
+
+    // The issue is edited on GitHub and nobody touched the card: status reports it as pending,
+    // a dry run writes nothing, and sync rewrites the card through the conditional update.
+    source.body = "Edited on GitHub: new acceptance criteria.\n";
+    assert.deepEqual((await status()).pending, ["1 task description(s) behind an edited issue"]);
+    await mod.syncRepo("octo/board", { ...args, dryRun: true }, opts);
+    assert.equal(writes.length, 0);
+    assert.deepEqual(await syncDrift(), []);
+    assert.equal(writes.length, 1);
+    assert.equal(bodyOf(tasks[0].description), source.body);
+    assert.match(tasks[0].description, new RegExp(`^\\*\\*Source SHA-256:\\*\\* ${sha(source.body)}$`, "m"));
+
+    // Nothing changed on either side: no write, nothing pending.
+    await mod.syncRepo("octo/board", args, opts);
+    assert.equal(writes.length, 1);
+    assert.deepEqual((await status()).pending, []);
+
+    // A board edit lands while sync writes: the board refuses the stale write and keeps the edit.
+    source.body = "Edited on GitHub again.\n";
+    patchStatus = 409;
+    const incompleteBefore = mod.stats.incomplete.length;
+    await mod.syncRepo("octo/board", args, opts);
+    assert.equal(writes.length, 2);
+    assert.ok(tasks[0].description.endsWith("\n\nBoard note: agreed in the meeting."));
+    assert.match(mod.stats.incomplete.slice(incompleteBefore).join("\n"),
+      /task 42 earlier issue text was preserved because the description changed during sync/);
+
+    // Now both sides changed: status and sync report the same drift, and nothing is written.
+    patchStatus = 204;
+    const boardText = tasks[0].description;
+    const statusDrift = (await status()).drift;
+    assert.equal(statusDrift.length, 1);
+    assert.match(statusDrift[0], /^octo\/board#42: task 42: the issue text changed on GitHub and the card text was edited on the board/);
+    assert.deepEqual(await syncDrift(), statusDrift);
+    assert.equal(writes.length, 2);
+    assert.equal(tasks[0].description, boardText);
+  } finally {
+    globalThis.fetch = realFetch;
+    console.log = realLog;
+    console.error = realError;
   }
 });
 
@@ -375,6 +482,44 @@ test("a complete source may itself quote the old cutoff marker without being tre
   assert.equal(needsContentRestoration(complete), false);
   assert.equal(bodyOf(complete), `A bug report can end with the literal text\n${FOOTER}`);
   assert.equal(descriptionRefreshFor(complete, descriptionFor(issue("later source"), [])), null);
+});
+
+test("a complete card follows an edited issue only while it still holds the synced text", () => {
+  const original = "original issue text  \r\n\t";
+  const before = descriptionFor(issue(original), []);
+  const after = descriptionFor(issue("edited on GitHub\n"), []);
+  assert.deepEqual(completeDescriptionRefreshFor(before, after), { kind: "refresh", description: after });
+  // GitHub unchanged: nothing to write, although the regenerated Synced stamp differs.
+  assert.equal(completeDescriptionRefreshFor(before, descriptionFor(issue(original), [])), null);
+  // A board edit is never rewritten: nothing to do while GitHub is unchanged, drift once it changes.
+  const edited = `${before}\n\nBoard note added in the editor`;
+  assert.equal(completeDescriptionRefreshFor(edited, descriptionFor(issue(original), [])), null);
+  assert.deepEqual(completeDescriptionRefreshFor(edited, after), { kind: "conflict" });
+  // Changed line endings are an edit too, so the card is kept.
+  assert.deepEqual(completeDescriptionRefreshFor(before.replace(/\r\n/g, "\n"), after), { kind: "conflict" });
+  // Not this refresh's business: an incomplete legacy import, another issue, a missing or doubled
+  // stamp, and plain board text.
+  const stamp = /^\*\*Source SHA-256:\*\* [0-9a-f]{64}$/m;
+  for (const stored of [
+    legacy(`original issue text\n\n${FOOTER}`),
+    descriptionFor(issue(original, 489), []),
+    before.replace(stamp, ""),
+    before.replace(stamp, line => `${line}\n${line}`),
+    "plain board text",
+  ]) {
+    assert.equal(completeDescriptionRefreshFor(stored, after), null);
+  }
+});
+
+test("an edited-issue refresh keeps the stored open-PR record when the PR read may be incomplete", () => {
+  const before = descriptionFor(issue("original issue text\n"), []);
+  const after = descriptionFor(issue("edited on GitHub\n"), [{ url: "https://github.com/owner/repository/pull/9", isDraft: false }]);
+  const kept = completeDescriptionRefreshFor(before, after, { keepPrRecord: true });
+  assert.equal(kept.kind, "refresh");
+  assert.match(kept.description, /^\*\*Open PR:\*\* none$/m);
+  assert.doesNotMatch(kept.description, /pull\/9/);
+  assert.equal(bodyOf(kept.description), "edited on GitHub\n");
+  assert.equal(completeDescriptionRefreshFor(before, after).description, after);
 });
 
 test("a legacy omitted-provenance stub can be recovered from its task identity", () => {

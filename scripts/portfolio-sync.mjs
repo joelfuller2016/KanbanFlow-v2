@@ -601,6 +601,19 @@ function commentTypeForReview(state) {
   }
 }
 
+// A review with no body and no verdict is noise: GitHub adds one for each batch of inline
+// comments. collectComments leaves these out, and the run reports how many it left out.
+function isReviewShell(review) {
+  const state = String(review.state || "").toUpperCase();
+  return !review.body && (state === "COMMENTED" || !state);
+}
+
+function countReviewShells(linkedPrs) {
+  let shells = 0;
+  for (const pr of linkedPrs) for (const review of pr.reviews || []) if (isReviewShell(review)) shells++;
+  return shells;
+}
+
 // Flatten every GitHub comment surface attached to an issue and its linked PRs into one
 // ordered list of {ghId, author, type, text} ready to POST.
 function collectComments(issue, linkedPrs) {
@@ -629,9 +642,8 @@ function collectComments(issue, linkedPrs) {
       });
     }
     for (const r of linkedPr.reviews || []) {
-      // A review with no body and no verdict is noise (GitHub emits one per inline batch).
+      if (isReviewShell(r)) continue;
       const state = String(r.state || "").toUpperCase();
-      if (!r.body && (state === "COMMENTED" || !state)) continue;
       out.push({
         ghId: r.id,
         author: r.author?.login || "github",
@@ -966,6 +978,52 @@ function descriptionRefreshFor(storedDescription, regeneratedDescription) {
   }
   if (matchesSource) return regeneratedDescription;
   return `${regeneratedDescription}\n\n<!-- kanbanflow-preserved-board-text -->\n## Preserved prior board text\n\nThe prior board text differs from the current GitHub source. It is retained below; the complete current issue is above.\n\n${kept}\n<!-- /kanbanflow-preserved-board-text -->`;
+}
+
+const COMPLETE_CONTENT_LINE = /^\*\*Content:\*\* complete\r?$/m;
+
+function sha256Hex(text) {
+  return createHash("sha256").update(text, "utf8").digest("hex");
+}
+
+function sourceShaOf(header) {
+  const stamps = [...header.matchAll(/^\*\*Source SHA-256:\*\* ([0-9a-f]{64})\r?$/gm)];
+  return stamps.length === 1 ? stamps[0][1] : null;
+}
+
+function sameGitHubIssue(left, right) {
+  const a = parseGitHubIssueUrl(left);
+  const b = parseGitHubIssueUrl(right);
+  return Boolean(a && b && a.number === b.number
+    && a.owner.toLowerCase() === b.owner.toLowerCase()
+    && a.repo.toLowerCase() === b.repo.toLowerCase());
+}
+
+// Follow an edited issue into a complete import (#495, the second half of #349). The header
+// stamps the SHA-256 of the issue text the sync wrote, so a body that still hashes to the stamp
+// is exactly the sync's copy and nobody has touched it. Only then is it rewritten, and only when
+// GitHub's text now hashes differently. A body edited on the board is never rewritten; if GitHub
+// changed as well, that is drift for a person to settle. Returns null when there is nothing to
+// do. keepPrRecord keeps the stored open-PR record when the PR read may be incomplete.
+function completeDescriptionRefreshFor(storedDescription, regeneratedDescription, { keepPrRecord = false } = {}) {
+  const old = syncDescriptionParts(storedDescription);
+  const next = syncDescriptionParts(regeneratedDescription);
+  if (!old || !next || !COMPLETE_CONTENT_LINE.test(old.header) || !COMPLETE_CONTENT_LINE.test(next.header)) return null;
+  if ([...old.header.matchAll(/^\*\*Issue:\*\*[^\r\n]*/gm)].length !== 1 || !sameGitHubIssue(old.issueUrl, next.issueUrl)) return null;
+  const synced = sourceShaOf(old.header);
+  const current = sourceShaOf(next.header);
+  if (!synced || !current || synced === current) return null;
+  if (sha256Hex(old.body) !== synced) return { kind: "conflict" };
+  if (!keepPrRecord) return { kind: "refresh", description: regeneratedDescription };
+  const kept = [...old.header.matchAll(/^\*\*Open PRs?:\*\*[^\r\n]*/gm)];
+  const fresh = [...next.header.matchAll(/^\*\*Open PRs?:\*\*[^\r\n]*/gm)];
+  if (kept.length !== 1 || fresh.length !== 1) return null;
+  const [record] = fresh;
+  return {
+    kind: "refresh",
+    description: regeneratedDescription.slice(0, record.index) + kept[0][0]
+      + regeneratedDescription.slice(record.index + record[0].length),
+  };
 }
 
 // --- KanbanFlow REST --------------------------------------------------------------------
@@ -1483,11 +1541,13 @@ async function handleCreateWindowFailure(operation, leaseToken, issueUrl, err, a
 }
 
 // Drift wording lives here, shared, so `status` can never disagree with what `sync` reports.
-// Two kinds, and only two: both describe a disagreement the sync deliberately WILL NOT fix.
+// Three kinds, and only three: each describes a disagreement the sync deliberately WILL NOT fix.
 const driftDoneButOpen = (repo, issue) =>
   `${repo}#${issue.number}: board says Done, issue is still open — ${issue.url}`;
 const driftOrphanTask = (repo, taskName, issueNumber) =>
   `${repo}: task "${taskName}" has no matching issue #${issueNumber} on GitHub (deleted or transferred?)`;
+const driftEditedOnBothSides = (repo, issue, taskId) =>
+  `${repo}#${issue.number}: task ${taskId}: the issue text changed on GitHub and the card text was edited on the board — the board text is kept; copy the change across by hand — ${issue.url}`;
 
 async function ensureProject(repo, repoIdentity, dryRun) {
   const shortName = repo.split("/").pop();
@@ -2065,14 +2125,14 @@ async function updateMirroredTask(repo, number, taskId, method, path, changes) {
   }
 }
 
-async function refreshPrMetadata(repo, issue, task, linkedPrs, { dryRun, actor }) {
-  const description = completePrRecordRefresh(task.description, issue.url, linkedPrs);
-  if (description === null) return false;
-  plan(dryRun, "refresh linked PR metadata", `${repo}#${issue.number} on task ${task.id}`);
+// Write a description only while the card still holds the exact text this run read: the board
+// checks the SHA-256 and answers 409 if it changed, so a concurrent board edit is never lost.
+async function writeDescriptionIfCurrent(repo, issue, task, description, { dryRun, actor }, verb, keptWhat) {
+  plan(dryRun, verb, `${repo}#${issue.number} on task ${task.id}`);
   if (!dryRun) {
     try {
       await api("PATCH", `/api/tasks/${task.id}/description`, {
-        expectedSha256: createHash("sha256").update(task.description, "utf8").digest("hex"),
+        expectedSha256: sha256Hex(task.description),
         description, actor,
       });
     } catch (error) {
@@ -2080,7 +2140,7 @@ async function refreshPrMetadata(repo, issue, task, linkedPrs, { dryRun, actor }
       if (status !== 404 && status !== 405 && status !== 409) throw error;
       const reason = status === 409 ? "the description changed during sync. Run sync again."
         : "the board could not accept a conditional description update. Check the task and board version.";
-      const note = `${repo}#${issue.number}: task ${task.id} PR metadata was preserved because ${reason}`;
+      const note = `${repo}#${issue.number}: task ${task.id} ${keptWhat} was preserved because ${reason}`;
       console.error(`  ! ${note}`);
       stats.incomplete.push(note);
       return false;
@@ -2088,6 +2148,25 @@ async function refreshPrMetadata(repo, issue, task, linkedPrs, { dryRun, actor }
   }
   stats.descriptionsRefreshed++;
   return true;
+}
+
+async function refreshPrMetadata(repo, issue, task, linkedPrs, args) {
+  const description = completePrRecordRefresh(task.description, issue.url, linkedPrs);
+  if (description === null) return false;
+  return writeDescriptionIfCurrent(repo, issue, task, description, args, "refresh linked PR metadata", "PR metadata");
+}
+
+// Returns null when no write was attempted: nothing changed on GitHub, or the card was edited on
+// the board (reported as drift when GitHub changed too). Otherwise returns whether it was written.
+async function refreshEditedIssueText(repo, issue, task, linkedPrs, args) {
+  const refresh = completeDescriptionRefreshFor(task.description, descriptionFor(issue, linkedPrs),
+    { keepPrRecord: !args.completePrList });
+  if (refresh === null) return null;
+  if (refresh.kind === "conflict") {
+    stats.drift.push(driftEditedOnBothSides(repo, issue, task.id));
+    return null;
+  }
+  return writeDescriptionIfCurrent(repo, issue, task, refresh.description, args, "refresh edited issue text", "earlier issue text");
 }
 
 async function syncTasks(repo, repoIdentity, projectId, issues, closedByNumber, prsByIssue, featureIds, args, existing, projectLinks, operationTasks, blockedIssues = new Set()) {
@@ -2269,8 +2348,13 @@ async function syncTasks(repo, repoIdentity, projectId, issues, closedByNumber, 
     if (task.priority !== desiredPriority) patch.priority = desiredPriority;
     const refreshedDescription = descriptionRefreshFor(task.description, descriptionFor(issue, linkedPrs));
     if (refreshedDescription !== null) patch.description = refreshedDescription;
-    const metadataRefreshed = args.completePrList && !needsContentRestoration(task.description)
+    // An edited issue rewrites the whole complete import, open-PR record included, so the
+    // separate PR-record refresh runs only when no such write was attempted.
+    const textRefresh = refreshedDescription === null
+      ? await refreshEditedIssueText(repo, issue, task, linkedPrs, args) : null;
+    const metadataRefreshed = textRefresh === null && args.completePrList && !needsContentRestoration(task.description)
       && await refreshPrMetadata(repo, issue, task, linkedPrs, args);
+    const descriptionWritten = textRefresh === true || metadataRefreshed;
 
     const closed = issue.state && issue.state.toUpperCase() === "CLOSED";
     if (closed && task.status !== "Done") {
@@ -2282,7 +2366,7 @@ async function syncTasks(repo, repoIdentity, projectId, issues, closedByNumber, 
     }
 
     if (Object.keys(patch).length === 0) {
-      if (!metadataRefreshed) stats.tasksUnchanged++;
+      if (!descriptionWritten) stats.tasksUnchanged++;
       else if (!dryRun) stats.tasksUpdated++;
       continue;
     }
@@ -2328,11 +2412,14 @@ async function syncRepo(repo, args, { header = true, repoIdentity: suppliedRepoI
   const commentsByIssue = new Map();
   let mirrorable = 0;
   let orphanedPrComments = 0;
+  let reviewShells = 0;
   if (args.comments) {
     for (const issue of issues) {
-      const incoming = collectComments(issue, prsByIssue.get(issue.number) || []);
+      const linkedPrs = prsByIssue.get(issue.number) || [];
+      const incoming = collectComments(issue, linkedPrs);
       commentsByIssue.set(issue.number, incoming);
       mirrorable += incoming.length;
+      reviewShells += countReviewShells(linkedPrs);
     }
     for (const pr of prs) {
       if (!linkedPrNumbers.has(pr.number)) orphanedPrComments += collectComments({}, [pr]).length;
@@ -2342,6 +2429,9 @@ async function syncRepo(repo, args, { header = true, repoIdentity: suppliedRepoI
   let line = `  ${openIssues.length} open${args.includeClosed ? ` + ${closed.length} closed` : ""} issues · ${prs.length} open PRs · ${issuesWithLinkedPrs} issues with linked PRs · ${linkedPrNumbers.size} linked PRs`;
   if (args.comments) line += ` · ${mirrorable} GitHub comment imports`;
   console.log(line);
+  if (reviewShells > 0) {
+    console.log(`  · ${reviewShells} empty review record(s) left out of the imports: GitHub adds one with no text for each batch of inline comments, so nothing is lost.`);
+  }
   if (orphanedPrComments > 0) {
     console.log(`  ! ${orphanedPrComments} comment(s) on PRs without a linked issue in this sync — no task to attach them to, NOT mirrored.`);
   }
@@ -2994,7 +3084,7 @@ async function statusRepo(repo, args, projects, read = gh) {
   }
   rec.board = { tasks: tasks.length, mirrored: byIssueNumber.size, unsynced: rec.unsynced.length };
 
-  let titleLag = 0, priorityLag = 0, featureLag = 0, reviewLag = 0;
+  let titleLag = 0, priorityLag = 0, featureLag = 0, reviewLag = 0, textLag = 0;
   for (const [n, task] of byIssueNumber) {
     const issue = openByNumber.get(n);
     if (!issue) {
@@ -3016,6 +3106,15 @@ async function statusRepo(repo, args, projects, read = gh) {
     // Same two conditions syncTasks uses, and the same message text (shared builders above),
     // so `status` can never report drift that `sync` would not.
     if (task.status === "Done") rec.drift.push(driftDoneButOpen(repo, issue));
+    // The edited-issue check runs only where syncTasks reaches its update path for this task.
+    const match = taskMatchForIssue(index, issue);
+    const updatable = match.task?.id === task.id && (match.kind === "durable"
+      || (match.kind === "legacy" && legacyPromotionDisposition(task, issue, repoIdentity).kind !== "drift"));
+    if (updatable) {
+      const text = completeDescriptionRefreshFor(task.description, descriptionFor(issue, prsByIssue.get(n) || []));
+      if (text?.kind === "conflict") rec.drift.push(driftEditedOnBothSides(repo, issue, task.id));
+      else if (text?.kind === "refresh") textLag++;
+    }
     const expectedName = index.durableTaskIds.has(task.id)
       ? String(issue.title || "").trim()
       : taskNameFor(issue);
@@ -3036,6 +3135,7 @@ async function statusRepo(repo, args, projects, read = gh) {
   if (closeLag) rec.pending.push(`${closeLag} task(s) whose issue is closed but which are not Done`);
   if (titleLag) rec.pending.push(`${titleLag} task title(s) behind the issue title`);
   if (priorityLag) rec.pending.push(`${priorityLag} task priority/-ies behind the issue labels`);
+  if (textLag) rec.pending.push(`${textLag} task description(s) behind an edited issue`);
   if (featureLag) rec.pending.push(`${featureLag} task(s) whose milestone moved`);
   if (reviewLag) rec.pending.push(`${reviewLag} task(s) with an open linked PR not yet in Review`);
 
@@ -3351,6 +3451,7 @@ export {
   commandValidationError,
   commentTextFor,
   completeCommentIds,
+  completeDescriptionRefreshFor,
   descriptionRefreshFor,
   descriptionFor,
   needsContentRestoration,

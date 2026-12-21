@@ -143,6 +143,7 @@ Acceptable: the convention in these repos is `Closes #N` in the body, enforced b
 **Open PRs:** https://github.com/owner/repo/pull/312, https://github.com/owner/repo/pull/316 (draft)
 **Synced:** 2026-07-12T14:02:11.000Z
 **Content:** complete
+**Source SHA-256:** <SHA-256 of the issue body below>
 <!-- /kanbanflow-sync -->
 
 <complete issue body>
@@ -154,6 +155,11 @@ retain the complete source body. For complete stored descriptions, sync refreshe
 open-PR record in a matching issue header after a complete open-PR read. The board requires the
 stored description to match its original SHA-256 before accepting the audited update. Sync reports
 a concurrent edit or unsupported board version and leaves the existing description intact.
+
+When an issue's text is edited on GitHub, sync rewrites its complete description through the same
+conditional update, but only while the text below the header still hashes to its `Source SHA-256`
+stamp, which means nobody edited the card. A card edited on the board is never rewritten; if its
+issue changed too, `sync` and `status` report the same drift (#495).
 
 ## Closed issues — fetched even when not mirrored
 
