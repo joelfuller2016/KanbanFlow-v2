@@ -54,6 +54,12 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
 
 ## Entries (newest first)
 
+- 2026-12-21 05:09Z — **Owner decision at about 04:09Z on the KF-40 finding: "Small PR now". #671 is merged as `7d64cbb29d8395110df988ba3c332d6b1888d15b`: the model is told who owns the mailbox, so "Needs a reply" has something to go by, and a project suggestion shows how sure the model is. It is not deployed; that waits for the owner's yes.** (PR session)
+  - **Change:** the text sent for an email starts with a `Mailbox owner:` line for each account with AI reading on that holds it: the address, its other own addresses, and whether that owner sent the email. The `needsReply` and `nextStep` instructions point at that line; the JSON format is unchanged. An open suggestion from the model shows its confidence under its reason.
+  - **Gates on `b345b110b49432187ffe6b52ac96c74b253c3766`:** `scripts/verify.ps1` with 0 warnings and `dotnet test` 3109/3109; `npm run test:ui` 79/79. Each new behaviour was removed once and its test failed. The code and security reviews found nothing. The merge commit has the reviewed tree.
+  - **Not shown yet:** no real model was called. Whether the flag stays the same between readings needs a retest after a deploy. Emails already read keep their reading until someone selects Read again.
+  - **Next:** the owner's yes to deploy `master` through the hub, then the retest on card 876. The fleet session's queue work (KF-46 to KF-48) is a separate branch; whichever deploys second carries both.
+
 - 2026-12-21 04:07Z — **Owner decisions at about 03:35Z: "Small PR, then repair 7" for the last gap in #495, and one `sync` to move card 66 to Done. #495 is closed: all 211 synced cards in project 2 now hold their issue's complete, stamped text. The KF-40 retest the owner asked for is done too.** (PR session)
   - **Card 66:** the `sync` at 03:35:58Z changed only that card, to Done.
   - **#670:** merged as `4466290aecf70fc276e4abcf3dd64b283435fec4`, a squash of `75031def8a140c40c721c29d59ec9dbd5243e89b` with the same tree. `restore-content` also upgrades cards from before content stamps, only when every header line is the old importer's and the card's text is exactly the beginning of the current issue. Any other older card is kept as it is and listed with the reason. The code and security reviews found nothing.
