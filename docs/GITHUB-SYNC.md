@@ -54,7 +54,9 @@ each task gets the full discussion. Repeated references do not duplicate a comme
 reports separate counts for linked issues and linked open PRs, and reports discussion that has
 no linked issue in the selected import. The comment import count uses the same eligible,
 deduplicated comments as the task import. A comment linked to two tasks counts twice because
-each task receives its own copy. Empty review records with no verdict do not count.
+each task receives its own copy. Empty review records with no verdict do not count. GitHub adds one
+for each batch of inline comments; when a run leaves any out, it says how many on the line after the
+count, so the gap between the count and what was mirrored is never unexplained.
 
 New tasks and repairs of incomplete legacy descriptions list all linked open PRs in ascending
 PR-number order and identify draft PRs. The task editor opens each listed PR and still accepts
@@ -64,6 +66,20 @@ replaces only that record after a complete open-PR read. The board checks the SH
 stored description before writing, so concurrent board edits and all other description text are
 preserved. If the description changed or the board does not support this update, sync reports the
 affected task and leaves its description intact. Discussion import can still proceed.
+
+A complete stored description also follows its issue when the issue's text is edited on GitHub
+(#495, the second half of #349). Every sync header stamps the SHA-256 of the issue text it holds
+(`**Source SHA-256:**`). Sync rewrites a description only when the card holds exactly what the
+sync wrote and GitHub's text now hashes differently. The card counts as untouched only if every
+header line is one the sync generates and the text below the header still hashes to the stamp, so
+a note written inside the header is board text too. The new description is the complete current
+issue with a fresh header; after an incomplete open-PR read, the stored open-PR record is kept.
+The write uses the same conditional update, so a board edit made during the run is never
+overwritten. A card whose text was edited on the board is never rewritten: if its issue changed
+too, `sync` and `status` both report it as drift, and the board text stays until a person copies
+the change across. Each refresh is one audited description update, like the open-PR refresh: the
+task gets an "Updated: Description" note and the activity log keeps the full text before and
+after. It happens only when an issue's text changed.
 
 ### Legacy prefix → durable link
 
@@ -171,7 +187,7 @@ This table describes the code, not the aspiration. Read the status row carefully
 |---|---|---|
 | Task **name** | GitHub | Active linked tasks use the plain issue title; a legacy fallback task keeps `#<n> <issue title>` only until the sync that promotes it (see [Legacy prefix → durable link](#legacy-prefix--durable-link)). Identity never depends on a linked task's editable name. |
 | Task **priority** | GitHub | Always reconciled from the issue's labels. A board-side change is overwritten. |
-| Task **description** | GitHub source plus retained board edits | Complete text at creation. Identifiable legacy incomplete imports are repaired conservatively; differing old board text is retained. Later edits to already complete imports are *not* re-mirrored (#495). |
+| Task **description** | GitHub source plus retained board edits | Complete text at creation. Identifiable legacy incomplete imports are repaired conservatively; differing old board text is retained. A complete import follows a later edit of its issue only while the card still holds the text the sync wrote (its stamped `Source SHA-256`); a card edited on the board is never rewritten, and if its issue changed too that is drift (#495). |
 | Task **feature** | GitHub | Follows the issue's milestone. A milestone change **moves** the task. |
 | Task **status** | **split — see below** | |
 | Task **comments** | GitHub | Complete, additive copies. An old incomplete copy permits one full replacement copy; the prior comment remains in history. Complete copies deduplicate by node id. |
@@ -201,7 +217,7 @@ Conflating these is how a sync earns a reputation for fighting its owner.
 
 | Term | Meaning | Does `sync` fix it? |
 |---|---|---|
-| **pending** | The board is simply behind GitHub — a new issue, a closed issue, a changed title or label. | **Yes**, on the next run. Not a problem. |
+| **pending** | The board is simply behind GitHub — a new issue, a closed issue, a changed title or label, or edited issue text on a card nobody edited. | **Yes**, on the next run. Not a problem. |
 | **unsynced** | A board task with neither an Active GitHub link nor a legacy `#<n> ` fallback. | No — it is a `push-issue` candidate. Not a problem. |
 | **drift** | A disagreement the sync deliberately **will not** resolve. | **No.** A human decides. |
 
@@ -215,6 +231,8 @@ Common drift cases include:
    `backfill-links` to diagnose a legacy match before retrying.
 4. **A closed issue's card has unchecked acceptance criteria.** Sync records the refusal
    and continues processing other cards.
+5. **The issue text changed on GitHub and the card text was edited on the board.** Sync keeps
+   the board text and reports both; a person copies the change across.
 
 Link problems also count as drift, because the mirror silently forks while looking healthy:
 two projects carrying the same repo marker, or several unlinked projects sharing a name.
@@ -276,7 +294,7 @@ indistinguishable from a human's in the history.
 | `POST /api/projects/{id}/features` | a milestone has no feature | |
 | `POST /api/features/{id}/external-work-item-projections/github` | a verified issue has no task | one task/link/audit transaction; 201 on creation, 200 on same-project replay; no separate create/register/rename window |
 | `PUT /api/tasks/{id}` | title or priority is behind | **`name` is mandatory** — a priority-only body 422s (`ApiEndpoints.cs:1451`), so `name` always goes on the wire even when unchanged. Do **not** generalise from the projects PUT; the two behave differently |
-| `PATCH /api/tasks/{id}/description` | an existing complete card has outdated linked-PR metadata | send the SHA-256 of the current UTF-8 description in `expectedSha256` and the replacement in `description`. Returns HTTP 204 if applied or already identical, or HTTP 409 if the description changed |
+| `PATCH /api/tasks/{id}/description` | an existing complete card has outdated linked-PR metadata, or its issue text was edited on GitHub and the card still holds the text the sync wrote | send the SHA-256 of the current UTF-8 description in `expectedSha256` and the replacement in `description`. Returns HTTP 204 if applied or already identical, or HTTP 409 if the description changed |
 | `PATCH /api/tasks/{id}/status` | an issue closed since the last sync | |
 | `PATCH /api/tasks/{id}/feature` | an issue's milestone changed | feature is not settable through the task PUT; reassignment is its own verb |
 | `POST /api/tasks/{id}/comment-imports/github` | importing a GitHub comment | send `githubCommentId` and the matching complete source marker. Returns `created: true` with HTTP 201 for a new copy or `created: false` with HTTP 200 for an existing complete copy |
@@ -486,8 +504,9 @@ sequenceDiagram
    text differs from GitHub, it appears in a labeled section after the complete current source;
    a human can reconcile it later. Keep both until that decision is recorded.
 6. **Repeat the command.** Expect zero repairs and no new audit entries. Complete descriptions
-   are not overwritten, even when their source literally quotes the old footer. General
-   refresh of later changes to complete GitHub imports remains a separate concern (#495).
+   are not overwritten, even when their source literally quotes the old footer. Later edits of
+   an issue reach a complete card through ordinary `sync` instead, and only while the card still
+   holds the text the sync wrote (#495).
 
 Comment recovery stays additive: a genuinely incomplete legacy comment permits one complete
 copy with the same GitHub node identity. The old comment remains. SQLite serializes the
