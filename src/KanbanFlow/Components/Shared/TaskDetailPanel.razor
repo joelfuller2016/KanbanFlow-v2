@@ -126,6 +126,11 @@
                     <div class="task-detail-summary-chips">
                         <span class="@GetStatusBadgeClass(Task.Status)" data-testid="task-detail-status-pill">@GetStatusDisplayName(Task.Status)</span>
                         <span class="@GetPriorityBadgeClass(Task.Priority)" data-testid="task-detail-priority-pill">@Task.Priority</span>
+                        @if (!string.IsNullOrWhiteSpace(Task.CardType))
+                        {
+                            <span class="badge text-bg-light border text-dark" title="Card type"
+                                  data-testid="task-detail-card-type-pill">@Task.CardType</span>
+                        }
                         @if (!string.IsNullOrWhiteSpace(CurrentFeatureName))
                         {
                             <span class="badge text-bg-light border text-dark task-detail-feature-pill"
@@ -204,7 +209,7 @@
                                 data-testid="task-detail-details-toggle"
                                 aria-expanded="@(detailsExpanded || _dodBlocked is not null || _dorBlocked is not null ? "true" : "false")"
                                 aria-controls="task-detail-details-body"
-                                title="Show or hide Feature, Status, Priority, Assignee, System Map, and Blockers"
+                                title="Show or hide Feature, Status, Priority, Card type, Assignee, System Map, and Blockers"
                                 @onclick="ToggleDetailsAsync">
                             <span>Details</span>
                             <svg class="task-detail-chevron" width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
@@ -324,6 +329,28 @@
                                         <option value="@((int)status)">@GetStatusDisplayName(status)</option>
                                     }
                                 </select>
+                            </div>
+
+                            @* Card type *@
+                            <div class="task-detail-meta-field">
+                                <label class="form-label small text-muted mb-1" for="task-detail-card-type">Card type</label>
+                                <select id="task-detail-card-type" class="form-select form-select-sm"
+                                        value="@(Task.CardType ?? string.Empty)"
+                                        @key="cardTypeSelectToken"
+                                        data-testid="task-detail-card-type"
+                                        aria-describedby="@(cardTypeError is null ? null : "task-detail-card-type-error")"
+                                        @onchange="OnCardTypeChanged">
+                                    <option value="">No type</option>
+                                    @foreach (var cardType in CardTypeCatalog.OptionsFor(Project?.CardTypes, Task.CardType))
+                                    {
+                                        <option value="@cardType">@cardType</option>
+                                    }
+                                </select>
+                                @if (cardTypeError is not null)
+                                {
+                                    <div id="task-detail-card-type-error" class="text-danger small mt-1" role="alert"
+                                         data-testid="task-detail-card-type-error">@cardTypeError</div>
+                                }
                             </div>
 
                             @* Priority *@
@@ -1731,6 +1758,7 @@
             comments = [];
             commentsError = null;
             subtaskError = null; // don't carry a stale delete error into a different task
+            cardTypeError = null;
 
             if (taskId is int id)
             {
@@ -2312,6 +2340,41 @@
         {
             await OnTaskUpdated.InvokeAsync();
         }
+    }
+
+    // ── Card type change ──
+
+    private string? cardTypeError;
+    private int cardTypeSelectToken;
+
+    private async Task OnCardTypeChanged(ChangeEventArgs e)
+    {
+        if (Task is null) return;
+        var newCardType = e.Value?.ToString() ?? string.Empty;
+        if (string.Equals(newCardType, Task.CardType ?? string.Empty, StringComparison.Ordinal)) return;
+
+        cardTypeError = null;
+        var changedTask = Task;
+        try
+        {
+            // Empty clears the type; null would mean "not provided" to the service.
+            var updated = await TaskSvc.UpdateAsync(changedTask.Id, new TaskUpdate(CardType: newCardType), actor: "User");
+            changedTask.CardType = updated.CardType;
+            changedTask.UpdatedAt = updated.UpdatedAt;
+        }
+        catch (ValidationException ex)
+        {
+            // The project's list changed after this page loaded. The new key redraws the dropdown
+            // with the type the card still has, and the reload below brings in the current list.
+            if (Task?.Id == changedTask.Id)
+                cardTypeError = ex.Message;
+            cardTypeSelectToken++;
+        }
+        catch (TaskNotFoundException)
+        {
+        }
+
+        await OnTaskUpdated.InvokeAsync();
     }
 
     // ── Assignee change ──

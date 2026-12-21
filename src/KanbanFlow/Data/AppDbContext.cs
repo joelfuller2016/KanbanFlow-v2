@@ -115,6 +115,7 @@ public class AppDbContext : DbContext
         {
             e.Property(t => t.Impact).HasMaxLength(2000);
             e.Property(t => t.PlanApprovedBy).HasMaxLength(100);
+            e.Property(t => t.CardType).HasMaxLength(Services.CardTypeCatalog.MaxNameLength);
             e.HasMany(t => t.ChildTasks).WithOne(t => t.ParentTask).HasForeignKey(t => t.ParentTaskId).OnDelete(DeleteBehavior.Restrict);
             e.HasIndex(t => t.ParentTaskId);
             e.HasMany(t => t.Subtasks).WithOne(s => s.TaskItem).HasForeignKey(s => s.TaskItemId).OnDelete(DeleteBehavior.Cascade);

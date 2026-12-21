@@ -109,7 +109,8 @@ public sealed record TaskQueryItem(
     DateTime? CompletedAt,
     IReadOnlyList<TaskQueryExternalLink> ExternalLinks,
     string BoardPath,
-    TaskReadinessResult? Readiness = null);
+    TaskReadinessResult? Readiness = null,
+    string? CardType = null);
 
 /// <summary>Aggregated status, priority, and worker counts over the full matched result set.</summary>
 public sealed record TaskQuerySummary(
@@ -521,7 +522,8 @@ public sealed class TaskQueryService(
             BoardPath: $"/project/{projectId}?task={task.Id}",
             Readiness: readiness ?? TaskReadinessEvaluator.Evaluate(
                 task,
-                task.Feature?.Project?.ReadinessPolicy ?? ReadinessPolicy.Off));
+                task.Feature?.Project?.ReadinessPolicy ?? ReadinessPolicy.Off),
+            CardType: task.CardType);
     }
 
     // One readiness graph per project, built once and shared by every task the query evaluates.

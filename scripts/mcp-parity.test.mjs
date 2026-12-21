@@ -597,6 +597,24 @@ test("stdio list_projects, create_project, and update_project forward company", 
   );
 });
 
+test("stdio project tools forward cardTypes and task tools forward cardType", async () => {
+  await withTransport(200, { id: 88, name: "Card" }, async (rpc, requests) => {
+    await callTool(rpc, "create_project", { name: "P", cardTypes: ["Bug", "Incident"] });
+    assert.deepEqual(requests[0].body.cardTypes, ["Bug", "Incident"]);
+    await callTool(rpc, "update_project", { projectId: 1, name: "P" });
+    assert.equal("cardTypes" in requests[1].body, false);
+    await callTool(rpc, "update_project", { projectId: 1, cardTypes: [] });
+    assert.deepEqual(requests[2].body.cardTypes, []);
+
+    await callTool(rpc, "create_task", { featureId: 3, name: "Card", cardType: "Bug" });
+    assert.equal(requests[3].body.cardType, "Bug");
+    await callTool(rpc, "update_task", { taskId: 88, name: "Card", cardType: "" });
+    assert.equal(requests[4].body.cardType, "");
+    await callTool(rpc, "update_task", { taskId: 88, name: "Card" });
+    assert.equal("cardType" in requests[5].body, false);
+  });
+});
+
 test("stdio create_task and update_task forward systemMapViewSlug, systemMapNodeId, and clearSystemMapLink", async () => {
   await withTransport(200, { id: 88, featureId: 3, name: "Map Task", systemMapViewSlug: "overview", systemMapNodeId: "api-svc" }, async (rpc, requests) => {
     await callTool(rpc, "create_task", {

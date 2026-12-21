@@ -20,6 +20,7 @@ import { verifyWorkspaceFeatures } from "./kf-workspace-features.browser.mjs";
 import { verifyManagedDocAssetsAndExportMap } from "./managed-doc-assets.browser.mjs";
 import { verifyIdeaPriorityCanBeCleared } from "./idea-clear-priority.browser.mjs";
 import { verifyTaskExecutiveSummary } from "./task-executive-summary.browser.mjs";
+import { verifyCardTypes } from "./card-types.browser.mjs";
 import { verifyHomeCompanyCards } from "./home-company-cards.browser.mjs";
 import { verifyOrganizationsPage } from "./organizations-page.browser.mjs";
 import { verifyTaskAssignmentAndActiveWork } from "./task-assignments-active-work.browser.mjs";
@@ -1414,6 +1415,8 @@ async function main() {
       () => verifyManagedDocAssetsAndExportMap(page, api, clickUntil));
     await test("Short non-technical ExecutiveSummary edits in panel/modal and exports cleanly (#641)",
       () => verifyTaskExecutiveSummary(page, api, clickUntil));
+    await test("Card types are defined in Project Settings, chosen in every card dropdown, and shown on the board",
+      () => verifyCardTypes(page, api, clickUntil));
     await test("Home organizes projects by company, enforces uniform card sizing, and saves inline quick configuration (#688 #689 #690)",
       () => verifyHomeCompanyCards(page, api, clickUntil));
     await test("Organizations page adds, renames and deletes organizations, and refuses duplicates and deletes with projects (KF-45)",

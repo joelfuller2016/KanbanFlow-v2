@@ -52,6 +52,12 @@ public class TaskItem
     public int? StoryPoints { get; set; }
     public string? SystemMapViewSlug { get; set; }
     public string? SystemMapNodeId { get; set; }
+    /// <summary>
+    /// Optional kind of card (Bug, Task, ...), one of the project's card types when it was set.
+    /// Null means the card has no type. See <see cref="Services.CardTypeCatalog"/>.
+    /// </summary>
+    [MaxLength(40)]
+    public string? CardType { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? CompletedAt { get; set; }

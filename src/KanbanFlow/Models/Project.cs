@@ -68,6 +68,11 @@ public class Project
     /// newly created projects default to <see cref="ReadinessPolicy.Warn"/>.
     /// </summary>
     public ReadinessPolicy ReadinessPolicy { get; set; } = ReadinessPolicy.Warn;
+    /// <summary>
+    /// The project's own card types, one name per line; null uses the built-in defaults. Read it
+    /// through <see cref="Services.CardTypeCatalog.Resolve"/>.
+    /// </summary>
+    public string? CardTypes { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 

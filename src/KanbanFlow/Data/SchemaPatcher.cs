@@ -372,6 +372,39 @@ public static class SchemaPatcher
     }
 
     /// <summary>
+    /// Adds <c>Projects.CardTypes</c> and <c>Tasks.CardType</c> idempotently on pre-existing
+    /// databases. Existing projects get the default card types and existing cards have no type.
+    /// </summary>
+    public static void EnsureCardTypeColumns(AppDbContext db)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        var connection = db.Database.GetDbConnection();
+        var shouldClose = connection.State != ConnectionState.Open;
+        if (shouldClose)
+            db.Database.OpenConnection();
+        try
+        {
+            EnsureCardTypeColumns(connection);
+        }
+        finally
+        {
+            if (shouldClose)
+                db.Database.CloseConnection();
+        }
+    }
+
+    /// <summary>Connection-level worker for <see cref="EnsureCardTypeColumns(AppDbContext)"/>.</summary>
+    public static void EnsureCardTypeColumns(DbConnection connection)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+
+        using var transaction = connection.BeginTransaction();
+        AddColumnIfMissing(connection, transaction, "Projects", "CardTypes", "TEXT NULL");
+        AddColumnIfMissing(connection, transaction, "Tasks", "CardType", "TEXT NULL");
+        transaction.Commit();
+    }
+
+    /// <summary>
     /// Ensure the memory data model tables (<c>MemoryNodes</c>, <c>Observations</c>,
     /// <c>MemoryRelations</c>) and their indexes exist, and canonicalize legacy project scope keys
     /// with attributed audits. No-op on non-SQLite providers. Opens and closes the context connection.

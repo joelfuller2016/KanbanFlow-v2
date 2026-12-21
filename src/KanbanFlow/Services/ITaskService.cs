@@ -395,7 +395,8 @@ public sealed record TaskCreate(
     string? Plan = null,
     string? OverrideReason = null,
     string? SystemMapViewSlug = null,
-    string? SystemMapNodeId = null);
+    string? SystemMapNodeId = null,
+    string? CardType = null);
 
 /// <summary>
 /// Update payload for <see cref="ITaskService.UpdateAsync"/>. Optional fields are
@@ -425,7 +426,8 @@ public sealed record TaskUpdate(
     string? OverrideReason = null,
     string? SystemMapViewSlug = null,
     string? SystemMapNodeId = null,
-    bool ClearSystemMapLink = false);
+    bool ClearSystemMapLink = false,
+    string? CardType = null);
 
 public sealed class AcceptanceCriterionNotFoundException : Exception
 {

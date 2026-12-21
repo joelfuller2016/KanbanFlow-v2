@@ -7,7 +7,7 @@
      style="--kf-card-phase-color: @ResolvedPhaseColor; border-left: 4px solid var(--kf-card-phase-color); @(IsDone ? "opacity: 0.6;" : "")">
     <div class="card-body p-2">
         <div class="d-flex align-items-center justify-content-between gap-1 mb-1 board-card-top-row">
-            <div class="d-flex align-items-center gap-1">
+            <div class="d-flex align-items-center gap-1 board-card-top-left">
                 <input type="checkbox" class="form-check-input flex-shrink-0" style="margin-top: 0; cursor: pointer;"
                        checked="@IsDone"
                        @onchange="() => OnToggleTaskDone.InvokeAsync(Task)"
@@ -33,6 +33,12 @@
                     <span class="badge rounded-pill board-card-sp-pill flex-shrink-0"
                           title="Story points (@sp pts)"
                           data-testid="board-card-@Task.Id-story-points">@sp pts</span>
+                }
+                @if (!string.IsNullOrWhiteSpace(Task.CardType))
+                {
+                    <span class="badge rounded-pill board-card-type-pill text-truncate"
+                          title="Card type: @Task.CardType"
+                          data-testid="board-card-@Task.Id-card-type">@Task.CardType</span>
                 }
             </div>
             <div class="d-flex align-items-center gap-1 flex-shrink-0 ms-auto">

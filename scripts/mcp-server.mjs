@@ -185,8 +185,8 @@ const GUIDE_SECTIONS = {
   - \`query_tasks(...)\` (\`GET /api/tasks\`) -> cross-project or scoped task filter across \`projectId\`/\`projectIds\`, \`featureId\`, \`assignee\`, \`claimedBy\`, \`worker\`, \`status\`, \`priority\`, \`unassignedOnly\`, \`claimedOnly\`, \`activeWorkOnly\`, \`isBlocked\`, \`ready\`, \`estimated\`, \`planApproved\`, \`externalNumber\`/\`externalProvider\`/\`externalRepo\`, and free-text \`q\`, with status/priority/worker/readiness summary counts.
   - \`get_active_work(projectId?, worker?, exactMatch?, includeDone?)\` (\`GET /api/tasks/active-work\` & \`GET /api/projects/{id}/active-work\`) -> Fleet-ready active-worker summary grouped by worker with status breakdowns, \`unclaimedInProgress\`, and \`staleClaims\`.
 - **Task & Folder Hierarchy Mutations**
-  - \`create_project\` / \`update_project\` (support \`readinessPolicy\`: \`Off\` | \`Warn\` | \`Enforce\` | \`EnforceWithApproval\`).
-  - \`create_feature\`, \`create_task\` (supports \`completionOrder\`, \`parentTaskId\`, \`storyPoints\`, \`executiveSummary\`, \`impact\`, \`plan\`), \`update_task\` (supports \`executiveSummary\`, \`clearExecutiveSummary\`, \`impact\`, \`clearImpact\`, \`plan\`, \`clearPlan\`, \`storyPoints\`, \`clearStoryPoints\`, \`overrideReason\`), \`approve_task_plan(taskId, actor)\`, \`reassign_task\`, \`delete_task\`, \`create_subtask\`, \`create_dependency\`, \`project_github_issue\`.
+  - \`create_project\` / \`update_project\` (support \`readinessPolicy\`: \`Off\` | \`Warn\` | \`Enforce\` | \`EnforceWithApproval\`, and \`cardTypes\`: the names offered in the Card type dropdown).
+  - \`create_feature\`, \`create_task\` (supports \`completionOrder\`, \`parentTaskId\`, \`storyPoints\`, \`executiveSummary\`, \`impact\`, \`plan\`, \`cardType\`), \`update_task\` (supports \`cardType\`, \`executiveSummary\`, \`clearExecutiveSummary\`, \`impact\`, \`clearImpact\`, \`plan\`, \`clearPlan\`, \`storyPoints\`, \`clearStoryPoints\`, \`overrideReason\`), \`approve_task_plan(taskId, actor)\`, \`reassign_task\`, \`delete_task\`, \`create_subtask\`, \`create_dependency\`, \`project_github_issue\`.
   - Velocity & Schedule REST endpoints: \`GET /api/projects/{id}/velocity\`, \`PATCH /api/projects/{id}/velocity\`, and \`GET\`/\`POST\`/\`DELETE /api/projects/{id}/time-off\`.
   - REST Folder & Tree & Readiness operations: \`PATCH /api/tasks/{id}/impact\`, \`PATCH /api/tasks/{id}/plan\`, \`POST /api/tasks/{id}/plan/approve\`, \`POST /api/tasks/{id}/child-tasks\`, \`PATCH /api/tasks/{id}/move-in-folder\`, \`POST /api/tasks/{id}/links\`, \`/api/tasks/{id}/attachments\`, \`/api/tasks/{id}/documents\`, \`/api/tasks/{id}/folder\`, and \`POST /api/projects/{id}/promote-subtasks\`.
 - **Definition of Done & Acceptance Criteria**
@@ -556,6 +556,7 @@ const tools = [
         repositoryName: { type: "string", description: "Optional short source repository name (e.g., owner/repo, ≤200 chars)." },
         repositoryUrl: { type: "string", description: "Optional clickable http/https URL of the source repository (≤2048 chars)." },
         readinessPolicy: { type: "string", enum: ["Off", "Warn", "Enforce", "EnforceWithApproval"], description: "Optional Definition-of-Ready policy: Off | Warn | Enforce | EnforceWithApproval (defaults to Warn)." },
+        cardTypes: { type: "array", items: { type: "string", maxLength: 40 }, maxItems: 30, description: "Optional card types offered in the Card type dropdown, in order. Defaults to Task, Bug, Enhancement, Chore." },
         systemMapStudioUrl: { type: "string", description: "Optional System Map Studio base URL (e.g., http://127.0.0.1:5130 or https://systemmap.heystack.studio)." },
         systemMapSlug: { type: "string", description: "Optional System Map Studio system slug (e.g., sbe) for live export diagrams." },
         systemMapSourcePath: { type: "string", description: "Optional custom server file/directory path or direct http/https URL to a *-map-data.js/.json file." }
@@ -583,6 +584,7 @@ const tools = [
         repositoryName: { type: ["string", "null"], description: "Short source repository name: omit or null to preserve, empty/whitespace to clear, non-empty text to replace." },
         repositoryUrl: { type: ["string", "null"], description: "Source repository URL (http/https): omit or null to preserve, empty/whitespace to clear, non-empty text to replace." },
         readinessPolicy: { type: ["string", "null"], description: "Optional Definition-of-Ready policy: Off | Warn | Enforce | EnforceWithApproval." },
+        cardTypes: { type: ["array", "null"], items: { type: "string", maxLength: 40 }, maxItems: 30, description: "Full list of card types for the Card type dropdown, in order: omit or null to preserve, an empty list restores the defaults. Cards keep a type that is taken off the list." },
         targetVelocityPointsPerDay: { type: ["number", "null"], description: "Optional planned velocity in Story Points per workday (> 0 and <= 500)." },
         clearTargetVelocity: { type: "boolean", description: "Set true to clear targetVelocityPointsPerDay back to automatic measured velocity." },
         includeWeekendsInForecast: { type: ["boolean", "null"], description: "Optional flag to count weekends (7-day weeks) in timeline forecasts." },
@@ -732,6 +734,7 @@ const tools = [
         overrideReason: { type: "string", description: "Optional override reason if creating directly in InProgress under an enforced ReadinessPolicy." },
         systemMapViewSlug: { type: "string", maxLength: 120, description: "Optional System Map Studio view slug linking this task to a diagram view." },
         systemMapNodeId: { type: "string", maxLength: 120, description: "Optional System Map Studio node id linking this task to a node on the diagram." },
+        cardType: { type: "string", maxLength: 40, description: "Optional card type, one of the project's cardTypes from get_project_context (e.g. Bug, Task; case-insensitive)." },
         actor: { type: "string", description: "Optional actor label recorded in the audit trail (default 'mcp-agent')." }
       },
       required: ["featureId", "name"]
@@ -739,7 +742,7 @@ const tools = [
   },
   {
     name: "update_task",
-    description: "Update task fields (name, description, impact, plan, storyPoints, status, priority, assignee). For optional text fields: omit or null to preserve, empty/whitespace to clear, non-empty text to replace. Use update_task_status for status-only or reassign_task to move between features.",
+    description: "Update task fields (name, description, impact, plan, storyPoints, status, priority, assignee, cardType). For optional text fields: omit or null to preserve, empty/whitespace to clear, non-empty text to replace. Use update_task_status for status-only or reassign_task to move between features.",
     inputSchema: {
       type: "object",
       properties: {
@@ -773,6 +776,7 @@ const tools = [
         systemMapViewSlug: { type: ["string", "null"], maxLength: 120, description: "System Map Studio view slug: omit or null to preserve, empty/whitespace to clear." },
         systemMapNodeId: { type: ["string", "null"], maxLength: 120, description: "System Map Studio node id: omit or null to preserve, empty/whitespace to clear." },
         clearSystemMapLink: { type: "boolean", description: "Set true to clear both systemMapViewSlug and systemMapNodeId." },
+        cardType: { type: ["string", "null"], maxLength: 40, description: "Card type, one of the project's cardTypes (case-insensitive): omit or null to preserve, empty/whitespace to clear." },
         overrideReason: { type: "string", description: "Optional override reason when moving into InProgress under an enforced ReadinessPolicy (use update_task_status for Done overrides)." }
       },
       required: ["taskId", "name"]
@@ -2008,6 +2012,7 @@ async function callTool(toolName, args) {
           repositoryName: optionalNonEmptyString(args, "repositoryName"),
           repositoryUrl: optionalNonEmptyString(args, "repositoryUrl"),
           readinessPolicy: optionalNonEmptyString(args, "readinessPolicy"),
+          cardTypes: optionalStringArray(args, "cardTypes"),
           systemMapStudioUrl: optionalNonEmptyString(args, "systemMapStudioUrl"),
           systemMapSlug: optionalNonEmptyString(args, "systemMapSlug"),
           systemMapSourcePath: optionalNonEmptyString(args, "systemMapSourcePath")
@@ -2032,6 +2037,7 @@ async function callTool(toolName, args) {
           repositoryName: optionalString(args, "repositoryName"),
           repositoryUrl: optionalString(args, "repositoryUrl"),
           readinessPolicy: optionalNonEmptyString(args, "readinessPolicy"),
+          cardTypes: optionalStringArray(args, "cardTypes"),
           targetVelocityPointsPerDay: clearTargetVelocity === true ? undefined : optionalFiniteNumber(args, "targetVelocityPointsPerDay"),
           clearTargetVelocity: clearTargetVelocity === true ? true : undefined,
           includeWeekendsInForecast: optionalBool(args, "includeWeekendsInForecast"),
@@ -2135,6 +2141,7 @@ async function callTool(toolName, args) {
           overrideReason: optionalNonEmptyString(args, "overrideReason"),
           systemMapViewSlug: optionalNonEmptyString(args, "systemMapViewSlug"),
           systemMapNodeId: optionalNonEmptyString(args, "systemMapNodeId"),
+          cardType: optionalNonEmptyString(args, "cardType"),
           // Actor is optional and defaults to "mcp-agent", mirroring the native tool (F2 parity fix).
           actor: optionalString(args, "actor")?.trim() || "mcp-agent"
         }
@@ -2168,6 +2175,7 @@ async function callTool(toolName, args) {
           systemMapViewSlug: optionalString(args, "systemMapViewSlug"),
           systemMapNodeId: optionalString(args, "systemMapNodeId"),
           clearSystemMapLink: args.clearSystemMapLink === true ? true : undefined,
+          cardType: optionalString(args, "cardType"),
           overrideReason: optionalNonEmptyString(args, "overrideReason")
         }
       });
@@ -2824,6 +2832,15 @@ function optionalClampedInt(args, name, { min = undefined, max = undefined } = {
   }
   if (min !== undefined && value < min) return min;
   if (max !== undefined && value > max) return max;
+  return value;
+}
+
+function optionalStringArray(args, name) {
+  const value = args[name];
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) {
+    throw new McpError(-32602, `${name} must be an array of strings when provided.`);
+  }
   return value;
 }
 

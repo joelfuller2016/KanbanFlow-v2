@@ -96,6 +96,7 @@ public static class ApiEndpoints
                     p.IncludeWeekendsInForecast,
                     p.ExcludeUsHolidaysInForecast,
                     p.ReadinessPolicy,
+                    CardTypes = CardTypeCatalog.Resolve(p.CardTypes),
                     p.CreatedAt,
                     p.UpdatedAt,
                     Features = p.Features.OrderBy(f => f.SortOrder).Select(f => new
@@ -169,6 +170,7 @@ public static class ApiEndpoints
                 project.IncludeWeekendsInForecast,
                 project.ExcludeUsHolidaysInForecast,
                 ReadinessPolicy = project.ReadinessPolicy.ToString(),
+                project.CardTypes,
                 project.CreatedAt,
                 project.UpdatedAt,
                 project.OrganizationId,
@@ -329,6 +331,7 @@ public static class ApiEndpoints
                     task.StoryPoints,
                     task.SystemMapViewSlug,
                     task.SystemMapNodeId,
+                    task.CardType,
                     task.CreatedAt,
                     task.UpdatedAt,
                     task.CompletedAt,
@@ -419,6 +422,7 @@ public static class ApiEndpoints
                     project.IncludeWeekendsInForecast,
                     project.ExcludeUsHolidaysInForecast,
                     ReadinessPolicy = project.ReadinessPolicy.ToString(),
+                    CardTypes = CardTypeCatalog.Resolve(project.CardTypes),
                     project.CreatedAt,
                     project.UpdatedAt,
                     project.OrganizationId,
@@ -621,6 +625,9 @@ public static class ApiEndpoints
             if (!TryParseReadinessPolicy(dto.ReadinessPolicy, out var readinessPolicy, out var readinessErr))
                 return Results.UnprocessableEntity(new { message = readinessErr });
 
+            if (!CardTypeCatalog.TryNormalizeList(dto.CardTypes ?? [], out var cardTypes, out var cardTypesErr))
+                return Results.UnprocessableEntity(new { message = cardTypesErr });
+
             if (dto.SyncIntervalHours is < 1 or > 168)
                 return Results.UnprocessableEntity(new { message = "SyncIntervalHours must be between 1 and 168." });
 
@@ -708,7 +715,8 @@ public static class ApiEndpoints
                 TargetVelocityPointsPerDay = resolvedPostTv,
                 IncludeWeekendsInForecast = dto.IncludeWeekendsInForecast ?? false,
                 ExcludeUsHolidaysInForecast = dto.ExcludeUsHolidaysInForecast ?? true,
-                ReadinessPolicy = readinessPolicy ?? ReadinessPolicy.Warn
+                ReadinessPolicy = readinessPolicy ?? ReadinessPolicy.Warn,
+                CardTypes = cardTypes
             };
             OrganizationService.Apply(project, organizationTarget);
 
@@ -744,6 +752,7 @@ public static class ApiEndpoints
                 project.IncludeWeekendsInForecast,
                 project.ExcludeUsHolidaysInForecast,
                 ReadinessPolicy = project.ReadinessPolicy.ToString(),
+                CardTypes = CardTypeCatalog.Resolve(project.CardTypes),
                 project.CreatedAt,
                 project.UpdatedAt,
                 project.OrganizationId,
@@ -769,6 +778,9 @@ public static class ApiEndpoints
 
             if (!TryParseReadinessPolicy(dto.ReadinessPolicy, out var parsedReadinessPolicy, out var readinessErr))
                 return Results.UnprocessableEntity(new { message = readinessErr });
+
+            if (!CardTypeCatalog.TryNormalizeList(dto.CardTypes ?? [], out var cardTypes, out var cardTypesErr))
+                return Results.UnprocessableEntity(new { message = cardTypesErr });
 
             if (dto.SyncIntervalHours is < 1 or > 168)
                 return Results.UnprocessableEntity(new { message = "SyncIntervalHours must be between 1 and 168." });
@@ -938,6 +950,11 @@ public static class ApiEndpoints
                 project.ReadinessPolicy = parsedReadinessPolicy.Value;
                 changed = true;
             }
+            if (dto.CardTypes is not null && !string.Equals(project.CardTypes, cardTypes, StringComparison.Ordinal))
+            {
+                project.CardTypes = cardTypes;
+                changed = true;
+            }
             if (changed) project.UpdatedAt = DateTime.UtcNow;
 
             await db.SaveChangesWithAuditAsync(ct: ct);
@@ -971,6 +988,7 @@ public static class ApiEndpoints
                 project.IncludeWeekendsInForecast,
                 project.ExcludeUsHolidaysInForecast,
                 ReadinessPolicy = project.ReadinessPolicy.ToString(),
+                CardTypes = CardTypeCatalog.Resolve(project.CardTypes),
                 project.CreatedAt,
                 project.UpdatedAt,
                 project.OrganizationId,
@@ -3065,6 +3083,7 @@ public static class ApiEndpoints
                     t.StoryPoints,
                     t.SystemMapViewSlug,
                     t.SystemMapNodeId,
+                    t.CardType,
                     t.CreatedAt,
                     t.UpdatedAt,
                     t.CompletedAt,
@@ -3130,6 +3149,7 @@ public static class ApiEndpoints
                         t.StoryPoints,
                         t.SystemMapViewSlug,
                         t.SystemMapNodeId,
+                        t.CardType,
                         t.CreatedAt,
                         t.UpdatedAt,
                         t.CompletedAt,
@@ -3412,6 +3432,7 @@ public static class ApiEndpoints
                 task.StoryPoints,
                 task.SystemMapViewSlug,
                 task.SystemMapNodeId,
+                task.CardType,
                 task.CreatedAt,
                 task.UpdatedAt,
                 task.CompletedAt,
@@ -3611,6 +3632,7 @@ public static class ApiEndpoints
                     task.StoryPoints,
                     task.SystemMapViewSlug,
                     task.SystemMapNodeId,
+                    task.CardType,
                     task.CreatedAt,
                     task.UpdatedAt,
                     task.CompletedAt,
@@ -3700,7 +3722,8 @@ public static class ApiEndpoints
                     Plan: dto.Plan,
                     OverrideReason: dto.OverrideReason,
                     SystemMapViewSlug: dto.SystemMapViewSlug,
-                    SystemMapNodeId: dto.SystemMapNodeId);
+                    SystemMapNodeId: dto.SystemMapNodeId,
+                    CardType: dto.CardType);
                 var task = await taskSvc.CreateAsync(create, dto.Actor, ct);
 
                 return Results.Created($"/api/tasks/{task.Id}", new
@@ -3726,6 +3749,7 @@ public static class ApiEndpoints
                     task.StoryPoints,
                     task.SystemMapViewSlug,
                     task.SystemMapNodeId,
+                    task.CardType,
                     task.CreatedAt,
                     task.UpdatedAt,
                     task.CompletedAt
@@ -3804,7 +3828,8 @@ public static class ApiEndpoints
                     Plan: dto.Plan,
                     OverrideReason: dto.OverrideReason,
                     SystemMapViewSlug: dto.SystemMapViewSlug,
-                    SystemMapNodeId: dto.SystemMapNodeId), dto.Actor, ct);
+                    SystemMapNodeId: dto.SystemMapNodeId,
+                    CardType: dto.CardType), dto.Actor, ct);
 
                 return Results.Created($"/api/tasks/{task.Id}", new
                 {
@@ -3829,6 +3854,7 @@ public static class ApiEndpoints
                     task.StoryPoints,
                     task.SystemMapViewSlug,
                     task.SystemMapNodeId,
+                    task.CardType,
                     task.CreatedAt,
                     task.UpdatedAt,
                     task.CompletedAt
@@ -3956,6 +3982,7 @@ public static class ApiEndpoints
                     OverrideReason: dto.OverrideReason,
                     SystemMapViewSlug: dto.SystemMapViewSlug,
                     SystemMapNodeId: dto.SystemMapNodeId,
+                    CardType: dto.CardType,
                     ClearSystemMapLink: dto.ClearSystemMapLink);
                 var task = await taskSvc.UpdateAsync(id, update, dto.Actor, ct);
 
@@ -3982,6 +4009,7 @@ public static class ApiEndpoints
                     task.StoryPoints,
                     task.SystemMapViewSlug,
                     task.SystemMapNodeId,
+                    task.CardType,
                     task.CreatedAt,
                     task.UpdatedAt,
                     task.CompletedAt
@@ -5592,6 +5620,7 @@ public static class ApiEndpoints
         t.SortOrder,
         t.CompletionOrder,
         t.StoryPoints,
+        t.CardType,
         t.CreatedAt,
         t.UpdatedAt,
         t.CompletedAt,
@@ -6644,7 +6673,9 @@ public record ProjectDto(
     // creates it; a blank name or clearOrganization removes the project from its organization.
     int? OrganizationId = null,
     string? OrganizationName = null,
-    bool ClearOrganization = false);
+    bool ClearOrganization = false,
+    // The project's card types in dropdown order; omitted keeps them, an empty list restores the defaults.
+    IReadOnlyList<string?>? CardTypes = null);
 
 public sealed record UpdateProjectVelocityDto(
     double? TargetVelocityPointsPerDay = null,
@@ -6688,7 +6719,8 @@ public record TaskDto(
     string? OverrideReason = null,
     string? SystemMapViewSlug = null,
     string? SystemMapNodeId = null,
-    bool ClearSystemMapLink = false);
+    bool ClearSystemMapLink = false,
+    string? CardType = null);
 
 public sealed record UpdateAttachmentDto(
     bool? IsInline = null,
