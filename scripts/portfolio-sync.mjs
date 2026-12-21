@@ -9,7 +9,7 @@
 //   sync        GitHub -> board mirror. The default command. Also promotes a legacy "#<n> "
 //               prefix match to a durable link; see legacyPromotionDisposition.
 //   onboard     register a NEW repo: create/link the Project, then backfill everything.
-//   restore-content  recover incomplete legacy descriptions for one explicit repo.
+//   restore-content  recover incomplete or older legacy descriptions for one explicit repo.
 //   push-issue  Preview by default. `--allow-write --task <id>` performs one journaled,
 //               additive issue create; `--resume <uuid>` explicitly reconciles an interruption.
 //   backfill-links  verify sync-block URLs into durable links; quarantine ambiguity. A REPAIR
@@ -1004,10 +1004,44 @@ const GENERATED_HEADER_LINES = [
   /^<!-- \/kanbanflow-sync -->$/,
 ];
 
-function isGeneratedHeader(header) {
+// The header the importer wrote before content stamps: the same lines without the Content line
+// and the Source SHA-256 stamp.
+const OLDER_HEADER_LINES = [
+  /^<!-- kanbanflow-sync -->$/,
+  /^\*\*Issue:\*\* \S+$/,
+  /^\*\*State:\*\* .* · \*\*Milestone:\*\* .* · \*\*Labels:\*\* .*$/,
+  null, // the open-PR record: isGeneratedOpenPrRecord
+  /^\*\*Synced:\*\* \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/,
+  /^<!-- \/kanbanflow-sync -->$/,
+];
+
+function hasHeaderShape(header, shape) {
   const lines = header.split(/\r?\n/);
-  return lines.length === GENERATED_HEADER_LINES.length && lines.every((line, i) =>
-    GENERATED_HEADER_LINES[i] ? GENERATED_HEADER_LINES[i].test(line) : isGeneratedOpenPrRecord(line));
+  return lines.length === shape.length && lines.every((line, i) =>
+    shape[i] ? shape[i].test(line) : isGeneratedOpenPrRecord(line));
+}
+
+function isGeneratedHeader(header) {
+  return hasHeaderShape(header, GENERATED_HEADER_LINES);
+}
+
+// An import from before content stamps: a sync header without a Content line, and no cutoff footer.
+// Its text may be a full copy of an earlier issue text or a hand edit; there is no stamp to tell.
+function isOlderImport(description) {
+  if (description === OVERSIZED_HEADER_STUB || needsContentRestoration(description)) return false;
+  const parts = syncDescriptionParts(description);
+  return Boolean(parts && !/^\*\*Content:\*\*/m.test(parts.header));
+}
+
+// restore-content upgrades an older import only when its header is all importer lines and its
+// text is exactly the beginning of the current issue text, so nothing on the card is lost (#495).
+// Returns the complete description, or null when the card must be kept as it is.
+function olderImportRefreshFor(storedDescription, regeneratedDescription) {
+  const old = syncDescriptionParts(storedDescription);
+  const next = syncDescriptionParts(regeneratedDescription);
+  if (!old || !next || !isOlderImport(storedDescription) || !hasHeaderShape(old.header, OLDER_HEADER_LINES)
+    || !COMPLETE_CONTENT_LINE.test(next.header) || !sameGitHubIssue(old.issueUrl, next.issueUrl)) return null;
+  return next.body.startsWith(old.body) ? regeneratedDescription : null;
 }
 
 function sameGitHubIssue(left, right) {
@@ -1144,7 +1178,7 @@ function leaseTokenFrom(value) {
 
 const stats = {
   projectsCreated: 0, featuresCreated: 0, tasksCreated: 0,
-  tasksUpdated: 0, tasksMoved: 0, tasksUnchanged: 0, descriptionsRefreshed: 0,
+  tasksUpdated: 0, tasksMoved: 0, tasksUnchanged: 0, descriptionsRefreshed: 0, olderImportsKept: 0,
   commentsCreated: 0, commentsUnchanged: 0, commentFetchFailures: 0,
   projectsLinked: 0, issuesPreviewed: 0, issuesCreated: 0,
   linksFinalized: 0, linksRegistered: 0, linksQuarantined: 0,
@@ -1686,8 +1720,8 @@ async function restoreContent(repo, args, {
   const link = resolveProjectLink(repo, await request("GET", "/api/projects"), repoIdentity);
   if (link.conflict || !link.project) throw new Error(link.conflict || `No existing project for ${repo}. Content restoration creates nothing.`);
   const tasks = await request("GET", `/api/projects/${link.project.id}/tasks`);
-  const candidates = tasks.filter((t) => needsContentRestoration(t.description));
-  const result = { candidates: candidates.length, restored: 0, preservedPriorText: 0 };
+  const candidates = tasks.filter((t) => needsContentRestoration(t.description) || isOlderImport(t.description));
+  const result = { candidates: candidates.length, restored: 0, preservedPriorText: 0, kept: 0 };
   if (!candidates.length) return result;
   const { issues, prsByIssue } = await readSources(repo);
   const projectLinks = await request("GET", `/api/projects/${link.project.id}/external-work-item-links`);
@@ -1701,9 +1735,26 @@ async function restoreContent(repo, args, {
       throw new Error(`Task ${task.id}: durable identity is quarantined, ambiguous or conflicts with the source; no repair was written for this task.`);
     }
   };
+  // An older import is not known to be incomplete, so anything doubtful keeps the card as it is
+  // and is listed, instead of stopping the run; only provable prefixes are upgraded.
+  const olderRepair = (task) => {
+    const keep = (reason) => ({ task, keep: reason });
+    const source = syncBlockIssueUrl(task.description);
+    if (!source || source.malformed || `${source.owner}/${source.repo}`.toLowerCase() !== repo.toLowerCase())
+      return keep("its sync header does not name one issue in this repository");
+    const issue = byNumber.get(source.number);
+    if (!issue) return keep(`issue #${source.number} was not found on GitHub`);
+    try { validateIdentity(task, issue, projectLinks); } catch { return keep("its GitHub link does not match the issue"); }
+    if (!hasHeaderShape(syncDescriptionParts(task.description).header, OLDER_HEADER_LINES))
+      return keep("its sync header has lines the importer did not write");
+    const description = olderImportRefreshFor(task.description, descriptionFor(issue, prsByIssue.get(source.number) || []));
+    if (description === null) return keep("its text is not the beginning of the current issue text");
+    return { task, issue, description, preserved: false, older: true };
+  };
   // Resolve every candidate before the first write, so missing/deleted source is an explicit
   // failure rather than a misleading successful repair of only the first part of the project.
   const repairs = candidates.map((task) => {
+    if (isOlderImport(task.description)) return olderRepair(task);
     const stub = task.description === OVERSIZED_HEADER_STUB;
     const source = stub ? null : syncBlockIssueUrl(task.description);
     if (source?.malformed) throw new Error(`Task ${task.id}: malformed source provenance; no content was changed.`);
@@ -1721,8 +1772,15 @@ async function restoreContent(repo, args, {
     if (description === null) throw new Error(`Task ${task.id}: source provenance does not match; no content was changed.`);
     return { task, issue, description, preserved: description !== completeDescription };
   });
-  for (const { task, issue, description, preserved } of repairs) {
-    plan(args.dryRun, "restore content", `task ${task.id}: ${task.description.length} → ${description.length} characters${preserved ? "; differing prior board text retained" : ""}`);
+  for (const repair of repairs) {
+    if (repair.keep) {
+      plan(args.dryRun, "keep", `task ${repair.task.id} as it is: ${repair.keep}`);
+      result.kept++;
+      stats.olderImportsKept++;
+      continue;
+    }
+    const { task, issue, description, preserved, older } = repair;
+    plan(args.dryRun, "restore content", `task ${task.id}: ${task.description.length} → ${description.length} characters${older ? " (older import)" : ""}${preserved ? "; differing prior board text retained" : ""}`);
     if (!args.dryRun) {
       const fresh = await request("GET", `/api/tasks/${task.id}`);
       if (fresh.name !== task.name || fresh.description !== task.description
@@ -3269,7 +3327,7 @@ the visualisation. Every command is idempotent and honours --dry-run.
                               Also promotes a legacy "#<n> " prefix to a durable link (and
                               strips it) unless the task's sync block disagrees -> drift.
   onboard <owner/repo>…       register a repo: link the Project durably, then backfill it.
-  restore-content <repo>      restore incomplete imported descriptions on existing cards only.
+  restore-content <repo>      restore incomplete or older imported descriptions on existing cards only.
   push-issue <owner/repo>     preview by default; one additive issue create only with the
                               explicit --allow-write --task <id> gate.
   backfill-links <owner/repo> REPAIR/AUDIT, not a required migration step -- sync auto-promotes.
@@ -3421,6 +3479,7 @@ ${HELP}`);
   console.log(`tasks created:    ${stats.tasksCreated}`);
   console.log(`tasks updated:    ${stats.tasksUpdated}`);
   console.log(`descriptions refreshed: ${stats.descriptionsRefreshed}`);
+  if (stats.olderImportsKept) console.log(`older imports kept: ${stats.olderImportsKept}`);
   console.log(`tasks moved:      ${stats.tasksMoved}`);
   console.log(`tasks unchanged:  ${stats.tasksUnchanged}`);
   if (args.comments) {
@@ -3475,6 +3534,7 @@ export {
   descriptionRefreshFor,
   descriptionFor,
   needsContentRestoration,
+  olderImportRefreshFor,
   restoreContent,
   syncComments,
   exactMarkerCount,

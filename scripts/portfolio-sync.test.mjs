@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import {
   commentTextFor, completeCommentIds, completeDescriptionRefreshFor, descriptionFor, descriptionRefreshFor,
-  needsContentRestoration, restoreContent, syncComments,
+  needsContentRestoration, olderImportRefreshFor, restoreContent, syncComments,
   fetchOpenIssues, fetchClosedIssues, fetchOpenPrs, statusRepo,
 } from "./portfolio-sync.mjs";
 import { EventEmitter } from "node:events";
@@ -580,7 +580,7 @@ test("restore-content dry-run reads real candidates but performs no mutation", a
   const io = fixture();
   const before = structuredClone(io.getTask());
   const result = await restoreContent("owner/repository", { dryRun: true, actor: "repair" }, io);
-  assert.deepEqual(result, { candidates: 1, restored: 1, preservedPriorText: 0 });
+  assert.deepEqual(result, { candidates: 1, restored: 1, preservedPriorText: 0, kept: 0 });
   assert.ok(io.calls.every(c => c.method === "GET"));
   assert.deepEqual(io.getTask(), before);
   assert.equal(io.sourceReads(), 1);
@@ -689,6 +689,63 @@ test("content restoration refuses ambiguous provenance and newly quarantined lin
   };
   await assert.rejects(restoreContent("owner/repository", { dryRun: false }, io), /durable identity/);
   assert.ok(io.calls.every(c => c.method === "GET"));
+});
+
+test("an older import is upgraded only when its text is exactly the beginning of the current issue", () => {
+  const current = descriptionFor(issue("first line\nsecond line\n"), []);
+  // The live cases: the issue's final newline missing, or only the first part of a longer issue.
+  for (const body of ["first line\nsecond line", "first line\n", "first line\nsecond line\n", ""]) {
+    assert.equal(olderImportRefreshFor(legacy(body), current), current);
+  }
+  // Not the beginning of the issue: a hand edit, or GitHub changed earlier text. Kept.
+  assert.equal(olderImportRefreshFor(legacy("first line\nedited on the board\n"), current), null);
+  assert.equal(olderImportRefreshFor(legacy("  first line"), current), null);
+  // A note written inside the older header is board text. Kept.
+  const noted = legacy("first line").replace("<!-- /kanbanflow-sync -->", "**Board decision:** wait\n<!-- /kanbanflow-sync -->");
+  assert.equal(olderImportRefreshFor(noted, current), null);
+  // Another issue, a complete import, a truncated import and plain text are not older imports.
+  for (const stored of [legacy("first line", 489), descriptionFor(issue("first line"), []), legacy(`first line\n\n${FOOTER}`), "first line"]) {
+    assert.equal(olderImportRefreshFor(stored, current), null);
+  }
+});
+
+test("restore-content upgrades an older import that begins its issue and keeps any other one", async () => {
+  const io = fixture({ taskChanges: { description: legacy("old prefix\n") } });
+  assert.deepEqual(await restoreContent("owner/repository", { dryRun: true, actor: "repair" }, io),
+    { candidates: 1, restored: 1, preservedPriorText: 0, kept: 0 });
+  assert.ok(io.calls.every(c => c.method === "GET"));
+  assert.deepEqual(await restoreContent("owner/repository", { dryRun: false, actor: "repair" }, io),
+    { candidates: 1, restored: 1, preservedPriorText: 0, kept: 0 });
+  assert.equal(bodyOf(io.getTask().description), io.source.body);
+  assert.match(io.getTask().description, /^\*\*Content:\*\* complete$/m);
+  assert.equal(needsContentRestoration(io.getTask().description), false);
+  // Once upgraded, a repeat run has nothing to do.
+  assert.deepEqual(await restoreContent("owner/repository", { dryRun: false, actor: "repair" }, io),
+    { candidates: 0, restored: 0, preservedPriorText: 0, kept: 0 });
+
+  // Anything doubtful keeps the card unchanged, says why, and does not stop the run.
+  const headerNote = legacy("old prefix\n").replace("<!-- /kanbanflow-sync -->", "**Board decision:** wait\n<!-- /kanbanflow-sync -->");
+  for (const [changes, reason] of [
+    [{ taskChanges: { description: legacy("edited on the board\n") } }, "its text is not the beginning of the current issue text"],
+    [{ taskChanges: { description: headerNote } }, "its sync header has lines the importer did not write"],
+    [{ taskChanges: { description: legacy("old prefix\n") }, sourceMissing: true }, "issue #488 was not found on GitHub"],
+  ]) {
+    const kept = fixture(changes);
+    const before = structuredClone(kept.getTask());
+    const lines = [];
+    const realLog = console.log;
+    console.log = line => lines.push(String(line));
+    let result;
+    try {
+      result = await restoreContent("owner/repository", { dryRun: false, actor: "repair" }, kept);
+    } finally {
+      console.log = realLog;
+    }
+    assert.deepEqual(result, { candidates: 1, restored: 0, preservedPriorText: 0, kept: 1 });
+    assert.ok(lines.some(line => line.includes(`keep task 7 as it is: ${reason}`)), `missing reason: ${reason}`);
+    assert.deepEqual(kept.getTask(), before);
+    assert.ok(kept.calls.every(c => c.method === "GET"));
+  }
 });
 
 test("outbound issue bodies preserve complete Markdown and quoted sync blocks", () => {
@@ -842,7 +899,7 @@ test("restore-content restores both candidates from their own sources without ch
   const io = batchFixture();
   const before = io.getTasks();
   const result = await restoreContent("owner/repository", { dryRun: false, actor: "batch-repair" }, io);
-  assert.deepEqual(result, { candidates: 2, restored: 2, preservedPriorText: 0 });
+  assert.deepEqual(result, { candidates: 2, restored: 2, preservedPriorText: 0, kept: 0 });
   assert.deepEqual(io.calls.filter(c => c.method !== "GET").map(c => [c.method, c.path, c.body.actor]),
     [["PUT", "/api/tasks/7", "batch-repair"], ["PUT", "/api/tasks/8", "batch-repair"]]);
   for (const [index, task] of io.getTasks().entries()) {
@@ -872,7 +929,7 @@ test("restore-content retries a partially successful batch without rewriting the
   assert.deepEqual(io.calls.filter(c => c.method !== "GET").map(c => c.path), ["/api/tasks/7"]);
 
   const retried = await restoreContent("owner/repository", { dryRun: false, actor: "batch-repair" }, io);
-  assert.deepEqual(retried, { candidates: 1, restored: 1, preservedPriorText: 1 });
+  assert.deepEqual(retried, { candidates: 1, restored: 1, preservedPriorText: 1, kept: 0 });
   const [firstAfterRetry, secondSaved] = io.getTasks();
   assert.deepEqual(firstAfterRetry, firstSaved);
   assert.ok(bodyOf(secondSaved.description).startsWith(`${io.sources[1].body}\n\n<!-- kanbanflow-preserved-board-text -->`));
@@ -881,7 +938,7 @@ test("restore-content retries a partially successful batch without rewriting the
   assert.deepEqual(io.calls.filter(c => c.method !== "GET").map(c => c.path), ["/api/tasks/7", "/api/tasks/8"]);
 
   const repeated = await restoreContent("owner/repository", { dryRun: false, actor: "batch-repair" }, io);
-  assert.deepEqual(repeated, { candidates: 0, restored: 0, preservedPriorText: 0 });
+  assert.deepEqual(repeated, { candidates: 0, restored: 0, preservedPriorText: 0, kept: 0 });
   assert.deepEqual(io.calls.filter(c => c.method !== "GET").map(c => c.path), ["/api/tasks/7", "/api/tasks/8"]);
   assert.equal(io.sourceReads(), 2);
 });

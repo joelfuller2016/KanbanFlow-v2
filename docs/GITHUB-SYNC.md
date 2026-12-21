@@ -14,7 +14,7 @@ node scripts/portfolio-sync.mjs --help
 |---|---|---|---|
 | `sync` (default) | GitHub → board | **No** | Mirror issues, milestones, labels and comments onto the board. |
 | `onboard <owner/repo>` | GitHub → board | **No** | Register a new repo: create/link its Project durably, then backfill everything. |
-| `restore-content <owner/repo>` | GitHub → existing descriptions | **No** | Recover incomplete legacy imports for one explicit repo, preserving differing board text and unrelated task fields. |
+| `restore-content <owner/repo>` | GitHub → existing descriptions | **No** | Recover incomplete legacy imports for one explicit repo, preserving differing board text and unrelated task fields. Older imports are upgraded only when their text is exactly the beginning of the current issue. |
 | `push-issue <owner/repo>` | board → GitHub | Preview: **No**. Explicit live mode: **one issue** | Preview by default. `--allow-write --task <id>` enables one additive create through the durable journal; `--resume <uuid>` reconciles an interrupted operation. |
 | `backfill-links <owner/repo>` | GitHub → board identity | **No** | **Repair/audit, not a required migration step** — an ordinary `sync` promotes a legacy prefix by itself. Verifies authoritative URLs already stored in sync blocks, persists durable links, and quarantines ambiguous legacy candidates. |
 | `status` | both | **No** | Health check. Exit `0` clean · `1` drift · `2` incomplete/error. |
@@ -459,6 +459,14 @@ not a folded display. Current imports keep every source character, including Mar
 indentation, trailing spaces, newlines and Unicode. The provenance header records
 `Content: complete` and a SHA-256 of the exact UTF-8 source body. It never replaces the body.
 
+Imports from before that stamp have a header with no `Content` line. Without a cutoff footer,
+nothing shows whether such a card holds a full copy of an earlier issue text or a hand edit.
+`restore-content` upgrades it to a complete import only when every header line is one the older
+importer wrote and the card's text is exactly the beginning of the current issue text, so nothing
+on the card is lost (#495). Any other older card is kept as it is and listed with the reason
+(`keep task <id> as it is: …`), the summary prints `older imports kept: <n>`, and a kept card
+does not follow GitHub until a person updates it.
+
 ```mermaid
 sequenceDiagram
     participant G as GitHub (read only)
@@ -489,6 +497,8 @@ sequenceDiagram
 3. **Preview one explicit repository.** Run
    `node scripts/portfolio-sync.mjs restore-content owner/repo --dry-run --actor Codex`.
    Expect task IDs, old/new character counts and any retained prior text; no writes occur.
+   Upgraded older imports are marked `(older import)`, and older imports that cannot be proven
+   to lose nothing are listed as kept, with the reason.
    Ambiguous project links, foreign provenance, missing source or a saturated GitHub page
    bound fail before writes. A provenance-free legacy stub additionally requires a durable
    matching project marker and issue-number title. Resolve the stated problem and preview again.
