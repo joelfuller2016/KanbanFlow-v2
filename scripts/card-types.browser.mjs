@@ -104,20 +104,37 @@ export async function verifyCardTypes(page, api, clickUntil, { screenshotDir } =
     await waitForType(card.id, null);
     await badge.waitFor({ state: "detached" });
 
-    // 6. A type name at the 40-character limit stays inside its card.
+    // 6. The longest allowed name stays clear of every other part of a blocked, critical card in
+    //    the narrowest column the board allows (220px, saved the way a column resize saves it).
     const longName = "Customer-reported production regression!";
     assert.equal(longName.length, 40);
     await api("PUT", `/api/projects/${project.id}`, { cardTypes: [longName] });
     await api("PUT", `/api/tasks/${card.id}`, { name: card.name, cardType: longName, storyPoints: 13, priority: "Critical" });
+    const blocker = await api("POST", `/api/features/${feature.id}/tasks`, { name: "Blocker" });
+    await api("POST", `/api/tasks/${card.id}/dependencies`, { dependsOnTaskItemId: blocker.id, type: "DependsOn" });
+    await page.evaluate(() => localStorage.setItem(`kf:board-layout:${location.pathname}`,
+      JSON.stringify({ widths: { Todo: 220 }, order: [] })));
     await page.reload();
-    await badge.waitFor({ state: "visible" });
-    const fits = await badge.evaluate((el) => {
-      const row = el.closest(".board-card").getBoundingClientRect();
-      const priority = el.closest(".board-card-top-row").querySelector(".board-card-priority-pill").getBoundingClientRect();
-      const box = el.getBoundingClientRect();
-      return box.width > 20 && box.right <= priority.left && priority.right <= row.right;
+    await page.locator('.project-shell[data-sidebar-hydrated="true"]').waitFor({ state: "attached" });
+    await page.waitForFunction((testId) =>
+      document.querySelector(`[data-testid="${testId}"]`)?.getBoundingClientRect().width < 220, `board-card-${card.id}`);
+    const layout = await badge.evaluate((el) => {
+      const cardEl = el.closest(".board-card");
+      const box = (node) => {
+        const r = node.getBoundingClientRect();
+        return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, name: node.className };
+      };
+      const others = [...cardEl.querySelectorAll(".badge, .board-card-phase-row > *, .board-card-title")]
+        .filter((node) => node !== el).map(box);
+      const type = box(el);
+      return {
+        type, card: box(cardEl), blocked: Boolean(cardEl.querySelector(".board-card-blocked-badge")),
+        overlaps: others.filter((o) => type.left < o.right && o.left < type.right && type.top < o.bottom && o.top < type.bottom),
+      };
     });
-    assert.ok(fits, "A long card type overlaps the priority or leaves the card");
+    assert.ok(layout.blocked, "The layout check needs the Blocked badge on the card");
+    assert.ok(layout.overlaps.length === 0 && layout.type.right <= layout.card.right && layout.type.right - layout.type.left >= 80,
+      `A long card type is hidden, overlaps, or leaves the card: ${JSON.stringify(layout)}`);
     await shot("4-board-long-type");
 
     assert.deepEqual(runtimeErrors, [], `Unexpected console/page errors:\n${runtimeErrors.join("\n")}`);

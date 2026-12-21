@@ -421,11 +421,8 @@ h1:focus {
     line-height: 1.2;
 }
 
-/* The one part of the top row that may shrink: a project can define long type names. */
-.board-card-top-left {
-    min-width: 0;
-}
-
+/* Sits before the phase name, which truncates. The top row has no room for a type once a card is
+   blocked and its column is at the 220px minimum. Long names stop at 60% to leave room for the phase. */
 .board-card-type-pill {
     background-color: #f1f5f9;
     color: #334155;
@@ -434,7 +431,8 @@ h1:focus {
     font-weight: 600;
     padding: .14em .45em;
     line-height: 1.2;
-    min-width: 0;
+    flex-shrink: 0;
+    max-width: 60%;
 }
 
 .board-card-sp-unest {

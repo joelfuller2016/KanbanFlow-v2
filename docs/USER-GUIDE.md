@@ -96,7 +96,7 @@ Every card (`KanbanCard`) uses a strict visual code so managers and engineers ca
 | **Top-Left Pill (`#1`, `#2`, …)** | Global **Execution Step Rank** | Derived from `CompletionOrder` and dependency topological order across top-level tasks |
 | **Top-Right Pill** | **Severity / Priority** | Strict color discipline: **`Critical` = Red ONLY**, **`High` = Yellow**, **`Medium` = Blue**, **`Low` = Gray**; all other badges remain neutral |
 | **Bottom Card Story Points Pill (`X pts` / `Unest.`)** | **Story Points Estimate** | Neutral pill showing explicit `X pts` (rolled up automatically from nested subtasks when present, zero double-counting) or **`Unest.`** when unestimated (velocity forecasts use a `3`-pt baseline) |
-| **Type Pill (`Bug`, `Task`, ...)** | **Card type** | Neutral pill beside the story points; hidden when the card has no type. Choose it with the **Card type** dropdown in the add dialog, the edit dialog or the task panel's **Details** |
+| **Type Pill (`Bug`, `Task`, ...)** | **Card type** | Neutral pill in front of the phase name; hidden when the card has no type. Choose it with the **Card type** dropdown in the add dialog, the edit dialog or the task panel's **Details** |
 | **Readiness Pill (`Ready` / `Needs Approval` / `X/4 Ready`)** | **Definition of Ready** | Shown on `Backlog` and `Todo` cards when the project's `ReadinessPolicy` is `Warn`, `Enforce`, or `EnforceWithApproval` (hover tooltip lists missing checks) |
 | **Neutral Subtask Parent Pill (`↳ Parent Name`)** | Parent task context | Shown when **`Subtasks (N)`** toggle is enabled to inspect nested child tasks on the board |
 
