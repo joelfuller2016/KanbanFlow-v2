@@ -113,8 +113,8 @@ public sealed class MailAiService(
         - "summary": one or two plain sentences on what the email says and what it wants.
         - "kind": one of "request", "update", "question", "answer", "meeting", "file", "notification", "other".
         - "importance": "high", "normal" or "low".
-        - "needsReply": true when the email asks the mailbox owner for an answer or an action that is still open.
-        - "nextStep": the owner's sensible next step in one short sentence, or null.
+        - "needsReply": true when the email asks a mailbox owner, named on a "Mailbox owner" line, for an answer or an action that is still open. An owner who sent the email is not asked by it.
+        - "nextStep": the sensible next step for the owner on the "Mailbox owner" line in one short sentence, or null.
         - "people": [{"name", "email", "role", "company"}] for the people the email involves; give role and company only when the email states them.
         - "companies": [{"name", "domain"}].
         - "requests": [{"from", "to", "what", "due"}] for each thing someone asks someone to do; "due" is YYYY-MM-DD or null.
@@ -444,8 +444,8 @@ public sealed class MailAiService(
                 .Select(i => i.Summary).FirstOrDefaultAsync(ct)
             : null;
         var input = BuildInput(message, candidates, conversationSummary);
-        // The hash covers the email, the projects offered and the prompt version, not the conversation
-        // summary: that summary is rewritten after each read, and an unchanged email is not read again.
+        // The hash covers the mailbox owners, the email, the projects offered and the prompt version, not the
+        // conversation summary: that summary is rewritten after each read, and an unchanged email is not read again.
         var hash = Hash(prompt.Version + "\n" + BuildInput(message, candidates, null));
 
         var insight = await db.MailInsights.FirstOrDefaultAsync(i => i.MailMessageId == messageId, ct);
@@ -702,6 +702,10 @@ public sealed class MailAiService(
         // Quoted earlier mail is left out, but an answer written after a quoted question stays.
         var body = MailMessageParser.WithoutQuotedText(message.BodyText);
         var input = new StringBuilder();
+        // Every owner once and always in the same order, so an unchanged email keeps its hash.
+        foreach (var account in message.Sources.Select(s => s.MailAccount).Where(a => a.AiReadingEnabled).DistinctBy(a => a.Id).OrderBy(a => a.Id))
+            input.AppendLine(OwnerLine(account, message.FromAddress));
+        input.AppendLine();
         input.AppendLine("Email:");
         input.AppendLine($"From: {message.FromName} <{message.FromAddress}>" + (message.ActorName is null ? "" : $" (on behalf of {message.ActorName} via {message.ActorVia})"));
         input.AppendLine($"To: {Participants(message.ToJson)}");
@@ -721,6 +725,17 @@ public sealed class MailAiService(
         input.AppendLine(candidates.Projects.Count == 0 ? "No projects are listed." : "Projects and their open tasks:");
         input.Append(candidates.Text);
         return input.ToString();
+    }
+
+    /// <summary>
+    /// Names the owner of a mailbox that holds the email, by its address and other own addresses, and says when that owner
+    /// sent the email, so that what an owner asks of others is not taken as asked of the owner.
+    /// </summary>
+    private static string OwnerLine(MailAccount account, string? sender)
+    {
+        var others = MailAddressing.SplitList(account.OwnAddresses).Where(a => a != account.Address).ToList();
+        return $"Mailbox owner: {account.Address}" + (others.Count == 0 ? "" : $" (also {string.Join(", ", others)})")
+            + (sender is not null && MailAddressing.OwnAddresses(account).Contains(sender) ? ", who sent this email" : "");
     }
 
     /// <summary>

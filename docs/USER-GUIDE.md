@@ -355,9 +355,10 @@ KanbanFlow reads each new email with the configured AI model (KF-40), through th
     - whether the email needs a reply, and the next step
     - requests: who asks whom for what, by when
     - decisions and dates
+  - The reply and the next step are for the mailbox's owner: the model is told the address and **Your other addresses** (section 11) of each account with AI reading on that holds the email, and whether that owner sent it.
   - A conversation gets a running summary above its timeline.
 - **Suggestions**
-  - The model suggests which of the projects that hold the email it belongs to, and which open tasks it is about, each with a confidence and the evidence.
+  - The model suggests which of the projects that hold the email it belongs to, and which open tasks it is about, each with a confidence and the evidence. Under **In this project**, the reader shows a suggestion's reason and how sure the model is, for example "The AI is 99% sure."
   - Suggestions of 0.6 or more (`Mail:AiSuggestThreshold`) become **Suggested (AI)** links, which you verify, demote or reject like any other.
   - AI never touches an email or conversation you already linked, verified or marked **Not this project**, and it does not suggest mail that a rule already puts in the project.
 - **Reading again**

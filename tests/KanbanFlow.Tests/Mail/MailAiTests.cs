@@ -550,6 +550,92 @@ public sealed class MailAiTests
         Assert.DoesNotContain("Housing office archive", emailCall.Last().Text);
     }
 
+    /// <summary>The lines naming a mailbox owner in the text the first email was read from.</summary>
+    private static List<string> OwnerLines(Setup s) =>
+        s.Llm.Calls.First(c => !FakeLlmClient.IsConversation(c))[1].Text!.ReplaceLineEndings("\n").Split('\n')
+            .Where(line => line.StartsWith("Mailbox owner", StringComparison.Ordinal)).ToList();
+
+    [Theory]
+    [InlineData("", "Mailbox owner: projects@example.com")]
+    [InlineData("Project.Inbox@example.net, me.too@example.net", "Mailbox owner: projects@example.com (also project.inbox@example.net, me.too@example.net)")]
+    [InlineData("projects@example.com", "Mailbox owner: projects@example.com")] // the mailbox's own address, entered again
+    public async Task TheModelIsToldWhoOwnsTheMailbox(string otherAddresses, string expected)
+    {
+        using var s = await Setup.CreateAsync();
+        await s.Kit.Accounts.UpdateAccountAsync(s.Account, new MailAccountUpdate(OwnAddresses: otherAddresses), "test");
+        var email = await s.ImportAsync(date: s.Clock.GetUtcNow().AddDays(-1));
+        s.Answer(s.Reply());
+
+        await s.Ai.ReadMessageAsync(email.MessageId, force: true);
+
+        Assert.Equal([expected], OwnerLines(s));
+        Assert.Contains("\"Mailbox owner\" line", s.Llm.Calls[0][0].Text); // the instructions point at it by that name
+    }
+
+    [Theory]
+    [InlineData("Alex Rivera <projects@example.com>")]
+    [InlineData("Alex Rivera <Me.Too@example.net>")] // from another of the owner's addresses
+    public async Task AnEmailTheOwnerSent_IsMarkedSoForTheModel(string from)
+    {
+        using var s = await Setup.CreateAsync();
+        await s.Kit.Accounts.UpdateAccountAsync(s.Account, new MailAccountUpdate(OwnAddresses: "me.too@example.net"), "test");
+        var email = await s.Kit.ImportAsync(s.Account, SampleMail.Build(from, "jordan.ellis@example.edu", "Autoload rules", "Can you confirm the copy plan?",
+            date: s.Clock.GetUtcNow().AddDays(-1)));
+        s.Answer(s.Reply(needsReply: false));
+
+        await s.Ai.ReadMessageAsync(email.MessageId, force: true);
+
+        Assert.Equal(["Mailbox owner: projects@example.com (also me.too@example.net), who sent this email"], OwnerLines(s));
+    }
+
+    [Fact]
+    public async Task EachAccountWithAiOnThatHoldsTheEmail_IsNamedAsAnOwner()
+    {
+        using var s = await Setup.CreateAsync();
+        var alex = await s.Kit.CreateAccountAsync("alex@example.com", "alex.alias@example.com");
+        var quiet = await s.Kit.CreateAccountAsync("quiet@example.com");
+        await s.Kit.Accounts.UpdateAccountAsync(quiet, new MailAccountUpdate(AiReadingEnabled: false), "test");
+        // Alex's sent copy is stored first, then the copies of the two accounts that received it.
+        var raw = SampleMail.Build("Alex Rivera <alex@example.com>", $"{Me}, quiet@example.com", "Autoload rules", "Please copy the autoload rules.",
+            date: s.Clock.GetUtcNow().AddDays(-1), messageId: "all@example.com");
+        var email = await s.Kit.ImportAsync(alex, raw);
+        await s.Kit.ImportAsync(quiet, raw);
+        await s.Kit.ImportAsync(s.Account, raw);
+        s.Answer(s.Reply());
+
+        await s.Ai.ReadMessageAsync(email.MessageId, force: true);
+
+        // In the order the accounts were added, whichever copy came first; the account switched off is left out.
+        Assert.Equal(["Mailbox owner: projects@example.com", "Mailbox owner: alex@example.com (also alex.alias@example.com), who sent this email"],
+            OwnerLines(s));
+    }
+
+    [Fact]
+    public async Task AnEmailTwoAccountsHold_IsReadAgainOnlyWhenWhoOwnsItChanges()
+    {
+        using var s = await Setup.CreateAsync();
+        var alex = await s.Kit.CreateAccountAsync("alex@example.com");
+        var raw = SampleMail.Build("jordan.ellis@example.edu", $"{Me}, alex@example.com", "Autoload rules", "Please copy the autoload rules.",
+            date: s.Clock.GetUtcNow().AddDays(-1), messageId: "both@example.edu");
+        var email = await s.Kit.ImportAsync(s.Account, raw, "inbox-1");
+        await s.Kit.ImportAsync(alex, raw, "inbox-2");
+        s.Answer(s.Reply());
+        async Task<int> ReadsAfterReadingAsync()
+        {
+            await s.Ai.ReadMessageAsync(email.MessageId, force: false);
+            return s.Llm.Calls.Count(c => !FakeLlmClient.IsConversation(c));
+        }
+        Assert.Equal(1, await ReadsAfterReadingAsync());
+
+        Assert.Equal(1, await ReadsAfterReadingAsync());
+        await s.Kit.ImportAsync(s.Account, raw, "archive-1"); // a copy in another folder of the same mailbox: the same owner
+        Assert.Equal(1, await ReadsAfterReadingAsync());
+
+        await s.Kit.Accounts.UpdateAccountAsync(alex, new MailAccountUpdate(OwnAddresses: "alex.alias@example.com"), "test");
+        Assert.Equal(2, await ReadsAfterReadingAsync());
+        Assert.Equal(2, await ReadsAfterReadingAsync());
+    }
+
     [Fact]
     public async Task AnOverlongConversationSummary_IsAskedForAgain_AndNeverStoredShortened()
     {
@@ -713,6 +799,21 @@ public sealed class MailAiTests
         var reading = await s.Ai.ReadMessageAsync(email.MessageId, force: true);
 
         Assert.NotEqual("Done", reading.Status);
+        Assert.Null(await s.Ai.GetMessageInsightAsync(email.MessageId));
+        Assert.Empty(await s.Links.ListLinksAsync(s.Project, email.MessageId, null, null));
+    }
+
+    [Fact]
+    public async Task AReadingAnsweredAfterAnOwnersAddressesChanged_IsDropped()
+    {
+        using var s = await Setup.CreateAsync();
+        var email = await s.ImportAsync(date: s.Clock.GetUtcNow().AddDays(-1));
+        s.Answer(s.Reply());
+        s.Llm.BeforeReply = _ => s.Kit.Accounts.UpdateAccountAsync(s.Account, new MailAccountUpdate(OwnAddresses: "jordan.ellis@example.edu"), "test");
+
+        await s.Ai.ReadMessageAsync(email.MessageId, force: true);
+
+        // It was read as mail from someone else, and the owner turned out to have sent it.
         Assert.Null(await s.Ai.GetMessageInsightAsync(email.MessageId));
         Assert.Empty(await s.Links.ListLinksAsync(s.Project, email.MessageId, null, null));
     }
