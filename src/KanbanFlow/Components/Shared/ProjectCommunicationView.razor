@@ -459,6 +459,10 @@
                         {
                             <div class="small text-muted mb-1" data-testid="comms-link-evidence">@link.Evidence</div>
                         }
+                        @if (link is { State: "Suggested", Source: nameof(MailLinkSource.Ai), Confidence: double confidence })
+                        {
+                            <div class="small text-muted mb-1" data-testid="comms-link-confidence">The AI is @confidence.ToString("0%", CultureInfo.InvariantCulture) sure.</div>
+                        }
                         <div class="form-check form-switch small mb-1">
                             <input id="comms-whole-conversation" class="form-check-input" type="checkbox" data-testid="comms-whole-conversation"
                                    disabled="@(summary.ConversationId is null)" @bind="wholeConversation" />
