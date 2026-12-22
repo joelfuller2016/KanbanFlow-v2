@@ -54,6 +54,20 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
 
 ## Entries (newest first)
 
+- 2026-12-22 18:43Z — **Owner instruction: "Just make sure the project is correct and the PRs are correct". Checked `master` at `075dba2` and every open or recently merged PR. Found 2 problems and fixed both locally. Nothing is pushed; both wait for the owner.** (PR session)
+  - **Correct:**
+    - #674, #675 and #677 are merged with no open review threads.
+    - 3,122 of 3,122 .NET tests pass (built with SDK 11.0.101), and 474 of 474 Node tests in 27 files (`trial-report.test.mjs` left out on Windows).
+    - No app code has changed since the build that is live (`67381d8`), so no deploy is needed.
+  - **Problem 1: `master` does not build with the .NET 10 SDK, which the README names as the prerequisite.**
+    - SDK 10.0.405 stops with CS8795 on `QuoteMarkup()`, a `[GeneratedRegex]` method in `ProjectCommunicationView.razor` (from KF-38). SDK 11 builds it, which hid the problem. The automated merge check on #672 and #673 had been reporting it.
+    - Local fix: branch `fix/net10-sdk-build`, commit `1fec037`. It moves the method to a `.razor.cs` file and adds a guard test. It builds with both SDKs.
+  - **Problem 2: Dependabot PRs #672 and #673 are identical, and both fail a test.**
+    - The Markdig version is also recorded in the viewer catalog, `THIRD-PARTY-NOTICES.md`, the user guide and a test, so `Markdig_IsTheVersionTheProjectReferences` fails. GitHub still shows both PRs as clean, because the repo has no CI.
+    - Local fix for #672: branch `fix/deps-672-markdig-records`, commit `d78a94b`. #673 is a duplicate.
+  - **Checked with both fixes and the #672 update together, built with SDK 10:** 3,123 of 3,123 .NET tests, 80 of 80 browser tests, and `smoke-mcp.mjs`. An independent review found one gap in the guard test, which is fixed.
+  - **Next:** the owner approves filing the issue, opening the build fix PR, pushing the #672 fix and closing #673. The build fix goes first, because #672 cannot build with SDK 10 without it.
+
 - 2026-12-22 18:05Z — **Owner instruction: "review and merge the PR once it's open". PR #677 finishes AC-6 of #676; squash-merged as `fe7d009ff575890e04c85fe5c2f5d04d00add048`, and #676 is closed.** (PR session)
   - **Why it was needed:** the wrapper asks for JSON, so Cloudflare answers most failures in JSON, and #675 only recognised its HTML pages. The hosted board, sent a made-up token, answers `/api/*` with a JSON 401 and `/mcp` with an HTML 401, so a wrong token came back as raw JSON on most tools.
   - **What changed:** the wrapper explains a refused token, a firewall block or security challenge, a board or tunnel that is off, and a timeout. A timeout warns that the request may still have been carried out. The board's own errors are unchanged.
