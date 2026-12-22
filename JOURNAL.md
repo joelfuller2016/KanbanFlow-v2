@@ -54,6 +54,19 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
 
 ## Entries (newest first)
 
+- 2026-12-22 15:41Z — **Owner instruction: "You can do the same thing in the hub. look on that site". Deployed `67381d8` (master, with card types from #674) through Heystack Hub: deployment 104, Succeeded.** (PR session)
+  - **Correction to the 14:57Z entry:** KanbanFlow has been hub-managed since 2026-12-20 22:30Z (task `heystack-app-kanbanflow`, install folder `D:\HeystackApps\kanbanflow`, data still in `D:\KanbanFlow\data`). The hub deploys it with **Download, rebuild & redeploy**, so no SSH or Tailscale is needed. The live build before this was `a14b926`, which already had the KF-37 to KF-43 stack. This deploy brought #669, #670, #671 (KF-40) and #674, plus journal commits.
+  - **The run:** requested 15:34:59Z and finished 15:36:11Z, in 1 min 11 s with every step Succeeded. The build took 44 s while the old release kept serving. The app was down only from the stop to health, about 15 s.
+    - Release `20261222-153459-67381d8-104`.
+    - Pre-deploy backup `D:\HeystackApps\kanbanflow\backups\20261222-153552-deploy`.
+  - **Checked afterwards:**
+    - `/api/admin/health` ok, started 15:36:00Z, on `D:\KanbanFlow\data\kanbanflow.db`.
+    - 13 projects (ids 2, 3 and 5 to 15), and every project returns `cardTypes` with the defaults.
+    - Project Settings shows the **Card types** box. It was opened and cancelled; project 2 is unchanged.
+  - **Writers:** the local board sessions had ended before the deploy, and the BrewTopia and FLEET_Manager sessions are on another PC that this session can't reach, so no warning was sent.
+  - **Note:** the `kanbanflow-deploy` skill still describes the old `kanbanflow-app` task and would refuse in its preflight. Deploys go through the hub now.
+  - **Next:** hands-on testing of card types by the owner. The KF-40 retest on card 876 can run now that #671 is live.
+
 - 2026-12-22 14:57Z — **Owner instruction: "deploy it and delete the branch and folder". The branch `feat/card-types` is deleted locally and on GitHub, and its local folder is removed. The deploy was not run: the PC this session ran on has no Tailscale and no SSH key for TDesk, which the `kanbanflow-deploy` skill needs.** (PR session)
   - **Before deleting:** the folder had no uncommitted or unpushed work, and the branch's code matches `master` apart from the journal.
   - **The deploy is still to do:** run the `kanbanflow-deploy` skill from a PC on the tailnet with the TDesk key, starting with `-Check`, and warn the board writers first as the skill says.
