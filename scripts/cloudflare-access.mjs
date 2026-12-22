@@ -12,6 +12,9 @@
 //
 // Leave both unset for a board that is not behind Cloudflare Access (the local default).
 // The values only ever go into request headers. They are never logged or echoed in an error.
+// The token is sent only over HTTPS, or to this computer (loopback), so it never crosses a
+// network in clear text. With a token set the wrapper never follows a redirect, because fetch
+// would send the token's headers on to whatever address the redirect names.
 
 export const CF_ACCESS_CLIENT_ID_ENV = "KANBANFLOW_CF_ACCESS_CLIENT_ID";
 export const CF_ACCESS_CLIENT_SECRET_ENV = "KANBANFLOW_CF_ACCESS_CLIENT_SECRET";
@@ -24,11 +27,27 @@ function envValue(env, name) {
   return typeof env[name] === "string" ? env[name].trim() : "";
 }
 
+// True when a token may be sent to this board address: HTTPS, or plain HTTP to this computer.
+export function isSafeTokenTransport(apiBaseUrl) {
+  let url;
+  try {
+    url = new URL(apiBaseUrl);
+  } catch {
+    return false;
+  }
+  if (url.protocol === "https:") return true;
+  if (url.protocol !== "http:") return false;
+  const host = url.hostname.toLowerCase();
+  return host === "localhost" || host === "[::1]" || /^127(\.\d{1,3}){3}$/.test(host);
+}
+
 // Reads the token once, at startup. Returns { configured, headers, error }:
 // - neither variable set: not configured, no headers, no error;
-// - both set and valid: configured, with the two CF-Access-* headers;
+// - both set and valid, and the board address is HTTPS or this computer: configured, with the two
+//   CF-Access-* headers;
 // - anything else: not configured, and an error that names the variable at fault, never its value.
-export function readCloudflareAccess(env = process.env) {
+// apiBaseUrl is the board address the token would go to; leave it out to check the token alone.
+export function readCloudflareAccess(env = process.env, apiBaseUrl = undefined) {
   const clientId = envValue(env, CF_ACCESS_CLIENT_ID_ENV);
   const clientSecret = envValue(env, CF_ACCESS_CLIENT_SECRET_ENV);
 
@@ -54,6 +73,13 @@ export function readCloudflareAccess(env = process.env) {
       };
     }
   }
+  if (apiBaseUrl !== undefined && !isSafeTokenTransport(apiBaseUrl)) {
+    return {
+      configured: false,
+      headers: {},
+      error: `KANBANFLOW_API_URL is not an https:// address, so the Cloudflare Access service token in ${CF_ACCESS_CLIENT_ID_ENV} and ${CF_ACCESS_CLIENT_SECRET_ENV} would cross the network in clear text. Set KANBANFLOW_API_URL to the board's https:// address. Nothing is sent until then.`
+    };
+  }
   return {
     configured: true,
     headers: { "CF-Access-Client-Id": clientId, "CF-Access-Client-Secret": clientSecret },
@@ -66,19 +92,34 @@ function isCloudflareAccessHost(hostname) {
   return host === "cloudflareaccess.com" || host.endsWith(".cloudflareaccess.com");
 }
 
-// The wrapper does not follow redirects (it asks fetch for redirect: "manual"): every route it
-// calls answers with JSON, so a redirect means the request never reached the board. Returns a
-// readable explanation when the response is a redirect or a Cloudflare refusal, otherwise null.
-// The explanation leaves out the redirect's query string and the page body: Cloudflare's sign-in
-// link carries a signed token, and neither helps the reader.
+// With a token set, the wrapper does not follow redirects (it asks fetch for redirect: "manual"):
+// every route it calls answers with JSON, so a redirect means the request never reached the board.
+// Without a token it follows them, as it always did, so a proxy that redirects still works; a
+// request that ends on Cloudflare's sign-in page is recognised by the address it ended at.
+// Returns a readable explanation when the response is a redirect, Cloudflare's sign-in page
+// or a Cloudflare refusal, otherwise null. The explanation leaves out the redirect's query string
+// and the page body: Cloudflare's sign-in link carries a signed token, and neither helps the reader.
 export function describeAccessRejection(response, { apiBaseUrl, accessConfigured }) {
   const status = response.status;
+
+  if (response.redirected && response.url) {
+    let landed = null;
+    try {
+      landed = new URL(response.url);
+    } catch {
+      landed = null;
+    }
+    if (landed && isCloudflareAccessHost(landed.hostname)) {
+      return `${apiBaseUrl} is behind Cloudflare Access, which sent the request to its sign-in page. Set ${CF_ACCESS_CLIENT_ID_ENV} and ${CF_ACCESS_CLIENT_SECRET_ENV} to a Cloudflare Access service token that the board's Access application allows.`;
+    }
+  }
 
   if (status >= 300 && status < 400) {
     const location = response.headers.get("location") || "";
     let target = null;
     try {
-      target = location ? new URL(location, `${apiBaseUrl}/`) : null;
+      // A relative Location is relative to the address that was requested, not to the base URL.
+      target = location ? new URL(location, response.url || `${apiBaseUrl}/`) : null;
     } catch {
       target = null;
     }
@@ -90,7 +131,9 @@ export function describeAccessRejection(response, { apiBaseUrl, accessConfigured
     }
 
     const where = target ? `${target.origin}${target.pathname}` : "an address the board did not give";
-    return `The board at ${apiBaseUrl} answered with an HTTP ${status} redirect to ${where}. The MCP wrapper does not follow redirects, so set KANBANFLOW_API_URL to the address the board is actually served from.`;
+    return accessConfigured
+      ? `The board at ${apiBaseUrl} answered with an HTTP ${status} redirect to ${where}. With a Cloudflare Access service token set, the MCP wrapper does not follow redirects, so that the token is never sent to another address. Set KANBANFLOW_API_URL to the address the board is actually served from.`
+      : `The board at ${apiBaseUrl} answered with an HTTP ${status} redirect to ${where}. The MCP wrapper could not follow it. Set KANBANFLOW_API_URL to the address the board is actually served from.`;
   }
 
   // Cloudflare's own refusal is an HTML page sent through its edge (cf-ray). The board's API

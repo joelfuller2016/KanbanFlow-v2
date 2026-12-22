@@ -614,10 +614,16 @@ Auth policy that allows it to the board's Access application. Then set both of i
 The wrapper sends them as the `CF-Access-Client-Id` and `CF-Access-Client-Secret` headers on every
 request, to both `/api/*` and `/mcp` ([`scripts/cloudflare-access.mjs`](../scripts/cloudflare-access.mjs)).
 Leave both unset for a local board. Setting only one is reported at startup, and no request is sent
-until both are set. The wrapper does not follow redirects. When Cloudflare sends a request to its
-sign-in page, the tool call fails with an error saying the token is missing or was not accepted,
-instead of returning the page's HTML. Keep the secret in your local MCP client configuration and
-never commit it. The wrapper never logs it.
+until both are set. The token is sent only to an `https://` address or to this computer
+(`localhost`, `127.x.x.x`, `[::1]`). With a token set and a plain `http://` address on another
+machine, the wrapper reports that at startup and sends nothing.
+
+With a token set, the wrapper never follows a redirect, because fetch would send the token on to
+the address the redirect names. Without one it follows redirects as before, so a board behind an
+ordinary redirecting proxy keeps working. When Cloudflare sends a request to its sign-in page, the
+tool call fails with an error saying the token is missing or was not accepted, instead of
+returning the page's HTML. Keep the secret in your local MCP client configuration and never commit
+it. The wrapper never logs it.
 
 ---
 

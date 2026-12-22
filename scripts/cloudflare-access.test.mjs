@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 import {
   readCloudflareAccess,
   describeAccessRejection,
+  isSafeTokenTransport,
   CF_ACCESS_CLIENT_ID_ENV,
   CF_ACCESS_CLIENT_SECRET_ENV
 } from "./cloudflare-access.mjs";
@@ -59,7 +60,37 @@ test("a value that cannot be a header is refused by name, without quoting it", (
   assert.ok(!access.error.includes(CLIENT_SECRET));
 });
 
+test("the token goes only to an https:// board or to this computer", () => {
+  for (const url of ["https://board.example.com", "http://127.0.0.1:5123", "http://127.8.9.10", "http://localhost:5123", "http://[::1]:5123"]) {
+    assert.equal(isSafeTokenTransport(url), true, url);
+  }
+  for (const url of ["http://board.example.com", "http://192.168.1.20:5123", "http://127.0.0.1.example.com", "ftp://board.example.com", "not a url"]) {
+    assert.equal(isSafeTokenTransport(url), false, url);
+  }
+});
+
+test("a token for a plain http:// board on another machine is refused, without quoting it", () => {
+  const env = { [CF_ACCESS_CLIENT_ID_ENV]: CLIENT_ID, [CF_ACCESS_CLIENT_SECRET_ENV]: CLIENT_SECRET };
+  const remote = readCloudflareAccess(env, "http://board.example.com");
+  assert.equal(remote.configured, false);
+  assert.deepEqual(remote.headers, {});
+  assert.match(remote.error, /KANBANFLOW_API_URL is not an https:\/\/ address/);
+  assert.ok(!remote.error.includes(CLIENT_SECRET) && !remote.error.includes(CLIENT_ID));
+
+  assert.equal(readCloudflareAccess(env, "https://board.example.com").configured, true);
+  assert.equal(readCloudflareAccess(env, "http://127.0.0.1:5123").configured, true);
+  // With no token there is nothing to protect, so a plain http:// board is fine.
+  assert.deepEqual(readCloudflareAccess({}, "http://board.example.com"), { configured: false, headers: {}, error: null });
+});
+
 // ---------- describeAccessRejection ----------
+
+// A Response as fetch returns it after following redirects, or for a given request address.
+function fetched(response, { url, redirected = false }) {
+  Object.defineProperty(response, "url", { value: url });
+  Object.defineProperty(response, "redirected", { value: redirected });
+  return response;
+}
 
 const base = { apiBaseUrl: "https://board.example.com", accessConfigured: false };
 
@@ -86,6 +117,31 @@ test("any other redirect is reported with its address but not its query string",
   assert.match(message, /KANBANFLOW_API_URL/);
 });
 
+test("a followed redirect that ended on the Cloudflare sign-in page asks for the token variables", () => {
+  const page = fetched(new Response("<html>Sign in</html>", { status: 200, headers: { "content-type": "text/html" } }),
+    { url: signInUrl, redirected: true });
+  const message = describeAccessRejection(page, base);
+  assert.match(message, /behind Cloudflare Access/);
+  assert.match(message, new RegExp(CF_ACCESS_CLIENT_ID_ENV));
+  assert.ok(!message.includes("SIGNED.TOKEN.VALUE"));
+
+  // A followed redirect that ended on the board itself is the board's answer.
+  const board = fetched(new Response("[]", { status: 200 }), { url: "https://board.example.com/api/projects", redirected: true });
+  assert.equal(describeAccessRejection(board, base), null);
+});
+
+test("a relative redirect is resolved against the address that was requested", () => {
+  const response = fetched(new Response(null, { status: 302, headers: { location: "../login" } }),
+    { url: "https://board.example.com/api/projects/5" });
+  assert.match(describeAccessRejection(response, base), /redirect to https:\/\/board\.example\.com\/api\/login\./);
+});
+
+test("with a token set, a redirect elsewhere says the token is why it was not followed", () => {
+  const message = describeAccessRejection(
+    new Response(null, { status: 307, headers: { location: "https://other.example.com/api/projects" } }), { ...base, accessConfigured: true });
+  assert.match(message, /does not follow redirects, so that the token is never sent to another address/);
+});
+
 test("Cloudflare's own HTML refusal is explained, the board's JSON 403 is left alone", () => {
   const cloudflare403 = new Response("<html>Forbidden</html>", { status: 403, headers: { "cf-ray": "abc-EWR", "content-type": "text/html; charset=UTF-8" } });
   assert.match(describeAccessRejection(cloudflare403, base), /Cloudflare refused the request \(HTTP 403\)/);
@@ -98,9 +154,11 @@ test("Cloudflare's own HTML refusal is explained, the board's JSON 403 is left a
 // ---------- the real wrapper over the wire ----------
 
 // A stub board. Records every request; answers by mode:
-//   "board"  - GET /api/projects -> [], POST /mcp -> a JSON-RPC tool result
-//   "signin" - every request -> 302 to the Cloudflare Access sign-in page
-async function startStubBoard(mode) {
+//   "board"    - GET /api/projects -> [], POST /mcp -> a JSON-RPC tool result
+//   "signin"   - every request -> 302 to the Cloudflare Access sign-in page. Only for runs with a
+//                token, which never follow it, so no test ever sends a request to that public host.
+//   "redirect" - every request -> 307 to the same path on redirectTo, another local stub
+async function startStubBoard(mode, redirectTo = null) {
   const requests = [];
   const server = createServer(async (req, res) => {
     let body = "";
@@ -109,6 +167,11 @@ async function startStubBoard(mode) {
     if (mode === "signin") {
       res.writeHead(302, { Location: signInUrl, "Content-Type": "text/html" });
       res.end("<html>Redirecting to sign in</html>");
+      return;
+    }
+    if (mode === "redirect") {
+      res.writeHead(307, { Location: `${redirectTo}${req.url}` });
+      res.end();
       return;
     }
     if (req.method === "POST" && req.url === "/mcp") {
@@ -192,23 +255,51 @@ test("without a token, no CF-Access headers are sent (a local board is unchanged
   }
 });
 
-test("a Cloudflare sign-in redirect is not followed and comes back as a clear error, on both paths", async () => {
-  const board = await startStubBoard("signin");
+test("without a token, a redirect is followed as before, on both paths", async () => {
+  const target = await startStubBoard("board");
+  const proxy = await startStubBoard("redirect", target.url);
   try {
-    const run = await runWrapper(board.url, {}, [listProjects, readGraph]);
+    const run = await runWrapper(proxy.url, {}, [listProjects, readGraph]);
+    assert.ok(run.byId(1)?.result, `list_projects should succeed; stdout: ${run.stdout} stderr: ${run.stderr}`);
+    assert.ok(run.byId(2)?.result, `read_graph should succeed; stdout: ${run.stdout} stderr: ${run.stderr}`);
+    assert.equal(proxy.requests.length, 2);
+    assert.equal(target.requests.length, 2);
+  } finally {
+    await new Promise(resolve => proxy.server.close(resolve));
+    await new Promise(resolve => target.server.close(resolve));
+  }
+});
+
+test("with a token, a redirect is not followed, on both paths, and its target gets nothing", async () => {
+  const target = await startStubBoard("board");
+  const proxy = await startStubBoard("redirect", target.url);
+  try {
+    const run = await runWrapper(proxy.url, { [CF_ACCESS_CLIENT_ID_ENV]: CLIENT_ID, [CF_ACCESS_CLIENT_SECRET_ENV]: CLIENT_SECRET },
+      [listProjects, readGraph]);
     for (const id of [1, 2]) {
       const error = run.byId(id)?.error;
       assert.ok(error, `request ${id} should fail; stdout: ${run.stdout}`);
-      assert.match(error.message, /behind Cloudflare Access/);
-      assert.match(error.message, new RegExp(CF_ACCESS_CLIENT_ID_ENV));
-      assert.equal(error.data?.status, 302);
-      assert.ok(!JSON.stringify(error).includes("SIGNED.TOKEN.VALUE"));
+      assert.match(error.message, /does not follow redirects/);
+      assert.equal(error.data?.status, 307);
     }
-    // One request per call reached the stub, and nothing was sent on to the sign-in page.
-    assert.equal(board.requests.length, 2);
+    assert.equal(proxy.requests.length, 2);
+    assert.equal(target.requests.length, 0, "the token must not be sent on to the redirect's target");
+    assert.ok(!run.stdout.includes(CLIENT_SECRET) && !run.stderr.includes(CLIENT_SECRET));
   } finally {
-    await new Promise(resolve => board.server.close(resolve));
+    await new Promise(resolve => proxy.server.close(resolve));
+    await new Promise(resolve => target.server.close(resolve));
   }
+});
+
+test("a token with a plain http:// board on another machine is refused at startup and by each call", async () => {
+  const run = await runWrapper("http://board.invalid:5123", { [CF_ACCESS_CLIENT_ID_ENV]: CLIENT_ID, [CF_ACCESS_CLIENT_SECRET_ENV]: CLIENT_SECRET },
+    [listProjects, readGraph]);
+  assert.match(run.stderr, /KANBANFLOW_API_URL is not an https:\/\/ address/);
+  for (const id of [1, 2]) {
+    assert.match(run.byId(id)?.error?.message ?? "", /KANBANFLOW_API_URL is not an https:\/\/ address/);
+  }
+  assert.equal(run.code, 0);
+  assert.ok(!run.stdout.includes(CLIENT_SECRET) && !run.stderr.includes(CLIENT_SECRET));
 });
 
 test("with a token Cloudflare rejects, the error says the token was not accepted", async () => {
@@ -216,6 +307,7 @@ test("with a token Cloudflare rejects, the error says the token was not accepted
   try {
     const run = await runWrapper(board.url, { [CF_ACCESS_CLIENT_ID_ENV]: CLIENT_ID, [CF_ACCESS_CLIENT_SECRET_ENV]: CLIENT_SECRET }, [listProjects]);
     assert.match(run.byId(1)?.error?.message ?? "", /did not accept the service token/);
+    assert.equal(board.requests.length, 1, "the sign-in redirect must not be followed");
     assert.ok(!run.stdout.includes(CLIENT_SECRET) && !run.stderr.includes(CLIENT_SECRET));
   } finally {
     await new Promise(resolve => board.server.close(resolve));
