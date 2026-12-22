@@ -54,6 +54,11 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
 
 ## Entries (newest first)
 
+- 2026-12-22 14:57Z — **Owner instruction: "deploy it and delete the branch and folder". The branch `feat/card-types` is deleted locally and on GitHub, and its local folder is removed. The deploy was not run: the PC this session ran on has no Tailscale and no SSH key for TDesk, which the `kanbanflow-deploy` skill needs.** (PR session)
+  - **Before deleting:** the folder had no uncommitted or unpushed work, and the branch's code matches `master` apart from the journal.
+  - **The deploy is still to do:** run the `kanbanflow-deploy` skill from a PC on the tailnet with the TDesk key, starting with `-Check`, and warn the board writers first as the skill says.
+  - **What the deploy will bring:** the last deploy this journal records is `51f338c` (2026-12-20 17:45Z). Deploying `master` now brings the KF-37 to KF-43 stack (#654 to #660), #669, #670, #671 and #674, unless a deploy since then is unrecorded here. `-Check` shows what is live.
+
 - 2026-12-22 14:33Z — **Owner decision at about 14:30Z: "mark #674 ready and merge it". #674 was marked ready and squash-merged as `4c20f88e403daa596989919a48af1fb760c2a9e1`. Card types are on `master`. They are not deployed yet; that waits for the owner's yes.** (PR session)
   - **Merge check:** GitHub reported the pull request clean, with no required checks. The merge was pinned to the tested head `67147b44c69ec5bed52e19a1ffbdf5c62fde6bb2`. The merged tree matches that commit except for the journal entry that was already on `master`.
   - **Still open:**
