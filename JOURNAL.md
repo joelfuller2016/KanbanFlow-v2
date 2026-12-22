@@ -54,6 +54,13 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
 
 ## Entries (newest first)
 
+- 2026-12-22 19:55Z — **Owner instruction: "yes, open the PR for the View on Map test". Opened #680, a browser check for a repeated "View on Map" jump. It is not merged.** (map test session)
+  - **What it covers:** after a jump to one System Map node and a move to another in the Linked tickets drawer, a second "View on Map" must bring the map back. The app already does this, but no test failed when that code was removed.
+  - **Change:** `scripts/system-map-nav.browser.mjs` only. No app code.
+  - **Tested on `fad3a3e`:** the scenario passed 5 of 5 runs, the full browser suite 80 of 80, and `scripts/verify.ps1` 3,123 of 3,123 with 0 warnings. Two deliberate breaks of the app each made the new step fail.
+  - **Not run:** `scripts/smoke-api.ps1` and the Node `*.test.mjs` suite, because nothing they cover changed.
+  - **Next:** the owner decides whether to merge #680.
+
 - 2026-12-22 19:18Z — **Owner instruction: "yes deploy it and set the no-reply address". Deployed `5ca4a77` (master, with #672 and #679) through Heystack Hub: deployment 108, Succeeded.** (PR session)
   - **Correction to the two entries below:** the live build was `97b7b7b`, not `67381d8`. It was deployed at 17:58Z as release 106. The app code in the two is the same, so the conclusions there still hold.
   - **The run:** requested 19:16:21Z and finished 19:17:23Z, in 1 min 2 s with all 13 steps Succeeded. The app was down for about 18 s, from 19:17:02Z to 19:17:20Z.
