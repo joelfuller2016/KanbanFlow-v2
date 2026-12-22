@@ -2598,9 +2598,9 @@ function accessHeaders() {
 
 // The board answers every route the wrapper calls with JSON, so a redirect it was not allowed to
 // follow, or one that ended on Cloudflare's sign-in page, means the request never reached it.
-// Explain that instead of reporting the redirect's HTML as the board's answer.
-function throwIfAccessRejected(response, detail) {
-  const message = describeAccessRejection(response, { apiBaseUrl, accessConfigured: cloudflareAccess.configured });
+// Explain that, or an error of Cloudflare's own, instead of reporting it as the board's answer.
+function throwIfAccessRejected(response, body, detail) {
+  const message = describeAccessRejection(response, { apiBaseUrl, accessConfigured: cloudflareAccess.configured, body });
   if (message) throw new McpError(-32000, message, { status: response.status, ...detail });
 }
 
@@ -2641,7 +2641,7 @@ async function nativeMcpToolCall(toolName, args) {
     clearTimeout(timeout);
   }
 
-  throwIfAccessRejected(response, { tool: toolName });
+  throwIfAccessRejected(response, text, { tool: toolName });
 
   if (!response.ok) {
     throw new McpError(-32000, `Native MCP ${response.status} ${response.statusText}: ${text}`, {
@@ -2773,7 +2773,7 @@ async function restJson(path, options = {}) {
     clearTimeout(timeout);
   }
 
-  throwIfAccessRejected(response, { path });
+  throwIfAccessRejected(response, text, { path });
 
   const payload = text.length > 0 ? parseJsonOrText(text) : null;
 

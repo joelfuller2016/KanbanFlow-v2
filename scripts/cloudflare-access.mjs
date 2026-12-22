@@ -92,14 +92,48 @@ function isCloudflareAccessHost(hostname) {
   return host === "cloudflareaccess.com" || host.endsWith(".cloudflareaccess.com");
 }
 
+// Everything that comes through Cloudflare carries cf-ray, the board's own answers included, so an
+// answer of Cloudflare's own has to be told apart by its content. It comes in three forms:
+// - JSON with "cloudflare_error": true, for its errors, when the request asks for JSON as ours do;
+// - JSON with the application's "aud" and a "ray_id", when Access refuses a request;
+// - an HTML page, for either, depending on the request and on the zone's settings. The board's API
+//   answers its own errors in JSON, except the app's page for an unhandled error, which is a 500.
+function parseJsonObject(text) {
+  try {
+    const value = JSON.parse(text);
+    return value !== null && typeof value === "object" && !Array.isArray(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function isErrorPageStatus(status) {
+  return status === 429 || (status >= 502 && status <= 504) || (status >= 520 && status <= 530);
+}
+
+// What the status means for this board, in addition to Cloudflare's own explanation of it. The board
+// sends a 502 of its own when a sync or a cloud file fails, and Cloudflare may replace that one too.
+function errorHint(status) {
+  const stopped = " The board may be stopped, or its computer or Cloudflare tunnel may be off.";
+  if (status === 502) {
+    return `${stopped} If other calls work, the request itself failed, such as a sync or a file from a cloud drive; a failed sync leaves its reason in the project's lastSyncError.`;
+  }
+  if ([521, 522, 523, 530].includes(status)) return stopped;
+  if (status === 504 || status === 524) {
+    return " The board may still have carried out the request, so check before sending it again.";
+  }
+  return "";
+}
+
 // With a token set, the wrapper does not follow redirects (it asks fetch for redirect: "manual"):
 // every route it calls answers with JSON, so a redirect means the request never reached the board.
 // Without a token it follows them, as it always did, so a proxy that redirects still works; a
 // request that ends on Cloudflare's sign-in page is recognised by the address it ended at.
-// Returns a readable explanation when the response is a redirect, Cloudflare's sign-in page
-// or a Cloudflare refusal, otherwise null. The explanation leaves out the redirect's query string
-// and the page body: Cloudflare's sign-in link carries a signed token, and neither helps the reader.
-export function describeAccessRejection(response, { apiBaseUrl, accessConfigured }) {
+// Returns a readable explanation when the response is a redirect, Cloudflare's sign-in page, or
+// another answer of Cloudflare's own in place of the board's, otherwise null. body is the response's
+// text. The explanation leaves out the redirect's query string and any page of HTML: Cloudflare's
+// sign-in link carries a signed token, and neither helps the reader.
+export function describeAccessRejection(response, { apiBaseUrl, accessConfigured, body = "" }) {
   const status = response.status;
 
   if (response.redirected && response.url) {
@@ -136,14 +170,36 @@ export function describeAccessRejection(response, { apiBaseUrl, accessConfigured
       : `The board at ${apiBaseUrl} answered with an HTTP ${status} redirect to ${where}. The MCP wrapper could not follow it. Set KANBANFLOW_API_URL to the address the board is actually served from.`;
   }
 
-  // Cloudflare's own refusal is an HTML page sent through its edge (cf-ray). The board's API
-  // answers 401 and 403 with JSON, so those still reach the caller unchanged.
-  if ((status === 401 || status === 403)
-      && response.headers.has("cf-ray")
-      && (response.headers.get("content-type") || "").toLowerCase().includes("text/html")) {
-    return accessConfigured
-      ? `Cloudflare refused the request (HTTP ${status}). Check that the service token in ${CF_ACCESS_CLIENT_ID_ENV} and ${CF_ACCESS_CLIENT_SECRET_ENV} is current and that the Access application for ${apiBaseUrl} has a Service Auth policy that includes it.`
-      : `Cloudflare refused the request (HTTP ${status}). If ${apiBaseUrl} is behind Cloudflare Access, set ${CF_ACCESS_CLIENT_ID_ENV} and ${CF_ACCESS_CLIENT_SECRET_ENV} to a service token that its Access application allows.`;
+  if (status < 400) return null;
+
+  // Cloudflare marks a security challenge with cf-mitigated. No token passes one, so do not send
+  // the reader to check the token.
+  if (response.headers.has("cf-mitigated")) {
+    return `A Cloudflare security rule (bot protection or the firewall) stopped the request before it reached the board (HTTP ${status}). The service token settings are not the cause. Look up the request in the Cloudflare security events for ${apiBaseUrl}, then change or turn off the rule that stopped it.`;
+  }
+
+  if (!response.headers.has("cf-ray")) return null;
+  const isHtml = (response.headers.get("content-type") || "").toLowerCase().includes("text/html");
+  const json = parseJsonObject(body);
+
+  // Cloudflare explains its own errors, a firewall block included, better than the status alone.
+  if (json?.cloudflare_error === true) {
+    const code = Number.isInteger(json.error_code) && json.error_code !== status ? `, error ${json.error_code}` : "";
+    const detail = typeof json.detail === "string" && json.detail ? `: ${json.detail}` : ".";
+    return `Cloudflare answered in place of the board at ${apiBaseUrl} (HTTP ${status}${code})${detail}${errorHint(status)}`;
+  }
+
+  // An HTML 403 can also be a firewall rule with a page of its own, so name that possibility too.
+  if ((status === 401 || status === 403) && (isHtml || (typeof json?.aud === "string" && typeof json.ray_id === "string"))) {
+    const check = accessConfigured
+      ? `Check that the service token in ${CF_ACCESS_CLIENT_ID_ENV} and ${CF_ACCESS_CLIENT_SECRET_ENV} is current and that the Access application for ${apiBaseUrl} has a Service Auth policy that includes it.`
+      : `If ${apiBaseUrl} is behind Cloudflare Access, set ${CF_ACCESS_CLIENT_ID_ENV} and ${CF_ACCESS_CLIENT_SECRET_ENV} to a service token that its Access application allows.`;
+    const firewall = isHtml && status === 403 ? " A Cloudflare firewall rule can also answer this way; the security events for that address show whether one did." : "";
+    return `Cloudflare refused the request (HTTP ${status}). ${check}${firewall}`;
+  }
+
+  if (isHtml && isErrorPageStatus(status)) {
+    return `Cloudflare answered in place of the board at ${apiBaseUrl} (HTTP ${status}).${errorHint(status)}`;
   }
 
   return null;
