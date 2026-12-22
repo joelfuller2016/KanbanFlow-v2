@@ -54,6 +54,15 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
 
 ## Entries (newest first)
 
+- 2026-12-22 19:18Z — **Owner instruction: "yes deploy it and set the no-reply address". Deployed `5ca4a77` (master, with #672 and #679) through Heystack Hub: deployment 108, Succeeded.** (PR session)
+  - **Correction to the two entries below:** the live build was `97b7b7b`, not `67381d8`. It was deployed at 17:58Z as release 106. The app code in the two is the same, so the conclusions there still hold.
+  - **The run:** requested 19:16:21Z and finished 19:17:23Z, in 1 min 2 s with all 13 steps Succeeded. The app was down for about 18 s, from 19:17:02Z to 19:17:20Z.
+    - Release `20261222-191621-5ca4a77-108`; backup `20261222-191706-deploy`.
+  - **Checked live:** health is `ok`, started 19:17:13Z, with the same database path. The same 13 project ids are there as before. The hub shows `master at 5ca4a77`. The Communication view and a Markdown document open with no error.
+  - **Sessions:** the four reachable sessions were warned first and had no board writes running. The BrewTopia board and FLEET_Manager sessions could not be reached from this PC.
+  - **Commit address:** commits from this PC to the owner's GitHub repositories now use the GitHub no-reply address. Older commits are unchanged.
+  - **Next:** nothing is waiting on this work.
+
 - 2026-12-22 19:10Z — **Owner instruction: "yes publish the fixes and merge them". `master` builds with the .NET 10 SDK again (#679), and the package update is in (#672). No PRs are open.** (PR session)
   - **#679** closes #678: squash-merged as `1d3c7e0`, from the tested commit `1fec037`.
   - **#672** is HtmlSanitizer 11.0.90, Markdig 1.8.0 and ModelContextProtocol.AspNetCore 2.5.0. A second commit, `d78a94b`, updates the other places that record the Markdig version. Squash-merged as `46c34ab`.
