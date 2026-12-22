@@ -199,6 +199,14 @@ export async function verifySystemMapNavigationAndLinking(page, api, clickUntil)
       description: "Verify System Map item linking.",
       status: "Todo",
     });
+    // Already linked to the other node, so section 3b can focus away from this task's node.
+    const otherTask = await api("POST", `/api/features/${feature.id}/tasks`, {
+      name: `Orders DB Index ${stamp}`,
+      description: "Second linked node for repeated jump regression.",
+      status: "Todo",
+      systemMapViewSlug: "overview",
+      systemMapNodeId: "orders-db",
+    });
 
     await page.goto(`${origin}/project/${project.id}`);
     await page.locator('.project-shell[data-sidebar-hydrated="true"]').waitFor({ state: "attached" });
@@ -264,6 +272,42 @@ export async function verifySystemMapNavigationAndLinking(page, api, clickUntil)
     assert.ok(
       focusedSrc?.includes("#/demo-sys/overview?node=api-svc"),
       `Expected focused hash in iframe src, got: ${focusedSrc}`,
+    );
+
+    // 3b. Section 3 jumped to api-svc. Focus a different node from the Linked tickets drawer: a second
+    // jump to api-svc must be reapplied, even though the page's own target has not changed.
+    const focusBadge = page.getByTestId("project-system-map-focus-badge");
+    await focusBadge.waitFor({ state: "visible" });
+    assert.ok((await focusBadge.textContent())?.includes("api-svc"), "Expected initial focus on api-svc");
+
+    await clickUntil(
+      () => page.getByTestId("project-system-map-linked-count").click(),
+      page.getByTestId(`project-system-map-linked-node-${otherTask.id}`),
+    );
+    await page.getByTestId(`project-system-map-linked-node-${otherTask.id}`).click();
+    await page.waitForFunction(
+      () => document.querySelector('[data-testid="project-system-map-focus-badge"]')?.textContent?.includes("orders-db"),
+    );
+
+    await clickUntil(
+      () => page.getByTestId(`project-system-map-linked-task-${task.id}`).click(),
+      page.getByTestId("task-detail-panel"),
+    );
+    const viewOnMap = page.getByTestId("task-detail-system-map-open");
+    await clickUntil(
+      () => page.getByTestId("task-detail-details-toggle").click(),
+      viewOnMap,
+    );
+    await viewOnMap.click();
+    // Section 4 proves that a message from the map opens this panel, so it has to be closed first.
+    await page.getByTestId("task-detail-panel").waitFor({ state: "hidden" });
+    await page.waitForFunction(
+      () => document.querySelector('[data-testid="project-system-map-focus-badge"]')?.textContent?.includes("api-svc"),
+    );
+    const rejumpSrc = await page.getByTestId("project-system-map-iframe").getAttribute("src");
+    assert.ok(
+      rejumpSrc?.includes("#/demo-sys/overview?node=api-svc"),
+      `Expected repeated jump to refocus api-svc, got: ${rejumpSrc}`,
     );
 
     // 4. Embedded System Map postMessage opens ticket detail panel in parent KanbanFlow
