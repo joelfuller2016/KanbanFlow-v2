@@ -54,6 +54,17 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
 
 ## Entries (newest first)
 
+- 2026-12-22 18:05Z — **Owner instruction: "review and merge the PR once it's open". PR #677 finishes AC-6 of #676; squash-merged as `fe7d009ff575890e04c85fe5c2f5d04d00add048`, and #676 is closed.** (PR session)
+  - **Why it was needed:** the wrapper asks for JSON, so Cloudflare answers most failures in JSON, and #675 only recognised its HTML pages. The hosted board, sent a made-up token, answers `/api/*` with a JSON 401 and `/mcp` with an HTML 401, so a wrong token came back as raw JSON on most tools.
+  - **What changed:** the wrapper explains a refused token, a firewall block or security challenge, a board or tunnel that is off, and a timeout. A timeout warns that the request may still have been carried out. The board's own errors are unchanged.
+  - **Checked on the tested commit `95956258398608029537bf3e5c967bfbf41a4353`** (the merged tree is identical):
+    - `verify.ps1` passed with 0 warnings and 3,122 .NET tests.
+    - 474 of 474 Node tests passed in 27 files (`trial-report.test.mjs` left out on Windows). An earlier run on an overloaded machine had 3 time-limit failures in `mcp-stdin-drain.test.mjs` and `workflow-tools.test.mjs`; both files then passed 3 of 3 runs, the same as `master`.
+    - 16 deliberate breaks were each caught by a test.
+    - The real wrapper, run against the hosted board with a made-up token and with none, gave the right message on both paths.
+  - **Reviews:** an independent review found the JSON gap in the first version, and its second pass found nothing blocking. A Codex review was still running at merge.
+  - **Not done:** a call with a valid service token, because there is none yet. No deploy is needed: the wrapper runs on the client, so a client gets this when its checkout is updated.
+  - **Next:** the owner creates the service token and a Service Auth policy, then `list_projects` is run against the hosted board.
 - 2026-12-22 16:56Z — **Owner instruction: "review and merge PR #675". Fixed the 3 changes the 16:46Z review asked for, then squash-merged #675 as `f21ab1e`.** (PR session)
   - **Fixed on the branch (commit `64f3608`):**
     - The token goes only to an `https://` board or to this computer (`localhost`, `127.x.x.x`, `[::1]`). With a token and a plain `http://` address on another machine, the wrapper reports it at startup and on every call, and sends nothing.
