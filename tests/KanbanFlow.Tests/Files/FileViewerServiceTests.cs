@@ -133,7 +133,7 @@ public sealed class FileViewerServiceTests
 
         var view = await service.DescribeAsync(FileViewerSource.Attachment(notes.Id));
         Assert.Equal("Markdown", view.Viewer);
-        Assert.Equal("Markdig 1.6.0", view.Library);
+        Assert.Equal("Markdig 1.8.0", view.Library);
 
         var html = await service.RenderMarkdownAsync(FileViewerSource.Attachment(notes.Id));
         Assert.Contains("<h1>Release notes</h1>", html, StringComparison.Ordinal);
