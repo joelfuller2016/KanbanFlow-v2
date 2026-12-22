@@ -54,6 +54,15 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
 
 ## Entries (newest first)
 
+- 2026-12-22 19:10Z — **Owner instruction: "yes publish the fixes and merge them". `master` builds with the .NET 10 SDK again (#679), and the package update is in (#672). No PRs are open.** (PR session)
+  - **#679** closes #678: squash-merged as `1d3c7e0`, from the tested commit `1fec037`.
+  - **#672** is HtmlSanitizer 11.0.90, Markdig 1.8.0 and ModelContextProtocol.AspNetCore 2.5.0. A second commit, `d78a94b`, updates the other places that record the Markdig version. Squash-merged as `46c34ab`.
+  - **#673** was the same update as #672, so it is closed as a duplicate.
+  - **Checked:** the merged code matches the combination tested in the entry below, apart from this journal and the tightened guard test. `master` at `46c34ab` builds with SDK 10.0.405 with 0 warnings, and the 159 guard, file viewer and Markdown tests pass on it.
+  - **Cleaned up:** the two fix branches and their folders.
+  - **Not done:** the live board still runs `67381d8`, so it does not have the package update yet.
+  - **Next:** the owner decides when to deploy.
+
 - 2026-12-22 18:43Z — **Owner instruction: "Just make sure the project is correct and the PRs are correct". Checked `master` at `075dba2` and every open or recently merged PR. Found 2 problems and fixed both locally. Nothing is pushed; both wait for the owner.** (PR session)
   - **Correct:**
     - #674, #675 and #677 are merged with no open review threads.
