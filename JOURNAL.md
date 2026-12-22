@@ -54,6 +54,14 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
 
 ## Entries (newest first)
 
+- 2026-12-22 14:33Z — **Owner decision at about 14:30Z: "mark #674 ready and merge it". #674 was marked ready and squash-merged as `4c20f88e403daa596989919a48af1fb760c2a9e1`. Card types are on `master`. They are not deployed yet; that waits for the owner's yes.** (PR session)
+  - **Merge check:** GitHub reported the pull request clean, with no required checks. The merge was pinned to the tested head `67147b44c69ec5bed52e19a1ffbdf5c62fde6bb2`. The merged tree matches that commit except for the journal entry that was already on `master`.
+  - **Still open:**
+    - Hands-on user testing was not done before the merge; the owner chose to merge first.
+    - `npm run test:mcp` was not run.
+    - The branch `feat/card-types` is kept on GitHub.
+  - **Next:** deploy `master` when the owner says so. After the upgrade, existing cards have no type and projects offer the default list.
+
 - 2026-12-22 14:26Z — **Owner request on 2026-12-21: each card should have a type (bug, task, or anything the project defines) chosen from a dropdown. It is built on `feat/card-types` and open as draft PR #674. On 2026-12-22 the owner said "yes complete and push". It is not merged or deployed; merging waits for the owner.** (PR session)
   - **Change:**
     - Each project keeps its own list of card types, set in Project Settings under **Card types**, one per line. Without a list it offers Task, Bug, Enhancement and Chore.
