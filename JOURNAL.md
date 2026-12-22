@@ -54,6 +54,12 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
 
 ## Entries (newest first)
 
+- 2026-12-22 19:57Z — **Owner instruction: "yes, switch 680 to the no-reply address and merge it". #680 is squash-merged as `478018b`.** (map test session)
+  - **Address:** the PR's commit was amended to the GitHub no-reply address and force pushed to its own branch, `fad3a3e` to `8364ad5`. The content did not change.
+  - **Checked after the merge:** apart from this journal, `master` is identical to the tested commit `fad3a3e`, so the results in the entry below still apply.
+  - **Deploy:** none needed. Only a browser test changed.
+  - **Next:** nothing is waiting on this work.
+
 - 2026-12-22 19:55Z — **Owner instruction: "yes, open the PR for the View on Map test". Opened #680, a browser check for a repeated "View on Map" jump. It is not merged.** (map test session)
   - **What it covers:** after a jump to one System Map node and a move to another in the Linked tickets drawer, a second "View on Map" must bring the map back. The app already does this, but no test failed when that code was removed.
   - **Change:** `scripts/system-map-nav.browser.mjs` only. No app code.
