@@ -17,7 +17,7 @@
 | **Surfaces** | 8 UI routes (64 `.razor` components) · 147 REST operations · 74 native MCP tools · 90 Node-wrapper MCP tools (measured live in a disposable Release app, December 18, 2026) |
 | **Sync** | GitHub / Azure DevOps inbound pull projection (`ProjectSyncService`), plus one explicit additive board → GitHub issue-create path. Preview is the default; live create requires `--allow-write --task <id>` and a durable journal. See [Who owns what](#who-owns-what) |
 | **Tests** | December 18, 2026 (`feat/kf-34-impact-plan-readiness`): 2,503 xUnit · 412 script unit tests (20 of 21 files; `trial-report.test.mjs` excluded on Windows) · Release `-warnaserror`; historical Oct 31 / Nov 1 browser & combined receipts retain their dates — [all local, no CI](#deliberate-non-features) |
-| **Runs at** | Live on Heystack (`https://kanbanflow.heystack.studio`, TDesk host); local loopback (`http://127.0.0.1:5123`) is reserved for isolated development and testing |
+| **Runs at** | Live on Heystack (`https://kanbanflow.heystack.studio`, TDesk host); local loopback (`http://127.0.0.1:5123`) is reserved for isolated development and testing. The MCP wrapper reaches the live board with a Cloudflare Access service token ([setup](docs/ARCHITECTURE.md#a-board-behind-cloudflare-access)) |
 | **Log book** | [`docs/BACKLOG.md`](docs/BACKLOG.md) — the authoritative record of what happened |
 | **User guide** | [`docs/USER-GUIDE.md`](docs/USER-GUIDE.md) — complete guide to how the app works in detail |
 | **Plan & task authoring** | [`docs/PROJECT-PLAN-AND-TASKS-GUIDE.md`](docs/PROJECT-PLAN-AND-TASKS-GUIDE.md) — project plan design, `ExecutiveSummary`, task/subtask authoring rules & templates |

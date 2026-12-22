@@ -7,8 +7,20 @@ import { mailTools, mailToolNames } from "./mail-tools.mjs";
 import { directoryTools, directoryToolNames } from "./directory-tools.mjs";
 import { fileViewerTools, fileViewerToolNames } from "./file-viewer-tools.mjs";
 import { projectFileTools, projectFileToolNames } from "./project-file-tools.mjs";
+import { readCloudflareAccess, describeAccessRejection } from "./cloudflare-access.mjs";
 
 const apiBaseUrl = (process.env.KANBANFLOW_API_URL || "http://127.0.0.1:5123").replace(/\/$/, "");
+// Optional Cloudflare Access service token for a board published behind Cloudflare Access (see
+// cloudflare-access.mjs). Read once. A half-set or unusable token, or one that would go to a
+// plain http:// address on another machine, is reported here at startup and again by every tool
+// call, which then sends nothing rather than a request that cannot succeed or would expose it.
+const cloudflareAccess = readCloudflareAccess(process.env, apiBaseUrl);
+// With a token, never follow a redirect: fetch would send the token on to the address it names.
+// Without one, follow them as before, so a board behind an ordinary redirecting proxy still works.
+const redirectMode = cloudflareAccess.configured ? "manual" : "follow";
+if (cloudflareAccess.error) {
+  process.stderr.write(`[kanbanflow-mcp] ${cloudflareAccess.error}\n`);
+}
 const defaultRestTimeoutMs = 10000;
 const minRestTimeoutMs = 1;
 const parsedRestTimeoutMs = Number.parseInt(process.env.KANBANFLOW_MCP_TIMEOUT_MS || String(defaultRestTimeoutMs), 10);
@@ -2577,7 +2589,23 @@ function nativeTimeoutFor(toolName) {
   return longRunningNativeTools.has(toolName) ? longRunningTimeoutMs : restTimeoutMs;
 }
 
+// The Cloudflare Access headers for every request, or the reason none can be sent. Called before
+// a request's timeout timer starts, so a refusal here leaves no timer holding the process open.
+function accessHeaders() {
+  if (cloudflareAccess.error) throw new McpError(-32000, cloudflareAccess.error);
+  return cloudflareAccess.headers;
+}
+
+// The board answers every route the wrapper calls with JSON, so a redirect it was not allowed to
+// follow, or one that ended on Cloudflare's sign-in page, means the request never reached it.
+// Explain that instead of reporting the redirect's HTML as the board's answer.
+function throwIfAccessRejected(response, detail) {
+  const message = describeAccessRejection(response, { apiBaseUrl, accessConfigured: cloudflareAccess.configured });
+  if (message) throw new McpError(-32000, message, { status: response.status, ...detail });
+}
+
 async function nativeMcpToolCall(toolName, args) {
+  const access = accessHeaders();
   const controller = new AbortController();
   const timeoutMs = nativeTimeoutFor(toolName);
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
@@ -2591,7 +2619,8 @@ async function nativeMcpToolCall(toolName, args) {
       headers: {
         "Content-Type": "application/json",
         Accept: "application/json, text/event-stream",
-        "MCP-Protocol-Version": nativeProtocolVersion
+        "MCP-Protocol-Version": nativeProtocolVersion,
+        ...access
       },
       body: JSON.stringify({
         jsonrpc: "2.0",
@@ -2599,6 +2628,7 @@ async function nativeMcpToolCall(toolName, args) {
         method: "tools/call",
         params: { name: toolName, arguments: args }
       }),
+      redirect: redirectMode,
       signal: controller.signal
     });
     text = await response.text();
@@ -2610,6 +2640,8 @@ async function nativeMcpToolCall(toolName, args) {
   } finally {
     clearTimeout(timeout);
   }
+
+  throwIfAccessRejected(response, { tool: toolName });
 
   if (!response.ok) {
     throw new McpError(-32000, `Native MCP ${response.status} ${response.statusText}: ${text}`, {
@@ -2712,11 +2744,13 @@ function auditHeaderActor(actor) {
 }
 
 async function restJson(path, options = {}) {
+  const access = accessHeaders();
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), restTimeoutMs);
   const requestOptions = {
     method: options.method || "GET",
-    headers: { Accept: "application/json", "X-KanbanFlow-Actor": auditHeaderActor(options.actor ?? options.body?.actor) },
+    headers: { Accept: "application/json", "X-KanbanFlow-Actor": auditHeaderActor(options.actor ?? options.body?.actor), ...access },
+    redirect: redirectMode,
     signal: controller.signal
   };
 
@@ -2738,6 +2772,8 @@ async function restJson(path, options = {}) {
   } finally {
     clearTimeout(timeout);
   }
+
+  throwIfAccessRejected(response, { path });
 
   const payload = text.length > 0 ? parseJsonOrText(text) : null;
 
