@@ -597,6 +597,28 @@ Both the native in-process `/mcp` endpoint (`KanbanMcpGuide.cs`) and the stdio N
 
 Start the web app on the matching URL **before** the agent connects.
 
+#### A board behind Cloudflare Access
+
+To point the wrapper at a hosted board that sits behind Cloudflare Access, such as
+`https://kanbanflow.heystack.studio`, create a Cloudflare Access service token and add a Service
+Auth policy that allows it to the board's Access application. Then set both of its values:
+
+```jsonc
+"env": {
+  "KANBANFLOW_API_URL": "https://kanbanflow.heystack.studio",
+  "KANBANFLOW_CF_ACCESS_CLIENT_ID": "<service token Client ID>",
+  "KANBANFLOW_CF_ACCESS_CLIENT_SECRET": "<service token Client Secret>"
+}
+```
+
+The wrapper sends them as the `CF-Access-Client-Id` and `CF-Access-Client-Secret` headers on every
+request, to both `/api/*` and `/mcp` ([`scripts/cloudflare-access.mjs`](../scripts/cloudflare-access.mjs)).
+Leave both unset for a local board. Setting only one is reported at startup, and no request is sent
+until both are set. The wrapper does not follow redirects. When Cloudflare sends a request to its
+sign-in page, the tool call fails with an error saying the token is missing or was not accepted,
+instead of returning the page's HTML. Keep the secret in your local MCP client configuration and
+never commit it. The wrapper never logs it.
+
 ---
 
 ## Project mail (KF-37, KF-43)
