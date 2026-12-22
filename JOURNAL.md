@@ -54,6 +54,21 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
 
 ## Entries (newest first)
 
+- 2026-12-22 16:46Z — **Owner instruction: "review PR 675". Reviewed it, and it is not merge-ready: 3 changes are needed, plus 4 smaller ones. Nothing was posted on the PR.** (MCP session)
+  - **Feedback on GitHub:** the Codex connector reported no findings on `e79a9e2`. CodeRabbit skipped the PR, because the repo is under its 10-star limit. There are no review threads.
+  - **Needed:**
+    - The token is sent even when `KANBANFLOW_API_URL` is plain `http://` to a remote host. Send it only over HTTPS or to loopback.
+    - `redirect: "manual"` now applies to every setup, so a proxy that answers with a 307 or 308 breaks for users who don't use Cloudflare. Follow redirects again when no token is set, and never follow them when one is.
+    - The "not followed" process test points at a public host. Redirect to a second local stub instead, and assert that it gets no request.
+  - **Smaller:**
+    - A `cf-mitigated` challenge or WAF 403 is reported as a token problem.
+    - A relative `Location` is resolved against the base URL rather than the URL that was requested.
+    - Some branches have no test.
+    - Cloudflare's 52x HTML pages still pass through whole (this was already the case before the PR).
+  - **Process gaps:** no tracking issue, and no five-point analysis in the PR body.
+  - **Checked:** the Node suite passes 458 of 458 tests in 27 of 28 files (`trial-report.test.mjs` left out on Windows, as the README says). The full-suite run with that file included hung and was stopped. `verify.ps1` exited 0 with 3,122 xUnit tests passing.
+  - **Next:** the owner decides which fixes to make and whether to file the tracking issue.
+
 - 2026-12-22 16:33Z — **Owner instruction: "add Cloudflare token support to the MCP script", then "push it and open the PR". Opened PR #675 from `feat/mcp-cloudflare-access` (commit `e79a9e2`).** (MCP session)
   - **Why:** the stdio MCP wrapper only reached `http://127.0.0.1:5123`. The live board is behind Cloudflare Access, which redirects every request without credentials to its sign-in page, so the wrapper could not use it and tool calls failed with "fetch failed".
   - **The change:**
