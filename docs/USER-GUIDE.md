@@ -430,7 +430,7 @@ loads only when a file that needs it is opened.
 | PDF | PDF.js 6.5.438, the prebuilt viewer | Search, zoom, page thumbnails and print. JavaScript inside PDFs is turned off. |
 | Word `.docx` | docx-preview 0.4.1 | Keeps the page layout. The document is shown in a frame that cannot run scripts; web and mail links open in a new tab, and other links are removed. Older `.doc` files download. |
 | Excel `.xlsx`, `.xlsm`, `.xlsb`, `.xls`, OpenDocument `.ods`, `.csv`, `.tsv` | SheetJS Community Edition 0.20.3 | One tab per sheet and 500 rows per page. The table HTML is sanitized with DOMPurify. |
-| Markdown `.md` | Markdig 1.6.0, on the server | The same renderer and sanitizer as task descriptions, so a Markdown attachment renders instead of showing as plain text. |
+| Markdown `.md` | Markdig 1.8.0, on the server | The same renderer and sanitizer as task descriptions, so a Markdown attachment renders instead of showing as plain text. |
 | Images `.png`, `.jpg`, `.gif`, `.webp`, `.bmp` | viewer.js 1.15.2 | Zoom, one-to-one, rotate and flip. SVG keeps downloading, since it can carry scripts. |
 | Text and code | highlight.js 11.13.0 | Colours C#, JavaScript, TypeScript, Python, SQL, JSON, YAML, XML, CSS, SCSS, PowerShell, shell, INI, diff and Dockerfiles. Other text shows plain. Files over 1 MB show without colour. |
 | Video `.mp4`, `.webm`, `.mov` | The browser's player | |

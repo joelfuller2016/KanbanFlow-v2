@@ -66,9 +66,9 @@ files it writes are committed. PDF.js is the exception, described in its section
 
 ## Markdig
 
-- Version: 1.6.0
+- Version: 1.8.0
 - License: BSD-2-Clause
-- Source: https://www.nuget.org/packages/Markdig/1.6.0
+- Source: https://www.nuget.org/packages/Markdig/1.8.0
 - Location: NuGet package referenced by `src/KanbanFlow/KanbanFlow.csproj`; it runs on the server.
 - Used for: Markdown files, rendered by `MarkdownRenderer` with the same sanitizer as task
   descriptions.

@@ -53,8 +53,8 @@ public static class FileViewerCatalog
         "https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js");
 
     public static readonly FileViewerLibrary Markdig = new(
-        "Markdig", "1.6.0", "BSD-2-Clause", "NuGet package, rendered on the server by MarkdownRenderer",
-        "https://www.nuget.org/packages/Markdig/1.6.0");
+        "Markdig", "1.8.0", "BSD-2-Clause", "NuGet package, rendered on the server by MarkdownRenderer",
+        "https://www.nuget.org/packages/Markdig/1.8.0");
 
     public static readonly FileViewerLibrary ViewerJs = new(
         "viewer.js", "1.15.2", "MIT", "wwwroot/lib/viewerjs",
