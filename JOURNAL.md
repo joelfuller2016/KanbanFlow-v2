@@ -54,6 +54,18 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
 
 ## Entries (newest first)
 
+- 2026-12-22 16:33Z — **Owner instruction: "add Cloudflare token support to the MCP script", then "push it and open the PR". Opened PR #675 from `feat/mcp-cloudflare-access` (commit `e79a9e2`).** (MCP session)
+  - **Why:** the stdio MCP wrapper only reached `http://127.0.0.1:5123`. The live board is behind Cloudflare Access, which redirects every request without credentials to its sign-in page, so the wrapper could not use it and tool calls failed with "fetch failed".
+  - **The change:**
+    - New `scripts/cloudflare-access.mjs`. With `KANBANFLOW_CF_ACCESS_CLIENT_ID` and `KANBANFLOW_CF_ACCESS_CLIENT_SECRET` both set, `restJson` and `nativeMcpToolCall` send the `CF-Access-Client-Id` and `CF-Access-Client-Secret` headers. With neither set, nothing changes.
+    - Both request paths now use `redirect: "manual"`. A Cloudflare sign-in redirect or HTML refusal becomes an error saying the token is missing or not accepted. A half-set or unusable token is reported at startup, and no request is sent. The secret is never logged or echoed.
+    - Setup steps are in `docs/ARCHITECTURE.md` ("A board behind Cloudflare Access").
+  - **Checked:**
+    - New `scripts/cloudflare-access.test.mjs`: 13 tests pass. The 4 that run the real wrapper against a local stub fail on `master`.
+    - `scripts/verify.ps1`: exit 0, build with 0 warnings, 3,122 xUnit passed. Its format warning is about older test files this change doesn't touch.
+  - **Not done:** no live check against the hosted board. That needs a Cloudflare Access service token and a Service Auth policy on the board's Access application. The change was not recorded on a board card, because the board could not be reached from this session.
+  - **Next:** the owner creates the service token. Then point a local MCP config at the hosted URL with the two variables, and run `list_projects` live.
+
 - 2026-12-22 15:41Z — **Owner instruction: "You can do the same thing in the hub. look on that site". Deployed `67381d8` (master, with card types from #674) through Heystack Hub: deployment 104, Succeeded.** (PR session)
   - **Correction to the 14:57Z entry:** KanbanFlow has been hub-managed since 2026-12-20 22:30Z (task `heystack-app-kanbanflow`, install folder `D:\HeystackApps\kanbanflow`, data still in `D:\KanbanFlow\data`). The hub deploys it with **Download, rebuild & redeploy**, so no SSH or Tailscale is needed. The live build before this was `a14b926`, which already had the KF-37 to KF-43 stack. This deploy brought #669, #670, #671 (KF-40) and #674, plus journal commits.
   - **The run:** requested 15:34:59Z and finished 15:36:11Z, in 1 min 11 s with every step Succeeded. The build took 44 s while the old release kept serving. The app was down only from the stop to health, about 15 s.
