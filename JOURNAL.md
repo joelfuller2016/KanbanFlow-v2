@@ -54,6 +54,27 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
 
 ## Entries (newest first)
 
+- 2026-12-22 14:26Z — **Owner request on 2026-12-21: each card should have a type (bug, task, or anything the project defines) chosen from a dropdown. It is built on `feat/card-types` and open as draft PR #674. On 2026-12-22 the owner said "yes complete and push". It is not merged or deployed; merging waits for the owner.** (PR session)
+  - **Change:**
+    - Each project keeps its own list of card types, set in Project Settings under **Card types**, one per line. Without a list it offers Task, Bug, Enhancement and Chore.
+    - Every card has a **Card type** dropdown in the Add dialog, the Edit dialog and the task panel. A card can have no type, which is where existing cards start.
+    - The board shows the type as a small grey label before the phase name.
+    - REST and both MCP servers take `cardTypes` on projects and `cardType` on tasks, and refuse a type that isn't on the project's list.
+    - Storage is two nullable columns added at startup by `SchemaPatcher.EnsureCardTypeColumns`.
+  - **Commits:**
+    - `f0fe53e98f7edc0137e0b1c780c81b64010852f0` adds the feature.
+    - `67147b44c69ec5bed52e19a1ffbdf5c62fde6bb2` moves the label beside the phase name so it fits narrow columns.
+  - **Gates on `67147b44c69ec5bed52e19a1ffbdf5c62fde6bb2`:**
+    - `scripts/verify.ps1` exit 0, with 0 warnings and `dotnet test` 3122/3122.
+    - `npm run test:ui` 80/80, including a new card type test.
+    - Script tests 445/445, without `trial-report.test.mjs`. That file stalled here, as it does on `master`, and it doesn't use anything this change touches.
+    - `scripts/smoke-api.ps1` passed, and `mcp-parity.test.mjs` 42/42.
+    - A copy of a local backup upgraded cleanly and kept 5 projects and 248 tasks.
+    - The advisory format check flags the new comment on `ProjectDto.CardTypes` the same way it flags the comment above it on `master`.
+  - **Not done yet:** no one has tried it by hand yet. `npm run test:mcp` was not run.
+  - **Out of scope:** filtering the board by type, filling the type in from Azure DevOps during sync, and types in the export report.
+  - **Next:** the owner's review and hands-on test of #674, then the owner's merge and deploy.
+
 - 2026-12-21 05:09Z — **Owner decision at about 04:09Z on the KF-40 finding: "Small PR now". #671 is merged as `7d64cbb29d8395110df988ba3c332d6b1888d15b`: the model is told who owns the mailbox, so "Needs a reply" has something to go by, and a project suggestion shows how sure the model is. It is not deployed; that waits for the owner's yes.** (PR session)
   - **Change:** the text sent for an email starts with a `Mailbox owner:` line for each account with AI reading on that holds it: the address, its other own addresses, and whether that owner sent the email. The `needsReply` and `nextStep` instructions point at that line; the JSON format is unchanged. An open suggestion from the model shows its confidence under its reason.
   - **Gates on `b345b110b49432187ffe6b52ac96c74b253c3766`:** `scripts/verify.ps1` with 0 warnings and `dotnet test` 3109/3109; `npm run test:ui` 79/79. Each new behaviour was removed once and its test failed. The code and security reviews found nothing. The merge commit has the reviewed tree.
