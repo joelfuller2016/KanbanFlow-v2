@@ -622,8 +622,11 @@ With a token set, the wrapper never follows a redirect, because fetch would send
 the address the redirect names. Without one it follows redirects as before, so a board behind an
 ordinary redirecting proxy keeps working. When Cloudflare sends a request to its sign-in page, the
 tool call fails with an error saying the token is missing or was not accepted, instead of
-returning the page's HTML. Keep the secret in your local MCP client configuration and never commit
-it. The wrapper never logs it.
+returning the page's HTML. The other answers Cloudflare gives in place of the board (a refused token,
+a firewall block or security challenge, a board or tunnel that is off, a timeout) are explained the
+same way. The board's own errors are unchanged.
+Keep the secret in your local MCP client configuration and never commit it. The wrapper never logs
+it.
 
 ---
 

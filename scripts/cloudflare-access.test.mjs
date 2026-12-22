@@ -23,7 +23,9 @@ import {
 const wrapperPath = fileURLToPath(new URL("./mcp-server.mjs", import.meta.url));
 const CLIENT_ID = "0123456789abcdef.access";
 const CLIENT_SECRET = "s3cr3t-value-that-must-never-be-printed";
-const signInUrl = "https://example-team.cloudflareaccess.com/cdn-cgi/access/login/board.example.com?kid=abc&meta=SIGNED.TOKEN.VALUE&redirect_url=%2Fapi%2Fprojects";
+// Port 1 is on the list fetch refuses to connect to. So if the wrapper ever follows this redirect,
+// the test fails here instead of sending a request to Cloudflare.
+const signInUrl = "https://example-team.cloudflareaccess.com:1/cdn-cgi/access/login/board.example.com?kid=abc&meta=SIGNED.TOKEN.VALUE&redirect_url=%2Fapi%2Fprojects";
 
 // ---------- readCloudflareAccess ----------
 
@@ -52,12 +54,14 @@ test("only one token variable: an error naming the missing one, and no headers",
 });
 
 test("a value that cannot be a header is refused by name, without quoting it", () => {
-  const bad = `${CLIENT_SECRET} with spaces`;
-  const access = readCloudflareAccess({ [CF_ACCESS_CLIENT_ID_ENV]: CLIENT_ID, [CF_ACCESS_CLIENT_SECRET_ENV]: bad });
-  assert.equal(access.configured, false);
-  assert.deepEqual(access.headers, {});
-  assert.match(access.error, new RegExp(`${CF_ACCESS_CLIENT_SECRET_ENV} contains characters`));
-  assert.ok(!access.error.includes(CLIENT_SECRET));
+  for (const name of [CF_ACCESS_CLIENT_ID_ENV, CF_ACCESS_CLIENT_SECRET_ENV]) {
+    const env = { [CF_ACCESS_CLIENT_ID_ENV]: CLIENT_ID, [CF_ACCESS_CLIENT_SECRET_ENV]: CLIENT_SECRET, [name]: "bad-value with spaces" };
+    const access = readCloudflareAccess(env);
+    assert.equal(access.configured, false);
+    assert.deepEqual(access.headers, {});
+    assert.match(access.error, new RegExp(`^${name} contains characters`));
+    assert.ok(!access.error.includes("bad-value"));
+  }
 });
 
 test("the token goes only to an https:// board or to this computer", () => {
@@ -142,13 +146,103 @@ test("with a token set, a redirect elsewhere says the token is why it was not fo
   assert.match(message, /does not follow redirects, so that the token is never sent to another address/);
 });
 
-test("Cloudflare's own HTML refusal is explained, the board's JSON 403 is left alone", () => {
-  const cloudflare403 = new Response("<html>Forbidden</html>", { status: 403, headers: { "cf-ray": "abc-EWR", "content-type": "text/html; charset=UTF-8" } });
-  assert.match(describeAccessRejection(cloudflare403, base), /Cloudflare refused the request \(HTTP 403\)/);
+test("a redirect with a missing or unreadable address still gets an explanation", () => {
+  for (const headers of [{}, { location: "https://[bad" }]) {
+    for (const accessConfigured of [false, true]) {
+      assert.match(describeAccessRejection(new Response(null, { status: 302, headers }), { ...base, accessConfigured }),
+        /HTTP 302 redirect to an address the board did not give\./);
+    }
+  }
+});
 
-  const board403 = new Response('{"message":"Definition of Done not met"}', { status: 403, headers: { "cf-ray": "abc-EWR", "content-type": "application/json" } });
-  assert.equal(describeAccessRejection(board403, base), null);
-  assert.equal(describeAccessRejection(new Response("[]", { status: 200 }), base), null);
+// Cloudflare's own answers, as it gives them (captured 2026-12-22 from its error test pages and from
+// a board behind Access that was sent a made-up token). The JSON forms are what it sends a client
+// that asks for JSON. Access sends its HTML form when the request also accepts text/event-stream.
+const cloudflareError = {
+  status: 530, title: "Error 1033: Cloudflare Tunnel error", error_code: 1033, error_name: "tunnel_error", cloudflare_error: true, retryable: true,
+  detail: "The host is configured as a Cloudflare Tunnel, but Cloudflare is currently unable to reach it."
+};
+const accessRefusal = {
+  message: "Unauthorized. You don't have permission to view this. Please contact your system administrator.",
+  status_code: 401, aud: "0123abcd", ray_id: "a6e0c5e009155aae", is_warp: false, is_gateway: false, mtls_status: "NONE"
+};
+
+// Calls describeAccessRejection with an answer that came through Cloudflare. An object is sent as
+// JSON, a string as HTML.
+function describe(status, body, { accessConfigured = true, headers = {} } = {}) {
+  const isJson = typeof body !== "string";
+  const text = isJson ? JSON.stringify(body) : body;
+  const response = new Response(text, {
+    status, headers: { "cf-ray": "abc-EWR", "content-type": isJson ? "application/json; charset=utf-8" : "text/html;charset=UTF-8", ...headers }
+  });
+  return describeAccessRejection(response, { ...base, accessConfigured, body: text });
+}
+
+test("a refusal by Cloudflare Access is explained, as JSON or as HTML, with and without a token", () => {
+  for (const status of [401, 403]) {
+    for (const body of [{ ...accessRefusal, status_code: status }, "<html>Unauthorized</html>"]) {
+      const configured = describe(status, body);
+      assert.match(configured, new RegExp(`Cloudflare refused the request \\(HTTP ${status}\\)\\. Check that the service token`));
+      assert.match(describe(status, body, { accessConfigured: false }),
+        new RegExp(`Cloudflare refused the request \\(HTTP ${status}\\)\\. If https://board\\.example\\.com is behind`));
+      // Only an HTML 403 can also be a firewall rule. In JSON a firewall block says what it is.
+      assert.equal(/firewall/.test(configured), status === 403 && typeof body === "string");
+    }
+  }
+});
+
+test("a Cloudflare security challenge is not blamed on the token", () => {
+  const message = describe(403, "<html>Just a moment...</html>", { headers: { "cf-mitigated": "challenge" } });
+  assert.match(message, /security rule/);
+  assert.match(message, /service token settings are not the cause/);
+  assert.doesNotMatch(message, /Check that the service token/);
+});
+
+test("Cloudflare's JSON errors are given in its own words, with its error code", () => {
+  assert.equal(describe(530, cloudflareError),
+    "Cloudflare answered in place of the board at https://board.example.com (HTTP 530, error 1033): The host is configured as a Cloudflare Tunnel, but Cloudflare is currently unable to reach it. The board may be stopped, or its computer or Cloudflare tunnel may be off.");
+
+  const blocked = describe(403, { cloudflare_error: true, error_code: 1020, detail: "The request was blocked by a Cloudflare firewall rule configured by the site owner." });
+  assert.match(blocked, /\(HTTP 403, error 1020\): The request was blocked by a Cloudflare firewall rule/);
+  assert.doesNotMatch(blocked, /service token/);
+
+  // Cloudflare repeats the status as the code of a 5xx error, and may leave out the explanation.
+  assert.match(describe(522, { cloudflare_error: true, error_code: 522 }), /\(HTTP 522\)\. The board may be stopped/);
+});
+
+test("Cloudflare's HTML error page is replaced by one sentence", () => {
+  for (const status of [429, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 527, 528, 529, 530]) {
+    const message = describe(status, "<html>Cloudflare</html>");
+    assert.match(message, new RegExp(`Cloudflare answered in place of the board at https://board\\.example\\.com \\(HTTP ${status}\\)\\.`));
+    assert.ok(!message.includes("<html>"));
+  }
+});
+
+test("only an unreachable board is called stopped, and a timeout warns against sending again", () => {
+  for (const body of [{ cloudflare_error: true, detail: "Details." }, "<html>Cloudflare</html>"]) {
+    for (const status of [429, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 530]) {
+      const message = describe(status, body);
+      assert.equal(/may be stopped/.test(message), [502, 521, 522, 523, 530].includes(status), `stopped, HTTP ${status}`);
+      assert.equal(/check before sending it again/.test(message), [504, 524].includes(status), `timeout, HTTP ${status}`);
+      // The board's own 502 for a failed sync can end up behind Cloudflare's page.
+      assert.equal(/lastSyncError/.test(message), status === 502, `failed sync, HTTP ${status}`);
+    }
+  }
+});
+
+test("the board's own answers are left alone", () => {
+  assert.equal(describe(200, []), null);
+  // Only errors are looked at: a board that returns this text in a task is not an error.
+  assert.equal(describe(200, cloudflareError), null);
+  for (const status of [400, 401, 403, 404, 422, 429, 500, 502, 503]) {
+    assert.equal(describe(status, { message: "Definition of Done not met" }), null, `JSON ${status}`);
+    assert.equal(describe(status, ["no"]), null, `JSON array ${status}`);
+  }
+  // The app's own page for an unhandled error, and answers that did not come through Cloudflare.
+  assert.equal(describe(500, "<html>Error</html>"), null);
+  const direct = (status, body, type) => describeAccessRejection(new Response(body, { status, headers: { "content-type": type } }), { ...base, body });
+  assert.equal(direct(502, "<html/>", "text/html"), null);
+  assert.equal(direct(530, JSON.stringify(cloudflareError), "application/json"), null);
 });
 
 // ---------- the real wrapper over the wire ----------
@@ -158,6 +252,9 @@ test("Cloudflare's own HTML refusal is explained, the board's JSON 403 is left a
 //   "signin"   - every request -> 302 to the Cloudflare Access sign-in page. Only for runs with a
 //                token, which never follow it, so no test ever sends a request to that public host.
 //   "redirect" - every request -> 307 to the same path on redirectTo, another local stub
+//   "down"     - every request -> Cloudflare's JSON 530, its answer when the board's tunnel is off
+//   "refused"  - every request -> Access's 401 for a token it does not know: HTML to a request that
+//                accepts text/event-stream (/mcp), otherwise JSON
 async function startStubBoard(mode, redirectTo = null) {
   const requests = [];
   const server = createServer(async (req, res) => {
@@ -167,6 +264,17 @@ async function startStubBoard(mode, redirectTo = null) {
     if (mode === "signin") {
       res.writeHead(302, { Location: signInUrl, "Content-Type": "text/html" });
       res.end("<html>Redirecting to sign in</html>");
+      return;
+    }
+    if (mode === "down") {
+      res.writeHead(530, { "CF-Ray": "abc-EWR", "Content-Type": "application/json; charset=utf-8" });
+      res.end(JSON.stringify(cloudflareError));
+      return;
+    }
+    if (mode === "refused") {
+      const html = req.headers.accept.includes("text/event-stream");
+      res.writeHead(401, { "CF-Ray": "abc-EWR", "Content-Type": html ? "text/html;charset=UTF-8" : "application/json; charset=utf-8" });
+      res.end(html ? "<html>Unauthorized</html>" : JSON.stringify(accessRefusal));
       return;
     }
     if (mode === "redirect") {
@@ -308,6 +416,50 @@ test("with a token Cloudflare rejects, the error says the token was not accepted
     const run = await runWrapper(board.url, { [CF_ACCESS_CLIENT_ID_ENV]: CLIENT_ID, [CF_ACCESS_CLIENT_SECRET_ENV]: CLIENT_SECRET }, [listProjects]);
     assert.match(run.byId(1)?.error?.message ?? "", /did not accept the service token/);
     assert.equal(board.requests.length, 1, "the sign-in redirect must not be followed");
+    assert.ok(!run.stdout.includes(CLIENT_SECRET) && !run.stderr.includes(CLIENT_SECRET));
+  } finally {
+    await new Promise(resolve => board.server.close(resolve));
+  }
+});
+
+test("a board Cloudflare cannot reach is explained on both paths", async () => {
+  const board = await startStubBoard("down");
+  try {
+    const run = await runWrapper(board.url, {}, [listProjects, readGraph]);
+    for (const id of [1, 2]) {
+      const error = run.byId(id)?.error;
+      assert.match(error?.message ?? "", /^Cloudflare answered in place of the board .*currently unable to reach it\. The board may be stopped/, `request ${id}; stdout: ${run.stdout}`);
+      assert.equal(error.data?.status, 530);
+    }
+  } finally {
+    await new Promise(resolve => board.server.close(resolve));
+  }
+});
+
+test("a token Access refuses with a 401 is explained on both paths", async () => {
+  const board = await startStubBoard("refused");
+  try {
+    const run = await runWrapper(board.url, { [CF_ACCESS_CLIENT_ID_ENV]: CLIENT_ID, [CF_ACCESS_CLIENT_SECRET_ENV]: CLIENT_SECRET }, [listProjects, readGraph]);
+    for (const id of [1, 2]) {
+      const error = run.byId(id)?.error;
+      assert.match(error?.message ?? "", /^Cloudflare refused the request \(HTTP 401\)\. Check that the service token/, `request ${id}; stdout: ${run.stdout}`);
+      assert.equal(error.data?.status, 401);
+    }
+    assert.ok(!run.stdout.includes(CLIENT_SECRET) && !run.stderr.includes(CLIENT_SECRET));
+  } finally {
+    await new Promise(resolve => board.server.close(resolve));
+  }
+});
+
+test("a token value that cannot be a header is reported by the real wrapper, and nothing is sent", async () => {
+  const board = await startStubBoard("board");
+  try {
+    const run = await runWrapper(board.url, { [CF_ACCESS_CLIENT_ID_ENV]: CLIENT_ID, [CF_ACCESS_CLIENT_SECRET_ENV]: `${CLIENT_SECRET} x` }, [listProjects, readGraph]);
+    assert.match(run.stderr, new RegExp(`${CF_ACCESS_CLIENT_SECRET_ENV} contains characters`));
+    for (const id of [1, 2]) {
+      assert.match(run.byId(id)?.error?.message ?? "", new RegExp(`${CF_ACCESS_CLIENT_SECRET_ENV} contains characters`));
+    }
+    assert.equal(board.requests.length, 0);
     assert.ok(!run.stdout.includes(CLIENT_SECRET) && !run.stderr.includes(CLIENT_SECRET));
   } finally {
     await new Promise(resolve => board.server.close(resolve));
