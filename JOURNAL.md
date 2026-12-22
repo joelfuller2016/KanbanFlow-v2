@@ -54,6 +54,20 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
 
 ## Entries (newest first)
 
+- 2026-12-22 16:56Z — **Owner instruction: "review and merge PR #675". Fixed the 3 changes the 16:46Z review asked for, then squash-merged #675 as `f21ab1e`.** (PR session)
+  - **Fixed on the branch (commit `64f3608`):**
+    - The token goes only to an `https://` board or to this computer (`localhost`, `127.x.x.x`, `[::1]`). With a token and a plain `http://` address on another machine, the wrapper reports it at startup and on every call, and sends nothing.
+    - Redirects are refused only while a token is set. Without one they are followed as before.
+    - The redirect test now uses a second local stub, and checks that it gets no request when a token is set.
+    - A relative `Location` is resolved against the address that was requested.
+  - **Checked:**
+    - 465 of 465 Node tests pass in 27 files (`trial-report.test.mjs` left out on Windows). `cloudflare-access.test.mjs` now has 20 tests.
+    - Undoing the https check, or forcing redirects always on or always off, makes tests fail each time.
+    - The merged tree matches the tested commit apart from this journal. `verify.ps1` was not run again, because the fixes touch no .NET code.
+  - **Issue #676** was filed by another session just before the merge and is still open. The merged code covers everything in it except part of AC-6: a security-rule block (`cf-mitigated`) is still reported as a token problem, and Cloudflare's 5xx pages still come through as HTML. The branch is merged, so those need a new branch from `master`.
+  - **Not done:** no live check, because there is no service token yet. No deploy is needed: the wrapper runs on the client.
+  - **Next:** the owner creates the service token and a Service Auth policy, then `list_projects` is run against the hosted board.
+
 - 2026-12-22 16:46Z — **Owner instruction: "review PR 675". Reviewed it, and it is not merge-ready: 3 changes are needed, plus 4 smaller ones. Nothing was posted on the PR.** (MCP session)
   - **Feedback on GitHub:** the Codex connector reported no findings on `e79a9e2`. CodeRabbit skipped the PR, because the repo is under its 10-star limit. There are no review threads.
   - **Needed:**
