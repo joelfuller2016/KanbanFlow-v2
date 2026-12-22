@@ -73,8 +73,19 @@
                 @* Task-only fields *@
                 @if (itemType == TaskType)
                 {
-                    <div class="row mb-3">
-                        <div class="col-6">
+                    <div class="row g-2 mb-3">
+                        <div class="col-12 col-sm-4">
+                            <label class="form-label small text-muted mb-1" for="add-item-card-type">Card type</label>
+                            <select id="add-item-card-type" class="form-select form-select-sm"
+                                    data-testid="add-item-card-type" @bind="selectedCardType">
+                                <option value="">No type</option>
+                                @foreach (var cardType in CardTypeCatalog.Resolve(ProjectCardTypes))
+                                {
+                                    <option value="@cardType">@cardType</option>
+                                }
+                            </select>
+                        </div>
+                        <div class="col-6 col-sm-4">
                             <label class="form-label small text-muted mb-1" for="add-item-status">Status</label>
                             <select id="add-item-status" class="form-select form-select-sm" @bind="selectedStatus">
                                 @foreach (var status in Enum.GetValues<WorkStatus>())
@@ -83,7 +94,7 @@
                                 }
                             </select>
                         </div>
-                        <div class="col-6">
+                        <div class="col-6 col-sm-4">
                             <label class="form-label small text-muted mb-1" for="add-item-priority">Priority</label>
                             <select id="add-item-priority" class="form-select form-select-sm" @bind="selectedPriority">
                                 @foreach (var priority in Enum.GetValues<TaskPriority>())
@@ -208,6 +219,8 @@
     [Parameter] public bool IsOpen { get; set; }
     [Parameter] public int ProjectId { get; set; }
     [Parameter] public List<Feature>? Features { get; set; }
+    /// <summary>The project's stored card type list (<c>Project.CardTypes</c>); null offers the defaults.</summary>
+    [Parameter] public string? ProjectCardTypes { get; set; }
     [Parameter] public EventCallback OnClose { get; set; }
     [Parameter] public EventCallback OnItemCreated { get; set; }
 
@@ -226,6 +239,7 @@
     private int selectedFeatureId;
     private int selectedStatus;
     private int selectedPriority = (int)TaskPriority.Medium;
+    private string selectedCardType = string.Empty;
     private string? errorMessage;
     private bool wasOpen;
 
@@ -240,6 +254,7 @@
             selectedFeatureId = DefaultFeatureId ?? Features?.FirstOrDefault()?.Id ?? 0;
             selectedStatus = DefaultStatus.HasValue ? (int)DefaultStatus.Value : (int)WorkStatus.Backlog;
             selectedPriority = (int)TaskPriority.Medium;
+            selectedCardType = string.Empty;
             itemName = null;
             itemExecutiveSummary = null;
             itemStoryPointsInput = null;
@@ -391,7 +406,8 @@
                     StoryPoints: parsedStoryPoints,
                     ExecutiveSummary: itemExecutiveSummary,
                     Impact: itemImpact,
-                    Plan: itemPlan), actor: "User");
+                    Plan: itemPlan,
+                    CardType: selectedCardType), actor: "User");
             }
 
             await OnItemCreated.InvokeAsync();

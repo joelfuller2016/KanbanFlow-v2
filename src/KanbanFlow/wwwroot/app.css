@@ -421,6 +421,20 @@ h1:focus {
     line-height: 1.2;
 }
 
+/* Sits before the phase name, which truncates. The top row has no room for a type once a card is
+   blocked and its column is at the 220px minimum. Long names stop at 60% to leave room for the phase. */
+.board-card-type-pill {
+    background-color: #f1f5f9;
+    color: #334155;
+    border: 1px solid #94a3b8;
+    font-size: .64rem;
+    font-weight: 600;
+    padding: .14em .45em;
+    line-height: 1.2;
+    flex-shrink: 0;
+    max-width: 60%;
+}
+
 .board-card-sp-unest {
     background-color: #f8fafc;
     color: #475569;

@@ -67,6 +67,7 @@ public sealed class TaskService(
         task.StoryPoints,
         task.SystemMapViewSlug,
         task.SystemMapNodeId,
+        task.CardType,
         task.CompletedAt
     };
 
@@ -1527,7 +1528,8 @@ public sealed class TaskService(
             && dto.Status is null && dto.Priority is null && dto.Assignee is null && dto.SortOrder is null
             && dto.CompletionOrder is null && !dto.ClearCompletionOrder && dto.ParentTaskId is null
             && !dto.ClearParentTask && dto.StoryPoints is null && !dto.ClearStoryPoints && dto.CompletedAt is null
-            && dto.SystemMapViewSlug is null && dto.SystemMapNodeId is null && !dto.ClearSystemMapLink)
+            && dto.SystemMapViewSlug is null && dto.SystemMapNodeId is null && !dto.ClearSystemMapLink
+            && dto.CardType is null)
             return task;
 
         // Validate up-front so we never do half a mutation. Service is the trust boundary
@@ -1572,6 +1574,13 @@ public sealed class TaskService(
                 throw new ValidationException(nodeErr!);
             }
         }
+
+        // A blank type clears it. Sending back the type the card already has is always accepted,
+        // so an edit that touches other fields still saves after that type leaves the project's list.
+        var nextCardType = task.CardType;
+        if (dto.CardType is not null
+            && !string.Equals(dto.CardType.Trim(), task.CardType, StringComparison.Ordinal))
+            nextCardType = await ResolveCardTypeAsync(db, task.Feature.ProjectId, dto.CardType, ct);
 
         var effectiveStatus = dto.Status ?? task.Status;
         if (dto.CompletedAt.HasValue && effectiveStatus != WorkStatus.Done)
@@ -1827,6 +1836,12 @@ public sealed class TaskService(
             }
         }
 
+        if (!string.Equals(task.CardType, nextCardType, StringComparison.Ordinal))
+        {
+            task.CardType = nextCardType;
+            changedFields.Add("CardType");
+        }
+
         // All proposed values matched current state → idempotent, skip save + audit.
         // sortOrderChanged / completionOrderChanged keep a pure reorder from being dropped as a no-op (#190).
         if (changedFields.Count == 0 && !sortOrderChanged && !completionOrderChanged)
@@ -1934,6 +1949,7 @@ public sealed class TaskService(
             .MaxAsync(t => (double?)t.SortOrder, ct);
 
         var (createViewSlug, createNodeId) = ValidateCreateSystemMapLink(dto.SystemMapViewSlug, dto.SystemMapNodeId);
+        var cardType = await ResolveCardTypeAsync(db, projectId.Value, dto.CardType, ct);
 
         var now = DateTime.UtcNow;
         var impact = string.IsNullOrWhiteSpace(dto.Impact) ? null : dto.Impact.Trim();
@@ -1957,6 +1973,7 @@ public sealed class TaskService(
             StoryPoints = dto.StoryPoints,
             SystemMapViewSlug = createViewSlug,
             SystemMapNodeId = createNodeId,
+            CardType = cardType,
             CompletedAt = status == WorkStatus.Done
                 ? (dto.CompletedAt.HasValue ? NormalizeCompletedAt(dto.CompletedAt.Value) : now)
                 : null
@@ -1999,6 +2016,23 @@ public sealed class TaskService(
 
         await db.SaveChangesWithAuditAsync(actor, ct);
         return task;
+    }
+
+    /// <summary>The project's spelling of a requested card type, or null for a blank request.</summary>
+    private static async Task<string?> ResolveCardTypeAsync(
+        AppDbContext db, int projectId, string? requested, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(requested))
+            return null;
+
+        var stored = await db.Projects
+            .AsNoTracking()
+            .Where(p => p.Id == projectId)
+            .Select(p => p.CardTypes)
+            .SingleOrDefaultAsync(ct);
+        return CardTypeCatalog.TryMatch(stored, requested, out var cardType, out var error)
+            ? cardType
+            : throw new ValidationException(error);
     }
 
     internal static void ValidateCreate(TaskCreate dto)

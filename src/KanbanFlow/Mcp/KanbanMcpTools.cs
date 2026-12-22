@@ -46,7 +46,7 @@ public static class KanbanMcpTools
     private const int MaxCriterionTextLength = 1000;
 
     [McpServerTool(Name = "update_task")]
-    [Description("Edit an existing board task's fields (including impact, plan, storyPoints, status, priority, assignee) through the same audited service as the human task editor. Omitted fields stay unchanged. Moving into InProgress from any other status under an enforced ReadinessPolicy requires Impact, Plan, Effort, and >= 1 Acceptance Criterion (plus plan approval under EnforceWithApproval) or overrideReason; Done still requires completed acceptance criteria. Read get_task_workflow afterward to see whether earlier evidence became historical.")]
+    [Description("Edit an existing board task's fields (including impact, plan, storyPoints, status, priority, assignee, cardType) through the same audited service as the human task editor. Omitted fields stay unchanged. Moving into InProgress from any other status under an enforced ReadinessPolicy requires Impact, Plan, Effort, and >= 1 Acceptance Criterion (plus plan approval under EnforceWithApproval) or overrideReason; Done still requires completed acceptance criteria. Read get_task_workflow afterward to see whether earlier evidence became historical.")]
     public static async Task<TaskDetailResult> UpdateTask(ITaskService service, int taskId, TaskUpdate update,
         string? actor = null, CancellationToken cancellationToken = default)
     {
@@ -54,7 +54,7 @@ public static class KanbanMcpTools
         try
         {
             var task = await service.UpdateAsync(taskId, update, NormalizeActor(actor), cancellationToken);
-            return new(task.Id, task.FeatureId, task.Name, task.Description, task.Status.ToString(), task.Priority.ToString(), task.Assignee, task.SortOrder, "Task updated", task.CompletionOrder, task.ParentTaskId, task.StoryPoints, task.ExecutiveSummary, task.Impact, task.Plan, task.PlanUpdatedAt, task.PlanApprovedBy, task.PlanApprovedAt, task.SystemMapViewSlug, task.SystemMapNodeId);
+            return new(task.Id, task.FeatureId, task.Name, task.Description, task.Status.ToString(), task.Priority.ToString(), task.Assignee, task.SortOrder, "Task updated", task.CompletionOrder, task.ParentTaskId, task.StoryPoints, task.ExecutiveSummary, task.Impact, task.Plan, task.PlanUpdatedAt, task.PlanApprovedBy, task.PlanApprovedAt, task.SystemMapViewSlug, task.SystemMapNodeId, task.CardType);
         }
         catch (TaskNotFoundException ex) { throw new McpException(ex.Message); }
         catch (DefinitionOfReadyNotMetException ex) { throw new McpException(FormatReadinessRefusal(ex)); }
@@ -118,7 +118,8 @@ public static class KanbanMcpTools
                 p.Company,
                 p.ReadinessPolicy.ToString(),
                 p.OrganizationId,
-                p.Organization?.Name))
+                p.Organization?.Name,
+                CardTypeCatalog.Resolve(p.CardTypes)))
             .ToList();
     }
 
@@ -137,6 +138,7 @@ public static class KanbanMcpTools
         [Description("Optional organization name (<= 120 chars): an existing organization with this name (case-insensitive), or a new one.")] string? organizationName = null,
         [Description("Optional actor label recorded in the audit trail (default 'mcp-agent').")] string? actor = null,
         [Description("Optional Definition-of-Ready policy: Off | Warn | Enforce | EnforceWithApproval (defaults to Warn).")] string? readinessPolicy = null,
+        [Description("Optional card types offered in the Card type dropdown, in order (<= 30 names of <= 40 chars). Defaults to Task, Bug, Enhancement, Chore.")] string[]? cardTypes = null,
         CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(name))
@@ -153,6 +155,7 @@ public static class KanbanMcpTools
             throw new McpException(repoUrlErr!);
 
         var parsedPolicy = ParseReadinessPolicy(readinessPolicy) ?? ReadinessPolicy.Warn;
+        var normalizedCardTypes = NormalizeCardTypes(cardTypes);
 
         var normalizedActor = NormalizeActor(actor);
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
@@ -166,7 +169,8 @@ public static class KanbanMcpTools
             Readme = string.IsNullOrWhiteSpace(readme) ? null : readme,
             RepositoryName = normalizedRepoName,
             RepositoryUrl = normalizedRepoUrl,
-            ReadinessPolicy = parsedPolicy
+            ReadinessPolicy = parsedPolicy,
+            CardTypes = normalizedCardTypes
         };
         OrganizationService.Apply(project, organizationTarget);
 
@@ -189,7 +193,8 @@ public static class KanbanMcpTools
             project.Company,
             project.ReadinessPolicy.ToString(),
             project.OrganizationId,
-            project.OrganizationId is null ? null : project.Company);
+            project.OrganizationId is null ? null : project.Company,
+            CardTypeCatalog.Resolve(project.CardTypes));
     }
 
     [McpServerTool(Name = "update_project")]
@@ -212,6 +217,7 @@ public static class KanbanMcpTools
         [Description("Set true to remove the project from its organization.")] bool clearOrganization = false,
         [Description("Optional actor label recorded in the audit trail (default 'mcp-agent').")] string? actor = null,
         [Description("Optional Definition-of-Ready policy: Off | Warn | Enforce | EnforceWithApproval.")] string? readinessPolicy = null,
+        [Description("Optional full list of card types for the Card type dropdown, in order (<= 30 names of <= 40 chars): omit or null to preserve, an empty list restores the defaults. Cards keep a type that is taken off the list.")] string[]? cardTypes = null,
         CancellationToken cancellationToken = default)
     {
         if (name is not null && string.IsNullOrWhiteSpace(name))
@@ -228,6 +234,7 @@ public static class KanbanMcpTools
             throw new McpException(repoUrlErr!);
 
         var parsedPolicy = ParseReadinessPolicy(readinessPolicy);
+        var normalizedCardTypes = NormalizeCardTypes(cardTypes);
 
         double? validatedTargetVelocity = null;
         if (!clearTargetVelocity && targetVelocityPointsPerDay is { } tv)
@@ -317,6 +324,11 @@ public static class KanbanMcpTools
             project.ReadinessPolicy = parsedPolicy.Value;
             changed = true;
         }
+        if (cardTypes is not null && !string.Equals(project.CardTypes, normalizedCardTypes, StringComparison.Ordinal))
+        {
+            project.CardTypes = normalizedCardTypes;
+            changed = true;
+        }
 
         if (changed)
         {
@@ -339,7 +351,8 @@ public static class KanbanMcpTools
             "Project updated",
             project.ReadinessPolicy.ToString(),
             project.OrganizationId,
-            project.OrganizationId is null ? null : project.Company);
+            project.OrganizationId is null ? null : project.Company,
+            CardTypeCatalog.Resolve(project.CardTypes));
     }
 
     /// <summary>Resolves a project write's organization choice, turning service errors into tool errors.</summary>
@@ -415,7 +428,7 @@ public static class KanbanMcpTools
             .ThenBy(t => t.Id)
             .Select(t => new TaskNode(
                 t.Id, t.FeatureId, t.Name, t.Status.ToString(), t.Priority.ToString(),
-                t.Assignee, t.ClaimedBy, t.ExecutiveSummary, t.ClaimedAt))
+                t.Assignee, t.ClaimedBy, t.ExecutiveSummary, t.ClaimedAt, t.CardType))
             .ToList();
 
         var scopeKey = projectId.ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -459,6 +472,7 @@ public static class KanbanMcpTools
             SystemMapSlug = project.SystemMapSlug,
             SystemMapSourcePath = project.SystemMapSourcePath,
             ReadinessPolicy = project.ReadinessPolicy.ToString(),
+            CardTypes = CardTypeCatalog.Resolve(project.CardTypes),
             Documents = documents,
             Memory = memory.Take(200).Select(m => new ProjectMemoryContext(
                 m.Id, $"MemoryNode:{m.Id}", m.Type.ToString(), m.Content, m.Source, m.ValidFrom)).ToList(),
@@ -716,7 +730,8 @@ public static class KanbanMcpTools
             task.PlanApprovedAt,
             readiness,
             task.SystemMapViewSlug,
-            task.SystemMapNodeId);
+            task.SystemMapNodeId,
+            task.CardType);
     }
 
     [McpServerTool(Name = "get_step_context")]
@@ -816,7 +831,8 @@ public static class KanbanMcpTools
                 task.Impact, task.Plan, task.PlanUpdatedAt, task.PlanApprovedBy, task.PlanApprovedAt,
                 task.Status.ToString(), task.Priority.ToString(), task.Assignee, task.ClaimedBy, task.ClaimedAt,
                 task.SortOrder, task.CompletionOrder, task.StoryPoints, task.CreatedAt, task.UpdatedAt, task.CompletedAt,
-                ApiEndpoints.MapExternalWorkItemLinks(task.ExternalLinks)),
+                ApiEndpoints.MapExternalWorkItemLinks(task.ExternalLinks),
+                task.CardType),
             new StepFeatureBreadcrumb(task.Feature.Id, task.Feature.Name, projectId, task.Feature.Project.Name),
             readiness,
             numberedCriteria.Select(n => new StepAcceptanceCriterionItem(
@@ -1134,6 +1150,7 @@ public static class KanbanMcpTools
         [Description("Optional override reason if creating directly in InProgress under an enforced ReadinessPolicy.")] string? overrideReason = null,
         [Description("Optional System Map Studio view slug linking this task to a diagram view.")] string? systemMapViewSlug = null,
         [Description("Optional System Map Studio node id linking this task to a node on the diagram.")] string? systemMapNodeId = null,
+        [Description("Optional card type, one of the project's cardTypes from get_project_context (e.g. Bug, Task; case-insensitive).")] string? cardType = null,
         CancellationToken cancellationToken = default)
     {
         WorkStatus? parsedStatus = null;
@@ -1157,7 +1174,7 @@ public static class KanbanMcpTools
         try
         {
             var created = await taskService.CreateAsync(
-                new TaskCreate(featureId, name, description, parsedStatus, parsedPriority, assignee, sortOrder, completionOrder, parentTaskId, storyPoints, ExecutiveSummary: executiveSummary, Impact: impact, Plan: plan, OverrideReason: overrideReason, SystemMapViewSlug: systemMapViewSlug, SystemMapNodeId: systemMapNodeId),
+                new TaskCreate(featureId, name, description, parsedStatus, parsedPriority, assignee, sortOrder, completionOrder, parentTaskId, storyPoints, ExecutiveSummary: executiveSummary, Impact: impact, Plan: plan, OverrideReason: overrideReason, SystemMapViewSlug: systemMapViewSlug, SystemMapNodeId: systemMapNodeId, CardType: cardType),
                 string.IsNullOrWhiteSpace(actor) ? DefaultActor : actor.Trim(),
                 cancellationToken);
             return new TaskDetailResult(
@@ -1175,7 +1192,8 @@ public static class KanbanMcpTools
                 created.PlanApprovedBy,
                 created.PlanApprovedAt,
                 created.SystemMapViewSlug,
-                created.SystemMapNodeId);
+                created.SystemMapNodeId,
+                created.CardType);
         }
         catch (FeatureNotFoundException)
         {
@@ -2288,6 +2306,11 @@ public static class KanbanMcpTools
         return parsed;
     }
 
+    private static string? NormalizeCardTypes(string[]? cardTypes) =>
+        CardTypeCatalog.TryNormalizeList(cardTypes ?? [], out var stored, out var error)
+            ? stored
+            : throw new McpException(error);
+
     private static ReadinessPolicy? ParseReadinessPolicy(string? policy)
     {
         if (policy is null) return null;
@@ -2399,10 +2422,10 @@ public static class KanbanMcpTools
 }
 
 // ── Response DTOs (records → serialised to JSON by the MCP SDK) ────────────────────
-public sealed record ProjectSummary(int Id, string Name, string? Description, string? Goals, int FeatureCount, int TaskCount, string? RepositoryName = null, string? RepositoryUrl = null, string? SystemMapStudioUrl = null, string? SystemMapSlug = null, string? SystemMapSourcePath = null, string? Company = null, string? ReadinessPolicy = null, int? OrganizationId = null, string? OrganizationName = null);
-public sealed record ProjectUpdateResult(int Id, string Name, string? Company, string? Description, string? Goals, string? RepositoryName, string? RepositoryUrl, double? TargetVelocityPointsPerDay, bool IncludeWeekendsInForecast, bool ExcludeUsHolidaysInForecast, string Message, string? ReadinessPolicy = null, int? OrganizationId = null, string? OrganizationName = null);
+public sealed record ProjectSummary(int Id, string Name, string? Description, string? Goals, int FeatureCount, int TaskCount, string? RepositoryName = null, string? RepositoryUrl = null, string? SystemMapStudioUrl = null, string? SystemMapSlug = null, string? SystemMapSourcePath = null, string? Company = null, string? ReadinessPolicy = null, int? OrganizationId = null, string? OrganizationName = null, IReadOnlyList<string>? CardTypes = null);
+public sealed record ProjectUpdateResult(int Id, string Name, string? Company, string? Description, string? Goals, string? RepositoryName, string? RepositoryUrl, double? TargetVelocityPointsPerDay, bool IncludeWeekendsInForecast, bool ExcludeUsHolidaysInForecast, string Message, string? ReadinessPolicy = null, int? OrganizationId = null, string? OrganizationName = null, IReadOnlyList<string>? CardTypes = null);
 public sealed record FeatureNode(int Id, int? ParentFeatureId, string Name, string? Description);
-public sealed record TaskNode(int Id, int FeatureId, string Name, string Status, string Priority, string? Assignee, string? ClaimedBy, string? ExecutiveSummary = null, DateTime? ClaimedAt = null);
+public sealed record TaskNode(int Id, int FeatureId, string Name, string Status, string Priority, string? Assignee, string? ClaimedBy, string? ExecutiveSummary = null, DateTime? ClaimedAt = null, string? CardType = null);
 /// <summary>Project records and one memory page; use MemoryNextCursor to retrieve remaining current memory.</summary>
 public sealed record ProjectContext(int Id, string Name, string? Description, string? Goals, string? Readme, IReadOnlyList<FeatureNode> Features, IReadOnlyList<TaskNode> Tasks)
 {
@@ -2417,6 +2440,7 @@ public sealed record ProjectContext(int Id, string Name, string? Description, st
     public string? SystemMapSlug { get; init; }
     public string? SystemMapSourcePath { get; init; }
     public string? ReadinessPolicy { get; init; }
+    public IReadOnlyList<string> CardTypes { get; init; } = [];
     public IReadOnlyList<ProjectDocSummary> Documents { get; init; } = [];
     public IReadOnlyList<ProjectMemoryContext> Memory { get; init; } = [];
     public bool MemoryTruncated { get; init; }
@@ -2428,16 +2452,16 @@ public sealed record ProjectDocDeleteResult(int Id, bool Deleted, string Message
 /// <summary>A complete current memory version with its stable reference and source metadata.</summary>
 public sealed record ProjectMemoryContext(int Id, string Reference, string Type, string Content, string? Source, DateTime ValidFrom);
 public sealed record ChecklistItem(int Id, string Text, bool Completed, string? Code = null, string? PlanReference = null);
-public sealed record TaskDetail(int Id, int FeatureId, string Name, string? Description, string Status, string Priority, string? Assignee, string? ClaimedBy, IReadOnlyList<ChecklistItem> AcceptanceCriteria, IReadOnlyList<ChecklistItem> Subtasks, IReadOnlyList<int> DependsOnTaskIds, IReadOnlyList<TaskCommentDetail>? Comments = null, double? CompletionOrder = null, int? ParentTaskId = null, int? StoryPoints = null, string? ExecutiveSummary = null, DateTime? ClaimedAt = null, string? Impact = null, string? Plan = null, DateTime? PlanUpdatedAt = null, string? PlanApprovedBy = null, DateTime? PlanApprovedAt = null, TaskReadinessResult? Readiness = null, string? SystemMapViewSlug = null, string? SystemMapNodeId = null);
+public sealed record TaskDetail(int Id, int FeatureId, string Name, string? Description, string Status, string Priority, string? Assignee, string? ClaimedBy, IReadOnlyList<ChecklistItem> AcceptanceCriteria, IReadOnlyList<ChecklistItem> Subtasks, IReadOnlyList<int> DependsOnTaskIds, IReadOnlyList<TaskCommentDetail>? Comments = null, double? CompletionOrder = null, int? ParentTaskId = null, int? StoryPoints = null, string? ExecutiveSummary = null, DateTime? ClaimedAt = null, string? Impact = null, string? Plan = null, DateTime? PlanUpdatedAt = null, string? PlanApprovedBy = null, DateTime? PlanApprovedAt = null, TaskReadinessResult? Readiness = null, string? SystemMapViewSlug = null, string? SystemMapNodeId = null, string? CardType = null);
 public sealed record TaskCommentDetail(int Id, string Text, string? Author, string Type, DateTime CreatedAt);
 public sealed record NextTask(int Id, string Name, string Status, string Priority, string? ClaimedBy, string Reason, int? StoryPoints = null, TaskReadinessResult? Readiness = null);
 public sealed record TaskStatusResult(int Id, string Name, string Status, string Message);
-public sealed record TaskDetailResult(int Id, int FeatureId, string Name, string? Description, string Status, string Priority, string? Assignee, double SortOrder, string Message, double? CompletionOrder = null, int? ParentTaskId = null, int? StoryPoints = null, string? ExecutiveSummary = null, string? Impact = null, string? Plan = null, DateTime? PlanUpdatedAt = null, string? PlanApprovedBy = null, DateTime? PlanApprovedAt = null, string? SystemMapViewSlug = null, string? SystemMapNodeId = null);
+public sealed record TaskDetailResult(int Id, int FeatureId, string Name, string? Description, string Status, string Priority, string? Assignee, double SortOrder, string Message, double? CompletionOrder = null, int? ParentTaskId = null, int? StoryPoints = null, string? ExecutiveSummary = null, string? Impact = null, string? Plan = null, DateTime? PlanUpdatedAt = null, string? PlanApprovedBy = null, DateTime? PlanApprovedAt = null, string? SystemMapViewSlug = null, string? SystemMapNodeId = null, string? CardType = null);
 public sealed record TaskDeleteResult(int Id, bool Deleted, string Message);
 public sealed record AcceptanceCriterionResult(int Id, int TaskItemId, string Text, bool Completed, int SortOrder, string Message, string? Code = null, string? PlanReference = null);
 public sealed record PlanApprovalResult(int Id, DateTime? PlanUpdatedAt, string? PlanApprovedBy, DateTime? PlanApprovedAt, TaskReadinessResult? Readiness, string Message);
 public sealed record StepContextResult(StepTaskInfo Task, StepFeatureBreadcrumb Feature, TaskReadinessResult Readiness, IReadOnlyList<StepAcceptanceCriterionItem> AcceptanceCriteria, IReadOnlyList<StepSubtaskNode> Subtasks, IReadOnlyList<StepDependencyItem> Dependencies, int OpenBlockerCount, bool IsBlocked, IReadOnlyList<TaskCommentDetail> RecentComments, IReadOnlyList<StepRequirementItem> RelatedRequirements, IReadOnlyList<StepActivityItem> RecentActivity);
-public sealed record StepTaskInfo(int Id, int FeatureId, string Name, string? ExecutiveSummary, string? Description, string? Impact, string? Plan, DateTime? PlanUpdatedAt, string? PlanApprovedBy, DateTime? PlanApprovedAt, string Status, string Priority, string? Assignee, string? ClaimedBy, DateTime? ClaimedAt, double SortOrder, double? CompletionOrder, int? StoryPoints, DateTime CreatedAt, DateTime UpdatedAt, DateTime? CompletedAt, IReadOnlyList<ExternalWorkItemLinkResponse> ExternalLinks);
+public sealed record StepTaskInfo(int Id, int FeatureId, string Name, string? ExecutiveSummary, string? Description, string? Impact, string? Plan, DateTime? PlanUpdatedAt, string? PlanApprovedBy, DateTime? PlanApprovedAt, string Status, string Priority, string? Assignee, string? ClaimedBy, DateTime? ClaimedAt, double SortOrder, double? CompletionOrder, int? StoryPoints, DateTime CreatedAt, DateTime UpdatedAt, DateTime? CompletedAt, IReadOnlyList<ExternalWorkItemLinkResponse> ExternalLinks, string? CardType = null);
 public sealed record StepFeatureBreadcrumb(int Id, string Name, int ProjectId, string ProjectName);
 public sealed record StepAcceptanceCriterionItem(int Id, string Code, string Text, bool Completed, int SortOrder, string? PlanReference, DateTime CreatedAt, DateTime UpdatedAt);
 public sealed record StepSubtaskNode(int Id, int? ParentSubtaskId, string Text, bool Completed, int SortOrder, DateTime CreatedAt, IReadOnlyList<StepSubtaskNode> Children);

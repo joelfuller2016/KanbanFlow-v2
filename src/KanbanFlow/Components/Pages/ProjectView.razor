@@ -1069,6 +1069,8 @@ else
     InitialFeatureId="editModalTaskFeatureId"
     InitialStatus="editModalStatus"
     InitialPriority="editModalPriority"
+    InitialCardType="@editModalCardType"
+    InitialProjectCardTypes="@editModalProjectCardTypes"
     InitialAssignee="@editModalAssignee"
     InitialCompletionOrder="editModalCompletionOrder"
     InitialStoryPoints="editModalStoryPoints"
@@ -1080,6 +1082,7 @@ else
     IsOpen="addModalOpen"
     ProjectId="Id"
     Features="project?.Features?.ToList()"
+    ProjectCardTypes="@project?.CardTypes"
     DefaultType="@addModalDefaultType"
     DefaultFeatureId="addModalDefaultFeatureId"
     DefaultStatus="addModalDefaultStatus"
@@ -1425,6 +1428,8 @@ else
     private int? editModalTaskFeatureId;
     private int? editModalStatus;
     private int? editModalPriority;
+    private string? editModalCardType;
+    private string? editModalProjectCardTypes;
     private string? editModalAssignee;
     private double? editModalCompletionOrder;
     private int? editModalStoryPoints;
@@ -2330,6 +2335,7 @@ else
         editModalReadme = project.Readme;
         editModalOrganizationId = project.OrganizationId;
         editModalReadinessPolicy = project.ReadinessPolicy;
+        editModalProjectCardTypes = project.CardTypes;
         editModalRepositoryName = project.RepositoryName;
         editModalRepositoryUrl = project.RepositoryUrl;
         editModalSystemMapStudioUrl = project.SystemMapStudioUrl;
@@ -2424,6 +2430,8 @@ else
         editModalTaskFeatureId = task.FeatureId;
         editModalStatus = (int)task.Status;
         editModalPriority = (int)task.Priority;
+        editModalCardType = task.CardType;
+        editModalProjectCardTypes = project?.CardTypes;
         editModalAssignee = task.Assignee;
         editModalCompletionOrder = task.CompletionOrder;
         editModalStoryPoints = task.StoryPoints;

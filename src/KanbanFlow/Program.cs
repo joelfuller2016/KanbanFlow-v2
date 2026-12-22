@@ -272,6 +272,7 @@ using (var scope = app.Services.CreateScope())
     SchemaPatcher.EnsureCalendarScheduleSchema(db);
     SchemaPatcher.EnsureTaskExecutiveSummaryColumn(db);
     SchemaPatcher.EnsureTaskSystemMapColumns(db);
+    SchemaPatcher.EnsureCardTypeColumns(db);
     SchemaPatcher.EnsureReadinessSchema(db);
     IdeaWorkspaceSchema.EnsureTables(db);
     MailSchema.EnsureTables(db);

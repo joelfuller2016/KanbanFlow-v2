@@ -150,6 +150,7 @@ public sealed class TaskSortOrderSqliteCompatibilityTests
             StoryPoints INTEGER NULL,
             SystemMapViewSlug TEXT NULL,
             SystemMapNodeId TEXT NULL,
+            CardType TEXT NULL,
             CreatedAt TEXT NOT NULL,
             UpdatedAt TEXT NOT NULL,
             CompletedAt TEXT NULL

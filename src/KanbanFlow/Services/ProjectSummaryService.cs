@@ -103,6 +103,9 @@ public sealed record ProjectListSummary
     /// <summary>Definition-of-Ready policy configured on the project.</summary>
     public ReadinessPolicy ReadinessPolicy { get; init; }
 
+    /// <summary>The card types the project offers, in dropdown order.</summary>
+    public IReadOnlyList<string> CardTypes { get; init; } = [];
+
     /// <summary>The organization the project belongs to (KF-44), or null.</summary>
     public int? OrganizationId { get; init; }
 
@@ -183,6 +186,7 @@ public static class ProjectSummaryService
                 p.IncludeWeekendsInForecast,
                 p.ExcludeUsHolidaysInForecast,
                 p.ReadinessPolicy,
+                p.CardTypes,
                 p.CreatedAt,
                 p.UpdatedAt,
                 FeatureCount = p.Features.Count,
@@ -359,6 +363,7 @@ public static class ProjectSummaryService
                 IncludeWeekendsInForecast = p.IncludeWeekendsInForecast,
                 ExcludeUsHolidaysInForecast = p.ExcludeUsHolidaysInForecast,
                 ReadinessPolicy = p.ReadinessPolicy,
+                CardTypes = CardTypeCatalog.Resolve(p.CardTypes),
                 OrganizationId = p.OrganizationId,
                 OrganizationName = p.OrganizationName
             });

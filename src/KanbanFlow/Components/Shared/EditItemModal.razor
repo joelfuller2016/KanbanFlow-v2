@@ -134,6 +134,20 @@
                         </div>
                     </div>
 
+                    <div class="mb-3">
+                        <label class="form-label small text-muted mb-1" for="edit-project-card-types">Card types (one per line)</label>
+                        <textarea id="edit-project-card-types"
+                                  class="form-control form-control-sm"
+                                  rows="4"
+                                  data-testid="edit-project-card-types"
+                                  aria-describedby="edit-project-card-types-help"
+                                  @bind="editProjectCardTypes"></textarea>
+                        <div id="edit-project-card-types-help" class="form-text small">
+                            The choices in the Card type dropdown, in this order. Clear the box to go back to
+                            @string.Join(", ", CardTypeCatalog.Defaults). Cards keep a type you remove here until you change it.
+                        </div>
+                    </div>
+
                     <div class="row g-2 mb-3">
                         <div class="col-12 col-md-5">
                             <label class="form-label small text-muted mb-1" for="edit-project-repo-name">Repository</label>
@@ -416,8 +430,19 @@
                         </select>
                     </div>
 
-                    <div class="row mb-3">
-                        <div class="col-6">
+                    <div class="row g-2 mb-3">
+                        <div class="col-12 col-sm-4">
+                            <label class="form-label small text-muted mb-1" for="edit-item-card-type">Card type</label>
+                            <select id="edit-item-card-type" class="form-select form-select-sm"
+                                    data-testid="edit-item-card-type" @bind="editCardType">
+                                <option value="">No type</option>
+                                @foreach (var cardType in CardTypeCatalog.OptionsFor(InitialProjectCardTypes, InitialCardType))
+                                {
+                                    <option value="@cardType">@cardType</option>
+                                }
+                            </select>
+                        </div>
+                        <div class="col-6 col-sm-4">
                             <label class="form-label small text-muted mb-1" for="edit-item-status">Status</label>
                             <select id="edit-item-status" class="form-select form-select-sm" @bind="editStatus">
                                 @foreach (var status in Enum.GetValues<WorkStatus>())
@@ -426,7 +451,7 @@
                                 }
                             </select>
                         </div>
-                        <div class="col-6">
+                        <div class="col-6 col-sm-4">
                             <label class="form-label small text-muted mb-1" for="edit-item-priority">Priority</label>
                             <select id="edit-item-priority" class="form-select form-select-sm" @bind="editPriority">
                                 @foreach (var priority in Enum.GetValues<TaskPriority>())
@@ -644,6 +669,9 @@
     [Parameter] public int? InitialFeatureId { get; set; }
     [Parameter] public int? InitialStatus { get; set; }
     [Parameter] public int? InitialPriority { get; set; }
+    [Parameter] public string? InitialCardType { get; set; }
+    /// <summary>The project's stored card type list (<c>Project.CardTypes</c>); null means the defaults.</summary>
+    [Parameter] public string? InitialProjectCardTypes { get; set; }
     [Parameter] public string? InitialAssignee { get; set; }
     [Parameter] public double? InitialCompletionOrder { get; set; }
     [Parameter] public int? InitialStoryPoints { get; set; }
@@ -692,6 +720,8 @@
     private int editFeatureId;
     private int editStatus;
     private int editPriority;
+    private string editCardType = string.Empty;
+    private string? editProjectCardTypes;
     private string? editAssignee;
     private string? editCompletionOrder;
     private string? editStoryPointsInput;
@@ -755,6 +785,8 @@
             editFeatureId = InitialFeatureId ?? 0;
             editStatus = InitialStatus ?? 0;
             editPriority = InitialPriority ?? 0;
+            editCardType = InitialCardType ?? string.Empty;
+            editProjectCardTypes = CardTypeCatalog.ToText(InitialProjectCardTypes);
             editAssignee = InitialAssignee;
             editCompletionOrder = InitialCompletionOrder?.ToString("G", CultureInfo.InvariantCulture);
             editStoryPointsInput = InitialStoryPoints?.ToString(CultureInfo.InvariantCulture);
@@ -966,6 +998,11 @@
                         errorMessage = organizationErr;
                         return;
                     }
+                    if (!CardTypeCatalog.TryNormalizeList(CardTypeCatalog.SplitLines(editProjectCardTypes), out var normalizedCardTypes, out var cardTypesErr))
+                    {
+                        errorMessage = cardTypesErr;
+                        return;
+                    }
                     if (!ProjectRepositoryHelper.TryNormalizeName(editRepositoryName, out var normalizedRepoName, out var repoNameErr))
                     {
                         errorMessage = repoNameErr;
@@ -1001,6 +1038,7 @@
                     project.Readme = string.IsNullOrWhiteSpace(editReadme) ? null : editReadme.Trim();
                     OrganizationService.Apply(project, organizationTarget);
                     project.ReadinessPolicy = editReadinessPolicy;
+                    project.CardTypes = normalizedCardTypes;
                     project.RepositoryName = normalizedRepoName;
                     project.RepositoryUrl = normalizedRepoUrl;
                     project.SystemMapStudioUrl = normalizedStudioUrl;
@@ -1092,7 +1130,8 @@
                         Impact: trimmedImpact,
                         ClearImpact: clearImpact,
                         Plan: nextPlan,
-                        ClearPlan: clearPlan), actor: "User");
+                        ClearPlan: clearPlan,
+                        CardType: editCardType), actor: "User");
                     // Feature moves are a separate audit concern (TaskFeatureChanged) with a
                     // cross-project guard; no-op when the feature is unchanged.
                     await TaskService.ReassignToFeatureAsync(EditTaskId.Value, editFeatureId, actor: "User");
