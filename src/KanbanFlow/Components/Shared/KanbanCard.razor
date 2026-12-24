@@ -167,10 +167,10 @@
     private bool IsClaimStale => !string.IsNullOrWhiteSpace(Task.ClaimedBy)
         && ClaimPolicy.IsStale(Task.ClaimedBy, Task.ClaimedAt, DateTime.UtcNow, ClaimTtl);
     private IReadOnlyList<TaskDependency> IncompleteBlockers => Task.Dependencies
-        .Where(d => d.DependsOnTaskItem is not null && d.DependsOnTaskItem.Status != WorkStatus.Done)
+        .Where(d => d.DependsOnTaskItem?.Status != WorkStatus.Done)
         .ToList();
     private bool HasIncompleteBlockers => IncompleteBlockers.Count > 0;
-    private bool ShowReadinessPill => ProjectReadinessPolicy != ReadinessPolicy.Off
+    private bool ShowReadinessPill => !HasIncompleteBlockers && ProjectReadinessPolicy != ReadinessPolicy.Off
         && Readiness is not null
         && Task.Status is WorkStatus.Backlog or WorkStatus.Todo;
 

@@ -49,6 +49,20 @@ public sealed record NumberedAcceptanceCriterion(
 /// </summary>
 public static class TaskReadinessEvaluator
 {
+    private static readonly ReadinessCheckResult UnfinishedDependency = new(
+        "dependencies", "Dependencies", false, false, "Complete the dependency blockers before starting this task.");
+
+    // Context endpoints read the edges separately from the task graph.
+    internal static TaskReadinessResult? WithBlockers(TaskReadinessResult? result, bool blocked) =>
+        !blocked || result is null || result.Missing.Contains(UnfinishedDependency.Key) ? result
+        : result with
+        {
+            IsReady = false,
+            UnmetCount = result.UnmetCount + 1,
+            Missing = [.. result.Missing, UnfinishedDependency.Key],
+            Checks = [.. result.Checks, UnfinishedDependency]
+        };
+
     private static readonly Regex CriterionTokenRegex = new(
         @"\bAC-(\d+)\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
@@ -393,6 +407,10 @@ public static class TaskReadinessEvaluator
 
             checks.Add(new("plan_approval", "Plan Approval", isApproved, approvalInherited, approvalDetail));
         }
+
+        // A blocker in Review still holds up work. Treat unresolved targets as unfinished.
+        if (task.Dependencies.Any(d => d.DependsOnTaskItem?.Status != WorkStatus.Done))
+            checks.Add(UnfinishedDependency);
 
         var missing = checks.Where(c => !c.Passed).Select(c => c.Key).ToList();
         var isReady = missing.Count == 0;

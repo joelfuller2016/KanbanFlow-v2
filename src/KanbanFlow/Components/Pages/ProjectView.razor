@@ -9,7 +9,6 @@
 @inject ITaskService TaskSvc
 @inject ClaimTtlSetting ClaimTtlSetting
 @inject IProjectSyncService ProjectSync
-@inject IHttpClientFactory HttpClientFactory
 @inject IConfiguration Configuration
 @implements IAsyncDisposable
 
@@ -455,6 +454,10 @@ else
                                             }
                                         </div>
                                     }
+                                    else if (aiPanelTitle == "Next Tasks")
+                                    {
+                                        <p class="text-muted mb-0 small">No unclaimed To Do tasks meet readiness and dependency checks.</p>
+                                    }
                                     else if (aiActiveWork is not null)
                                     {
                                         <div class="d-flex flex-column gap-2" data-testid="ai-active-work-panel">
@@ -483,10 +486,23 @@ else
                                                         <div class="list-group-item p-2" data-testid="ai-active-worker-card">
                                                             <div class="d-flex flex-wrap align-items-center gap-1 small">
                                                                 <strong>@worker.Worker</strong>
-                                                                <span class="badge board-card-claimed-active">@worker.ActiveClaimCount active</span>
+                                                                <span class="badge board-card-claimed-active">@worker.ActiveClaimCount active claims</span>
                                                                 <span class="badge text-bg-light border text-secondary">@worker.InProgressCount InProgress</span>
                                                                 <span class="badge text-bg-light border text-secondary">@worker.AssignedOpenCount assigned open</span>
                                                             </div>
+                                                            @if (worker.AssignedTasks.Any(t => !worker.ActiveTasks.Any(active => active.Id == t.Id)))
+                                                            {
+                                                                <details class="mt-1 small">
+                                                                    <summary>Other assigned tasks</summary>
+                                                                    @foreach (var item in worker.AssignedTasks.Where(t => !worker.ActiveTasks.Any(active => active.Id == t.Id)))
+                                                                    {
+                                                                        <button type="button" class="btn btn-link btn-sm d-block p-0 text-start"
+                                                                                @onclick="() => OpenTaskById(item.Id)">
+                                                                            @(item.IsBlocked ? "Blocked" : item.Status) · @item.Name
+                                                                        </button>
+                                                                    }
+                                                                </details>
+                                                            }
                                                             @if (worker.ActiveTasks.Count > 0)
                                                             {
                                                                 <div class="mt-1 d-flex flex-column gap-1">
@@ -1371,6 +1387,12 @@ else
         {
             selectedTask = allTasks.FirstOrDefault(t => t.Id == taskId);
         }
+        if (aiPanelOpen && !aiLoading)
+        {
+            if (aiPanelTitle == "Next Tasks") await ShowNextTasksAsync();
+            else if (aiPanelTitle == "Active Work") await ShowActiveWorkAsync();
+            else if (aiPanelTitle == "Project Context") await ShowProjectContextAsync();
+        }
     }
 
     private async Task OnTaskDeleted(int taskId)
@@ -1725,26 +1747,51 @@ else
 
     private static string ToAriaExpanded(bool expanded) => expanded ? "true" : "false";
 
-    private async Task ShowProjectContextAsync()
-    {
-        await LoadAiPanelAsync("Project Context",
-            (client, projectId, ct) => client.GetFromJsonAsync<AiProjectContext>(Nav.ToAbsoluteUri($"/api/projects/{projectId}/context"), ct),
-            context => aiContext = context);
-    }
+    // The Blazor circuit already has project access. Re-entering the public host here
+    // sends an unauthenticated server request to the sign-in page instead of the API.
+    private Task ShowProjectContextAsync() =>
+        LoadAiPanelAsync("Project Context", async (projectId, ct) =>
+        {
+            await using var db = await DbFactory.CreateDbContextAsync(ct);
+            var current = await ProjectWorkQueries.Context(db, projectId).SingleAsync(ct);
+            var tasks = current.Features.OrderBy(f => f.SortOrder).ThenBy(f => f.Id)
+                .SelectMany(f => f.Tasks.OrderBy(TaskOrdering.EffectiveRank).ThenBy(t => t.SortOrder).ThenBy(t => t.Id))
+                .Select(t => new AiContextTask
+                {
+                    Name = t.Name, Status = t.Status.ToString(), Priority = t.Priority.ToString(), ClaimedBy = t.ClaimedBy
+                }).ToList();
+            return new AiProjectContext
+            {
+                Project = new AiProject { Name = current.Name, Description = current.Description },
+                Summary = new AiContextSummary
+                {
+                    FeatureCount = current.Features.Count, TaskCount = tasks.Count,
+                    RequirementCount = current.Requirements.Count
+                },
+                Tasks = tasks
+            };
+        }, context => aiContext = context);
 
-    private async Task ShowNextTasksAsync()
-    {
-        await LoadAiPanelAsync("Next Tasks",
-            (client, projectId, ct) => client.GetFromJsonAsync<AiNextTasksResponse>(Nav.ToAbsoluteUri($"/api/projects/{projectId}/next-tasks"), ct),
-            response => aiNextTasks = response?.Recommendations ?? []);
-    }
+    private Task ShowNextTasksAsync() =>
+        LoadAiPanelAsync("Next Tasks", async (projectId, ct) =>
+        {
+            await using var db = await DbFactory.CreateDbContextAsync(ct);
+            var policy = await db.Projects.AsNoTracking().Where(p => p.Id == projectId)
+                .Select(p => p.ReadinessPolicy).SingleAsync(ct);
+            var (tasks, dependencies) = await ProjectWorkQueries.LoadTasksAsync(db, projectId, ct);
+            return ProjectWorkQueries.Rank(policy, tasks, dependencies, ClaimTtlSetting.Value, ready: true, availableOnly: true)
+                .Select((item, index) => new AiTaskRecommendation
+                {
+                    Rank = index + 1, Name = item.Task.Name, FeatureName = item.Task.Feature.Name,
+                    Status = item.Task.Status.ToString(), Priority = item.Task.Priority.ToString(), Reason = item.Reason
+                }).ToList();
+        }, recommendations => aiNextTasks = recommendations);
 
-    private async Task ShowActiveWorkAsync()
-    {
-        await LoadAiPanelAsync("Active Work",
-            (client, projectId, ct) => client.GetFromJsonAsync<ActiveWorkSnapshot>(Nav.ToAbsoluteUri($"/api/projects/{projectId}/active-work"), ct),
+    private Task ShowActiveWorkAsync() =>
+        LoadAiPanelAsync("Active Work",
+            (projectId, ct) => new TaskQueryService(DbFactory, ClaimTtlSetting)
+                .GetActiveWorkAsync(new ActiveWorkFilter(ProjectId: projectId), ct),
             snapshot => aiActiveWork = snapshot);
-    }
 
     private void DismissMoveError()
     {
@@ -1768,7 +1815,7 @@ else
         }
     }
 
-    private async Task LoadAiPanelAsync<T>(string title, Func<HttpClient, int, CancellationToken, Task<T>> load, Action<T> apply)
+    private async Task LoadAiPanelAsync<T>(string title, Func<int, CancellationToken, Task<T>> load, Action<T> apply)
     {
         if (_cts.IsCancellationRequested) return;
         CancelAiLoad();
@@ -1789,12 +1836,7 @@ else
 
         try
         {
-            // Pooled client via IHttpClientFactory — avoids the socket-exhaustion of
-            // newing an HttpClient per click (#158). Callers pass absolute URIs, so no
-            // BaseAddress is needed. Disposing the wrapper is safe; the pooled handler
-            // is owned by the factory and survives.
-            using var client = HttpClientFactory.CreateClient();
-            var result = await load(client, projectId, ct);
+            var result = await load(projectId, ct);
             if (IsCurrent()) apply(result);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -2860,11 +2902,6 @@ else
         public string Status { get; set; } = string.Empty;
         public string Priority { get; set; } = string.Empty;
         public string? ClaimedBy { get; set; }
-    }
-
-    private sealed class AiNextTasksResponse
-    {
-        public List<AiTaskRecommendation> Recommendations { get; set; } = [];
     }
 
     private sealed class AiTaskRecommendation

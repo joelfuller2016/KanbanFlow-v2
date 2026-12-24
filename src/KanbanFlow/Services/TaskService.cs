@@ -150,6 +150,14 @@ public sealed class TaskService(
         if (newStatus != WorkStatus.InProgress || oldStatus == WorkStatus.InProgress)
             return (null, false);
 
+        // This is a hard ordering constraint, independent of advisory plan checks.
+        // Read persisted blockers inside the same write lock as the status change.
+        if (task.Id > 0 && await db.TaskDependencies.AsNoTracking().AnyAsync(
+            edge => edge.TaskItemId == task.Id && !db.Tasks.Any(blocker =>
+                blocker.Id == edge.DependsOnTaskItemId && blocker.Feature.ProjectId == projectId
+                && blocker.Status == WorkStatus.Done), ct))
+            throw new ValidationException("Complete the dependency blockers before starting this task.");
+
         var policy = await db.Projects
             .AsNoTracking()
             .Where(p => p.Id == projectId)

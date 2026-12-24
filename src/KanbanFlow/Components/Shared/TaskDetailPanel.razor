@@ -693,6 +693,25 @@
                                     }
                                 </div>
                             }
+                            @if (Task.Status != WorkStatus.Done && AllProjectTasks is { Count: > 1 })
+                            {
+                                <label class="form-label small mt-2 mb-1" for="task-blocker">Depends on</label>
+                                <div class="input-group input-group-sm">
+                                    <select class="form-select" id="task-blocker" @bind="selectedBlockerId" disabled="@addingBlocker">
+                                        <option value="0">Choose a project task</option>
+                                        @foreach (var candidate in AllProjectTasks.Where(t => t.Id != Task.Id && !Task.Dependencies.Any(d => d.DependsOnTaskItemId == t.Id)).OrderBy(t => t.Id))
+                                        {
+                                            <option value="@candidate.Id">#@candidate.Id · @candidate.Name (@GetStatusDisplayName(candidate.Status))</option>
+                                        }
+                                    </select>
+                                    <button type="button" class="btn btn-outline-primary" disabled="@(selectedBlockerId <= 0 || addingBlocker)"
+                                            @onclick="AddBlockerAsync">Add dependency</button>
+                                </div>
+                            }
+                            @if (blockerError is not null)
+                            {
+                                <div class="small text-danger mt-1" role="alert">@blockerError</div>
+                            }
                         </section>
                     </div>
                 }
@@ -1612,7 +1631,11 @@
         var taskChanged = taskId != loadedCommentsTaskId;
 
         if (freshOpen || taskChanged || !IsOpen)
+        {
+            selectedBlockerId = 0;
+            blockerError = null;
             CloseFileViewer();
+        }
 
         if (freshOpen || taskChanged)
         {
@@ -2178,8 +2201,9 @@
         }
     }
 
-    private static string GetReadinessOverallLabel(TaskReadinessResult readiness)
+    private string GetReadinessOverallLabel(TaskReadinessResult readiness)
     {
+        if (HasIncompleteBlockers) return "Blocked by dependencies";
         var coreChecks = readiness.Checks.Where(c => c.Key != "plan_approval").ToList();
         var metCore = coreChecks.Count(c => c.Passed);
         if (readiness.Policy == ReadinessPolicy.Off)
@@ -2191,8 +2215,9 @@
         return $"Not Ready ({readiness.Checks.Count - readiness.UnmetCount}/{readiness.Checks.Count})";
     }
 
-    private static string GetReadinessOverallClass(TaskReadinessResult readiness)
+    private string GetReadinessOverallClass(TaskReadinessResult readiness)
     {
+        if (HasIncompleteBlockers) return "is-blocked";
         if (readiness.Policy == ReadinessPolicy.Off)
             return "is-off";
         if (readiness.IsReady)
@@ -2207,7 +2232,7 @@
     private async Task OnReadinessPillClickAsync(string key)
     {
         _pendingFocusTarget = key;
-        if (key == "effort")
+        if (key is "effort" or "dependencies")
             await ExpandDetailsAsync();
         else if (key == "acceptance_criteria")
             criteriaExpanded = true;
@@ -2286,10 +2311,16 @@
             // component-event exception and can tear down the Blazor Server circuit.
             if (Task is null || Task.Id != requestedTaskId)
                 return;
+            statusSelectToken++;
             if (_dorBlocked is not null)
                 _dorValidationError = ex.Message;
-            else
+            else if (_dodBlocked is not null)
                 _dodValidationError = ex.Message;
+            else
+            {
+                detailsExpanded = true;
+                blockerError = ex.Message;
+            }
         }
         catch (TaskNotFoundException)
         {
@@ -4688,6 +4719,46 @@
 
     // ── Helpers ──
 
+    private int selectedBlockerId;
+    private bool addingBlocker;
+    private string? blockerError;
+
+    private async Task AddBlockerAsync()
+    {
+        var current = Task;
+        if (addingBlocker || current is null || current.Status == WorkStatus.Done
+            || selectedBlockerId <= 0 || current.Id == selectedBlockerId
+            || AllProjectTasks?.Any(t => t.Id == selectedBlockerId) != true)
+            return;
+
+        addingBlocker = true;
+        blockerError = null;
+        try
+        {
+            // The canonical writer checks project membership, duplicates and cycles in its transaction.
+            await new TaskDependencyService(DbFactory).CreateAsync(
+                new TaskDependencyCreate(current.Id, selectedBlockerId, TaskDependencyType.DependsOn));
+            if (Task?.Id != current.Id) return;
+            selectedBlockerId = 0;
+            await OnTaskUpdated.InvokeAsync();
+        }
+        catch (TaskDependencyAlreadyExistsException)
+        {
+            if (Task?.Id != current.Id) return;
+            selectedBlockerId = 0;
+            await OnTaskUpdated.InvokeAsync();
+        }
+        catch (ValidationException ex)
+        {
+            if (Task?.Id == current.Id) blockerError = ex.Message;
+        }
+        catch (Exception)
+        {
+            if (Task?.Id == current.Id) blockerError = "Could not confirm this dependency. Reload the task and check its blockers.";
+        }
+        finally { addingBlocker = false; }
+    }
+
     private IReadOnlyList<TaskDependency> OrderedDependencies => Task?.Dependencies
         .OrderBy(d => d.DependsOnTaskItem?.Status == WorkStatus.Done)
         .ThenBy(d => d.DependsOnTaskItem?.Name ?? string.Empty)
@@ -4695,10 +4766,10 @@
         .ToList() ?? [];
 
     private bool HasIncompleteBlockers => Task?.Dependencies
-        .Any(d => d.DependsOnTaskItem is not null && d.DependsOnTaskItem.Status != WorkStatus.Done) == true;
+        .Any(d => d.DependsOnTaskItem?.Status != WorkStatus.Done) == true;
 
     private int IncompleteBlockerCount => Task?.Dependencies
-        .Count(d => d.DependsOnTaskItem is not null && d.DependsOnTaskItem.Status != WorkStatus.Done) ?? 0;
+        .Count(d => d.DependsOnTaskItem?.Status != WorkStatus.Done) ?? 0;
 
     private string? CurrentFeatureName => Task?.Feature?.Name
         ?? Features?.FirstOrDefault(f => f.Id == Task?.FeatureId)?.Name;
