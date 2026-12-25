@@ -1,5 +1,48 @@
 import assert from "node:assert/strict";
 
+export async function verifyProjectRail(page) {
+  const rail = page.getByTestId("project-left-rail");
+  const visible = rail.locator("button:visible");
+  const checkButtons = async () => {
+    assert.equal(await visible.count(), 10, "Outline, Menu and all eight views must be visible");
+    const covered = await visible.evaluateAll(buttons => buttons.filter(button => {
+      const { x, y, width, height } = button.getBoundingClientRect();
+      return x < 0 || y < 0 || x + width > innerWidth || y + height > innerHeight ||
+        !button.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+    }).map(button => button.dataset.testid));
+    assert.deepEqual(covered, [], "No project button should be clipped or covered");
+  };
+  const savedViewport = page.viewportSize();
+  try {
+    for (const [width, height] of [[320, 568], [390, 844], [844, 390], [991, 720], [992, 720], [1440, 900]]) {
+      await page.setViewportSize({ width, height });
+      await checkButtons();
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
+    const outline = page.getByTestId("project-outline");
+    const menu = page.getByTestId("project-header-menu");
+    await page.getByTestId("toggle-project-outline-button").click();
+    await outline.waitFor({ state: "visible" });
+    await checkButtons();
+    await page.getByTestId("mobile-toggle-project-header-menu-button").click();
+    await outline.waitFor({ state: "hidden" });
+    await menu.waitFor({ state: "visible" });
+    await checkButtons();
+    await page.getByTestId("rail-team-map-tab").click();
+    await menu.waitFor({ state: "hidden" });
+    await page.getByTestId("team-map").waitFor();
+    await checkButtons();
+    await page.getByTestId("toggle-project-outline-button").click();
+    await outline.waitFor({ state: "visible" });
+    await page.getByTestId("rail-team-map-tab").click();
+    await outline.waitFor({ state: "hidden" });
+    await page.getByTestId("rail-board-tab").click();
+    await page.getByTestId("kanban-board").waitFor();
+  } finally {
+    if (savedViewport) await page.setViewportSize(savedViewport);
+  }
+}
+
 export async function verifyWorkspaceFeatures(page, api, clickUntil) {
   const stamp = Date.now();
   const origin = new URL(page.url()).origin;
@@ -90,6 +133,8 @@ export async function verifyWorkspaceFeatures(page, api, clickUntil) {
     await page.waitForFunction(() => document.querySelector('[data-testid="toggle-project-outline-rail"]')?.getAttribute("aria-expanded") === "false");
     await outlineToggle.click();
     await page.waitForFunction(() => document.querySelector('[data-testid="toggle-project-outline-rail"]')?.getAttribute("aria-expanded") === "true");
+
+    await verifyProjectRail(page);
 
     // Sticky collapsible outline toggles (Phases / Tasks / Steps) & order mode
     await page.getByTestId(`outline-task-${critTask.id}`).waitFor({ state: "visible" });
