@@ -882,4 +882,4 @@ if (invokedDirectly) {
 
 // Exported for `backlog-sync.test.mjs`, which pins this file's tier to the shared priority model
 // so the two can never silently diverge again (#364).
-export { tierOfIssue, milestoneOf, signalRank, tierIdForMilestone, MILESTONES };
+export { tierOfIssue, milestoneOf, signalRank, tierIdForMilestone, MILESTONES, buildModel, renderBody };
