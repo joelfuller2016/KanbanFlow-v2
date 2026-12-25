@@ -2,41 +2,157 @@ import assert from "node:assert/strict";
 
 export async function verifyProjectRail(page) {
   const rail = page.getByTestId("project-left-rail");
-  const visible = rail.locator("button:visible");
-  const checkButtons = async () => {
-    assert.equal(await visible.count(), 10, "Outline, Menu and all eight views must be visible");
-    const covered = await visible.evaluateAll(buttons => buttons.filter(button => {
-      const { x, y, width, height } = button.getBoundingClientRect();
-      return x < 0 || y < 0 || x + width > innerWidth || y + height > innerHeight ||
-        !button.contains(document.elementFromPoint(x + width / 2, y + height / 2));
-    }).map(button => button.dataset.testid));
-    assert.deepEqual(covered, [], "No project button should be clipped or covered");
-  };
+  const named = name => rail.getByRole("button", { name, exact: true });
+  const outline = named(/^(Show|Hide) project outline$/);
+  const menu = named(/^(Show|Hide) workspace menu and filters$/);
+  // Start away from Board so every activation must change the rendered view.
+  const views = [
+    ["Team Map", "team-map"],
+    ["Timeline and velocity", "project-timeline-view"],
+    ["Project schedule calendar", "project-calendar-view"],
+    [/^(?:Documentation|Docs) \(\d+\)$/, "project-docs-wiki"],
+    [/^(?:Communication|Comms \(Communication\))$/, "comms-view"],
+    ["Files", "files-view"],
+    ["System Map", "project-system-map-view"],
+    ["Board view", "kanban-board"],
+  ];
+
+  async function checkButtons() {
+    const { width, height } = page.viewportSize();
+    const size = `${width}×${height}`;
+    const buttons = await rail.locator("button:visible").evaluateAll(elements => elements.map(button => {
+      const { x, y, width, height, right, bottom } = button.getBoundingClientRect();
+      const bounds = button.closest("aside").getBoundingClientRect();
+      return {
+        id: button.dataset.testid, x, width, height,
+        inside: x >= Math.max(0, bounds.left) && y >= Math.max(0, bounds.top) &&
+          right <= Math.min(innerWidth, bounds.right) && bottom <= Math.min(innerHeight, bounds.bottom),
+        // Probe one pixel inside the middle of each edge. The center alone
+        // misses partial overlap, and the rounded corners are outside the target.
+        hit: [[x + width / 2, y + height / 2], [x + 1, y + height / 2],
+          [right - 1, y + height / 2], [x + width / 2, y + 1], [x + width / 2, bottom - 1]]
+          .every(([px, py]) => button.contains(document.elementFromPoint(px, py))),
+      };
+    }));
+    assert.equal(buttons.length, 10, `${size} expected two panel toggles and eight views`);
+    for (const button of buttons) {
+      const target = `${size} ${button.id}`;
+      assert.ok(button.width >= 44 && button.height >= 44, `${target} smaller than 44×44`);
+      assert.ok(button.inside && button.hit, `${target} clipped or covered`);
+    }
+    assert.equal(new Set(buttons.map(b => b.x)).size, height <= 560 ? 2 : 1, `${size} rail columns`);
+    for (const control of [outline, menu, ...views.map(([name]) => named(name))]) {
+      assert.ok(await control.isVisible(), `${size} missing ${control}`);
+    }
+  }
+
+  async function checkPanels(outlineOpen, menuOpen) {
+    await page.getByTestId("project-outline").waitFor({ state: outlineOpen ? "visible" : "hidden" });
+    await page.getByTestId("project-header-menu").waitFor({ state: menuOpen ? "visible" : "hidden" });
+    assert.equal(await outline.getAttribute("aria-expanded"), String(outlineOpen));
+    assert.equal(await menu.getAttribute("aria-expanded"), String(menuOpen));
+    await checkButtons();
+  }
+
+  async function reload() {
+    await page.reload();
+    await page.locator('.project-shell[data-sidebar-hydrated="true"]').waitFor();
+  }
+
+  async function keyboard(button) {
+    await button.focus();
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Tab");
+    assert.ok(await button.evaluate(el => el === document.activeElement), `Cannot tab to ${button}`);
+    await page.keyboard.press("Enter");
+  }
+
+  async function visitViews(activate) {
+    for (const [name, destination] of views) {
+      const button = named(name);
+      await activate(button);
+      await page.getByTestId(destination).waitFor({ state: "visible" });
+      assert.equal(await button.getAttribute("aria-pressed"), "true", `Expected ${name}`);
+      assert.equal(await rail.locator('[aria-pressed="true"]').count(), 1);
+    }
+  }
+
   const savedViewport = page.viewportSize();
   try {
     for (const [width, height] of [[320, 568], [390, 844], [844, 390], [991, 720], [992, 720], [1440, 900]]) {
       await page.setViewportSize({ width, height });
       await checkButtons();
     }
+
+    // Save the opposite of the desktop defaults. Mobile drawers must neither
+    // inherit nor overwrite these preferences, including across a reload.
+    for (const width of [992, 991]) {
+      const desktop = width === 992;
+      await page.setViewportSize({ width, height: 561 });
+      await checkPanels(desktop, false);
+      if (!desktop) {
+        await outline.click();
+        await checkPanels(true, false);
+      }
+      await page.setViewportSize({ width, height: 560 });
+      await checkPanels(true, false);
+      if (desktop) {
+        await outline.click();
+        await checkPanels(false, false);
+      }
+      await menu.click();
+      await checkPanels(false, true);
+      await page.setViewportSize({ width, height: 561 });
+      await checkPanels(false, true);
+      await reload();
+      await checkPanels(false, desktop);
+      await visitViews(button => button.click());
+
+      await page.setViewportSize({ width, height: 560 });
+      await checkPanels(false, desktop);
+      if (desktop) {
+        await keyboard(menu);
+        await checkPanels(false, false);
+      }
+      await keyboard(outline);
+      await checkPanels(true, false);
+      if (desktop) {
+        await keyboard(outline);
+        await checkPanels(false, false);
+      }
+      await keyboard(menu);
+      await checkPanels(false, true);
+      await visitViews(keyboard);
+      await checkPanels(false, desktop);
+    }
+
+    // Cross to desktop with the opposite drawers showing. The saved menu
+    // must win both immediately and when a new circuit hydrates after reload.
+    await outline.click();
+    await checkPanels(true, false);
+    await page.setViewportSize({ width: 992, height: 561 });
+    await checkPanels(false, true);
+    await reload();
+    await checkPanels(false, true);
+    await menu.click();
+    await checkPanels(false, false);
+    await outline.click();
+    await checkPanels(true, false);
+
+    // Selecting an already-active mobile view must also close the drawer.
     await page.setViewportSize({ width: 390, height: 844 });
-    const outline = page.getByTestId("project-outline");
-    const menu = page.getByTestId("project-header-menu");
-    await page.getByTestId("toggle-project-outline-button").click();
-    await outline.waitFor({ state: "visible" });
-    await checkButtons();
-    await page.getByTestId("mobile-toggle-project-header-menu-button").click();
-    await outline.waitFor({ state: "hidden" });
-    await menu.waitFor({ state: "visible" });
-    await checkButtons();
-    await page.getByTestId("rail-team-map-tab").click();
-    await menu.waitFor({ state: "hidden" });
+    await outline.click();
+    await checkPanels(true, false);
+    await menu.click();
+    await checkPanels(false, true);
+    await named("Team Map").click();
     await page.getByTestId("team-map").waitFor();
-    await checkButtons();
-    await page.getByTestId("toggle-project-outline-button").click();
-    await outline.waitFor({ state: "visible" });
-    await page.getByTestId("rail-team-map-tab").click();
-    await outline.waitFor({ state: "hidden" });
-    await page.getByTestId("rail-board-tab").click();
+    await checkPanels(false, false);
+    await outline.click();
+    await checkPanels(true, false);
+    await named("Team Map").click();
+    await checkPanels(false, false);
+    await named("Board view").click();
     await page.getByTestId("kanban-board").waitFor();
   } finally {
     if (savedViewport) await page.setViewportSize(savedViewport);
