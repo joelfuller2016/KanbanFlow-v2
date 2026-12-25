@@ -116,6 +116,7 @@ public partial class ProjectView
         pendingDetailFocusReturnTaskId = null;
         sidebarStateTouchedByUser = true;
         outlineCollapsed = false;
+        mobileHeaderMenuOpen = false;
         outlineOpen = true;
         await PersistSidebarStateAsync();
         if (_cts.IsCancellationRequested || Id != projectId || outlineActionGeneration != actionGen || detailPanelOpen || outlineCollapsed || CurrentOutlineItem != item) return;

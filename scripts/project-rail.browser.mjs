@@ -1,0 +1,172 @@
+import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
+
+const views = ["board", "team-map", "timeline", "calendar", "docs", "comms", "files", "system-map"];
+const desktopPanels = ["toggle-project-outline-rail", "toggle-project-header-menu-button"];
+const mobilePanels = ["toggle-project-outline-button", "mobile-toggle-project-header-menu-button"];
+const sizes = [[320, 568], [390, 844], [568, 320], [844, 390], [768, 1024], [991, 768], [992, 768], [1280, 800]];
+const artifact = name => fileURLToPath(new URL(`../ui-e2e-artifacts/project-rail/${name}.png`, import.meta.url));
+
+// Playwright's click() can scroll a clipped button into view. Check the actual painted
+// area and hit targets before the test has a chance to move anything.
+async function checkRail(page, state) {
+  const result = await page.getByTestId("project-left-rail").evaluate(rail => {
+    const buttons = [...rail.querySelectorAll("button")].filter(button => button.getClientRects().length);
+    const failures = [];
+    const bounds = rail.getBoundingClientRect();
+    for (const button of buttons) {
+      const rect = button.getBoundingClientRect();
+      const label = button.querySelector(".project-rail-label");
+      const target = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+      if (!button.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) ||
+          rect.width < 44 || rect.height < 44 || !button.contains(target) || button.disabled || button.tabIndex < 0 ||
+          rect.left < 0 || rect.top < Math.max(0, bounds.top) - 0.5 ||
+          rect.right > innerWidth || rect.bottom > Math.min(innerHeight, bounds.bottom) + 0.5 ||
+          !label?.innerText.trim() || !label.getClientRects().length) {
+        failures.push(button.dataset.testid);
+      }
+    }
+    return { failures, ids: buttons.map(button => button.dataset.testid), overflow: document.documentElement.scrollWidth > innerWidth };
+  });
+  const controls = page.viewportSize().width < 992 ? mobilePanels : desktopPanels;
+  assert.deepEqual(result.ids, [...controls, ...views.map(view => `rail-${view}-tab`)],
+    `${state}: missing, reordered or duplicate actions`);
+  assert.deepEqual(result.failures, [], `${state}: hidden, clipped or obstructed buttons: ${result.failures}`);
+  assert.ok(!result.overflow, `${state}: page-wide horizontal overflow`);
+}
+
+export async function verifyProjectRail(browser, baseUrl, api) {
+  const { default: AxeBuilder } = await import("@axe-core/playwright");
+  const context = await browser.newContext({ viewport: { width: 320, height: 568 } });
+  const page = await context.newPage();
+  page.setDefaultTimeout(15000);
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  const ready = () => page.locator('.project-shell[data-sidebar-hydrated="true"]').waitFor();
+  const rail = page.getByTestId("project-left-rail");
+  const shot = name => rail.screenshot({ path: artifact(name), animations: "disabled" });
+  const panel = async (id, open) => {
+    await rail.locator(`button[aria-controls="${id}"][aria-expanded="${open}"]:visible`).waitFor();
+    await page.locator(open ? `#${id}:not([inert])` : `#${id}[inert]`).waitFor({ state: open ? "visible" : "attached" });
+    await page.locator(`#${id}`).waitFor({ state: open ? "visible" : "hidden" });
+  };
+
+  let project;
+  try {
+    project = await api("POST", "/api/projects", { name: "Project rail regression" });
+    await page.goto(`${baseUrl}/project/${project.id}`);
+    await ready();
+    for (const [width, height] of sizes) {
+      await page.setViewportSize({ width, height });
+      const size = `${width}x${height}`;
+      await checkRail(page, size);
+      await panel("project-outline", width >= 992);
+      await panel("project-header-menu", false);
+      await page.evaluate(() => document.fonts.ready.then(() => true));
+      const before = await shot(size);
+      if (width === 390 || width === 1280) {
+        await page.reload();
+        await ready();
+        await panel("project-outline", width >= 992);
+        await checkRail(page, `${size} reload`);
+        assert.ok(before.equals(await shot(`${size}-reload`)), `${size}: rail changed visually on reload`);
+        const audit = await new AxeBuilder({ page }).include('[data-testid="project-left-rail"]')
+          .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
+        assert.deepEqual(audit.violations.map(v => [v.id, v.nodes.map(n => n.failureSummary)]), [], size);
+      }
+    }
+
+    await rail.getByTestId(desktopPanels[0]).click();
+    await panel("project-outline", false);
+    await page.reload();
+    await ready();
+    await panel("project-outline", false);
+    await checkRail(page, "desktop collapsed and reloaded");
+
+    await rail.getByTestId(desktopPanels[1]).press("Enter");
+    await panel("project-header-menu", true);
+    await checkRail(page, "desktop menu open");
+    await rail.getByTestId(desktopPanels[1]).press("Space");
+    await panel("project-header-menu", false);
+    await rail.getByTestId("rail-team-map-tab").press("Enter");
+    await page.getByTestId("team-map").waitFor();
+    await checkRail(page, "desktop Team Map");
+    await rail.getByTestId("rail-board-tab").click();
+    await page.getByTestId("kanban-board").waitFor();
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    const outline = rail.getByTestId(mobilePanels[0]);
+    const menu = rail.getByTestId(mobilePanels[1]);
+    await page.getByTestId("skip-to-board-search").press("Enter");
+    await panel("project-header-menu", true);
+    await page.locator("#board-filter-search:focus").waitFor();
+    await checkRail(page, "mobile filters open");
+    await outline.click();
+    await panel("project-outline", true);
+    await panel("project-header-menu", false);
+    await checkRail(page, "mobile outline open");
+    await menu.click();
+    await panel("project-header-menu", true);
+    await panel("project-outline", false);
+    await menu.press("Space");
+    await panel("project-header-menu", false);
+    await outline.click();
+    await panel("project-outline", true);
+    await rail.getByTestId("rail-board-tab").click();
+    await panel("project-outline", false);
+    await checkRail(page, "current Board tab closes drawer");
+    await menu.click();
+    await panel("project-header-menu", true);
+    await menu.focus();
+
+    // Navigate each view, then return to the Board. Check real keyboard order and routing.
+    for (const view of [...views.slice(1), "board"]) {
+      const tab = rail.getByTestId(`rail-${view}-tab`);
+      if (view === "team-map") {
+        await page.keyboard.press("Tab");
+        await page.keyboard.press("Tab");
+        assert.ok(await tab.evaluate(el => el === document.activeElement), "Menu → Board → Team tab order");
+        await page.keyboard.press("Enter");
+      } else {
+        await tab.click();
+      }
+      await page.waitForURL(url => (url.searchParams.get("view") ?? "board") === view);
+      await rail.locator(`[data-testid="rail-${view}-tab"][aria-pressed="true"]`).waitFor();
+      await panel("project-header-menu", false);
+      await checkRail(page, `mobile ${view}`);
+    }
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await panel("project-outline", false);
+    await panel("project-header-menu", false);
+    await checkRail(page, "desktop panel preferences after mobile navigation");
+
+    // The panels' own close buttons must dismiss drawers without collapsing
+    // the saved desktop panels, including after crossing the breakpoint.
+    await rail.getByTestId(desktopPanels[0]).click();
+    await panel("project-outline", true);
+    await rail.getByTestId(desktopPanels[1]).click();
+    await panel("project-header-menu", true);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await outline.click();
+    await panel("project-outline", true);
+    await page.getByTestId("close-project-outline-button").click();
+    await panel("project-outline", false);
+    await menu.click();
+    await panel("project-header-menu", true);
+    await page.getByTestId("close-project-header-menu-button").click();
+    await panel("project-header-menu", false);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.reload();
+    await ready();
+    await panel("project-outline", true);
+    await panel("project-header-menu", true);
+    await checkRail(page, "both desktop panels restored after closing drawers");
+    assert.deepEqual(errors, []);
+  } catch (error) {
+    await page.screenshot({ path: artifact("failure") }).catch(() => {});
+    throw error;
+  } finally {
+    await context.close();
+    if (project) await api("DELETE", `/api/projects/${project.id}`);
+  }
+}
