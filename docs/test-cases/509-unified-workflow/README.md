@@ -243,3 +243,13 @@ Run this human sequence for each delivered increment:
 3. **Exercise decisions for U-17 or an increment affecting that workflow.** Use Updates to request a concrete priority or scope change. Read it through MCP, acknowledge that exact decision and revise the brief/plan. Have the person inspect the unchanged card identity and explain the outcome. A saved message alone cannot stop a running process.
 4. **Record feedback.** Add the participant/date/source, V-row outcomes, observations, requested changes and adoption decision to the owning request's Updates and the next run record. Keep feedback separate from automated assertions. On failure, retain the prior normal build, revise the same stage and repeat only affected checks plus required gates.
 5. **Adopt after verification and human testing.** Follow the existing consistent-backup/restart/data-preservation procedure. Record the actual build and a final real-control check. Leave U-10 and this matrix pending until a person actually performs them; neither this plan nor an agent critique accepts the UI.
+
+### Fleet dashboard (issue #700)
+
+Run these commands from the repository after the Debug build. Both browser runs create their own temporary database on a loopback port. Supply `--executable` with a local Chromium or Edge executable when needed.
+
+- `dotnet test --no-build --filter FullyQualifiedName~FleetJourneyTests` exercises readiness, task identity, time limits, assignment, claims and run guidance.
+- `node scripts/fleet-journey.browser.mjs --screenshots` covers idea capture and promotion, direct creation, opening existing work, review and navigation on four viewports.
+- `node scripts/fleet-journey.browser.mjs --rail` checks the project controls across breakpoints, keyboard operation, drawer preferences, draft preservation and accessibility.
+
+**Human review pending.** Ask a person to start with an idea, then open an existing project. Can they identify the recommended card, explain a blocker, choose a computer and AI worker, find who must approve dispatch, and locate review evidence? Record their observations and any requested change on the original request. Do not start a run during a walkthrough without owner authorization.

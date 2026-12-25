@@ -7,6 +7,7 @@ export async function verifyProjectRail(page) {
   const menu = named(/^(Show|Hide) workspace menu and filters$/);
   // Start away from Board so every activation must change the rendered view.
   const views = [
+    ["Fleet dashboard", "fleet-dashboard"],
     ["GSD control center · Team Map", "team-map"],
     ["Timeline and velocity", "project-timeline-view"],
     ["Project schedule calendar", "project-calendar-view"],
@@ -34,7 +35,7 @@ export async function verifyProjectRail(page) {
           .every(([px, py]) => button.contains(document.elementFromPoint(px, py))),
       };
     }));
-    assert.equal(buttons.length, 10, `${size} expected two panel toggles and eight views`);
+    assert.equal(buttons.length, views.length + 2, `${size} expected two panel toggles and nine views`);
     for (const button of buttons) {
       const target = `${size} ${button.id}`;
       assert.ok(button.width >= 44 && button.height >= 44, `${target} smaller than 44×44`);

@@ -21,6 +21,17 @@
                 @if (context is not null && catalog.All(c => c.WorkspaceId != context.WorkspaceId)) { <option value="@context.WorkspaceId">@context.Title</option> }
             </select>
             <div class="d-flex flex-wrap gap-2 mt-2">
+                @if (context is { ProjectId: int projectId, ProjectMissing: false, KanbanUrl: not null })
+                {
+                    <a href="@($"/project/{projectId}?view=fleet")" class="btn btn-sm btn-primary"
+                       data-testid="workspace-fleet-link">Open Fleet <span aria-hidden="true">→</span></a>
+                }
+                else if (context is { Kind: "idea", ProjectId: null, SourceMissing: false })
+                {
+                    <button type="button" class="btn btn-sm btn-primary" disabled="@ControlsDisabled"
+                            aria-controls="workspace-collaboration" data-testid="workspace-setup-project"
+                            @onclick="() => ShowProjectSetup(renderedPageScope)">Create or link project</button>
+                }
                 <a href="/ideas/board" class="btn btn-sm btn-outline-secondary">Status board</a>
                 @if (context?.KanbanUrl is not null) { <a href="@context.KanbanUrl" class="btn btn-sm btn-outline-primary" data-testid="workspace-kanban-link">Open Kanban ↗</a> }
                 <button class="btn btn-sm btn-outline-secondary" @onclick="() => Refresh(renderedPageScope)" disabled="@busy" data-testid="workspace-refresh">Refresh saved context</button>
@@ -91,7 +102,7 @@
         <nav class="workspace-tabs" aria-label="Workspace collaboration panels">
             @foreach (var name in PanelNames) { <button class="btn @(panel == name.Key ? "btn-primary" : "btn-outline-secondary")" @onclick="() => panel = name.Key" aria-pressed="@(panel == name.Key ? "true" : "false")" data-testid="workspace-tab-@name.Key">@name.Value</button> }
         </nav>
-        <div class="workspace-collaboration" @key="(renderedScope, 2)">
+        <div class="workspace-collaboration" id="workspace-collaboration" tabindex="-1" @ref="collaborationPanel" @key="(renderedScope, 2)">
             @switch (panel)
             {
                 case "plan": <WorkspacePlanPanel Context="context" Draft="draft.Plan" Busy="ControlsDisabled" OnDraftChanged="value => PlanChanged(renderedScope, value)" OnCommand="command => RunCommand(renderedScope, command)" OnInspectTask="taskId => InspectPublishedTask(renderedScope, taskId)" /> break;
@@ -108,3 +119,15 @@
         }
     }
 </div>
+
+@code {
+    private ElementReference collaborationPanel;
+
+    private async Task ShowProjectSetup(WorkspaceUiScope scope)
+    {
+        if (!IsCurrent(scope) || ControlsDisabled) return;
+        panel = "delivery";
+        try { await collaborationPanel.FocusAsync(); }
+        catch (JSDisconnectedException) { }
+    }
+}

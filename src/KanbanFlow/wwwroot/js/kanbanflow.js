@@ -110,6 +110,13 @@ window.KanbanFlow = {
         return 0;
     },
 
+    openRequests: function (panel) {
+        if (!panel?.isConnected) return;
+        panel.open = true;
+        panel.querySelector("summary")?.focus({ preventScroll: true });
+        panel.scrollIntoView({ block: "start" });
+    },
+
     isProjectDrawerLayout: function () {
         return (this._outlineMediaQuery || window.matchMedia('(max-width: 991.98px)')).matches;
     },
@@ -283,9 +290,11 @@ window.KanbanFlow = {
 
     focusTaskCard: function (taskId) {
         var selector = '[data-testid="board-card-' + taskId + '-title"]';
-        var taskButton = document.querySelector(selector);
+        var taskButton = document.querySelector(selector) ||
+            document.querySelector('[data-testid="fleet-card-' + taskId + '"]') ||
+            document.querySelector('[data-testid="fleet-action"]');
         if (taskButton) {
-            taskButton.focus({ preventScroll: true });
+            taskButton.focus({ preventScroll: !taskButton.closest('[data-testid="fleet-dashboard"]') });
             return;
         }
 
