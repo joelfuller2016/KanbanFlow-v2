@@ -1,0 +1,20 @@
+.registry { background:white; border:1px solid var(--line, #d7e1ec); border-radius:15px; margin:14px 0; padding:18px 20px; }
+.registry header { display:flex; flex-wrap:wrap; justify-content:space-between; gap:10px; align-items:flex-start; margin-bottom:12px; }
+.registry h2 { margin:0; font-size:18px; }
+.registry p, .muted, small { color:var(--sub, #536780); margin:4px 0 0; }
+.machines { display:grid; gap:10px; }
+.machine { border:1px solid #d7e1ec; border-radius:12px; padding:12px 14px; }
+.row { display:flex; flex-wrap:wrap; justify-content:space-between; gap:8px; align-items:center; }
+.status { margin-left:8px; border-radius:999px; padding:2px 8px; font-size:12px; font-weight:700; background:#eff3f9; }
+.status[data-state="online"] { color:#106559; background:#e0f6ed; }
+.status[data-state="offline"] { color:#844411; background:#fff0d8; }
+.chips { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+.chip { border-radius:999px; background:#ebf3ff; color:#134e94; padding:4px 10px; font-size:12px; font-weight:650; }
+.chip.current { background:#d9f3ea; color:#0d5c50; }
+.chip.off, .chip.empty { background:#f3f5f8; color:#536780; }
+.editor { margin-top:12px; display:grid; gap:8px; }
+.assign-row { display:flex; flex-wrap:wrap; gap:10px; align-items:center; padding:8px 0; border-top:1px solid #e2e9f1; }
+.assign-row label { display:inline-flex; align-items:center; gap:6px; font-size:13px; }
+.assign-row input[type="number"] { width:72px; min-height:36px; }
+.error { color:#844411; }
+.primary { background:#1658a9; color:white; border-color:#1658a9; }

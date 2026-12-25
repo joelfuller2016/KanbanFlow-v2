@@ -1,0 +1,217 @@
+@inject FleetAssignmentStore Assignments
+@inject FleetLiveService Live
+@inject IDbContextFactory<AppDbContext> DbFactory
+
+<section class="registry" aria-label="Fleet computers" data-testid="fleet-registry">
+    <header>
+        <div>
+            <h2>Build computers</h2>
+            <p>Assign any PC or VM to one or more projects. KanbanFlow stores these assignments for this board and for GSD.</p>
+        </div>
+        <button type="button" data-testid="fleet-registry-refresh" @onclick="ReloadAsync" disabled="@busy">Refresh computers</button>
+    </header>
+    @if (error != null)
+    {
+        <p class="error" role="status">@error</p>
+    }
+    else if (live == null)
+    {
+        <p class="muted">Loading computers…</p>
+    }
+    else if (live.Machines.Count == 0)
+    {
+        <p class="muted">No computers are registered yet. Fleet inventory and saved station settings appear here once they are known.</p>
+    }
+    else
+    {
+        <div class="machines">
+            @foreach (var machine in live.Machines)
+            {
+                var current = machine.Assignments.Where(a => a.ProjectId == ProjectId).ToArray();
+                <article class="machine" data-testid="fleet-machine-@machine.MachineId" @key="machine.MachineId">
+                    <div class="row">
+                        <div>
+                            <strong>@machine.Name</strong>
+                            <span class="status" data-state="@machine.Status">@Label(machine)</span>
+                            <small>@machine.Lanes.Count lanes · @machine.ActiveClaims.Count active claims</small>
+                        </div>
+                        <button type="button" data-testid="fleet-assign-@machine.MachineId" @onclick="() => Edit(machine)">
+                            @(editing == machine.MachineId ? "Close" : "Assign projects")
+                        </button>
+                    </div>
+                    <div class="chips" aria-label="@($"{machine.Name} project assignments")">
+                        @if (machine.Assignments.Count == 0)
+                        {
+                            <span class="chip empty">Unassigned</span>
+                        }
+                        @foreach (var assignment in machine.Assignments)
+                        {
+                            <span class="chip @(assignment.ProjectId == ProjectId ? "current" : "") @(assignment.Enabled ? "" : "off")"
+                                  data-testid="fleet-chip-@machine.MachineId-@assignment.ProjectId">
+                                @(assignment.ProjectName ?? $"Project #{assignment.ProjectId}")
+                                · @assignment.MaxLanes lanes · priority @assignment.Priority
+                                @(assignment.Enabled ? "" : " · off")
+                            </span>
+                        }
+                    </div>
+                    @if (current.Length > 0)
+                    {
+                        <small>This project · @(current[0].Enabled ? "enabled" : "disabled") · @string.Join(" / ", current[0].Providers)</small>
+                    }
+                    @if (editing == machine.MachineId)
+                    {
+                        <div class="editor" data-testid="fleet-editor-@machine.MachineId">
+                            @foreach (var project in projects)
+                            {
+                                var draft = Draft(machine.MachineId, project.Id);
+                                <div class="assign-row">
+                                    <label>
+                                        <input type="checkbox" checked="@draft.Selected"
+                                               @onchange="e => Toggle(machine.MachineId, project.Id, e)" />
+                                        #@project.Id · @project.Name
+                                    </label>
+                                    <label>Lane cap
+                                        <input type="number" min="0" max="32" value="@draft.MaxLanes"
+                                               disabled="@(!draft.Selected)"
+                                               @onchange="e => SetLanes(machine.MachineId, project.Id, e)" />
+                                    </label>
+                                    <label>Priority
+                                        <input type="number" value="@draft.Priority"
+                                               disabled="@(!draft.Selected)"
+                                               @onchange="e => SetPriority(machine.MachineId, project.Id, e)" />
+                                    </label>
+                                    <label>
+                                        <input type="checkbox" checked="@draft.Claude" disabled="@(!draft.Selected)"
+                                               @onchange="e => ToggleClaude(machine.MachineId, project.Id, e)" />
+                                        Claude
+                                    </label>
+                                    <label>
+                                        <input type="checkbox" checked="@draft.Codex" disabled="@(!draft.Selected)"
+                                               @onchange="e => ToggleCodex(machine.MachineId, project.Id, e)" />
+                                        Codex
+                                    </label>
+                                    <label>
+                                        <input type="checkbox" checked="@draft.Enabled" disabled="@(!draft.Selected)"
+                                               @onchange="e => SetEnabled(machine.MachineId, project.Id, e)" />
+                                        Enabled
+                                    </label>
+                                </div>
+                            }
+                            <button type="button" class="primary" data-testid="fleet-save-@machine.MachineId"
+                                    disabled="@busy" @onclick="() => SaveAsync(machine.MachineId)">Save assignments</button>
+                        </div>
+                    }
+                </article>
+            }
+        </div>
+    }
+</section>
+
+@code {
+    [Parameter] public int ProjectId { get; set; }
+    [CascadingParameter] public TeamMapState? Team { get; set; }
+
+    private FleetLiveSnapshot? live;
+    private IReadOnlyList<Project> projects = [];
+    private readonly Dictionary<string, Dictionary<int, DraftAssignment>> drafts = new(StringComparer.OrdinalIgnoreCase);
+    private string? editing, error;
+    private bool busy;
+
+    protected override async Task OnInitializedAsync() => await ReloadAsync();
+
+    private async Task ReloadAsync()
+    {
+        busy = true;
+        error = null;
+        try
+        {
+            live = await Live.GetAsync();
+            if (Team?.Snapshot.Machines.Count > 0)
+            {
+                await Assignments.RegisterMachinesAsync(Team.Snapshot.Machines.Select(m => (m.Key, m.Name)));
+                live = await Live.GetAsync();
+            }
+            await using var db = await DbFactory.CreateDbContextAsync();
+            projects = await db.Projects.AsNoTracking().OrderBy(p => p.Name).ToListAsync();
+            drafts.Clear();
+        }
+        catch (Exception ex)
+        {
+            error = "Could not load fleet assignments. " + ex.Message;
+        }
+        finally { busy = false; }
+    }
+
+    private void Edit(FleetLiveMachine machine)
+    {
+        if (editing == machine.MachineId) { editing = null; return; }
+        editing = machine.MachineId;
+        drafts[machine.MachineId] = projects.ToDictionary(p => p.Id, p =>
+        {
+            var existing = machine.Assignments.FirstOrDefault(a => a.ProjectId == p.Id);
+            return existing == null
+                ? new DraftAssignment(false, 1, 0, true, true, true)
+                : new DraftAssignment(true, existing.MaxLanes, existing.Priority,
+                    existing.Providers.Contains("Claude"), existing.Providers.Contains("Codex"), existing.Enabled);
+        });
+    }
+
+    private DraftAssignment Draft(string machineId, int projectId) =>
+        drafts.GetValueOrDefault(machineId)?.GetValueOrDefault(projectId) ?? new(false, 1, 0, true, true, true);
+
+    private void Toggle(string machineId, int projectId, ChangeEventArgs e) =>
+        Update(machineId, projectId, d => d with { Selected = Flag(e) });
+    private void SetEnabled(string machineId, int projectId, ChangeEventArgs e) =>
+        Update(machineId, projectId, d => d with { Enabled = Flag(e) });
+    private void ToggleClaude(string machineId, int projectId, ChangeEventArgs e) =>
+        Update(machineId, projectId, d => d with { Claude = Flag(e) });
+    private void ToggleCodex(string machineId, int projectId, ChangeEventArgs e) =>
+        Update(machineId, projectId, d => d with { Codex = Flag(e) });
+    private void SetLanes(string machineId, int projectId, ChangeEventArgs e) =>
+        Update(machineId, projectId, d => d with { MaxLanes = Number(e, d.MaxLanes) });
+    private void SetPriority(string machineId, int projectId, ChangeEventArgs e) =>
+        Update(machineId, projectId, d => d with { Priority = Number(e, d.Priority) });
+
+    private void Update(string machineId, int projectId, Func<DraftAssignment, DraftAssignment> change)
+    {
+        if (!drafts.TryGetValue(machineId, out var map)) return;
+        map[projectId] = change(Draft(machineId, projectId));
+    }
+
+    private async Task SaveAsync(string machineId)
+    {
+        busy = true;
+        error = null;
+        try
+        {
+            var writes = drafts[machineId].Where(pair => pair.Value.Selected).Select(pair =>
+            {
+                var providers = new List<string>();
+                if (pair.Value.Claude) providers.Add("Claude");
+                if (pair.Value.Codex) providers.Add("Codex");
+                return new FleetAssignmentWrite(machineId, pair.Key, pair.Value.MaxLanes, pair.Value.Priority,
+                    providers, pair.Value.Enabled);
+            }).ToArray();
+            await Assignments.ReplaceMachineAsync(machineId, writes);
+            editing = null;
+            await ReloadAsync();
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+        }
+        finally { busy = false; }
+    }
+
+    private static bool Flag(ChangeEventArgs e) => e.Value is bool flag ? flag : e.Value?.ToString() == "true";
+    private static int Number(ChangeEventArgs e, int fallback) =>
+        int.TryParse(e.Value?.ToString(), out var value) ? value : fallback;
+    private static string Label(FleetLiveMachine machine) => machine.Status switch
+    {
+        "online" => "Online",
+        "offline" => "Offline",
+        _ => "Unknown"
+    };
+
+    private sealed record DraftAssignment(bool Selected, int MaxLanes, int Priority, bool Claude, bool Codex, bool Enabled);
+}

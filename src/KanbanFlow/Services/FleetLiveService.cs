@@ -1,0 +1,129 @@
+using KanbanFlow.Data;
+using KanbanFlow.Models;
+using Microsoft.EntityFrameworkCore;
+
+namespace KanbanFlow.Services;
+
+public sealed record FleetProviderStatus(string Name, bool? Available, int? Runs, bool? RateLimited);
+
+public sealed record FleetClaimStatus(
+    int TaskId, int ProjectId, string ClaimedBy, DateTimeOffset? ClaimedAt, string Status);
+
+public sealed record FleetLiveAssignment(
+    int Id, int ProjectId, string? ProjectName, int MaxLanes, int Priority,
+    IReadOnlyList<string> Providers, bool Enabled);
+
+public sealed record FleetLiveMachine(
+    string MachineId, string Name, string Kind, string Status, bool? Reachable, DateTimeOffset? HeartbeatAt,
+    IReadOnlyList<FleetLane> Lanes, IReadOnlyList<FleetClaimStatus> ActiveClaims,
+    IReadOnlyList<FleetProviderStatus> Providers, IReadOnlyList<FleetLiveAssignment> Assignments);
+
+public sealed record FleetLiveSnapshot(
+    DateTimeOffset GeneratedAt, bool InventoryOk, IReadOnlyList<FleetLiveMachine> Machines);
+
+/// <summary>Aggregates inventory, claims, station configs and project assignments for GSD and the Fleet UI.</summary>
+public sealed class FleetLiveService(IDbContextFactory<AppDbContext> factory, FleetAssignmentStore assignments)
+{
+    public async Task<FleetLiveSnapshot> GetAsync(CancellationToken ct = default) =>
+        await GetAsync(await TeamMapFeed.ReadInventoryAsync(ct).ConfigureAwait(false), ct).ConfigureAwait(false);
+
+    internal async Task<FleetLiveSnapshot> GetAsync(FleetInventory inventory, CancellationToken ct = default)
+    {
+        await assignments.RegisterMachinesAsync(
+            inventory.Machines.Select(m => (m.Key, m.Name)), ct).ConfigureAwait(false);
+        var registered = await assignments.ListMachinesAsync(ct).ConfigureAwait(false);
+        var assigned = await assignments.ListAsync(ct: ct).ConfigureAwait(false);
+        var claims = await LoadClaimsAsync(ct).ConfigureAwait(false);
+        return Build(inventory, registered, assigned, claims);
+    }
+
+    internal static FleetLiveSnapshot Build(
+        FleetInventory inventory,
+        IReadOnlyList<FleetMachineRecord> registered,
+        IReadOnlyList<FleetAssignment> assigned,
+        IReadOnlyList<(string MachineId, FleetClaimStatus Claim)> claims)
+    {
+        var live = inventory.Machines.ToDictionary(m => m.Key, StringComparer.OrdinalIgnoreCase);
+        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var machine in inventory.Machines) ids.Add(machine.Key);
+        foreach (var machine in registered) ids.Add(machine.MachineId);
+        foreach (var assignment in assigned) ids.Add(assignment.MachineId);
+
+        var machines = ids.Select(id =>
+        {
+            live.TryGetValue(id, out var observed);
+            var record = registered.FirstOrDefault(m => string.Equals(m.MachineId, id, StringComparison.OrdinalIgnoreCase));
+            var name = observed?.Name ?? record?.DisplayName ?? (id.Length > 3 ? id[3..] : id);
+            var kind = id.StartsWith("vm:", StringComparison.OrdinalIgnoreCase) ? "vm" : "pc";
+            var status = Status(observed);
+            var machineClaims = claims.Where(c => string.Equals(c.MachineId, id, StringComparison.OrdinalIgnoreCase))
+                .Select(c => c.Claim).ToArray();
+            var machineAssignments = assigned
+                .Where(a => string.Equals(a.MachineId, id, StringComparison.OrdinalIgnoreCase))
+                .Select(a => new FleetLiveAssignment(a.Id, a.ProjectId, a.ProjectName, a.MaxLanes, a.Priority, a.Providers, a.Enabled))
+                .ToArray();
+            return new FleetLiveMachine(
+                id, name, kind, status, observed?.Reachable, observed?.SampleAt ?? record?.LastSeenAt,
+                observed?.Lanes ?? [], machineClaims, Providers(observed), machineAssignments);
+        })
+        .OrderByDescending(m => m.Status == "online")
+        .ThenBy(m => m.Name, StringComparer.OrdinalIgnoreCase)
+        .ToArray();
+
+        return new(inventory.At, inventory.Ok, machines);
+    }
+
+    private async Task<IReadOnlyList<(string MachineId, FleetClaimStatus Claim)>> LoadClaimsAsync(CancellationToken ct)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var rows = await db.Tasks.AsNoTracking()
+            .Where(t => t.ClaimedBy != null && t.Status != WorkStatus.Done)
+            .Select(t => new { t.Id, t.ClaimedBy, t.ClaimedAt, t.Status, t.Feature.ProjectId })
+            .ToListAsync(ct).ConfigureAwait(false);
+        var claims = new List<(string, FleetClaimStatus)>();
+        foreach (var row in rows)
+        {
+            if (!TryMachineFromClaim(row.ClaimedBy, out var machineId)) continue;
+            DateTimeOffset? claimedAt = row.ClaimedAt is DateTime at
+                ? new DateTimeOffset(DateTime.SpecifyKind(at, DateTimeKind.Utc)) : null;
+            claims.Add((machineId, new(row.Id, row.ProjectId, row.ClaimedBy!, claimedAt, row.Status.ToString())));
+        }
+        return claims;
+    }
+
+    internal static bool TryMachineFromClaim(string? claimedBy, out string machineId)
+    {
+        machineId = "";
+        if (string.IsNullOrWhiteSpace(claimedBy) || !claimedBy.StartsWith("GSD/", StringComparison.OrdinalIgnoreCase))
+            return false;
+        var rest = claimedBy[4..];
+        var slash = rest.LastIndexOf('/');
+        if (slash <= 0) return false;
+        return FleetAssignmentStore.TryNormalizeMachineId(rest[..slash], out machineId);
+    }
+
+    private static string Status(TeamMachine? machine)
+    {
+        if (machine == null) return "unknown";
+        if (machine.IsVm)
+            return machine.Power is "running" ? "online" : machine.Power is null ? "unknown" : "offline";
+        return machine.Reachable switch { true => "online", false => "offline", _ => "unknown" };
+    }
+
+    private static IReadOnlyList<FleetProviderStatus> Providers(TeamMachine? machine)
+    {
+        if (machine == null || machine.IsVm)
+        {
+            return
+            [
+                new("Claude", null, machine?.ClaudeRuns, null),
+                new("Codex", null, machine?.CodexRuns, null)
+            ];
+        }
+        return
+        [
+            new("Claude", machine.Reachable, machine.ClaudeRuns, null),
+            new("Codex", machine.Reachable, machine.CodexRuns, null)
+        ];
+    }
+}
