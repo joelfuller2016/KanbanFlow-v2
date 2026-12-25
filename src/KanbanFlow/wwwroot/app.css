@@ -1229,14 +1229,29 @@ h1:focus {
     letter-spacing: -.01em;
 }
 
-/* Keep the same two columns on very short windows. Only scroll if even
-   compact controls cannot fit, leaving all actions reachable at high zoom. */
-@media (max-height: 304px) {
+/* Keep eleven 44px targets above the fold, including at the 560/561px
+   landscape breakpoint. The app header already consumes 56px. */
+@media (560px < height <= 610px) {
     .project-left-rail {
-        padding-block: 2px;
-        row-gap: 2px;
+        padding-block: 4px;
+        row-gap: 1px;
     }
 
+    .project-left-rail hr {
+        display: none;
+    }
+}
+
+@media (height < 352px) {
+    .project-left-rail {
+        padding-block: 0;
+        row-gap: 0;
+    }
+}
+
+/* At high zoom, retain all actions in the same order and allow the rail
+   to scroll only if even compact controls cannot fit. */
+@media (height < 320px) {
     .project-rail-btn {
         min-height: 32px;
         padding-block: 1px;

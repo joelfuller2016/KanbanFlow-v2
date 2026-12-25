@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 
-const views = ["board", "team-map", "timeline", "calendar", "docs", "comms", "files", "system-map"];
+const views = ["fleet", "board", "team-map", "timeline", "calendar", "docs", "comms", "files", "system-map"];
 const desktopPanels = ["toggle-project-outline-rail", "toggle-project-header-menu-button"];
 const mobilePanels = ["toggle-project-outline-button", "mobile-toggle-project-header-menu-button"];
-const sizes = [[320, 568], [390, 844], [568, 320], [844, 390], [768, 1024], [991, 768], [992, 768], [1280, 800]];
+const sizes = [[320, 568], [390, 844], [568, 320], [844, 390], [768, 1024], [991, 560], [992, 561], [991, 768], [992, 768], [1280, 800]];
 const artifact = name => fileURLToPath(new URL(`../ui-e2e-artifacts/project-rail/${name}.png`, import.meta.url));
 
 // Playwright's click() can scroll a clipped button into view. Check the actual painted
@@ -44,11 +44,29 @@ export async function verifyProjectRail(browser, baseUrl, api) {
   page.on("pageerror", error => errors.push(error.message));
   const ready = () => page.locator('.project-shell[data-sidebar-hydrated="true"]').waitFor();
   const rail = page.getByTestId("project-left-rail");
+  const fleet = rail.getByRole("button", { name: "Fleet dashboard", exact: true });
+  const verifyFleet = async state => {
+    await page.waitForURL(url => url.searchParams.get("view") === "fleet");
+    await page.getByTestId("fleet-dashboard").waitFor();
+    assert.equal(await fleet.getAttribute("aria-pressed"), "true", state);
+    assert.equal(await rail.locator('[aria-pressed="true"]').count(), 1, state);
+    for (const id of ["kanban-board", "team-map", "project-repo-banner", "project-velocity-banner"]) {
+      assert.equal(await page.getByTestId(id).count(), 0, `${state}: unexpected ${id} in Fleet`);
+    }
+    await checkRail(page, state);
+  };
   const shot = name => rail.screenshot({ path: artifact(name), animations: "disabled" });
   const panel = async (id, open) => {
     await rail.locator(`button[aria-controls="${id}"][aria-expanded="${open}"]:visible`).waitFor();
     await page.locator(open ? `#${id}:not([inert])` : `#${id}[inert]`).waitFor({ state: open ? "visible" : "attached" });
     await page.locator(`#${id}`).waitFor({ state: open ? "visible" : "hidden" });
+  };
+  const openRequests = async () => {
+    await page.getByTestId("fleet-step-2").click();
+    await page.getByTestId("fleet-requests").click();
+    await panel("project-header-menu", true);
+    assert.equal(await page.getByTestId("request-workspace").count(), 1);
+    await page.locator('#project-header-menu [data-testid="request-workspace"][open] > summary:focus').waitFor();
   };
 
   let project;
@@ -88,6 +106,14 @@ export async function verifyProjectRail(browser, baseUrl, api) {
     await checkRail(page, "desktop menu open");
     await rail.getByTestId(desktopPanels[1]).press("Space");
     await panel("project-header-menu", false);
+    await fleet.press("Enter");
+    await verifyFleet("desktop Fleet");
+    await page.reload();
+    await ready();
+    await verifyFleet("Fleet direct entry");
+    await openRequests();
+    await rail.getByTestId(desktopPanels[1]).click();
+    await panel("project-header-menu", false);
     await rail.getByTestId("rail-team-map-tab").press("Enter");
     await page.getByTestId("team-map").waitFor();
     await checkRail(page, "desktop Team Map");
@@ -117,16 +143,39 @@ export async function verifyProjectRail(browser, baseUrl, api) {
     await checkRail(page, "current Board tab closes drawer");
     await menu.click();
     await panel("project-header-menu", true);
+    await page.getByTestId("project-view-fleet-tab").click();
+    await panel("project-header-menu", false);
+    await verifyFleet("Fleet from menu");
+    await openRequests();
+    await page.getByRole("button", { name: "New request", exact: true }).click();
+    await page.locator("#request-title").fill("Keep this unsaved draft");
+    await menu.click();
+    await panel("project-header-menu", false);
+    await rail.getByTestId("rail-board-tab").click();
+    await page.getByTestId("kanban-board").waitFor();
+    await fleet.click();
+    await openRequests();
+    assert.equal(await page.locator("#request-title").inputValue(), "Keep this unsaved draft");
+    await rail.getByTestId("rail-board-tab").click();
+    await page.getByTestId("kanban-board").waitFor();
+    await menu.click();
+    await panel("project-header-menu", true);
     await menu.focus();
 
     // Navigate each view, then return to the Board. Check real keyboard order and routing.
-    for (const view of [...views.slice(1), "board"]) {
+    for (const view of [...views, "board"]) {
       const tab = rail.getByTestId(`rail-${view}-tab`);
-      if (view === "team-map") {
+      if (view === "fleet") {
         await page.keyboard.press("Tab");
-        await page.keyboard.press("Tab");
-        assert.ok(await tab.evaluate(el => el === document.activeElement), "Menu → Board → Team tab order");
+        assert.ok(await tab.evaluate(el => el === document.activeElement), "Menu → Fleet tab order");
         await page.keyboard.press("Enter");
+        await verifyFleet("mobile Fleet");
+        await page.keyboard.press("Tab");
+        assert.ok(await rail.getByTestId("rail-board-tab").evaluate(el => el === document.activeElement),
+          "Fleet → Board tab order");
+        await page.keyboard.press("Tab");
+        assert.ok(await rail.getByTestId("rail-team-map-tab").evaluate(el => el === document.activeElement),
+          "Board → Team tab order");
       } else {
         await tab.click();
       }

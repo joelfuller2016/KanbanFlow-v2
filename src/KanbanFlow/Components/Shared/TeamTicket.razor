@@ -141,14 +141,7 @@ else if (Team is { } team && Item.Id > 0 && Item.Feature is { ProjectId: > 0 } f
 
     // A GSD owner may include a station suffix. Parse the profile separately
     // so changing preferences preserves that pin and does not guess human names.
-    internal static string? PinnedModel(string? owner)
-    {
-        if (string.IsNullOrEmpty(owner) || !owner.StartsWith("GSD · ", StringComparison.Ordinal)) return null;
-        var pin = System.Text.RegularExpressions.Regex.Match(owner, @"\AGSD · ([A-Za-z0-9_-]{1,60})(?: @ [A-Za-z0-9_.-]{1,100})?\z");
-        if (!pin.Success) return null;
-        var id = pin.Groups[1].Value;
-        return GsdLinks.Models.FirstOrDefault(m => string.Equals(m, id, StringComparison.OrdinalIgnoreCase)) ?? id;
-    }
+    internal static string? PinnedModel(string? owner) => FleetJourney.PinnedModel(owner);
 
     internal static bool UnsupportedPin(string? owner) =>
         owner?.StartsWith("GSD · ", StringComparison.Ordinal) == true &&

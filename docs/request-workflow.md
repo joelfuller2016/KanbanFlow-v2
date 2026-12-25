@@ -238,3 +238,15 @@ large browser edits and native/stdio round trips. A short preview must never rep
 ## Later Codex execution
 
 The current PR provides manual and MCP authoring/review. It does not launch Codex or passively capture unrelated sessions. [Issue #509](https://github.com/joelfuller2016/KanbanFlow-v2/issues/509) retains the explicit follow-on checklist: task-scoped CLI adapter, visible dispatch/run/attempt records, configured model/access preservation, output capture, stop/continue, durable recovery and connected-client capture. Those additions must write to these same request and task IDs. Read the [product direction](plans/central-project-board.md) before implementing them.
+
+## From an idea to results in Fleet
+
+Open **Start with an idea** on Projects to describe an outcome. From the idea workspace, create or link a delivery project and open Fleet. For existing projects, choose **Fleet** on the project card or the left rail. **Open** still leads to Board.
+
+1. **Create project** shows where you are. Switch projects or return to Ideas here.
+2. **Describe work** opens the existing Requests & plans editor for the project. Capture the original request, review the brief, then publish the plan. For a single change, add a feature first if needed and add a card. Open a blocked card to see missing information or dependencies.
+3. **Select computers & AI** shows available machines. Choose a computer to reserve a slot. Open a card and expand Details to set its GSD worker. Check any existing handoff and reviewer in GSD Manager.
+4. **Start work** opens the matching GSD controls in a separate tab. Check the selected cards, approve the plan, pair and stage the computer, and confirm the start in GSD. If a plan cannot be verified, check the project in GSD before creating another. Only recent observed turns indicate AI activity.
+5. **Review results** opens cards and request evidence. Compare the changed behavior, checks and source revision with the original request. Add feedback to the request or record acceptance once verified.
+
+The numbered buttons explore a step without dispatching anything. The next-step label follows the whole board, including work hidden by board filters. The list below it can be filtered separately. A claim reserves work and may expire. If the GSD connection is interrupted, board details remain available. Use **GSD team map** for turn history and **Board** to move cards.

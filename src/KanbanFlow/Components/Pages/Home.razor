@@ -11,10 +11,14 @@
 <PageTitle>KanbanFlow</PageTitle>
 
 <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
-    <h1 class="mb-0">Projects</h1>
+    <div>
+        <h1 class="mb-0">Projects</h1>
+        <p class="text-muted mb-0">Open Fleet on a project to plan work, choose computers and review results.</p>
+    </div>
     <div class="d-flex flex-wrap gap-2">
         @* KF-45: add, rename and delete the organizations the dropdowns and filter pills use. *@
         <a class="btn btn-outline-secondary" href="/organizations" data-testid="home-organizations-link">Organizations</a>
+        <a class="btn btn-outline-primary" href="/ideas?start=idea" data-testid="home-start-idea">Start with an idea</a>
         <button class="btn btn-primary" @onclick="OpenCreateModal">
             <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" class="bi bi-plus-lg me-1" viewBox="0 0 16 16" aria-hidden="true">
                 <path fill-rule="evenodd" d="M8 2a.5.5 0 0 1 .5.5v5h5a.5.5 0 0 1 0 1h-5v5a.5.5 0 0 1-1 0v-5h-5a.5.5 0 0 1 0-1h5v-5A.5.5 0 0 1 8 2"/>
@@ -41,7 +45,7 @@ else if (projects.Count == 0)
             </svg>
         </div>
         <h4 class="text-muted">No projects yet</h4>
-        <p class="text-muted">Create your first project to get started.</p>
+        <p class="text-muted">Create a project now, or start with an idea and turn it into a project later.</p>
         <button class="btn btn-primary" @onclick="OpenCreateModal">New Project</button>
     </div>
 }
@@ -255,13 +259,20 @@ else
                     </div>
                     <div class="modal-footer">
                         <button type="button" class="btn btn-secondary" @onclick="CloseEditModal">Cancel</button>
-                        <button type="submit" class="btn btn-primary" disabled="@isSaving">
+                        <button type="submit" class="btn @(editingProject.Id == 0 ? "btn-outline-primary" : "btn-primary")" disabled="@isSaving">
                             @if (isSaving)
                             {
                                 <span class="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true"></span>
                             }
                             Save
                         </button>
+                        @if (editingProject.Id == 0)
+                        {
+                            <button type="button" class="btn btn-primary" data-testid="home-open-fleet"
+                                    @onclick="() => SaveProjectAsync(openFleet: true)" disabled="@isSaving">
+                                Create &amp; open Fleet
+                            </button>
+                        }
                     </div>
                 </EditForm>
             </div>
@@ -453,9 +464,13 @@ else
                         <span class="badge bg-primary">@p.FeatureCount features</span>
                         <span class="badge bg-secondary">@p.TaskCount tasks</span>
                     </div>
-                    <button type="button" class="btn btn-outline-primary btn-sm w-100" @onclick="() => NavigateToProject(p.Id)">
-                        Open
-                    </button>
+                    <div class="d-flex gap-2">
+                        <button type="button" class="btn btn-outline-primary btn-sm flex-fill" @onclick="() => NavigateToProject(p.Id)">
+                            Open
+                        </button>
+                        <a href="@($"/project/{p.Id}?view=fleet")" class="btn btn-primary btn-sm flex-fill"
+                           aria-label="Fleet for @p.Name" data-testid="project-card-fleet">Fleet <span aria-hidden="true">→</span></a>
+                    </div>
                 </div>
             </div>
 
@@ -1145,8 +1160,11 @@ else
         saveError = null;
     }
 
-    private async Task SaveProject()
+    private Task SaveProject() => SaveProjectAsync(openFleet: false);
+
+    private async Task SaveProjectAsync(bool openFleet)
     {
+        if (isSaving) return;
         if (string.IsNullOrWhiteSpace(editingProject.Name))
         {
             saveError = "Name is required.";
@@ -1182,6 +1200,7 @@ else
             await using var transaction = await db.Database.BeginTransactionAsync();
             var organizationTarget = await OrganizationService.ResolveAsync(db, organizationRequest, "User");
 
+            int? newProjectId = null;
             if (editingProject.Id == 0)
             {
                 var project = new Project
@@ -1196,6 +1215,7 @@ else
                 OrganizationService.Apply(project, organizationTarget);
                 db.Projects.Add(project);
                 await db.SaveChangesWithAuditAsync("User");
+                newProjectId = project.Id;
             }
             else
             {
@@ -1222,6 +1242,11 @@ else
             await transaction.CommitAsync();
 
             showEditModal = false;
+            if (openFleet && newProjectId is int id)
+            {
+                Nav.NavigateTo($"/project/{id}?view=fleet");
+                return;
+            }
             await LoadProjects();
         }
         catch (OrganizationNotFoundException)

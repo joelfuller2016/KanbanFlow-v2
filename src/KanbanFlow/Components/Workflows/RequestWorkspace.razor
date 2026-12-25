@@ -3,7 +3,7 @@
 @inject WorkflowOptions Options
 @inject ILogger<RequestWorkspace> Logger
 
-<details class="border-bottom bg-light" open="@(IdeaId is not null || RequestId is not null)" data-testid="request-workspace" data-interactive="@interactiveReady.ToString().ToLowerInvariant()">
+<details @ref="requestPanel" class="border-bottom bg-light" open="@(IdeaId is not null || RequestId is not null)" data-testid="request-workspace" data-interactive="@interactiveReady.ToString().ToLowerInvariant()">
     <summary class="px-3 py-2 fw-semibold">Requests &amp; plans <span class="text-muted fw-normal">· @requests.Count linked requests</span></summary>
     <div class="p-3" style="max-height: 55vh; overflow:auto">
         <fieldset disabled="@(!interactiveReady)">
@@ -72,6 +72,10 @@
 </details>
 
 @code {
+    [Inject] private IJSRuntime JS { get; set; } = default!;
+    private ElementReference requestPanel;
+    public Task OpenAsync() => JS.InvokeVoidAsync("KanbanFlow.openRequests", requestPanel).AsTask();
+
     [Parameter] public int? ProjectId { get; set; }
     [Parameter] public int? IdeaId { get; set; }
     [Parameter] public Guid? RequestId { get; set; }

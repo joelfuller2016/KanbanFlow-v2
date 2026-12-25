@@ -14,7 +14,7 @@
 
 <PageTitle>@(project?.Name ?? "Project") - KanbanFlow</PageTitle>
 
-<TeamMapScope ProjectId="Id" Enabled="@(activeView is "board" or "team-map" || detailPanelOpen)" OnBoardChanged="RefreshTeamBoardAsync">
+<TeamMapScope ProjectId="Id" Enabled="@(ShowsTeamActivity || detailPanelOpen)" OnBoardChanged="RefreshTeamBoardAsync">
 @if (outlineRevealUnavailable && project is not null && loadError is null)
 {
     <div class="alert alert-warning alert-dismissible m-2" role="alert" tabindex="-1" @ref="outlineRevealNotice">
@@ -123,6 +123,18 @@ else
             </button>
 
             <hr class="w-75 my-1 text-secondary" />
+
+            <button type="button"
+                    class="project-rail-btn @(activeView == "fleet" ? "is-active" : null)"
+                    data-testid="rail-fleet-tab" title="Fleet dashboard" aria-label="Fleet dashboard"
+                    aria-pressed="@(activeView == "fleet" ? "true" : "false")"
+                    @onclick='() => SwitchViewAsync("fleet")'>
+                <svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="2" y="3" width="20" height="14" rx="2"/>
+                    <path d="M8 21h8m-4-4v4M5 10h3l2-4 4 8 2-4h3"/>
+                </svg>
+                <span class="project-rail-label">Fleet</span>
+            </button>
 
             <button type="button"
                     class="project-rail-btn @(activeView == "board" ? "is-active" : null)"
@@ -284,6 +296,9 @@ else
             <div class="project-secondary-menu-body">
                 <section class="p-3 border-bottom d-flex flex-column gap-2" aria-label="Workspace navigation and settings">
                     <div class="btn-group btn-group-sm w-100 flex-wrap gap-1" role="group" aria-label="Project workspace view">
+                        <button type="button" class="btn @(activeView == "fleet" ? "btn-primary" : "btn-outline-secondary")"
+                                data-testid="project-view-fleet-tab" aria-pressed="@(activeView == "fleet" ? "true" : "false")"
+                                @onclick='() => SwitchViewAsync("fleet")'>Fleet</button>
                         <button type="button"
                                 class="btn @(activeView == "board" ? "btn-primary" : "btn-outline-secondary")"
                                 data-testid="project-view-board-tab"
@@ -398,7 +413,7 @@ else
                     </details>
                 }
 
-                <RequestWorkspace ProjectId="Id" RequestId="WorkflowRequestId" OnChanged="LoadProject" />
+                <RequestWorkspace @ref="requestWorkspace" ProjectId="Id" RequestId="WorkflowRequestId" OnChanged="LoadProject" />
 
                 @if (activeView == "board")
                 {
@@ -686,7 +701,7 @@ else
                     project.SyncOrganization,
                     project.SyncProject);
             }
-            @if (repoDisplay is not null || !string.IsNullOrWhiteSpace(project.Company))
+            @if (activeView != "fleet" && (repoDisplay is not null || !string.IsNullOrWhiteSpace(project.Company)))
             {
                 <div class="project-repo-banner" data-testid="project-repo-banner" aria-label="Project repository and organization">
                     @if (!string.IsNullOrWhiteSpace(project.Company))
@@ -747,7 +762,7 @@ else
                 </div>
             }
 
-            @if (projectVelocity is not null)
+            @if (activeView != "fleet" && projectVelocity is not null)
             {
                 <div class="project-velocity-banner" data-testid="project-velocity-banner" aria-label="Project story points and velocity summary">
                     <div class="project-velocity-stat">
@@ -989,6 +1004,13 @@ else
                     }
                 </ColumnEmptyTemplate>
             </KanbanBoard>
+            }
+            else if (activeView == "fleet")
+            {
+                <FleetDashboard @key="Id" Project="project" Tasks="allTasks" Readiness="projectReadinessByTaskId"
+                                ClaimTtl="ClaimTtlSetting.Value" OnOpenTask="OpenTaskDetailById" OnAdd="AddFleetWork"
+                                OnBoard='() => SwitchViewAsync("board")' OnTeam='() => SwitchViewAsync("team-map")'
+                                OnRefresh="RefreshTeamBoardAsync" OnRequests="OpenFleetRequestsAsync" />
             }
             else if (activeView == "team-map")
             {
@@ -1239,6 +1261,8 @@ else
     private bool outlineOpen;
     private bool outlineCollapsed;
     private bool headerMenuOpen;
+    private RequestWorkspace? requestWorkspace;
+    private int? pendingRequestsProject;
     private bool mobileHeaderMenuOpen;
     private bool sidebarStateLoaded;
     private bool sidebarStateHydrated;
@@ -1290,6 +1314,14 @@ else
         sidebarStateTouchedByUser = true;
         headerMenuOpen = true;
         await PersistSidebarStateAsync();
+    }
+
+    private async Task OpenFleetRequestsAsync()
+    {
+        var projectId = Id;
+        await OpenHeaderMenuAsync();
+        if (Id == projectId && activeView == "fleet" && !_cts.IsCancellationRequested)
+            pendingRequestsProject = projectId;
     }
 
     // Shared shortcuts and chevrons act on the current layout. Only desktop
@@ -1610,7 +1642,7 @@ else
                 selectedDocId = InitialDocId;
             // The board shares the subscription but avoids reloading during drag and drop.
             // Read current assignments on entry, even if the feed already saw the event.
-            else if (activeView == "team-map")
+            else if (activeView is "team-map" or "fleet")
                 await LoadProject();
             else if (activeView == "system-map")
             {
@@ -1668,6 +1700,8 @@ else
     {
         hasRenderedInteractively = true;
 
+        var requestProject = pendingRequestsProject;
+        pendingRequestsProject = null;
         if (project is not null && !sidebarStateLoaded)
         {
             sidebarStateLoaded = true;
@@ -1721,6 +1755,11 @@ else
             try
             {
                 await JS.InvokeVoidAsync("KanbanFlow.initProjectOutlineAccessibility", _cts.Token);
+                // Keep the user's draft and focus the mounted editor only after
+                // the correct project's drawer has rendered and is no longer inert.
+                if (requestProject == Id && activeView == "fleet" && loadError is null
+                    && (headerMenuOpen || mobileHeaderMenuOpen) && requestWorkspace is not null)
+                    await requestWorkspace.OpenAsync();
             }
             catch (OperationCanceledException) { }
             catch (JSDisconnectedException) { }
@@ -2090,6 +2129,8 @@ else
             return "comms";
         if (string.Equals(view, "files", StringComparison.OrdinalIgnoreCase))
             return "files";
+        if (string.Equals(view, "fleet", StringComparison.OrdinalIgnoreCase))
+            return "fleet";
         if (string.Equals(view, "team-map", StringComparison.OrdinalIgnoreCase))
             return "team-map";
         if (string.Equals(view, "system-map", StringComparison.OrdinalIgnoreCase))
@@ -2097,8 +2138,10 @@ else
         return "board";
     }
 
+    private bool ShowsTeamActivity => activeView is "board" or "team-map" or "fleet";
+
     private Task RefreshTeamBoardAsync() =>
-        (activeView is "team-map" or "board") && !detailPanelOpen && !editModalOpen && Id > 0
+        ShowsTeamActivity && !detailPanelOpen && !editModalOpen && !addModalOpen && Id > 0
             ? LoadProject() : Task.CompletedTask;
 
     private void SwitchViewAsync(string targetView)
@@ -2124,7 +2167,7 @@ else
                 "calendar" => Nav.GetUriWithQueryParameters(new Dictionary<string, object?> { ["view"] = "calendar", ["doc"] = null, ["mapView"] = null, ["mapNode"] = null }),
                 "comms" => Nav.GetUriWithQueryParameters(new Dictionary<string, object?> { ["view"] = "comms", ["doc"] = null, ["mapView"] = null, ["mapNode"] = null }),
                 "files" => Nav.GetUriWithQueryParameters(new Dictionary<string, object?> { ["view"] = "files", ["doc"] = null, ["mapView"] = null, ["mapNode"] = null }),
-                "team-map" => Nav.GetUriWithQueryParameters(new Dictionary<string, object?> { ["view"] = "team-map", ["doc"] = null, ["mapView"] = null, ["mapNode"] = null, ["task"] = null }),
+                "fleet" or "team-map" => Nav.GetUriWithQueryParameters(new Dictionary<string, object?> { ["view"] = next, ["doc"] = null, ["mapView"] = null, ["mapNode"] = null, ["task"] = null }),
                 "system-map" => Nav.GetUriWithQueryParameters(new Dictionary<string, object?>
                 {
                     ["view"] = "system-map",
@@ -2402,6 +2445,13 @@ else
 
     // ── Add Item Modal ──
 
+    private void AddFleetWork()
+    {
+        if (project is null) return;
+        if (project.Features.Count == 0) OpenAddModalForProject();
+        else OpenAddModalForColumn(WorkStatus.Todo);
+    }
+
     private void OpenAddModalForProject() => OpenAddModal("feature", null, null);
     private void OpenAddModalForFeature(int featureId) => OpenAddModal("task", featureId, null);
     private void OpenAddModalForColumn(WorkStatus status) => OpenAddModal("task", null, status);
@@ -2664,6 +2714,9 @@ else
             {
                 query = query.Length == 0 ? $"?request={requestId}" : $"{query}&request={requestId}";
             }
+            // A user can open Fleet during the debounce after typing on the board.
+            if (activeView == "fleet")
+                query = query.Length == 0 ? "?view=fleet" : $"{query}&view=fleet";
 
             Nav.NavigateTo($"/project/{Id}{query}", forceLoad: false, replace: true);
         }
