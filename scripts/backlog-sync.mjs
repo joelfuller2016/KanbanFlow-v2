@@ -107,7 +107,8 @@ const NO_MILESTONE = { title: null, short: "—", rank: MILESTONES.length };
 function milestoneOf(issue) {
   const title = issue.milestone?.title;
   if (!title) return NO_MILESTONE;
-  const known = MILESTONE_BY_TITLE.get(title);
+  // Match priorityFromMilestone while keeping the original title in the error below.
+  const known = MILESTONE_BY_TITLE.get(String(title).trim());
   if (!known) {
     throw new Error(
       `Issue #${issue.number} carries the milestone "${title}", which this generator does not know. ` +
