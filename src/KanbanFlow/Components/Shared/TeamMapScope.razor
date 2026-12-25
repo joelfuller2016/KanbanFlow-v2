@@ -1,7 +1,11 @@
 @implements IDisposable
+@using Microsoft.Extensions.DependencyInjection
+@inject IServiceProvider Services
 
 <CascadingValue Value="state">
-    @ChildContent
+    <CascadingValue Value="session">
+        @ChildContent
+    </CascadingValue>
 </CascadingValue>
 
 @code {
@@ -11,6 +15,7 @@
     [Parameter] public EventCallback OnBoardChanged { get; set; }
 
     private TeamMapState? state;
+    private StationSession? session;
     private CancellationTokenSource? polling;
     private bool disposed;
 
@@ -21,6 +26,7 @@
             polling?.Cancel();
             polling = null;
             state = null;
+            session = null;
         }
     }
 
@@ -38,8 +44,16 @@
         try
         {
             using var timer = new PeriodicTimer(TimeSpan.FromSeconds(5));
+            var stations = new StationSession(Services.GetService<StationStore>(), () => InvokeAsync(() =>
+            {
+                if (!disposed && !ct.IsCancellationRequested && source == polling) StateHasChanged();
+            }), ct);
+            session = stations;
+            var poll = 0;
             do
             {
+                if (poll++ % 2 == 0) await stations.RefreshAsync();
+                if (disposed || ct.IsCancellationRequested || source != polling) return;
                 var current = await TeamMapFeed.ReadAsync(51, ct);
                 if (disposed || ct.IsCancellationRequested || source != polling) return;
                 var previous = state?.Snapshot;
@@ -61,5 +75,6 @@
     {
         disposed = true;
         polling?.Cancel();
+        session = null;
     }
 }

@@ -4,7 +4,25 @@ using System.Text.RegularExpressions;
 
 namespace KanbanFlow.Services;
 
-public sealed record TeamMachine(string Name, bool? Reachable);
+public sealed record FleetLane(string Name, string State, string? Reference = null);
+public sealed record TeamMachine(string Name, bool? Reachable)
+{
+    public bool IsVm { get; init; }
+    public string Key => (IsVm ? "vm:" : "pc:") + Name;
+    public string? Power { get; init; }
+    public int? Cores { get; init; }
+    public int? Threads { get; init; }
+    public double? RamGb { get; init; }
+    public double? FreeGb { get; init; }
+    public double? DiskGb { get; init; }
+    public double? ProbeSeconds { get; init; }
+    public int? CodexRuns { get; init; }
+    public int? ClaudeRuns { get; init; }
+    public int? Roster { get; init; }
+    public DateTimeOffset? SampleAt { get; init; }
+    public IReadOnlyList<FleetLane> Lanes { get; init; } = [];
+    public IReadOnlyList<FleetLane> Scheduled { get; init; } = [];
+}
 public sealed record TeamEvent(
     string Id, int? TaskId, DateTimeOffset At, string Kind, string Stage, string? State = null,
     string? Pc = null, string? From = null, string? To = null, string? Model = null,
@@ -20,6 +38,8 @@ public sealed record TeamSnapshot(
 {
     // The board, its activity endpoint and the GSD journal can fail independently.
     public bool BoardEventsOk { get; init; }
+    public DateTimeOffset? ManualCheckAt { get; init; }
+    public bool VmReadFailed { get; init; }
     // Retain only event identifiers for the brief time they could still pulse.
     internal IReadOnlyDictionary<string, DateTimeOffset>? RecentlySeen { get; init; }
 
@@ -27,7 +47,7 @@ public sealed record TeamSnapshot(
         false, false, null, null, null, new Dictionary<int, TeamTicketInfo>(), [], []);
 }
 
-/// <summary>Read-only adapter for the two private Fleet feeds. No remote URLs or credentials come from tickets.</summary>
+/// <summary>Reads two private Fleet feeds and can request a new collector cycle. All destinations are fixed.</summary>
 public static class TeamMapFeed
 {
     private const int FleetProject = 51;
@@ -42,6 +62,22 @@ public static class TeamMapFeed
         Timeout = TimeSpan.FromSeconds(4),
         MaxResponseContentBufferSize = InventoryLimit
     };
+
+    // This endpoint queues an inventory sweep. Only a changed manualCheckAt confirms a new result.
+    public static async Task<int> RequestCheckAsync(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, "refresh");
+            using var response = await Client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct)
+                .ConfigureAwait(false);
+            return response.StatusCode is HttpStatusCode.Accepted or HttpStatusCode.TooManyRequests
+                ? (int)response.StatusCode : 0;
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return 0; }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidOperationException) { return 0; }
+    }
 
     public static async Task<TeamSnapshot> ReadAsync(int projectId, CancellationToken ct)
     {
@@ -72,9 +108,8 @@ public static class TeamMapFeed
     {
         var empty = TeamSnapshot.Empty(projectId) with { At = now };
         if (projectId != FleetProject) return empty;
-        var machines = Decode(inventoryJson, InventoryLimit, doc => Machines(doc, now), Array.Empty<TeamMachine>());
-        empty = empty with { Machines = machines };
-        return Decode(boardJson, BoardLimit, doc => Project(doc, empty), empty);
+        var snapshot = Decode(inventoryJson, InventoryLimit, doc => Inventory(doc, empty), empty);
+        return Decode(boardJson, BoardLimit, doc => Project(doc, snapshot), snapshot);
     }
 
     private static T Decode<T>(string? json, int limit, Func<JsonElement, T> parse, T fallback)
@@ -88,20 +123,148 @@ public static class TeamMapFeed
         catch (Exception ex) when (ex is JsonException or InvalidOperationException or ArgumentException) { return fallback; }
     }
 
-    private static TeamMachine[] Machines(JsonElement doc, DateTimeOffset now)
+    private static DateTimeOffset? Stamp(JsonElement row, string key) =>
+        Get(row, key) is { ValueKind: JsonValueKind.String } value &&
+        value.TryGetDateTimeOffset(out var at) ? at : null;
+
+    private static TeamSnapshot Inventory(JsonElement doc, TeamSnapshot empty)
     {
-        var stamp = Get(doc, "generated");
-        var fresh = stamp.ValueKind == JsonValueKind.String && stamp.TryGetDateTimeOffset(out var at) && Fresh(at, now, 180);
-        var machines = new Dictionary<string, bool?>(StringComparer.OrdinalIgnoreCase);
-        foreach (var row in Rows(doc, "pcs", 512))
+        var at = Stamp(doc, "generated");
+        var fresh = Fresh(at, empty.At, 180);
+        var manual = Stamp(Get(doc, "summary"), "manualCheckAt");
+        var machines = new Dictionary<string, TeamMachine>(StringComparer.OrdinalIgnoreCase);
+        foreach (var vm in new[] { false, true })
+        foreach (var row in Rows(doc, vm ? "vms" : "pcs", 512))
         {
             var name = Label(row, "name");
             if (name is null) continue;
-            var reach = Get(row, "reachable");
-            bool? reachable = fresh && reach.ValueKind is JsonValueKind.True or JsonValueKind.False ? reach.GetBoolean() : null;
-            if (!machines.TryAdd(name, reachable)) machines[name] = null;
+            var unknown = new TeamMachine(name, null) { IsVm = vm };
+            if (machines.TryGetValue(unknown.Key, out var existing))
+            {
+                // An ambiguous identity has no trusted hardware or activity, even if one row is healthy.
+                machines[unknown.Key] = unknown with { Name = existing.Name };
+                continue;
+            }
+            machines[unknown.Key] = !fresh ? unknown : vm ? Vm(unknown, row, at) : Pc(unknown, row, at);
         }
-        return machines.Select(kv => new TeamMachine(kv.Key, kv.Value)).ToArray();
+        return empty with
+        {
+            Machines = machines.Values.ToArray(),
+            VmReadFailed = fresh && Rows(doc, "errors", 128).Any(e =>
+                e.ValueKind == JsonValueKind.String && e.GetString()!.StartsWith("VMs:", StringComparison.Ordinal)),
+            ManualCheckAt = fresh && manual <= at ? manual : null
+        };
+    }
+
+    private static int? Count(JsonElement row, string key, int min = 0) =>
+        Number(row, key) is int n && n >= min && n <= 65536 ? n : null;
+
+    private static double? Measure(JsonElement row, string key, double max = 1048576) =>
+        Get(row, key) is { ValueKind: JsonValueKind.Number } v && v.TryGetDouble(out var n)
+            && n >= 0 && n <= max ? n : null;
+
+    private static TeamMachine Pc(TeamMachine machine, JsonElement row, DateTimeOffset? at)
+    {
+        var reach = Get(row, "reachable");
+        if (reach.ValueKind == JsonValueKind.False) return machine with { Reachable = false, SampleAt = at };
+        if (reach.ValueKind != JsonValueKind.True) return machine;
+
+        var specs = Get(row, "specs");
+        var ram = Measure(specs, "ramGB");
+        var free = Measure(row, "freeMemGB");
+        return machine with
+        {
+            Reachable = true, SampleAt = at,
+            Cores = Count(specs, "cores", 1), Threads = Count(specs, "threads", 1),
+            RamGb = ram > 0 ? ram : null, FreeGb = free > ram ? null : free,
+            DiskGb = Measure(row, "diskFreeGB"), ProbeSeconds = Measure(row, "probeSec", 300),
+            CodexRuns = Count(row, "codexRuns"), ClaudeRuns = Count(row, "claudeRuns"),
+            Roster = Count(row, "rosterCount"),
+            Lanes = Lanes(row, false), Scheduled = ScheduledTasks(row)
+        };
+    }
+
+    private static IReadOnlyList<FleetLane> ScheduledTasks(JsonElement row)
+    {
+        var tasks = new List<FleetLane>();
+        foreach (var task in Rows(row, "tasks", 128))
+        {
+            if (Label(task, "name") is not string name ||
+                Text(task, "state") is not ("Disabled" or "Ready" or "Running" or "Queued")) continue;
+            // Match Fleet's taskFailed() without copying scheduler paths, command lines or errors.
+            var code = Text(task, "result");
+            var status = Text(task, "state") switch
+            {
+                "Disabled" => "disabled",
+                _ when Yes(task, "late") => "late",
+                _ when !string.IsNullOrEmpty(code) && code is not ("0x0" or "0x41301" or "0x41303" or "0x41325") => "failed",
+                "Running" => "running",
+                "Queued" => "queued",
+                _ => "ready"
+            };
+            tasks.Add(new(name, status));
+        }
+        return tasks;
+    }
+
+    private static TeamMachine Vm(TeamMachine machine, JsonElement row, DateTimeOffset? at)
+    {
+        var power = Text(row, "power")?.ToLowerInvariant();
+        if (power is not ("running" or "starting" or "stopping" or "stopped" or "deallocating"
+            or "deallocated" or "hibernated" or "hibernating")) power = null;
+        var ram = Measure(row, "memGB");
+        return machine with
+        {
+            // Azure reports power and allocated resources, not a worker connection or free RAM.
+            Power = power, SampleAt = at, Threads = Count(row, "vcpus", 1),
+            RamGb = ram > 0 ? ram : null,
+            Lanes = power == "running" ? Lanes(row, true) : []
+        };
+    }
+
+    private static string? Digits(JsonElement row, string key) =>
+        Number(row, key) is > 0 and int n ? n.ToString(System.Globalization.CultureInfo.InvariantCulture)
+            : Pattern(row, key, @"\A[1-9][0-9]{0,8}\z");
+
+    private static IReadOnlyList<FleetLane> Lanes(JsonElement row, bool vm)
+    {
+        // Match Fleet's tree. Never carry log text, process arguments or private card titles.
+        var result = new Dictionary<string, FleetLane>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in Rows(row, vm ? "slots" : "lanes", 128))
+        {
+            string? name;
+            string state;
+            if (vm)
+            {
+                var slot = Digits(item, "slot") ?? Label(item, "slot");
+                if (slot is null) continue;
+                name = $"Slot {slot}";
+                var age = Measure(item, "refreshedMin");
+                var stale = Get(item, "stale").ValueKind;
+                state = stale == JsonValueKind.True || age > 10 ? "stale"
+                    : stale == JsonValueKind.False && Digits(item, "pr") != null ? "working" : "unknown";
+            }
+            else
+            {
+                name = Label(item, "name");
+                if (name is null) continue;
+                state = Text(item, "state") switch
+                {
+                    "working" => "working", "finishing" => "finishing",
+                    "idle" => "idle", "stopped" => "stopped", _ => "unknown"
+                };
+                if (Get(item, "inRoster").ValueKind == JsonValueKind.False && state is not ("working" or "finishing"))
+                    continue;
+                if (Yes(item, "staleCard")) state = "stale";
+            }
+            string? reference = null;
+            if (state is "working" or "finishing" or "stale")
+                reference = Digits(item, "pr") is string pr ? $"PR #{pr}"
+                    : !vm && Digits(item, "issue") is string issue ? $"Issue #{issue}" : null;
+            if (!result.TryAdd(name, new(name, state, reference)))
+                result[name] = new(result[name].Name, "unknown");
+        }
+        return result.Values.ToArray();
     }
 
     private static TeamSnapshot Project(JsonElement doc, TeamSnapshot empty)

@@ -13,6 +13,8 @@
     var flash = team.Flashes.Contains(Item.Id);
     var (tone, label) = Signal(ticket, connected);
     var machine = ticket?.Pc ?? (connected ? "No PC observed" : "Unknown");
+    var placement = Session?.Plan.Placements.GetValueOrDefault(Item.Id);
+    var planned = placement is null ? null : (placement.StartsWith("vm:", StringComparison.OrdinalIgnoreCase) ? "VM " : "PC ") + placement[3..];
     var lastSeen = latest is null ? null : $"{EventName(latest)} · {Stamp(latest.At)}";
 
     <div class="tm-ticket @(Compact ? "tm-compact" : "tm-detail") tm-@tone" data-testid="team-ticket-@Item.Id">
@@ -36,6 +38,10 @@
                    title="Open the private Fleet timeline for this task">Fleet timeline ↗</a>
             }
         </div>
+        @if (Compact && planned != null)
+        {
+            <div class="tm-short" title="@planned">Planning only · @planned</div>
+        }
         @if (!Compact)
         {
             var check = events.FirstOrDefault(e => e.Kind == "check" && e.Receipt is not null && e.ExitCode.HasValue && e.Revision is not null);
@@ -45,6 +51,10 @@
                 <div><dt>Claim holder</dt><dd>@(Item.ClaimedBy ?? "Unclaimed")</dd></div>
                 <div><dt>Observed machine</dt><dd>@machine</dd></div>
                 <div><dt>Last activity</dt><dd>@(lastSeen ?? "No recent records")</dd></div>
+                @if (planned != null)
+                {
+                    <div><dt>Planned machine</dt><dd>@planned · Planning only</dd></div>
+                }
                 @if (ticket is not null)
                 {
                     <div><dt>GSD plan · task</dt><dd>@(snapshot.PlanId ?? "Unknown") · @(ticket.GsdTask ?? "Unlinked")</dd></div>
@@ -79,6 +89,7 @@
     [Parameter, EditorRequired] public TaskItem Item { get; set; } = default!;
     [Parameter] public bool Compact { get; set; }
     [CascadingParameter] public TeamMapState? Team { get; set; }
+    [CascadingParameter] public StationSession? Session { get; set; }
 
     private static (string Tone, string Label) Signal(TeamTicketInfo? ticket, bool connected) =>
         (connected, ticket) switch

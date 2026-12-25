@@ -2,12 +2,10 @@
 
 @{
     var feed = Team?.Snapshot;
-    var machines = feed?.Machines ?? Array.Empty<TeamMachine>();
     var shown = Tasks.Where(Matches).OrderBy(Order).ThenByDescending(t => t.Id).ToList();
     var groups = shown.GroupBy(Owner, StringComparer.OrdinalIgnoreCase);
     var byId = Tasks.ToDictionary(t => t.Id);
     var activity = feed?.Events.Where(e => e.TaskId is int id && byId.TryGetValue(id, out var t) && Matches(t)).ToArray() ?? [];
-    var recent = Tasks.Count(t => Info(t)?.Recent == true);
     var projectFeed = ProjectId == 51;
     var scoped = !string.IsNullOrEmpty(pc) || !string.IsNullOrEmpty(search) || mode != "all" || owner != null;
 }
@@ -27,49 +25,7 @@
 
     @if (projectFeed)
     {
-        <div class="station">
-            <div class="spread">
-                <div><h3>Machines</h3><span class="sub">@machines.Count(m => m.Reachable == true) of @machines.Count reachable · @recent recent worker turns</span></div>
-                <div class="key"><span><i class="led mint"></i>Reachable</span><span><i class="led rose"></i>Unreachable</span><span><i class="led blue"></i>New event</span></div>
-            </div>
-            <div class="pc-list">
-                @foreach (var machine in machines)
-                {
-                    var linked = Tasks.Where(t => Same(Info(t)?.Pc, machine.Name)).ToArray();
-                    var flash = Team!.MachineFlashes.Contains(machine.Name);
-                    var health = machine.Reachable switch { true => "Reachable", false => "Unreachable", _ => "Unknown" };
-                    <button type="button" class="pc @(Same(pc, machine.Name) ? "selected" : null)"
-                            @key="machine.Name" data-testid="team-pc-@machine.Name" aria-pressed="@(Same(pc, machine.Name) ? "true" : "false")"
-                            @onclick="() => ChoosePc(machine.Name)" title="@($"Trace {machine.Name} · {health}")">
-                        <span class="pc-top">
-                            <svg width="24" height="23" viewBox="0 0 24 23" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
-                                <rect x="1.5" y="2" width="21" height="14" rx="2"/><path d="M12 16v5m-5 0h10"/>
-                                @if (linked.Any(l => Info(l)?.Recent == true))
-                                {
-                                    <path d="M4 9h4l2-4 3 8 2-4h5"/>
-                                }
-                            </svg>
-                            <i class="led @(machine.Reachable == true ? "mint" : machine.Reachable == false ? "rose" : "") @(flash ? "pulse" : null)"></i>
-                        </span>
-                        <b>@machine.Name</b><small>@health</small>
-                        <span class="pc-work">@(linked.Length == 0 ? "No observed tasks" : $"{linked.Length} linked · {linked.Count(t => Info(t)?.Recent == true)} recent")</span>
-                    </button>
-                }
-            </div>
-            @if (machines.Count == 0)
-            {
-                <p class="sub">@(feed == null ? "Reading Fleet inventory…" : "Inventory unavailable. Ticket history remains separate.")</p>
-            }
-            else
-            {
-                <div class="trunk"><span>Fleet inventory</span></div>
-                <div class="hub"><span class="hub-icon">◇</span> GSD <span class="hub-desc">@(feed?.Attempt is int run ? $"Run {run}" : "No active run")</span></div>
-            }
-            <div class="bottom-line">
-                <span>@(recent == 0 ? "No recent GSD turn confirmed. Machine lights show connectivity." : "Worker turns shown for the last 30 seconds.")</span>
-                @if (feed is not null) { <span>Checked @Clock(feed.At)</span> }
-            </div>
-        </div>
+        <StationMap ProjectId="ProjectId" Tasks="Tasks" OnOpenTask="OpenTaskAsync" OnTrace="Trace" />
     }
     <div class="tm-tools">
         <div class="tm-filters" role="group" aria-label="Show tickets">
@@ -93,7 +49,7 @@
             <div class="spread"><h3>Assignments</h3><span class="sub" aria-live="polite">@shown.Count of @Tasks.Count tickets</span></div>
             @if (shown.Count == 0)
             {
-                <p class="tm-empty">@(pc != null ? "No recorded turn links this machine to a matching ticket." : "No matching tickets.")</p>
+                <p class="tm-empty">@(pc != null ? "No planned or observed tickets match this machine." : "No matching tickets.")</p>
             }
             @foreach (var group in groups)
             {
@@ -133,6 +89,8 @@
                                     {
                                         <span>@(feed?.RunOk == true ? "No PC observed" : "PC unknown")</span>
                                     }
+                                    @if (Planned(task) is string placement)
+                                    { <button type="button" @onclick="() => ChoosePc(placement)">Planned · @placement[3..]</button> }
                                     @if (info?.Worker != null)
                                     { <small>Plan · @info.Worker @(info.Reviewer == null ? "" : $"→ {info.Reviewer}")</small> }
                                 </div>
@@ -182,6 +140,7 @@
     [Parameter] public EventCallback<int> OnOpenTask { get; set; }
     [Parameter] public EventCallback OnBoard { get; set; }
     [Parameter] public TimeSpan ClaimTtl { get; set; } = ClaimPolicy.DefaultTtl;
+    [CascadingParameter] public StationSession? Session { get; set; }
     [CascadingParameter] public TeamMapState? Team { get; set; }
 
     private static readonly (string Id, string Label)[] modes = [("all","All"),("assigned","Assigned"),("working","In progress"),("attention","Attention")];
@@ -191,6 +150,10 @@
 
     private static bool Same(string? a, string? b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
     private void Clear() { pc = owner = null; search = ""; mode = source = "all"; }
+    private StationPlan Plan => Session?.Plan ?? StationPlan.Empty;
+    private string? Planned(TaskItem t) => Plan.Placements.GetValueOrDefault(t.Id);
+    private string? Observed(TaskItem t) => StationLogic.ObservedKey(Info(t)?.Pc, Team?.Snapshot.Machines ?? [], Plan);
+    private void Trace(string key) { Clear(); pc = key; }
     private void ChoosePc(string name) => pc = Same(pc, name) ? null : name;
     private void ChooseOwner(string name) => owner = owner == name ? null : name;
     public Task OpenTaskAsync(int id) => Tasks.Any(t => t.Id == id) ? OnOpenTask.InvokeAsync(id) : Task.CompletedTask;
@@ -204,8 +167,8 @@
         { WorkStatus.InProgress => 1, WorkStatus.Review => 2, WorkStatus.Todo => 3, WorkStatus.Backlog => 4, _ => 5 };
     private bool Matches(TaskItem t)
     {
-        if (owner != null && !Same(Owner(t), owner) || pc != null && !Same(Info(t)?.Pc, pc)) return false;
-        if (!string.IsNullOrWhiteSpace(search) && !$"#{t.Id} {t.Name} {t.Assignee} {t.ClaimedBy} {Info(t)?.Pc}".Contains(search.Trim(),StringComparison.OrdinalIgnoreCase)) return false;
+        if (owner != null && !Same(Owner(t), owner) || pc != null && !Same(Observed(t), pc) && !Same(Planned(t), pc) && !Same(Info(t)?.Pc, pc)) return false;
+        if (!string.IsNullOrWhiteSpace(search) && !$"#{t.Id} {t.Name} {t.Assignee} {t.ClaimedBy} {Info(t)?.Pc} {Planned(t)}".Contains(search.Trim(),StringComparison.OrdinalIgnoreCase)) return false;
         return mode switch
         {
             "assigned" => !string.IsNullOrWhiteSpace(t.Assignee) || !string.IsNullOrWhiteSpace(t.ClaimedBy),

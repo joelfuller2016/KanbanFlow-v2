@@ -1,0 +1,212 @@
+@using static KanbanFlow.Services.StationLogic
+@if (ProjectId == 51)
+{
+    var chosen = Nodes.FirstOrDefault(m => Same(m.Key, selected));
+    var visible = Nodes.Where(m => type == "All" || (m.IsVm ? type == "VMs" : type == "PCs"))
+        .OrderByDescending(Ready).ThenByDescending(m => m.Lanes.Count).ThenBy(m => m.Name).ToArray();
+    var missing = Plan.Placements.Where(kv => !Nodes.Any(m => Same(m.Key, kv.Value))).ToArray();
+    <section class="console" aria-label="Machine tree" data-testid="station-map">
+        <div class="bar">
+            <div class="heading">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="8" y="2" width="8" height="6" rx="1.5"/><path d="M12 8v4H5v4m7-4h7v4"/><rect x="1" y="16" width="8" height="6" rx="1.5"/><rect x="15" y="16" width="8" height="6" rx="1.5"/></svg>
+                <strong>Machines</strong><span>@Nodes.Count(Ready) / @Nodes.Count online</span>
+            </div>
+            <div class="legend"><span><i class="signal green"></i> Online / working</span><span><i class="signal yellow"></i> Waiting</span><span><i class="signal red"></i> Offline / failed</span></div>
+            <div class="modes">
+                @foreach (var name in new[] { "All", "PCs", "VMs" })
+                {
+                    <button type="button" disabled="@(pending != null || writing)" aria-pressed="@(name == type ? "true" : "false")" @onclick="() => { type = name; Inspect(null); }">@name <span>@Nodes.Count(m => name == "All" || (m.IsVm ? "VMs" : "PCs") == name)</span></button>
+                }
+            </div>
+        </div>
+        <div class="frame @(selected != null ? "editing" : "")">
+            <div class="field">
+                @if (visible.Length == 0)
+                {
+                    <p class="empty">@(Feed == null ? "Connecting to Fleet…" : type == "VMs" ? "Fleet discovers Azure VMs using subscription, resource group and name filters." : "No machines reported. Check Fleet and the collection time.")</p>
+                }
+                @foreach (var m in visible)
+                {
+                    var config = Config(m);
+                    var reserve = Reserved(m);
+                    var running = Busy(m);
+                    var estimate = Estimate(m, running);
+                    var linked = Tasks.Where(t => Same(Parent(t.Id), m.Key) || Same(Reservation(t.Id), m.Key))
+                        .OrderByDescending(t => Turn(t.Id)?.Recent == true).ThenByDescending(t => t.Id).ToArray();
+                    var on = Ready(m);
+                    var folded = collapsed.Contains(m.Key);
+                    var color = Light(m);
+                    var capacity = config.Limit;
+                    var current = Same(selected, m.Key);
+                    var flash = Team?.MachineFlashes.Any(x => Same(ObservedKey(x, Nodes, Plan), m.Key)) == true;
+                    <article class="unit @(current ? "current" : "") @(Down(m) ? "down" : "")" @key="m.Key" data-testid="station-node-@m.Key">
+                        <div class="box @(flash ? "event" : "")">
+                            <div class="head">
+                                <button type="button" class="computer" aria-label="@($"Configure {m.Name} {(m.IsVm ? "VM" : "PC")}")" title="Diagnostics, planning slots and assignment" data-testid="@(m.IsVm ? $"team-vm-{m.Name}" : $"team-pc-{m.Name}")" @onclick="() => Inspect(m)">
+                                    <svg class="device @color" width="70" height="49" viewBox="0 0 78 54" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                                        @if (m.IsVm)
+                                        {
+                                            @foreach (var y in new[] { 4, 20, 36 })
+                                            {
+                                                <g transform="translate(7 @y)"><rect width="61" height="13" rx="3" fill="#12243d"/><circle cx="7" cy="6.5" r="2" fill="currentColor"/><path d="M19 5h31M19 9h22" opacity=".55"/></g>
+                                            }
+                                        }
+                                        else
+                                        {
+                                            <rect x="2" y="5" width="54" height="36" rx="4" fill="#081626"/>
+                                            <rect x="7" y="10" width="44" height="24" rx="1.5" fill="currentColor" opacity=".08"/>
+                                            <path d="M22 42v5l-6 2h26l-6-2v-5M26 37h5" />
+                                            <rect x="61" y="3" width="14" height="46" rx="2.5" fill="#0b192b"/>
+                                            <path d="M65 9h6m-6 4h6m-6 26h6m-6 4h6" />
+                                            <circle cx="68" cy="21" r="2.3" fill="currentColor" class="power"/>
+                                            @if (on)
+                                            {
+                                                <path class="trace" stroke-width="2.2" d="M8 23h9l4-7 5 13 6-16 5 12 3-4h10"/>
+                                            }
+                                            else { <path d="M19 22h20"/> }
+                                        }
+                                    </svg>
+                                    <span class="identity"><strong>@m.Name</strong>
+                                        <span><i class="signal @color blink"></i> @Health(m) · @(m.IsVm ? "Azure VM" : "PC")</span>
+                                    </span>
+                                </button>
+                                <button type="button" class="gear" title="Configure machine" aria-label="@($"Settings for {m.Name}")" @onclick="() => Inspect(m)">
+                                    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M3 6h4m4 0h10M3 12h11m4 0h3M3 18h5m4 0h9"/><circle cx="9" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="10" cy="18" r="2"/></svg>
+                                </button>
+                            </div>
+                            @if (on || reserve > 0 || capacity.HasValue || linked.Length > 0)
+                            {
+                                <div class="loads">
+                                    <span>@(capacity.HasValue ? $"{reserve} / {capacity} planned" : estimate.HasValue ? $"Est. {estimate} bot slots" : "Slots unset")</span>
+                                    <span>@running GSD active</span>
+                                </div>
+                                <div class="meter" aria-hidden="true">
+                                    @for (var i = 0; i < Math.Max(1, Math.Max(reserve, capacity ?? estimate ?? 0)); i++)
+                                    { <i class="@(i < reserve ? (i >= capacity ? "over" : "filled") : capacity == null ? "preview" : "")"></i> }
+                                </div>
+                            }
+                            <div class="tail">
+                                <button type="button" aria-expanded="@(!folded ? "true" : "false")" @onclick="() => Fold(m.Key)" aria-label="@($"Toggle {m.Name} branches")"><span>@(folded ? "▸" : "▾")</span> @linked.Length tickets · @m.Lanes.Count @(m.IsVm ? "test slots" : "lanes")</button>
+                                <button type="button" class="setup" @onclick="() => Inspect(m)">@(on ? "Plan + check" : "Configure")</button>
+                            </div>
+                        </div>
+                        @if (!folded)
+                        {
+                            <div class="branches">
+                            @foreach (var t in linked)
+                            {
+                                var observed = Same(Parent(t.Id), m.Key);
+                                var planned = Same(Reservation(t.Id), m.Key);
+                                var info = observed ? Turn(t.Id) : null;
+                                var light = Failed(info) ? "red" : info?.Recent == true ? "green" : "yellow";
+                                var state = Failed(info) ? info!.State : info?.Recent == true ? "Working" : observed ? "Last seen" : "Planned";
+                                <div class="stem" @key="t.Id">
+                                    <button type="button" class="child link @(Team?.Flashes.Contains(t.Id) == true ? "event" : "")" data-testid="station-task-@t.Id" @onclick="() => OnOpenTask.InvokeAsync(t.Id)">
+                                        <i class="signal @light blink"></i>
+                                        <span><b>#@t.Id · @t.Name</b><small>@state · @(info?.Worker ?? t.Assignee ?? "Unassigned") @(observed ? "· " + When(info?.TurnAt) : "")</small></span>
+                                    </button>
+                                    @if (planned)
+                                    { <button class="release" type="button" disabled="@Frozen" title="Release planning slot" aria-label="@($"Release placement for {t.Id}")" @onclick="() => Place(m, t.Id, true)">×</button> }
+                                </div>
+                            }
+                            @if (m.Lanes.Count > 0)
+                            {
+                                <div class="stem label">@(m.IsVm ? "Azure test slots" : "Fleet lanes") · @m.Lanes.Count(LaneBusy) busy</div>
+                                @foreach (var lane in m.Lanes)
+                                {
+                                    var tone = LaneBusy(lane) ? "green" : lane.State == "stopped" ? "red" : "yellow";
+                                    <div class="stem" @key="lane.Name">
+                                        <div class="child lane" data-testid="station-lane"><i class="signal @tone blink"></i><b>@lane.Name</b><small>@lane.Reference @lane.State</small></div>
+                                    </div>
+                                }
+                            }
+                            @if (on && linked.Length == 0 && m.Lanes.Count == 0)
+                            {
+                                <div class="stem"><button type="button" class="child add" @onclick="() => Inspect(m)">＋ Plan a ticket</button></div>
+                            }
+                            @if (m.Scheduled.Count > 0)
+                            {
+                                <details class="scheduled">
+                                    <summary>Scheduled tasks · @m.Scheduled.Count</summary>
+                                    @foreach (var job in m.Scheduled)
+                                    {
+                                        var lamp = job.State == "running" ? "green" : job.State is "late" or "failed" ? "red" : "yellow";
+                                        <div class="stem"><div class="child lane" data-testid="station-schedule">
+                                            <i class="signal @lamp blink"></i><b>@job.Name</b><small>@job.State</small>
+                                        </div></div>
+                                    }
+                                </details>
+                            }
+                            </div>
+                        }
+                    </article>
+                }
+            </div>
+            @if (selected != null)
+            {
+                <aside class="inspector" aria-label="Machine controls">
+                    <div class="bar"><strong>@Display(selected)</strong><button type="button" class="gear" aria-label="Close machine controls" disabled="@(pending != null || writing)" @onclick="() => Inspect(null)">×</button></div>
+                    @if (chosen is { } m)
+                    {
+                        var cfg = Config(m);
+                        var estimate = Estimate(m, Busy(m));
+                        <div class="facts">
+                            <div>Connection<b><i class="signal @Light(m) blink"></i> @Health(m)</b></div>
+                            <div>Fleet sample<b>@When(m.SampleAt)</b></div>
+                            <div>CPU<b>@(m.IsVm ? $"{m.Threads} vCPU" : $"{m.Cores?.ToString() ?? "—"} cores · {m.Threads?.ToString() ?? "—"} threads")</b></div>
+                            <div>Free / total RAM<b>@Size(m.FreeGb) / @Size(m.RamGb)</b></div>
+                            <div>Free disk<b>@Size(m.DiskGb)</b></div>
+                            <div>Fleet probe<b>@(m.ProbeSeconds is double seconds ? $"{seconds:0.#} s" : "—")</b></div>
+                        </div>
+                        @if (!m.IsVm)
+                        { <p>Fleet processes · Codex @(m.CodexRuns?.ToString() ?? "—") · Claude @(m.ClaudeRuns?.ToString() ?? "—")</p> }
+                        <button type="button" class="action" disabled="@Frozen" @onclick="() => Diagnose(m)">@(pending != null ? "Checking Fleet…" : "Run diagnostics")</button>
+                        <small>Requests a new Fleet collection. Saves this machine’s estimate and keeps any manual override.</small>
+                        <details><summary>How capacity is estimated</summary>
+                            <p>Per additional slot we allow 1 core, 2 threads, 4 GB RAM and 5 GB disk. We reserve 4 GB RAM and 10 GB disk. Only recent GSD turns count toward occupied capacity. This estimate is capped at 32.</p>
+                            <p>VM power and Azure test slots do not establish free memory. Use a manual limit if measurements are missing.</p>
+                        </details>
+                        <div class="rule"><b>Bot slots</b><span>Live estimate · @(estimate?.ToString() ?? "—")</span></div>
+                        <small>Saved estimate · @(cfg.Recommendation?.ToString() ?? "—") @When(cfg.CheckedAt)</small>
+                        <div class="inputs">
+                            <select aria-label="Slot mode" @bind="manual" disabled="@Frozen"><option value="False">Use estimate</option><option value="True">Manual limit</option></select>
+                            @if (manual)
+                            { <input type="number" aria-label="Manual slots" min="0" max="32" step="1" @bind="limit" disabled="@Frozen"/> }
+                        </div>
+                        <label>GSD computer name <small>(optional alias)</small>
+                            <input aria-label="GSD computer name" @bind="alias" maxlength="63" placeholder="@m.Name" disabled="@Frozen"/>
+                        </label>
+                        <button type="button" class="action primary" @onclick="() => Save(m)" disabled="@(Frozen || (!manual && estimate == null))">Save settings</button>
+                        @if (editedVersion != cfg.Version)
+                        { <button type="button" class="action" @onclick="() => Inspect(m)">Reload settings</button> }
+                        <div class="rule"><b>Plan a ticket</b><span>@Reserved(m) / @(cfg.Limit?.ToString() ?? "—") reserved</span></div>
+                        @if (cfg.Limit is int max && Reserved(m) > max)
+                        { <p class="error">Over the current limit. Release or move existing reservations to free capacity.</p> }
+                        <select aria-label="Ticket to reserve" value="@ticket" @onchange="SelectTicket" disabled="@Frozen">
+                            <option value="0">Choose a ticket…</option>
+                            @foreach (var t in Tasks.Where(t => t.Status != WorkStatus.Done && !Same(Reservation(t.Id), m.Key)).OrderByDescending(t => t.Status == WorkStatus.InProgress).ThenByDescending(t => t.Id))
+                            { <option value="@t.Id">#@t.Id @t.Name @(Reservation(t.Id) is string k ? " · " + Display(k) : "")</option> }
+                        </select>
+                        <button type="button" class="action" disabled="@(Frozen || ticket == 0 || cfg.Limit == null || Reserved(m) >= cfg.Limit)" @onclick="() => Place(m, ticket, false)">@(ticketFrom == null ? "Reserve slot" : "Move from " + Display(ticketFrom))</button>
+                        <small>Reservations organize the plan. Only an approved GSD worker can execute it.</small>
+                        <button type="button" class="trace-link" @onclick="() => OnTrace.InvokeAsync(m.Key)">Filter assignments below ↓</button>
+                    }
+                    else { <p>Waiting for the machine to return to Fleet.</p> }
+                    @if (Session?.Available != true) { <p class="error">Planning storage unavailable.</p> }
+                </aside>
+            }
+        </div>
+        @if (message != null) { <div class="notice @(failed ? "error" : "")" role="status">@message</div> }
+        @if (type != "PCs" && Feed?.VmReadFailed == true)
+        { <div class="vm-warning">VM inventory incomplete. Check the Azure connection and discovery filters in Fleet.</div> }
+        @foreach (var kv in missing)
+        {
+            var gone = new TeamMachine(Display(kv.Value), null) { IsVm = kv.Value.StartsWith("vm:") };
+            <button type="button" class="action" disabled="@Frozen" @onclick="() => Place(gone,kv.Key,true)">Release #@kv.Key · @gone.Name missing</button>
+        }
+        <div class="foot">
+            <span>Fleet · @When(Nodes.Select(m => m.SampleAt).Max()) · @Tasks.Count(t => Reservation(t.Id) == null && Parent(t.Id) == null) unplaced</span>
+            <a href="https://toriesdesktop-1.tail85d2f2.ts.net:8445/#settings" target="_blank" rel="noopener noreferrer">Add PCs or configure VM discovery in Fleet ↗</a>
+        </div>
+    </section>
+}

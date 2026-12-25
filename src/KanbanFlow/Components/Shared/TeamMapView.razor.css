@@ -30,22 +30,6 @@
     .pulse { animation:activity-light .92s ease-out 2 }
     @keyframes activity-light { from{box-shadow:0 0 0 1px #1d9aff} to{box-shadow:0 0 0 10px #1d9aff00} }
 }
-.station { color:#f0f6ff; background-color:#102238; background-image:radial-gradient(#28415c 0.75px,transparent .8px); background-size:15px 15px; border-radius:15px; padding:16px 18px 11px }
-.station :is(.sub,small,.key,.bottom-line) { color:#b4c8dc; font-size:11.5px }
-.key { column-gap:16px }
-.pc-list { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:9px; margin:14px 0 0 }
-.pc { position:relative; display:flex; flex-direction:column; align-items:stretch; gap:1px; min-width:0; text-align:left; background:#1b344d; border:1px solid #365670; padding:10px 11px; border-radius:10px }
-.pc-top { color:#a3defc; margin-bottom:5px }
-.pc:hover,.pc.selected { background:#194765; border-color:#73cdff }
-.pc b { font-size:13px }
-.pc-work { margin-top:3px; font-size:11px; color:#d1e3f5 }
-.pc::after { content:""; width:1px; height:13px; position:absolute; top:100%; left:50%; background:#527594 }
-.trunk { margin:12px calc((100% - 45px)/12) 0; border-top:1px solid #527594; text-align:center; height:17px }
-.trunk span { display:inline-block; color:#bfd7f2; background:#102238; font-size:10px; padding:0 7px; transform:translateY(-11px) }
-.hub { display:flex; justify-content:center; gap:9px; align-items:center; margin:0 auto; padding:5px 14px; color:#dbf4ff; font-weight:700; background:#18455a; width:fit-content; border:1px solid #4595ab; border-radius:24px }
-.hub-icon { color:#7ff5dd }
-.hub-desc { font-size:12px; font-weight:500 }
-.bottom-line { margin-top:8px; gap:4px 10px }
 .tm-tools { margin:14px 0 12px; gap:7px }
 .tm-tools input { margin-left:auto; width:min(240px,100%) }
 .tm-filters { display:flex; flex-wrap:wrap; background:#e4ecf4; padding:3px; border-radius:9px; gap:1px }
@@ -90,14 +74,10 @@
 .route { font-weight:600; color:#435bac }
 .team-map .foot,.team-map .tm-empty { padding:14px 0 4px; color:var(--sub); font-size:12px }
 @container (max-width:850px) {
-    .pc-list { grid-template-columns:repeat(3,minmax(0,1fr)) }
-    .pc::after,.trunk { display:none }
-    .hub { margin-top:12px }
     .tm-layout { grid-template-columns:1fr }
     .log { position:static; grid-row:1; max-height:270px }
 }
 @container (max-width:540px) {
-    .pc-list { grid-template-columns:repeat(2,minmax(0,1fr)) }
     .tm-head,.key { gap:10px }
     .station,.tm-panel { padding:12px }
     .tm-tools input,.tm-tools .tm-filters { width:100% }
