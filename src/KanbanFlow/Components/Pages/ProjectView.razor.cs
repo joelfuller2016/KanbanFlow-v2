@@ -112,14 +112,19 @@ public partial class ProjectView
         }
         if (CurrentOutlineItem != item) return;
 
+        var mobile = await IsMobileDrawerAsync();
+        if (_cts.IsCancellationRequested || Id != projectId || outlineActionGeneration != actionGen || detailPanelOpen || CurrentOutlineItem != item) return;
         outlineRevealUnavailable = false;
         pendingDetailFocusReturnTaskId = null;
-        sidebarStateTouchedByUser = true;
-        outlineCollapsed = false;
         mobileHeaderMenuOpen = false;
-        outlineOpen = true;
-        await PersistSidebarStateAsync();
-        if (_cts.IsCancellationRequested || Id != projectId || outlineActionGeneration != actionGen || detailPanelOpen || outlineCollapsed || CurrentOutlineItem != item) return;
+        outlineOpen = mobile;
+        if (!mobile)
+        {
+            sidebarStateTouchedByUser = true;
+            outlineCollapsed = false;
+            await PersistSidebarStateAsync();
+            if (_cts.IsCancellationRequested || Id != projectId || outlineActionGeneration != actionGen || detailPanelOpen || outlineCollapsed || CurrentOutlineItem != item) return;
+        }
         RevealOutlineItem(item, focus: true);
     }
 

@@ -140,6 +140,47 @@ export async function verifyProjectRail(browser, baseUrl, api) {
     await panel("project-header-menu", false);
     await checkRail(page, "desktop panel preferences after mobile navigation");
 
+    // The board filter shortcut and task details also open drawers. Neither
+    // action should persist a mobile choice over the two closed desktop panels.
+    const feature = await api("POST", `/api/projects/${project.id}/features`, { name: "Rail shortcuts" });
+    const task = await api("POST", `/api/features/${feature.id}/tasks`, { name: "Drawer target" });
+    const savedPanels = () => page.evaluate(() => window.KanbanFlow.getProjectSidebarState());
+    const closed = { outlineCollapsed: true, headerMenuOpen: false };
+    assert.deepEqual(await savedPanels(), closed);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${baseUrl}/project/${project.id}`);
+    await ready();
+    await menu.click();
+    await panel("project-header-menu", true);
+    await page.getByTestId("board-filter-search").fill("Drawer");
+    await page.waitForURL(url => url.searchParams.get("q") === "Drawer");
+    assert.match(await page.locator("#mobile-filter-count").textContent(), /^\s*1\s+matching tasks\s*$/);
+    await menu.click();
+    await panel("project-header-menu", false);
+    await page.getByTestId("board-header-open-filters").click();
+    await panel("project-header-menu", true);
+    await panel("project-outline", false);
+    await page.getByTestId("close-project-header-menu-button").click();
+    await panel("project-header-menu", false);
+    await page.getByTestId("board-header-clear-filters").click();
+    await page.waitForURL(url => !url.searchParams.has("q"));
+    const afterFilters = await savedPanels();
+
+    await page.getByTestId(`board-card-${task.id}-title`).click();
+    await page.getByTestId("task-detail-show-in-outline-button").click();
+    await panel("project-outline", true);
+    await panel("project-header-menu", false);
+    await page.locator("#project-outline .outline-item.is-selected").filter({ hasText: task.name }).waitFor();
+    await page.getByTestId("close-project-outline-button").click();
+    await panel("project-outline", false);
+    assert.deepEqual({ afterFilters, afterReveal: await savedPanels() },
+      { afterFilters: closed, afterReveal: closed }, "Mobile shortcuts must preserve desktop preferences");
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.reload();
+    await ready();
+    await panel("project-outline", false);
+    await panel("project-header-menu", false);
+
     // The panels' own close buttons must dismiss drawers without collapsing
     // the saved desktop panels, including after crossing the breakpoint.
     await rail.getByTestId(desktopPanels[0]).click();

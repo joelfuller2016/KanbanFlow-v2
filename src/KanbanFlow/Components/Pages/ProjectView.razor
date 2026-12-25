@@ -1279,15 +1279,21 @@ else
 
     private async Task OpenHeaderMenuAsync()
     {
+        var projectId = Id;
+        var mobile = await IsMobileDrawerAsync();
+        if (_cts.IsCancellationRequested || Id != projectId) return;
+
+        outlineOpen = false;
+        mobileHeaderMenuOpen = mobile;
+        if (mobile) return;
+
         sidebarStateTouchedByUser = true;
         headerMenuOpen = true;
-        outlineOpen = false;
-        mobileHeaderMenuOpen = true;
         await PersistSidebarStateAsync();
     }
 
-    // The chevrons are shared by both layouts. A drawer can still be marked
-    // open after a resize, so use the same breakpoint as the inert panels.
+    // Shared shortcuts and chevrons act on the current layout. Only desktop
+    // actions should change the persisted preferences.
     private async Task<bool> IsMobileDrawerAsync()
     {
         try
