@@ -286,10 +286,14 @@ public static class TeamMapFeed
         var gsd = Get(doc, "gsd");
         var trace = Get(doc, "telemetry");
         var status = Text(gsd, "runStatus");
+        // On restart the plan is blocked while its last attempt is interrupted.
+        // Fleet preserves that history, but it cannot establish current activity.
+        var traceStatus = Text(trace, "status");
+        var interrupted = status == "blocked" && traceStatus == "interrupted";
         var plan = Pattern(gsd, "id", @"\A[a-f0-9]{8}-[a-f0-9]{3}\z");
         var run = plan != null && Text(gsd, "status") == "fresh" && Fresh(Time(gsd, "at"), now, 90)
             && status is "draft" or "ready" or "running" or "paused" or "interrupted" or "blocked" or "complete"
-            && Text(trace, "status") == status && ValidArray(trace, "members", 50) && ValidArray(trace, "events", 200);
+            && (traceStatus == status || interrupted) && ValidArray(trace, "members", 50) && ValidArray(trace, "events", 200);
         var attempt = Number(trace, "attempt");
         if (!run || attempt is not > 0 || status == "draft") attempt = null;
         if (status == "running" && (attempt == null || !Fresh(Time(trace, "heartbeat"), now, 150))) run = false;
@@ -356,7 +360,7 @@ public static class TeamMapFeed
                 foreach (var row in Rows(trace, "events", 200))
                 {
                     if (JournalEvent(row, tickets, now) is not { } e) continue;
-                    var pc = e.TaskId is int id && reports.TryGetValue(id, out var report) &&
+                    var pc = !interrupted && e.TaskId is int id && reports.TryGetValue(id, out var report) &&
                         string.Equals(report, e.Pc, StringComparison.OrdinalIgnoreCase) ? tickets[id].Pc : null;
                     events.TryAdd(e.Id, e with { Pc = pc });
                 }
