@@ -94,7 +94,7 @@ public sealed class StationStore(IDbContextFactory<AppDbContext> factory)
         ValidateKey(key);
         if (!plan.Configs.TryGetValue(key, out var config) || config.Limit is not int limit)
             throw new InvalidOperationException("Save a measured or manual limit before placing a ticket.");
-        if (plan.Placements.Values.Count(v => Names.Equals(v, key)) >= limit)
+        if (!FitsCapacity(tx, plan, config.Key, ticketId, limit))
             throw new InvalidOperationException("There are no open planning slots on this machine.");
         using var place = new SqliteCommand("""
             INSERT INTO TeamStationPlacementV1 (TicketId, StationKey) VALUES ($id, $key)
@@ -104,6 +104,25 @@ public sealed class StationStore(IDbContextFactory<AppDbContext> factory)
         place.Parameters.AddWithValue("$key", config.Key);
         place.ExecuteNonQuery();
     });
+
+    // Shared with dispatch. Both callers hold the SQLite writer lock: neither
+    // a new plan nor a dispatch can silently consume the other's last slot.
+    // Count the union of placed and held tickets, including expired holds.
+    internal static bool FitsCapacity(SqliteTransaction tx, StationPlan plan, string key, int ticketId, int limit)
+    {
+        var occupied = plan.Placements.Where(pair => Names.Equals(pair.Value, key))
+            .Select(pair => pair.Key).ToHashSet();
+        occupied.Add(ticketId);
+        using var cmd = new SqliteCommand("""
+            SELECT t.Id FROM Tasks t JOIN Features f ON t.FeatureId = f.Id
+            WHERE f.ProjectId = 51 AND length(t.ClaimedBy) = length($prefix) + 64
+              AND substr(t.ClaimedBy, 1, length($prefix)) = $prefix COLLATE NOCASE
+            """, tx.Connection, tx);
+        cmd.Parameters.AddWithValue("$prefix", $"GSD/{key}/");
+        using var rows = cmd.ExecuteReader();
+        while (rows.Read()) occupied.Add(rows.GetInt32(0));
+        return occupied.Count <= limit;
+    }
 
     private static void ValidateKey(string key)
     {

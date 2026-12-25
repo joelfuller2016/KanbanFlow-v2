@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using KanbanFlow.Data;
 using KanbanFlow.Models;
@@ -13,7 +14,8 @@ namespace KanbanFlow.Services;
 // to JavaScript milliseconds. Only release takes an outcome (Todo or Review).
 public sealed record DispatchRequest(
     string RunId, string AttemptId, string WorkerId, string Machine,
-    DateTime ExpectedUpdatedAt, string ExpectedAssignee, int[] DependencyIds, string? Outcome = null);
+    DateTime ExpectedUpdatedAt, string ExpectedAssignee, int[] DependencyIds, string? Outcome = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool CancelUnconfirmed = false);
 
 public sealed record DispatchResult(
     int ProjectId, int TaskId, string RunId, string AttemptId, string WorkerId, string Machine,
@@ -26,7 +28,7 @@ public sealed partial class TaskService
     // The task row owns the lease. The durable receipt is an event in the same
     // transaction, never a second queue. It also survives release and restart.
     private sealed record DispatchReceipt(
-        DispatchRequest Request, string Station, long PlacementRevision, long TaskTicks, string Status);
+        DispatchRequest Request, string Station, long PlacementRevision, long TaskTicks, string Outcome, string RecordedStatus);
 
     private static string DispatchHash(object value) =>
         Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(value)));
@@ -58,14 +60,16 @@ public sealed partial class TaskService
             request.ExpectedUpdatedAt == default || request.ExpectedAssignee is null or { Length: > 200 } ||
             request.DependencyIds is null || request.DependencyIds.Any(id => id <= 0 || id == taskId) ||
             request.DependencyIds.Distinct().Count() != request.DependencyIds.Length ||
+            (request.CancelUnconfirmed && (operation != "release" || request.Outcome == "Review")) ||
             (operation == "release" ? request.Outcome is not (null or "Todo" or "Review") : request.Outcome != null))
             throw new ValidationException("Use a complete dispatch identity, source version, owner and native prerequisites.");
 
         var outcome = request.Outcome ?? "Todo";
+        var cancelUnconfirmed = request.CancelUnconfirmed;
         request = request with
         {
             ExpectedUpdatedAt = NormalizeCompletedAt(request.ExpectedUpdatedAt),
-            DependencyIds = request.DependencyIds.Order().ToArray(), Outcome = null
+            DependencyIds = request.DependencyIds.Order().ToArray(), Outcome = null, CancelUnconfirmed = false
         };
         var key = DispatchHash(new { projectId, taskId, request.RunId, request.AttemptId });
         var identity = DispatchHash(new { projectId, taskId, request });
@@ -93,15 +97,39 @@ public sealed partial class TaskService
         {
             CheckDispatch(DispatchHash(new { projectId, taskId, request = binding.Request }) == identity,
                 "The attempt is already bound to a different request.");
-            if (previous!.EventType == "DispatchReleased")
+            if (previous!.EventType is "DispatchCancelled" or "DispatchReleased")
             {
-                CheckDispatch(operation == "release" && outcome == binding.Status &&
-                    task.UpdatedAt.Ticks == binding.TaskTicks && task.ClaimedBy == null,
+                CheckDispatch(operation == "release" && outcome == binding.Outcome &&
+                    (previous.EventType != "DispatchCancelled" || cancelUnconfirmed),
                     "This attempt was already released. Reconcile before proceeding.");
-                return Result(true, true, false);
+                // A response lost after commit must not leave an unrecoverable
+                // outbox entry. Replay only the historical receipt, never the
+                // status or version of a new holder and never change the card.
+                return Result(true, true, false) with
+                {
+                    Status = binding.RecordedStatus,
+                    UpdatedAt = new DateTime(binding.TaskTicks, DateTimeKind.Unspecified)
+                };
             }
             CheckDispatch(previous.EventType == "DispatchHeld" && task.ClaimedBy == previous.Actor &&
                 task.ClaimedBy == $"GSD/{binding.Station}/{identity}", "The dispatch holder changed.");
+        }
+        else if (cancelUnconfirmed)
+        {
+            // The original POST may still be in flight. If cancellation wins
+            // the writer lock, fence that attempt permanently. This is a run
+            // event, not a card edit. It must not invalidate another holder.
+            db.ActivityEvents.Add(new ActivityEvent
+            {
+                ProjectId = projectId, EntityType = "GsdDispatch", EntityKey = key, EntityId = taskId,
+                Actor = db.DefaultAuditActor, EventType = "DispatchCancelled",
+                AfterJson = JsonSerializer.Serialize(new DispatchReceipt(request, request.Machine, 0,
+                    task.UpdatedAt.Ticks, outcome, task.Status.ToString()), ActivityJsonOptions),
+                Message = $"Cancelled unconfirmed dispatch {request.RunId}/{request.AttemptId} for #{taskId}."
+            });
+            await db.SaveChangesWithAuditAsync(db.DefaultAuditActor, ct);
+            await tx.CommitAsync(ct);
+            return Result(true, false, false);
         }
         else
         {
@@ -112,7 +140,9 @@ public sealed partial class TaskService
         var actor = task.ClaimedBy;
         var station = binding?.Station;
         var placementRevision = binding?.PlacementRevision ?? 0;
-        if (!releasing)
+        // Completing a task requires the same live, unchanged work as renewal.
+        // Plain cancellation must remain possible after edits or expiration.
+        if (!releasing || outcome == "Review")
         {
             CheckDispatch((task.Assignee ?? "") == request.ExpectedAssignee &&
                 (request.ExpectedAssignee.Length == 0 ||
@@ -147,8 +177,11 @@ public sealed partial class TaskService
             var hierarchy = await LoadReadinessHierarchyAsync(db, projectId, ct);
             CheckDispatch(TaskReadinessEvaluator.Evaluate(task, task.Feature.Project.ReadinessPolicy, hierarchy,
                 task.AcceptanceCriteria, task.Comments).IsReady, "The ticket no longer meets readiness checks.");
-
-            var plan = projectId == 51 ? StationStore.ReadForDispatch((SqliteTransaction)tx.GetDbTransaction()) : StationPlan.Empty;
+        }
+        if (!releasing)
+        {
+            var sqlite = (SqliteTransaction)tx.GetDbTransaction();
+            var plan = projectId == 51 ? StationStore.ReadForDispatch(sqlite) : StationPlan.Empty;
             station = ResolveStation(plan, request.Machine);
             var pinned = request.ExpectedAssignee.Split(" @ ", StringSplitOptions.None);
             if (pinned.Length == 2)
@@ -157,7 +190,7 @@ public sealed partial class TaskService
                 CheckDispatch(StationLogic.Same(binding.Station, station) && binding.PlacementRevision == plan.Revision(taskId),
                     "The station assignment changed.");
             placementRevision = plan.Revision(taskId);
-            await CheckStationCapacityAsync(db, projectId, taskId, plan, station, ct);
+            CheckStationCapacity(sqlite, taskId, plan, station);
             if (binding != null && operation == "claim") return Result(false, true, false);
             actor = $"GSD/{station}/{identity}";
         }
@@ -188,7 +221,7 @@ public sealed partial class TaskService
                 ProjectId = projectId, EntityType = "GsdDispatch", EntityKey = key, EntityId = taskId,
                 TaskId = taskId, Actor = actor, EventType = releasing ? "DispatchReleased" : "DispatchHeld",
                 AfterJson = JsonSerializer.Serialize(new DispatchReceipt(request, station!, placementRevision,
-                    task.UpdatedAt.Ticks, outcome), ActivityJsonOptions),
+                    task.UpdatedAt.Ticks, outcome, task.Status.ToString()), ActivityJsonOptions),
                 Message = $"GSD {operation} for run {request.RunId}, worker {request.WorkerId}, attempt {request.AttemptId}."
             });
             await db.SaveChangesWithAuditAsync(actor, ct);
@@ -201,14 +234,16 @@ public sealed partial class TaskService
     {
         var explicitKey = raw.Contains(':');
         var key = explicitKey ? raw : "pc:" + raw;
-        var matches = plan.Configs.Values.Where(c => StationLogic.Same(c.Key, key) ||
-            (!explicitKey && StationLogic.Same(c.Alias, raw))).ToList();
+        // GSD sends plain hostnames for VMs too. Do not turn an unaliased VM
+        // into a new, unlimited PC or guess between two matching machines.
+        var matches = plan.Configs.Values.Where(c =>
+            (!explicitKey || StationLogic.Same(c.Key[..3], key[..3])) &&
+            (StationLogic.Same(c.Key[3..], key[3..]) || StationLogic.Same(c.Alias, key[3..]))).ToList();
         CheckDispatch(matches.Count <= 1, "The machine identity is ambiguous.");
         return matches.SingleOrDefault()?.Key ?? key;
     }
 
-    private static async Task CheckStationCapacityAsync(AppDbContext db, int projectId, int taskId,
-        StationPlan plan, string station, CancellationToken ct)
+    private static void CheckStationCapacity(SqliteTransaction tx, int taskId, StationPlan plan, string station)
     {
         var placed = plan.Placements.GetValueOrDefault(taskId);
         CheckDispatch(placed == null || StationLogic.Same(placed, station), "This ticket is reserved for another machine.");
@@ -217,13 +252,7 @@ public sealed partial class TaskService
             CheckDispatch(placed == null, "Configure capacity for the reserved station.");
             return;
         }
-        // A placed ticket that is also running consumes one slot. Keep expired
-        // claims counted until their exact dispatch identity explicitly releases.
-        var prefix = $"GSD/{station}/".ToUpperInvariant();
-        var occupied = await db.Tasks.AsNoTracking().Where(t => t.Feature.ProjectId == projectId &&
-            t.ClaimedBy != null && t.ClaimedBy.ToUpper().StartsWith(prefix)).Select(t => t.Id).ToListAsync(ct);
-        var used = occupied.Concat(plan.Placements.Where(kv => StationLogic.Same(kv.Value, station))
-            .Select(kv => kv.Key)).Append(taskId).Distinct().Count();
-        CheckDispatch(config.Limit is int limit && used <= limit, "No dispatch capacity is available on the selected machine.");
+        CheckDispatch(config.Limit is int limit && StationStore.FitsCapacity(tx, plan, config.Key, taskId, limit),
+            "No dispatch capacity is available on the selected machine.");
     }
 }

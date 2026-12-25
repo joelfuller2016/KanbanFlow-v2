@@ -168,8 +168,16 @@ public sealed class DispatchClaimTests
         Assert.True((await Service().DispatchAsync(51, id, "release", request)).Replay);
         await Assert.ThrowsAsync<DispatchConflictException>(() => Service().DispatchAsync(51, id, "claim", request));
         var fresh = Request("attempt-2") with { ExpectedUpdatedAt = released.UpdatedAt };
-        Assert.True((await Service().DispatchAsync(51, id, "claim", fresh)).CanStart);
-        await Assert.ThrowsAsync<DispatchConflictException>(() => Service().DispatchAsync(51, id, "release", request));
+        var next = await Service().DispatchAsync(51, id, "claim", fresh);
+        Assert.True(next.CanStart);
+        using var db = factory.CreateDbContext();
+        var count = db.ActivityEvents.Count();
+        var replay = await Service().DispatchAsync(51, id, "release", request);
+        Assert.Equal(released with { Replay = true }, replay);
+        Assert.Equal(count, db.ActivityEvents.Count());
+        Assert.Equal(next.ClaimedBy, db.Tasks.Single(t => t.Id == id).ClaimedBy);
+        await Assert.ThrowsAsync<DispatchConflictException>(() => Service().DispatchAsync(51, id, "release",
+            request with { Outcome = "Review" }));
     }
 
     [Fact]
@@ -184,10 +192,32 @@ public sealed class DispatchClaimTests
         await Assert.ThrowsAsync<DispatchConflictException>(() => service.DispatchAsync(51, ids[0], "claim", Request("other", "Desk")));
         Assert.True((await service.DispatchAsync(51, ids[1], "claim", Request("unplaced", "PC1"))).CanStart);
         await Assert.ThrowsAsync<DispatchConflictException>(() => service.DispatchAsync(51, ids[2], "claim", Request("extra")));
+        await Assert.ThrowsAsync<DispatchConflictException>(() => service.DispatchAsync(51, ids[2], "claim", Request("extra", "pc:PC1")));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => station.PlaceAsync(ids[2], "pc:Dell", null));
+        Assert.Equal("held", (await service.DispatchAsync(51, ids[1], "verify", Request("unplaced", "PC1"))).State);
         Assert.True((await service.DispatchAsync(51, ids[0], "claim", Request())).CanStart);
         await station.SaveAsync(config with { ManualSlots = 0 });
         await Assert.ThrowsAsync<DispatchConflictException>(() => service.DispatchAsync(51, ids[0], "verify", Request()));
         Assert.Equal("released", (await service.DispatchAsync(51, ids[0], "release", Request())).State);
+    }
+
+    [Fact]
+    public async Task PlainHostnamesHonorVmCapacityAndRefuseAmbiguousMachines()
+    {
+        using var factory = new SqliteTestFactory();
+        var ids = Seed(factory);
+        var station = new StationStore(factory);
+        var service = new TaskService(factory);
+        var config = (await station.SaveAsync(new StationConfig("vm:Builder", 0))).Configs["vm:Builder"];
+        await Assert.ThrowsAsync<DispatchConflictException>(() => service.DispatchAsync(51, ids[0], "claim", Request("zero", "Builder")));
+        await station.SaveAsync(config with { ManualSlots = 1 });
+        await station.PlaceAsync(ids[0], config.Key, null);
+        var vm = await service.DispatchAsync(51, ids[0], "claim", Request("vm", "builder"));
+        Assert.StartsWith("GSD/vm:Builder/", vm.ClaimedBy);
+        await station.SaveAsync(new StationConfig("pc:Builder", 1));
+        await Assert.ThrowsAsync<DispatchConflictException>(() => service.DispatchAsync(51, ids[1], "claim", Request("ambiguous", "Builder")));
+        var pc = await service.DispatchAsync(51, ids[1], "claim", Request("pc", "pc:Builder"));
+        Assert.StartsWith("GSD/pc:Builder/", pc.ClaimedBy);
     }
 
     [Fact]
@@ -203,7 +233,80 @@ public sealed class DispatchClaimTests
         await db.SaveChangesWithAuditAsync("Editor");
         Assert.Equal(held.UpdatedAt, db.Tasks.Single(t => t.Id == id).UpdatedAt);
         await Assert.ThrowsAsync<DispatchConflictException>(() => service.DispatchAsync(51, id, "verify", Request()));
+        await Assert.ThrowsAsync<DispatchConflictException>(() => service.DispatchAsync(51, id, "release",
+            Request() with { Outcome = "Review" }));
         Assert.Equal("released", (await service.DispatchAsync(51, id, "release", Request())).State);
+    }
+
+    [Fact]
+    public async Task CancellingBeforeAnUnconfirmedClaimFencesLateDeliveryWithoutChangingTheTicket()
+    {
+        using var factory = new SqliteTestFactory();
+        var id = Seed(factory)[0];
+        var service = new TaskService(factory);
+        var cancel = Request() with { CancelUnconfirmed = true };
+        await Assert.ThrowsAsync<DispatchConflictException>(() => service.DispatchAsync(51, id, "release", Request()));
+        await Assert.ThrowsAsync<ValidationException>(() => service.DispatchAsync(51, id, "claim", cancel));
+        await Assert.ThrowsAsync<ValidationException>(() => service.DispatchAsync(51, id, "release",
+            cancel with { Outcome = "Review" }));
+        var result = await service.DispatchAsync(51, id, "release", cancel);
+        Assert.Equal("released", result.State);
+        Assert.False(result.CanStart);
+        Assert.False(result.Replay);
+        var restarted = new TaskService(factory);
+        Assert.True((await restarted.DispatchAsync(51, id, "release", cancel)).Replay);
+        await Assert.ThrowsAsync<DispatchConflictException>(() => restarted.DispatchAsync(51, id, "claim", Request()));
+        await Assert.ThrowsAsync<DispatchConflictException>(() => restarted.DispatchAsync(51, id, "release",
+            cancel with { Machine = "Desk" }));
+        using var db = factory.CreateDbContext();
+        var task = db.Tasks.Single(t => t.Id == id);
+        Assert.Equal(Original, task.UpdatedAt);
+        Assert.Equal(WorkStatus.Todo, task.Status);
+        Assert.Null(task.ClaimedBy);
+        Assert.Empty(db.TaskComments);
+        Assert.Equal("DispatchCancelled", Assert.Single(db.ActivityEvents).EventType);
+        Assert.True((await restarted.DispatchAsync(51, id, "claim", Request("next"))).CanStart);
+    }
+
+    [Fact]
+    public async Task CancellingARejectedAttemptDoesNotDisturbTheWinningWorker()
+    {
+        using var factory = new SqliteTestFactory();
+        var id = Seed(factory)[0];
+        var service = new TaskService(factory);
+        var winner = await service.DispatchAsync(51, id, "claim", Request());
+        var lost = Request("other", "Desk");
+        await Assert.ThrowsAsync<DispatchConflictException>(() => service.DispatchAsync(51, id, "claim", lost));
+        var cancel = lost with { CancelUnconfirmed = true };
+        Assert.Equal("released", (await service.DispatchAsync(51, id, "release", cancel)).State);
+        Assert.True((await service.DispatchAsync(51, id, "release", cancel)).Replay);
+        var renewed = await service.DispatchAsync(51, id, "verify", Request());
+        Assert.Equal(winner.UpdatedAt, renewed.UpdatedAt);
+        Assert.Equal(winner.ClaimedBy, renewed.ClaimedBy);
+        var released = await service.DispatchAsync(51, id, "release", Request() with { CancelUnconfirmed = true });
+        Assert.Null(released.ClaimedBy);
+        Assert.Equal("Todo", released.Status);
+    }
+
+    [Fact]
+    public async Task EditBetweenVerificationAndReviewRequiresReconciliation()
+    {
+        using var factory = new SqliteTestFactory();
+        var id = Seed(factory)[0];
+        var service = new TaskService(factory);
+        var held = await service.DispatchAsync(51, id, "claim", Request());
+        await service.DispatchAsync(51, id, "verify", Request());
+        using var db = factory.CreateDbContext();
+        var task = db.Tasks.Single(t => t.Id == id);
+        task.UpdatedAt = held.UpdatedAt.AddTicks(1);
+        task.Description = "Changed after verification.";
+        db.SaveChanges();
+        await Assert.ThrowsAsync<DispatchConflictException>(() => service.DispatchAsync(51, id, "release",
+            Request() with { Outcome = "Review" }));
+        var actual = db.Tasks.AsNoTracking().Single(t => t.Id == id);
+        Assert.Equal(WorkStatus.InProgress, actual.Status);
+        Assert.Equal(held.ClaimedBy, actual.ClaimedBy);
+        Assert.Equal("Todo", (await service.DispatchAsync(51, id, "release", Request())).Status);
     }
 
     [Fact]
