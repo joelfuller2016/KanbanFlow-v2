@@ -19,7 +19,9 @@ import { promisify } from "node:util";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { tierOfIssue, milestoneOf, signalRank, tierIdForMilestone, MILESTONES } from "./backlog-sync.mjs";
+import {
+  tierOfIssue, milestoneOf, signalRank, tierIdForMilestone, MILESTONES, buildModel, renderBody,
+} from "./backlog-sync.mjs";
 import { derivePriority, PN_LEVELS, priorityFromMilestone } from "./priority-model.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -130,6 +132,35 @@ test("an unmapped milestone is refused, not silently rendered as 'no milestone'"
 
 test("no milestone is a legitimate state, not an error", () => {
   assert.equal(milestoneOf(issue({ milestone: null })).short, "—");
+});
+
+test("padded milestone titles keep the canonical name, rank and board priority", () => {
+  for (const { title } of MILESTONES) {
+    const canonical = issue({ milestone: title });
+    for (const padded of [` ${title}`, `${title} `, `\t${title}\n`]) {
+      const item = issue({ milestone: padded });
+      assert.deepEqual(milestoneOf(item), milestoneOf(canonical));
+      assert.equal(tierOfIssue(item), boardTier(canonical));
+    }
+  }
+  assert.throws(() => milestoneOf(issue({ milestone: " M8: Unknown " })), /" M8: Unknown ".*does not know/);
+});
+
+test("the milestone chart combines padded and exact titles for open issues only", () => {
+  const title = "M4: UI / UX Polish";
+  const now = Date.parse("2026-01-02T00:00:00Z");
+  const items = [title, `\t${title}\n`, null, `${title} `].map((milestone, index) => ({
+    ...issue({ number: index + 1, milestone }),
+    url: `https://example.org/issues/${index + 1}`,
+    state: index === 3 ? "CLOSED" : "OPEN",
+    createdAt: "2026-01-01T00:00:00Z",
+    closedAt: index === 3 ? "2026-01-02T00:00:00Z" : null,
+  }));
+  const body = renderBody(buildModel(items, now, "example/repo"));
+  assert.deepEqual(body.match(/^    ".*" : \d+$/gm), [
+    '    "M4: UI / UX Polish" : 2',
+    '    "No milestone" : 1',
+  ]);
 });
 
 // ── The two milestone lists must not drift ────────────────────────────────────────────────
