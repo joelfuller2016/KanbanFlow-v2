@@ -23,7 +23,7 @@ namespace KanbanFlow.Services;
 /// Optional clock function. Defaults to <see cref="DateTime.UtcNow"/>. Injected for
 /// deterministic testing so audit-age assertions do not depend on wall-clock sampling.
 /// </param>
-public sealed class TaskService(
+public sealed partial class TaskService(
     IDbContextFactory<AppDbContext> dbFactory,
     TimeSpan? claimTtl = null,
     Func<DateTime>? clock = null) : ITaskService
@@ -149,6 +149,14 @@ public sealed class TaskService(
     {
         if (newStatus != WorkStatus.InProgress || oldStatus == WorkStatus.InProgress)
             return (null, false);
+
+        // This is a hard ordering constraint, independent of advisory plan checks.
+        // Read persisted blockers inside the same write lock as the status change.
+        if (task.Id > 0 && await db.TaskDependencies.AsNoTracking().AnyAsync(
+            edge => edge.TaskItemId == task.Id && !db.Tasks.Any(blocker =>
+                blocker.Id == edge.DependsOnTaskItemId && blocker.Feature.ProjectId == projectId
+                && blocker.Status == WorkStatus.Done), ct))
+            throw new ValidationException("Complete the dependency blockers before starting this task.");
 
         var policy = await db.Projects
             .AsNoTracking()
@@ -2399,6 +2407,7 @@ public sealed class TaskService(
 
         var now = _clock();
 
+        GuardOrdinaryClaim(task, trimmedActor);
         // A claim past its TTL is abandoned and may be taken over (#429). Without this a crashed
         // or rate-limited agent holds its task forever and nothing can recover it: ClaimedAt was
         // written and displayed but never compared to the clock anywhere in src/.
@@ -2628,6 +2637,7 @@ public sealed class TaskService(
 
         if (claim)
         {
+            GuardOrdinaryClaim(task, claimActor);
             var previousHolder = task.ClaimedBy;
             var previousClaimedAt = task.ClaimedAt;
             var existingClaimIsStale = ClaimPolicy.IsStale(previousHolder, previousClaimedAt, now, _claimTtl);
@@ -2766,6 +2776,7 @@ public sealed class TaskService(
         if (task.Feature is null)
             throw new InvalidOperationException($"Task {taskId} has no feature; cannot resolve project for audit.");
 
+        GuardOrdinaryClaim(task, trimmedActor);
         var authorizedHolder = task.ClaimedBy;
         if (authorizedHolder is null && task.ClaimedAt is null)
             return task;

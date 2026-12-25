@@ -45,6 +45,7 @@ builder.Services.AddSingleton(new WorkflowOptions
         ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Projects")
 });
 builder.Services.AddScoped<WorkspaceService>();
+builder.Services.AddScoped<StationStore>();
 builder.Services.AddScoped<IWorkspaceService>(sp => sp.GetRequiredService<WorkspaceService>());
 
 // Claim TTL: parse and validate once at startup so a malformed or non-positive value is rejected

@@ -134,7 +134,7 @@
             {
                 <span class="badge rounded-pill board-card-claimed @(IsClaimStale ? "board-card-claimed-stale" : "board-card-claimed-active") text-truncate"
                       title="@(IsClaimStale ? $"Stale claim by {Task.ClaimedBy} (can be taken over)" : $"Actively claimed by {Task.ClaimedBy}")"
-                      data-testid="board-card-@Task.Id-claimed">@(IsClaimStale ? "Stale:" : "Working:") @Task.ClaimedBy</span>
+                      data-testid="board-card-@Task.Id-claimed">@(IsClaimStale ? "Stale:" : Task.Feature?.ProjectId == 51 ? "Claimed:" : "Working:") @Task.ClaimedBy</span>
             }
             @if (ShowReadinessPill)
             {
@@ -144,6 +144,10 @@
                       data-testid="board-card-@Task.Id-readiness">@GetReadinessPillText(Readiness!)</span>
             }
         </div>
+        @if (Task.Feature?.ProjectId == 51)
+        {
+            <TeamTicket Item="Task" Compact="true" />
+        }
     </div>
 </div>
 
@@ -167,10 +171,10 @@
     private bool IsClaimStale => !string.IsNullOrWhiteSpace(Task.ClaimedBy)
         && ClaimPolicy.IsStale(Task.ClaimedBy, Task.ClaimedAt, DateTime.UtcNow, ClaimTtl);
     private IReadOnlyList<TaskDependency> IncompleteBlockers => Task.Dependencies
-        .Where(d => d.DependsOnTaskItem is not null && d.DependsOnTaskItem.Status != WorkStatus.Done)
+        .Where(d => d.DependsOnTaskItem?.Status != WorkStatus.Done)
         .ToList();
     private bool HasIncompleteBlockers => IncompleteBlockers.Count > 0;
-    private bool ShowReadinessPill => ProjectReadinessPolicy != ReadinessPolicy.Off
+    private bool ShowReadinessPill => !HasIncompleteBlockers && ProjectReadinessPolicy != ReadinessPolicy.Off
         && Readiness is not null
         && Task.Status is WorkStatus.Backlog or WorkStatus.Todo;
 

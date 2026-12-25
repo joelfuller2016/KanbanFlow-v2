@@ -9,12 +9,12 @@
 @inject ITaskService TaskSvc
 @inject ClaimTtlSetting ClaimTtlSetting
 @inject IProjectSyncService ProjectSync
-@inject IHttpClientFactory HttpClientFactory
 @inject IConfiguration Configuration
 @implements IAsyncDisposable
 
 <PageTitle>@(project?.Name ?? "Project") - KanbanFlow</PageTitle>
 
+<TeamMapScope ProjectId="Id" Enabled="@(activeView is "board" or "team-map" || detailPanelOpen)" OnBoardChanged="RefreshTeamBoardAsync">
 @if (outlineRevealUnavailable && project is not null && loadError is null)
 {
     <div class="alert alert-warning alert-dismissible m-2" role="alert" tabindex="-1" @ref="outlineRevealNotice">
@@ -101,6 +101,16 @@ else
                     <path d="M0 1.5A1.5 1.5 0 0 1 1.5 0h13A1.5 1.5 0 0 1 16 1.5v13a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 0 14.5zM1.5 1a.5.5 0 0 0-.5.5v13a.5.5 0 0 0 .5.5H5V1zM6 1v14h4V1zm5 0v14h3.5a.5.5 0 0 0 .5-.5v-13a.5.5 0 0 0-.5-.5z"/>
                 </svg>
                 <span class="project-rail-label">Board</span>
+            </button>
+
+            <button type="button" class="project-rail-btn @(activeView == "team-map" ? "is-active" : null)"
+                    data-testid="rail-team-map-tab" title="Team Map" aria-label="Team Map"
+                    aria-pressed="@(activeView == "team-map" ? "true" : "false")" @onclick='() => SwitchViewAsync("team-map")'>
+                <svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                    <rect x="8" y="2" width="8" height="6" rx="1.4"/><path d="M12 8v4M5 16v-4h14v4"/>
+                    <rect x="1" y="16" width="8" height="6" rx="1.4"/><rect x="15" y="16" width="8" height="6" rx="1.4"/>
+                </svg>
+                <span class="project-rail-label">Team</span>
             </button>
 
             <button type="button"
@@ -239,13 +249,16 @@ else
 
             <div class="project-secondary-menu-body">
                 <section class="p-3 border-bottom d-flex flex-column gap-2" aria-label="Workspace navigation and settings">
-                    <div class="btn-group btn-group-sm w-100" role="group" aria-label="Project workspace view">
+                    <div class="btn-group btn-group-sm w-100 flex-wrap gap-1" role="group" aria-label="Project workspace view">
                         <button type="button"
                                 class="btn @(activeView == "board" ? "btn-primary" : "btn-outline-secondary")"
                                 data-testid="project-view-board-tab"
                                 @onclick='() => SwitchViewAsync("board")'>
                             Board
                         </button>
+                        <button type="button" class="btn @(activeView == "team-map" ? "btn-primary" : "btn-outline-secondary")"
+                                data-testid="project-view-team-map-tab" aria-pressed="@(activeView == "team-map" ? "true" : "false")"
+                                @onclick='() => SwitchViewAsync("team-map")'>Team Map</button>
                         <button type="button"
                                 class="btn @(activeView == "timeline" ? "btn-primary" : "btn-outline-secondary")"
                                 data-testid="project-view-timeline-tab"
@@ -455,11 +468,15 @@ else
                                             }
                                         </div>
                                     }
+                                    else if (aiPanelTitle == "Next Tasks")
+                                    {
+                                        <p class="text-muted mb-0 small">No unclaimed To Do tasks meet readiness and dependency checks.</p>
+                                    }
                                     else if (aiActiveWork is not null)
                                     {
                                         <div class="d-flex flex-column gap-2" data-testid="ai-active-work-panel">
                                             <div class="d-flex flex-wrap gap-2 small">
-                                                <span class="badge text-bg-light border text-dark">@aiActiveWork.Totals.WorkerCount workers</span>
+                                                <span class="badge text-bg-light border text-dark">@aiActiveWork.Totals.WorkerCount assignee / claimant groups</span>
                                                 <span class="badge board-card-claimed-active">@aiActiveWork.Totals.ActiveClaimCount active claims</span>
                                                 <span class="badge text-bg-light border text-dark">@aiActiveWork.Totals.InProgressCount in progress</span>
                                                 @if (aiActiveWork.Totals.UnclaimedInProgressCount > 0)
@@ -483,10 +500,23 @@ else
                                                         <div class="list-group-item p-2" data-testid="ai-active-worker-card">
                                                             <div class="d-flex flex-wrap align-items-center gap-1 small">
                                                                 <strong>@worker.Worker</strong>
-                                                                <span class="badge board-card-claimed-active">@worker.ActiveClaimCount active</span>
+                                                                <span class="badge board-card-claimed-active">@worker.ActiveClaimCount active claims</span>
                                                                 <span class="badge text-bg-light border text-secondary">@worker.InProgressCount InProgress</span>
                                                                 <span class="badge text-bg-light border text-secondary">@worker.AssignedOpenCount assigned open</span>
                                                             </div>
+                                                            @if (worker.AssignedTasks.Any(t => !worker.ActiveTasks.Any(active => active.Id == t.Id)))
+                                                            {
+                                                                <details class="mt-1 small">
+                                                                    <summary>Other assigned tasks</summary>
+                                                                    @foreach (var item in worker.AssignedTasks.Where(t => !worker.ActiveTasks.Any(active => active.Id == t.Id)))
+                                                                    {
+                                                                        <button type="button" class="btn btn-link btn-sm d-block p-0 text-start"
+                                                                                @onclick="() => OpenTaskById(item.Id)">
+                                                                            @(item.IsBlocked ? "Blocked" : item.Status) · @item.Name
+                                                                        </button>
+                                                                    }
+                                                                </details>
+                                                            }
                                                             @if (worker.ActiveTasks.Count > 0)
                                                             {
                                                                 <div class="mt-1 d-flex flex-column gap-1">
@@ -815,7 +845,7 @@ else
                against persisted order" (KanbanBoard.razor:13) — and OnCardMoved below is that host
                resolution: its third argument is the next RENDERED card's identity, so a drag under an
                active filter still lands where the user aimed it in the PERSISTED column. *@
-            <KanbanBoard TItem="TaskItem" TStatus="WorkStatus"
+            <KanbanBoard @key="boardMembership" TItem="TaskItem" TStatus="WorkStatus"
                          Items="filteredTasks"
                          StatusOf="t => t.Status"
                          IdOf="t => t.Id"
@@ -953,6 +983,11 @@ else
                 </ColumnEmptyTemplate>
             </KanbanBoard>
             }
+            else if (activeView == "team-map")
+            {
+                <TeamMapView @key="Id" ProjectId="Id" Tasks="allTasks" OnOpenTask="OpenTaskDetailById"
+                             ClaimTtl="ClaimTtlSetting.Value" OnBoard='() => SwitchViewAsync("board")' />
+            }
             else if (activeView == "timeline")
             {
                 <ProjectTimelineView Project="project"
@@ -1032,6 +1067,7 @@ else
     OnOpenSystemMapNode="OpenSystemMapAtNodeAsync"
     OnTaskUpdated="OnTaskUpdated"
     OnTaskDeleted="OnTaskDeleted" />
+</TeamMapScope>
 
 <KanbanFlow.Components.Shared.EditItemModal
     IsOpen="editModalOpen"
@@ -1153,6 +1189,9 @@ else
     // it, and none of them are filtered by the board's filter bar.
     private TaskFilterState filter = TaskFilterState.Empty;
     private List<TaskItem> filteredTasks = [];
+    // Details can mutate a card in place before its callback. Keep a value snapshot,
+    // independent of the mutable task instances, to invalidate stale column DOM.
+    private HashSet<(int Id, WorkStatus Status)> boardMembership = [];
     private List<FeatureFilterOption> featureFilterOptions = [];
     private List<string> assigneeFilterOptions = [];
     private List<string> workerFilterOptions = [];
@@ -1363,14 +1402,8 @@ else
 
     private async Task OnTaskUpdated()
     {
-        var selectedTaskId = selectedTask?.Id;
         detailPanelAddSubtaskParentId = null;
         await LoadProject();
-
-        if (selectedTaskId is int taskId)
-        {
-            selectedTask = allTasks.FirstOrDefault(t => t.Id == taskId);
-        }
     }
 
     private async Task OnTaskDeleted(int taskId)
@@ -1537,6 +1570,10 @@ else
             activeView = ResolveView(InitialView, InitialDocId);
             if (activeView == "docs")
                 selectedDocId = InitialDocId;
+            // The board shares the subscription but avoids reloading during drag and drop.
+            // Read current assignments on entry, even if the feed already saw the event.
+            else if (activeView == "team-map")
+                await LoadProject();
             else if (activeView == "system-map")
             {
                 activeMapView = InitialMapView;
@@ -1725,26 +1762,51 @@ else
 
     private static string ToAriaExpanded(bool expanded) => expanded ? "true" : "false";
 
-    private async Task ShowProjectContextAsync()
-    {
-        await LoadAiPanelAsync("Project Context",
-            (client, projectId, ct) => client.GetFromJsonAsync<AiProjectContext>(Nav.ToAbsoluteUri($"/api/projects/{projectId}/context"), ct),
-            context => aiContext = context);
-    }
+    // The Blazor circuit already has project access. Re-entering the public host here
+    // sends an unauthenticated server request to the sign-in page instead of the API.
+    private Task ShowProjectContextAsync() =>
+        LoadAiPanelAsync("Project Context", async (projectId, ct) =>
+        {
+            await using var db = await DbFactory.CreateDbContextAsync(ct);
+            var current = await ProjectWorkQueries.Context(db, projectId).SingleAsync(ct);
+            var tasks = current.Features.OrderBy(f => f.SortOrder).ThenBy(f => f.Id)
+                .SelectMany(f => f.Tasks.OrderBy(TaskOrdering.EffectiveRank).ThenBy(t => t.SortOrder).ThenBy(t => t.Id))
+                .Select(t => new AiContextTask
+                {
+                    Name = t.Name, Status = t.Status.ToString(), Priority = t.Priority.ToString(), ClaimedBy = t.ClaimedBy
+                }).ToList();
+            return new AiProjectContext
+            {
+                Project = new AiProject { Name = current.Name, Description = current.Description },
+                Summary = new AiContextSummary
+                {
+                    FeatureCount = current.Features.Count, TaskCount = tasks.Count,
+                    RequirementCount = current.Requirements.Count
+                },
+                Tasks = tasks
+            };
+        }, context => aiContext = context);
 
-    private async Task ShowNextTasksAsync()
-    {
-        await LoadAiPanelAsync("Next Tasks",
-            (client, projectId, ct) => client.GetFromJsonAsync<AiNextTasksResponse>(Nav.ToAbsoluteUri($"/api/projects/{projectId}/next-tasks"), ct),
-            response => aiNextTasks = response?.Recommendations ?? []);
-    }
+    private Task ShowNextTasksAsync() =>
+        LoadAiPanelAsync("Next Tasks", async (projectId, ct) =>
+        {
+            await using var db = await DbFactory.CreateDbContextAsync(ct);
+            var policy = await db.Projects.AsNoTracking().Where(p => p.Id == projectId)
+                .Select(p => p.ReadinessPolicy).SingleAsync(ct);
+            var (tasks, dependencies) = await ProjectWorkQueries.LoadTasksAsync(db, projectId, ct);
+            return ProjectWorkQueries.Rank(policy, tasks, dependencies, ClaimTtlSetting.Value, ready: true, availableOnly: true)
+                .Select((item, index) => new AiTaskRecommendation
+                {
+                    Rank = index + 1, Name = item.Task.Name, FeatureName = item.Task.Feature.Name,
+                    Status = item.Task.Status.ToString(), Priority = item.Task.Priority.ToString(), Reason = item.Reason
+                }).ToList();
+        }, recommendations => aiNextTasks = recommendations);
 
-    private async Task ShowActiveWorkAsync()
-    {
-        await LoadAiPanelAsync("Active Work",
-            (client, projectId, ct) => client.GetFromJsonAsync<ActiveWorkSnapshot>(Nav.ToAbsoluteUri($"/api/projects/{projectId}/active-work"), ct),
+    private Task ShowActiveWorkAsync() =>
+        LoadAiPanelAsync("Active Work",
+            (projectId, ct) => new TaskQueryService(DbFactory, ClaimTtlSetting)
+                .GetActiveWorkAsync(new ActiveWorkFilter(ProjectId: projectId), ct),
             snapshot => aiActiveWork = snapshot);
-    }
 
     private void DismissMoveError()
     {
@@ -1768,7 +1830,7 @@ else
         }
     }
 
-    private async Task LoadAiPanelAsync<T>(string title, Func<HttpClient, int, CancellationToken, Task<T>> load, Action<T> apply)
+    private async Task LoadAiPanelAsync<T>(string title, Func<int, CancellationToken, Task<T>> load, Action<T> apply)
     {
         if (_cts.IsCancellationRequested) return;
         CancelAiLoad();
@@ -1789,12 +1851,7 @@ else
 
         try
         {
-            // Pooled client via IHttpClientFactory — avoids the socket-exhaustion of
-            // newing an HttpClient per click (#158). Callers pass absolute URIs, so no
-            // BaseAddress is needed. Disposing the wrapper is safe; the pooled handler
-            // is owned by the factory and survives.
-            using var client = HttpClientFactory.CreateClient();
-            var result = await load(client, projectId, ct);
+            var result = await load(projectId, ct);
             if (IsCurrent()) apply(result);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -1926,7 +1983,24 @@ else
 
             InitializeOutlineExpansion();
 
+            // Only remount when cards actually move, appear or disappear. A fresh
+            // section also refreshes its aria-labelledby heading and count badge.
+            var membership = allTasks.Select(t => (t.Id, t.Status)).ToHashSet();
+            if (!boardMembership.SetEquals(membership))
+            {
+                boardMembership = membership;
+                if (sortablesInitialized) outlineSortablesRefreshPending = true;
+            }
             loadError = null;
+
+            // Detail saves, closes, toggles and drag/drop converge here. A newer
+            // read cancels an earlier in-flight AI query too, even if still loading.
+            if (aiPanelOpen)
+            {
+                if (aiPanelTitle == "Next Tasks") await ShowNextTasksAsync();
+                else if (aiPanelTitle == "Active Work") await ShowActiveWorkAsync();
+                else if (aiPanelTitle == "Project Context") await ShowProjectContextAsync();
+            }
         }
         catch (OperationCanceledException)
         {
@@ -1978,10 +2052,16 @@ else
             return "comms";
         if (string.Equals(view, "files", StringComparison.OrdinalIgnoreCase))
             return "files";
+        if (string.Equals(view, "team-map", StringComparison.OrdinalIgnoreCase))
+            return "team-map";
         if (string.Equals(view, "system-map", StringComparison.OrdinalIgnoreCase))
             return "system-map";
         return "board";
     }
+
+    private Task RefreshTeamBoardAsync() =>
+        activeView == "team-map" && !detailPanelOpen && !editModalOpen && Id == 51
+            ? LoadProject() : Task.CompletedTask;
 
     private void SwitchViewAsync(string targetView)
     {
@@ -2005,6 +2085,7 @@ else
                 "calendar" => Nav.GetUriWithQueryParameters(new Dictionary<string, object?> { ["view"] = "calendar", ["doc"] = null, ["mapView"] = null, ["mapNode"] = null }),
                 "comms" => Nav.GetUriWithQueryParameters(new Dictionary<string, object?> { ["view"] = "comms", ["doc"] = null, ["mapView"] = null, ["mapNode"] = null }),
                 "files" => Nav.GetUriWithQueryParameters(new Dictionary<string, object?> { ["view"] = "files", ["doc"] = null, ["mapView"] = null, ["mapNode"] = null }),
+                "team-map" => Nav.GetUriWithQueryParameters(new Dictionary<string, object?> { ["view"] = "team-map", ["doc"] = null, ["mapView"] = null, ["mapNode"] = null, ["task"] = null }),
                 "system-map" => Nav.GetUriWithQueryParameters(new Dictionary<string, object?>
                 {
                     ["view"] = "system-map",
@@ -2860,11 +2941,6 @@ else
         public string Status { get; set; } = string.Empty;
         public string Priority { get; set; } = string.Empty;
         public string? ClaimedBy { get; set; }
-    }
-
-    private sealed class AiNextTasksResponse
-    {
-        public List<AiTaskRecommendation> Recommendations { get; set; } = [];
     }
 
     private sealed class AiTaskRecommendation

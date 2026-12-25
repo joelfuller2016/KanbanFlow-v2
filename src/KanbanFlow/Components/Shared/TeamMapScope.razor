@@ -1,0 +1,80 @@
+@implements IDisposable
+@using Microsoft.Extensions.DependencyInjection
+@inject IServiceProvider Services
+
+<CascadingValue Value="state">
+    <CascadingValue Value="session">
+        @ChildContent
+    </CascadingValue>
+</CascadingValue>
+
+@code {
+    [Parameter] public int ProjectId { get; set; }
+    [Parameter] public bool Enabled { get; set; }
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+    [Parameter] public EventCallback OnBoardChanged { get; set; }
+
+    private TeamMapState? state;
+    private StationSession? session;
+    private CancellationTokenSource? polling;
+    private bool disposed;
+
+    protected override void OnParametersSet()
+    {
+        if (!Enabled || ProjectId != 51)
+        {
+            polling?.Cancel();
+            polling = null;
+            state = null;
+            session = null;
+        }
+    }
+
+    protected override void OnAfterRender(bool firstRender)
+    {
+        // Interactive render only. The board, ticket drawer and map share one subscription.
+        if (disposed || polling != null || !Enabled || ProjectId != 51) return;
+        polling = new();
+        _ = WatchAsync(polling);
+    }
+
+    private async Task WatchAsync(CancellationTokenSource source)
+    {
+        var ct = source.Token;
+        try
+        {
+            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(5));
+            var stations = new StationSession(Services.GetService<StationStore>(), () => InvokeAsync(() =>
+            {
+                if (!disposed && !ct.IsCancellationRequested && source == polling) StateHasChanged();
+            }), ct);
+            session = stations;
+            var poll = 0;
+            do
+            {
+                if (poll++ % 2 == 0) await stations.RefreshAsync();
+                if (disposed || ct.IsCancellationRequested || source != polling) return;
+                var current = await TeamMapFeed.ReadAsync(51, ct);
+                if (disposed || ct.IsCancellationRequested || source != polling) return;
+                var previous = state?.Snapshot;
+                state = TeamMapState.Next(previous, current);
+                if (previous != null && current.BoardOk && current.BoardEventsOk &&
+                    (!previous.BoardEventsOk || current.Events.Any(e => e.Kind == "board" &&
+                        !previous.Events.Any(old => old.Id == e.Id) &&
+                        previous.RecentlySeen?.ContainsKey(e.Id) != true)))
+                    await OnBoardChanged.InvokeAsync();
+                if (!disposed && !ct.IsCancellationRequested) StateHasChanged();
+            } while (await timer.WaitForNextTickAsync(ct));
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception ex) { if (!disposed && !ct.IsCancellationRequested) await DispatchExceptionAsync(ex); }
+        finally { source.Dispose(); if (polling == source) polling = null; }
+    }
+
+    public void Dispose()
+    {
+        disposed = true;
+        polling?.Cancel();
+        session = null;
+    }
+}

@@ -18,6 +18,7 @@ public static class ApiEndpoints
         app.MapProjectVelocityEndpoints();
         app.MapFeatureEndpoints();
         app.MapTaskEndpoints();
+        app.MapDispatchEndpoints();
         app.MapExternalWorkItemEndpoints();
         app.MapTaskDependencyEndpoints();
         app.MapSubtaskEndpoints();
@@ -28,6 +29,25 @@ public static class ApiEndpoints
         app.MapIdeaEndpoints();
         app.MapMemoryEndpoints();
         return app;
+    }
+
+    internal static void MapDispatchEndpoints(this WebApplication app)
+    {
+        // Dispatch is opt-in. A normal board claim or station placement cannot grant a start.
+        app.MapPost("/api/projects/{projectId:int}/tasks/{taskId:int}/dispatch/{operation}", async (
+            int projectId, int taskId, string operation, DispatchRequest request,
+            [Microsoft.AspNetCore.Mvc.FromServices] IDbContextFactory<AppDbContext> factory,
+            HttpContext http, CancellationToken ct) =>
+        {
+            var service = new TaskService(factory, http.RequestServices.GetService<ClaimTtlSetting>()?.Value);
+            try
+            {
+                return Results.Ok(await service.DispatchAsync(projectId, taskId, operation, request, ct));
+            }
+            catch (TaskNotFoundException ex) { return Results.NotFound(new { message = ex.Message }); }
+            catch (DispatchConflictException ex) { return Results.Conflict(new { message = ex.Message }); }
+            catch (Services.ValidationException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
+        });
     }
 
     // ── Project Endpoints ──────────────────────────────────────────────
@@ -198,7 +218,7 @@ public static class ApiEndpoints
         // GET /api/projects/{id}/context — full AI-readable project context bundle
         app.MapGet("/api/projects/{id:int}/context", async (int id, AppDbContext db, CancellationToken ct) =>
         {
-            var project = await db.Projects
+            var project = await ProjectWorkQueries.Context(db, id)
                 .Include(p => p.Features)
                     .ThenInclude(f => f.Tasks)
                         .ThenInclude(t => t.Subtasks)
@@ -218,9 +238,7 @@ public static class ApiEndpoints
                 .Include(p => p.TaskDependencies)
                 .Include(p => p.Documents)
                 .Include(p => p.Organization)
-                .AsSplitQuery()
-                .AsNoTracking()
-                .FirstOrDefaultAsync(p => p.Id == id, ct);
+                .FirstOrDefaultAsync(ct);
 
             if (project is null)
                 return Results.NotFound(new { message = $"Project {id} not found." });
@@ -261,7 +279,7 @@ public static class ApiEndpoints
             // list-returning helper: the two callers need different shapes, and only one of them
             // needs the list.
             bool IsOpenBlocker(TaskDependency dependency) =>
-                tasksById.TryGetValue(dependency.DependsOnTaskItemId, out var blocker) && blocker.Task.Status != WorkStatus.Done;
+                !tasksById.TryGetValue(dependency.DependsOnTaskItemId, out var blocker) || blocker.Task.Status != WorkStatus.Done;
 
             // Existence only — no sort, no list allocation, for the progress pass that discards
             // everything except the boolean.
@@ -289,7 +307,7 @@ public static class ApiEndpoints
                     BlockingTaskName = blocker?.Task.Name,
                     BlockingTaskStatus = blocker?.Task.Status.ToString(),
                     IsBlockingTaskDone = blocker?.Task.Status == WorkStatus.Done,
-                    IsBlockingTaskUnfinished = blocker is not null && blocker.Task.Status != WorkStatus.Done,
+                    IsBlockingTaskUnfinished = blocker?.Task.Status != WorkStatus.Done,
                     Type = dependency.Type.ToString(),
                     dependency.CreatedAt
                 };
@@ -345,7 +363,7 @@ public static class ApiEndpoints
                     .Where(s => s.ParentSubtaskId == null)
                     .OrderBy(s => s.SortOrder)
                     .Select(subtask => MapSubtaskContext(subtask, task.Subtasks)),
-                Readiness = readinessByTaskId.GetValueOrDefault(task.Id),
+                Readiness = TaskReadinessEvaluator.WithBlockers(readinessByTaskId.GetValueOrDefault(task.Id), unfinishedBlockers.Count > 0),
                 AcceptanceCriteria = Services.TaskReadinessEvaluator.NumberCriteria(task.AcceptanceCriteria)
                     .Select(n => new
                     {
@@ -486,31 +504,14 @@ public static class ApiEndpoints
         });
 
         // GET /api/projects/{id}/next-tasks — small ranked list of recommended next work
-        app.MapGet("/api/projects/{id:int}/next-tasks", async (int id, int? limit, string? actor, bool? ready, bool? estimated, bool? planApproved, AppDbContext db, Services.ClaimTtlSetting claimTtlSetting) =>
+        app.MapGet("/api/projects/{id:int}/next-tasks", async (int id, int? limit, string? actor, bool? ready, bool? estimated, bool? planApproved, bool? available, AppDbContext db, Services.ClaimTtlSetting claimTtlSetting, CancellationToken ct) =>
         {
-            var project = await db.Projects.AsNoTracking().FirstOrDefaultAsync(p => p.Id == id);
+            var project = await db.Projects.AsNoTracking().FirstOrDefaultAsync(p => p.Id == id, ct);
             if (project is null)
                 return Results.NotFound(new { message = $"Project {id} not found." });
 
-            var projectTasks = await db.Tasks
-                .Include(t => t.Feature)
-                .Include(t => t.AcceptanceCriteria)
-                .Include(t => t.Comments)
-                .Where(t => t.Feature.ProjectId == id)
-                .AsSplitQuery()
-                .AsNoTracking()
-                .ToListAsync();
-
-            var taskIds = projectTasks.Select(t => t.Id).ToList();
+            var (projectTasks, dependencies) = await ProjectWorkQueries.LoadTasksAsync(db, id, ct);
             var tasksById = projectTasks.ToDictionary(t => t.Id);
-            // Include EVERY dependency of a project task, even one whose target is outside the project's
-            // task set: the shared ranker treats a target missing from statusById as an unfinished blocker
-            // and excludes the task — matching MCP get_next_tasks (which loads all of a task's dependencies).
-            // Filtering the target to in-project here would let such a task slip into recommendations (#188 review).
-            var dependencies = await db.TaskDependencies
-                .Where(d => d.ProjectId == id && taskIds.Contains(d.TaskItemId))
-                .AsNoTracking()
-                .ToListAsync();
             var dependenciesByBlockedTask = dependencies.ToLookup(d => d.TaskItemId);
 
             var blockedCandidates = projectTasks
@@ -535,27 +536,8 @@ public static class ApiEndpoints
             // project-wide status map (to resolve blockers), and a depends-on lookup; it filters
             // blocked tasks and orders the rest. Only the result ORDER changes from the old inline
             // ranking (now actor-aware + deterministic by Id) — the response shape is unchanged.
-            var openTasks = projectTasks.Where(t => t.Status != WorkStatus.Done).ToList();
-            if (ready.HasValue || estimated.HasValue || planApproved.HasValue)
-            {
-                var readinessById = Services.TaskReadinessEvaluator.EvaluateProject(project.ReadinessPolicy, projectTasks);
-                openTasks = openTasks.Where(t =>
-                {
-                    var r = readinessById.GetValueOrDefault(t.Id);
-                    if (ready.HasValue && (r?.IsReady ?? false) != ready.Value)
-                        return false;
-                    if (estimated.HasValue && (t.StoryPoints is >= Services.ProjectVelocityCalculator.MinStoryPoints) != estimated.Value)
-                        return false;
-                    if (planApproved.HasValue && (r?.IsApproved ?? false) != planApproved.Value)
-                        return false;
-                    return true;
-                }).ToList();
-            }
-            var statusById = projectTasks.ToDictionary(t => t.Id, t => t.Status);
-            var dependsOnByTask = dependencies.ToLookup(d => d.TaskItemId, d => d.DependsOnTaskItemId);
-
-            var recommendations = Services.TaskRanking
-                .RankNextTasks(openTasks, statusById, dependsOnByTask, actor, limit ?? 5, claimTtl: claimTtlSetting.Value, readinessPolicy: project.ReadinessPolicy, allProjectTasks: projectTasks)
+            var recommendations = ProjectWorkQueries.Rank(project.ReadinessPolicy, projectTasks, dependencies,
+                    claimTtlSetting.Value, ready, estimated, planApproved, actor, limit, availableOnly: available == true)
                 .Select((ranked, index) => new
                 {
                     Rank = index + 1,
@@ -3092,6 +3074,7 @@ public static class ApiEndpoints
                     AcceptanceCriteriaCount = t.AcceptanceCriteria.Count,
                     AcceptanceCriteriaDoneCount = t.AcceptanceCriteria.Count(c => c.Completed),
                     ExternalLinks = MapExternalWorkItemLinks(t.ExternalLinks),
+                    IsBlocked = t.Dependencies.Any(d => d.DependsOnTaskItem?.Status != WorkStatus.Done),
                     Readiness = readinessByTaskId.GetValueOrDefault(t.Id)
                 };
             }));
@@ -3113,6 +3096,7 @@ public static class ApiEndpoints
                 .Include(t => t.Subtasks)
                 .Include(t => t.AcceptanceCriteria)
                 .Include(t => t.Comments)
+                .Include(t => t.Dependencies).ThenInclude(d => d.DependsOnTaskItem)
                 .Include(t => t.ExternalLinks)
                 .AsSplitQuery() // #157: avoid the tasks x subtasks x criteria cartesian blow-up
                 .AsNoTracking()
@@ -3158,6 +3142,7 @@ public static class ApiEndpoints
                         AcceptanceCriteriaCount = t.AcceptanceCriteria.Count,
                         AcceptanceCriteriaDoneCount = t.AcceptanceCriteria.Count(c => c.Completed),
                         ExternalLinks = MapExternalWorkItemLinks(t.ExternalLinks),
+                        IsBlocked = t.Dependencies.Any(d => d.DependsOnTaskItem?.Status != WorkStatus.Done),
                         Readiness = readinessByTaskId.GetValueOrDefault(t.Id)
                     })
                     .ToList();
@@ -3390,6 +3375,7 @@ public static class ApiEndpoints
                     .ThenInclude(f => f.Project)
                 .Include(t => t.Subtasks.OrderBy(s => s.SortOrder))
                 .Include(t => t.AcceptanceCriteria.OrderBy(c => c.SortOrder).ThenBy(c => c.Id))
+                .Include(t => t.Dependencies).ThenInclude(d => d.DependsOnTaskItem)
                 .Include(t => t.Comments)
                 .Include(t => t.ExternalLinks)
                 .AsSplitQuery()
@@ -3436,6 +3422,7 @@ public static class ApiEndpoints
                 task.CreatedAt,
                 task.UpdatedAt,
                 task.CompletedAt,
+                IsBlocked = task.Dependencies.Any(d => d.DependsOnTaskItem?.Status != WorkStatus.Done),
                 Readiness = readiness,
                 ExternalLinks = MapExternalWorkItemLinks(task.ExternalLinks),
                 Subtasks = task.Subtasks.Select(s => new
@@ -3645,7 +3632,7 @@ public static class ApiEndpoints
                     ProjectId = projectId,
                     ProjectName = task.Feature.Project.Name
                 },
-                Readiness = readiness,
+                Readiness = TaskReadinessEvaluator.WithBlockers(readiness, openBlockerCount > 0),
                 AcceptanceCriteria = numberedCriteria.Select(n => new
                 {
                     n.Criterion.Id,

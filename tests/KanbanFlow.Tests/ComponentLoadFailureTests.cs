@@ -1,4 +1,5 @@
-using System.Net;
+using KanbanFlow.Data;
+using Microsoft.EntityFrameworkCore;
 using System.Reflection;
 using System.Text.Json;
 using KanbanFlow.Components.Pages;
@@ -52,17 +53,18 @@ public sealed class ComponentLoadFailureTests
     [Fact]
     public async Task ReplacedAiRequest_CannotClearLoadingOrPublishAnOldError()
     {
-        using var http = new DeferredHttp();
-        await using var view = CreateView(http);
+        using var factory = new SqliteTestFactory();
+        var deferred = new DeferredDatabase();
+        await using var view = CreateView(deferred);
         var oldLoad = InvokeAsync(view, "ShowProjectContextAsync");
         var currentLoad = InvokeAsync(view, "ShowProjectContextAsync");
-        Assert.True(http.Requests[0].Token.IsCancellationRequested);
-        Assert.Equal("/api/projects/1/context", http.Requests[1].Path);
-        http.Requests[0].Response.SetException(new HttpRequestException("old HTTP failure"));
+        Assert.True(deferred.Requests[0].Token.IsCancellationRequested);
+        Assert.Equal(2, deferred.Requests.Count);
+        deferred.Requests[0].Response.SetException(new InvalidOperationException("old database failure"));
         await oldLoad;
         Assert.Null(Field(view, "aiPanelError"));
         Assert.Equal(true, Field(view, "aiLoading"));
-        http.Requests[1].Response.SetResult(JsonResponse("current project"));
+        deferred.Requests[1].Response.SetResult(ProjectResponse(factory, "current project"));
         await currentLoad;
         Assert.Equal(false, Field(view, "aiLoading"));
         var context = JsonSerializer.SerializeToElement(Field(view, "aiContext"));
@@ -74,15 +76,16 @@ public sealed class ComponentLoadFailureTests
     [InlineData(true)]
     public async Task ClosingOrDisposingAiPanel_CancelsAndDiscardsLateResponses(bool dispose)
     {
-        using var http = new DeferredHttp();
-        var view = CreateView(http);
+        using var factory = new SqliteTestFactory();
+        var deferred = new DeferredDatabase();
+        var view = CreateView(deferred);
         try
         {
             var load = InvokeAsync(view, "ShowProjectContextAsync");
             if (dispose) await view.DisposeAsync();
             else Invoke(view, "CloseAiPanel");
-            Assert.True(http.Requests[0].Token.IsCancellationRequested);
-            http.Requests[0].Response.SetResult(JsonResponse("obsolete project"));
+            Assert.True(deferred.Requests[0].Token.IsCancellationRequested);
+            deferred.Requests[0].Response.SetResult(ProjectResponse(factory, "obsolete project"));
             await load;
             Assert.Null(Field(view, "aiContext"));
             Assert.Null(Field(view, "aiPanelError"));
@@ -91,19 +94,97 @@ public sealed class ComponentLoadFailureTests
         finally { if (!dispose) await view.DisposeAsync(); }
     }
 
-    private static ProjectView CreateView(DeferredHttp http)
+    [Fact]
+    public async Task BoardPanels_ScopeQueriesAndRejectBlockedReviewOrClaimedWork()
+    {
+        using var factory = new SqliteTestFactory();
+        using var seed = factory.CreateDbContext();
+        var feature = new Feature
+        {
+            Name = "Board",
+            Project = new Project { Id = 1, Name = "First", ReadinessPolicy = ReadinessPolicy.Warn }
+        };
+        TaskItem ReadyTask(string name, WorkStatus status = WorkStatus.Todo) => new()
+        {
+            Feature = feature, Name = name, Status = status,
+            Impact = "Complete the integration", Plan = "Check the real output", StoryPoints = 3,
+            AcceptanceCriteria = [new AcceptanceCriterion { Text = "Verified by a test" }]
+        };
+
+        var next = ReadyTask("Available");
+        var blocked = ReadyTask("Waiting");
+        var review = ReadyTask("Still reviewing", WorkStatus.Review);
+        var claimed = ReadyTask("Claimed");
+        claimed.ClaimedBy = "worker";
+        claimed.ClaimedAt = DateTime.UtcNow;
+        var elsewhere = ReadyTask("Elsewhere");
+        elsewhere.Feature = new Feature { Name = "Second", Project = new Project { Id = 2, Name = "Second" } };
+        elsewhere.Assignee = "outside";
+        seed.Tasks.AddRange(next, blocked, review, claimed, elsewhere);
+        await seed.SaveChangesAsync();
+        await new TaskDependencyService(factory).CreateAsync(
+            new TaskDependencyCreate(blocked.Id, review.Id, TaskDependencyType.DependsOn));
+
+        // There is no HTTP client in this host. Exercise the actual board handlers.
+        await using var view = CreateView(factory);
+        await InvokeAsync(view, "ShowProjectContextAsync");
+        Assert.Null(Field(view, "aiPanelError"));
+        var context = JsonSerializer.SerializeToElement(Field(view, "aiContext"));
+        Assert.Equal(4, context.GetProperty("Summary").GetProperty("TaskCount").GetInt32());
+        await InvokeAsync(view, "ShowActiveWorkAsync");
+        Assert.Null(Field(view, "aiPanelError"));
+        var snapshot = Assert.IsType<ActiveWorkSnapshot>(Field(view, "aiActiveWork"));
+        Assert.Equal("worker", Assert.Single(snapshot.Workers).Worker);
+
+        async Task<string[]> Recommendations()
+        {
+            await InvokeAsync(view, "ShowNextTasksAsync");
+            Assert.Null(Field(view, "aiPanelError"));
+            return JsonSerializer.SerializeToElement(Field(view, "aiNextTasks"))
+                .EnumerateArray().Select(item => item.GetProperty("Name").GetString()!).ToArray();
+        }
+        Assert.Equal(new[] { "Available" }, await Recommendations());
+        var service = new TaskService(factory);
+        await Assert.ThrowsAsync<ValidationException>(() =>
+            service.ChangeStatusAsync(blocked.Id, WorkStatus.InProgress, "User"));
+        await Assert.ThrowsAsync<ValidationException>(() =>
+            service.AssignAsync(blocked.Id, "bot", "User", claim: true, startWork: true));
+        using (var read = factory.CreateDbContext())
+        {
+            var task = await read.Tasks.AsNoTracking().Include(t => t.AcceptanceCriteria)
+                .Include(t => t.Dependencies).ThenInclude(d => d.DependsOnTaskItem)
+                .SingleAsync(t => t.Id == blocked.Id);
+            Assert.Equal(WorkStatus.Todo, task.Status);
+            Assert.Null(task.ClaimedBy);
+            Assert.Null(task.Assignee);
+            var readiness = TaskReadinessEvaluator.EvaluateProject(ReadinessPolicy.Warn, [task])[task.Id];
+            Assert.False(readiness.IsReady);
+            Assert.Contains("dependencies", readiness.Missing);
+        }
+
+        review.Status = WorkStatus.Done;
+        await seed.SaveChangesAsync();
+        Assert.Equal(new[] { "Available", "Waiting" }, (await Recommendations()).Order().ToArray());
+        var started = await service.ChangeStatusAsync(blocked.Id, WorkStatus.InProgress, "User");
+        Assert.Equal(WorkStatus.InProgress, started.Status);
+    }
+
+    private static ProjectView CreateView(IDbContextFactory<AppDbContext> factory)
     {
         var view = new ProjectView();
         Parameters(view, (nameof(ProjectView.Id), 1));
-        Inject(view, "Nav", new TestNavigation());
-        Inject(view, "HttpClientFactory", http);
+        Inject(view, "DbFactory", factory);
+        Inject(view, "ClaimTtlSetting", new ClaimTtlSetting(ClaimPolicy.DefaultTtl));
         return view;
     }
 
-    private static HttpResponseMessage JsonResponse(string name) => new(HttpStatusCode.OK)
+    private static AppDbContext ProjectResponse(SqliteTestFactory factory, string name)
     {
-        Content = new StringContent(JsonSerializer.Serialize(new { project = new { name } }), System.Text.Encoding.UTF8, "application/json")
-    };
+        using var db = factory.CreateDbContext();
+        db.Projects.Add(new Project { Id = 1, Name = name });
+        db.SaveChanges();
+        return factory.CreateDbContext();
+    }
 
     private static void Parameters(object component, params (string Name, object? Value)[] values) =>
         ParameterView.FromDictionary(values.ToDictionary(v => v.Name, v => v.Value)).SetParameterProperties(component);
@@ -114,20 +195,14 @@ public sealed class ComponentLoadFailureTests
     private static object? Field(object component, string name) => component.GetType().GetField(name, Members)!.GetValue(component);
     private static void Inject(object component, string name, object value) => component.GetType().GetProperty(name, Members)!.SetValue(component, value);
 
-    private sealed class TestNavigation : NavigationManager
+    private sealed class DeferredDatabase : IDbContextFactory<AppDbContext>
     {
-        public TestNavigation() => Initialize("http://localhost/", "http://localhost/project/1");
-        protected override void NavigateToCore(string uri, bool forceLoad) => throw new NotSupportedException();
-    }
-
-    private sealed class DeferredHttp : HttpMessageHandler, IHttpClientFactory
-    {
-        public List<(string Path, CancellationToken Token, TaskCompletionSource<HttpResponseMessage> Response)> Requests { get; } = [];
-        public HttpClient CreateClient(string name) => new(this, disposeHandler: false);
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        public List<(CancellationToken Token, TaskCompletionSource<AppDbContext> Response)> Requests { get; } = [];
+        public AppDbContext CreateDbContext() => throw new NotSupportedException();
+        public Task<AppDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default)
         {
-            var response = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
-            Requests.Add((request.RequestUri!.AbsolutePath, cancellationToken, response));
+            var response = new TaskCompletionSource<AppDbContext>(TaskCreationOptions.RunContinuationsAsynchronously);
+            Requests.Add((cancellationToken, response));
             // Intentionally ignore cancellation to reproduce a dependency completing late.
             return response.Task;
         }
