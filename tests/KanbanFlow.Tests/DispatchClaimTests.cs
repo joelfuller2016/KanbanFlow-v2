@@ -288,6 +288,44 @@ public sealed class DispatchClaimTests
         Assert.Equal("Todo", released.Status);
     }
 
+    [Theory]
+    [InlineData("move")]
+    [InlineData("moveBack")]
+    [InlineData("capacity")]
+    [InlineData("alias")]
+    public async Task StationChangeAfterVerificationBlocksReviewButAllowsCancellation(string change)
+    {
+        using var factory = new SqliteTestFactory();
+        var id = Seed(factory)[0];
+        var stations = new StationStore(factory);
+        var dell = (await stations.SaveAsync(new StationConfig("pc:Dell", 1, Alias: "Worker"))).Configs["pc:Dell"];
+        await stations.SaveAsync(new StationConfig("pc:Desk", 1));
+        await stations.PlaceAsync(id, dell.Key, null);
+        var service = new TaskService(factory);
+        var request = Request(station: "Worker");
+        var held = await service.DispatchAsync(51, id, "claim", request);
+        await service.DispatchAsync(51, id, "verify", request);
+
+        if (change == "capacity") await stations.SaveAsync(dell with { ManualSlots = 0 });
+        else if (change == "alias") await stations.SaveAsync(dell with { Alias = "Replacement" });
+        else
+        {
+            await stations.PlaceAsync(id, "pc:Desk", dell.Key);
+            if (change == "moveBack") await stations.PlaceAsync(id, dell.Key, "pc:Desk");
+        }
+
+        await Assert.ThrowsAsync<DispatchConflictException>(() => service.DispatchAsync(51, id, "release",
+            request with { Outcome = "Review" }));
+        using var db = factory.CreateDbContext();
+        var actual = db.Tasks.AsNoTracking().Single(t => t.Id == id);
+        Assert.Equal(WorkStatus.InProgress, actual.Status);
+        Assert.Equal(held.ClaimedBy, actual.ClaimedBy);
+        Assert.DoesNotContain(db.ActivityEvents.ToList(), e => e.EventType == "DispatchReleased");
+        var cancelled = await service.DispatchAsync(51, id, "release", request);
+        Assert.Equal("Todo", cancelled.Status);
+        Assert.Null(cancelled.ClaimedBy);
+    }
+
     [Fact]
     public async Task EditBetweenVerificationAndReviewRequiresReconciliation()
     {
