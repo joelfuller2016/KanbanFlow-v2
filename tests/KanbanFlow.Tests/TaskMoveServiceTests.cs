@@ -1,4 +1,5 @@
 using KanbanFlow.Data;
+using KanbanFlow.Mcp;
 using KanbanFlow.Models;
 using KanbanFlow.Services;
 using Microsoft.EntityFrameworkCore;
@@ -92,6 +93,51 @@ public sealed class TaskMoveServiceTests
         Assert.Equal(new[] { lower, upper }, TaskOrdering.Order(new[] { upper, lower }));
         Assert.True(TaskOrdering.Compare(lower.SortOrder, lower.Id, upper) < 0);
         Assert.True(TaskOrdering.Compare(upper.SortOrder, upper.Id, lower) > 0);
+    }
+
+    [Fact]
+    public async Task GetProjectContext_OrdersTasksByFeatureThenCanonicalTaskRank()
+    {
+        using var factory = new SqliteTestFactory();
+        var seed = SeedDenseBoard(factory);
+        await using (var db = factory.CreateDbContext())
+        {
+            // Feature order opposes insertion order. The small fraction sorts ahead
+            // of both integral zeros once TaskOrdering adds their identity offsets.
+            var tasks = await db.Tasks.Include(t => t.Feature).ToDictionaryAsync(t => t.Id);
+            tasks[seed.AnchorId].Feature.SortOrder = 0;
+            tasks[seed.HiddenBeforeId].Feature.SortOrder = 10;
+            tasks[seed.MovedId].SortOrder = 0.5d;
+            tasks[seed.HiddenMiddleId].SortOrder = 1e-10d;
+            tasks[seed.HiddenAfterId].SortOrder = 0;
+            await db.SaveChangesAsync();
+        }
+
+        var context = await KanbanMcpTools.GetProjectContext(factory, seed.ProjectId);
+
+        Assert.Equal(
+            new[] { seed.MovedId, seed.AnchorId, seed.HiddenMiddleId, seed.HiddenBeforeId, seed.HiddenAfterId },
+            context.Tasks.Select(task => task.Id));
+    }
+
+    [Fact]
+    public async Task MoveOnBoard_ExistingNeighborAnchor_IsNoOpWithoutWrites()
+    {
+        using var factory = new SqliteTestFactory();
+        var seed = SeedDenseBoard(factory);
+        var order = await BoardOrder(factory, seed.ProjectId, WorkStatus.Todo);
+        var ranks = await TaskRanks(factory, order);
+        var counting = new CountingSaveFactory(factory);
+
+        await new TaskService(counting).MoveOnBoardAsync(
+            seed.MovedId, WorkStatus.Todo, seed.ProjectId, seed.HiddenAfterId, "board-user");
+
+        Assert.Equal(0, counting.SaveCount);
+        Assert.Equal(order, await BoardOrder(factory, seed.ProjectId, WorkStatus.Todo));
+        Assert.Equal(ranks, await TaskRanks(factory, order));
+        await using var db = factory.CreateDbContext();
+        Assert.Empty(await db.ActivityEvents.ToListAsync());
+        Assert.Empty(await db.TaskComments.ToListAsync());
     }
 
     [Fact]
@@ -332,6 +378,26 @@ public sealed class TaskMoveServiceTests
             .Where(t => t.FeatureId == featureId)
             .ToArrayAsync();
         return TaskOrdering.Order(tasks).Select(t => t.Id).ToArray();
+    }
+
+    [Fact]
+    public async Task MoveInOutline_ExistingNeighborAnchor_IsNoOpWithoutWrites()
+    {
+        using var factory = new SqliteTestFactory();
+        var seed = SeedDenseOutline(factory);
+        var order = await FeatureOrder(factory, seed.DestinationFeatureId);
+        var ranks = await TaskRanks(factory, order);
+        var counting = new CountingSaveFactory(factory);
+
+        await new TaskService(counting).MoveInOutlineAsync(
+            seed.DestinationAnchorId, seed.DestinationFeatureId, seed.DestinationLastId, "outline-user");
+
+        Assert.Equal(0, counting.SaveCount);
+        Assert.Equal(order, await FeatureOrder(factory, seed.DestinationFeatureId));
+        Assert.Equal(ranks, await TaskRanks(factory, order));
+        await using var db = factory.CreateDbContext();
+        Assert.Empty(await db.ActivityEvents.ToListAsync());
+        Assert.Empty(await db.TaskComments.ToListAsync());
     }
 
     [Fact]
