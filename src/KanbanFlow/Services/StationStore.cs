@@ -23,8 +23,8 @@ public sealed record StationPlan(IReadOnlyDictionary<string, StationConfig> Conf
     public long Revision(int ticketId) => Revisions.GetValueOrDefault(ticketId);
 }
 
-// A placement reserves planning capacity only. It never claims a ticket, starts a
-// worker, grants machine access or changes the dispatcher's execution limits.
+// Placing a ticket does not claim or launch it. The explicit dispatch transaction
+// checks these reservations and limits again when a worker requests admission.
 public sealed class StationStore(IDbContextFactory<AppDbContext> factory)
 {
     private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
@@ -133,6 +133,17 @@ public sealed class StationStore(IDbContextFactory<AppDbContext> factory)
         }
         tx.Commit();
         return snapshot;
+    }
+
+    // Read the same committed planning state under the caller's SQLite writer lock.
+    // The planning tables are created lazily on first use of the station view.
+    internal static StationPlan ReadForDispatch(SqliteTransaction tx)
+    {
+        using var cmd = new SqliteCommand("""
+            SELECT COUNT(*) FROM sqlite_master WHERE type='table'
+              AND name IN ('TeamStationConfigV1','TeamStationPlacementV1','TeamStationRevisionV1')
+            """, tx.Connection, tx);
+        return (long)cmd.ExecuteScalar()! == 0 ? StationPlan.Empty : Read(tx);
     }
 
     private static StationPlan Read(SqliteTransaction tx)

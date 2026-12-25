@@ -18,6 +18,7 @@ public static class ApiEndpoints
         app.MapProjectVelocityEndpoints();
         app.MapFeatureEndpoints();
         app.MapTaskEndpoints();
+        app.MapDispatchEndpoints();
         app.MapExternalWorkItemEndpoints();
         app.MapTaskDependencyEndpoints();
         app.MapSubtaskEndpoints();
@@ -28,6 +29,25 @@ public static class ApiEndpoints
         app.MapIdeaEndpoints();
         app.MapMemoryEndpoints();
         return app;
+    }
+
+    internal static void MapDispatchEndpoints(this WebApplication app)
+    {
+        // Dispatch is opt-in. A normal board claim or station placement cannot grant a start.
+        app.MapPost("/api/projects/{projectId:int}/tasks/{taskId:int}/dispatch/{operation}", async (
+            int projectId, int taskId, string operation, DispatchRequest request,
+            [Microsoft.AspNetCore.Mvc.FromServices] IDbContextFactory<AppDbContext> factory,
+            HttpContext http, CancellationToken ct) =>
+        {
+            var service = new TaskService(factory, http.RequestServices.GetService<ClaimTtlSetting>()?.Value);
+            try
+            {
+                return Results.Ok(await service.DispatchAsync(projectId, taskId, operation, request, ct));
+            }
+            catch (TaskNotFoundException ex) { return Results.NotFound(new { message = ex.Message }); }
+            catch (DispatchConflictException ex) { return Results.Conflict(new { message = ex.Message }); }
+            catch (Services.ValidationException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
+        });
     }
 
     // ── Project Endpoints ──────────────────────────────────────────────
