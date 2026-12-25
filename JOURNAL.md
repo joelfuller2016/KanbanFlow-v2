@@ -54,6 +54,28 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
 
 ## Entries (newest first)
 
+- 2026-12-22 19:57Z — **Owner instruction: "yes, switch 680 to the no-reply address and merge it". #680 is squash-merged as `478018b`.** (map test session)
+  - **Address:** the PR's commit was amended to the GitHub no-reply address and force pushed to its own branch, `fad3a3e` to `8364ad5`. The content did not change.
+  - **Checked after the merge:** apart from this journal, `master` is identical to the tested commit `fad3a3e`, so the results in the entry below still apply.
+  - **Deploy:** none needed. Only a browser test changed.
+  - **Next:** nothing is waiting on this work.
+
+- 2026-12-22 19:55Z — **Owner instruction: "yes, open the PR for the View on Map test". Opened #680, a browser check for a repeated "View on Map" jump. It is not merged.** (map test session)
+  - **What it covers:** after a jump to one System Map node and a move to another in the Linked tickets drawer, a second "View on Map" must bring the map back. The app already does this, but no test failed when that code was removed.
+  - **Change:** `scripts/system-map-nav.browser.mjs` only. No app code.
+  - **Tested on `fad3a3e`:** the scenario passed 5 of 5 runs, the full browser suite 80 of 80, and `scripts/verify.ps1` 3,123 of 3,123 with 0 warnings. Two deliberate breaks of the app each made the new step fail.
+  - **Not run:** `scripts/smoke-api.ps1` and the Node `*.test.mjs` suite, because nothing they cover changed.
+  - **Next:** the owner decides whether to merge #680.
+
+- 2026-12-22 19:18Z — **Owner instruction: "yes deploy it and set the no-reply address". Deployed `5ca4a77` (master, with #672 and #679) through Heystack Hub: deployment 108, Succeeded.** (PR session)
+  - **Correction to the two entries below:** the live build was `97b7b7b`, not `67381d8`. It was deployed at 17:58Z as release 106. The app code in the two is the same, so the conclusions there still hold.
+  - **The run:** requested 19:16:21Z and finished 19:17:23Z, in 1 min 2 s with all 13 steps Succeeded. The app was down for about 18 s, from 19:17:02Z to 19:17:20Z.
+    - Release `20261222-191621-5ca4a77-108`; backup `20261222-191706-deploy`.
+  - **Checked live:** health is `ok`, started 19:17:13Z, with the same database path. The same 13 project ids are there as before. The hub shows `master at 5ca4a77`. The Communication view and a Markdown document open with no error.
+  - **Sessions:** the four reachable sessions were warned first and had no board writes running. The BrewTopia board and FLEET_Manager sessions could not be reached from this PC.
+  - **Commit address:** commits from this PC to the owner's GitHub repositories now use the GitHub no-reply address. Older commits are unchanged.
+  - **Next:** nothing is waiting on this work.
+
 - 2026-12-22 19:10Z — **Owner instruction: "yes publish the fixes and merge them". `master` builds with the .NET 10 SDK again (#679), and the package update is in (#672). No PRs are open.** (PR session)
   - **#679** closes #678: squash-merged as `1d3c7e0`, from the tested commit `1fec037`.
   - **#672** is HtmlSanitizer 11.0.90, Markdig 1.8.0 and ModelContextProtocol.AspNetCore 2.5.0. A second commit, `d78a94b`, updates the other places that record the Markdig version. Squash-merged as `46c34ab`.
