@@ -253,6 +253,31 @@ public sealed class TeamMapTests
     }
 
     [Fact]
+    public async Task DelayedStatusChangePulsesItsOwnRowEvenBehindANewerClaim()
+    {
+        var data = Parse();
+        var claim = new TeamEvent("000000000000000000000009", 302, Now, "claim", "claim");
+        var change = new TeamEvent("board:8", 302, Now.AddSeconds(-7), "board", "StatusChanged", "Review");
+        var previous = data with { At = Now.AddSeconds(-5), Events = [] };
+        var current = data with { Events = [claim, change] };
+        await RenderAsync(TeamMapState.Next(previous, current), builder =>
+        {
+            builder.OpenComponent<TeamMapView>(0);
+            builder.AddAttribute(1, nameof(TeamMapView.ProjectId), 51);
+            builder.AddAttribute(2, nameof(TeamMapView.Tasks), new[] { Card(302, "Other") });
+            builder.CloseComponent();
+        }, html =>
+        {
+            var doc = new HtmlParser().ParseDocument(html);
+            var row = Assert.Single(doc.QuerySelectorAll(".entry"), e => e.QuerySelector(".pulse") != null);
+            Assert.Contains("Status changed", row.TextContent);
+            Assert.NotNull(doc.QuerySelector("[data-testid='team-task-302'] .pulse"));
+            Assert.Null(doc.QuerySelector(".pc .pulse"));
+            return Task.CompletedTask;
+        });
+    }
+
+    [Fact]
     public async Task RendersMachinesAndOpensOnlyTheRequestedBoardTicket()
     {
         var cards = new[] { Card(301, "Sample <unsafe>"), Card(302, "Other") };

@@ -163,7 +163,7 @@
                 {
                     var taskId = entry.TaskId!.Value;
                     <button class="entry" @key="entry.Id" type="button" title="@byId[taskId].Name" @onclick="() => OpenTaskAsync(taskId)">
-                        <i class="led @(entry.Kind == "board" ? "lavender" : "green") @(Team?.Flashes.Contains(taskId) == true && Latest(taskId)?.Id == entry.Id ? "pulse" : "")"></i>
+                        <i class="led @(entry.Kind == "board" ? "lavender" : "green") @(Team?.EventFlashes.Contains(entry.Id) == true ? "pulse" : "")"></i>
                         <span><b>@EventLabel(entry)</b>
                         @if (entry.From != null && entry.To != null)
                         { <span class="route">@entry.From → @entry.To</span> }

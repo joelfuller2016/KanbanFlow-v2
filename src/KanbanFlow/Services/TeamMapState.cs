@@ -7,11 +7,16 @@ public sealed record TeamMapState(
     IReadOnlySet<int> Flashes,
     IReadOnlySet<string> MachineFlashes)
 {
+    // A single poll may contain a delayed event and a newer, unrelated claim.
+    // Track the event that caused each pulse independently of the ticket summary.
+    public IReadOnlySet<string> EventFlashes { get; private init; } = FrozenSet<string>.Empty;
+
     public static TeamMapState Next(TeamSnapshot? previous, TeamSnapshot current)
     {
         ArgumentNullException.ThrowIfNull(current);
 
         var tickets = new HashSet<int>();
+        var entries = new HashSet<string>(StringComparer.Ordinal);
         var machines = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var recentlySeen = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
         var cutoff = current.At.AddSeconds(-30);
@@ -35,6 +40,12 @@ public sealed record TeamMapState(
             return new(current, tickets.ToFrozenSet(), machines.ToFrozenSet(machines.Comparer));
         }
 
+        void Flash(TeamEvent entry, int id)
+        {
+            tickets.Add(id);
+            entries.Add(entry.Id);
+        }
+
         var boardReady = previous.BoardOk && current.BoardOk;
         var activityReady = boardReady && previous.BoardEventsOk && current.BoardEventsOk;
         var runReady = boardReady && previous.RunOk && current.RunOk &&
@@ -43,7 +54,6 @@ public sealed record TeamMapState(
             previous.Attempt == current.Attempt &&
             !IsDraft(previous.RunStatus) &&
             !IsDraft(current.RunStatus);
-
 
         foreach (var item in current.Events)
         {
@@ -63,7 +73,7 @@ public sealed record TeamMapState(
                 case "board" when activityReady:
                     // TeamMapFeed already checked this ID against the project's cards.
                     // A new card may have no GSD route yet. Board activity never lights a PC.
-                    if (item.TaskId is > 0 and int cardId) tickets.Add(cardId);
+                    if (item.TaskId is > 0 and int cardId) Flash(item, cardId);
                     continue;
 
                 case "job" or "seat" or "check" when runReady:
@@ -92,7 +102,7 @@ public sealed record TeamMapState(
                 item.TaskId is > 0 and int taskId &&
                 current.Tickets.ContainsKey(taskId))
             {
-                tickets.Add(taskId);
+                Flash(item, taskId);
             }
 
             if (!string.IsNullOrWhiteSpace(machine) && current.Machines.Any(m => string.Equals(m.Name, machine, StringComparison.OrdinalIgnoreCase)))
@@ -101,7 +111,10 @@ public sealed record TeamMapState(
             }
         }
 
-        return new(current, tickets.ToFrozenSet(), machines.ToFrozenSet(machines.Comparer));
+        return new(current, tickets.ToFrozenSet(), machines.ToFrozenSet(machines.Comparer))
+        {
+            EventFlashes = entries.ToFrozenSet(StringComparer.Ordinal)
+        };
     }
 
     public static string FleetUrl(int taskId)

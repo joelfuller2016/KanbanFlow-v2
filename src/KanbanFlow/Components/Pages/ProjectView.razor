@@ -1570,6 +1570,10 @@ else
             activeView = ResolveView(InitialView, InitialDocId);
             if (activeView == "docs")
                 selectedDocId = InitialDocId;
+            // The board shares the subscription but avoids reloading during drag and drop.
+            // Read current assignments on entry, even if the feed already saw the event.
+            else if (activeView == "team-map")
+                await LoadProject();
             else if (activeView == "system-map")
             {
                 activeMapView = InitialMapView;
