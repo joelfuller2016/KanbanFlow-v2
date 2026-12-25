@@ -454,4 +454,47 @@ public sealed class TeamMapTests
         Assert.Equal("failed", result.Events.First(e => e.Kind == "check").State);
         Assert.DoesNotContain(result.Events, e => e.Kind == "message");
     }
+
+    [Fact]
+    public async Task ControlCenterFollowsBoardAndRejectsAConflictingRun()
+    {
+        var data = Feed();
+        data["projectId"] = 10;
+        var card = Card(301, "Check scoped agents");
+        card.Feature.ProjectId = 10;
+        var board = TeamMapFeed.Parse(10, data.ToJsonString(), Inventory, Now);
+        Assert.True(board.RunOk);
+        Assert.True(board.BoardOk);
+        Assert.False(TeamMapFeed.Parse(51, data.ToJsonString(), Inventory, Now).BoardOk);
+        Assert.Equal("https://gsd.heystack.studio/#kanban/10", GsdLinks.Import(10));
+        Assert.Throws<ArgumentOutOfRangeException>(() => GsdLinks.Fleet(-1));
+        await RenderAsync(TeamMapState.Next(null, board), builder =>
+        {
+            builder.OpenComponent<TeamMapView>(0);
+            builder.AddAttribute(1, nameof(TeamMapView.ProjectId), 10);
+            builder.AddAttribute(2, nameof(TeamMapView.Tasks), new[] { card });
+            builder.CloseComponent();
+        }, html =>
+        {
+            var doc = new HtmlParser().ParseDocument(html);
+            Assert.NotNull(doc.QuerySelector("[data-testid='gsd-control']"));
+            Assert.Contains(doc.QuerySelectorAll("a"), a => a.GetAttribute("href") == GsdLinks.Launch(board.PlanId!));
+            Assert.Contains(doc.QuerySelectorAll("a"), a => a.GetAttribute("href") == GsdLinks.Fleet(10));
+            Assert.Contains("Trace #301", doc.Body!.TextContent);
+            return Task.CompletedTask;
+        });
+        data["gsd"]!["runStatus"] = "ready";
+        data["telemetry"]!["status"] = "ready";
+        Assert.Null(TeamMapFeed.Parse(10, data.ToJsonString(), Inventory, Now).Staged);
+        data["gsd"]!["staged"] = true;
+        Assert.True(TeamMapFeed.Parse(10, data.ToJsonString(), Inventory, Now).Staged);
+        data["gsd"]!["staged"] = false;
+        Assert.False(TeamMapFeed.Parse(10, data.ToJsonString(), Inventory, Now).Staged);
+        data["gsd"]!["conflict"] = true;
+        var conflict = TeamMapFeed.Parse(10, data.ToJsonString(), Inventory, Now);
+        Assert.False(conflict.RunOk);
+        Assert.Equal("Competing plans", conflict.PlanIssue);
+        Assert.Null(conflict.PlanId);
+        Assert.Empty(conflict.Tickets);
+    }
 }

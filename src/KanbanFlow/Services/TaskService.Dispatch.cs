@@ -181,7 +181,7 @@ public sealed partial class TaskService
             // Station edits do not change the task timestamp. Recheck them under
             // this writer lock even if the coordinator just verified the claim.
             var sqlite = (SqliteTransaction)tx.GetDbTransaction();
-            var plan = projectId == 51 ? StationStore.ReadForDispatch(sqlite) : StationPlan.Empty;
+            var plan = StationStore.ReadForDispatch(sqlite);
             station = ResolveStation(plan, request.Machine);
             var pinned = request.ExpectedAssignee.Split(" @ ", StringSplitOptions.None);
             if (pinned.Length == 2)

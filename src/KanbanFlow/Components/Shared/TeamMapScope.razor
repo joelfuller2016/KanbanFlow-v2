@@ -18,11 +18,13 @@
     private StationSession? session;
     private CancellationTokenSource? polling;
     private bool disposed;
+    private int boundProject;
 
     protected override void OnParametersSet()
     {
-        if (!Enabled || ProjectId != 51)
+        if (!Enabled || ProjectId <= 0 || boundProject != ProjectId)
         {
+            boundProject = ProjectId;
             polling?.Cancel();
             polling = null;
             state = null;
@@ -33,12 +35,12 @@
     protected override void OnAfterRender(bool firstRender)
     {
         // Interactive render only. The board, ticket drawer and map share one subscription.
-        if (disposed || polling != null || !Enabled || ProjectId != 51) return;
+        if (disposed || polling != null || !Enabled || ProjectId <= 0) return;
         polling = new();
-        _ = WatchAsync(polling);
+        _ = WatchAsync(polling, ProjectId);
     }
 
-    private async Task WatchAsync(CancellationTokenSource source)
+    private async Task WatchAsync(CancellationTokenSource source, int projectId)
     {
         var ct = source.Token;
         try
@@ -47,18 +49,18 @@
             var stations = new StationSession(Services.GetService<StationStore>(), () => InvokeAsync(() =>
             {
                 if (!disposed && !ct.IsCancellationRequested && source == polling) StateHasChanged();
-            }), ct);
+            }), ct, projectId);
             session = stations;
             var poll = 0;
             do
             {
                 if (poll++ % 2 == 0) await stations.RefreshAsync();
                 if (disposed || ct.IsCancellationRequested || source != polling) return;
-                var current = await TeamMapFeed.ReadAsync(51, ct);
+                var current = await TeamMapFeed.ReadAsync(projectId, ct);
                 if (disposed || ct.IsCancellationRequested || source != polling) return;
                 var previous = state?.Snapshot;
                 state = TeamMapState.Next(previous, current);
-                if (previous != null && current.BoardOk && current.BoardEventsOk &&
+                if (poll % 12 == 0 || previous != null && current.BoardOk && current.BoardEventsOk &&
                     (!previous.BoardEventsOk || current.Events.Any(e => e.Kind == "board" &&
                         !previous.Events.Any(old => old.Id == e.Id) &&
                         previous.RecentlySeen?.ContainsKey(e.Id) != true)))

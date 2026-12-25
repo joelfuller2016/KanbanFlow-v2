@@ -1,5 +1,6 @@
 using KanbanFlow.Models;
 using KanbanFlow.Services;
+using Microsoft.EntityFrameworkCore;
 
 namespace KanbanFlow.Tests;
 
@@ -19,6 +20,126 @@ public sealed class StationStoreTests
         db.Tasks.AddRange(tasks);
         db.SaveChanges();
         return tasks.Select(t => t.Id).ToArray();
+    }
+
+    [Fact]
+    public async Task ProjectWithoutRoadmapCanSaveSettingsReserveAndRelease()
+    {
+        using var db = new SqliteTestFactory();
+        var id = Seed(db, 10)[0];
+        var store = new StationStore(db);
+        const string key = "pc:Birch";
+        await store.SaveAsync(new StationConfig(key, 1), 10);
+        var placed = await store.PlaceAsync(id, key, null, 0, 10);
+        Assert.Equal(key, placed.Placements[id]);
+        Assert.Equal(1L, placed.Revision(id));
+        Assert.Equal(1, placed.Occupied(key));
+        var released = await store.PlaceAsync(id, null, key, 1, 10);
+        Assert.Empty(released.Placements);
+        Assert.Equal(2L, released.Revision(id));
+        Assert.Equal(0, released.Occupied(key));
+    }
+
+    [Fact]
+    public async Task MachineCapacityIsSharedButPlacementRowsAndRevisionsStayInTheirOwnProject()
+    {
+        using var db = new SqliteTestFactory();
+        var roadmap = Seed(db)[0];
+        var other = Seed(db, 10)[0];
+        var store = new StationStore(db);
+        const string key = "pc:Birch";
+        await store.SaveAsync(new StationConfig(key, 1));
+        await store.PlaceAsync(roadmap, key, null, 0);
+        var scoped = await store.ReadAsync(10);
+        Assert.Empty(scoped.Placements);
+        Assert.Equal(0L, scoped.Revision(roadmap));
+        Assert.Equal(1, scoped.Occupied("pc:birch"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => store.PlaceAsync(other, key, null, 0, 10));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => store.PlaceAsync(roadmap, null, key, 1, 10));
+        await store.PlaceAsync(roadmap, null, key, 1);
+        var placed = await store.PlaceAsync(other, key, null, 0, 10);
+        Assert.Equal(other, Assert.Single(placed.Placements).Key);
+        var first = await store.ReadAsync();
+        Assert.Empty(first.Placements);
+        Assert.Equal(0L, first.Revision(other));
+        Assert.Equal(2L, first.Revision(roadmap));
+        Assert.Equal(1, first.Occupied(key));
+    }
+
+    [Fact]
+    public async Task ExpiredDispatchStillOccupiesCapacityAcrossProjectsAndDoesNotDoubleCountAPlacement()
+    {
+        using var db = new SqliteTestFactory();
+        var roadmap = Seed(db)[0];
+        var others = Seed(db, 10);
+        const string key = "pc:Birch";
+        var store = new StationStore(db);
+        await store.SaveAsync(new StationConfig(key, 2));
+        await store.PlaceAsync(others[0], key, null, 0, 10);
+        using (var context = db.CreateDbContext())
+        {
+            foreach (var id in others.Take(2))
+            {
+                var card = await context.Tasks.FindAsync(id);
+                Assert.NotNull(card);
+                card.ClaimedBy = $"GSD/{key}/{new string('b', 64)}";
+                card.ClaimedAt = DateTime.UtcNow.AddDays(-3);
+                card.Status = WorkStatus.InProgress;
+            }
+            await context.SaveChangesAsync();
+        }
+        var scoped = await store.ReadAsync();
+        Assert.Empty(scoped.Placements);
+        Assert.Equal(2, scoped.Occupied(key));
+        Assert.Equal(2, (await store.ReadAsync(10)).Occupied(key));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => store.PlaceAsync(roadmap, key, null, 0));
+    }
+
+    [Fact]
+    public async Task LegacyRoadmapPlacementMigratesOnceAndDoesNotReappearAfterRelease()
+    {
+        using var db = new SqliteTestFactory();
+        var id = Seed(db)[0];
+        Seed(db, 10);
+        using (var context = db.CreateDbContext())
+        {
+            await context.Database.ExecuteSqlRawAsync("""
+                CREATE TABLE TeamStationConfigV1 (
+                    ProjectId INTEGER NOT NULL DEFAULT 51 CHECK (ProjectId = 51) REFERENCES Projects(Id) ON DELETE CASCADE,
+                    StationKey TEXT NOT NULL COLLATE NOCASE PRIMARY KEY,
+                    ManualSlots INTEGER, Recommendation INTEGER, CheckedAt TEXT,
+                    Alias TEXT COLLATE NOCASE UNIQUE, Version INTEGER NOT NULL
+                );
+                CREATE TABLE TeamStationPlacementV1 (
+                    TicketId INTEGER PRIMARY KEY REFERENCES Tasks(Id) ON DELETE CASCADE,
+                    StationKey TEXT NOT NULL COLLATE NOCASE REFERENCES TeamStationConfigV1(StationKey) ON DELETE CASCADE
+                );
+                CREATE TABLE TeamStationRevisionV1 (
+                    TicketId INTEGER PRIMARY KEY REFERENCES Tasks(Id) ON DELETE CASCADE,
+                    Revision INTEGER NOT NULL
+                );
+                INSERT INTO TeamStationConfigV1 (StationKey, ManualSlots, Alias, Version)
+                    VALUES ('pc:Birch', 2, 'LegacyBirch', 3);
+                """);
+            await context.Database.ExecuteSqlInterpolatedAsync(
+                $"INSERT INTO TeamStationPlacementV1 VALUES ({id}, 'pc:Birch')");
+            await context.Database.ExecuteSqlInterpolatedAsync(
+                $"INSERT INTO TeamStationRevisionV1 VALUES ({id}, 8)");
+        }
+        var store = new StationStore(db);
+        var other = await store.ReadAsync(10);
+        Assert.Empty(other.Placements);
+        Assert.Equal(1, other.Occupied("pc:Birch"));
+        var existing = await store.ReadAsync(51);
+        Assert.Equal("LegacyBirch", existing.Configs["pc:Birch"].Alias);
+        Assert.Equal(3, existing.Configs["pc:Birch"].Version);
+        Assert.Equal(8L, existing.Revision(id));
+        Assert.Equal("pc:Birch", existing.Placements[id]);
+        await store.PlaceAsync(id, null, "pc:Birch", 8, 51);
+        var reopened = await new StationStore(db).ReadAsync();
+        Assert.Empty(reopened.Placements);
+        Assert.Equal(9L, reopened.Revision(id));
+        Assert.Equal(0, reopened.Occupied("pc:Birch"));
     }
 
     [Fact]

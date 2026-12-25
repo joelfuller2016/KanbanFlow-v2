@@ -54,6 +54,7 @@
 .branch-end.waiting { background:#f8fafd; border:1px dashed #c6d3e1; color:#566a81 }
 .branch-end::before { left:-23px; top:50%; width:22px; border-top-width:1px }
 .waiting::before { border-top-style:dashed }
+.branch-end > span,.branch-end > button { display:block }
 .branch-end small { display:block; font-size:11px; font-weight:400; margin-top:4px }
 .board-only .branch { grid-template-columns:1fr }
 .task { display:grid; gap:4px; border:1px solid #d5e1ed; border-radius:9px; padding:10px 12px; min-width:0 }
@@ -86,4 +87,35 @@
     .branch-end::before { width:0; height:6px; border-top:0; border-left-width:1px; left:16px; top:-7px }
     .branch::after { width:12px; top:43px }
     .branch:last-child::before { bottom:calc(100% - 43px) }
+}
+
+.control { background:#fff; padding:15px 16px 0; border:1px solid var(--line); border-radius:13px }
+.control .spread>div { flex:1 1 320px }
+.control .tm-source { font-size:14px }
+.control p,.machines p { color:var(--sub); margin:5px 0; max-width:68ch }
+.control nav { display:flex; flex-wrap:wrap; align-items:center; gap:6px; max-width:100% }
+.control a { color:#144f99; text-decoration:none; background:#edf4fe; border-radius:8px; padding:8px 10px; font-weight:600 }
+.control a.primary { color:white; background:#165ab2 }
+.control a:hover { text-decoration:underline }
+.counts { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); border-top:1px solid var(--line); margin-top:12px }
+.counts button { border:0; border-radius:6px; background:none; margin:5px 0; padding:7px; display:flex; flex-wrap:wrap; gap:4px 9px; align-items:center; text-align:left; font-size:12px; font-weight:600 }
+.counts button:hover,.counts button[aria-pressed=true] { background:#eaf3ff; color:var(--blue) }
+.counts b { font-size:21px; color:#1757a9 }
+.counts button:first-child b { color:#047456 }
+.counts button:last-child b { color:#975007 }
+.machines { margin:12px 0 }
+.machines summary { font-weight:600; color:#14529b; width:fit-content; padding:5px 0; cursor:pointer }
+.machines summary::marker { color:#14529b }
+.branch-end button.trace { display:block; margin-top:6px; color:var(--blue); font-weight:650; text-decoration:underline; padding:4px 0 }
+.tm-tools input { width:min(275px,100%) }
+@container (max-width:850px) {
+    .log { grid-row:auto }
+    .tracing .log { grid-row:1; max-height:50vh }
+}
+@container (max-width:540px) {
+    .counts { grid-template-columns:1fr 1fr }
+    .counts button { margin:1px; padding:4px; font-size:11px }
+    .control { padding:10px 10px 2px }
+    .control a { padding:9px 8px; font-size:12px }
+    .tm-tools input { width:100% }
 }

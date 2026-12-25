@@ -135,7 +135,7 @@
                         {
                             <span class="badge text-bg-light border text-dark task-detail-feature-pill"
                                   title="@CurrentFeatureName"
-                                  data-testid="task-detail-feature-pill">@CurrentFeatureName</span>
+                                  data-testid="task-detail-feature-pill">Feature · @CurrentFeatureName</span>
                         }
                         @if (!string.IsNullOrWhiteSpace(Task.Assignee))
                         {
@@ -146,7 +146,7 @@
                             var summaryClaimStale = ClaimPolicy.IsStale(Task.ClaimedBy, Task.ClaimedAt, DateTime.UtcNow, ClaimTtl);
                             <span class="badge border @(summaryClaimStale ? "board-card-claimed-stale" : "board-card-claimed-active")"
                                   title="@(summaryClaimStale ? $"Stale claim by {Task.ClaimedBy} (expired TTL)" : $"Actively claimed by {Task.ClaimedBy}")"
-                                  data-testid="task-detail-claimed-pill">@(summaryClaimStale ? "Stale claim:" : Task.Feature?.ProjectId == 51 ? "Claimed:" : "Working:") @Task.ClaimedBy</span>
+                                  data-testid="task-detail-claimed-pill">@(summaryClaimStale ? "Stale claim:" : "Claimed:") @Task.ClaimedBy</span>
                         }
                         @{
                             var panelPointsSummary = GetPanelTaskPointsSummary(Task);
@@ -248,10 +248,7 @@
                     </div>
                 </div>
 
-                @if (Task.Feature?.ProjectId == 51)
-                {
-                    <TeamTicket Item="Task" />
-                }
+                <TeamTicket Item="Task" ClaimTtl="ClaimTtl" Readiness="readiness" />
 
                 @* Definition-of-Ready refusal / audited override banner *@
                 @if (_dorBlocked is not null)
@@ -372,10 +369,13 @@
 
                             @* Assignee *@
                             <div class="task-detail-meta-field">
-                                <label class="form-label small text-muted mb-1" for="task-detail-assignee">Assignee</label>
+                                <label class="form-label small text-muted mb-1" for="task-detail-assignee">Board assignee</label>
                                 <input id="task-detail-assignee" type="text" class="form-control form-control-sm"
                                        placeholder="Unassigned"
+                                       @key="assignmentVersion"
+                                       maxlength="200"
                                        list="task-detail-worker-options"
+                                       disabled="@(savingAssignment || claimActionBusy)"
                                        value="@Task.Assignee"
                                        @onchange="OnAssigneeChanged" />
                                 <datalist id="task-detail-worker-options">
@@ -386,19 +386,44 @@
                                 </datalist>
                             </div>
 
-                            @* Active Worker / Claim *@
+                            @{
+                                var model = TeamTicket.PinnedModel(Task.Assignee);
+                                var hold = ModelHold(Task, model);
+                            }
+                            <div class="task-detail-meta-field">
+                                <label class="form-label small text-muted mb-1" for="task-gsd-worker">GSD worker preference</label>
+                                <select id="task-gsd-worker" class="form-select form-select-sm"
+                                        data-testid="task-detail-gsd-worker" aria-describedby="task-gsd-worker-help"
+                                        @key="assignmentVersion" value="@(model != null && GsdLinks.Models.Contains(model) ? model : "")" @onchange="OnGsdModelChanged"
+                                        disabled="@(hold != null || savingAssignment || claimActionBusy)">
+                                    <option value="" disabled>Choose a model…</option>
+                                    @foreach (var profile in GsdLinks.Models)
+                                    {
+                                        <option @key="profile" value="@profile">@(char.ToUpperInvariant(profile[0]) + profile[1..]) · @profile</option>
+                                    }
+                                </select>
+                                <div class="form-text" id="task-gsd-worker-help">
+                                    @(hold ?? "Sets the board assignee only. Leave the ticket unclaimed in To Do for GSD.")
+                                </div>
+                                @if (assignmentError != null)
+                                {
+                                    <div class="text-danger small" role="alert" data-testid="task-detail-assignment-error">@assignmentError</div>
+                                }
+                            </div>
+
+                            @* Manual board claims are separate from an approved GSD dispatch. *@
                             <div class="task-detail-meta-field" style="grid-column: 1 / -1;" data-testid="task-detail-claim-section">
                                 @{
                                     var panelClaimStale = !string.IsNullOrWhiteSpace(Task.ClaimedBy)
                                         && ClaimPolicy.IsStale(Task.ClaimedBy, Task.ClaimedAt, DateTime.UtcNow, ClaimTtl);
                                 }
                                 <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-1">
-                                    <label class="form-label small text-muted mb-0" for="task-detail-worker-input">Active worker / claim</label>
+                                    <label class="form-label small text-muted mb-0" for="task-detail-worker-input">Manual board claim</label>
                                     @if (!string.IsNullOrWhiteSpace(Task.ClaimedBy))
                                     {
                                         <span class="badge border @(panelClaimStale ? "board-card-claimed-stale" : "board-card-claimed-active")"
                                               data-testid="task-detail-claim-status">
-                                            @(panelClaimStale ? $"Stale claim: {Task.ClaimedBy}" : Task.Feature?.ProjectId == 51 ? $"Claimed: {Task.ClaimedBy}" : $"Working: {Task.ClaimedBy}")
+                                            @(panelClaimStale ? $"Stale claim: {Task.ClaimedBy}" : $"Claimed: {Task.ClaimedBy}")
                                         </span>
                                     }
                                     else
@@ -406,29 +431,35 @@
                                         <span class="badge text-bg-light border text-secondary" data-testid="task-detail-claim-status">Unclaimed</span>
                                     }
                                 </div>
+                                <div id="task-claim-note" class="form-text mb-2" data-testid="task-detail-claim-note">
+                                    These controls update KanbanFlow only. A manual claim prevents GSD pickup and does not launch an agent.
+                                </div>
                                 <div class="d-flex flex-wrap align-items-center gap-1">
                                     <input id="task-detail-worker-input"
                                            data-testid="task-detail-worker-input"
+                                           aria-describedby="task-claim-note"
                                            type="text"
                                            class="form-control form-control-sm flex-grow-1"
                                            style="min-width: 11rem;"
                                            list="task-detail-worker-options"
-                                           placeholder="Person or AI agent (e.g. Joel Fuller, claude-opus)"
+                                           placeholder="Name of the person or worker claiming this ticket"
                                            @bind="workerInput" />
                                     <button type="button"
                                             class="btn btn-sm btn-primary"
-                                            disabled="@claimActionBusy"
+                                            disabled="@(claimActionBusy || savingAssignment)"
+                                            aria-describedby="task-claim-note"
                                             data-testid="task-detail-start-work-button"
                                             @onclick="AssignAndStartWorkAsync">
-                                        Assign &amp; Start Work
+                                        @(Task.Status is WorkStatus.Backlog or WorkStatus.Todo ? "Claim & mark In Progress" : "Assign & claim")
                                     </button>
                                     <button type="button"
                                             class="btn btn-sm btn-outline-primary"
-                                            disabled="@claimActionBusy"
+                                            disabled="@(claimActionBusy || savingAssignment)"
                                             data-testid="task-detail-claim-button"
                                             @onclick="ClaimFromPanelAsync">
                                         Claim
                                     </button>
+                                    <TeamTicket Item="Task" ActionOnly="true" />
                                     @if (!string.IsNullOrWhiteSpace(Task.ClaimedBy))
                                     {
                                         <button type="button"
@@ -1637,6 +1668,7 @@
 
         if (freshOpen || taskChanged || !IsOpen)
         {
+            assignmentError = null;
             selectedBlockerId = 0;
             blockerError = null;
             CloseFileViewer();
@@ -1747,7 +1779,7 @@
             claimError = null;
             if (freshOpen || taskChanged || !string.Equals(lastSyncedClaimHolder, Task?.ClaimedBy, StringComparison.Ordinal))
             {
-                workerInput = Task?.ClaimedBy ?? Task?.Assignee ?? string.Empty;
+                workerInput = Task?.ClaimedBy ?? ManualOwner(Task?.Assignee);
                 lastSyncedClaimHolder = Task?.ClaimedBy;
             }
             if (Task?.Attachments is { Count: > 0 })
@@ -2415,27 +2447,101 @@
 
     // ── Assignee change ──
 
+    private bool savingAssignment;
+    private int assignmentVersion;
+    private string? assignmentError;
+
+    private static string ManualOwner(string? owner) =>
+        TeamTicket.PinnedModel(owner) == null ? owner ?? "" : "";
+
+    private static string? ModelHold(TaskItem item, string? model)
+    {
+        if (item.Status is not (WorkStatus.Backlog or WorkStatus.Todo))
+            return "Choose a model on a Backlog or To Do ticket.";
+        if (!string.IsNullOrWhiteSpace(item.ClaimedBy))
+            return "Check the current claim before changing the worker.";
+        if (model is null && !string.IsNullOrWhiteSpace(item.Assignee))
+            return "This assignee is outside the model list. Clear the board assignee first to switch to GSD.";
+        if (item.Plan?.Split('\n').Any(line => line.TrimStart().StartsWith("GSD worker ·", StringComparison.Ordinal)) == true)
+            return "The handoff specifies a worker and reviewer. Update them together in GSD Manager.";
+        return null;
+    }
+
+    private async Task OnGsdModelChanged(ChangeEventArgs e)
+    {
+        if (Task is not { } item || e.Value is not string model ||
+            !GsdLinks.Models.Contains(model, StringComparer.Ordinal)) return;
+        var prior = TeamTicket.PinnedModel(item.Assignee);
+        var suffix = prior == null ? "" : item.Assignee![("GSD · ".Length + prior.Length)..];
+        await SetBoardAssigneeAsync(item, $"GSD · {model}{suffix}");
+    }
+
     private async Task OnAssigneeChanged(ChangeEventArgs e)
     {
-        if (Task is null) return;
-        var newAssignee = e.Value?.ToString()?.Trim();
-        if (newAssignee == Task.Assignee) return;
+        if (Task is { } item) await SetBoardAssigneeAsync(item, e.Value?.ToString()?.Trim() ?? "");
+    }
 
+    // Both controls use the same model validation, handoff guard and audited
+    // update. Compare even ordinary edits so an old drawer cannot replace a
+    // model or owner that changed after the drawer opened.
+    private async Task SetBoardAssigneeAsync(TaskItem item, string owner)
+    {
+        if (savingAssignment || claimActionBusy) return;
+        var original = item.Assignee;
+        var version = item.UpdatedAt;
+        var featureId = item.FeatureId;
+        assignmentError = null;
+        if (owner == "GSD ·" || TeamTicket.UnsupportedPin(owner))
+        {
+            assignmentVersion++;
+            assignmentError = "Unknown GSD model. Choose an exact model ID from the worker list.";
+            return;
+        }
+        var profile = TeamTicket.PinnedModel(owner);
+        if (profile is not null)
+            owner = "GSD · " + profile + owner[("GSD · ".Length + profile.Length)..];
+        if (owner == (original ?? ""))
+        {
+            assignmentVersion++;
+            return;
+        }
+        var prior = TeamTicket.PinnedModel(original);
+        var modelChange = profile != null || prior != null;
+        if (modelChange && ModelHold(item, prior) is string hold)
+        {
+            assignmentVersion++;
+            assignmentError = hold;
+            return;
+        }
+
+        savingAssignment = true;
         try
         {
-            // Routed through ITaskService.UpdateAsync (closes UI half of #88 for assignee).
-            // Pass empty string to clear (matches SaveDescriptionAsync's convention; the service
-            // distinguishes "not provided" (null) from "clear" (empty)).
-            var assigneeArg = string.IsNullOrWhiteSpace(newAssignee) ? string.Empty : newAssignee;
-            var updated = await TaskSvc.UpdateAsync(Task.Id, new TaskUpdate(Assignee: assigneeArg), actor: "User");
-            Task.Assignee = updated.Assignee;
-            Task.UpdatedAt = updated.UpdatedAt;
-
+            await using var db = await DbFactory.CreateDbContextAsync();
+            await using var tx = await db.Database.BeginTransactionAsync();
+            var current = await db.Tasks.AsNoTracking().SingleOrDefaultAsync(t => t.Id == item.Id);
+            if (current is null || current.FeatureId != featureId || current.UpdatedAt != version ||
+                current.Assignee != original || (modelChange && ModelHold(current, prior) != null))
+            {
+                if (Task?.Id == item.Id) assignmentError = "This ticket changed. Refresh before changing the assignee.";
+                return;
+            }
+            var updated = await TaskService.UpdateInContextAsync(db, item.Id, new TaskUpdate(Assignee: owner), "User", CancellationToken.None);
+            await tx.CommitAsync();
+            if (Task?.Id != item.Id) return;
+            item.Assignee = updated.Assignee;
+            item.UpdatedAt = updated.UpdatedAt;
+            workerInput = item.ClaimedBy ?? ManualOwner(updated.Assignee);
             await OnTaskUpdated.InvokeAsync();
         }
-        catch (TaskNotFoundException)
+        catch (ValidationException ex)
         {
-            await OnTaskUpdated.InvokeAsync();
+            if (Task?.Id == item.Id) assignmentError = ex.Message;
+        }
+        finally
+        {
+            assignmentVersion++;
+            savingAssignment = false;
         }
     }
 
@@ -2653,7 +2759,12 @@
         var worker = workerInput?.Trim();
         if (string.IsNullOrWhiteSpace(worker))
         {
-            claimError = "Enter a person or AI worker name before assigning and starting work.";
+            claimError = "Enter a name to assign and claim this ticket on the board.";
+            return System.Threading.Tasks.Task.CompletedTask;
+        }
+        if (worker.StartsWith("GSD · ", StringComparison.Ordinal))
+        {
+            claimError = "Use GSD worker preference for model assignments. Enter a name for a manual board claim.";
             return System.Threading.Tasks.Task.CompletedTask;
         }
 
@@ -2778,7 +2889,7 @@
             Task.ClaimedBy = released.ClaimedBy;
             Task.ClaimedAt = released.ClaimedAt;
             Task.UpdatedAt = released.UpdatedAt;
-            workerInput = Task.Assignee ?? string.Empty;
+            workerInput = ManualOwner(Task.Assignee);
             lastSyncedClaimHolder = null;
 
             await OnTaskUpdated.InvokeAsync();

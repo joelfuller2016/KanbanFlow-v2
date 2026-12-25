@@ -50,7 +50,7 @@ export async function verifyTaskAssignmentAndActiveWork(page, api, clickUntil, n
     await page.goto(`${origin}/project/${project.id}`);
     await page.locator('.project-shell[data-sidebar-hydrated="true"]').waitFor({ state: "attached" });
 
-    // 1. Open TaskDetailPanel -> Details -> Assign & Start Work as claude-session-1
+    // A model preference changes just the assignee. A manual board claim is separate.
     await clickUntil(
       () => page.getByTestId(`board-card-${task.id}-title`).click(),
       page.getByTestId("task-detail-panel"),
@@ -61,10 +61,58 @@ export async function verifyTaskAssignmentAndActiveWork(page, api, clickUntil, n
       page.getByTestId("task-detail-claim-section"),
     );
 
+    const model = page.getByTestId("task-detail-gsd-worker");
+    const assignee = page.locator("#task-detail-assignee");
+    const startButton = page.getByTestId("task-detail-start-work-button");
+    const rejectTypedPin = async (input, reason, savedOwner) => {
+      await assignee.fill(input);
+      await assignee.press("Tab");
+      await page.getByTestId("task-detail-assignment-error").filter({ hasText: reason }).waitFor();
+      assert.equal((await api("GET", `/api/tasks/${task.id}`)).assignee, savedOwner);
+    };
+    assert.equal((await startButton.innerText()).trim(), "Claim & mark In Progress");
+    assert.match(await page.getByTestId("task-detail-claim-note").innerText(), /does not launch an agent/);
+    await model.selectOption("codex");
+    await waitForTask(api, task.id, t => t.status === "Todo" && t.assignee === "GSD · codex" && !t.claimedBy);
+    await page.getByTestId("task-detail-assignee-pill").filter({ hasText: "GSD · codex" }).waitFor();
+    await assignee.fill("GSD · Codex @ Birch");
+    await assignee.press("Tab");
+    await waitForTask(api, task.id, t => t.assignee === "GSD · codex @ Birch");
+    await page.getByTestId("task-detail-assignee-pill").filter({ hasText: "@ Birch" }).waitFor();
+    const alternative = (await model.locator("option").evaluateAll(options => options.map(o => o.value)))
+      .find(value => value && value !== "codex");
+    assert.ok(alternative, "A second GSD model is available");
+    await model.selectOption(alternative);
+    const pinned = `GSD · ${alternative} @ Birch`;
+    await waitForTask(api, task.id, t => t.status === "Todo" && t.assignee === pinned && !t.claimedBy);
+    await page.getByTestId("task-detail-assignee-pill").filter({ hasText: pinned }).waitFor();
+    await rejectTypedPin("GSD · unknown-model", /Unknown GSD model/, pinned);
+    assert.equal(await assignee.inputValue(), pinned);
+
+    // A competing edit in the open drawer must survive a text-field model change.
+    await api("PATCH", `/api/tasks/${task.id}/assignee`, { assignee: "GSD · codex @ Birch", actor: "other-editor" });
+    await rejectTypedPin("GSD · Opus @ Dell", /This ticket changed/, "GSD · codex @ Birch");
+    await page.getByTestId("task-detail-close-button").click();
+    await page.getByTestId(`board-card-${task.id}-assignee`).filter({ hasText: "GSD · codex @ Birch" }).waitFor();
+    await clickUntil(
+      () => page.getByTestId(`board-card-${task.id}-title`).click(),
+      page.getByTestId("task-detail-panel"),
+    );
+    if (!await assignee.isVisible()) {
+      await clickUntil(() => page.getByTestId("task-detail-details-toggle").click(), assignee);
+    }
+    await assignee.fill("External owner");
+    await assignee.press("Tab");
+    await page.getByTestId("task-detail-assignee-pill").filter({ hasText: "External owner" }).waitFor();
+    assert.equal(await model.isDisabled(), true);
+    await waitForTask(api, task.id, t => t.assignee === "External owner" && !t.claimedBy);
+    await rejectTypedPin("GSD · Codex", /outside the model list/, "External owner");
+    assert.equal(await assignee.inputValue(), "External owner");
+
     const workerName = `claude-session-${stamp}`;
     const workerInput = page.getByTestId("task-detail-worker-input");
     await workerInput.fill(workerName);
-    await page.getByTestId("task-detail-start-work-button").click();
+    await startButton.click();
 
     await waitForTask(
       api,
@@ -76,11 +124,13 @@ export async function verifyTaskAssignmentAndActiveWork(page, api, clickUntil, n
     await page.getByTestId("task-detail-claimed-pill").waitFor({ state: "visible" });
     assert.equal((await page.getByTestId("task-detail-status-pill").innerText()).trim(), "In Progress");
     assert.equal((await page.getByTestId("task-detail-assignee-pill").innerText()).trim(), workerName);
-    assert.ok((await page.getByTestId("task-detail-claimed-pill").innerText()).includes(`Working: ${workerName}`));
+    assert.ok((await page.getByTestId("task-detail-claimed-pill").innerText()).includes(`Claimed: ${workerName}`));
+    await rejectTypedPin("GSD · Codex", /Backlog or To Do/, workerName);
+    assert.equal(await assignee.inputValue(), workerName);
 
     const cardClaimed = page.getByTestId(`board-card-${task.id}-claimed`);
     await cardClaimed.waitFor({ state: "visible" });
-    assert.ok((await cardClaimed.innerText()).includes(`Working: ${workerName}`));
+    assert.ok((await cardClaimed.innerText()).includes(`Claimed: ${workerName}`));
 
     const contrastRatio = await cardClaimed.evaluate((el) => {
       const parseRgb = (css) => {
@@ -101,7 +151,7 @@ export async function verifyTaskAssignmentAndActiveWork(page, api, clickUntil, n
     // 2. Reload page and verify persistence + AI tools -> Active Work panel
     await page.reload();
     await page.locator('.project-shell[data-sidebar-hydrated="true"]').waitFor({ state: "attached" });
-    assert.ok((await page.getByTestId(`board-card-${task.id}-claimed`).innerText()).includes(`Working: ${workerName}`));
+    assert.ok((await page.getByTestId(`board-card-${task.id}-claimed`).innerText()).includes(`Claimed: ${workerName}`));
 
     await clickUntil(
       () => page.getByTestId("ai-tools-toggle").click(),
@@ -142,6 +192,7 @@ export async function verifyTaskAssignmentAndActiveWork(page, api, clickUntil, n
 
     await waitForTask(api, task.id, (t) => t.claimedBy === null && t.assignee === workerName);
     await page.getByTestId(`board-card-${task.id}-assignee`).waitFor({ state: "visible" });
+    await page.getByTestId(`board-card-${task.id}-unclaimed`).waitFor({ state: "visible" });
     assert.equal(await page.getByTestId(`board-card-${task.id}-claimed`).count(), 0);
 
     assert.deepEqual(runtimeErrors, [], `Unexpected console/page/HTTP errors:\n${runtimeErrors.join("\n")}`);

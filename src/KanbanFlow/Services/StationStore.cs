@@ -20,6 +20,9 @@ public sealed record StationPlan(IReadOnlyDictionary<string, StationConfig> Conf
     public static StationPlan Empty { get; } = new(FrozenDictionary<string, StationConfig>.Empty,
         FrozenDictionary<int, string>.Empty);
     internal IReadOnlyDictionary<int, long> Revisions { get; init; } = FrozenDictionary<int, long>.Empty;
+    internal IReadOnlyDictionary<string, int> Occupancy { get; init; } = FrozenDictionary<string, int>.Empty;
+    public int Occupied(string key) => Occupancy.TryGetValue(key, out var count) ? count :
+        Placements.Values.Count(value => string.Equals(value, key, StringComparison.OrdinalIgnoreCase));
     public long Revision(int ticketId) => Revisions.GetValueOrDefault(ticketId);
 }
 
@@ -30,9 +33,9 @@ public sealed class StationStore(IDbContextFactory<AppDbContext> factory)
     private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
     private volatile bool initialized;
 
-    public Task<StationPlan> ReadAsync() => AccessAsync(null);
+    public Task<StationPlan> ReadAsync(int projectId = 51) => AccessAsync(projectId, null);
 
-    public Task<StationPlan> SaveAsync(StationConfig config) => AccessAsync((tx, plan) =>
+    public Task<StationPlan> SaveAsync(StationConfig config, int projectId = 51) => AccessAsync(projectId, (tx, plan) =>
     {
         var alias = string.IsNullOrWhiteSpace(config.Alias) ? null : config.Alias.Trim();
         ValidateKey(config.Key);
@@ -62,21 +65,22 @@ public sealed class StationStore(IDbContextFactory<AppDbContext> factory)
     });
 
     public Task<StationPlan> PlaceAsync(int ticketId, string? key, string? expectedKey) =>
-        PlaceCoreAsync(ticketId, key, expectedKey, null);
+        PlaceCoreAsync(ticketId, key, expectedKey, null, 51);
 
-    public Task<StationPlan> PlaceAsync(int ticketId, string? key, string? expectedKey, long expectedRevision) =>
-        PlaceCoreAsync(ticketId, key, expectedKey, expectedRevision);
+    public Task<StationPlan> PlaceAsync(int ticketId, string? key, string? expectedKey, long expectedRevision, int projectId = 51) =>
+        PlaceCoreAsync(ticketId, key, expectedKey, expectedRevision, projectId);
 
-    private Task<StationPlan> PlaceCoreAsync(int ticketId, string? key, string? expectedKey, long? expectedRevision) =>
-        AccessAsync((tx, plan) =>
+    private Task<StationPlan> PlaceCoreAsync(int ticketId, string? key, string? expectedKey, long? expectedRevision, int projectId) =>
+        AccessAsync(projectId, (tx, plan) =>
     {
         using var ticket = new SqliteCommand("""
             SELECT t.Status FROM Tasks t JOIN Features f ON t.FeatureId = f.Id
-            WHERE t.Id = $id AND f.ProjectId = 51
+            WHERE t.Id = $id AND f.ProjectId = $project
             """, tx.Connection, tx);
         ticket.Parameters.AddWithValue("$id", ticketId);
+        ticket.Parameters.AddWithValue("$project", projectId);
         if (ticket.ExecuteScalar() is not long status || status == (int)WorkStatus.Done)
-            throw new InvalidOperationException("Select an open ticket in project 51.");
+            throw new InvalidOperationException("Select an open ticket in this project.");
         var previous = plan.Placements.GetValueOrDefault(ticketId);
         if (!Names.Equals(previous, expectedKey) ||
             (expectedRevision.HasValue && expectedRevision.Value != plan.Revision(ticketId)))
@@ -114,8 +118,8 @@ public sealed class StationStore(IDbContextFactory<AppDbContext> factory)
             .Select(pair => pair.Key).ToHashSet();
         occupied.Add(ticketId);
         using var cmd = new SqliteCommand("""
-            SELECT t.Id FROM Tasks t JOIN Features f ON t.FeatureId = f.Id
-            WHERE f.ProjectId = 51 AND length(t.ClaimedBy) = length($prefix) + 64
+            SELECT t.Id FROM Tasks t
+            WHERE length(t.ClaimedBy) = length($prefix) + 64
               AND substr(t.ClaimedBy, 1, length($prefix)) = $prefix COLLATE NOCASE
             """, tx.Connection, tx);
         cmd.Parameters.AddWithValue("$prefix", $"GSD/{key}/");
@@ -130,8 +134,9 @@ public sealed class StationStore(IDbContextFactory<AppDbContext> factory)
             throw new InvalidOperationException("Select a Fleet PC or VM.");
     }
 
-    private async Task<StationPlan> AccessAsync(Action<SqliteTransaction, StationPlan>? change)
+    private async Task<StationPlan> AccessAsync(int projectId, Action<SqliteTransaction, StationPlan>? change)
     {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(projectId);
         await using var db = await factory.CreateDbContextAsync();
         await db.Database.OpenConnectionAsync();
         var connection = (SqliteConnection)db.Database.GetDbConnection();
@@ -144,14 +149,11 @@ public sealed class StationStore(IDbContextFactory<AppDbContext> factory)
         // BEGIN IMMEDIATE serializes writers before checking versions, prior
         // assignments or available slots, including writers in another process.
         using var tx = connection.BeginTransaction(deferred: change == null);
-        var snapshot = Read(tx);
-        if (change != null)
-        {
-            change(tx, snapshot);
-            snapshot = Read(tx);
-        }
+        if (change != null) change(tx, Read(tx));
+        // Never return another board's ticket ids to an interactive session.
+        var scoped = Read(tx, projectId);
         tx.Commit();
-        return snapshot;
+        return scoped;
     }
 
     // Read the same committed planning state under the caller's SQLite writer lock.
@@ -165,21 +167,30 @@ public sealed class StationStore(IDbContextFactory<AppDbContext> factory)
         return (long)cmd.ExecuteScalar()! == 0 ? StationPlan.Empty : Read(tx);
     }
 
-    private static StationPlan Read(SqliteTransaction tx)
+    private static StationPlan Read(SqliteTransaction tx, int? projectId = null)
     {
         var configs = new Dictionary<string, StationConfig>(Names);
         var placements = new Dictionary<int, string>();
         var revisions = new Dictionary<int, long>();
+        var occupancy = new Dictionary<string, int>(Names);
         using var cmd = new SqliteCommand("""
             SELECT StationKey, ManualSlots, Recommendation, CheckedAt, Alias, Version
-            FROM TeamStationConfigV1 WHERE ProjectId = 51;
+            FROM TeamStationConfigV1;
             SELECT p.TicketId, p.StationKey FROM TeamStationPlacementV1 p
             JOIN Tasks t ON t.Id = p.TicketId JOIN Features f ON f.Id = t.FeatureId
-            WHERE f.ProjectId = 51 AND t.Status <> $done;
+            WHERE ($project IS NULL OR f.ProjectId = $project) AND t.Status <> $done;
             SELECT v.TicketId, v.Revision FROM TeamStationRevisionV1 v
             JOIN Tasks t ON t.Id = v.TicketId JOIN Features f ON f.Id = t.FeatureId
-            WHERE f.ProjectId = 51;
+            WHERE $project IS NULL OR f.ProjectId = $project;
+            SELECT c.StationKey, COUNT(DISTINCT t.Id)
+            FROM TeamStationConfigV1 c JOIN Tasks t ON
+                (length(t.ClaimedBy) = length(c.StationKey) + 69 AND
+                 substr(t.ClaimedBy,1,length(c.StationKey)+5) = 'GSD/' || c.StationKey || '/' COLLATE NOCASE)
+                OR (t.Status <> $done AND t.Id IN
+                    (SELECT TicketId FROM TeamStationPlacementV1 p WHERE p.StationKey = c.StationKey))
+            WHERE $project IS NOT NULL GROUP BY c.StationKey;
             """, tx.Connection, tx);
+        cmd.Parameters.AddWithValue("$project", (object?)projectId ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$done", (int)WorkStatus.Done);
         using var r = cmd.ExecuteReader();
         while (r.Read())
@@ -194,9 +205,11 @@ public sealed class StationStore(IDbContextFactory<AppDbContext> factory)
         while (r.Read()) placements.Add(r.GetInt32(0), r.GetString(1));
         r.NextResult();
         while (r.Read()) revisions.Add(r.GetInt32(0), r.GetInt64(1));
+        r.NextResult();
+        while (r.Read()) occupancy.Add(r.GetString(0), r.GetInt32(1));
         return new StationPlan(configs.ToFrozenDictionary(Names), placements.ToFrozenDictionary())
         {
-            Revisions = revisions.ToFrozenDictionary()
+            Revisions = revisions.ToFrozenDictionary(), Occupancy = occupancy.ToFrozenDictionary(Names)
         };
     }
 
@@ -205,9 +218,32 @@ public sealed class StationStore(IDbContextFactory<AppDbContext> factory)
         // Completion can come from the board, REST or MCP while the map is
         // closed. Free the slot in the same transaction, even for a quick reopen.
         using var tx = connection.BeginTransaction();
+        // Legacy configs were deleted with project 51. Copy both related tables
+        // atomically before installing triggers so migration never increments revisions.
+        using var probe = new SqliteCommand(
+            "SELECT count(*) FROM pragma_foreign_key_list('TeamStationConfigV1') WHERE [table]='Projects'", connection, tx);
+        var migrate = (long)probe.ExecuteScalar()! != 0;
+        if (migrate)
+        {
+            using var backup = new SqliteCommand("""
+                DROP TRIGGER IF EXISTS TeamStationDoneV1;
+                CREATE TEMP TABLE OldConfigs AS SELECT StationKey, ManualSlots, Recommendation, CheckedAt, Alias, Version
+                    FROM TeamStationConfigV1;
+                CREATE TEMP TABLE OldPlacements AS SELECT TicketId, StationKey FROM TeamStationPlacementV1;
+                DROP TABLE TeamStationPlacementV1;
+                DROP TABLE TeamStationConfigV1;
+                """, connection, tx);
+            backup.ExecuteNonQuery();
+        }
+        const string restore = """
+            INSERT INTO TeamStationConfigV1 (StationKey, ManualSlots, Recommendation, CheckedAt, Alias, Version) SELECT * FROM OldConfigs;
+            INSERT INTO TeamStationPlacementV1 SELECT * FROM OldPlacements;
+            DROP TABLE OldConfigs;
+            DROP TABLE OldPlacements;
+            """;
         using var cmd = new SqliteCommand($"""
             CREATE TABLE IF NOT EXISTS TeamStationConfigV1 (
-                ProjectId INTEGER NOT NULL DEFAULT 51 CHECK (ProjectId = 51) REFERENCES Projects(Id) ON DELETE CASCADE,
+                ProjectId INTEGER NOT NULL DEFAULT 51 CHECK (ProjectId = 51),
                 StationKey TEXT NOT NULL COLLATE NOCASE PRIMARY KEY,
                 ManualSlots INTEGER CHECK (ManualSlots BETWEEN 0 AND 32),
                 Recommendation INTEGER CHECK (Recommendation BETWEEN 0 AND 32),
@@ -222,6 +258,7 @@ public sealed class StationStore(IDbContextFactory<AppDbContext> factory)
                 TicketId INTEGER PRIMARY KEY REFERENCES Tasks(Id) ON DELETE CASCADE,
                 Revision INTEGER NOT NULL CHECK (Revision > 0)
             );
+            {(migrate ? restore : "")}
             INSERT OR IGNORE INTO TeamStationRevisionV1 (TicketId, Revision)
                 SELECT TicketId, 1 FROM TeamStationPlacementV1;
             CREATE TRIGGER IF NOT EXISTS TeamStationReserveV1 AFTER INSERT ON TeamStationPlacementV1

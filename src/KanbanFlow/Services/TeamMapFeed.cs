@@ -32,6 +32,7 @@ public sealed record TeamTicketInfo(
     string? Stage = null, string? State = null, DateTimeOffset? TurnAt = null, bool Recent = false,
     string? Revision = null)
 {
+    public bool Held { get; init; }
     public string? ObservedModel { get; init; }
 }
 public sealed record TeamSnapshot(
@@ -41,6 +42,12 @@ public sealed record TeamSnapshot(
 {
     // The board, its activity endpoint and the GSD journal can fail independently.
     public bool BoardEventsOk { get; init; }
+    public string? PlanIssue { get; init; }
+    public DateTimeOffset? ProjectedAt { get; init; }
+    public DateTimeOffset? BoardAt { get; init; }
+    public bool? Staged { get; init; }
+    public int? Pending { get; init; }
+    public bool PartialBoard { get; init; }
     public DateTimeOffset? ManualCheckAt { get; init; }
     public bool VmReadFailed { get; init; }
     // Retain only event identifiers for the brief time they could still pulse.
@@ -53,7 +60,7 @@ public sealed record TeamSnapshot(
 /// <summary>Reads two private Fleet feeds and can request a new collector cycle. All destinations are fixed.</summary>
 public static class TeamMapFeed
 {
-    private const int FleetProject = 51;
+    private const int MaxCards = 500;
     private const int BoardLimit = 2 * 1024 * 1024;
     private const int InventoryLimit = 16 * 1024 * 1024;
     private static readonly HttpClient Client = new(new HttpClientHandler
@@ -84,8 +91,8 @@ public static class TeamMapFeed
 
     public static async Task<TeamSnapshot> ReadAsync(int projectId, CancellationToken ct)
     {
-        if (projectId != FleetProject) return TeamSnapshot.Empty(projectId);
-        var board = ReadJsonAsync("api/gsd", BoardLimit, ct);
+        if (projectId <= 0) return TeamSnapshot.Empty(projectId);
+        var board = ReadJsonAsync($"api/gsd?project={projectId}", BoardLimit, ct);
         var inventory = ReadJsonAsync("fleet.json", InventoryLimit, ct);
         var results = await Task.WhenAll(board, inventory).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
@@ -110,7 +117,7 @@ public static class TeamMapFeed
     public static TeamSnapshot Parse(int projectId, string? boardJson, string? inventoryJson, DateTimeOffset now)
     {
         var empty = TeamSnapshot.Empty(projectId) with { At = now };
-        if (projectId != FleetProject) return empty;
+        if (projectId <= 0) return empty;
         var snapshot = Decode(inventoryJson, InventoryLimit, doc => Inventory(doc, empty), empty);
         return Decode(boardJson, BoardLimit, doc => Project(doc, snapshot), snapshot);
     }
@@ -273,12 +280,13 @@ public static class TeamMapFeed
     private static TeamSnapshot Project(JsonElement doc, TeamSnapshot empty)
     {
         var now = empty.At;
-        if (Number(doc, "schemaVersion") != 1 || Number(doc, "projectId") != FleetProject ||
-            !Yes(doc, "boardOk") || !Fresh(Time(doc, "now"), now, 30) || !Fresh(Time(doc, "boardAt"), now, 30) ||
-            !ValidArray(doc, "cards", 100)) return empty;
+        if (Number(doc, "schemaVersion") != 1 || Number(doc, "projectId") != empty.ProjectId)
+            return TeamSnapshot.Empty(empty.ProjectId) with { At = now };
+        if (!Yes(doc, "boardOk") || !Fresh(Time(doc, "now"), now, 30) || !Fresh(Time(doc, "boardAt"), now, 30) ||
+            !ValidArray(doc, "cards", MaxCards)) return empty;
 
         var cards = new Dictionary<int, JsonElement>();
-        foreach (var card in Rows(doc, "cards", 100))
+        foreach (var card in Rows(doc, "cards", MaxCards))
         {
             if (Number(card, "id") is not int id || id <= 0 || !cards.TryAdd(id, card)) return empty;
         }
@@ -291,7 +299,7 @@ public static class TeamMapFeed
         var traceStatus = Text(trace, "status");
         var interrupted = status == "blocked" && traceStatus == "interrupted";
         var plan = Pattern(gsd, "id", @"\A[a-f0-9]{8}-[a-f0-9]{3}\z");
-        var run = plan != null && Text(gsd, "status") == "fresh" && Fresh(Time(gsd, "at"), now, 90)
+        var run = !Yes(gsd, "conflict") && plan != null && Text(gsd, "status") == "fresh" && Fresh(Time(gsd, "at"), now, 90)
             && status is "draft" or "ready" or "running" or "paused" or "interrupted" or "blocked" or "complete"
             && (traceStatus == status || interrupted) && ValidArray(trace, "members", 50) && ValidArray(trace, "events", 200);
         var attempt = Number(trace, "attempt");
@@ -352,7 +360,7 @@ public static class TeamMapFeed
                 tickets[id] = new(id, task, implementer, reviewer, pc,
                     stage, state, at, recent, attempt == null ? null : Hex(observation, "checkedRef", 12))
                 {
-                    ObservedModel = observed == expected ? observed : null
+                    Held = Yes(observation, "blocked"), ObservedModel = observed == expected ? observed : null
                 };
             }
             if (attempt != null)
@@ -369,6 +377,16 @@ public static class TeamMapFeed
         return empty with
         {
             BoardOk = true, BoardEventsOk = boardEventsOk, RunOk = run,
+            BoardAt = Time(doc, "boardAt"),
+            Staged = run && status == "ready" && Get(gsd, "staged").ValueKind is JsonValueKind.True or JsonValueKind.False
+                ? Yes(gsd, "staged") : null,
+            Pending = run ? Number(gsd, "pendingCount") : null, ProjectedAt = Time(gsd, "at"), PartialBoard = Number(doc, "total") > cards.Count,
+            PlanIssue = run ? null : Yes(gsd, "conflict") ? "Competing plans" : Text(gsd, "status") switch
+            {
+                "stale" or "fresh" => "Stale or unverified signals",
+                "failed" => "GSD read failed",
+                _ => "No verified plan"
+            },
             PlanId = run ? plan : null, Attempt = run ? attempt : null,
             RunStatus = run ? status : "stale", Tickets = tickets,
             Events = events.Values.OrderByDescending(e => e.At).ToArray()
