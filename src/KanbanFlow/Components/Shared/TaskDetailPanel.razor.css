@@ -803,3 +803,9 @@
     background-color: #1e293b;
     color: #e2e8f0;
 }
+
+/* The outline buttons sit on a tinted surface in the claims section. */
+[data-testid="task-detail-claim-section"] ::deep .btn-outline-primary,
+[data-testid="task-detail-claim-section"] ::deep .btn-outline-secondary {
+    --bs-btn-color: var(--bs-primary-text-emphasis, #084298);
+}
