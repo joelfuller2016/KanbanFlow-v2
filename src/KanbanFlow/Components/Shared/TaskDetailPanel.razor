@@ -146,7 +146,7 @@
                             var summaryClaimStale = ClaimPolicy.IsStale(Task.ClaimedBy, Task.ClaimedAt, DateTime.UtcNow, ClaimTtl);
                             <span class="badge border @(summaryClaimStale ? "board-card-claimed-stale" : "board-card-claimed-active")"
                                   title="@(summaryClaimStale ? $"Stale claim by {Task.ClaimedBy} (expired TTL)" : $"Actively claimed by {Task.ClaimedBy}")"
-                                  data-testid="task-detail-claimed-pill">@(summaryClaimStale ? "Stale claim:" : "Working:") @Task.ClaimedBy</span>
+                                  data-testid="task-detail-claimed-pill">@(summaryClaimStale ? "Stale claim:" : Task.Feature?.ProjectId == 51 ? "Claimed:" : "Working:") @Task.ClaimedBy</span>
                         }
                         @{
                             var panelPointsSummary = GetPanelTaskPointsSummary(Task);
@@ -247,6 +247,11 @@
                         }
                     </div>
                 </div>
+
+                @if (Task.Feature?.ProjectId == 51)
+                {
+                    <TeamTicket Item="Task" />
+                }
 
                 @* Definition-of-Ready refusal / audited override banner *@
                 @if (_dorBlocked is not null)
@@ -393,7 +398,7 @@
                                     {
                                         <span class="badge border @(panelClaimStale ? "board-card-claimed-stale" : "board-card-claimed-active")"
                                               data-testid="task-detail-claim-status">
-                                            @(panelClaimStale ? $"Stale claim: {Task.ClaimedBy}" : $"Working: {Task.ClaimedBy}")
+                                            @(panelClaimStale ? $"Stale claim: {Task.ClaimedBy}" : Task.Feature?.ProjectId == 51 ? $"Claimed: {Task.ClaimedBy}" : $"Working: {Task.ClaimedBy}")
                                         </span>
                                     }
                                     else

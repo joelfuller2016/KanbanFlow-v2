@@ -1,0 +1,110 @@
+@using KanbanFlow.Models
+@using KanbanFlow.Services
+@using System.Globalization
+
+@* Only the project scope reads Fleet. Never infer a model, worker or PC from a claim. *@
+@if (Team is { Snapshot.ProjectId: 51 } team && Item.Id > 0 && (Item.Feature is null || Item.Feature.ProjectId == 51))
+{
+    var snapshot = team.Snapshot;
+    var connected = snapshot.BoardOk && snapshot.RunOk;
+    var ticket = connected ? snapshot.Tickets.GetValueOrDefault(Item.Id) : null;
+    var events = snapshot.Events.Where(e => e.TaskId == Item.Id && (e.Kind == "board" ? snapshot.BoardOk : connected));
+    var latest = events.FirstOrDefault();
+    var flash = team.Flashes.Contains(Item.Id);
+    var (tone, label) = Signal(ticket, connected);
+    var machine = ticket?.Pc ?? (connected ? "No PC observed" : "Unknown");
+    var lastSeen = latest is null ? null : $"{EventName(latest)} · {Stamp(latest.At)}";
+
+    <div class="tm-ticket @(Compact ? "tm-compact" : "tm-detail") tm-@tone" data-testid="team-ticket-@Item.Id">
+        <div class="tm-row" title="@lastSeen">
+            <span @key="latest?.Id" class="tm-light @(flash ? "tm-flash" : null)"
+                  data-testid="team-light-@Item.Id" aria-hidden="true"></span>
+            @if (Compact)
+            {
+                <span class="tm-status">@label</span>
+                <span class="tm-short">@(ticket?.Pc ?? (latest is null ? null : EventName(latest)))</span>
+                @if (latest is not null)
+                {
+                    <time datetime="@latest.At.ToString("O")">@latest.At.UtcDateTime.ToString("HH:mm", CultureInfo.InvariantCulture) UTC</time>
+                }
+            }
+            else
+            {
+                <strong>Team activity</strong>
+                <span class="tm-status">@label</span>
+                <a href="@TeamMapState.FleetUrl(Item.Id)" target="_blank" rel="noopener noreferrer"
+                   title="Open the private Fleet timeline for this task">Fleet timeline ↗</a>
+            }
+        </div>
+        @if (!Compact)
+        {
+            var check = events.FirstOrDefault(e => e.Kind == "check" && e.Receipt is not null && e.ExitCode.HasValue && e.Revision is not null);
+            var observed = events.FirstOrDefault(e => e.Kind == "seat" && e.Model is not null);
+            <dl class="tm-grid">
+                <div><dt>Assigned to</dt><dd>@(Item.Assignee ?? "Unassigned")</dd></div>
+                <div><dt>Claim holder</dt><dd>@(Item.ClaimedBy ?? "Unclaimed")</dd></div>
+                <div><dt>Observed machine</dt><dd>@machine</dd></div>
+                <div><dt>Last activity</dt><dd>@(lastSeen ?? "No recent records")</dd></div>
+                @if (ticket is not null)
+                {
+                    <div><dt>GSD plan · task</dt><dd>@(snapshot.PlanId ?? "Unknown") · @(ticket.GsdTask ?? "Unlinked")</dd></div>
+                    <div><dt>Run</dt><dd>@(snapshot.Attempt is int run ? $"#{run} · {snapshot.RunStatus}" : snapshot.RunStatus ?? "No run")</dd></div>
+                    <div><dt>Planned worker</dt><dd>@(ticket.Worker ?? "Unassigned")</dd></div>
+                    <div><dt>Planned reviewer</dt><dd>@(ticket.Reviewer ?? "Unassigned")</dd></div>
+                    @if (ticket.TurnAt is DateTimeOffset turn)
+                    {
+                        <div><dt>Last turn</dt><dd>@(ticket.Stage ?? "Unknown") · @(ticket.State ?? "Unknown")</dd></div>
+                        <div><dt>Turn recorded</dt><dd>@Stamp(turn)</dd></div>
+                    }
+                }
+                @if (observed is not null)
+                {
+                    <div><dt>Last recorded model</dt><dd>@observed.Model</dd></div>
+                }
+                @if (check is not null)
+                {
+                    <div><dt>Check receipt on file</dt><dd>@check.Stage · @check.State · exit @check.ExitCode</dd></div>
+                    <div><dt>Revision · receipt</dt><dd><code>@check.Revision</code> · <code>@check.Receipt</code></dd></div>
+                }
+                else if (ticket?.Revision is string revision)
+                {
+                    <div><dt>Checked revision</dt><dd><code>@revision</code></dd></div>
+                }
+            </dl>
+        }
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired] public TaskItem Item { get; set; } = default!;
+    [Parameter] public bool Compact { get; set; }
+    [CascadingParameter] public TeamMapState? Team { get; set; }
+
+    private static (string Tone, string Label) Signal(TeamTicketInfo? ticket, bool connected) =>
+        (connected, ticket) switch
+        {
+            (false, _) => ("quiet", "Activity unknown"),
+            (_, { State: "failed" or "interrupted" or "expired" or "blocked" } stopped) => ("error", $"Last turn {stopped.State}"),
+            (_, { Recent: true, Pc: not null, TurnAt: not null }) => ("recent", "Recent turn"),
+            (_, { State: "running" or "working", Pc: not null }) => ("late", "No recent turn"),
+            (_, { Pc: not null }) => ("quiet", "Last observed"),
+            _ => ("quiet", "No PC observed")
+        };
+
+    private static string Stamp(DateTimeOffset time) =>
+        time.UtcDateTime.ToString("MMM d, HH:mm:ss 'UTC'", CultureInfo.InvariantCulture);
+
+    private static string EventName(TeamEvent entry) => entry.Kind switch
+    {
+        "board" => entry.Stage switch
+        {
+            "Handoff" => "Board handoff",
+            "CommentAdded" => "Comment",
+            "StatusChanged" => "Status change",
+            "ClaimHeartbeat" or "ClaimRenewed" => "Claim update",
+            _ => $"Board · {entry.Stage}"
+        },
+        "message" => "GSD message",
+        _ => $"GSD · {entry.Stage}"
+    };
+}
