@@ -1,6 +1,6 @@
 .task-detail-panel {
     width: var(--kf-task-panel-width, 50vw);
-    min-width: 360px;
+    min-width: min(360px, 96vw);
     max-width: 96vw;
 }
 
@@ -133,6 +133,21 @@
     gap: .35rem;
     min-width: 0;
     flex: 1 1 auto;
+}
+
+.task-detail-summary-chips .badge:not(.task-detail-feature-pill),
+[data-testid="task-detail-claim-status"] {
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: left;
+}
+
+[data-testid="task-detail-claim-section"] {
+    min-width: 0;
+    padding: .65rem;
+    border-radius: var(--bs-border-radius);
+    background: var(--bs-tertiary-bg);
 }
 
 .task-detail-feature-pill {
@@ -787,4 +802,10 @@
 [data-bs-theme="dark"] .task-detail-ac-code-badge {
     background-color: #1e293b;
     color: #e2e8f0;
+}
+
+/* The outline buttons sit on a tinted surface in the claims section. */
+[data-testid="task-detail-claim-section"] ::deep .btn-outline-primary,
+[data-testid="task-detail-claim-section"] ::deep .btn-outline-secondary {
+    --bs-btn-color: var(--bs-primary-text-emphasis, #084298);
 }

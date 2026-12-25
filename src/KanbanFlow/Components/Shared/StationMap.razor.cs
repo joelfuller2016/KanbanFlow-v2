@@ -14,14 +14,14 @@ public partial class StationMap : IDisposable
     [CascadingParameter] public TeamMapState? Team { get; set; }
     [CascadingParameter] public StationSession? Session { get; set; }
 
-    private TeamSnapshot? Feed => Team?.Snapshot.ProjectId == 51 ? Team.Snapshot : null;
+    private TeamSnapshot? Feed => Team?.Snapshot.ProjectId == ProjectId ? Team.Snapshot : null;
     private IReadOnlyList<TeamMachine> Nodes => Feed?.Machines ?? [];
     private StationPlan Plan => Session?.Plan ?? StationPlan.Empty;
     private StationConfig Config(TeamMachine m) => Plan.Configs.GetValueOrDefault(m.Key) ?? new(m.Key);
     private TeamTicketInfo? Turn(int id) => Feed?.Tickets.GetValueOrDefault(id);
     private string? Parent(int id) => ObservedKey(Turn(id)?.Pc, Nodes, Plan);
     private string? Reservation(int id) => Plan.Placements.GetValueOrDefault(id);
-    private int Reserved(TeamMachine m) => Plan.Placements.Values.Count(k => Same(m.Key, k));
+    private int Reserved(TeamMachine m) => Plan.Occupied(m.Key);
     private int Busy(TeamMachine m) => Tasks.Count(t => Turn(t.Id) is { Recent: true, State: "running" or "working" } && Same(Parent(t.Id), m.Key));
     private static string Size(double? gb) => gb is null ? "—" : $"{gb:0.#} GB";
     private static string When(DateTimeOffset? at) => at?.UtcDateTime.ToString("HH:mm:ss 'UTC'") ?? "No sample";
@@ -141,7 +141,7 @@ public partial class StationMap : IDisposable
 
     protected override async Task OnParametersSetAsync()
     {
-        if (pending is not { } job || ProjectId != 51) return;
+        if (pending is not { } job || ProjectId <= 0) return;
         if (DateTimeOffset.UtcNow - job.Started > TimeSpan.FromSeconds(150))
         {
             pending = null;

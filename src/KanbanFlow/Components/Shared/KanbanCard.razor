@@ -133,8 +133,12 @@
             @if (!string.IsNullOrWhiteSpace(Task.ClaimedBy))
             {
                 <span class="badge rounded-pill board-card-claimed @(IsClaimStale ? "board-card-claimed-stale" : "board-card-claimed-active") text-truncate"
-                      title="@(IsClaimStale ? $"Stale claim by {Task.ClaimedBy} (can be taken over)" : $"Actively claimed by {Task.ClaimedBy}")"
-                      data-testid="board-card-@Task.Id-claimed">@(IsClaimStale ? "Stale:" : Task.Feature?.ProjectId == 51 ? "Claimed:" : "Working:") @Task.ClaimedBy</span>
+                      title="@(IsClaimStale ? $"Stale claim by {Task.ClaimedBy}. Check the last run before reassigning." : $"Board claim by {Task.ClaimedBy}. Check GSD for execution.")"
+                      data-testid="board-card-@Task.Id-claimed">@(IsClaimStale ? "Stale:" : "Claimed:") @Task.ClaimedBy</span>
+            }
+            else if (Task.Status == WorkStatus.InProgress)
+            {
+                <span class="badge rounded-pill text-bg-warning" data-testid="board-card-@Task.Id-unclaimed">Unclaimed</span>
             }
             @if (ShowReadinessPill)
             {
@@ -144,10 +148,7 @@
                       data-testid="board-card-@Task.Id-readiness">@GetReadinessPillText(Readiness!)</span>
             }
         </div>
-        @if (Task.Feature?.ProjectId == 51)
-        {
-            <TeamTicket Item="Task" Compact="true" />
-        }
+        <TeamTicket Item="Task" Compact="true" ClaimTtl="ClaimTtl" Readiness="Readiness" />
     </div>
 </div>
 

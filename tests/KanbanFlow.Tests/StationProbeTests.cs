@@ -244,11 +244,18 @@ public sealed class StationProbeTests
     }
 
     [Fact]
-    public void OtherProjectsNeverReceiveDiagnostics()
+    public void ProjectsShareHardwareButMismatchedOrInvalidScopesCannotSupplyDiagnostics()
     {
         var other = TeamMapFeed.Parse(12, null, Inventory, Now);
-        Assert.Empty(other.Machines);
-        Assert.Null(other.ManualCheckAt);
+        Assert.Equal("pc:NodeA", Assert.Single(other.Machines, m => !m.IsVm).Key);
+        Assert.Equal(Now.AddSeconds(-48), other.ManualCheckAt);
+        Assert.Empty(other.Tickets);
+        Assert.Empty(other.Events);
+        Assert.False(other.RunOk);
+        var mismatch = TeamMapFeed.Parse(12, JsonSerializer.Serialize(new { projectId = 51, schemaVersion = 1 }), Inventory, Now);
+        Assert.Empty(mismatch.Machines);
+        Assert.Null(mismatch.ManualCheckAt);
+        Assert.Empty(TeamMapFeed.Parse(0, null, Inventory, Now).Machines);
     }
 
     [Fact]

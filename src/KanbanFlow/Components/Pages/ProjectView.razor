@@ -138,13 +138,13 @@ else
             </button>
 
             <button type="button" class="project-rail-btn @(activeView == "team-map" ? "is-active" : null)"
-                    data-testid="rail-team-map-tab" title="Team Map" aria-label="Team Map"
+                    data-testid="rail-team-map-tab" title="GSD control center · Team Map" aria-label="GSD control center · Team Map"
                     aria-pressed="@(activeView == "team-map" ? "true" : "false")" @onclick='() => SwitchViewAsync("team-map")'>
                 <svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
                     <rect x="8" y="2" width="8" height="6" rx="1.4"/><path d="M12 8v4M5 16v-4h14v4"/>
                     <rect x="1" y="16" width="8" height="6" rx="1.4"/><rect x="15" y="16" width="8" height="6" rx="1.4"/>
                 </svg>
-                <span class="project-rail-label">Team</span>
+                <span class="project-rail-label">GSD</span>
             </button>
 
             <button type="button"
@@ -292,7 +292,7 @@ else
                         </button>
                         <button type="button" class="btn @(activeView == "team-map" ? "btn-primary" : "btn-outline-secondary")"
                                 data-testid="project-view-team-map-tab" aria-pressed="@(activeView == "team-map" ? "true" : "false")"
-                                @onclick='() => SwitchViewAsync("team-map")'>Team Map</button>
+                                @onclick='() => SwitchViewAsync("team-map")'>GSD · Team Map</button>
                         <button type="button"
                                 class="btn @(activeView == "timeline" ? "btn-primary" : "btn-outline-secondary")"
                                 data-testid="project-view-timeline-tab"
@@ -992,7 +992,7 @@ else
             }
             else if (activeView == "team-map")
             {
-                <TeamMapView @key="Id" ProjectId="Id" Tasks="allTasks" OnOpenTask="OpenTaskDetailById"
+                <TeamMapView @key="Id" ProjectId="Id" Tasks="allTasks" Readiness="projectReadinessByTaskId" OnRefresh="RefreshTeamBoardAsync" OnOpenTask="OpenTaskDetailById"
                              ClaimTtl="ClaimTtlSetting.Value" OnBoard='() => SwitchViewAsync("board")' />
             }
             else if (activeView == "timeline")
@@ -2098,7 +2098,7 @@ else
     }
 
     private Task RefreshTeamBoardAsync() =>
-        activeView == "team-map" && !detailPanelOpen && !editModalOpen && Id == 51
+        (activeView is "team-map" or "board") && !detailPanelOpen && !editModalOpen && Id > 0
             ? LoadProject() : Task.CompletedTask;
 
     private void SwitchViewAsync(string targetView)

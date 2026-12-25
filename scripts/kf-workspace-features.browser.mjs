@@ -7,7 +7,7 @@ export async function verifyProjectRail(page) {
   const menu = named(/^(Show|Hide) workspace menu and filters$/);
   // Start away from Board so every activation must change the rendered view.
   const views = [
-    ["Team Map", "team-map"],
+    ["GSD control center · Team Map", "team-map"],
     ["Timeline and velocity", "project-timeline-view"],
     ["Project schedule calendar", "project-calendar-view"],
     [/^(?:Documentation|Docs) \(\d+\)$/, "project-docs-wiki"],
@@ -145,12 +145,12 @@ export async function verifyProjectRail(page) {
     await checkPanels(true, false);
     await menu.click();
     await checkPanels(false, true);
-    await named("Team Map").click();
+    await named("GSD control center · Team Map").click();
     await page.getByTestId("team-map").waitFor();
     await checkPanels(false, false);
     await outline.click();
     await checkPanels(true, false);
-    await named("Team Map").click();
+    await named("GSD control center · Team Map").click();
     await checkPanels(false, false);
     await named("Board view").click();
     await page.getByTestId("kanban-board").waitFor();

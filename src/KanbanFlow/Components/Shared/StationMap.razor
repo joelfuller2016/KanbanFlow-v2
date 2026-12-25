@@ -1,5 +1,5 @@
 @using static KanbanFlow.Services.StationLogic
-@if (ProjectId == 51)
+@if (ProjectId > 0 && (Team == null || Team.Snapshot.ProjectId == ProjectId))
 {
     var chosen = Nodes.FirstOrDefault(m => Same(m.Key, selected));
     var visible = Nodes.Where(m => type == "All" || (m.IsVm ? type == "VMs" : type == "PCs"))
@@ -11,7 +11,7 @@
                 <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="8" y="2" width="8" height="6" rx="1.5"/><path d="M12 8v4H5v4m7-4h7v4"/><rect x="1" y="16" width="8" height="6" rx="1.5"/><rect x="15" y="16" width="8" height="6" rx="1.5"/></svg>
                 <strong>Machines</strong><span>@Nodes.Count(Ready) / @Nodes.Count online</span>
             </div>
-            <div class="legend"><span><i class="signal green"></i> Online / working</span><span><i class="signal yellow"></i> Waiting</span><span><i class="signal red"></i> Offline / failed</span></div>
+            <div class="legend"><span><i class="signal green"></i> Online</span><span><i class="signal yellow"></i> Waiting</span><span><i class="signal red"></i> Offline / failed</span></div>
             <div class="modes">
                 @foreach (var name in new[] { "All", "PCs", "VMs" })
                 {
@@ -77,8 +77,8 @@
                             @if (on || reserve > 0 || capacity.HasValue || linked.Length > 0)
                             {
                                 <div class="loads">
-                                    <span>@(capacity.HasValue ? $"{reserve} / {capacity} planned" : estimate.HasValue ? $"Est. {estimate} bot slots" : "Slots unset")</span>
-                                    <span title="Running GSD turns observed in the last 30 seconds">@running GSD · 30s</span>
+                                    <span>@(capacity.HasValue ? $"{reserve} / {capacity} occupied" : estimate.HasValue ? $"Est. {estimate} bot slots" : "Slots unset")</span>
+                                    <span title="Running GSD turns observed in the last 30 seconds">@running working · 30s</span>
                                 </div>
                                 <div class="meter" aria-hidden="true">
                                     @for (var i = 0; i < Math.Max(1, Math.Max(reserve, capacity ?? estimate ?? 0)); i++)
@@ -182,7 +182,7 @@
                         <button type="button" class="action primary" @onclick="() => Save(m)" disabled="@(Frozen || (!manual && estimate == null))">Save settings</button>
                         @if (editedVersion != cfg.Version)
                         { <button type="button" class="action" @onclick="() => Inspect(m)">Reload settings</button> }
-                        <div class="rule"><b>Plan a ticket</b><span>@Reserved(m) / @(cfg.Limit?.ToString() ?? "—") reserved</span></div>
+                        <div class="rule"><b>Plan a ticket</b><span>@Reserved(m) / @(cfg.Limit?.ToString() ?? "—") occupied across projects</span></div>
                         @if (cfg.Limit is int max && Reserved(m) > max)
                         { <p class="error">Over the current limit. Release or move existing reservations to free capacity.</p> }
                         <select aria-label="Ticket to reserve" value="@ticket" @onchange="SelectTicket" disabled="@Frozen">

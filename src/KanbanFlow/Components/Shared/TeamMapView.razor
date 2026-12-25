@@ -1,40 +1,81 @@
 @using System.Globalization
 
 @{
-    var feed = Team?.Snapshot;
+    var feed = Feed;
     var shown = Tasks.Where(Matches).OrderBy(Order).ThenByDescending(t => t.Id).ToList();
     var groups = shown.GroupBy(Owner, StringComparer.OrdinalIgnoreCase);
     var byId = Tasks.ToDictionary(t => t.Id);
     var activity = feed?.Events.Where(e => e.TaskId is int id && byId.TryGetValue(id, out var t) && Matches(t)).ToArray() ?? [];
-    var projectFeed = ProjectId == 51;
-    var scoped = !string.IsNullOrEmpty(pc) || !string.IsNullOrEmpty(search) || mode != "all" || owner != null;
+    var projectFeed = ProjectId > 0;
+    var scoped = traceId.HasValue || !string.IsNullOrEmpty(pc) || !string.IsNullOrEmpty(search) || mode != "all" || owner != null;
 }
 <section class="team-map" aria-label="Team Map" data-testid="team-map">
     <div class="tm-head">
-        <div><h2>Team Map</h2><div class="tm-sub">Project #@ProjectId · @Tasks.Count tickets · @Tasks.Count(t => t.Status == WorkStatus.InProgress) in progress</div></div>
+        <div><h2>GSD control center</h2>
+            <div class="tm-sub">Team Map · Project #@ProjectId · @Tasks.Count tickets
+                @if (feed != null) { <span> · Activity checked @Clock(feed.At)</span> }
+            </div>
+        </div>
         <div class="tm-right">
-            @if (projectFeed)
-            {
-                <span class="tm-source"><i class="led @(feed is { RunOk: true, RunStatus: "running" or "complete" } ? "mint" : "amber")"></i>
-                    @(feed == null ? "Connecting…" : !feed.RunOk ? "GSD unavailable" : $"GSD · {feed.RunStatus}")</span>
-                <a href="https://toriesdesktop-1.tail85d2f2.ts.net:8445/#gsd" target="_blank" rel="noopener noreferrer">Fleet ↗</a>
-            }
+            <button type="button" class="tm-button" @onclick="OnRefresh">Refresh board</button>
+            <a href="@GsdLinks.Fleet(ProjectId)" target="_blank" rel="noopener noreferrer">Fleet ↗</a>
             <button type="button" class="tm-button" @onclick="OnBoard">Back to board</button>
         </div>
     </div>
-
-    @if (projectFeed)
-    {
+    <div class="control" data-testid="gsd-control">
+        <div class="spread">
+            <div>
+                <strong class="tm-source"><i class="led @(feed is { RunOk: true, RunStatus: "running" or "complete" } ? "mint" : "amber")"></i>
+                    @(feed == null ? "Connecting to GSD…" : !feed.BoardOk ? "Board feed unavailable" :
+                        !feed.RunOk ? feed.PlanIssue == "No verified plan" ? "Board only · no verified plan" : feed.PlanIssue : $"GSD · {feed.RunStatus} · {feed.PlanId}")</strong>
+                @if (feed?.ProjectedAt is DateTimeOffset stamp)
+                { <small> · Last GSD update @stamp.ToString("MMM d, HH:mm:ss 'UTC'", CultureInfo.InvariantCulture)</small> }
+                @if (feed?.BoardAt is DateTimeOffset boardAt) { <small> · Board read @Clock(boardAt)</small> }
+                <p>@Guidance(feed)</p>
+                @if (feed?.Pending is > 0) { <small>@feed.Pending open tickets outside this plan</small> }
+                @if (feed?.PartialBoard == true) { <small> · Only part of the board has activity data.</small> }
+            </div>
+            <nav aria-label="GSD actions">
+                @if (feed is { RunOk: true, PlanId: string planId })
+                {
+                    <a class="primary" href="@GsdLinks.Launch(planId)" target="_blank" rel="noopener noreferrer">@(feed.RunStatus == "draft" ? "Review plan & start" : "Run controls") ↗</a>
+                    <a href="@GsdLinks.Manager(planId)" target="_blank" rel="noopener noreferrer">Manage agents ↗</a>
+                    <a href="@GsdLinks.Connections(planId)" target="_blank" rel="noopener noreferrer">Pair & stage ↗</a>
+                    <a href="@GsdLinks.RunMap(planId)" target="_blank" rel="noopener noreferrer">Run map ↗</a>
+                }
+                else if (feed is { BoardOk: true, PlanIssue: "No verified plan" })
+                {
+                    <a class="primary" href="@GsdLinks.Import(ProjectId)" target="_blank" rel="noopener noreferrer">Connect project #@ProjectId ↗</a>
+                }
+                else if (feed != null)
+                {
+                    <a href="@GsdLinks.Import(ProjectId)" target="_blank" rel="noopener noreferrer">Check GSD plans ↗</a>
+                }
+            </nav>
+        </div>
+        <div class="counts" role="group" aria-label="Filter by progress">
+            @foreach (var metric in metrics)
+            {
+                <button type="button" aria-pressed="@(mode == metric.Id ? "true" : "false")" @onclick="() => Filter(metric.Id)">
+                    <b>@((metric.Id is "plan" or "observed") && feed?.RunOk != true
+                        ? "—" : Tasks.Count(t => InMode(t, metric.Id)).ToString(CultureInfo.InvariantCulture))</b>@metric.Label
+                </button>
+            }
+        </div>
+    </div>
+    <details class="machines">
+        <summary>Machines & reservations · @(feed?.Machines.Count > 0 ? $"{feed.Machines.Count(m => m.Reachable == true)} online" : "Inventory unavailable")</summary>
+        <p>Machine limits apply to all projects. Reserving a slot keeps it for a ticket. GSD starts work only after approval and staging.</p>
         <StationMap ProjectId="ProjectId" Tasks="Tasks" OnOpenTask="OpenTaskAsync" OnTrace="Trace" />
-    }
+    </details>
     <div class="tm-tools">
         <div class="tm-filters" role="group" aria-label="Show tickets">
             @foreach (var choice in modes)
             {
-                <button type="button" aria-pressed="@(mode == choice.Id ? "true" : "false")" @onclick="() => mode = choice.Id">@choice.Label</button>
+                <button type="button" aria-pressed="@(mode == choice.Id ? "true" : "false")" @onclick="() => SetFilter(choice.Id)">@choice.Label</button>
             }
         </div>
-        <input type="search" aria-label="Find ticket or teammate" placeholder="Find ticket or teammate" @bind="search" @bind:event="oninput" />
+        <input type="search" aria-label="Find ticket or teammate" placeholder="Ticket, owner, model, reviewer, PC" @bind="search" @bind:event="oninput" />
         @if (scoped)
         {
             <button type="button" class="tm-button" @onclick="Clear">Clear filters ×</button>
@@ -44,7 +85,7 @@
     {
         <p class="selection">@(pc != null ? $"Machine · {pc}" : $"Assignment · {owner}")</p>
     }
-    <div class="tm-layout @(projectFeed ? "" : "board-only")">
+    <div class="tm-layout @(traceId != null ? "tracing" : "")">
         <div class="tm-panel">
             <div class="spread"><h3>Assignments</h3><span class="sub" aria-live="polite">@shown.Count of @Tasks.Count tickets</span></div>
             @if (shown.Count == 0)
@@ -56,13 +97,13 @@
                 <div class="tree" @key="group.Key">
                     <button type="button" class="owner" @onclick="() => ChooseOwner(group.Key)" aria-pressed="@(group.Key == owner ? "true" : "false")">
                         <span class="avatar">@Initials(group.Key)</span>
-                        <strong>@group.Key</strong><small>@group.Count() assigned</small>
+                        <strong>@group.Key</strong><small>@group.Count() @(group.Count() == 1 ? "ticket" : "tickets")</small>
                     </button>
                     @foreach (var task in group)
                     {
                         var info = Info(task);
                         var change = Latest(task.Id);
-                        var flashed = Team?.Flashes.Contains(task.Id) == true;
+                        var flashed = feed != null && Team?.Flashes.Contains(task.Id) == true;
                         var stale = Expired(task);
                         <div class="branch" @key="task.Id">
                             <button class="task" type="button" data-testid="team-task-@task.Id" @onclick="() => OpenTaskAsync(task.Id)" title="Open ticket and evidence">
@@ -74,6 +115,7 @@
                                 <b>@task.Name</b>
                                 @if (!string.IsNullOrWhiteSpace(task.ClaimedBy))
                                 { <small class="@(stale ? "warning" : "")">@(stale ? "Expired claim" : "Claimed by") · @task.ClaimedBy</small> }
+                                <small class="@(Attention(task) ? "warning" : "")">@NextStep(task)</small>
                                 @if (change is not null)
                                 { <small>@EventLabel(change) · @Clock(change.At)</small> }
                             </button>
@@ -91,8 +133,11 @@
                                     }
                                     @if (Planned(task) is string placement)
                                     { <button type="button" @onclick="() => ChoosePc(placement)">Planned · @placement[3..]</button> }
-                                    @if (info?.Worker != null)
-                                    { <small>Plan · @info.Worker @(info.Reviewer == null ? "" : $"→ {info.Reviewer}")</small> }
+                                    @if (info?.TurnAt is DateTimeOffset turn)
+                                    { <small>@(info.ObservedModel ?? "Model unconfirmed") · @Clock(turn)</small> }
+                                    @if (info?.Worker != null || info?.Reviewer != null)
+                                    { <small>Worker · @(info.Worker ?? "Unassigned")<br />Reviewer · @(info.Reviewer ?? "Unassigned")</small> }
+                                    <button class="trace" type="button" @onclick="() => ShowTrace(task.Id)">Trace #@task.Id</button>
                                 </div>
                             }
                         </div>
@@ -102,22 +147,24 @@
         </div>
         @if (projectFeed)
         {
-            <aside class="tm-panel log">
+            <aside class="tm-panel log" @ref="activityPanel" aria-label="Ticket activity" tabindex="-1">
                 <div class="spread"><h3>Activity</h3><small>@(feed?.BoardEventsOk == true ? "Every 5s" : "Board history unavailable")</small></div>
+                @if (traceId is int selected)
+                { <button class="tm-button" type="button" @onclick="Clear">#@selected · All tickets ×</button> }
                 <div class="tm-filters" role="group" aria-label="Activity type">
                     @foreach (var choice in sources)
                     {
-                        <button type="button" aria-pressed="@(source == choice.Id ? "true" : "false")" @onclick="() => source = choice.Id">@choice.Label</button>
+                        <button type="button" aria-pressed="@(source == choice.Id ? "true" : "false")" @onclick="() => { source = choice.Id; pageSize = 30; }">@choice.Label</button>
                     }
                 </div>
                 @{
-                    var entries = activity.Where(InSource).Take(30).ToArray();
+                    var entries = activity.Where(InSource).ToArray();
                 }
                 @if (entries.Length == 0)
                 {
                     <p class="tm-empty">No matching activity. Claims do not establish execution.</p>
                 }
-                @foreach (var entry in entries)
+                @foreach (var entry in entries.Take(pageSize))
                 {
                     var taskId = entry.TaskId!.Value;
                     <button class="entry" @key="entry.Id" type="button" title="@byId[taskId].Name" @onclick="() => OpenTaskAsync(taskId)">
@@ -125,9 +172,14 @@
                         <span><b>@EventLabel(entry)</b>
                         @if (entry.From != null && entry.To != null)
                         { <span class="route">@entry.From → @entry.To</span> }
+                        @if (entry.Model != null || entry.Pc != null) { <small>@entry.Model @entry.Pc</small> }
+                        @if (entry.Revision != null) { <small>Revision @entry.Revision</small> }
+                        @if (entry.Receipt != null) { <small>Receipt @entry.Receipt</small> }
                         <small>#@taskId · @entry.At.ToString("MMM d", CultureInfo.InvariantCulture) · @Clock(entry.At)</small></span>
                     </button>
                 }
+                @if (entries.Length > pageSize)
+                { <button class="tm-button" type="button" @onclick="() => pageSize += 30">Show older events</button> }
                 <p class="foot">Open an event for ticket details. Handoffs are board notes, separate from direct GSD messages.</p>
             </aside>
         }
@@ -138,27 +190,45 @@
     [Parameter] public int ProjectId { get; set; }
     [Parameter] public IReadOnlyList<TaskItem> Tasks { get; set; } = [];
     [Parameter] public EventCallback<int> OnOpenTask { get; set; }
+    [Parameter] public EventCallback OnRefresh { get; set; }
+    [Parameter] public IReadOnlyDictionary<int, TaskReadinessResult>? Readiness { get; set; }
     [Parameter] public EventCallback OnBoard { get; set; }
     [Parameter] public TimeSpan ClaimTtl { get; set; } = ClaimPolicy.DefaultTtl;
     [CascadingParameter] public StationSession? Session { get; set; }
     [CascadingParameter] public TeamMapState? Team { get; set; }
 
-    private static readonly (string Id, string Label)[] modes = [("all","All"),("assigned","Assigned"),("working","In progress"),("attention","Attention")];
-    private static readonly (string Id, string Label)[] sources = [("all","All"),("board","Board"),("run","GSD"),("routes","Messages")];
+    private TeamSnapshot? Feed => Team?.Snapshot.ProjectId == ProjectId ? Team.Snapshot : null;
+    private int? traceId;
+    private int pageSize = 30;
+    private static readonly (string Id, string Label)[] metrics = [("observed","Working now"),("plan","Tickets with a plan"),("claim","Active claims"),("attention","Need attention")];
+    private static readonly (string Id, string Label)[] modes = [("all","All"),("assigned","Assigned"),("working","In progress"),("review","Review"),("attention","Attention")];
+    private static readonly (string Id, string Label)[] sources = [("all","All"),("board","Board"),("run","GSD"),("routes","Messages"),("checks","Checks")];
     private string mode = "all", source = "all", search = "";
     private string? pc, owner;
 
     private static bool Same(string? a, string? b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
-    private void Clear() { pc = owner = null; search = ""; mode = source = "all"; }
+    private void Clear() { traceId = null; pageSize = 30; pc = owner = null; search = ""; mode = source = "all"; }
     private StationPlan Plan => Session?.Plan ?? StationPlan.Empty;
     private string? Planned(TaskItem t) => Plan.Placements.GetValueOrDefault(t.Id);
-    private string? Observed(TaskItem t) => StationLogic.ObservedKey(Info(t)?.Pc, Team?.Snapshot.Machines ?? [], Plan);
+    private string? Observed(TaskItem t) => StationLogic.ObservedKey(Info(t)?.Pc, Feed?.Machines ?? [], Plan);
+    private void SetFilter(string id) { traceId = null; mode = id; pageSize = 30; }
+    private void Filter(string id) { var active = mode == id; Clear(); if (!active) mode = id; }
+    private ElementReference activityPanel;
+    private bool focusActivity;
+    private void ShowTrace(int id) { Clear(); traceId = id; focusActivity = true; }
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!focusActivity) return;
+        focusActivity = false;
+        try { await activityPanel.FocusAsync(); }
+        catch (Microsoft.JSInterop.JSDisconnectedException) { }
+    }
     private void Trace(string key) { Clear(); pc = key; }
     private void ChoosePc(string name) => pc = Same(pc, name) ? null : name;
     private void ChooseOwner(string name) => owner = owner == name ? null : name;
     public Task OpenTaskAsync(int id) => Tasks.Any(t => t.Id == id) ? OnOpenTask.InvokeAsync(id) : Task.CompletedTask;
-    private TeamTicketInfo? Info(TaskItem t) => Team?.Snapshot.Tickets.GetValueOrDefault(t.Id);
-    private TeamEvent? Latest(int id) => Team?.Snapshot.Events.FirstOrDefault(e => e.TaskId == id);
+    private TeamTicketInfo? Info(TaskItem t) => Feed?.Tickets.GetValueOrDefault(t.Id);
+    private TeamEvent? Latest(int id) => Feed?.Events.FirstOrDefault(e => e.TaskId == id);
     private static string Owner(TaskItem t) => string.IsNullOrWhiteSpace(t.Assignee) ? "Unassigned" : t.Assignee.Trim();
     private static string Initials(string s) => s.StartsWith("GSD ·", StringComparison.Ordinal) ? "AI" :
         string.Concat(s.Split(' ', StringSplitOptions.RemoveEmptyEntries).Take(2).Select(w => StringInfo.GetNextTextElement(w))).ToUpperInvariant();
@@ -167,19 +237,62 @@
         { WorkStatus.InProgress => 1, WorkStatus.Review => 2, WorkStatus.Todo => 3, WorkStatus.Backlog => 4, _ => 5 };
     private bool Matches(TaskItem t)
     {
+        if (traceId.HasValue && traceId != t.Id) return false;
         if (owner != null && !Same(Owner(t), owner) || pc != null && !Same(Observed(t), pc) && !Same(Planned(t), pc) && !Same(Info(t)?.Pc, pc)) return false;
-        if (!string.IsNullOrWhiteSpace(search) && !$"#{t.Id} {t.Name} {t.Assignee} {t.ClaimedBy} {Info(t)?.Pc} {Planned(t)}".Contains(search.Trim(),StringComparison.OrdinalIgnoreCase)) return false;
-        return mode switch
+        if (!string.IsNullOrWhiteSpace(search) && !$"#{t.Id} {t.Name} {t.Assignee} {t.ClaimedBy} {Info(t)?.Worker} {Info(t)?.Reviewer} {Info(t)?.ObservedModel} {Info(t)?.Pc} {Planned(t)}".Contains(search.Trim(),StringComparison.OrdinalIgnoreCase)) return false;
+        return InMode(t, mode);
+    }
+    private bool InMode(TaskItem t, string filter) => filter switch
         {
             "assigned" => !string.IsNullOrWhiteSpace(t.Assignee) || !string.IsNullOrWhiteSpace(t.ClaimedBy),
             "working" => t.Status == WorkStatus.InProgress,
-            "attention" => Expired(t) || Info(t)?.State is "blocked" or "failed" or "expired" or "interrupted" ||
-                (ProjectId == 51 && t.Status == WorkStatus.InProgress && Info(t)?.Recent != true),
+            "attention" => Attention(t),
+            "observed" => Info(t)?.Recent == true,
+            "plan" => Info(t)?.Worker != null || Info(t)?.Reviewer != null,
+            "review" => t.Status == WorkStatus.Review,
+            "claim" => !string.IsNullOrWhiteSpace(t.ClaimedBy) && !Expired(t),
             _ => true
         };
+    private bool Attention(TaskItem t) => Expired(t) || Info(t)?.State is "blocked" or "failed" or "expired" or "interrupted" ||
+        t.Status == WorkStatus.InProgress && Info(t)?.Recent != true ||
+        t.Status == WorkStatus.Todo && (Info(t)?.Held == true || Readiness?.GetValueOrDefault(t.Id)?.IsReady == false ||
+            t.Dependencies.Any(d => d.DependsOnTaskItem?.Status != WorkStatus.Done));
+    private string NextStep(TaskItem t)
+    {
+        var info = Info(t);
+        if (Expired(t)) return "Check the last turn before reclaiming.";
+        if (info?.Recent == true) return $"Working · {info.Stage} · {info.ObservedModel ?? "Model unconfirmed"}";
+        if (t.Status == WorkStatus.Done) return "Complete";
+        if (info?.State is "failed" or "interrupted") return "Inspect the failed turn in Trace.";
+        if (t.Status == WorkStatus.Review) return "Awaiting review · open ticket for evidence";
+        if (t.Status == WorkStatus.InProgress) return "In progress on board · no recent turn";
+        if (t.Status == WorkStatus.Backlog) return "Move to To Do for pickup.";
+        var blockers = t.Dependencies.Where(d => d.DependsOnTaskItem?.Status != WorkStatus.Done).Select(d => $"#{d.DependsOnTaskItemId}").ToArray();
+        if (blockers.Length > 0) return "Waiting on " + string.Join(", ", blockers);
+        if (Readiness?.GetValueOrDefault(t.Id) is { IsReady: false } ready)
+            return "Check " + string.Join(", ", ready.Missing.Select(m => m.Replace('_',' ')));
+        if (!string.IsNullOrWhiteSpace(t.ClaimedBy)) return "Reserved · waiting for a turn";
+        if (info?.Held == true) return "GSD hold · check plan and assignment";
+        if (info == null) return Feed?.PartialBoard == true ? "Partial feed · check GSD" : Feed?.RunOk == true ? "Outside the current plan" : "Board only · no verified GSD plan";
+        return Feed?.RunStatus == "draft" ? "Draft · awaiting plan approval" : "Waiting for a GSD turn";
     }
+    private static string Guidance(TeamSnapshot? feed) => feed switch
+    {
+        null => "Checking for an existing plan…",
+        { BoardOk: false } => "Showing board assignments. Check Fleet connectivity before relying on run status.",
+        { PlanIssue: "Competing plans" } => "Multiple runs claim this project. Resolve the conflict in GSD before starting work.",
+        { PlanIssue: "No verified plan" } => "Check for an existing plan or import this board in GSD. Connecting does not launch agents.",
+        { RunOk: false } => "Check the last GSD update before starting work. Live execution is unconfirmed.",
+        { RunStatus: "ready", Staged: true } => "Approved and staged. Open run controls to confirm the workstation and start the team.",
+        { RunStatus: "ready", Staged: false } => "Approved. Stage a paired coordinator before starting the team.",
+        { RunStatus: "ready" } => "Approved. Check coordinator staging in GSD before launch.",
+        { RunStatus: "running" } => "Open a trace for handoffs and checks. Working now counts confirmed turns in the last 30 seconds.",
+        { RunStatus: "blocked" or "interrupted" or "paused" } => "Open run controls to inspect the hold and review recovery options.",
+        { RunStatus: "complete" } => "Review each ticket’s checks and delivery evidence.",
+        _ => "Draft · awaiting approval. Check workers and reviewers, approve the plan, stage a paired PC and start the team in GSD."
+    };
     private bool InSource(TeamEvent e) => source switch
-    { "board" => e.Kind == "board", "run" => e.Kind != "board", "routes" => e.Kind == "message" || e.Stage == "Handoff", _ => true };
+    { "checks" => e.Kind == "check", "board" => e.Kind == "board", "run" => e.Kind != "board", "routes" => e.Kind == "message" || e.Stage == "Handoff", _ => true };
     private static string Status(WorkStatus s) => s == WorkStatus.InProgress ? "In progress" : s == WorkStatus.Todo ? "To do" : s.ToString();
     private static string Clock(DateTimeOffset at) => at.UtcDateTime.ToString("HH:mm:ss 'UTC'", CultureInfo.InvariantCulture);
     private static string EventLabel(TeamEvent e) => e.Kind switch
