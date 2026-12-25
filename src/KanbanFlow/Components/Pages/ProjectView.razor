@@ -53,6 +53,8 @@ else
     <div class="project-shell d-flex @(outlineCollapsed ? "outline-collapsed" : null) @(headerMenuOpen ? "header-menu-open" : null) @(outlineOpen ? "outline-open" : null) @(mobileHeaderMenuOpen ? "mobile-header-menu-open" : null)"
          data-sidebar-hydrated="@(sidebarStateHydrated ? "true" : "false")">
 
+        @* Keep the view buttons mounted. Desktop panels retain their saved preferences
+           while narrow screens use mutually exclusive, transient drawers. *@
         <aside class="project-left-rail border-end bg-body-tertiary"
                aria-label="Project panels"
                data-testid="project-left-rail">
@@ -103,6 +105,7 @@ else
             <button type="button"
                     class="project-rail-btn d-lg-none @(mobileHeaderMenuOpen ? "is-active" : null)"
                     aria-label="@(mobileHeaderMenuOpen ? "Hide workspace menu and filters" : "Show workspace menu and filters")"
+                    aria-describedby="@(filter.IsActive ? "mobile-filter-count" : null)"
                     @onclick="ToggleMobileHeaderMenu"
                     aria-expanded="@ToAriaExpanded(mobileHeaderMenuOpen)"
                     aria-controls="project-header-menu"
@@ -113,7 +116,9 @@ else
                 <span class="project-rail-label">Menu</span>
                 @if (filter.IsActive)
                 {
-                    <span class="badge text-bg-primary position-absolute top-0 end-0">@filteredTasks.Count</span>
+                    <span id="mobile-filter-count" class="badge text-bg-primary position-absolute top-0 end-0">
+                        @filteredTasks.Count<span class="visually-hidden"> matching tasks</span>
+                    </span>
                 }
             </button>
 
@@ -172,7 +177,7 @@ else
                     class="project-rail-btn @(activeView == "docs" ? "is-active" : null)"
                     data-testid="rail-docs-tab"
                     title="Documentation (@(project.Documents.Count + 1))"
-                    aria-label="Documentation (@(project.Documents.Count + 1))"
+                    aria-label="Docs (@(project.Documents.Count + 1))"
                     aria-pressed="@(activeView == "docs" ? "true" : "false")"
                     @onclick='() => SwitchViewAsync("docs")'>
                 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
@@ -186,7 +191,7 @@ else
                     class="project-rail-btn @(activeView == "comms" ? "is-active" : null)"
                     data-testid="rail-comms-tab"
                     title="Communication"
-                    aria-label="Communication"
+                    aria-label="Comms (Communication)"
                     aria-pressed="@(activeView == "comms" ? "true" : "false")"
                     @onclick='() => SwitchViewAsync("comms")'>
                 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
@@ -1274,14 +1279,40 @@ else
 
     private async Task OpenHeaderMenuAsync()
     {
+        var projectId = Id;
+        var mobile = await IsMobileDrawerAsync();
+        if (_cts.IsCancellationRequested || Id != projectId) return;
+
+        outlineOpen = false;
+        mobileHeaderMenuOpen = mobile;
+        if (mobile) return;
+
         sidebarStateTouchedByUser = true;
         headerMenuOpen = true;
-        mobileHeaderMenuOpen = true;
         await PersistSidebarStateAsync();
+    }
+
+    // Shared shortcuts and chevrons act on the current layout. Only desktop
+    // actions should change the persisted preferences.
+    private async Task<bool> IsMobileDrawerAsync()
+    {
+        try
+        {
+            return await JS.InvokeAsync<bool>("KanbanFlow.isProjectDrawerLayout", _cts.Token);
+        }
+        // If the circuit has gone away, leave the saved desktop settings alone.
+        catch (JSDisconnectedException) { return true; }
+        catch (OperationCanceledException) { return true; }
+        catch (ObjectDisposedException) { return true; }
     }
 
     private async Task CloseHeaderMenuAsync()
     {
+        if (mobileHeaderMenuOpen && await IsMobileDrawerAsync())
+        {
+            mobileHeaderMenuOpen = false;
+            return;
+        }
         sidebarStateTouchedByUser = true;
         headerMenuOpen = false;
         mobileHeaderMenuOpen = false;
@@ -1311,6 +1342,11 @@ else
     private async Task CloseOutlineAsync()
     {
         outlineActionGeneration++;
+        if (outlineOpen && await IsMobileDrawerAsync())
+        {
+            outlineOpen = false;
+            return;
+        }
         sidebarStateTouchedByUser = true;
         outlineCollapsed = true;
         outlineOpen = false;

@@ -5,6 +5,7 @@
 // (scratch port + throwaway SQLite DB), drives the real browser, then tears down.
 //
 //   npm run test:ui            # build + run
+//   npm run test:ui -- --project-rail   # focused navigation and visual checks
 //   SKIP_BUILD=1 npm run test:ui
 //
 // The kanban board uses SortableJS drag-and-drop (initBoardDragDrop in
@@ -16,6 +17,7 @@
 import { projectOutlineStaleTarget } from "./project-outline-stale-target.browser.mjs";
 import { projectRequirementLinks } from "./project-requirement-links.browser.mjs";
 import { projectSkipNavigation } from "./project-skip-navigation.browser.mjs";
+import { verifyProjectRail } from "./project-rail.browser.mjs";
 import { verifyWorkspaceFeatures } from "./kf-workspace-features.browser.mjs";
 import { verifyManagedDocAssetsAndExportMap } from "./managed-doc-assets.browser.mjs";
 import { verifyIdeaPriorityCanBeCleared } from "./idea-clear-priority.browser.mjs";
@@ -1122,6 +1124,26 @@ async function main() {
     const page = await browser.newPage();
     page.setDefaultTimeout(15000);
     const stamp = Date.now();
+
+    // A server already bound to UI_E2E_PORT can answer the startup probe before our
+    // child reports an address conflict. Verify the throwaway DB before writing fixtures.
+    const health = await api("GET", "/api/admin/health");
+    assert(health.db?.path && path.relative(path.join(tempDbDir, "ui-e2e.db"), health.db.path) === "",
+      "Refusing to test against a different database. Choose a free UI_E2E_PORT.");
+    await test("Project rail stays visible and usable across screen sizes, panels, views and reloads",
+      async () => {
+        await verifyProjectRail(browser, baseUrl, api);
+        // The GSD workshop consumes these only after every browser assertion passed.
+        for (const viewport of ["mobile", "desktop"]) {
+          for (const check of ["visual", "navigation", "accessibility"]) {
+            log(`GSD_UI_PASS ${viewport} ${check}`);
+          }
+        }
+      });
+    if (process.argv.includes("--project-rail")) {
+      completed = true;
+      return;
+    }
 
     // ── Regression guard (#312): clickUntil must not re-click an opener it has already opened ──
     // Why this is not a browser scenario. The bug needs `waitFor` to MISS while the click ACTUALLY

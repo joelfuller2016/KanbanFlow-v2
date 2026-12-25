@@ -1070,7 +1070,7 @@ h1:focus {
 
 /* -- Responsive project workspace -- */
 .project-shell {
-    --project-rail-width: 52px;
+    --project-rail-width: 56px;
     height: calc(100vh - 56px);
     min-height: 0;
     position: relative;
@@ -1160,6 +1160,8 @@ h1:focus {
 
 .project-left-rail {
     flex: 0 0 var(--project-rail-width);
+    min-width: 0;
+    min-height: 0;
     display: grid;
     justify-items: center;
     align-content: start;
@@ -1174,7 +1176,7 @@ h1:focus {
 /* Fit two columns of controls beside the board on short landscape screens. */
 @media (max-height: 560px) {
     .project-shell {
-        --project-rail-width: 100px;
+        --project-rail-width: 112px;
     }
 
     .project-left-rail {
@@ -1188,9 +1190,9 @@ h1:focus {
 
 .project-rail-btn {
     position: relative;
-    width: 44px;
+    width: 50px;
     min-height: 44px;
-    padding: 4px 2px;
+    padding: 4px 1px;
     border: 1px solid transparent;
     border-radius: .375rem;
     background: transparent;
@@ -1210,16 +1212,36 @@ h1:focus {
 }
 
 .project-rail-btn.is-active {
-    background-color: rgba(13, 110, 253, .12);
-    border-color: rgba(13, 110, 253, .35);
-    color: #0d6efd;
+    background-color: var(--bs-primary-bg-subtle, #cfe2ff);
+    border-color: var(--bs-primary-border-subtle, #9ec5fe);
+    color: var(--bs-primary-text-emphasis, #052c65);
+}
+
+.project-rail-btn:focus-visible {
+    outline: 2px solid var(--bs-primary-text-emphasis, #052c65);
+    outline-offset: -2px;
 }
 
 .project-rail-label {
-    font-size: 9px;
+    font-size: .625rem;
     line-height: 1;
     font-weight: 600;
     letter-spacing: -.01em;
+}
+
+/* Keep the same two columns on very short windows. Only scroll if even
+   compact controls cannot fit, leaving all actions reachable at high zoom. */
+@media (max-height: 304px) {
+    .project-left-rail {
+        padding-block: 2px;
+        row-gap: 2px;
+    }
+
+    .project-rail-btn {
+        min-height: 32px;
+        padding-block: 1px;
+        gap: 1px;
+    }
 }
 
 .project-rail-dot {
@@ -1526,6 +1548,14 @@ h1:focus {
     :where(.project-shell) .kanban-column {
         min-width: min(85vw, 320px, 100%);
         flex-basis: min(85vw, 320px, 100%);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .project-rail-btn,
+    .project-outline,
+    .project-secondary-menu {
+        transition: none;
     }
 }
 

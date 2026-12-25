@@ -110,13 +110,17 @@ window.KanbanFlow = {
         return 0;
     },
 
+    isProjectDrawerLayout: function () {
+        return (this._outlineMediaQuery || window.matchMedia('(max-width: 991.98px)')).matches;
+    },
+
     updateProjectOutlineAccessibility: function () {
         var shell = document.querySelector('.project-shell');
         if (!shell) {
             return;
         }
 
-        var isMobile = window.matchMedia('(max-width: 991.98px)').matches;
+        var isMobile = this.isProjectDrawerLayout();
         var setInert = function (el, hidden) {
             if (!el) return;
             if (hidden) {
