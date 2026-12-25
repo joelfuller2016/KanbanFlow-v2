@@ -307,6 +307,7 @@ public static class TeamMapFeed
         if (run)
         {
             var members = Rows(trace, "members", 50).ToLookup(m => Number(m, "taskId"));
+            var reports = new Dictionary<int, string>();
             foreach (var (id, card) in cards)
             {
                 var observation = Get(card, "observation");
@@ -314,9 +315,22 @@ public static class TeamMapFeed
                 if (task == null || members[id].Skip(1).Any()) continue;
                 var member = members[id].FirstOrDefault();
                 var worker = attempt != null ? Get(observation, "worker") : default;
-                var pc = Label(worker, "pc");
+                var report = Label(worker, "pc");
                 var at = Time(worker, "at");
-                if (pc == null || at == null || at > now) { worker = default; pc = null; at = null; }
+                // A label identifies the reporter, not a physical PC. Fleet resolves
+                // the private plan/device binding and supplies its station separately.
+                if (report == null || at == null || at > now || Hex(worker, "pairing", 16) == null ||
+                    Number(worker, "attemptId") != attempt)
+                {
+                    worker = default;
+                    at = null;
+                }
+                // An unlinked worker may have a recent turn. Never credit that work
+                // to an absent, duplicate, or stale machine, or to a same-named VM.
+                var station = Label(worker, "station");
+                var pc = empty.Machines.FirstOrDefault(m => !m.IsVm && m.SampleAt != null &&
+                    string.Equals(m.Name, station, StringComparison.OrdinalIgnoreCase))?.Name;
+                if (pc != null && report != null) reports.Add(id, report);
                 var stage = JournalStage(worker);
                 var state = JournalState(worker);
                 var implementer = Label(member, "worker");
@@ -330,7 +344,7 @@ public static class TeamMapFeed
                     _ => null
                 };
                 var observed = Label(worker, "modelId");
-                bool recent = status == "running" && (state is "working" or "running") && Fresh(at, now, 30);
+                bool recent = status == "running" && (state is "working" or "running") && at > now.AddSeconds(-30);
                 tickets[id] = new(id, task, implementer, reviewer, pc,
                     stage, state, at, recent, attempt == null ? null : Hex(observation, "checkedRef", 12))
                 {
@@ -341,7 +355,10 @@ public static class TeamMapFeed
             {
                 foreach (var row in Rows(trace, "events", 200))
                 {
-                    if (JournalEvent(row, tickets, now) is { } e) events.TryAdd(e.Id, e);
+                    if (JournalEvent(row, tickets, now) is not { } e) continue;
+                    var pc = e.TaskId is int id && reports.TryGetValue(id, out var report) &&
+                        string.Equals(report, e.Pc, StringComparison.OrdinalIgnoreCase) ? tickets[id].Pc : null;
+                    events.TryAdd(e.Id, e with { Pc = pc });
                 }
             }
         }
