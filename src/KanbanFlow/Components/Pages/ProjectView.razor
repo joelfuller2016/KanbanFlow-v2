@@ -462,7 +462,7 @@ else
                                     {
                                         <div class="d-flex flex-column gap-2" data-testid="ai-active-work-panel">
                                             <div class="d-flex flex-wrap gap-2 small">
-                                                <span class="badge text-bg-light border text-dark">@aiActiveWork.Totals.WorkerCount workers</span>
+                                                <span class="badge text-bg-light border text-dark">@aiActiveWork.Totals.WorkerCount assignee / claimant groups</span>
                                                 <span class="badge board-card-claimed-active">@aiActiveWork.Totals.ActiveClaimCount active claims</span>
                                                 <span class="badge text-bg-light border text-dark">@aiActiveWork.Totals.InProgressCount in progress</span>
                                                 @if (aiActiveWork.Totals.UnclaimedInProgressCount > 0)
@@ -831,7 +831,7 @@ else
                against persisted order" (KanbanBoard.razor:13) — and OnCardMoved below is that host
                resolution: its third argument is the next RENDERED card's identity, so a drag under an
                active filter still lands where the user aimed it in the PERSISTED column. *@
-            <KanbanBoard TItem="TaskItem" TStatus="WorkStatus"
+            <KanbanBoard @key="boardMembership" TItem="TaskItem" TStatus="WorkStatus"
                          Items="filteredTasks"
                          StatusOf="t => t.Status"
                          IdOf="t => t.Id"
@@ -1169,6 +1169,9 @@ else
     // it, and none of them are filtered by the board's filter bar.
     private TaskFilterState filter = TaskFilterState.Empty;
     private List<TaskItem> filteredTasks = [];
+    // Details can mutate a card in place before its callback. Keep a value snapshot,
+    // independent of the mutable task instances, to invalidate stale column DOM.
+    private HashSet<(int Id, WorkStatus Status)> boardMembership = [];
     private List<FeatureFilterOption> featureFilterOptions = [];
     private List<string> assigneeFilterOptions = [];
     private List<string> workerFilterOptions = [];
@@ -1379,20 +1382,8 @@ else
 
     private async Task OnTaskUpdated()
     {
-        var selectedTaskId = selectedTask?.Id;
         detailPanelAddSubtaskParentId = null;
         await LoadProject();
-
-        if (selectedTaskId is int taskId)
-        {
-            selectedTask = allTasks.FirstOrDefault(t => t.Id == taskId);
-        }
-        if (aiPanelOpen && !aiLoading)
-        {
-            if (aiPanelTitle == "Next Tasks") await ShowNextTasksAsync();
-            else if (aiPanelTitle == "Active Work") await ShowActiveWorkAsync();
-            else if (aiPanelTitle == "Project Context") await ShowProjectContextAsync();
-        }
     }
 
     private async Task OnTaskDeleted(int taskId)
@@ -1968,7 +1959,24 @@ else
 
             InitializeOutlineExpansion();
 
+            // Only remount when cards actually move, appear or disappear. A fresh
+            // section also refreshes its aria-labelledby heading and count badge.
+            var membership = allTasks.Select(t => (t.Id, t.Status)).ToHashSet();
+            if (!boardMembership.SetEquals(membership))
+            {
+                boardMembership = membership;
+                if (sortablesInitialized) outlineSortablesRefreshPending = true;
+            }
             loadError = null;
+
+            // Detail saves, closes, toggles and drag/drop converge here. A newer
+            // read cancels an earlier in-flight AI query too, even if still loading.
+            if (aiPanelOpen)
+            {
+                if (aiPanelTitle == "Next Tasks") await ShowNextTasksAsync();
+                else if (aiPanelTitle == "Active Work") await ShowActiveWorkAsync();
+                else if (aiPanelTitle == "Project Context") await ShowProjectContextAsync();
+            }
         }
         catch (OperationCanceledException)
         {

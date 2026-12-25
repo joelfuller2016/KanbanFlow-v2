@@ -297,6 +297,66 @@ public sealed class ProjectOutlineCancellationTests
     }
 
     [Fact]
+    public async Task DetailSaveAndDrag_RefreshColumnHeadingsAndOpenWorkPanel()
+    {
+        using var factory = new SqliteTestFactory();
+        using var db = factory.CreateDbContext();
+        var project = new Project { Name = "Live board" };
+        var task = new TaskItem
+        {
+            Name = "Check the build", Feature = new Feature { Name = "Board", Project = project },
+            Status = WorkStatus.InProgress, Assignee = "bot", ClaimedBy = "bot", ClaimedAt = DateTime.UtcNow
+        };
+        db.Tasks.Add(task);
+        await db.SaveChangesAsync();
+        await using var services = CreateProjectViewServices(factory, factory);
+        await using var renderer = new ProjectViewRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var output = renderer.BeginRenderingComponent(typeof(ProjectView),
+                ParameterView.FromDictionary(new Dictionary<string, object?> { [nameof(ProjectView.Id)] = project.Id }));
+            await output.QuiescenceTask;
+            var view = Assert.IsType<ProjectView>(renderer.View);
+            void CheckCount(WorkStatus status, int count)
+            {
+                var html = output.ToHtmlString();
+                var heading = $"board-column-{status}-heading";
+                Assert.Contains($"aria-labelledby=\"{heading}\"", html);
+                var start = html.IndexOf($"id=\"{heading}\"", StringComparison.Ordinal);
+                Assert.True(start >= 0);
+                var end = html.IndexOf("</h3>", start, StringComparison.Ordinal);
+                Assert.Contains($">{count}<span", html[start..end]);
+            }
+
+            await Assert.IsAssignableFrom<Task>(InvokeMethod(view, "ShowActiveWorkAsync"));
+            CheckCount(WorkStatus.InProgress, 1);
+            Assert.Equal(1, GetField<ActiveWorkSnapshot>(view, "aiActiveWork").Totals.ActiveClaimCount);
+
+            // Match a detail save: both the persisted task and its bound instance change
+            // before the parent receives the event. A queue read can already be in flight.
+            task.Status = WorkStatus.Review;
+            task.ClaimedBy = null;
+            task.ClaimedAt = null;
+            await db.SaveChangesAsync();
+            Assert.Single(GetField<List<TaskItem>>(view, "filteredTasks")).Status = WorkStatus.Review;
+            SetField(view, "aiLoading", true);
+            await EventCallback.Factory.Create(view, () =>
+                Assert.IsAssignableFrom<Task>(InvokeMethod(view, "OnTaskUpdated"))).InvokeAsync();
+            CheckCount(WorkStatus.InProgress, 0);
+            CheckCount(WorkStatus.Review, 1);
+            Assert.Equal(0, GetField<ActiveWorkSnapshot>(view, "aiActiveWork").Totals.ActiveClaimCount);
+            Assert.False(GetField<bool>(view, "aiLoading"));
+
+            await view.OnCardMoved(task.Id, nameof(WorkStatus.Todo), 0);
+            Assert.Null(GetField<string?>(view, "moveError"));
+            CheckCount(WorkStatus.Review, 0);
+            CheckCount(WorkStatus.Todo, 1);
+            var worker = Assert.Single(GetField<ActiveWorkSnapshot>(view, "aiActiveWork").Workers);
+            Assert.Equal(nameof(WorkStatus.Todo), Assert.Single(worker.AssignedTasks).Status);
+        });
+    }
+
+    [Fact]
     public async Task QuickLinkSystem_RefusedLink_ShowsAnInlineError_AndKeepsTheProjectPage()
     {
         using var sqlFactory = new SqliteTestFactory();
