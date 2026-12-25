@@ -26,14 +26,15 @@ public sealed class StationProbeTests
             cards = new[] { new { id = 81, observation = new
             {
                 gsdTaskId = "T1",
-                worker = new { pc = "ReviewerPC", modelId, stage = "review", state, at }
+                worker = new { pc = "ReviewerHost", station = "ReviewerPC", pairing = "0123456789abcdef",
+                    attemptId = 2, modelId, stage = "review", state, at }
             } } },
             telemetry = new
             {
                 status, attempt = 2, heartbeat = at, events = Array.Empty<object>(),
                 members = new[] { new { taskId = 81, worker = "codex", reviewer = "opus", pc = "WorkerPC" } }
             }
-        }), null, Now);
+        }), JsonSerializer.Serialize(new { generated = Now, pcs = new[] { new { name = "ReviewerPC", reachable = true } } }), Now);
         var ticket = feed.Tickets[81];
         Assert.Equal("codex", ticket.Worker);
         Assert.Equal("opus", ticket.Reviewer);

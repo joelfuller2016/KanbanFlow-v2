@@ -28,7 +28,8 @@ public sealed class TeamMapTests
          "gsd":{"id":"aaaaaaaa-bbb","status":"fresh","runStatus":"running","at":1767268796000},
          "cards":[
            {"id":301,"name":"GSD-31 Sample","owner":"Worker","status":"InProgress","claim":"active",
-            "observation":{"gsdTaskId":"T1","worker":{"pc":"Birch","modelId":"codex","stage":"implement",
+            "observation":{"gsdTaskId":"T1","worker":{"pc":"Birch","station":"Birch","attemptId":7,
+                "pairing":"0123456789abcdef","modelId":"codex","stage":"implement",
                 "state":"running","at":1767268785000}}},
            {"id":302,"name":"GSD-32 Other","owner":"Cedar","claimedBy":"Cedar","status":"Todo",
             "claim":"active","observation":{"gsdTaskId":"T2"}}],
@@ -68,6 +69,42 @@ public sealed class TeamMapTests
         Assert.Equal("opus", data.Tickets[302].Reviewer);
         Assert.Null(data.Tickets[302].Pc);
         Assert.False(data.Tickets[302].Recent);
+    }
+
+    [Fact]
+    public void UseFleetBindingInsteadOfMatchingTheWorkersDisplayName()
+    {
+        var feed = Feed();
+        var worker = feed["cards"]![0]!["observation"]!["worker"]!;
+        worker["station"] = "cedar";
+        var current = Parse(feed);
+        Assert.Equal("Cedar", current.Tickets[301].Pc);
+        Assert.True(current.Tickets[301].Recent);
+        Assert.Equal("Cedar", Assert.Single(current.Events, e => e.Kind == "seat").Pc);
+        Assert.DoesNotContain("0123456789abcdef", JsonSerializer.Serialize(current));
+    }
+
+    [Theory]
+    [InlineData("pairing")]
+    [InlineData("attempt")]
+    [InlineData("unlinked")]
+    [InlineData("duplicate")]
+    [InlineData("missing")]
+    public void UnconfirmedStationCannotReceiveAPhysicalMachineTurn(string reason)
+    {
+        var feed = Feed();
+        var worker = feed["cards"]![0]!["observation"]!["worker"]!;
+        if (reason == "pairing") worker["pairing"] = null;
+        if (reason == "attempt") worker["attemptId"] = 6;
+        if (reason == "unlinked") worker["station"] = null;
+        if (reason == "missing") worker["station"] = "Other";
+        var current = Parse(feed, reason == "duplicate" ? Inventory.Replace("Cedar", "Birch") : Inventory);
+        Assert.Null(current.Tickets[301].Pc);
+        Assert.Equal(reason is not ("pairing" or "attempt"), current.Tickets[301].Recent);
+        var previous = current with { At = Now.AddSeconds(-5), Events = [] };
+        var pulse = TeamMapState.Next(previous, current);
+        Assert.Contains(301, pulse.Flashes);
+        Assert.Empty(pulse.MachineFlashes);
     }
 
     [Fact]
