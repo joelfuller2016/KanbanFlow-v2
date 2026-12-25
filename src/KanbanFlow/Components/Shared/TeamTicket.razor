@@ -45,7 +45,8 @@
         @if (!Compact)
         {
             var check = events.FirstOrDefault(e => e.Kind == "check" && e.Receipt is not null && e.ExitCode.HasValue && e.Revision is not null);
-            var observed = events.FirstOrDefault(e => e.Kind == "seat" && e.Model is not null);
+            var recordedModel = ticket?.TurnAt != null ? ticket.ObservedModel :
+                events.FirstOrDefault(e => e.Kind == "seat")?.Model;
             <dl class="tm-grid">
                 <div><dt>Assigned to</dt><dd>@(Item.Assignee ?? "Unassigned")</dd></div>
                 <div><dt>Claim holder</dt><dd>@(Item.ClaimedBy ?? "Unclaimed")</dd></div>
@@ -67,9 +68,9 @@
                         <div><dt>Turn recorded</dt><dd>@Stamp(turn)</dd></div>
                     }
                 }
-                @if (observed is not null)
+                @if (recordedModel is not null)
                 {
-                    <div><dt>Last recorded model</dt><dd>@observed.Model</dd></div>
+                    <div><dt>Last recorded model</dt><dd>@recordedModel</dd></div>
                 }
                 @if (check is not null)
                 {
@@ -95,7 +96,7 @@
         (connected, ticket) switch
         {
             (false, _) => ("quiet", "Activity unknown"),
-            (_, { State: "failed" or "interrupted" or "expired" or "blocked" } stopped) => ("error", $"Last turn {stopped.State}"),
+            (_, { } stopped) when StationLogic.Failed(stopped) => ("error", $"Last turn {stopped.State}"),
             (_, { Recent: true, Pc: not null, TurnAt: not null }) => ("recent", "Recent turn"),
             (_, { State: "running" or "working", Pc: not null }) => ("late", "No recent turn"),
             (_, { Pc: not null }) => ("quiet", "Last observed"),

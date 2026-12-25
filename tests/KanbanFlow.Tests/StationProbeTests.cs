@@ -8,6 +8,44 @@ public sealed class StationProbeTests
     private static readonly DateTimeOffset Now = new(2026, 1, 15, 12, 0, 0, TimeSpan.Zero);
     private static TeamSnapshot Read(object data) => TeamMapFeed.Parse(51, null, JsonSerializer.Serialize(data), Now);
 
+    [Theory]
+    [InlineData("running", "opus", "opus")]
+    [InlineData("stopped", "opus", "opus")]
+    [InlineData("stopped", "codex", null)]
+    [InlineData("running", "PRIVATE_PROFILE", null)]
+    [InlineData("running", "sk-PRIVATE", null)]
+    [InlineData("running", null, null)]
+    public void ReviewerTurnKeepsItsOwnReportedModelAndStopState(string state, string? modelId, string? expected)
+    {
+        var at = Now.ToUnixTimeMilliseconds();
+        var status = state == "stopped" ? "blocked" : "running";
+        var feed = TeamMapFeed.Parse(51, JsonSerializer.Serialize(new
+        {
+            schemaVersion = 1, projectId = 51, now = at, boardOk = true, boardAt = at,
+            gsd = new { id = "aaaaaaaa-bbb", status = "fresh", at, runStatus = status },
+            cards = new[] { new { id = 81, observation = new
+            {
+                gsdTaskId = "T1",
+                worker = new { pc = "ReviewerPC", modelId, stage = "review", state, at }
+            } } },
+            telemetry = new
+            {
+                status, attempt = 2, heartbeat = at, events = Array.Empty<object>(),
+                members = new[] { new { taskId = 81, worker = "codex", reviewer = "opus", pc = "WorkerPC" } }
+            }
+        }), null, Now);
+        var ticket = feed.Tickets[81];
+        Assert.Equal("codex", ticket.Worker);
+        Assert.Equal("opus", ticket.Reviewer);
+        Assert.Equal("ReviewerPC", ticket.Pc);
+        Assert.Equal("review", ticket.Stage);
+        Assert.Equal(expected, ticket.ObservedModel);
+        Assert.Equal(state, ticket.State);
+        Assert.Equal(state == "stopped", StationLogic.Failed(ticket));
+        Assert.Equal(state == "running", ticket.Recent);
+        Assert.DoesNotContain("PRIVATE", JsonSerializer.Serialize(feed));
+    }
+
     private const string Inventory = """
         {
           "generated":"2026-01-15T11:59:59.0000000+00:00",

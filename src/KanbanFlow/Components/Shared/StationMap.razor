@@ -78,7 +78,7 @@
                             {
                                 <div class="loads">
                                     <span>@(capacity.HasValue ? $"{reserve} / {capacity} planned" : estimate.HasValue ? $"Est. {estimate} bot slots" : "Slots unset")</span>
-                                    <span>@running GSD active</span>
+                                    <span title="Running GSD turns observed in the last 30 seconds">@running GSD · 30s</span>
                                 </div>
                                 <div class="meter" aria-hidden="true">
                                     @for (var i = 0; i < Math.Max(1, Math.Max(reserve, capacity ?? estimate ?? 0)); i++)
@@ -99,11 +99,13 @@
                                 var planned = Same(Reservation(t.Id), m.Key);
                                 var info = observed ? Turn(t.Id) : null;
                                 var light = Failed(info) ? "red" : info?.Recent == true ? "green" : "yellow";
-                                var state = Failed(info) ? info!.State : info?.Recent == true ? "Working" : observed ? "Last seen" : "Planned";
+                                var state = Failed(info) ? info!.State : info?.Recent == true ? "Recent turn" : observed ? "Last seen" : "Planned";
+                                var seat = observed ? string.Join(" · ", new[] { info?.Stage, info?.ObservedModel, When(info?.TurnAt) }.Where(v => !string.IsNullOrWhiteSpace(v)))
+                                    : t.Assignee ?? "Unassigned";
                                 <div class="stem" @key="t.Id">
                                     <button type="button" class="child link @(Team?.Flashes.Contains(t.Id) == true ? "event" : "")" data-testid="station-task-@t.Id" @onclick="() => OnOpenTask.InvokeAsync(t.Id)">
                                         <i class="signal @light blink"></i>
-                                        <span><b>#@t.Id · @t.Name</b><small>@state · @(info?.Worker ?? t.Assignee ?? "Unassigned") @(observed ? "· " + When(info?.TurnAt) : "")</small></span>
+                                        <span><b>#@t.Id · @t.Name</b><small>@state · @seat</small></span>
                                     </button>
                                     @if (planned)
                                     { <button class="release" type="button" disabled="@Frozen" title="Release planning slot" aria-label="@($"Release placement for {t.Id}")" @onclick="() => Place(m, t.Id, true)">×</button> }
@@ -146,6 +148,7 @@
             {
                 <aside class="inspector" aria-label="Machine controls">
                     <div class="bar"><strong>@Display(selected)</strong><button type="button" class="gear" aria-label="Close machine controls" disabled="@(pending != null || writing)" @onclick="() => Inspect(null)">×</button></div>
+                    @if (message != null) { <div class="notice @(failed ? "error" : "")" role="status">@message</div> }
                     @if (chosen is { } m)
                     {
                         var cfg = Config(m);
@@ -169,7 +172,7 @@
                         <div class="rule"><b>Bot slots</b><span>Live estimate · @(estimate?.ToString() ?? "—")</span></div>
                         <small>Saved estimate · @(cfg.Recommendation?.ToString() ?? "—") @When(cfg.CheckedAt)</small>
                         <div class="inputs">
-                            <select aria-label="Slot mode" @bind="manual" disabled="@Frozen"><option value="False">Use estimate</option><option value="True">Manual limit</option></select>
+                            <select aria-label="Slot mode" @bind="SlotMode" disabled="@Frozen"><option value="estimate">Use estimate</option><option value="manual">Manual limit</option></select>
                             @if (manual)
                             { <input type="number" aria-label="Manual slots" min="0" max="32" step="1" @bind="limit" disabled="@Frozen"/> }
                         </div>
@@ -196,7 +199,7 @@
                 </aside>
             }
         </div>
-        @if (message != null) { <div class="notice @(failed ? "error" : "")" role="status">@message</div> }
+        @if (selected == null && message != null) { <div class="notice @(failed ? "error" : "")" role="status">@message</div> }
         @if (type != "PCs" && Feed?.VmReadFailed == true)
         { <div class="vm-warning">VM inventory incomplete. Check the Azure connection and discovery filters in Fleet.</div> }
         @foreach (var kv in missing)

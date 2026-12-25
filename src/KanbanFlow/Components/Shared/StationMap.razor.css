@@ -61,7 +61,7 @@
 .tail button:hover,.console .trace-link:hover{ text-decoration:underline }
 .tail span{ font-size:14px; margin-right:3px }
 .tail .setup,.console .trace-link,.foot a { color:#93ddff; font-weight:610; text-decoration:none }
-.branches { max-height:290px; overflow:auto; scrollbar-width:thin; scrollbar-color:#4b6580 transparent }
+.branches { max-height:314px; overflow:auto; scrollbar-width:thin; scrollbar-color:#4b6580 transparent }
 .stem { position:relative; padding:6px 1px 0 24px; margin-left:21px; gap:3px }
 .stem::before,.stem::after{ content:""; position:absolute; left:0; top:0; width:1.5px; height:100%; background:#456380 }
 .stem::after { height:1.5px; width:24px; top:calc(50% + 3px) }
@@ -95,6 +95,7 @@
 .console .trace-link { font-size:12px; padding:7px 0 }
 .notice { padding:9px 12px; border:1px solid #377669; color:#acfee0; background:#123c3a; border-radius:7px; margin-top:9px; font-size:12.5px }
 .console .error { color:#ffc1c0; background:#4b2936; border-color:#794b53 }
+.inspector .notice { margin:0 0 8px }
 @media (prefers-reduced-motion:no-preference) {
     .blink,.power { animation:beacon 2.3s ease-in-out infinite }
     .blink.yellow { animation-duration:3.3s }

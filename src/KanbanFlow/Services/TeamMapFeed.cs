@@ -30,7 +30,10 @@ public sealed record TeamEvent(
 public sealed record TeamTicketInfo(
     int TaskId, string? GsdTask = null, string? Worker = null, string? Reviewer = null, string? Pc = null,
     string? Stage = null, string? State = null, DateTimeOffset? TurnAt = null, bool Recent = false,
-    string? Revision = null);
+    string? Revision = null)
+{
+    public string? ObservedModel { get; init; }
+}
 public sealed record TeamSnapshot(
     int ProjectId, DateTimeOffset At, bool BoardOk, bool RunOk, string? PlanId, string? RunStatus,
     int? Attempt, IReadOnlyDictionary<int, TeamTicketInfo> Tickets, IReadOnlyList<TeamMachine> Machines,
@@ -314,10 +317,25 @@ public static class TeamMapFeed
                 var pc = Label(worker, "pc");
                 var at = Time(worker, "at");
                 if (pc == null || at == null || at > now) { worker = default; pc = null; at = null; }
+                var stage = JournalStage(worker);
                 var state = JournalState(worker);
+                var implementer = Label(member, "worker");
+                var reviewer = Label(member, "reviewer");
+                // The latest turn may belong to a reviewer on a different PC. Only show
+                // the reported profile when it matches the approved route for this stage.
+                var expected = stage switch
+                {
+                    "review" => reviewer,
+                    "propose" or "research" or "implement" => implementer,
+                    _ => null
+                };
+                var observed = Label(worker, "modelId");
                 bool recent = status == "running" && (state is "working" or "running") && Fresh(at, now, 30);
-                tickets[id] = new(id, task, Label(member, "worker"), Label(member, "reviewer"), pc,
-                    JournalStage(worker), state, at, recent, attempt == null ? null : Hex(observation, "checkedRef", 12));
+                tickets[id] = new(id, task, implementer, reviewer, pc,
+                    stage, state, at, recent, attempt == null ? null : Hex(observation, "checkedRef", 12))
+                {
+                    ObservedModel = observed == expected ? observed : null
+                };
             }
             if (attempt != null)
             {
@@ -379,7 +397,7 @@ public static class TeamMapFeed
         var state = Text(row, "state");
         return state is "draft" or "ready" or "running" or "stale" or "paused" or "interrupted" or "blocked" or
             "complete" or "assigned" or "queued" or "working" or "returned" or "failed" or "sent" or "expected-failure" or
-            "passed" or "expired" or "cancelled" or "unverified" ? state : null;
+            "passed" or "expired" or "cancelled" or "stopped" or "unverified" ? state : null;
     }
 
     private static TeamEvent? JournalEvent(JsonElement row, Dictionary<int, TeamTicketInfo> tickets, DateTimeOffset now)

@@ -78,6 +78,7 @@ public sealed class StationMapTests
     [InlineData("running", true, "green")]
     [InlineData("running", false, "yellow")]
     [InlineData("failed", false, "red")]
+    [InlineData("stopped", false, "red")]
     public async Task TaskLightReflectsItsOwnTurn(string state, bool recent, string color)
     {
         var turn = new TeamTicketInfo(81, "T1", "codex", "opus", "Dell", "implement",
@@ -86,6 +87,18 @@ public sealed class StationMapTests
         var child = Assert.Single(doc.QuerySelectorAll("[data-testid='station-task-81']"));
         Assert.NotNull(child.QuerySelector(".signal." + color));
         if (!recent) Assert.Null(child.QuerySelector(".signal.green"));
+    }
+
+    [Fact]
+    public async Task ReviewSubnodeUsesOnlyTheObservedModel()
+    {
+        var turn = new TeamTicketInfo(81, "T1", "codex", "planned-reviewer", "Dell", "review",
+            "running", Now, true) { ObservedModel = "opus" };
+        var doc = await Render(Frame([Dell], turn), [Card(81)]);
+        var child = Assert.Single(doc.QuerySelectorAll("[data-testid='station-task-81']"));
+        Assert.Contains("Recent turn · review · opus", child.TextContent);
+        Assert.DoesNotContain("codex", child.TextContent);
+        Assert.DoesNotContain("planned-reviewer", child.TextContent);
     }
 
     [Fact]

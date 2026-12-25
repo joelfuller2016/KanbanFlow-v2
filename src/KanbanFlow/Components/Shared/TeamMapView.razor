@@ -15,7 +15,7 @@
         <div class="tm-right">
             @if (projectFeed)
             {
-                <span class="tm-source"><i class="led @(feed?.RunOk == true ? "mint" : "amber")"></i>
+                <span class="tm-source"><i class="led @(feed is { RunOk: true, RunStatus: "running" or "complete" } ? "mint" : "amber")"></i>
                     @(feed == null ? "Connecting…" : !feed.RunOk ? "GSD unavailable" : $"GSD · {feed.RunStatus}")</span>
                 <a href="https://toriesdesktop-1.tail85d2f2.ts.net:8445/#gsd" target="_blank" rel="noopener noreferrer">Fleet ↗</a>
             }

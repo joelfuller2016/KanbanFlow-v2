@@ -37,6 +37,12 @@ public partial class StationMap : IDisposable
     private string? selected, message;
     private string alias = "";
     private bool manual, writing, failed;
+    // HTML select values are strings. A boolean binder expects checkbox events.
+    private string SlotMode
+    {
+        get => manual ? "manual" : "estimate";
+        set => manual = value == "manual";
+    }
     private int? limit;
     private int editedVersion, ticket;
     private string? ticketFrom;
