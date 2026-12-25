@@ -177,9 +177,9 @@ public sealed partial class TaskService
             var hierarchy = await LoadReadinessHierarchyAsync(db, projectId, ct);
             CheckDispatch(TaskReadinessEvaluator.Evaluate(task, task.Feature.Project.ReadinessPolicy, hierarchy,
                 task.AcceptanceCriteria, task.Comments).IsReady, "The ticket no longer meets readiness checks.");
-        }
-        if (!releasing)
-        {
+
+            // Station edits do not change the task timestamp. Recheck them under
+            // this writer lock even if the coordinator just verified the claim.
             var sqlite = (SqliteTransaction)tx.GetDbTransaction();
             var plan = projectId == 51 ? StationStore.ReadForDispatch(sqlite) : StationPlan.Empty;
             station = ResolveStation(plan, request.Machine);
@@ -192,7 +192,7 @@ public sealed partial class TaskService
             placementRevision = plan.Revision(taskId);
             CheckStationCapacity(sqlite, taskId, plan, station);
             if (binding != null && operation == "claim") return Result(false, true, false);
-            actor = $"GSD/{station}/{identity}";
+            if (binding == null) actor = $"GSD/{station}/{identity}";
         }
 
         var before = TaskActivitySnapshot(task);
