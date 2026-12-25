@@ -108,6 +108,40 @@ public sealed class TeamMapTests
     }
 
     [Fact]
+    public void InterruptedAttemptRetainsBoundHistoryWithoutReportingActivity()
+    {
+        var feed = Feed();
+        feed["gsd"]!["runStatus"] = "blocked";
+        feed["telemetry"]!["status"] = "interrupted";
+        feed["cards"]![0]!["observation"]!["worker"]!["state"] = "stopped";
+        var current = Parse(feed);
+        Assert.Equal("blocked", current.RunStatus);
+        Assert.Equal("stopped", current.Tickets[301].State);
+        Assert.Equal("Birch", current.Tickets[301].Pc);
+        Assert.False(current.Tickets[301].Recent);
+        var previous = current with { At = Now.AddSeconds(-5), Events = [] };
+        Assert.Empty(TeamMapState.Next(previous, current).MachineFlashes);
+        feed["gsd"]!["runStatus"] = "running";
+        Assert.Empty(Parse(feed).Tickets);
+    }
+
+    [Fact]
+    public void RecentTurnIsIndependentOfInventoryAndExpiresAtThirtySeconds()
+    {
+        var feed = Feed();
+        var vmOnly = Inventory.Replace("\"pcs\"", "\"vms\"");
+        Assert.Null(Parse(feed, vmOnly).Tickets[301].Pc);
+        Assert.Null(Parse(feed, Inventory.Replace("11:59:59", "10:59:59")).Tickets[301].Pc);
+        var worker = feed["cards"]![0]!["observation"]!["worker"]!;
+        worker["at"] = Now.AddSeconds(-30).ToUnixTimeMilliseconds();
+        Assert.False(Parse(feed).Tickets[301].Recent);
+        worker["at"] = Now.AddMilliseconds(-29999).ToUnixTimeMilliseconds();
+        Assert.True(Parse(feed).Tickets[301].Recent);
+        worker["at"] = Now.AddMilliseconds(1).ToUnixTimeMilliseconds();
+        Assert.Null(Parse(feed).Tickets[301].Pc);
+    }
+
+    [Fact]
     public void RetainsMessageEndpointsAndExecutionReceiptsButNoFreeText()
     {
         var feed = Feed();
