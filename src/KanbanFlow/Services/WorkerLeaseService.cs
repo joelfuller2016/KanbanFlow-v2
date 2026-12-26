@@ -158,13 +158,42 @@ public sealed class WorkerLeaseService(
     private async Task<bool> RecoverAsync(int taskId, DateTime now, CancellationToken ct)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
+        // BEGIN IMMEDIATE before the re-read so a concurrent release and new claim cannot
+        // land between the expiry check and the recovery write.
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
         var task = await db.Tasks.FirstOrDefaultAsync(t => t.Id == taskId, ct);
-        if (task is null || task.LeaseExpiresAt is null || task.LeaseExpiresAt >= now || string.IsNullOrWhiteSpace(task.ClaimedBy))
+        if (task is null
+            || task.LeaseExpiresAt is null
+            || task.LeaseExpiresAt >= now
+            || string.IsNullOrWhiteSpace(task.ClaimedBy))
+        {
+            await tx.RollbackAsync(ct);
             return false;
+        }
 
         var holder = task.ClaimedBy;
+        var expiredAt = task.LeaseExpiresAt.Value;
+        var claimedAt = task.ClaimedAt;
         var logs = task.LastWorkerLog;
         var retries = task.StallRetryCount + 1;
+
+        // Re-read the persisted row under the write lock and recover only while the same
+        // expired lease and holder are still present.
+        var current = await db.Tasks.AsNoTracking()
+            .Where(t => t.Id == taskId)
+            .Select(t => new { t.ClaimedBy, t.ClaimedAt, t.LeaseExpiresAt })
+            .FirstOrDefaultAsync(ct);
+        if (current is null
+            || current.LeaseExpiresAt is null
+            || current.LeaseExpiresAt >= now
+            || current.LeaseExpiresAt != expiredAt
+            || current.ClaimedAt != claimedAt
+            || !string.Equals(current.ClaimedBy, holder, StringComparison.Ordinal))
+        {
+            await tx.RollbackAsync(ct);
+            return false;
+        }
+
         task.StallRetryCount = retries;
         task.LeaseExpiresAt = null;
         task.ClaimedBy = null;
@@ -182,6 +211,7 @@ public sealed class WorkerLeaseService(
         }
 
         await db.SaveChangesWithAuditAsync("lease-sweeper", ct);
+        await tx.CommitAsync(ct);
 
         if (retries > options.MaxStallRetries)
         {

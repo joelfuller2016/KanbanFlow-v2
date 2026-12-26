@@ -181,6 +181,35 @@ public sealed class GitHubReadCache(
         }
     }
 
+    internal const int PullsPerPage = 50;
+    internal const int ChecksPerPage = 50;
+    internal const int FilesPerPage = 100;
+    internal const int MaxPullPages = 20;
+    internal const int MaxCheckPages = 20;
+    internal const int MaxFilePages = 30;
+    internal const string PaginationCapError = "GitHub pagination exceeded the safety cap.";
+
+    private async Task<(IReadOnlyList<T> Items, bool Truncated)> FetchPagesAsync<T>(
+        string firstPageUrl,
+        int perPage,
+        int maxPages,
+        Func<string, IReadOnlyList<T>> parse,
+        CancellationToken ct)
+    {
+        var all = new List<T>();
+        for (var page = 1; page <= maxPages; page++)
+        {
+            var url = page == 1 ? firstPageUrl : firstPageUrl + "&page=" + page;
+            var json = await client.GetAsync(url, ct).ConfigureAwait(false);
+            var items = parse(json);
+            all.AddRange(items);
+            if (items.Count < perPage)
+                return (all, false);
+        }
+
+        return (all, true);
+    }
+
     private bool TryFresh(string key, DateTimeOffset now, out GitHubReadSnapshot snapshot)
     {
         if (cache.TryGetValue(key, out var existing) && existing.ExpiresAt > now)
@@ -198,24 +227,26 @@ public sealed class GitHubReadCache(
         var parts = key.Split('/');
         var owner = parts[0];
         var repo = parts[1];
-        var pullsJson = await client.GetAsync(
-            $"https://api.github.com/repos/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(repo)}/pulls?state=open&per_page=50",
-            ct).ConfigureAwait(false);
+        var pullsPage = await FetchPagesAsync(
+            $"https://api.github.com/repos/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(repo)}/pulls?state=open&per_page={PullsPerPage}",
+            PullsPerPage, MaxPullPages, ParsePulls, ct).ConfigureAwait(false);
 
-        var pulls = ParsePulls(pullsJson);
+        var pulls = pullsPage.Items;
         var checks = new List<GitHubCheckSummary>();
         var locks = new List<GitHubPathLock>();
-        string? partialError = null;
+        string? partialError = pullsPage.Truncated ? PaginationCapError : null;
         foreach (var pull in pulls)
         {
             if (!string.IsNullOrWhiteSpace(pull.HeadSha))
             {
                 try
                 {
-                    var checkJson = await client.GetAsync(
-                        $"https://api.github.com/repos/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(repo)}/commits/{Uri.EscapeDataString(pull.HeadSha)}/check-runs?per_page=50",
-                        ct).ConfigureAwait(false);
-                    checks.AddRange(ParseChecks(checkJson, pull.HeadSha));
+                    var checkPage = await FetchPagesAsync(
+                        $"https://api.github.com/repos/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(repo)}/commits/{Uri.EscapeDataString(pull.HeadSha)}/check-runs?per_page={ChecksPerPage}",
+                        ChecksPerPage, MaxCheckPages, json => ParseChecks(json, pull.HeadSha), ct).ConfigureAwait(false);
+                    checks.AddRange(checkPage.Items);
+                    if (checkPage.Truncated)
+                        partialError ??= PaginationCapError;
                 }
                 catch (Exception ex) when (ex is GitHubReadException or HttpRequestException or JsonException)
                 {
@@ -226,10 +257,12 @@ public sealed class GitHubReadCache(
 
             try
             {
-                var filesJson = await client.GetAsync(
-                    $"https://api.github.com/repos/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(repo)}/pulls/{pull.Number}/files?per_page=100",
-                    ct).ConfigureAwait(false);
-                locks.AddRange(ParseFiles(filesJson, pull));
+                var filesPage = await FetchPagesAsync(
+                    $"https://api.github.com/repos/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(repo)}/pulls/{pull.Number}/files?per_page={FilesPerPage}",
+                    FilesPerPage, MaxFilePages, json => ParseFiles(json, pull), ct).ConfigureAwait(false);
+                locks.AddRange(filesPage.Items);
+                if (filesPage.Truncated)
+                    partialError ??= PaginationCapError;
             }
             catch (Exception ex) when (ex is GitHubReadException or HttpRequestException or JsonException)
             {

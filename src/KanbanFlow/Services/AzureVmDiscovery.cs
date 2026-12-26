@@ -94,15 +94,7 @@ public sealed class AzureVmDiscovery(FleetWorkerOptions options, ILogger<AzureVm
         if (string.IsNullOrWhiteSpace(subscriptionId) || subscriptionId.IndexOfAny([' ', '"', '\'', ';', '&', '|']) >= 0)
             throw new InvalidOperationException("Azure subscription id is missing or invalid.");
 
-        var start = new ProcessStartInfo
-        {
-            FileName = OperatingSystem.IsWindows() ? "az.cmd" : "az",
-            ArgumentList = { "vm", "list", "-d", "--subscription", subscriptionId, "-o", "json" },
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true
-        };
+        var start = CreateAzStartInfo(subscriptionId, OperatingSystem.IsWindows());
 
         using var process = new Process { StartInfo = start };
         if (!process.Start())
@@ -127,6 +119,40 @@ public sealed class AzureVmDiscovery(FleetWorkerOptions options, ILogger<AzureVm
         if (process.ExitCode != 0)
             throw new InvalidOperationException(SanitizeCliError(stderr, process.ExitCode));
         return stdout;
+    }
+
+    /// <summary>
+    /// Builds the Azure CLI process start info. Windows cannot launch <c>az.cmd</c> with
+    /// <see cref="ProcessStartInfo.UseShellExecute"/> false, so that host runs
+    /// <c>cmd.exe /d /s /c</c> with a quoted command. The subscription id is already
+    /// rejected when it contains spaces or shell metacharacters.
+    /// </summary>
+    internal static ProcessStartInfo CreateAzStartInfo(string subscriptionId, bool windows)
+    {
+        var start = new ProcessStartInfo
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+
+        if (windows)
+        {
+            start.FileName = "cmd.exe";
+            start.Arguments = $"/d /s /c \"az vm list -d --subscription {subscriptionId} -o json\"";
+            return start;
+        }
+
+        start.FileName = "az";
+        start.ArgumentList.Add("vm");
+        start.ArgumentList.Add("list");
+        start.ArgumentList.Add("-d");
+        start.ArgumentList.Add("--subscription");
+        start.ArgumentList.Add(subscriptionId);
+        start.ArgumentList.Add("-o");
+        start.ArgumentList.Add("json");
+        return start;
     }
 
     private static string FriendlyWarning(Exception ex) => ex switch

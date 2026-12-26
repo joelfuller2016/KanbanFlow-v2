@@ -27,11 +27,11 @@ public static class TaskRanking
     /// Rank a project's open tasks into a recommended work order. The canonical order is:
     /// tasks claimed by another actor sink to the bottom, then Critical → Low priority, then
     /// in-progress ahead of everything else at the same priority, then ascending Id as a stable
-    /// tie-break. Tasks with any unfinished dependency are excluded.
+    /// tie-break. Tasks with any unfinished dependency or a worker block are excluded.
     /// </summary>
     /// <param name="openTasks">
-    /// Project tasks already filtered by the caller to <c>Status != Done</c>. Blocked tasks are
-    /// still expected here; this method drops them.
+    /// Project tasks already filtered by the caller to <c>Status != Done</c>. Blocked tasks,
+    /// including worker-blocked cards, are still expected here; this method drops them.
     /// </param>
     /// <param name="statusById">
     /// Status of EVERY task in the project (not just the open ones), used to decide whether a
@@ -97,7 +97,7 @@ public static class TaskRanking
             {
                 // A dependency is unfinished if its target is not yet Done, or is missing entirely
                 // (e.g. a cross-project or dangling edge) — either way the task is not ready.
-                var hasOpenBlocker = dependsOnByTask[task.Id].Any(dependsOnId =>
+                var hasOpenBlocker = task.WorkerBlocked || dependsOnByTask[task.Id].Any(dependsOnId =>
                     !statusById.TryGetValue(dependsOnId, out var status) || status != WorkStatus.Done);
                 // A STALE claim no longer de-prioritises the task (#429). Without this, one
                 // crashed agent parks a task at the bottom of every other actor's list forever —

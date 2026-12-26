@@ -32,6 +32,22 @@ public sealed class FleetWorkerTests
     }
 
     [Fact]
+    public void AzureCliLaunchUsesCmdOnWindowsAndAzOnUnix()
+    {
+        const string subscription = "0f9f9e58-df30-420b-b802-3bc0493508ac";
+        var windows = AzureVmDiscovery.CreateAzStartInfo(subscription, windows: true);
+        Assert.Equal("cmd.exe", windows.FileName);
+        Assert.Equal($"/d /s /c \"az vm list -d --subscription {subscription} -o json\"", windows.Arguments);
+        Assert.False(windows.UseShellExecute);
+        Assert.True(windows.RedirectStandardOutput);
+
+        var unix = AzureVmDiscovery.CreateAzStartInfo(subscription, windows: false);
+        Assert.Equal("az", unix.FileName);
+        Assert.Equal(["vm", "list", "-d", "--subscription", subscription, "-o", "json"], unix.ArgumentList);
+        Assert.False(unix.UseShellExecute);
+    }
+
+    [Fact]
     public void CapacityUsesLanesHeartbeatsAndNeverReportsZeroOverZeroWhenLanesExist()
     {
         var gaming = new TeamMachine("GamingPC", true)
@@ -227,6 +243,64 @@ public sealed class FleetWorkerTests
     }
 
     [Fact]
+    public async Task GitHubCacheFollowsPaginationForPullsChecksAndFiles()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-26T01:00:00Z"));
+        var client = new ScriptedGitHubClient();
+        var page1 = "[" + string.Join(",", Enumerable.Range(1, 50).Select(n => PullJson(n, n == 1 ? "abc123" : null))) + "]";
+        client.Enqueue("https://api.github.com/repos/brew/topia/pulls?state=open&per_page=50", page1);
+        client.Enqueue("https://api.github.com/repos/brew/topia/pulls?state=open&per_page=50&page=2",
+            $"[{PullJson(51, null)}]");
+        client.Enqueue("https://api.github.com/repos/brew/topia/commits/abc123/check-runs?per_page=50",
+            CheckRunsJson(Enumerable.Range(1, 50).Select(i => $"check-{i}")));
+        client.Enqueue("https://api.github.com/repos/brew/topia/commits/abc123/check-runs?per_page=50&page=2",
+            CheckRunsJson(["check-51"]));
+        client.Enqueue("https://api.github.com/repos/brew/topia/pulls/1/files?per_page=100",
+            FilesJson(Enumerable.Range(1, 100).Select(i => $"src/file-{i}.cs")));
+        client.Enqueue("https://api.github.com/repos/brew/topia/pulls/1/files?per_page=100&page=2",
+            FilesJson(["src/file-101.cs"]));
+        for (var number = 2; number <= 51; number++)
+            client.Enqueue($"https://api.github.com/repos/brew/topia/pulls/{number}/files?per_page=100", "[]");
+
+        var cache = new GitHubReadCache(client, new FleetWorkerOptions(), clock,
+            LoggerFactory.Create(_ => { }).CreateLogger<GitHubReadCache>());
+        var snapshot = await cache.GetSnapshotAsync("brew", "topia", default);
+
+        Assert.False(snapshot.Cache.Stale);
+        Assert.Equal(51, snapshot.Pulls.Count);
+        Assert.Equal(51, snapshot.Checks.Count);
+        Assert.Equal("check-51", snapshot.Checks[^1].Name);
+        Assert.Equal(101, snapshot.PathLocks.Count);
+        Assert.Contains(snapshot.PathLocks, p => p.Path == "src/file-101.cs");
+    }
+
+    [Fact]
+    public async Task GitHubCacheTreatsAPaginationCapHitAsIncomplete()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-26T01:00:00Z"));
+        var client = new ScriptedGitHubClient();
+        client.Enqueue("https://api.github.com/repos/brew/topia/pulls?state=open&per_page=50",
+            $"[{PullJson(7, "abc123")}]");
+        client.Enqueue("https://api.github.com/repos/brew/topia/commits/abc123/check-runs?per_page=50",
+            """{"check_runs":[{"name":"verify","status":"completed","conclusion":"success"}]}""");
+        for (var page = 1; page <= GitHubReadCache.MaxFilePages; page++)
+        {
+            var url = page == 1
+                ? "https://api.github.com/repos/brew/topia/pulls/7/files?per_page=100"
+                : $"https://api.github.com/repos/brew/topia/pulls/7/files?per_page=100&page={page}";
+            client.Enqueue(url, FilesJson(Enumerable.Range(1, 100).Select(i => $"src/p{page}-{i}.cs")));
+        }
+
+        var cache = new GitHubReadCache(client, new FleetWorkerOptions(), clock,
+            LoggerFactory.Create(_ => { }).CreateLogger<GitHubReadCache>());
+        var snapshot = await cache.GetSnapshotAsync("brew", "topia", default);
+
+        Assert.True(snapshot.Cache.Stale);
+        Assert.Equal(GitHubReadCache.PaginationCapError, snapshot.Cache.Error);
+        Assert.Equal(GitHubReadCache.MaxFilePages * GitHubReadCache.FilesPerPage, snapshot.PathLocks.Count);
+    }
+
+    [Fact]
     public async Task LeaseAcquireHeartbeatExpiryRetryAndBlockFollowTheTenMinuteContract()
     {
         using var factory = new SqliteFileTestFactory();
@@ -369,6 +443,67 @@ public sealed class FleetWorkerTests
     }
 
     [Fact]
+    public async Task ExpiredLeaseRecoveryLeavesANewerClaimAndInProgressCardAlone()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-26T01:00:00Z"));
+        var tasks = new TaskService(factory, clock: () => clock.GetUtcNow().UtcDateTime);
+        var leases = new WorkerLeaseService(factory, tasks, new FleetWorkerOptions(), clock);
+        var taskId = await SeedTodoAsync(factory);
+
+        await leases.AcquireAsync(taskId, "pc-worker", ["leased"], default);
+        clock.Advance(TimeSpan.FromMinutes(11));
+        await tasks.ReleaseAsync(taskId, "pc-worker");
+        await tasks.ClaimAsync(taskId, "new-holder");
+        await tasks.ChangeStatusAsync(taskId, WorkStatus.InProgress, "new-holder");
+
+        Assert.Equal(0, await leases.SweepExpiredAsync(default));
+        await using var db = factory.CreateDbContext();
+        var held = await db.Tasks.SingleAsync(t => t.Id == taskId);
+        Assert.Equal("new-holder", held.ClaimedBy);
+        Assert.Equal(WorkStatus.InProgress, held.Status);
+        Assert.Null(held.LeaseExpiresAt);
+        Assert.Equal(0, held.StallRetryCount);
+    }
+
+    [Fact]
+    public async Task ConcurrentReleaseAndClaimDuringExpirySweepKeepsTheNewHolder()
+    {
+        for (var attempt = 0; attempt < 12; attempt++)
+        {
+            using var factory = new SqliteFileTestFactory();
+            var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-26T01:00:00Z"));
+            var tasks = new TaskService(factory, clock: () => clock.GetUtcNow().UtcDateTime);
+            var leases = new WorkerLeaseService(factory, tasks, new FleetWorkerOptions(), clock);
+            var taskId = await SeedTodoAsync(factory);
+
+            await leases.AcquireAsync(taskId, "pc-worker", ["leased"], default);
+            clock.Advance(TimeSpan.FromMinutes(11));
+
+            var sweep = leases.SweepExpiredAsync(default);
+            var reclaim = Task.Run(async () =>
+            {
+                try { await tasks.ReleaseAsync(taskId, "pc-worker"); }
+                catch (Exception) { /* sweeper may already have cleared the expired holder */ }
+                await tasks.ClaimAsync(taskId, "new-holder");
+                await using var db = factory.CreateDbContext();
+                var status = await db.Tasks.Where(t => t.Id == taskId).Select(t => t.Status).SingleAsync();
+                if (status != WorkStatus.InProgress)
+                    await tasks.ChangeStatusAsync(taskId, WorkStatus.InProgress, "new-holder");
+            });
+            await Task.WhenAll(sweep, reclaim);
+
+            await using (var db = factory.CreateDbContext())
+            {
+                var held = await db.Tasks.SingleAsync(t => t.Id == taskId);
+                Assert.Equal("new-holder", held.ClaimedBy);
+                Assert.Equal(WorkStatus.InProgress, held.Status);
+                Assert.Null(held.LeaseExpiresAt);
+            }
+        }
+    }
+
+    [Fact]
     public async Task LeaseAcquireRejectsUnreadyCardsBeforeCommittingAClaim()
     {
         using var factory = new SqliteFileTestFactory();
@@ -471,6 +606,20 @@ public sealed class FleetWorkerTests
         Assert.False(unblockDoc.RootElement.GetProperty("workerBlocked").GetBoolean());
         Assert.Equal(0, unblockDoc.RootElement.GetProperty("stallRetryCount").GetInt32());
     }
+
+    private static string PullJson(int number, string? sha)
+    {
+        var head = sha is null
+            ? $"{{\"ref\":\"feat/{number}\"}}"
+            : $"{{\"ref\":\"feat/{number}\",\"sha\":\"{sha}\"}}";
+        return $"{{\"number\":{number},\"title\":\"PR {number}\",\"html_url\":\"https://github.com/brew/topia/pull/{number}\",\"draft\":false,\"head\":{head},\"user\":{{\"login\":\"joel\"}}}}";
+    }
+
+    private static string CheckRunsJson(IEnumerable<string> names) =>
+        "{\"check_runs\":[" + string.Join(",", names.Select(name => $"{{\"name\":\"{name}\",\"status\":\"completed\",\"conclusion\":\"success\"}}")) + "]}";
+
+    private static string FilesJson(IEnumerable<string> paths) =>
+        "[" + string.Join(",", paths.Select(path => $"{{\"filename\":\"{path}\"}}")) + "]";
 
     private static async Task<int> SeedTodoAsync(SqliteFileTestFactory factory)
     {
