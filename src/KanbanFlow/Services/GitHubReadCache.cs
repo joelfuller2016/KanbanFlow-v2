@@ -248,13 +248,14 @@ public sealed class GitHubReadCache(
                         if (!fetched.Complete)
                         {
                             logger.LogWarning("GitHub cached read was incomplete for {Repo}: {Error}", key, fetched.Error);
+                            var incompleteBackoff = FailureBackoff();
                             if (existing is not null && !existing.Negative)
-                                return RetainStaleWithBackoff(key, existing, now, fetched.Error, options.GitHubNegativeCacheTtl);
+                                return RetainStaleWithBackoff(key, existing, now, fetched.Error, incompleteBackoff);
 
-                            StoreNegative(key, fetched.Entry.Snapshot, now, fetched.Error, options.GitHubNegativeCacheTtl);
+                            StoreNegative(key, fetched.Entry.Snapshot, now, fetched.Error, incompleteBackoff);
                             return fetched.Entry.Snapshot with
                             {
-                                Cache = new GitHubCacheMeta(now, now + options.GitHubNegativeCacheTtl, true, 0, fetched.Error)
+                                Cache = new GitHubCacheMeta(now, now + incompleteBackoff, true, 0, fetched.Error)
                             };
                         }
 
@@ -302,14 +303,19 @@ public sealed class GitHubReadCache(
     internal const int MaxPullPages = 20;
     internal const int MaxCheckPages = 20;
     internal const int MaxFilePages = 30;
+    internal const int MaxConsecutiveComponentErrors = 3;
     internal const string PaginationCapError = "GitHub pagination exceeded the safety cap.";
     internal const string RequestBudgetError = "GitHub refresh exceeded the request budget.";
+    internal const string ComponentErrorCapError = "GitHub refresh stopped after repeated component errors.";
+    internal static readonly TimeSpan FailureBackoffDelay = TimeSpan.FromSeconds(60);
+
+    internal readonly record struct ParsedPage<T>(IReadOnlyList<T> Items, int RawCount);
 
     private async Task<(IReadOnlyList<T> Items, bool Truncated, bool BudgetHit)> FetchPagesAsync<T>(
         string firstPageUrl,
         int perPage,
         int maxPages,
-        Func<string, IReadOnlyList<T>> parse,
+        Func<string, ParsedPage<T>> parse,
         string? credential,
         RefreshBudget budget,
         CancellationToken ct)
@@ -322,9 +328,10 @@ public sealed class GitHubReadCache(
 
             var url = page == 1 ? firstPageUrl : firstPageUrl + "&page=" + page;
             var json = await client.GetAsync(url, credential, ct).ConfigureAwait(false);
-            var items = parse(json);
-            all.AddRange(items);
-            if (items.Count < perPage)
+            var parsed = parse(json);
+            all.AddRange(parsed.Items);
+            // A filtered item must not look like the last page. GitHub's page size is the raw array length.
+            if (parsed.RawCount < perPage)
                 return (all, false, false);
         }
 
@@ -362,6 +369,7 @@ public sealed class GitHubReadCache(
         var locks = new List<GitHubPathLock>();
         string? partialError = pullsPage.BudgetHit ? RequestBudgetError
             : pullsPage.Truncated ? PaginationCapError : null;
+        var componentErrors = 0;
         foreach (var pull in pulls)
         {
             if (budget.Exhausted)
@@ -391,6 +399,11 @@ public sealed class GitHubReadCache(
                 {
                     partialError ??= PublicError(ex);
                     logger.LogWarning("GitHub check read failed for {Repo}#{Number}: {Error}", key, pull.Number, PublicError(ex));
+                    if (ShouldStopComponentLoop(ex, ref componentErrors))
+                    {
+                        partialError ??= ComponentErrorCapError;
+                        break;
+                    }
                 }
             }
 
@@ -419,6 +432,11 @@ public sealed class GitHubReadCache(
             {
                 partialError ??= PublicError(ex);
                 logger.LogWarning("GitHub path-lock read failed for {Repo}#{Number}: {Error}", key, pull.Number, PublicError(ex));
+                if (ShouldStopComponentLoop(ex, ref componentErrors))
+                {
+                    partialError ??= ComponentErrorCapError;
+                    break;
+                }
             }
         }
 
@@ -454,8 +472,22 @@ public sealed class GitHubReadCache(
                 : retry;
         if (ex is GitHubReadException limited && IsGitHubCooldown(limited))
             return GitHubHttpReadClient.FallbackRateLimitCooldown;
-        return options.GitHubNegativeCacheTtl;
+        return FailureBackoff();
     }
+
+    private TimeSpan FailureBackoff() =>
+        options.GitHubNegativeCacheTtl > FailureBackoffDelay
+            ? options.GitHubNegativeCacheTtl
+            : FailureBackoffDelay;
+
+    private static bool ShouldStopComponentLoop(Exception ex, ref int componentErrors)
+    {
+        componentErrors++;
+        return IsFatalComponentError(ex) || componentErrors >= MaxConsecutiveComponentErrors;
+    }
+
+    private static bool IsFatalComponentError(Exception ex) =>
+        ex is GitHubReadException { StatusCode: 401 or 403 };
 
     private static bool IsGitHubCooldown(GitHubReadException ex) =>
         ex.RateLimited
@@ -511,10 +543,10 @@ public sealed class GitHubReadCache(
     private static GitHubCacheMeta Meta(CacheEntry entry, DateTimeOffset now, bool stale, string? error) =>
         new(entry.CachedAt, entry.ExpiresAt, stale, Math.Max(0, (int)(now - entry.CachedAt).TotalSeconds), error);
 
-    internal static IReadOnlyList<GitHubPullSummary> ParsePulls(string json)
+    internal static ParsedPage<GitHubPullSummary> ParsePulls(string json)
     {
         using var doc = JsonDocument.Parse(json);
-        if (doc.RootElement.ValueKind != JsonValueKind.Array) return [];
+        if (doc.RootElement.ValueKind != JsonValueKind.Array) return new([], 0);
         var list = new List<GitHubPullSummary>();
         foreach (var item in doc.RootElement.EnumerateArray())
         {
@@ -532,14 +564,14 @@ public sealed class GitHubReadCache(
                 user = userEl.TryGetProperty("login", out var loginEl) ? loginEl.GetString() : null;
             list.Add(new GitHubPullSummary(number, title, headRef, sha, url, draft, user));
         }
-        return list;
+        return new(list, doc.RootElement.GetArrayLength());
     }
 
-    internal static IReadOnlyList<GitHubCheckSummary> ParseChecks(string json, string sha)
+    internal static ParsedPage<GitHubCheckSummary> ParseChecks(string json, string sha)
     {
         using var doc = JsonDocument.Parse(json);
         if (!doc.RootElement.TryGetProperty("check_runs", out var runs) || runs.ValueKind != JsonValueKind.Array)
-            return [];
+            return new([], 0);
         var list = new List<GitHubCheckSummary>();
         foreach (var run in runs.EnumerateArray())
         {
@@ -549,21 +581,21 @@ public sealed class GitHubReadCache(
                 ? concEl.GetString() : null;
             list.Add(new GitHubCheckSummary(name, status, conclusion, sha));
         }
-        return list;
+        return new(list, runs.GetArrayLength());
     }
 
-    internal static IReadOnlyList<GitHubPathLock> ParseFiles(string json, GitHubPullSummary pull)
+    internal static ParsedPage<GitHubPathLock> ParseFiles(string json, GitHubPullSummary pull)
     {
         using var doc = JsonDocument.Parse(json);
-        if (doc.RootElement.ValueKind != JsonValueKind.Array) return [];
+        if (doc.RootElement.ValueKind != JsonValueKind.Array) return new([], 0);
         var list = new List<GitHubPathLock>();
         foreach (var file in doc.RootElement.EnumerateArray())
         {
             var path = file.TryGetProperty("filename", out var nameEl) ? nameEl.GetString() : null;
-            if (string.IsNullOrWhiteSpace(path) || path.Length > 500) continue;
+            if (string.IsNullOrWhiteSpace(path)) continue;
             list.Add(new GitHubPathLock(path, pull.Number, pull.HeadRef, pull.User));
         }
-        return list;
+        return new(list, doc.RootElement.GetArrayLength());
     }
 
     private static string Normalize(string owner, string repo)

@@ -51,14 +51,16 @@ public sealed class WorkerLeaseService(
             await tasks.EnsureReadyToStartAsync(taskId, ct);
 
         var claimed = false;
+        DateTime? expectedClaimedAt = null;
         try
         {
-            await tasks.ClaimAsync(taskId, trimmed, ct, assignToActor: true);
+            var claimedTask = await tasks.ClaimAsync(taskId, trimmed, ct, assignToActor: true);
             claimed = true;
+            expectedClaimedAt = claimedTask.ClaimedAt;
             if (previousStatus is WorkStatus.Todo or WorkStatus.Backlog)
                 await tasks.ChangeStatusAsync(taskId, WorkStatus.InProgress, trimmed, ct);
 
-            var expectedClaimedAt = await ReadClaimedAtAsync(taskId, trimmed, ct);
+            expectedClaimedAt = await ReadClaimedAtAsync(taskId, trimmed, ct);
             await PersistLeaseAsync(taskId, trimmed, expectedClaimedAt, now, logLines, resetBlocked: false, ct);
             return await ReadAsync(taskId, ct);
         }
@@ -66,7 +68,7 @@ public sealed class WorkerLeaseService(
         {
             if (claimed)
                 // Compensation must still run when the request token is already cancelled.
-                await RollbackAcquireAsync(taskId, trimmed, previousStatus, previousClaimedBy, previousClaimedAt, previousLeaseExpiresAt, previousAssignee, CancellationToken.None);
+                await RollbackAcquireAsync(taskId, trimmed, expectedClaimedAt, previousStatus, previousClaimedBy, previousClaimedAt, previousLeaseExpiresAt, previousAssignee, CancellationToken.None);
             throw;
         }
     }
@@ -227,22 +229,22 @@ public sealed class WorkerLeaseService(
         }
 
         await db.SaveChangesWithAuditAsync("lease-sweeper", ct);
-        await tx.CommitAsync(ct);
 
         if (retries > options.MaxStallRetries)
         {
             var body = "Worker lease expired after repeated stalls.";
             if (!string.IsNullOrWhiteSpace(logs))
                 body += "\n\nLast worker log:\n" + logs;
-            await tasks.AddCommentAsync(taskId, body, "lease-sweeper", CommentType.Blocked, "lease-sweeper", ct);
+            await TaskService.AddCommentInContextAsync(db, taskId, body, "lease-sweeper", CommentType.Blocked, "lease-sweeper", ct);
         }
         else
         {
-            await tasks.AddCommentAsync(taskId,
+            await TaskService.AddCommentInContextAsync(db, taskId,
                 $"Worker lease held by {holder} expired. Returned to Todo (retry {retries} of {options.MaxStallRetries}).",
                 "lease-sweeper", CommentType.Note, "lease-sweeper", ct);
         }
 
+        await tx.CommitAsync(ct);
         return true;
     }
 
@@ -326,6 +328,7 @@ public sealed class WorkerLeaseService(
     private async Task RollbackAcquireAsync(
         int taskId,
         string actor,
+        DateTime? expectedClaimedAt,
         WorkStatus previousStatus,
         string? previousClaimedBy,
         DateTime? previousClaimedAt,
@@ -336,11 +339,22 @@ public sealed class WorkerLeaseService(
         try
         {
             await using var db = await factory.CreateDbContextAsync(ct);
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
             var task = await db.Tasks.FirstOrDefaultAsync(t => t.Id == taskId, ct);
-            if (task is null) return;
-            // A later holder must keep their claim and lease if PersistLeaseAsync refused ours.
-            if (!ClaimPolicy.IsSameActor(task.ClaimedBy, actor))
+            if (task is null)
+            {
+                await tx.RollbackAsync(ct);
                 return;
+            }
+            // A later holder, or a later acquire by the same actor, must keep its claim and lease.
+            // Matching the actor alone would let a delayed failure undo a newer successful acquire.
+            if (!ClaimPolicy.IsSameActor(task.ClaimedBy, actor)
+                || task.ClaimedAt != expectedClaimedAt
+                || task.LeaseExpiresAt is not null)
+            {
+                await tx.RollbackAsync(ct);
+                return;
+            }
             if (task.Status != previousStatus)
                 task.Status = previousStatus;
             if (string.IsNullOrWhiteSpace(previousClaimedBy))
@@ -361,6 +375,7 @@ public sealed class WorkerLeaseService(
                 task.Assignee = previousAssignee;
             task.UpdatedAt = clock.GetUtcNow().UtcDateTime;
             await db.SaveChangesWithAuditAsync(actor, ct);
+            await tx.CommitAsync(ct);
         }
         catch
         {

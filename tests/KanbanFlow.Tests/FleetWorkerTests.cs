@@ -281,7 +281,7 @@ public sealed class FleetWorkerTests
         Assert.Equal(first.Cache.CachedAt, duringBackoff.Cache.CachedAt);
         Assert.Equal(4, client.Calls);
 
-        clock.Advance(TimeSpan.FromSeconds(16));
+        clock.Advance(TimeSpan.FromSeconds(61));
         client.FailNext = false;
         client.RateLimitNext = TimeSpan.FromSeconds(40);
         var limited = await cache.GetSnapshotAsync("brew", "topia", default);
@@ -332,7 +332,7 @@ public sealed class FleetWorkerTests
         Assert.Equal("src/KanbanFlow/Program.cs", Assert.Single(duringBackoff.PathLocks).Path);
         Assert.Equal(callsAfterPartial, client.Calls);
 
-        clock.Advance(TimeSpan.FromSeconds(16));
+        clock.Advance(TimeSpan.FromSeconds(61));
         client.FailUrlContains = null;
         var recovered = await cache.GetSnapshotAsync("brew", "topia", default);
         Assert.False(recovered.Cache.Stale);
@@ -529,6 +529,93 @@ public sealed class FleetWorkerTests
     }
 
     [Fact]
+    public async Task GitHubCacheKeepsLongFilePathsAndPaginatesFromTheRawPageLength()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-26T01:00:00Z"));
+        var client = new ScriptedGitHubClient();
+        var longPath = "src/" + new string('a', 520) + ".cs";
+        var page1 = FilesJson(Enumerable.Range(1, 99).Select(i => $"src/file-{i}.cs").Append(longPath));
+        client.Enqueue("https://api.github.com/repos/brew/topia/pulls?state=open&per_page=50",
+            $"[{PullJson(7, "abc123")}]");
+        client.Enqueue("https://api.github.com/repos/brew/topia/commits/abc123/check-runs?per_page=50",
+            """{"check_runs":[{"name":"verify","status":"completed","conclusion":"success"}]}""");
+        client.Enqueue("https://api.github.com/repos/brew/topia/pulls/7/files?per_page=100", page1);
+        client.Enqueue("https://api.github.com/repos/brew/topia/pulls/7/files?per_page=100&page=2",
+            FilesJson(["src/file-101.cs"]));
+
+        var parsed = GitHubReadCache.ParseFiles(page1, new GitHubPullSummary(7, "Lease work", "feat/lease", "abc123", "https://github.com/brew/topia/pull/7", false, "joel"));
+        Assert.Equal(100, parsed.RawCount);
+        Assert.Contains(parsed.Items, p => p.Path == longPath);
+
+        var cache = CreateGitHubCache(client, clock);
+        var snapshot = await cache.GetSnapshotAsync("brew", "topia", default);
+        Assert.False(snapshot.Cache.Stale);
+        Assert.Equal(101, snapshot.PathLocks.Count);
+        Assert.Contains(snapshot.PathLocks, p => p.Path == longPath);
+        Assert.Contains(snapshot.PathLocks, p => p.Path == "src/file-101.cs");
+        Assert.Contains(client.RequestedUrls, url => url.Contains("page=2", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task GitHubCacheStopsComponentReadsAfterRepeatedErrorsAndBacksOff()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-26T01:00:00Z"));
+        var client = new ScriptedGitHubClient();
+        client.Enqueue("https://api.github.com/repos/brew/topia/pulls?state=open&per_page=50",
+            "[" + string.Join(",", Enumerable.Range(1, 5).Select(n => PullJson(n, $"sha{n}"))) + "]");
+        for (var number = 1; number <= 5; number++)
+        {
+            client.Enqueue($"https://api.github.com/repos/brew/topia/commits/sha{number}/check-runs?per_page=50",
+                """{"check_runs":[{"name":"verify","status":"completed","conclusion":"success"}]}""");
+        }
+
+        var cache = CreateGitHubCache(client, clock);
+        var snapshot = await cache.GetSnapshotAsync("brew", "topia", default);
+        Assert.True(snapshot.Cache.Stale);
+        Assert.Equal("GitHub API returned 404.", snapshot.Cache.Error);
+        Assert.Equal(1 + GitHubReadCache.MaxConsecutiveComponentErrors * 2, client.Calls);
+        Assert.DoesNotContain(client.RequestedUrls, url => url.Contains("/pulls/4/", StringComparison.Ordinal) || url.Contains("sha4", StringComparison.Ordinal));
+
+        var duringBackoff = await cache.GetSnapshotAsync("brew", "topia", default);
+        Assert.True(duringBackoff.Cache.Stale);
+        Assert.Equal(1 + GitHubReadCache.MaxConsecutiveComponentErrors * 2, client.Calls);
+
+        clock.Advance(TimeSpan.FromSeconds(61));
+        client.Enqueue("https://api.github.com/repos/brew/topia/pulls/1/files?per_page=100", FilesJson(["src/a.cs"]));
+        client.Enqueue("https://api.github.com/repos/brew/topia/pulls/2/files?per_page=100", FilesJson(["src/b.cs"]));
+        client.Enqueue("https://api.github.com/repos/brew/topia/pulls/3/files?per_page=100", FilesJson(["src/c.cs"]));
+        client.Enqueue("https://api.github.com/repos/brew/topia/pulls/4/files?per_page=100", FilesJson(["src/d.cs"]));
+        client.Enqueue("https://api.github.com/repos/brew/topia/pulls/5/files?per_page=100", FilesJson(["src/e.cs"]));
+        var recovered = await cache.GetSnapshotAsync("brew", "topia", default);
+        Assert.False(recovered.Cache.Stale);
+        Assert.Equal(5, recovered.PathLocks.Count);
+    }
+
+    [Fact]
+    public async Task GitHubCacheStopsComponentReadsOnAFatalPermissionError()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-26T01:00:00Z"));
+        var client = new ScriptedGitHubClient();
+        client.Enqueue("https://api.github.com/repos/brew/topia/pulls?state=open&per_page=50",
+            "[" + string.Join(",", Enumerable.Range(1, 3).Select(n => PullJson(n, $"sha{n}"))) + "]");
+        client.PermissionDeniedUrlContains = "/commits/sha1/check-runs";
+        for (var number = 1; number <= 3; number++)
+        {
+            client.Enqueue($"https://api.github.com/repos/brew/topia/commits/sha{number}/check-runs?per_page=50",
+                """{"check_runs":[{"name":"verify","status":"completed","conclusion":"success"}]}""");
+            client.Enqueue($"https://api.github.com/repos/brew/topia/pulls/{number}/files?per_page=100",
+                FilesJson([$"src/file-{number}.cs"]));
+        }
+
+        var cache = CreateGitHubCache(client, clock);
+        var snapshot = await cache.GetSnapshotAsync("brew", "topia", default);
+        Assert.True(snapshot.Cache.Stale);
+        Assert.Equal("GitHub API returned 403.", snapshot.Cache.Error);
+        Assert.Equal(2, client.Calls);
+        Assert.DoesNotContain(client.RequestedUrls, url => url.Contains("/files", StringComparison.Ordinal) || url.Contains("sha2", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task GitHubCacheTreatsAPaginationCapHitAsIncomplete()
     {
         var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-26T01:00:00Z"));
@@ -656,7 +743,7 @@ public sealed class FleetWorkerTests
         Assert.True(second.Cache.Stale);
         Assert.Equal(1, failing.Calls);
 
-        clock.Advance(TimeSpan.FromSeconds(16));
+        clock.Advance(TimeSpan.FromSeconds(61));
         failing.FailNext = false;
         failing.Enqueue("https://api.github.com/repos/brew/topia/pulls?state=open&per_page=50", "[]");
         var recovered = await cache.GetSnapshotAsync("brew", "topia", default);
@@ -1006,6 +1093,41 @@ public sealed class FleetWorkerTests
         Assert.Equal(originalClaimedAt, task.ClaimedAt);
         Assert.Null(task.LeaseExpiresAt);
         Assert.Equal(WorkStatus.Todo, task.Status);
+    }
+
+    [Fact]
+    public async Task LateAcquireFailureDoesNotUndoANewerLeaseByTheSameActor()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-26T01:00:00Z"));
+        var tasks = new TaskService(factory, clock: () => clock.GetUtcNow().UtcDateTime);
+        var taskId = await SeedTodoAsync(factory);
+        var leases = new WorkerLeaseService(factory, tasks, new FleetWorkerOptions(), clock);
+
+        var startedSecond = false;
+        var proxy = DispatchProxy.Create<ITaskService, ReleaseThenClaimProxy>();
+        var interceptor = (ReleaseThenClaimProxy)(object)proxy;
+        interceptor.Inner = tasks;
+        interceptor.AfterClaim = async () =>
+        {
+            if (startedSecond) return;
+            startedSecond = true;
+            clock.Advance(TimeSpan.FromSeconds(1));
+            await leases.AcquireAsync(taskId, "pc-worker", ["second"], default);
+            throw new InvalidOperationException("late first acquire failure");
+        };
+        var racing = new WorkerLeaseService(factory, proxy, new FleetWorkerOptions(), clock);
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => racing.AcquireAsync(taskId, "pc-worker", ["first"], default));
+        Assert.Equal("late first acquire failure", error.Message);
+
+        await using var db = factory.CreateDbContext();
+        var task = await db.Tasks.SingleAsync(t => t.Id == taskId);
+        Assert.Equal("pc-worker", task.ClaimedBy);
+        Assert.Equal(WorkStatus.InProgress, task.Status);
+        Assert.Equal(clock.GetUtcNow().UtcDateTime.AddMinutes(10), task.LeaseExpiresAt);
+        Assert.Equal("second", task.LastWorkerLog);
     }
 
     [Fact]
@@ -1442,6 +1564,7 @@ public sealed class FleetWorkerTests
         public int RateLimitStatusCode { get; set; } = 429;
         public TimeSpan? RateLimitRetryAfter { get; set; } = TimeSpan.FromSeconds(40);
         public string? FailUrlContains { get; set; }
+        public string? PermissionDeniedUrlContains { get; set; }
         public TimeSpan Delay { get; set; }
 
         public void Enqueue(string url, string body) => responses[url] = body;
@@ -1473,6 +1596,8 @@ public sealed class FleetWorkerTests
                     throw new GitHubReadException("GitHub rate limit or permission error.", RateLimitStatusCode, RateLimitRetryAfter, rateLimited: true);
                 if (FailNext || (FailUrlContains is string fragment && url.Contains(fragment, StringComparison.Ordinal)))
                     throw new HttpRequestException("network down");
+                if (PermissionDeniedUrlContains is string denied && url.Contains(denied, StringComparison.Ordinal))
+                    throw new GitHubReadException("GitHub API returned 403.", 403);
                 if (!responses.TryGetValue(url, out var body))
                     throw new GitHubReadException("GitHub API returned 404.", 404);
                 return body;
