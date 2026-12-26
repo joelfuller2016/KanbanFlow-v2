@@ -244,7 +244,10 @@ public sealed class GitHubReadCache(
                 {
                     try
                     {
-                        var fetched = await FetchAsync(key, now, ct).ConfigureAwait(false);
+                        var fetched = await FetchAsync(key, ct).ConfigureAwait(false);
+                        // Stamp cache times after the wait and fetch. A slow refresh must not
+                        // store an already-expired TTL or a cooldown that ends immediately.
+                        now = clock.GetUtcNow();
                         if (!fetched.Complete)
                         {
                             logger.LogWarning("GitHub cached read was incomplete for {Repo}: {Error}", key, fetched.Error);
@@ -259,8 +262,9 @@ public sealed class GitHubReadCache(
                             };
                         }
 
-                        cache[key] = fetched.Entry;
-                        return fetched.Entry.Snapshot;
+                        var stored = StampComplete(fetched.Entry.Snapshot, now);
+                        cache[key] = stored;
+                        return stored.Snapshot;
                     }
                     catch (OperationCanceledException) when (ct.IsCancellationRequested)
                     {
@@ -270,6 +274,7 @@ public sealed class GitHubReadCache(
                     {
                         var error = PublicError(ex);
                         logger.LogWarning("GitHub cached read failed for {Repo}: {Error}", key, error);
+                        now = clock.GetUtcNow();
                         var retryAfter = RetryDelay(ex);
                         if (existing is not null && !existing.Negative)
                             return RetainStaleWithBackoff(key, existing, now, error, retryAfter);
@@ -353,7 +358,7 @@ public sealed class GitHubReadCache(
         return false;
     }
 
-    private async Task<FetchResult> FetchAsync(string key, DateTimeOffset now, CancellationToken ct)
+    private async Task<FetchResult> FetchAsync(string key, CancellationToken ct)
     {
         var credential = await client.ResolveCredentialAsync(ct).ConfigureAwait(false);
         var budget = new RefreshBudget(Math.Max(1, options.GitHubMaxRequestsPerRefresh));
@@ -440,12 +445,18 @@ public sealed class GitHubReadCache(
             }
         }
 
-        var expires = now + options.GitHubCacheTtl;
         var complete = partialError is null;
         var snapshot = new GitHubReadSnapshot(owner, repo,
-            new GitHubCacheMeta(now, complete ? expires : now, !complete, 0, partialError),
+            new GitHubCacheMeta(default, default, !complete, 0, partialError),
             pulls, checks, locks);
-        return new FetchResult(new CacheEntry(snapshot, now, complete ? expires : now, Negative: false), complete, partialError);
+        return new FetchResult(new CacheEntry(snapshot, default, default, Negative: false), complete, partialError);
+    }
+
+    private CacheEntry StampComplete(GitHubReadSnapshot snapshot, DateTimeOffset now)
+    {
+        var expires = now + options.GitHubCacheTtl;
+        var stamped = snapshot with { Cache = new GitHubCacheMeta(now, expires, false, 0, null) };
+        return new CacheEntry(stamped, now, expires, Negative: false);
     }
 
     private GitHubReadSnapshot RetainStaleWithBackoff(

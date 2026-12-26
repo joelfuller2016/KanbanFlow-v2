@@ -301,6 +301,53 @@ public sealed class FleetWorkerTests
     }
 
     [Fact]
+    public async Task GitHubCacheStartsBackoffWhenASlowRefreshFails()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-26T01:00:00Z"));
+        var client = new ScriptedGitHubClient();
+        client.Enqueue("https://api.github.com/repos/brew/topia/pulls?state=open&per_page=50",
+            """[{"number":7,"title":"Lease work","html_url":"https://github.com/brew/topia/pull/7","draft":false,"head":{"ref":"feat/lease","sha":"abc123"},"user":{"login":"joel"}}]""");
+        client.Enqueue("https://api.github.com/repos/brew/topia/commits/abc123/check-runs?per_page=50",
+            """{"check_runs":[{"name":"verify","status":"completed","conclusion":"success"}]}""");
+        client.Enqueue("https://api.github.com/repos/brew/topia/pulls/7/files?per_page=100",
+            """[{"filename":"src/KanbanFlow/Program.cs"}]""");
+
+        var cache = CreateGitHubCache(client, clock);
+        var first = await cache.GetSnapshotAsync("brew", "topia", default);
+        Assert.False(first.Cache.Stale);
+        Assert.Equal(clock.GetUtcNow(), first.Cache.CachedAt);
+        Assert.Equal(clock.GetUtcNow() + TimeSpan.FromSeconds(60), first.Cache.ExpiresAt);
+
+        clock.Advance(TimeSpan.FromSeconds(61));
+        client.FailNext = true;
+        client.BeforeGet = () => clock.Advance(TimeSpan.FromSeconds(90));
+        var stale = await cache.GetSnapshotAsync("brew", "topia", default);
+        var failedAt = clock.GetUtcNow();
+        Assert.True(stale.Cache.Stale);
+        Assert.Equal(first.Cache.CachedAt, stale.Cache.CachedAt);
+        Assert.Equal(failedAt + GitHubReadCache.FailureBackoffDelay, stale.Cache.ExpiresAt);
+        Assert.Equal(4, client.Calls);
+
+        var duringBackoff = await cache.GetSnapshotAsync("brew", "topia", default);
+        Assert.True(duringBackoff.Cache.Stale);
+        Assert.Equal(4, client.Calls);
+
+        clock.Advance(TimeSpan.FromSeconds(59));
+        var stillBackingOff = await cache.GetSnapshotAsync("brew", "topia", default);
+        Assert.True(stillBackingOff.Cache.Stale);
+        Assert.Equal(4, client.Calls);
+
+        clock.Advance(TimeSpan.FromSeconds(2));
+        client.FailNext = false;
+        client.BeforeGet = () => clock.Advance(TimeSpan.FromSeconds(45));
+        var recovered = await cache.GetSnapshotAsync("brew", "topia", default);
+        Assert.False(recovered.Cache.Stale);
+        Assert.Equal(clock.GetUtcNow(), recovered.Cache.CachedAt);
+        Assert.Equal(clock.GetUtcNow() + TimeSpan.FromSeconds(60), recovered.Cache.ExpiresAt);
+        Assert.True(client.Calls > 4);
+    }
+
+    [Fact]
     public async Task GitHubCacheKeepsTheCompleteSnapshotWhenAPartialRefreshFails()
     {
         var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-26T01:00:00Z"));
@@ -1594,6 +1641,7 @@ public sealed class FleetWorkerTests
         public string? FailUrlContains { get; set; }
         public string? PermissionDeniedUrlContains { get; set; }
         public TimeSpan Delay { get; set; }
+        public Action? BeforeGet { get; set; }
 
         public void Enqueue(string url, string body) => responses[url] = body;
 
@@ -1615,6 +1663,7 @@ public sealed class FleetWorkerTests
             {
                 if (Delay > TimeSpan.Zero)
                     await Task.Delay(Delay, ct);
+                BeforeGet?.Invoke();
                 if (RateLimitNext is TimeSpan retryAfter)
                 {
                     RateLimitNext = null;
