@@ -42,9 +42,9 @@ public sealed partial class TaskService(
 
     private readonly Func<DateTime> _clock = clock ?? (() => DateTime.UtcNow);
 
-    private static readonly JsonSerializerOptions ActivityJsonOptions = new(JsonSerializerDefaults.Web);
+    internal static readonly JsonSerializerOptions ActivityJsonOptions = new(JsonSerializerDefaults.Web);
 
-    private static object TaskActivitySnapshot(TaskItem task) => new
+    internal static object TaskActivitySnapshot(TaskItem task) => new
     {
         task.Id,
         task.FeatureId,
@@ -63,6 +63,7 @@ public sealed partial class TaskService(
         task.ClaimedBy,
         task.ClaimedAt,
         task.LeaseExpiresAt,
+        task.LastWorkerLog,
         task.SortOrder,
         task.CompletionOrder,
         task.StoryPoints,

@@ -340,6 +340,50 @@ public sealed class FleetWorkerTests
     }
 
     [Fact]
+    public async Task GitHubCacheStopsComponentReadsOnRateLimitAndHonorsRetryAfter()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-26T01:00:00Z"));
+        var client = new ScriptedGitHubClient();
+        client.Enqueue("https://api.github.com/repos/brew/topia/pulls?state=open&per_page=50",
+            """[{"number":7,"title":"Lease work","html_url":"https://github.com/brew/topia/pull/7","draft":false,"head":{"ref":"feat/lease","sha":"abc123"},"user":{"login":"joel"}},{"number":8,"title":"Follow-up","html_url":"https://github.com/brew/topia/pull/8","draft":false,"head":{"ref":"feat/follow","sha":"def456"},"user":{"login":"joel"}}]""");
+        client.Enqueue("https://api.github.com/repos/brew/topia/commits/abc123/check-runs?per_page=50",
+            """{"check_runs":[{"name":"verify","status":"completed","conclusion":"success"}]}""");
+        client.Enqueue("https://api.github.com/repos/brew/topia/pulls/7/files?per_page=100",
+            """[{"filename":"src/KanbanFlow/Program.cs"}]""");
+        client.Enqueue("https://api.github.com/repos/brew/topia/commits/def456/check-runs?per_page=50",
+            """{"check_runs":[{"name":"verify","status":"completed","conclusion":"success"}]}""");
+        client.Enqueue("https://api.github.com/repos/brew/topia/pulls/8/files?per_page=100",
+            """[{"filename":"src/KanbanFlow/Services/GitHubReadCache.cs"}]""");
+
+        var cache = CreateGitHubCache(client, clock, new FleetWorkerOptions { GitHubNegativeCacheTtl = TimeSpan.FromSeconds(15) });
+        var first = await cache.GetSnapshotAsync("brew", "topia", default);
+        Assert.False(first.Cache.Stale);
+        Assert.Equal(5, client.Calls);
+
+        clock.Advance(TimeSpan.FromSeconds(61));
+        client.RateLimitUrlContains = "/commits/abc123/check-runs";
+        client.RateLimitRetryAfter = TimeSpan.FromSeconds(40);
+        var limited = await cache.GetSnapshotAsync("brew", "topia", default);
+        Assert.True(limited.Cache.Stale);
+        Assert.Equal(first.Cache.CachedAt, limited.Cache.CachedAt);
+        Assert.Equal(2, limited.Pulls.Count);
+        Assert.Equal(7, client.Calls);
+        Assert.DoesNotContain(client.RequestedUrls.Skip(5), url => url.Contains("/files", StringComparison.Ordinal) || url.Contains("def456", StringComparison.Ordinal) || url.Contains("/pulls/8/", StringComparison.Ordinal));
+
+        clock.Advance(TimeSpan.FromSeconds(20));
+        var duringRetryAfter = await cache.GetSnapshotAsync("brew", "topia", default);
+        Assert.True(duringRetryAfter.Cache.Stale);
+        Assert.Equal(7, client.Calls);
+
+        clock.Advance(TimeSpan.FromSeconds(21));
+        client.RateLimitUrlContains = null;
+        var recovered = await cache.GetSnapshotAsync("brew", "topia", default);
+        Assert.False(recovered.Cache.Stale);
+        Assert.Equal(2, recovered.Pulls.Count);
+        Assert.True(client.Calls > 7);
+    }
+
+    [Fact]
     public async Task GitHubCacheCoalescesConcurrentRefreshesForTheSameRepo()
     {
         var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-26T01:00:00Z"));
@@ -641,6 +685,22 @@ public sealed class FleetWorkerTests
         var beat = await leases.HeartbeatAsync(taskId, "pc-worker", ["still working"], default);
         Assert.Equal(clock.GetUtcNow().UtcDateTime.AddMinutes(10), beat.LeaseExpiresAt);
         Assert.Contains("still working", beat.LastWorkerLog);
+
+        await using (var auditDb = factory.CreateDbContext())
+        {
+            var heartbeat = await auditDb.ActivityEvents
+                .Where(e => e.EntityId == taskId && e.EventType == "TaskClaimHeartbeat")
+                .OrderByDescending(e => e.Id)
+                .FirstAsync();
+            using var before = JsonDocument.Parse(heartbeat.BeforeJson!);
+            using var after = JsonDocument.Parse(heartbeat.AfterJson!);
+            Assert.Equal(acquired.ClaimedAt, before.RootElement.GetProperty("claimedAt").GetDateTime());
+            Assert.Equal(acquired.LeaseExpiresAt, before.RootElement.GetProperty("leaseExpiresAt").GetDateTime());
+            Assert.Equal("starting", before.RootElement.GetProperty("lastWorkerLog").GetString());
+            Assert.Equal(beat.ClaimedAt, after.RootElement.GetProperty("claimedAt").GetDateTime());
+            Assert.Equal(beat.LeaseExpiresAt, after.RootElement.GetProperty("leaseExpiresAt").GetDateTime());
+            Assert.Equal("still working", after.RootElement.GetProperty("lastWorkerLog").GetString());
+        }
 
         clock.Advance(TimeSpan.FromMinutes(11));
         Assert.Equal(1, await leases.SweepExpiredAsync(default));
@@ -1238,6 +1298,7 @@ public sealed class FleetWorkerTests
     private sealed class ScriptedGitHubClient : IGitHubReadClient
     {
         private readonly Dictionary<string, string> responses = new(StringComparer.Ordinal);
+        private readonly List<string> requestedUrls = [];
         private int calls;
         private int credentialResolves;
         private int inFlight;
@@ -1245,8 +1306,11 @@ public sealed class FleetWorkerTests
         public int Calls => calls;
         public int CredentialResolves => credentialResolves;
         public int MaxInFlight => maxInFlight;
+        public IReadOnlyList<string> RequestedUrls => requestedUrls;
         public bool FailNext { get; set; }
         public TimeSpan? RateLimitNext { get; set; }
+        public string? RateLimitUrlContains { get; set; }
+        public TimeSpan RateLimitRetryAfter { get; set; } = TimeSpan.FromSeconds(40);
         public string? FailUrlContains { get; set; }
         public TimeSpan Delay { get; set; }
 
@@ -1261,6 +1325,7 @@ public sealed class FleetWorkerTests
         public async Task<string> GetAsync(string url, string? credential, CancellationToken ct)
         {
             Interlocked.Increment(ref calls);
+            lock (requestedUrls) requestedUrls.Add(url);
             var current = Interlocked.Increment(ref inFlight);
             int snapshot;
             while (current > (snapshot = maxInFlight))
@@ -1274,6 +1339,8 @@ public sealed class FleetWorkerTests
                     RateLimitNext = null;
                     throw new GitHubReadException("GitHub rate limit or permission error.", 429, retryAfter);
                 }
+                if (RateLimitUrlContains is string limited && url.Contains(limited, StringComparison.Ordinal))
+                    throw new GitHubReadException("GitHub rate limit or permission error.", 429, RateLimitRetryAfter);
                 if (FailNext || (FailUrlContains is string fragment && url.Contains(fragment, StringComparison.Ordinal)))
                     throw new HttpRequestException("network down");
                 if (!responses.TryGetValue(url, out var body))

@@ -325,6 +325,10 @@ public sealed class GitHubReadCache(
                     else if (checkPage.Truncated)
                         partialError ??= PaginationCapError;
                 }
+                catch (GitHubReadException ex) when (IsGitHubCooldown(ex))
+                {
+                    throw;
+                }
                 catch (Exception ex) when (ex is GitHubReadException or HttpRequestException or JsonException)
                 {
                     partialError ??= PublicError(ex);
@@ -348,6 +352,10 @@ public sealed class GitHubReadCache(
                     partialError ??= RequestBudgetError;
                 else if (filesPage.Truncated)
                     partialError ??= PaginationCapError;
+            }
+            catch (GitHubReadException ex) when (IsGitHubCooldown(ex))
+            {
+                throw;
             }
             catch (Exception ex) when (ex is GitHubReadException or HttpRequestException or JsonException)
             {
@@ -386,6 +394,9 @@ public sealed class GitHubReadCache(
             return retry;
         return options.GitHubNegativeCacheTtl;
     }
+
+    private static bool IsGitHubCooldown(GitHubReadException ex) =>
+        ex.StatusCode == 429 || ex.RetryAfter is TimeSpan retry && retry > TimeSpan.Zero;
 
     private GateSlot RentGate(string key)
     {

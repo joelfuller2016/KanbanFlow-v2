@@ -1,3 +1,4 @@
+using System.Text.Json;
 using KanbanFlow.Data;
 using KanbanFlow.Models;
 using Microsoft.EntityFrameworkCore;
@@ -290,6 +291,7 @@ public sealed class WorkerLeaseService(
         if (task.Feature is null)
             throw new InvalidOperationException($"Task {taskId} has no feature; cannot resolve project for audit.");
 
+        var before = TaskService.TaskActivitySnapshot(task);
         task.ClaimedAt = now;
         task.LeaseExpiresAt = now + options.LeaseTtl;
         var log = LastLines(logLines);
@@ -302,6 +304,8 @@ public sealed class WorkerLeaseService(
             TaskId = task.Id,
             Actor = actor,
             EventType = "TaskClaimHeartbeat",
+            BeforeJson = JsonSerializer.Serialize(before, TaskService.ActivityJsonOptions),
+            AfterJson = JsonSerializer.Serialize(TaskService.TaskActivitySnapshot(task), TaskService.ActivityJsonOptions),
             Message = $"Task '{task.Name}' worker lease heartbeat by {actor}",
             CreatedAt = now
         });
