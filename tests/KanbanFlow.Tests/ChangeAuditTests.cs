@@ -151,6 +151,60 @@ public class ChangeAuditTests
     }
 
     [Fact]
+    public async Task SaveChangesWithAuditAsync_LastWorkerLogChange_ProjectsMetadataWithoutCopyingTheLogBody()
+    {
+        using var factory = new SqliteTestFactory();
+        var fixture = await SeedAsync(factory);
+        const string firstMarker = "SECRET-WORKER-LOG-BODY";
+        const string secondMarker = "UPDATED-WORKER-LOG-BODY";
+
+        await using (var db = factory.CreateDbContext())
+        {
+            var task = await db.Tasks.SingleAsync(t => t.Id == fixture.TaskId);
+            task.LastWorkerLog = firstMarker + "\nsecond line";
+            await db.SaveChangesWithAuditAsync("pc-worker");
+        }
+
+        var first = Assert.Single(await EventsAsync(factory));
+        AssertIdentity(first, fixture, "Task", fixture.TaskId, "pc-worker");
+        Assert.Equal("TaskUpdated", first.EventType);
+        AssertWorkerLogProjection(
+            first.BeforeJson, firstMarker, present: false, lineCount: 0);
+        AssertWorkerLogProjection(
+            first.AfterJson, firstMarker, present: true, lineCount: 2);
+
+        await using (var db = factory.CreateDbContext())
+        {
+            var task = await db.Tasks.SingleAsync(t => t.Id == fixture.TaskId);
+            task.LastWorkerLog = secondMarker;
+            var semantic = TaskEvent(fixture, "TaskClaimHeartbeat");
+            semantic.BeforeJson = """
+                {"hasLastWorkerLog":true,"lastWorkerLogLineCount":2}
+                """;
+            semantic.AfterJson = """
+                {"hasLastWorkerLog":true,"lastWorkerLogLineCount":1}
+                """;
+            db.ActivityEvents.Add(semantic);
+            await db.SaveChangesWithAuditAsync("pc-worker");
+        }
+
+        var events = await EventsAsync(factory);
+        Assert.Equal(2, events.Count);
+        var heartbeat = events[1];
+        Assert.Equal("TaskClaimHeartbeat", heartbeat.EventType);
+        AssertWorkerLogProjection(
+            heartbeat.BeforeJson, firstMarker, present: true, lineCount: 2);
+        AssertWorkerLogProjection(
+            heartbeat.AfterJson, secondMarker, present: true, lineCount: 1);
+        Assert.DoesNotContain(firstMarker, heartbeat.AfterJson ?? "");
+
+        await using var persisted = factory.CreateDbContext();
+        Assert.Equal(
+            secondMarker,
+            (await persisted.Tasks.SingleAsync(t => t.Id == fixture.TaskId)).LastWorkerLog);
+    }
+
+    [Fact]
     public async Task SaveChangesWithAuditAsync_DetachedPartialUpdate_UsesPersistedBeforeAndUntouchedValues()
     {
         using var factory = new SqliteTestFactory();
@@ -799,6 +853,20 @@ public class ChangeAuditTests
             else
                 Assert.Equal(changed, snapshot.GetProperty("completed").GetBoolean());
         }
+    }
+
+    private static void AssertWorkerLogProjection(
+        string? json, string marker, bool present, int lineCount)
+    {
+        Assert.NotNull(json);
+        Assert.DoesNotContain(marker, json);
+        using var document = JsonDocument.Parse(json);
+        Assert.False(document.RootElement.TryGetProperty("lastWorkerLog", out _));
+        Assert.Equal(
+            present, document.RootElement.GetProperty("hasLastWorkerLog").GetBoolean());
+        Assert.Equal(
+            lineCount,
+            document.RootElement.GetProperty("lastWorkerLogLineCount").GetInt32());
     }
 
     private static void AssertIdentity(ActivityEvent change, Fixture fixture, string type, int id, string actor, int? relatedTaskId = null)
