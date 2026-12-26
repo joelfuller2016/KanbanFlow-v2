@@ -79,8 +79,10 @@ public sealed class WorkerLeaseService(
         if (task.LeaseExpiresAt <= now)
             throw new ValidationException($"Lease on task {taskId} has expired.");
 
-        await tasks.ClaimAsync(taskId, trimmed, ct);
-        await PersistLeaseAsync(taskId, trimmed, now, logLines, resetBlocked: false, ct);
+        // Renew ClaimedAt, LeaseExpiresAt and the worker log in one audited save.
+        // TaskService.ClaimAsync clears LeaseExpiresAt, so a cancel between that write
+        // and PersistLeaseAsync would leave a 24-hour claim the sweeper cannot recover.
+        await RenewLeaseAsync(taskId, trimmed, now, logLines, ct);
         return await ReadAsync(taskId, ct);
     }
 
@@ -238,6 +240,38 @@ public sealed class WorkerLeaseService(
         var log = LastLines(logLines);
         if (log != null) task.LastWorkerLog = log;
         await db.SaveChangesWithAuditAsync(actor, ct);
+    }
+
+    private async Task RenewLeaseAsync(int taskId, string actor, DateTime now, IReadOnlyList<string>? logLines, CancellationToken ct)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        var task = await db.Tasks.Include(t => t.Feature).FirstOrDefaultAsync(t => t.Id == taskId, ct)
+            ?? throw new TaskNotFoundException(taskId);
+        if (!ClaimPolicy.IsSameActor(task.ClaimedBy, actor) || task.LeaseExpiresAt is null)
+            throw new TaskClaimConflictException(taskId, task.ClaimedBy ?? "", task.ClaimedAt);
+        if (task.LeaseExpiresAt <= now)
+            throw new ValidationException($"Lease on task {taskId} has expired.");
+        if (task.Feature is null)
+            throw new InvalidOperationException($"Task {taskId} has no feature; cannot resolve project for audit.");
+
+        task.ClaimedAt = now;
+        task.LeaseExpiresAt = now + options.LeaseTtl;
+        var log = LastLines(logLines);
+        if (log != null) task.LastWorkerLog = log;
+        db.ActivityEvents.Add(new ActivityEvent
+        {
+            ProjectId = task.Feature.ProjectId,
+            EntityType = "Task",
+            EntityId = task.Id,
+            TaskId = task.Id,
+            Actor = actor,
+            EventType = "TaskClaimHeartbeat",
+            Message = $"Task '{task.Name}' worker lease heartbeat by {actor}",
+            CreatedAt = now
+        });
+        await db.SaveChangesWithAuditAsync(actor, ct);
+        await tx.CommitAsync(ct);
     }
 
     private async Task<WorkerLeaseState> ReadAsync(int taskId, CancellationToken ct)

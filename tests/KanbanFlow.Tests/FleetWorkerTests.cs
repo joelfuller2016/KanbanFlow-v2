@@ -150,6 +150,27 @@ public sealed class FleetWorkerTests
     }
 
     [Fact]
+    public async Task ComposerMarksVmReadFailedWhenDiscoveryFailsAfterCachingVms()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var options = new FleetWorkerOptions { AzureVmDiscoveryEnabled = false };
+        var store = new FleetHeartbeatStore(factory, TimeProvider.System, options);
+        var azure = new AzureVmDiscovery(options, LoggerFactory.Create(_ => { }).CreateLogger<AzureVmDiscovery>());
+        azure.ReplaceSnapshot(new AzureVmDiscoverySnapshot(
+            DateTimeOffset.Parse("2026-12-26T01:00:00Z"),
+            [new TeamMachine("BrewVm", true) { IsVm = true, Power = "running" }],
+            null));
+        azure.ReplaceSnapshot(azure.Current with { Warning = "Azure CLI is not signed in." });
+
+        var composer = new FleetLiveComposer(store, azure, TimeProvider.System);
+        var snapshot = await composer.OverlayAsync(TeamSnapshot.Empty(11), default);
+        Assert.True(snapshot.VmReadFailed);
+        Assert.Equal("Azure CLI is not signed in.", snapshot.VmWarning);
+        Assert.Contains(snapshot.Machines, m => m.Name == "BrewVm" && m.IsVm);
+        Assert.Contains(snapshot.Attention, a => a.Contains("Azure CLI is not signed in.", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task GitHubCacheServesTheSameSnapshotInsideSixtySecondsAndKeepsStaleDataOnFailure()
     {
         var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-26T01:00:00Z"));
@@ -299,21 +320,20 @@ public sealed class FleetWorkerTests
     [Fact]
     public async Task GitHubCacheRefusesUnapprovedRepositoriesWithoutCallingGitHub()
     {
-        using var factory = new SqliteFileTestFactory();
         var client = new ScriptedGitHubClient();
         var cache = new GitHubReadCache(client, new FleetWorkerOptions(), TimeProvider.System,
             LoggerFactory.Create(_ => { }).CreateLogger<GitHubReadCache>(),
-            new GitHubRepoAllowlist(factory, new FleetWorkerOptions()));
+            new GitHubRepoAllowlist(new FleetWorkerOptions()));
 
         var denied = await Assert.ThrowsAsync<GitHubRepoNotApprovedException>(
             () => cache.GetSnapshotAsync("other", "private", default));
-        Assert.Contains("configured on KanbanFlow projects", denied.Message);
+        Assert.Contains("server allowlist", denied.Message);
         Assert.Equal(0, client.Calls);
         Assert.Equal(0, client.CredentialResolves);
     }
 
     [Fact]
-    public async Task GitHubAllowlistAcceptsProjectRepositorySyncLinksAndConfiguredNames()
+    public async Task GitHubAllowlistAcceptsOnlyServerConfiguredRepositories()
     {
         using var factory = new SqliteFileTestFactory();
         await using (var db = factory.CreateDbContext())
@@ -343,11 +363,11 @@ public sealed class FleetWorkerTests
         }
 
         var options = new FleetWorkerOptions { GitHubAllowedRepositories = ["configured/repo"] };
-        var allowlist = new GitHubRepoAllowlist(factory, options);
-        Assert.True(await allowlist.IsApprovedAsync("brew", "topia", default));
-        Assert.True(await allowlist.IsApprovedAsync("acme", "widget", default));
-        Assert.True(await allowlist.IsApprovedAsync("contoso", "board", default));
-        Assert.True(await allowlist.IsApprovedAsync("linked", "repo", default));
+        var allowlist = new GitHubRepoAllowlist(options);
+        Assert.False(await allowlist.IsApprovedAsync("brew", "topia", default));
+        Assert.False(await allowlist.IsApprovedAsync("acme", "widget", default));
+        Assert.False(await allowlist.IsApprovedAsync("contoso", "board", default));
+        Assert.False(await allowlist.IsApprovedAsync("linked", "repo", default));
         Assert.True(await allowlist.IsApprovedAsync("configured", "repo", default));
         Assert.False(await allowlist.IsApprovedAsync("other", "private", default));
     }
@@ -442,6 +462,36 @@ public sealed class FleetWorkerTests
         var held = await db.Tasks.SingleAsync(t => t.Id == taskId);
         Assert.Equal("worker-b", held.ClaimedBy);
         Assert.Equal(clock.GetUtcNow().UtcDateTime.AddMinutes(10), held.LeaseExpiresAt);
+    }
+
+    [Fact]
+    public async Task LeaseHeartbeatRenewsClaimAndExpiryWithoutCallingClaimAsync()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-26T01:00:00Z"));
+        var tasks = new TaskService(factory, clock: () => clock.GetUtcNow().UtcDateTime);
+        var leases = new WorkerLeaseService(factory, tasks, new FleetWorkerOptions(), clock);
+        var taskId = await SeedTodoAsync(factory);
+        var acquired = await leases.AcquireAsync(taskId, "pc-worker", ["starting"], default);
+
+        var proxy = DispatchProxy.Create<ITaskService, ReleaseThenClaimProxy>();
+        var interceptor = (ReleaseThenClaimProxy)(object)proxy;
+        interceptor.Inner = tasks;
+        interceptor.FailClaim = true;
+        var renewing = new WorkerLeaseService(factory, proxy, new FleetWorkerOptions(), clock);
+
+        clock.Advance(TimeSpan.FromSeconds(30));
+        var beat = await renewing.HeartbeatAsync(taskId, "pc-worker", ["still working"], default);
+        Assert.Equal("pc-worker", beat.ClaimedBy);
+        Assert.Equal(clock.GetUtcNow().UtcDateTime, beat.ClaimedAt);
+        Assert.Equal(clock.GetUtcNow().UtcDateTime.AddMinutes(10), beat.LeaseExpiresAt);
+        Assert.NotEqual(acquired.LeaseExpiresAt, beat.LeaseExpiresAt);
+        Assert.Equal("still working", beat.LastWorkerLog);
+
+        await using var db = factory.CreateDbContext();
+        var held = await db.Tasks.SingleAsync(t => t.Id == taskId);
+        Assert.Equal(beat.LeaseExpiresAt, held.LeaseExpiresAt);
+        Assert.NotNull(held.LeaseExpiresAt);
     }
 
     [Fact]
@@ -769,17 +819,27 @@ public sealed class FleetWorkerTests
             var denied = await client.GetAsync(path);
             Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
             var body = await denied.Content.ReadAsStringAsync();
-            Assert.Contains("configured on KanbanFlow projects", body);
+            Assert.Contains("server allowlist", body);
             Assert.DoesNotContain("token", body, StringComparison.OrdinalIgnoreCase);
         }
 
         await using (var db = factory.CreateDbContext())
         {
-            db.Projects.Add(new Project { Name = "Approved", RepositoryName = "brew/topia" });
+            db.Projects.Add(new Project { Name = "Caller bound", RepositoryName = "brew/topia" });
             await db.SaveChangesAsync();
         }
 
-        var allowed = await client.GetAsync("/api/github/brew/topia/reads");
+        var stillDenied = await client.GetAsync("/api/github/brew/topia/reads");
+        Assert.Equal(HttpStatusCode.Forbidden, stillDenied.StatusCode);
+
+        await using var allowedApp = await StartAsync(factory, new FleetWorkerOptions
+        {
+            AzureVmDiscoveryEnabled = false,
+            LeaseSweeperEnabled = false,
+            GitHubAllowedRepositories = ["brew/topia"]
+        });
+        using var allowedClient = new HttpClient { BaseAddress = new Uri(allowedApp.Urls.Single()) };
+        var allowed = await allowedClient.GetAsync("/api/github/brew/topia/reads");
         Assert.NotEqual(HttpStatusCode.Forbidden, allowed.StatusCode);
     }
 
@@ -808,7 +868,7 @@ public sealed class FleetWorkerTests
         return task.Id;
     }
 
-    private static async Task<WebApplication> StartAsync(SqliteFileTestFactory factory)
+    private static async Task<WebApplication> StartAsync(SqliteFileTestFactory factory, FleetWorkerOptions? fleetOptions = null)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
         builder.WebHost.UseUrls("http://127.0.0.1:0");
@@ -817,7 +877,7 @@ public sealed class FleetWorkerTests
         builder.Services.AddDbContextFactory<AppDbContext>(options => options.UseSqlite(factory.ConnectionString));
         builder.Services.AddSingleton(new ClaimTtlSetting(ClaimPolicy.DefaultTtl));
         builder.Services.AddSingleton(TimeProvider.System);
-        builder.Services.AddSingleton(new FleetWorkerOptions { AzureVmDiscoveryEnabled = false, LeaseSweeperEnabled = false });
+        builder.Services.AddSingleton(fleetOptions ?? new FleetWorkerOptions { AzureVmDiscoveryEnabled = false, LeaseSweeperEnabled = false });
         builder.Services.AddSingleton<FleetHeartbeatStore>();
         builder.Services.AddSingleton<AzureVmDiscovery>();
         builder.Services.AddSingleton<FleetLiveComposer>();
@@ -891,9 +951,12 @@ public sealed class FleetWorkerTests
     {
         public ITaskService Inner { get; set; } = null!;
         public Func<Task>? AfterRelease { get; set; }
+        public bool FailClaim { get; set; }
 
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
+            if (FailClaim && targetMethod!.Name == nameof(ITaskService.ClaimAsync))
+                throw new InvalidOperationException("Heartbeat must not call ClaimAsync.");
             var result = targetMethod!.Invoke(Inner, args);
             if (targetMethod.Name == nameof(ITaskService.ReleaseAsync) && result is Task<TaskItem> released)
                 return ContinueAfterRelease(released);

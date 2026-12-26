@@ -25,6 +25,8 @@ public sealed class AzureVmDiscovery(FleetWorkerOptions options, ILogger<AzureVm
         get { lock (gate) return snapshot; }
     }
 
+    internal void ReplaceSnapshot(AzureVmDiscoverySnapshot next) => Store(next);
+
     public async Task<AzureVmDiscoverySnapshot> RefreshAsync(CancellationToken ct)
     {
         if (!options.AzureVmDiscoveryEnabled)

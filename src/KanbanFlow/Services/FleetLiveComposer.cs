@@ -92,8 +92,9 @@ public sealed class FleetLiveComposer(
         }
 
         var vmWarning = azureSnap.Warning;
-        var vmFailed = feed.VmReadFailed || (!string.IsNullOrWhiteSpace(vmWarning) && azureSnap.Machines.Count == 0
-            && machines.Values.All(m => !m.IsVm));
+        // A later discovery failure keeps the last VM inventory, but the guided dashboard
+        // only renders VmWarning when VmReadFailed is true.
+        var vmFailed = feed.VmReadFailed || !string.IsNullOrWhiteSpace(vmWarning);
 
         var attention = new List<string>();
         foreach (var machine in machines.Values.OrderBy(m => m.Name, StringComparer.OrdinalIgnoreCase))

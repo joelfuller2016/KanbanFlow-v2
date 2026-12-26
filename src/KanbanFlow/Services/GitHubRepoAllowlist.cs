@@ -1,7 +1,4 @@
 using System.Text.RegularExpressions;
-using KanbanFlow.Data;
-using KanbanFlow.Models;
-using Microsoft.EntityFrameworkCore;
 
 namespace KanbanFlow.Services;
 
@@ -11,7 +8,7 @@ public interface IGitHubRepoAllowlist
 }
 
 public sealed class GitHubRepoNotApprovedException(string owner, string repo)
-    : Exception($"GitHub reads are limited to repositories configured on KanbanFlow projects.")
+    : Exception("GitHub reads are limited to repositories on the server allowlist.")
 {
     public string Owner { get; } = owner;
     public string Repo { get; } = repo;
@@ -19,21 +16,23 @@ public sealed class GitHubRepoNotApprovedException(string owner, string repo)
 
 /// <summary>
 /// Cached GitHub reads use the server credential, so they may only target repositories
-/// already bound to a KanbanFlow project or listed in the configured allowlist.
+/// listed in admin-controlled configuration. Caller-editable project fields are not approval.
 /// </summary>
-public sealed class GitHubRepoAllowlist(
-    IDbContextFactory<AppDbContext> factory,
-    FleetWorkerOptions options) : IGitHubRepoAllowlist
+public sealed class GitHubRepoAllowlist(FleetWorkerOptions options) : IGitHubRepoAllowlist
 {
     public static IGitHubRepoAllowlist AllowAll { get; } = new AllowAllGitHubRepos();
 
-    public async Task EnsureApprovedAsync(string owner, string repo, CancellationToken ct)
+    public Task EnsureApprovedAsync(string owner, string repo, CancellationToken ct)
     {
-        if (!await IsApprovedAsync(owner, repo, ct).ConfigureAwait(false))
+        if (!IsApproved(owner, repo))
             throw new GitHubRepoNotApprovedException(owner, repo);
+        return Task.CompletedTask;
     }
 
-    public async Task<bool> IsApprovedAsync(string owner, string repo, CancellationToken ct)
+    public Task<bool> IsApprovedAsync(string owner, string repo, CancellationToken ct) =>
+        Task.FromResult(IsApproved(owner, repo));
+
+    public bool IsApproved(string owner, string repo)
     {
         var key = Canonical(owner, repo);
         if (key is null)
@@ -42,36 +41,6 @@ public sealed class GitHubRepoAllowlist(
         foreach (var configured in options.GitHubAllowedRepositories)
         {
             if (TryCanonical(configured, out var allowed) && allowed == key)
-                return true;
-        }
-
-        await using var db = await factory.CreateDbContextAsync(ct).ConfigureAwait(false);
-        var projects = await db.Projects.AsNoTracking()
-            .Select(p => new { p.RepositoryName, p.RepositoryUrl, p.SyncProvider, p.SyncOrganization, p.SyncProject })
-            .ToListAsync(ct)
-            .ConfigureAwait(false);
-        foreach (var project in projects)
-        {
-            if (TryCanonical(project.RepositoryName, out var fromName) && fromName == key)
-                return true;
-            if (TryCanonical(project.RepositoryUrl, out var fromUrl) && fromUrl == key)
-                return true;
-            if (project.SyncProvider == ProjectSyncProvider.GitHub
-                && TryCanonical($"{project.SyncOrganization}/{project.SyncProject}", out var fromSync)
-                && fromSync == key)
-                return true;
-        }
-
-        var links = await db.ExternalWorkItemLinks.AsNoTracking()
-            .Where(l => l.Provider == ExternalProvider.GitHub)
-            .Select(l => new { l.RepositoryOwner, l.RepositoryName, l.Url })
-            .ToListAsync(ct)
-            .ConfigureAwait(false);
-        foreach (var link in links)
-        {
-            if (TryCanonical($"{link.RepositoryOwner}/{link.RepositoryName}", out var fromLink) && fromLink == key)
-                return true;
-            if (TryCanonical(link.Url, out var fromLinkUrl) && fromLinkUrl == key)
                 return true;
         }
 
