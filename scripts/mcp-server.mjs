@@ -2701,7 +2701,7 @@ async function callTool(toolName, args) {
         method: "POST",
         body: {
           title: requiredString(args, "title"),
-          content: requiredString(args, "content"),
+          content: requiredString(args, "content", { preserveWhitespace: true }),
           author: optionalString(args, "author"),
           agentName: optionalString(args, "agentName"),
           provider: optionalString(args, "provider"),
@@ -2726,7 +2726,7 @@ async function callTool(toolName, args) {
         method: "POST",
         body: {
           agentName: requiredString(args, "agentName"),
-          summary: requiredString(args, "summary"),
+          summary: requiredString(args, "summary", { preserveWhitespace: true }),
           machineId: optionalString(args, "machineId"),
           provider: optionalString(args, "provider"),
           nextStep: optionalString(args, "nextStep"),

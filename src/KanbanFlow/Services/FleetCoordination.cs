@@ -46,6 +46,16 @@ public static class FleetCoordination
         return trimmed;
     }
 
+    /// <summary>Require non-blank authored text while keeping the original Markdown whitespace.</summary>
+    public static string RequireAuthoredText(string? value, string name, int maxLength)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            throw new ValidationException($"{name} is required.");
+        if (value.Length > maxLength)
+            throw new ValidationException($"{name} must be at most {maxLength} characters.");
+        return value;
+    }
+
     public static string? OptionalText(string? value, string name, int maxLength)
     {
         if (string.IsNullOrWhiteSpace(value)) return null;
@@ -53,6 +63,15 @@ public static class FleetCoordination
         if (trimmed.Length > maxLength)
             throw new ValidationException($"{name} must be at most {maxLength} characters.");
         return trimmed;
+    }
+
+    /// <summary>Keep authored optional Markdown, treating blank values as absent.</summary>
+    public static string? OptionalAuthoredText(string? value, string name, int maxLength)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        if (value.Length > maxLength)
+            throw new ValidationException($"{name} must be at most {maxLength} characters.");
+        return value;
     }
 
     public static string? NormalizeProvider(string? provider)

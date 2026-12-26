@@ -238,8 +238,11 @@ public static class ChangeAudit
         public AuditContext Resolve(string type, Dictionary<string, object?> values, Dictionary<string, object?>? before)
         {
             var taskId = type == "Task" ? Int(values, "id")
-                : type == nameof(ExternalWorkItemLink) ? Int(values, "taskId") : Int(values, "taskItemId");
-            var previousTaskId = before is null ? null : Int(before, "taskItemId");
+                : type is nameof(ExternalWorkItemLink) or nameof(FleetTaskHandoff) or nameof(FleetTaskLease)
+                    ? Int(values, "taskId") : Int(values, "taskItemId");
+            var previousTaskId = before is null ? null
+                : type is nameof(ExternalWorkItemLink) or nameof(FleetTaskHandoff) or nameof(FleetTaskLease)
+                    ? Int(before, "taskId") : Int(before, "taskItemId");
             var relatedTaskId = Int(values, "dependsOnTaskItemId") ?? (previousTaskId != taskId ? previousTaskId : null);
             taskId ??= previousTaskId;
             var projectId = type == "Project" ? Int(values, "id") : Int(values, "projectId");

@@ -21,13 +21,24 @@ public sealed class FleetProjectMemoryStore(IDbContextFactory<AppDbContext> fact
     {
         ArgumentNullException.ThrowIfNull(write);
         var title = FleetCoordination.RequireText(write.Title, "Title", 200);
-        var content = FleetCoordination.RequireText(write.Content, "Content", 100_000);
+        var content = FleetCoordination.RequireAuthoredText(write.Content, "Content", 100_000);
         var author = FleetCoordination.Actor(write.Author, write.AgentName);
         var provider = FleetCoordination.NormalizeProvider(write.Provider);
         var tags = FleetCoordination.OptionalText(write.Tags, "Tags", 500);
 
         await using var db = await factory.CreateDbContextAsync(ct);
         await FleetCoordination.RequireProjectAsync(db, projectId, ct);
+        FleetProjectMemoryNote? previous = null;
+        if (write.SupersedesId is int previousId)
+        {
+            previous = await db.FleetProjectMemoryNotes
+                .FirstOrDefaultAsync(n => n.Id == previousId && n.ProjectId == projectId, ct)
+                ?? throw new KeyNotFoundException($"Memory note {previousId} was not found.");
+            if (previous.SupersededById != null)
+                throw new ValidationException($"Memory note {previousId} is already superseded.");
+        }
+
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
         var now = DateTime.UtcNow;
         var note = new FleetProjectMemoryNote
         {
@@ -43,18 +54,14 @@ public sealed class FleetProjectMemoryStore(IDbContextFactory<AppDbContext> fact
         db.FleetProjectMemoryNotes.Add(note);
         await db.SaveChangesWithAuditAsync(author, ct);
 
-        if (write.SupersedesId is int previousId)
+        if (previous != null)
         {
-            var previous = await db.FleetProjectMemoryNotes
-                .FirstOrDefaultAsync(n => n.Id == previousId && n.ProjectId == projectId, ct)
-                ?? throw new KeyNotFoundException($"Memory note {previousId} was not found.");
-            if (previous.SupersededById != null)
-                throw new ValidationException($"Memory note {previousId} is already superseded.");
             previous.SupersededById = note.Id;
             previous.UpdatedAt = now;
             await db.SaveChangesWithAuditAsync(author, ct);
         }
 
+        await tx.CommitAsync(ct);
         return ToView(note);
     }
 

@@ -79,9 +79,10 @@ test("stdio create_project_memory and acquire_task_lease forward to REST", async
   }, async (rpc, requests) => {
     const memory = await rpc("tools/call", {
       name: "create_project_memory",
-      arguments: { projectId: 51, title: "Ports", content: "Use 5123", agentName: "claude-1" }
+      arguments: { projectId: 51, title: "Ports", content: "    Use 5123", agentName: "claude-1" }
     });
     assert.equal(memory.error, undefined);
+    assert.equal(requests[0].body.content, "    Use 5123");
     const lease = await rpc("tools/call", {
       name: "acquire_task_lease",
       arguments: { taskId: 9, machineId: "pc:Birch", laneId: "claude-1", ttlSeconds: 30 }

@@ -24,8 +24,8 @@ public sealed class FleetHandoffStore(
     {
         ArgumentNullException.ThrowIfNull(write);
         var agentName = FleetCoordination.RequireText(write.AgentName, "Agent name", 200);
-        var summary = FleetCoordination.RequireText(write.Summary, "Summary", 20_000);
-        var nextStep = FleetCoordination.OptionalText(write.NextStep, "Next step", 8_000);
+        var summary = FleetCoordination.RequireAuthoredText(write.Summary, "Summary", 20_000);
+        var nextStep = FleetCoordination.OptionalAuthoredText(write.NextStep, "Next step", 8_000);
         var branch = FleetCoordination.OptionalText(write.Branch, "Branch", 200);
         var status = FleetCoordination.OptionalText(write.Status, "Status", 80);
         var provider = FleetCoordination.NormalizeProvider(write.Provider);

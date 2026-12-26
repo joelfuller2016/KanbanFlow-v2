@@ -38,6 +38,29 @@ public sealed class FleetCoordinationStoreTests
     }
 
     [Fact]
+    public async Task MemoryCreatePreservesMarkdownAndRejectsInvalidSupersessionWithoutWriting()
+    {
+        using var db = new SqliteTestFactory();
+        SeedProject(db, 51, "Roadmap");
+        SeedProject(db, 73, "Portal");
+        var store = new FleetProjectMemoryStore(db);
+        const string authored = "    indented fence\nUse /api";
+
+        var note = await store.CreateAsync(51, new("API base", authored, AgentName: "claude-1"));
+        Assert.Equal(authored, note.Content);
+
+        var other = await store.CreateAsync(73, new("Portal note", "Keep portal tokens local", "gsd"));
+        await Assert.ThrowsAsync<KeyNotFoundException>(() =>
+            store.CreateAsync(51, new("Bad supersede", "Should not persist", "codex-1", SupersedesId: other.Id)));
+        await Assert.ThrowsAsync<KeyNotFoundException>(() =>
+            store.CreateAsync(51, new("Missing", "Should not persist", "codex-1", SupersedesId: 999)));
+
+        var current = await store.ListAsync(51);
+        Assert.Single(current);
+        Assert.Equal(note.Id, current[0].Id);
+    }
+
+    [Fact]
     public async Task HandoffLogRecordsStructuredFieldsAndLinksGitHubUrls()
     {
         using var db = new SqliteTestFactory();
@@ -65,6 +88,8 @@ public sealed class FleetCoordinationStoreTests
             Assert.Contains(context.TaskAttachments, a => a.TaskItemId == taskId && a.SourceUrl.Contains("/issues/700"));
             Assert.Contains(context.TaskComments, c => c.TaskItemId == taskId && c.Type == CommentType.Handoff
                 && c.Text.Contains("Lease store is in place."));
+            Assert.Contains(context.ActivityEvents, e => e.EntityType == nameof(FleetTaskHandoff)
+                && e.TaskId == taskId && e.ProjectId == 51);
         }
         finally
         {
@@ -92,6 +117,11 @@ public sealed class FleetCoordinationStoreTests
         var beat = await store.HeartbeatAsync(taskId, new("pc:Birch", "claude-1"));
         Assert.False(beat.Released);
         Assert.Equal(clock.Now.UtcDateTime.AddSeconds(15), beat.Lease!.ExpiresAt);
+        using (var context = db.CreateDbContext())
+        {
+            Assert.Contains(context.ActivityEvents, e => e.EntityType == nameof(FleetTaskLease)
+                && e.TaskId == taskId && e.ProjectId == 51);
+        }
 
         var released = await store.HeartbeatAsync(taskId, new("pc:Birch", "claude-1", RateLimited: true));
         Assert.True(released.Released);
@@ -107,6 +137,29 @@ public sealed class FleetCoordinationStoreTests
 
         await store.ReleaseAsync(taskId, new("vm:gsd-1", "gsd-a"));
         Assert.Null(await store.GetAsync(taskId));
+    }
+
+    [Fact]
+    public async Task LeaseExpiryDoesNotDeleteALeaseRenewedAfterItLookedStale()
+    {
+        using var db = new SqliteFileTestFactory();
+        var taskId = SeedTask(db, 51, "Renewed card");
+        var clock = new ManualClock(DateTimeOffset.Parse("2026-12-26T00:00:00Z"));
+        var store = new FleetLeaseStore(db, clock);
+
+        await store.AcquireAsync(taskId, new("pc:Birch", "claude-1", "Claude", 15));
+        clock.Now = clock.Now.AddSeconds(16);
+        using (var context = db.CreateDbContext())
+        {
+            var lease = Assert.Single(context.FleetTaskLeases);
+            lease.ExpiresAt = clock.Now.UtcDateTime.AddSeconds(30);
+            lease.HeartbeatAt = clock.Now.UtcDateTime;
+            context.SaveChanges();
+        }
+
+        var live = await store.GetAsync(taskId);
+        Assert.NotNull(live);
+        Assert.Equal("claude-1", live.LaneId);
     }
 
     private static void SeedProject(SqliteTestFactory db, int id, string name)

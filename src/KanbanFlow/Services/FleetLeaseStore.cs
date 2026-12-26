@@ -94,7 +94,7 @@ public sealed class FleetLeaseStore(IDbContextFactory<AppDbContext> factory, Tim
         existing.ExpiresAt = now.AddSeconds(ttl);
         if (!string.IsNullOrWhiteSpace(write.Provider))
             existing.Provider = FleetCoordination.NormalizeProvider(write.Provider);
-        await db.SaveChangesAsync(ct);
+        await db.SaveChangesWithAuditAsync($"{machineId}/{laneId}", ct);
         return new(ToView(existing, projectId), false, null);
     }
 
@@ -120,8 +120,29 @@ public sealed class FleetLeaseStore(IDbContextFactory<AppDbContext> factory, Tim
         var now = clock.GetUtcNow().UtcDateTime;
         var stale = await db.FleetTaskLeases.Where(l => l.ExpiresAt <= now).ToListAsync(ct);
         if (stale.Count == 0) return;
-        db.FleetTaskLeases.RemoveRange(stale);
-        await db.SaveChangesWithAuditAsync("fleet-lease-expiry", ct);
+
+        // A heartbeat can renew a lease after this query. Reload and delete only rows
+        // whose persisted expiry is still stale; ExpiresAt is a concurrency token so a
+        // renewal between reload and delete fails the write instead of dropping a live lease.
+        var stillStale = new List<FleetTaskLease>();
+        foreach (var lease in stale)
+        {
+            await db.Entry(lease).ReloadAsync(ct);
+            if (db.Entry(lease).State == EntityState.Detached) continue;
+            if (lease.ExpiresAt <= now) stillStale.Add(lease);
+        }
+        if (stillStale.Count == 0) return;
+
+        db.FleetTaskLeases.RemoveRange(stillStale);
+        try
+        {
+            await db.SaveChangesWithAuditAsync("fleet-lease-expiry", ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            foreach (var entry in db.ChangeTracker.Entries<FleetTaskLease>().ToList())
+                entry.State = EntityState.Detached;
+        }
     }
 
     private static bool SameHolder(FleetTaskLease lease, string machineId, string laneId) =>

@@ -268,6 +268,7 @@ public class AppDbContext : DbContext
         {
             e.HasIndex(l => l.TaskId).IsUnique();
             e.HasIndex(l => new { l.MachineId, l.ExpiresAt });
+            e.Property(l => l.ExpiresAt).IsConcurrencyToken();
             e.HasOne<TaskItem>().WithMany().HasForeignKey(l => l.TaskId).OnDelete(DeleteBehavior.Cascade);
         });
     }
