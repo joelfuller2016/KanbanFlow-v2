@@ -1196,6 +1196,7 @@ public sealed class FleetWorkerTests
         Assert.Null(task.ClaimedAt);
         Assert.Null(task.LeaseExpiresAt);
         Assert.Equal(WorkStatus.Todo, task.Status);
+        Assert.Null(task.Assignee);
     }
 
     [Fact]
@@ -1287,6 +1288,38 @@ public sealed class FleetWorkerTests
         await using var db = factory.CreateDbContext();
         var task = await db.Tasks.SingleAsync(t => t.Id == taskId);
         Assert.Equal(WorkStatus.InProgress, task.Status);
+        Assert.Null(task.ClaimedBy);
+        Assert.Null(task.ClaimedAt);
+        Assert.Null(task.LeaseExpiresAt);
+    }
+
+    [Fact]
+    public async Task AcquireRollbackLeavesAnOperatorAssigneeChangeInPlace()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-26T01:00:00Z"));
+        var tasks = new TaskService(factory, clock: () => clock.GetUtcNow().UtcDateTime);
+        var taskId = await SeedTodoAsync(factory);
+        await tasks.AssignAsync(taskId, "alice", "operator", claim: false, startWork: false);
+
+        using var cts = new CancellationTokenSource();
+        var proxy = DispatchProxy.Create<ITaskService, ReleaseThenClaimProxy>();
+        var interceptor = (ReleaseThenClaimProxy)(object)proxy;
+        interceptor.Inner = tasks;
+        interceptor.AfterClaim = async () =>
+        {
+            await tasks.AssignAsync(taskId, "bob", "operator", claim: false, startWork: false);
+            cts.Cancel();
+        };
+        var racing = new WorkerLeaseService(factory, proxy, new FleetWorkerOptions(), clock);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => racing.AcquireAsync(taskId, "pc-worker", ["leased"], cts.Token));
+
+        await using var db = factory.CreateDbContext();
+        var task = await db.Tasks.SingleAsync(t => t.Id == taskId);
+        Assert.Equal("bob", task.Assignee);
+        Assert.Equal(WorkStatus.Todo, task.Status);
         Assert.Null(task.ClaimedBy);
         Assert.Null(task.ClaimedAt);
         Assert.Null(task.LeaseExpiresAt);

@@ -52,12 +52,16 @@ public sealed class WorkerLeaseService(
 
         var claimed = false;
         DateTime? expectedClaimedAt = null;
+        string? claimedAssignee = null;
+        var claimChangedAssignee = false;
         var committedStatusTransition = false;
         try
         {
             var claimedTask = await tasks.ClaimAsync(taskId, trimmed, ct, assignToActor: true);
             claimed = true;
             expectedClaimedAt = claimedTask.ClaimedAt;
+            claimedAssignee = claimedTask.Assignee;
+            claimChangedAssignee = !string.Equals(previousAssignee, claimedAssignee, StringComparison.Ordinal);
             // Start and lease persistence share one write transaction so a card moved to
             // Review, Done, or blocked after the claim cannot be reopened or leased.
             committedStatusTransition = await StartAndPersistLeaseAsync(taskId, trimmed, expectedClaimedAt, now, logLines, ct);
@@ -67,7 +71,7 @@ public sealed class WorkerLeaseService(
         {
             if (claimed)
                 // Compensation must still run when the request token is already cancelled.
-                await RollbackAcquireAsync(taskId, trimmed, expectedClaimedAt, previousStatus, previousClaimedBy, previousClaimedAt, previousLeaseExpiresAt, previousAssignee, committedStatusTransition, CancellationToken.None);
+                await RollbackAcquireAsync(taskId, trimmed, expectedClaimedAt, previousStatus, previousClaimedBy, previousClaimedAt, previousLeaseExpiresAt, previousAssignee, claimedAssignee, claimChangedAssignee, committedStatusTransition, CancellationToken.None);
             throw;
         }
     }
@@ -361,6 +365,8 @@ public sealed class WorkerLeaseService(
         DateTime? previousClaimedAt,
         DateTime? previousLeaseExpiresAt,
         string? previousAssignee,
+        string? claimedAssignee,
+        bool claimChangedAssignee,
         bool committedStatusTransition,
         CancellationToken ct)
     {
@@ -376,6 +382,8 @@ public sealed class WorkerLeaseService(
             }
             // A later holder, or a later acquire by the same actor, must keep its claim and lease.
             // Matching the actor alone would let a delayed failure undo a newer successful acquire.
+            // ClaimedAt is this acquire's generation token: AssignAsync(claim: false) and status
+            // edits leave it unchanged, while a later claim, release, or lease write does not.
             if (!ClaimPolicy.IsSameActor(task.ClaimedBy, actor)
                 || task.ClaimedAt != expectedClaimedAt
                 || task.LeaseExpiresAt is not null)
@@ -403,7 +411,10 @@ public sealed class WorkerLeaseService(
                 task.ClaimedAt = previousClaimedAt;
                 task.LeaseExpiresAt = previousLeaseExpiresAt;
             }
-            if (!string.Equals(task.Assignee, previousAssignee, StringComparison.Ordinal))
+            // Restore Assignee only when this claim wrote it and the card still holds that value.
+            // An operator reassignment after ClaimAsync must stay in place.
+            if (claimChangedAssignee
+                && string.Equals(task.Assignee, claimedAssignee, StringComparison.Ordinal))
                 task.Assignee = previousAssignee;
             task.UpdatedAt = clock.GetUtcNow().UtcDateTime;
             await db.SaveChangesWithAuditAsync(actor, ct);
