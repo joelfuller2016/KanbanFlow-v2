@@ -35,8 +35,7 @@ export async function verifyFleetJourney(browser, baseUrl, { screenshots = false
   const by = id => page.getByTestId(id);
   const ready = () => page.locator('.project-shell[data-sidebar-hydrated="true"]').waitFor();
   const home = () => page.locator('[data-testid="home-toolbar"][data-portfolio-hydrated="true"]').waitFor();
-  const recommended = step => page.locator(`[data-testid="fleet-step-${step}"][aria-current="step"]`).waitFor();
-  const selected = step => page.locator(`[data-testid="fleet-step-${step}"][aria-pressed="true"]`).waitFor();
+  const fleetReady = () => by("fleet-machine-table").waitFor();
   const shot = async name => {
     if (!screenshots) return;
     await page.evaluate(() => document.fonts.ready.then(() => true));
@@ -64,6 +63,7 @@ export async function verifyFleetJourney(browser, baseUrl, { screenshots = false
     await by("home-start-idea").click();
     await page.waitForURL(origin + "/ideas?start=idea");
     await page.locator('[data-testid="workspace-gallery"][data-ready="true"]').waitFor();
+    await by("workspace-create-title").waitFor({ state: "visible" });
     await by("workspace-create-title").fill(idea);
     await by("workspace-create-body").fill("Add a searchable knowledge base for support agents.");
     await by("workspace-create-submit").click();
@@ -81,8 +81,8 @@ export async function verifyFleetJourney(browser, baseUrl, { screenshots = false
     const linked = Number(href.split("/")[2].split("?")[0]);
     await open.click();
     await view(linked, "fleet");
-    await recommended(2);
-    await by("fleet-action").waitFor();
+    await fleetReady();
+    await by("fleet-add").waitFor();
     await shot("idea-project");
     await page.goBack();
     await page.waitForURL(url => url.pathname === ideapath);
@@ -110,19 +110,18 @@ export async function verifyFleetJourney(browser, baseUrl, { screenshots = false
     const id = Number(new URL(page.url()).pathname.split("/").at(-1));
     assert.notEqual(id, linked);
     await view(id, "fleet");
-    await recommended(2);
-    await selected(2);
+    await fleetReady();
     const modal = by("add-item-modal");
     const add = async name => {
       await page.locator("#add-item-name").fill(name);
       await by("add-item-create-button").click();
       await modal.waitFor({ state: "hidden" });
     };
-    await by("fleet-action").click();
+    await by("fleet-add").click();
     await modal.waitFor();
     assert.ok(await page.locator("#add-item-type-feature").isChecked());
     await add("Support history");
-    await by("fleet-action").click();
+    await by("fleet-add").click();
     await modal.waitFor();
     assert.ok(await page.locator("#add-item-type-task").isChecked());
     const feature = Number(await page.locator("#add-item-feature").inputValue());
@@ -148,8 +147,7 @@ export async function verifyFleetJourney(browser, baseUrl, { screenshots = false
     assert.equal(await link.getAttribute("href"), `/project/${id}?view=fleet`);
     await link.click();
     await view(id, "fleet");
-    await recommended(5);
-    await selected(5);
+    await fleetReady();
     await page.goBack();
     await home();
     assert.equal(new URL(page.url()).pathname, "/");
@@ -160,15 +158,16 @@ export async function verifyFleetJourney(browser, baseUrl, { screenshots = false
     await view(id, "fleet");
     console.log("PASS existing project card, Back to Home and original Open action");
 
-    const ticket = by(`fleet-card-${review.id}`);
+    await by("fleet-board").click();
+    await view(id, "board");
+    const ticket = page.locator(`[data-testid="board-card-${review.id}"]`);
     await ticket.waitFor();
-    await by("fleet-search").fill("Missing ticket " + stamp);
-    await ticket.waitFor({ state: "hidden" });
-    await by("fleet-search").fill("#" + review.id);
     await ticket.click();
     await by("task-detail-panel").waitFor();
     await by("task-detail-close-button").click();
     await by("task-detail-panel").waitFor({ state: "hidden" });
+    await by("rail-fleet-tab").click();
+    await view(id, "fleet");
     await by("fleet-requests").click();
     await page.locator('#project-header-menu:not([inert]) [data-testid="request-workspace"][open]').waitFor();
     await by("toggle-project-header-menu-button").click();
@@ -180,25 +179,14 @@ export async function verifyFleetJourney(browser, baseUrl, { screenshots = false
       await page.reload();
       await view(id, "fleet");
       const size = width + "x" + height;
-      await by("fleet-action").waitFor();
-      await recommended(5);
-      await selected(5);
+      await fleetReady();
+      await by("fleet-add").waitFor();
       await shot("fleet-" + size);
-      for (const step of [1, 2, 3, 4, 5]) {
-        const button = by("fleet-step-" + step);
-        await button.focus();
-        await button.press("Enter");
-        await selected(step);
-        await recommended(5);
-        await by("fleet-action").waitFor();
-        if (step === 4) {
-          const gsd = new URL(await by("fleet-action").getAttribute("href"));
-          assert.equal(gsd.hash, "#kanban/" + id, "GSD must open the displayed project's board");
-        }
-        assert.equal(new URL(page.url()).pathname, "/project/" + id);
-        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth),
-          false, size + " page overflow at step " + step);
-      }
+      assert.equal(await page.locator('[data-testid^="fleet-step-"]').count(), 0, size + " still shows the five-step wizard");
+      assert.equal(await page.locator('[data-testid^="fleet-card-"]').count(), 0, size + " duplicates the board card list");
+      assert.equal(new URL(page.url()).pathname, "/project/" + id);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth),
+        false, size + " page overflow");
       await by("fleet-board").click();
       await view(id, "board");
       await by("rail-fleet-tab").click();
@@ -236,7 +224,8 @@ async function run() {
         cwd, windowsHide: true, stdio: ["ignore", "pipe", "inherit"],
         env: { ...process.env, KANBANFLOW_DB_PATH: db, ASPNETCORE_ENVIRONMENT: "Development",
           DOTNET_ENVIRONMENT: "Development", Workflow__ProjectsRoot: scratch, Sync__BackgroundEnabled: "false",
-          Mail__BackgroundEnabled: "false", Mail__AiReadingEnabled: "false", "Logging__LogLevel__Microsoft.Hosting.Lifetime": "Information" },
+          Mail__BackgroundEnabled: "false", Mail__AiReadingEnabled: "false", Azure__VmDiscoveryEnabled: "false",
+          "Logging__LogLevel__Microsoft.Hosting.Lifetime": "Information" },
       });
       url = await new Promise((accept, reject) => {
         const timer = setTimeout(() => reject(new Error("KanbanFlow fixture startup timed out")), 90000);

@@ -28,6 +28,9 @@ public sealed class TaskSortOrderSqliteCompatibilityTests
         Assert.Equal("INTEGER", await ScalarStringAsync(connection,
             "SELECT type FROM pragma_table_info('Tasks') WHERE name = 'SortOrder'"));
 
+        await using (var patch = new AppDbContext(options))
+            FleetWorkerSchema.EnsureSchema(patch);
+
         await using (var read = new AppDbContext(options))
         {
             var integralValues = await read.Tasks

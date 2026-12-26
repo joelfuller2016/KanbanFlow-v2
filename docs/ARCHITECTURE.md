@@ -268,6 +268,7 @@ actual native and stdio `tools/list`, without calling a data-writing tool.
 |---|---|
 | Task Readiness & Plan Approval (`KF-34`) | `PATCH /api/tasks/{id}/impact` (`expectedSha256`), `PATCH /api/tasks/{id}/plan` (`expectedSha256`), `POST /api/tasks/{id}/plan/approve` (`ApprovePlanAsync`), `readiness` evaluation on `/api/tasks/{id}/context`, `/api/tasks`, & `/api/projects/{id}/next-tasks` (`?ready=&estimated=&planApproved=`), `ReadinessPolicy` on `/api/projects` & `PUT /api/projects/{id}`, `PlanReference` on `/api/tasks/{id}/acceptance-criteria` & `/api/acceptance-criteria/{id}`, HTTP `422` refusal with `readiness` payload on `GateStartTransitionAsync`. See [Task Readiness](TASK-READINESS.md). |
 | Fleet Query, Assignment & Claims | `/api/tasks` (`GET` cross-project/per-project filterable query with `?q=`, `assignee`, `claimedBy`, `worker`, `status`, `priority`, `projectId`, `featureId`, `blocked`, `ready`, `estimated`, `planApproved`, `unassigned`/`claimed`/`activeWork`, external refs), `/api/tasks/active-work`, `/api/projects/{id}/active-work`, `/api/tasks/{id}/assignee` (`PATCH`, optional `claim`, `startWork`, `overrideReason`), `/api/tasks/{id}/claim` (`assignToActor`). |
+| PC heartbeats, Azure VMs, GitHub read cache & worker leases | `POST /api/fleet/heartbeat`, `GET /api/fleet/heartbeats?projectId=`, `GET /api/github/{owner}/{repo}/reads\|pulls\|checks\|path-locks`, `POST /api/tasks/{id}/lease`, `/lease/heartbeat`, `/lease/failure`, `/lease/release`. See [Fleet worker contracts](#fleet-worker-contracts). |
 | Projects, Organizations & Schedule | `/api/projects` (`GET` `?organizationId=` / `?company=`, `POST` with `organizationId` / `organizationName` / `company`, `repository*`, `systemMap*`, `readinessPolicy`, `cardTypes`), `/api/projects/{id}` (`PUT`, also `clearOrganization`), `/api/organizations` (`GET` with each organization's projects, `POST`), `/api/organizations/{id}` (`GET`/`PUT`; `DELETE` refused while it has projects), `/api/projects/{id}/velocity` (`GET`/`PATCH`), `/api/projects/{id}/time-off` (`GET`/`POST`/`DELETE`). |
 | Task-as-Folder, Links & Subtasks | `/api/tasks/{id}/child-tasks`, `/api/tasks/{id}/move-in-folder` (`PATCH` 3-zone DnD / reparent), `/api/projects/{id}/promote-subtasks`, `/api/tasks/{id}/promote-subtasks`, `/api/tasks/{id}/attachments`, `/api/tasks/{id}/links` (`POST` http/https web link), `/api/attachments/{id}` (`GET` / `DELETE`, redirects on links), `/api/tasks/{id}/documents`, `/api/tasks/{id}/folder` (inherited ancestor tree). |
 | Project Docs Wiki & Assets | `/api/projects/{id}/docs`, `/api/projects/{id}/docs/{docId}`, `/api/projects/{id}/docs/assets/{*relativePath}` (safe static docs/images under `LocalDocsRootPath`). |
@@ -320,6 +321,13 @@ a project belongs to the organization.
 | `/api/tasks/{id}/feature` | `PATCH` — reassign to another feature |
 | `/api/tasks/{id}/claim` | `POST` |
 | `/api/tasks/{id}/release` | `POST` |
+| `/api/tasks/{id}/lease` | `POST` — acquire a 10-minute worker lease |
+| `/api/tasks/{id}/lease/heartbeat` | `POST` — renew the worker lease |
+| `/api/tasks/{id}/lease/failure` | `POST` — store the last 30 worker log lines |
+| `/api/tasks/{id}/lease/release` | `POST` — release the worker lease |
+| `/api/fleet/heartbeat` | `POST` — PC worker telemetry |
+| `/api/fleet/heartbeats` | `GET` — composed Fleet machines |
+| `/api/github/{owner}/{repo}/reads` | `GET` — 60s cached open PRs, checks and path locks |
 | `/api/tasks/{id}/activity` | `GET` |
 | `/api/tasks/{id}/subtasks` | `GET` · `POST` |
 | `/api/tasks/{id}/acceptance-criteria` | `GET` · `POST` |
@@ -393,6 +401,50 @@ truncation are reported rather than silently presented as complete.
 | `/api/admin/llm-ping` | `GET` — LLM connectivity self-test |
 | `/api/admin/embed-ping` | `GET` — embedding connectivity self-test |
 | `/api/admin/memory/reindex` | `POST` |
+
+### Fleet worker contracts
+
+PC workers talk to KanbanFlow instead of the Fleet daemon on port 8787 and instead of GitHub directly. Tokens and Azure credentials are never accepted in these payloads, logged, or returned.
+
+**`POST /api/fleet/heartbeat`** — expected every 15–30 seconds.
+
+```json
+{
+  "machineName": "GamingPC",
+  "cpuPercent": 41.5,
+  "freeRamGiB": 18.2,
+  "freeDiskGiB": 120,
+  "claudeProcesses": 1,
+  "codexProcesses": 0,
+  "worktreeBranch": "cursor/work",
+  "cardId": 1839,
+  "actor": "GamingPC-worker",
+  "rateLimited": false,
+  "engineStatus": "ok",
+  "logLines": ["optional last worker lines"]
+}
+```
+
+`machineName` is required (1–64 letters, digits, `.`, `_`, `-`). A heartbeat newer than 90 seconds marks the PC online on `/project/{id}?view=fleet`. When `cardId` and `actor` are present, the same request also tries to renew that card's worker lease; telemetry still lands if the lease is missing or held elsewhere. Response is the stored row plus `receivedAt` and optional `lease`.
+
+**`GET /api/fleet/heartbeats?projectId=`** returns composed machines from Fleet inventory, PC heartbeats and Azure VM discovery, plus `attention`, `vmWarning` and `vmReadFailed`.
+
+Azure VM discovery runs every 60 seconds with `az vm list -d --subscription <id> -o json`. The subscription comes from `Azure:SubscriptionId`, then `AZURE_SUBSCRIPTION_ID`, then `0f9f9e58-df30-420b-b802-3bc0493508ac`. Disable with `Azure:VmDiscoveryEnabled=false` or `KANBANFLOW_AZURE_DISCOVERY=off`. CLI or auth failure becomes a Fleet warning and does not take the page down.
+
+**GitHub read cache** (`GET /api/github/{owner}/{repo}/reads`, `/pulls`, `/checks?sha=`, `/path-locks`) refreshes at most every 60 seconds. Each response includes `cache.cachedAt`, `cache.expiresAt`, `cache.stale`, `cache.ageSeconds` and `cache.error`. A failed refresh returns the previous snapshot with `stale: true`. Error text never includes tokens. The server uses `GITHUB_TOKEN` or `gh auth token`.
+
+**Worker leases** are separate from the existing 24-hour human/agent claim TTL.
+
+| Route | Body | Result |
+|---|---|---|
+| `POST /api/tasks/{id}/lease` | `{ "actor", "logLines"? }` | Claims a `Backlog`/`Todo`/`InProgress` card, moves Ready/Todo to `InProgress`, sets `leaseExpiresAt` 10 minutes ahead |
+| `POST /api/tasks/{id}/lease/heartbeat` | `{ "actor", "logLines"? }` | Same actor renews 10 minutes; expected every 30 seconds |
+| `POST /api/tasks/{id}/lease/failure` | `{ "actor", "logLines"? }` | Stores the last 30 log lines even if the lease already expired |
+| `POST /api/tasks/{id}/lease/release` | `{ "actor" }` | Releases the claim and clears `leaseExpiresAt` |
+
+A background sweeper runs every 15 seconds. An expired lease clears the claim, increments `stallRetryCount`, and returns the card to `Todo` while retries are at most 2. After more than 2 recoveries it sets `workerBlocked: true`, leaves the card in `Todo`, and writes a `Blocked` comment with the last 30 log lines. `isBlocked` is true while `workerBlocked` is true. Conflicts return HTTP 409; validation failures return 422.
+
+### Admin health payload
 
 `status` is `ok`, `degraded` or `error`, and the endpoint returns **HTTP 200 in all three** —
 a caller that cannot read the reason is worse off than one told nothing (#498). `db` carries

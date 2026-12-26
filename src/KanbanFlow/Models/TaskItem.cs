@@ -35,6 +35,14 @@ public class TaskItem
     public string? Assignee { get; set; }
     public string? ClaimedBy { get; set; }
     public DateTime? ClaimedAt { get; set; }
+    /// <summary>UTC expiry of a worker lease. Null when the card is not held by a timed worker lease.</summary>
+    public DateTime? LeaseExpiresAt { get; set; }
+    /// <summary>How many times an expired worker lease has returned this card to Todo.</summary>
+    public int StallRetryCount { get; set; }
+    /// <summary>True after more than two stall recoveries. Distinct from dependency blocking.</summary>
+    public bool WorkerBlocked { get; set; }
+    /// <summary>Last 30 worker log lines submitted with a lease heartbeat or failure report.</summary>
+    public string? LastWorkerLog { get; set; }
     /// <summary>
     /// Finite ordering rank. Fractional values let a drag place this task between two
     /// persisted siblings without rewriting either sibling's rank (#307).

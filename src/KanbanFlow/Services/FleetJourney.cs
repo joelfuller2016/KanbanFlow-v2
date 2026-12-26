@@ -132,6 +132,7 @@ public sealed record FleetJourney(
         FleetCard Card(string reason, bool ready = false) => new(task, reason, ready, claimed, ticket != null, recent);
 
         if (task.Status == WorkStatus.Done) return Card("Done");
+        if (task.WorkerBlocked) return Card("Blocked after repeated worker stalls. Read the last worker log on the card.");
         if (task.Status == WorkStatus.Review) return Card("Check the changes and test results against the acceptance criteria.");
         if (recent) return Card("A recent AI turn was recorded. Check its progress in the run map.");
         if (claimed) return Card("Reserved on the board. Check with the owner before reassigning.");

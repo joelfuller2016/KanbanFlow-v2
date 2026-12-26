@@ -1,0 +1,105 @@
+using KanbanFlow.Models;
+
+namespace KanbanFlow.Services;
+
+public static class FleetCapacity
+{
+    public static int Busy(TeamMachine machine, int recentTurns)
+    {
+        var lanes = machine.Lanes.Count(l => l.State is "working" or "finishing");
+        var processes = (machine.ClaudeRuns ?? 0) + (machine.CodexRuns ?? 0);
+        var heartbeatJob = machine.FromHeartbeat && machine.CurrentCardId is > 0 ? 1 : 0;
+        return Math.Max(Math.Max(recentTurns, lanes), Math.Max(processes, heartbeatJob));
+    }
+
+    public static int? Max(TeamMachine machine, int? configuredLimit, int? estimate)
+    {
+        var lanes = machine.Lanes.Count;
+        if (configuredLimit is > 0)
+            return Math.Max(configuredLimit.Value, lanes);
+        if (estimate is int slots && slots > 0)
+            return Math.Max(slots, lanes);
+        if (lanes > 0) return lanes;
+        if (machine.FromHeartbeat) return Math.Max(1, Busy(machine, 0));
+        return configuredLimit is 0 ? 0 : null;
+    }
+
+    public static string Label(int busy, int? max) =>
+        max is int cap ? $"{busy}/{cap} slots" : busy > 0 ? $"{busy} busy · slots unset" : "Slots unset";
+}
+
+public sealed class FleetLiveComposer(
+    FleetHeartbeatStore heartbeats,
+    AzureVmDiscovery azure,
+    TimeProvider clock)
+{
+    public async Task<TeamSnapshot> ComposeAsync(int projectId, CancellationToken ct)
+    {
+        var feed = await TeamMapFeed.ReadAsync(projectId, ct).ConfigureAwait(false);
+        return await OverlayAsync(feed, ct).ConfigureAwait(false);
+    }
+
+    public async Task<TeamSnapshot> OverlayAsync(TeamSnapshot feed, CancellationToken ct)
+    {
+        var now = clock.GetUtcNow();
+        var beats = await heartbeats.ListAsync(ct).ConfigureAwait(false);
+        var azureSnap = azure.Current;
+        var machines = feed.Machines.ToDictionary(m => m.Key, StringComparer.OrdinalIgnoreCase);
+
+        foreach (var beat in beats)
+        {
+            var key = "pc:" + beat.MachineName;
+            var fresh = heartbeats.IsFresh(beat, now);
+            machines.TryGetValue(key, out var existing);
+            var machine = existing ?? new TeamMachine(beat.MachineName, fresh);
+            machines[key] = machine with
+            {
+                Reachable = fresh ? true : machine.Reachable ?? false,
+                SampleAt = fresh ? new DateTimeOffset(DateTime.SpecifyKind(beat.ReceivedAt, DateTimeKind.Utc)) : machine.SampleAt,
+                CpuPercent = beat.CpuPercent ?? machine.CpuPercent,
+                FreeGb = beat.FreeRamGiB ?? machine.FreeGb,
+                DiskGb = beat.FreeDiskGiB ?? machine.DiskGb,
+                ClaudeRuns = beat.ClaudeProcesses,
+                CodexRuns = beat.CodexProcesses,
+                CurrentCardId = fresh ? beat.CardId : machine.CurrentCardId,
+                WorktreeBranch = fresh ? beat.WorktreeBranch : machine.WorktreeBranch,
+                FromHeartbeat = true,
+                RateLimited = beat.RateLimited
+            };
+        }
+
+        foreach (var vm in azureSnap.Machines)
+        {
+            if (!machines.ContainsKey(vm.Key))
+                machines[vm.Key] = vm;
+            else if (machines[vm.Key].IsVm && machines[vm.Key].Power is null)
+                machines[vm.Key] = machines[vm.Key] with { Power = vm.Power, SampleAt = vm.SampleAt ?? machines[vm.Key].SampleAt };
+        }
+
+        var vmWarning = azureSnap.Warning;
+        var vmFailed = feed.VmReadFailed || (!string.IsNullOrWhiteSpace(vmWarning) && azureSnap.Machines.Count == 0
+            && machines.Values.All(m => !m.IsVm));
+
+        var attention = new List<string>();
+        foreach (var machine in machines.Values.OrderBy(m => m.Name, StringComparer.OrdinalIgnoreCase))
+        {
+            if (!machine.IsVm && machine.Reachable == false)
+                attention.Add($"{machine.Name} is offline");
+            if (machine.RateLimited)
+                attention.Add($"{machine.Name} engine is rate-limited");
+        }
+        if (vmFailed)
+            attention.Add(string.IsNullOrWhiteSpace(vmWarning) ? "VM inventory incomplete" : vmWarning);
+        else if (!string.IsNullOrWhiteSpace(vmWarning))
+            attention.Add(vmWarning);
+
+        return feed with
+        {
+            At = now,
+            Machines = machines.Values.OrderBy(m => m.IsVm).ThenBy(m => m.Name, StringComparer.OrdinalIgnoreCase).ToArray(),
+            VmReadFailed = vmFailed,
+            VmWarning = vmWarning,
+            Attention = attention
+        };
+    }
+}

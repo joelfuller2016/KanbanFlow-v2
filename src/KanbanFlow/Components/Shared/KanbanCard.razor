@@ -174,7 +174,7 @@
     private IReadOnlyList<TaskDependency> IncompleteBlockers => Task.Dependencies
         .Where(d => d.DependsOnTaskItem?.Status != WorkStatus.Done)
         .ToList();
-    private bool HasIncompleteBlockers => IncompleteBlockers.Count > 0;
+    private bool HasIncompleteBlockers => Task.WorkerBlocked || IncompleteBlockers.Count > 0;
     private bool ShowReadinessPill => !HasIncompleteBlockers && ProjectReadinessPolicy != ReadinessPolicy.Off
         && Readiness is not null
         && Task.Status is WorkStatus.Backlog or WorkStatus.Todo;

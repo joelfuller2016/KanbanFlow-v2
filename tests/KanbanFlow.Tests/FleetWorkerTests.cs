@@ -1,0 +1,284 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using KanbanFlow.Data;
+using KanbanFlow.Models;
+using KanbanFlow.Services;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Time.Testing;
+
+namespace KanbanFlow.Tests;
+
+public sealed class FleetWorkerTests
+{
+    [Fact]
+    public void AzureVmListParsesPowerWithoutThrowingOnGarbage()
+    {
+        var at = DateTimeOffset.Parse("2026-12-26T01:00:00Z");
+        var machines = AzureVmDiscovery.Parse("""
+            [{"name":"brew-vm-1","powerState":"VM running"},{"name":"brew-vm-2","powerState":"VM deallocated"}]
+            """, at);
+        Assert.Equal(2, machines.Count);
+        Assert.All(machines, m => Assert.True(m.IsVm));
+        Assert.Equal("running", machines[0].Power);
+        Assert.Equal("deallocated", machines[1].Power);
+        Assert.Empty(AzureVmDiscovery.Parse("[]", at));
+        Assert.Empty(AzureVmDiscovery.Parse("", at));
+        Assert.Equal("running", AzureVmDiscovery.NormalizePower("PowerState/running"));
+    }
+
+    [Fact]
+    public void CapacityUsesLanesHeartbeatsAndNeverReportsZeroOverZeroWhenLanesExist()
+    {
+        var gaming = new TeamMachine("GamingPC", true)
+        {
+            SampleAt = DateTimeOffset.UtcNow,
+            Lanes = [new("a", "idle"), new("b", "working"), new("c", "idle"), new("d", "idle"), new("e", "idle"), new("f", "idle")]
+        };
+        var busy = FleetCapacity.Busy(gaming, 0);
+        var max = FleetCapacity.Max(gaming, configuredLimit: 0, estimate: 0);
+        Assert.Equal(1, busy);
+        Assert.Equal(6, max);
+        Assert.Equal("1/6 slots", FleetCapacity.Label(busy, max));
+
+        var heartbeat = gaming with { FromHeartbeat = true, CurrentCardId = 1839, ClaudeRuns = 1, Lanes = [] };
+        Assert.Equal(1, FleetCapacity.Busy(heartbeat, 0));
+        Assert.Equal("1/1 slots", FleetCapacity.Label(1, FleetCapacity.Max(heartbeat, null, null)));
+    }
+
+    [Fact]
+    public async Task HeartbeatPersistsMachineMetricsAndMarksFreshRowsOnline()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var options = new FleetWorkerOptions();
+        var store = new FleetHeartbeatStore(factory, TimeProvider.System, options);
+        var row = await store.RecordAsync(new FleetHeartbeatRequest(
+            "GamingPC", 41.5, 18.2, 120, 1, 2, "cursor/work", 1839, "GamingPC-worker", false, "ok", null), default);
+        Assert.Equal("GamingPC", row.MachineName);
+        Assert.Equal(1839, row.CardId);
+        Assert.True(store.IsFresh(row, DateTimeOffset.UtcNow));
+
+        var listed = await store.ListAsync(default);
+        Assert.Single(listed);
+        await Assert.ThrowsAsync<ValidationException>(() => store.RecordAsync(
+            new FleetHeartbeatRequest("bad name", 1, 1, 1, 0, 0, null, null, null, null, null, null), default));
+    }
+
+    [Fact]
+    public async Task ComposerOverlaysHeartbeatJobsOntoFleetEvenWithoutTheDaemon()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var options = new FleetWorkerOptions { AzureVmDiscoveryEnabled = false };
+        var store = new FleetHeartbeatStore(factory, TimeProvider.System, options);
+        await store.RecordAsync(new FleetHeartbeatRequest(
+            "T00FJLE", 12, 9.5, 80, 0, 1, "feat/lease", 1841, "worker", false, null, null), default);
+        var azure = new AzureVmDiscovery(options, LoggerFactory.Create(_ => { }).CreateLogger<AzureVmDiscovery>());
+        var composer = new FleetLiveComposer(store, azure, TimeProvider.System);
+        var snapshot = await composer.OverlayAsync(TeamSnapshot.Empty(11), default);
+        var machine = Assert.Single(snapshot.Machines);
+        Assert.Equal("T00FJLE", machine.Name);
+        Assert.True(machine.Reachable);
+        Assert.Equal(1841, machine.CurrentCardId);
+        Assert.Equal(9.5, machine.FreeGb);
+        Assert.True(machine.FromHeartbeat);
+    }
+
+    [Fact]
+    public async Task GitHubCacheServesTheSameSnapshotInsideSixtySecondsAndKeepsStaleDataOnFailure()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-26T01:00:00Z"));
+        var client = new ScriptedGitHubClient();
+        client.Enqueue("https://api.github.com/repos/brew/topia/pulls?state=open&per_page=50",
+            """[{"number":7,"title":"Lease work","html_url":"https://github.com/brew/topia/pull/7","draft":false,"head":{"ref":"feat/lease","sha":"abc123"},"user":{"login":"joel"}}]""");
+        client.Enqueue("https://api.github.com/repos/brew/topia/commits/abc123/check-runs?per_page=50",
+            """{"check_runs":[{"name":"verify","status":"completed","conclusion":"success"}]}""");
+        client.Enqueue("https://api.github.com/repos/brew/topia/pulls/7/files?per_page=100",
+            """[{"filename":"src/KanbanFlow/Program.cs"}]""");
+
+        var cache = new GitHubReadCache(client, new FleetWorkerOptions(), clock,
+            LoggerFactory.Create(_ => { }).CreateLogger<GitHubReadCache>());
+        var first = await cache.GetSnapshotAsync("brew", "topia", default);
+        Assert.False(first.Cache.Stale);
+        Assert.Equal(7, Assert.Single(first.Pulls).Number);
+        Assert.Equal("verify", Assert.Single(first.Checks).Name);
+        Assert.Equal("src/KanbanFlow/Program.cs", Assert.Single(first.PathLocks).Path);
+        Assert.Equal(3, client.Calls);
+
+        var second = await cache.GetSnapshotAsync("brew", "topia", default);
+        Assert.Equal(3, client.Calls);
+        Assert.Equal(first.Cache.CachedAt, second.Cache.CachedAt);
+
+        clock.Advance(TimeSpan.FromSeconds(61));
+        client.FailNext = true;
+        var stale = await cache.GetSnapshotAsync("brew", "topia", default);
+        Assert.True(stale.Cache.Stale);
+        Assert.Equal("GitHub could not be reached.", stale.Cache.Error);
+        Assert.DoesNotContain("token", stale.Cache.Error ?? "", StringComparison.OrdinalIgnoreCase);
+        Assert.Single(stale.Pulls);
+    }
+
+    [Fact]
+    public async Task LeaseAcquireHeartbeatExpiryRetryAndBlockFollowTheTenMinuteContract()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-26T01:00:00Z"));
+        var tasks = new TaskService(factory, clock: () => clock.GetUtcNow().UtcDateTime);
+        var options = new FleetWorkerOptions { LeaseTtl = TimeSpan.FromMinutes(10), MaxStallRetries = 2 };
+        var leases = new WorkerLeaseService(factory, tasks, options, clock);
+        var taskId = await SeedTodoAsync(factory);
+
+        var acquired = await leases.AcquireAsync(taskId, "pc-worker", ["starting"], default);
+        Assert.Equal("pc-worker", acquired.ClaimedBy);
+        Assert.Equal("InProgress", acquired.Status);
+        Assert.Equal(clock.GetUtcNow().UtcDateTime.AddMinutes(10), acquired.LeaseExpiresAt);
+
+        clock.Advance(TimeSpan.FromSeconds(30));
+        var beat = await leases.HeartbeatAsync(taskId, "pc-worker", ["still working"], default);
+        Assert.Equal(clock.GetUtcNow().UtcDateTime.AddMinutes(10), beat.LeaseExpiresAt);
+        Assert.Contains("still working", beat.LastWorkerLog);
+
+        clock.Advance(TimeSpan.FromMinutes(11));
+        Assert.Equal(1, await leases.SweepExpiredAsync(default));
+        await using (var db = factory.CreateDbContext())
+        {
+            var task = await db.Tasks.SingleAsync(t => t.Id == taskId);
+            Assert.Null(task.ClaimedBy);
+            Assert.Equal(WorkStatus.Todo, task.Status);
+            Assert.Equal(1, task.StallRetryCount);
+            Assert.False(task.WorkerBlocked);
+        }
+
+        await leases.AcquireAsync(taskId, "pc-worker", ["retry-1"], default);
+        clock.Advance(TimeSpan.FromMinutes(11));
+        await leases.SweepExpiredAsync(default);
+        await leases.AcquireAsync(taskId, "pc-worker", ["retry-2"], default);
+        clock.Advance(TimeSpan.FromMinutes(11));
+        await leases.SweepExpiredAsync(default);
+
+        await using (var db = factory.CreateDbContext())
+        {
+            var task = await db.Tasks.Include(t => t.Comments).SingleAsync(t => t.Id == taskId);
+            Assert.Equal(3, task.StallRetryCount);
+            Assert.True(task.WorkerBlocked);
+            Assert.Equal(WorkStatus.Todo, task.Status);
+            Assert.Contains(task.Comments, c => c.Type == CommentType.Blocked && c.Text.Contains("retry-2"));
+            Assert.True(TaskFilter.HasIncompleteBlockers(task));
+        }
+    }
+
+    [Fact]
+    public void SchemaPatcherAddsHeartbeatTableAndLeaseColumnsIdempotently()
+    {
+        using var factory = new SqliteFileTestFactory();
+        using var db = factory.CreateDbContext();
+        FleetWorkerSchema.EnsureSchema(db);
+        FleetWorkerSchema.EnsureSchema(db);
+        db.Database.OpenConnection();
+        using var command = db.Database.GetDbConnection().CreateCommand();
+        command.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE name = 'FleetPcHeartbeats'";
+        Assert.Equal(1, Convert.ToInt32(command.ExecuteScalar()));
+        command.CommandText = "PRAGMA table_info('Tasks')";
+        var columns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        using (var reader = command.ExecuteReader())
+            while (reader.Read()) columns.Add(reader.GetString(1));
+        Assert.Contains("LeaseExpiresAt", columns);
+        Assert.Contains("StallRetryCount", columns);
+        Assert.Contains("WorkerBlocked", columns);
+        Assert.Contains("LastWorkerLog", columns);
+    }
+
+    [Fact]
+    public async Task HeartbeatAndLeaseEndpointsRoundTripOnALiveHost()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var taskId = await SeedTodoAsync(factory);
+        await using var app = await StartAsync(factory);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+        var heartbeat = await client.PostAsJsonAsync("/api/fleet/heartbeat", new
+        {
+            machineName = "Dell",
+            cpuPercent = 22.5,
+            freeRamGiB = 11.2,
+            freeDiskGiB = 40,
+            claudeProcesses = 1,
+            codexProcesses = 0,
+            worktreeBranch = "feat/heartbeat",
+            cardId = taskId,
+            actor = "dell-worker"
+        });
+        Assert.Equal(HttpStatusCode.OK, heartbeat.StatusCode);
+
+        var lease = await client.PostAsJsonAsync($"/api/tasks/{taskId}/lease", new { actor = "dell-worker", logLines = new[] { "claimed" } });
+        Assert.Equal(HttpStatusCode.OK, lease.StatusCode);
+        using var leaseDoc = JsonDocument.Parse(await lease.Content.ReadAsStringAsync());
+        Assert.Equal("dell-worker", leaseDoc.RootElement.GetProperty("claimedBy").GetString());
+
+        var renew = await client.PostAsJsonAsync($"/api/tasks/{taskId}/lease/heartbeat", new { actor = "dell-worker", logLines = new[] { "line-1", "line-2" } });
+        Assert.Equal(HttpStatusCode.OK, renew.StatusCode);
+
+        var live = await client.GetAsync("/api/fleet/heartbeats?projectId=1");
+        Assert.Equal(HttpStatusCode.OK, live.StatusCode);
+        var body = await live.Content.ReadAsStringAsync();
+        Assert.Contains("Dell", body);
+        Assert.DoesNotContain("ghp_", body);
+    }
+
+    private static async Task<int> SeedTodoAsync(SqliteFileTestFactory factory)
+    {
+        await using var db = factory.CreateDbContext();
+        var project = new Project { Name = "Fleet workers" };
+        var feature = new Feature { Name = "Work", Project = project };
+        var task = new TaskItem { Name = "Ready card", Status = WorkStatus.Todo, Feature = feature };
+        db.AddRange(project, feature, task);
+        await db.SaveChangesAsync();
+        return task.Id;
+    }
+
+    private static async Task<WebApplication> StartAsync(SqliteFileTestFactory factory)
+    {
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Services.AddHttpContextAccessor();
+        builder.Services.AddHttpClient();
+        builder.Services.AddDbContextFactory<AppDbContext>(options => options.UseSqlite(factory.ConnectionString));
+        builder.Services.AddSingleton(new ClaimTtlSetting(ClaimPolicy.DefaultTtl));
+        builder.Services.AddSingleton(TimeProvider.System);
+        builder.Services.AddSingleton(new FleetWorkerOptions { AzureVmDiscoveryEnabled = false, LeaseSweeperEnabled = false });
+        builder.Services.AddSingleton<FleetHeartbeatStore>();
+        builder.Services.AddSingleton<AzureVmDiscovery>();
+        builder.Services.AddSingleton<FleetLiveComposer>();
+        builder.Services.AddSingleton<IGitHubReadClient, GitHubHttpReadClient>();
+        builder.Services.AddSingleton<GitHubReadCache>();
+        builder.Services.AddScoped<ITaskService, TaskService>();
+        builder.Services.AddScoped<WorkerLeaseService>();
+        builder.Services.AddLogging();
+        var app = builder.Build();
+        app.MapFleetWorkerEndpoints();
+        await app.StartAsync();
+        return app;
+    }
+
+    private sealed class ScriptedGitHubClient : IGitHubReadClient
+    {
+        private readonly Dictionary<string, string> responses = new(StringComparer.Ordinal);
+        public int Calls { get; private set; }
+        public bool FailNext { get; set; }
+
+        public void Enqueue(string url, string body) => responses[url] = body;
+
+        public Task<string> GetAsync(string url, CancellationToken ct)
+        {
+            Calls++;
+            if (FailNext)
+                throw new HttpRequestException("network down");
+            if (!responses.TryGetValue(url, out var body))
+                throw new GitHubReadException("GitHub API returned 404.", 404);
+            return Task.FromResult(body);
+        }
+    }
+}

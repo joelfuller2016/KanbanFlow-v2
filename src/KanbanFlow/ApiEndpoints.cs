@@ -354,7 +354,7 @@ public static class ApiEndpoints
                     task.UpdatedAt,
                     task.CompletedAt,
                     ExternalLinks = MapExternalWorkItemLinks(task.ExternalLinks),
-                    IsBlocked = unfinishedBlockers.Count > 0,
+                    IsBlocked = task.WorkerBlocked || unfinishedBlockers.Count > 0,
                     BlockedByUnfinishedTasks = unfinishedBlockers.Count > 0,
                     Dependencies = dependencies.Select(MapDependencyContext),
                     Blocks = blocking.Select(MapDependencyContext),
@@ -3074,7 +3074,7 @@ public static class ApiEndpoints
                     AcceptanceCriteriaCount = t.AcceptanceCriteria.Count,
                     AcceptanceCriteriaDoneCount = t.AcceptanceCriteria.Count(c => c.Completed),
                     ExternalLinks = MapExternalWorkItemLinks(t.ExternalLinks),
-                    IsBlocked = t.Dependencies.Any(d => d.DependsOnTaskItem?.Status != WorkStatus.Done),
+                    IsBlocked = t.WorkerBlocked || t.Dependencies.Any(d => d.DependsOnTaskItem?.Status != WorkStatus.Done),
                     Readiness = readinessByTaskId.GetValueOrDefault(t.Id)
                 };
             }));
@@ -3142,7 +3142,7 @@ public static class ApiEndpoints
                         AcceptanceCriteriaCount = t.AcceptanceCriteria.Count,
                         AcceptanceCriteriaDoneCount = t.AcceptanceCriteria.Count(c => c.Completed),
                         ExternalLinks = MapExternalWorkItemLinks(t.ExternalLinks),
-                        IsBlocked = t.Dependencies.Any(d => d.DependsOnTaskItem?.Status != WorkStatus.Done),
+                        IsBlocked = t.WorkerBlocked || t.Dependencies.Any(d => d.DependsOnTaskItem?.Status != WorkStatus.Done),
                         Readiness = readinessByTaskId.GetValueOrDefault(t.Id)
                     })
                     .ToList();
@@ -3312,7 +3312,7 @@ public static class ApiEndpoints
                     t.SystemMapNodeId,
                     t.UpdatedAt,
                     IsBlocked = t.Status != WorkStatus.Done
-                        && t.Dependencies.Any(d => d.DependsOnTaskItem != null && d.DependsOnTaskItem.Status != WorkStatus.Done)
+                        && (t.WorkerBlocked || t.Dependencies.Any(d => d.DependsOnTaskItem != null && d.DependsOnTaskItem.Status != WorkStatus.Done))
                 })
                 .ToListAsync(ct);
 
@@ -3422,7 +3422,7 @@ public static class ApiEndpoints
                 task.CreatedAt,
                 task.UpdatedAt,
                 task.CompletedAt,
-                IsBlocked = task.Dependencies.Any(d => d.DependsOnTaskItem?.Status != WorkStatus.Done),
+                IsBlocked = task.WorkerBlocked || task.Dependencies.Any(d => d.DependsOnTaskItem?.Status != WorkStatus.Done),
                 Readiness = readiness,
                 ExternalLinks = MapExternalWorkItemLinks(task.ExternalLinks),
                 Subtasks = task.Subtasks.Select(s => new
@@ -3647,7 +3647,7 @@ public static class ApiEndpoints
                 Subtasks = subtaskTree,
                 Dependencies = dependencies,
                 OpenBlockerCount = openBlockerCount,
-                IsBlocked = openBlockerCount > 0,
+                IsBlocked = task.WorkerBlocked || openBlockerCount > 0,
                 RecentComments = recentComments,
                 RelatedRequirements = relatedRequirements,
                 RecentActivity = recentActivity

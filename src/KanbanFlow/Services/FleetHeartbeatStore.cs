@@ -1,0 +1,94 @@
+using System.Text.RegularExpressions;
+using KanbanFlow.Data;
+using KanbanFlow.Models;
+using Microsoft.EntityFrameworkCore;
+
+namespace KanbanFlow.Services;
+
+public sealed record FleetHeartbeatRequest(
+    string? MachineName,
+    double? CpuPercent,
+    double? FreeRamGiB,
+    double? FreeDiskGiB,
+    int? ClaudeProcesses,
+    int? CodexProcesses,
+    string? WorktreeBranch,
+    int? CardId,
+    string? Actor,
+    bool? RateLimited,
+    string? EngineStatus,
+    IReadOnlyList<string>? LogLines);
+
+public sealed class FleetHeartbeatStore(
+    IDbContextFactory<AppDbContext> factory,
+    TimeProvider clock,
+    FleetWorkerOptions options)
+{
+    private static readonly Regex MachineNamePattern = new(@"\A[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}\z", RegexOptions.CultureInvariant);
+
+    public async Task<FleetPcHeartbeat> RecordAsync(FleetHeartbeatRequest request, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var name = request.MachineName?.Trim();
+        if (string.IsNullOrWhiteSpace(name) || !MachineNamePattern.IsMatch(name))
+            throw new ValidationException("machineName must be 1-64 letters, digits, dots, underscores or hyphens.");
+
+        var cpu = Bound(request.CpuPercent, 0, 100);
+        var ram = Bound(request.FreeRamGiB, 0, 1_048_576);
+        var disk = Bound(request.FreeDiskGiB, 0, 1_048_576);
+        var claude = BoundCount(request.ClaudeProcesses);
+        var codex = BoundCount(request.CodexProcesses);
+        var branch = TrimTo(request.WorktreeBranch, 200);
+        var actor = TrimTo(request.Actor, 200);
+        var engine = TrimTo(request.EngineStatus, 80);
+        var cardId = request.CardId is > 0 ? request.CardId : null;
+        var now = clock.GetUtcNow().UtcDateTime;
+
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var row = await db.FleetPcHeartbeats.FindAsync([name], ct);
+        if (row is null)
+        {
+            row = new FleetPcHeartbeat { MachineName = name };
+            db.FleetPcHeartbeats.Add(row);
+        }
+
+        row.CpuPercent = cpu;
+        row.FreeRamGiB = ram;
+        row.FreeDiskGiB = disk;
+        row.ClaudeProcesses = claude;
+        row.CodexProcesses = codex;
+        row.WorktreeBranch = branch;
+        row.CardId = cardId;
+        row.Actor = actor;
+        row.RateLimited = request.RateLimited == true
+            || string.Equals(engine, "rate-limited", StringComparison.OrdinalIgnoreCase);
+        row.EngineStatus = engine;
+        row.ReceivedAt = now;
+        await db.SaveChangesAsync(ct);
+        return row;
+    }
+
+    public async Task<IReadOnlyList<FleetPcHeartbeat>> ListAsync(CancellationToken ct)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        return await db.FleetPcHeartbeats.AsNoTracking()
+            .OrderBy(h => h.MachineName)
+            .ToListAsync(ct);
+    }
+
+    public bool IsFresh(FleetPcHeartbeat heartbeat, DateTimeOffset now) =>
+        now - new DateTimeOffset(DateTime.SpecifyKind(heartbeat.ReceivedAt, DateTimeKind.Utc)) <= options.HeartbeatOfflineAfter
+        && heartbeat.ReceivedAt <= now.UtcDateTime.AddMinutes(5);
+
+    private static double? Bound(double? value, double min, double max) =>
+        value is double n && double.IsFinite(n) && n >= min && n <= max ? n : null;
+
+    private static int BoundCount(int? value) => value is >= 0 and <= 256 ? value.Value : 0;
+
+    private static string? TrimTo(string? value, int max)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        var trimmed = value.Trim();
+        return trimmed.Length <= max ? trimmed : trimmed[..max];
+    }
+}

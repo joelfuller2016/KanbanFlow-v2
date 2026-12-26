@@ -18,7 +18,7 @@
     <div class="d-flex flex-wrap gap-2">
         @* KF-45: add, rename and delete the organizations the dropdowns and filter pills use. *@
         <a class="btn btn-outline-secondary" href="/organizations" data-testid="home-organizations-link">Organizations</a>
-        <a class="btn btn-outline-primary" href="/ideas?start=idea" data-testid="home-start-idea">Start with an idea</a>
+        <a class="btn btn-outline-primary" href="/ideas?start=idea" data-enhance-nav="false" data-testid="home-start-idea">Start with an idea</a>
         <button class="btn btn-primary" @onclick="OpenCreateModal">
             <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" class="bi bi-plus-lg me-1" viewBox="0 0 16 16" aria-hidden="true">
                 <path fill-rule="evenodd" d="M8 2a.5.5 0 0 1 .5.5v5h5a.5.5 0 0 1 0 1h-5v5a.5.5 0 0 1-1 0v-5h-5a.5.5 0 0 1 0-1h5v-5A.5.5 0 0 1 8 2"/>

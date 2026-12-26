@@ -1,0 +1,246 @@
+using KanbanFlow.Data;
+using KanbanFlow.Models;
+using Microsoft.EntityFrameworkCore;
+
+namespace KanbanFlow.Services;
+
+public sealed record WorkerLeaseState(
+    int TaskId,
+    string? ClaimedBy,
+    DateTime? ClaimedAt,
+    DateTime? LeaseExpiresAt,
+    int StallRetryCount,
+    bool WorkerBlocked,
+    string Status,
+    string? LastWorkerLog);
+
+public sealed class WorkerLeaseService(
+    IDbContextFactory<AppDbContext> factory,
+    ITaskService tasks,
+    FleetWorkerOptions options,
+    TimeProvider clock)
+{
+    public async Task<WorkerLeaseState> AcquireAsync(int taskId, string actor, IReadOnlyList<string>? logLines, CancellationToken ct)
+    {
+        var trimmed = RequireActor(actor);
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var task = await db.Tasks.Include(t => t.Dependencies).ThenInclude(d => d.DependsOnTaskItem)
+            .FirstOrDefaultAsync(t => t.Id == taskId, ct)
+            ?? throw new TaskNotFoundException(taskId);
+
+        if (task.WorkerBlocked)
+            throw new ValidationException($"Task {taskId} is blocked after repeated stalls.");
+        if (task.Status is not (WorkStatus.Todo or WorkStatus.Backlog or WorkStatus.InProgress))
+            throw new ValidationException("Only Ready or Todo cards can be leased.");
+        if (task.Status != WorkStatus.InProgress && TaskFilter.HasIncompleteBlockers(task))
+            throw new ValidationException($"Task {taskId} is blocked by unfinished dependencies.");
+
+        var now = clock.GetUtcNow().UtcDateTime;
+        if (!string.IsNullOrWhiteSpace(task.ClaimedBy)
+            && !ClaimPolicy.IsSameActor(task.ClaimedBy, trimmed)
+            && task.LeaseExpiresAt is DateTime expiry && expiry > now)
+            throw new TaskClaimConflictException(taskId, task.ClaimedBy, task.ClaimedAt);
+
+        await tasks.ClaimAsync(taskId, trimmed, ct, assignToActor: true);
+        if (task.Status is WorkStatus.Todo or WorkStatus.Backlog)
+            await tasks.ChangeStatusAsync(taskId, WorkStatus.InProgress, trimmed, ct);
+
+        await PersistLeaseAsync(taskId, trimmed, now, logLines, resetBlocked: false, ct);
+        return await ReadAsync(taskId, ct);
+    }
+
+    public async Task<WorkerLeaseState> HeartbeatAsync(int taskId, string actor, IReadOnlyList<string>? logLines, CancellationToken ct)
+    {
+        var trimmed = RequireActor(actor);
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var task = await db.Tasks.AsNoTracking().FirstOrDefaultAsync(t => t.Id == taskId, ct)
+            ?? throw new TaskNotFoundException(taskId);
+        if (!ClaimPolicy.IsSameActor(task.ClaimedBy, trimmed) || task.LeaseExpiresAt is null)
+            throw new TaskClaimConflictException(taskId, task.ClaimedBy ?? "", task.ClaimedAt);
+
+        var now = clock.GetUtcNow().UtcDateTime;
+        if (task.LeaseExpiresAt <= now)
+            throw new ValidationException($"Lease on task {taskId} has expired.");
+
+        await tasks.ClaimAsync(taskId, trimmed, ct);
+        await PersistLeaseAsync(taskId, trimmed, now, logLines, resetBlocked: false, ct);
+        return await ReadAsync(taskId, ct);
+    }
+
+    public async Task<WorkerLeaseState> FailAsync(int taskId, string actor, IReadOnlyList<string>? logLines, CancellationToken ct)
+    {
+        var trimmed = RequireActor(actor);
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var task = await db.Tasks.FirstOrDefaultAsync(t => t.Id == taskId, ct)
+            ?? throw new TaskNotFoundException(taskId);
+        if (!ClaimPolicy.IsSameActor(task.ClaimedBy, trimmed))
+            throw new TaskClaimConflictException(taskId, task.ClaimedBy ?? "", task.ClaimedAt);
+
+        var log = LastLines(logLines);
+        if (log != null)
+        {
+            task.LastWorkerLog = log;
+            await db.SaveChangesWithAuditAsync(trimmed, ct);
+        }
+
+        var now = clock.GetUtcNow().UtcDateTime;
+        if (task.LeaseExpiresAt is DateTime expiry && expiry > now)
+            return await HeartbeatAsync(taskId, trimmed, logLines, ct);
+        return await ReadAsync(taskId, ct);
+    }
+
+    public async Task<WorkerLeaseState> ReleaseAsync(int taskId, string actor, CancellationToken ct)
+    {
+        var trimmed = RequireActor(actor);
+        await tasks.ReleaseAsync(taskId, trimmed, ct);
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var task = await db.Tasks.FirstAsync(t => t.Id == taskId, ct);
+        task.LeaseExpiresAt = null;
+        await db.SaveChangesWithAuditAsync(trimmed, ct);
+        return await ReadAsync(taskId, ct);
+    }
+
+    public async Task<int> SweepExpiredAsync(CancellationToken ct)
+    {
+        var now = clock.GetUtcNow().UtcDateTime;
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var expired = await db.Tasks
+            .Where(t => t.LeaseExpiresAt != null && t.LeaseExpiresAt < now && t.ClaimedBy != null)
+            .Select(t => t.Id)
+            .ToListAsync(ct);
+
+        var recovered = 0;
+        foreach (var id in expired)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (await RecoverAsync(id, now, ct))
+                recovered++;
+        }
+        return recovered;
+    }
+
+    private async Task<bool> RecoverAsync(int taskId, DateTime now, CancellationToken ct)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var task = await db.Tasks.FirstOrDefaultAsync(t => t.Id == taskId, ct);
+        if (task is null || task.LeaseExpiresAt is null || task.LeaseExpiresAt >= now || string.IsNullOrWhiteSpace(task.ClaimedBy))
+            return false;
+
+        var holder = task.ClaimedBy;
+        var logs = task.LastWorkerLog;
+        var retries = task.StallRetryCount + 1;
+        task.StallRetryCount = retries;
+        task.LeaseExpiresAt = null;
+        task.ClaimedBy = null;
+        task.ClaimedAt = null;
+        task.UpdatedAt = now;
+        if (retries > options.MaxStallRetries)
+        {
+            task.WorkerBlocked = true;
+            if (task.Status == WorkStatus.InProgress)
+                task.Status = WorkStatus.Todo;
+        }
+        else if (task.Status == WorkStatus.InProgress)
+        {
+            task.Status = WorkStatus.Todo;
+        }
+
+        await db.SaveChangesWithAuditAsync("lease-sweeper", ct);
+
+        if (retries > options.MaxStallRetries)
+        {
+            var body = "Worker lease expired after repeated stalls.";
+            if (!string.IsNullOrWhiteSpace(logs))
+                body += "\n\nLast worker log:\n" + logs;
+            await tasks.AddCommentAsync(taskId, body, "lease-sweeper", CommentType.Blocked, "lease-sweeper", ct);
+        }
+        else
+        {
+            await tasks.AddCommentAsync(taskId,
+                $"Worker lease held by {holder} expired. Returned to Todo (retry {retries} of {options.MaxStallRetries}).",
+                "lease-sweeper", CommentType.Note, "lease-sweeper", ct);
+        }
+
+        return true;
+    }
+
+    private async Task PersistLeaseAsync(int taskId, string actor, DateTime now, IReadOnlyList<string>? logLines, bool resetBlocked, CancellationToken ct)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var task = await db.Tasks.FirstAsync(t => t.Id == taskId, ct);
+        task.LeaseExpiresAt = now + options.LeaseTtl;
+        task.ClaimedAt = now;
+        if (resetBlocked) task.WorkerBlocked = false;
+        var log = LastLines(logLines);
+        if (log != null) task.LastWorkerLog = log;
+        await db.SaveChangesWithAuditAsync(actor, ct);
+    }
+
+    private async Task<WorkerLeaseState> ReadAsync(int taskId, CancellationToken ct)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var task = await db.Tasks.AsNoTracking().FirstAsync(t => t.Id == taskId, ct);
+        return new WorkerLeaseState(task.Id, task.ClaimedBy, task.ClaimedAt, task.LeaseExpiresAt,
+            task.StallRetryCount, task.WorkerBlocked, task.Status.ToString(), task.LastWorkerLog);
+    }
+
+    internal static string? LastLines(IReadOnlyList<string>? lines)
+    {
+        if (lines is null || lines.Count == 0) return null;
+        var kept = lines.Where(l => l != null).TakeLast(30).Select(l => l.Length <= 400 ? l : l[..400]);
+        var text = string.Join('\n', kept);
+        return text.Length <= 8000 ? text : text[^8000..];
+    }
+
+    private static string RequireActor(string? actor)
+    {
+        var trimmed = actor?.Trim();
+        if (string.IsNullOrWhiteSpace(trimmed))
+            throw new ValidationException("Actor is required.");
+        if (trimmed.Length > 200)
+            throw new ValidationException("Actor must be at most 200 characters.");
+        return trimmed;
+    }
+}
+
+public sealed class WorkerLeaseSweeperHostedService(
+    IServiceScopeFactory scopeFactory,
+    FleetWorkerOptions options,
+    ILogger<WorkerLeaseSweeperHostedService> logger) : BackgroundService
+{
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        if (!options.LeaseSweeperEnabled)
+        {
+            logger.LogInformation("[fleet] Lease sweeper disabled.");
+            return;
+        }
+
+        try
+        {
+            using var timer = new PeriodicTimer(options.LeaseSweepInterval);
+            while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false))
+            {
+                try
+                {
+                    await using var scope = scopeFactory.CreateAsyncScope();
+                    var leases = scope.ServiceProvider.GetRequiredService<WorkerLeaseService>();
+                    var recovered = await leases.SweepExpiredAsync(stoppingToken).ConfigureAwait(false);
+                    if (recovered > 0)
+                        logger.LogInformation("[fleet] Recovered {Count} expired worker leases.", recovered);
+                }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    logger.LogWarning(ex, "[fleet] Lease sweep failed.");
+                }
+            }
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+        }
+    }
+}

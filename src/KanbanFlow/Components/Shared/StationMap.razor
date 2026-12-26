@@ -36,7 +36,8 @@
                     var on = Ready(m);
                     var folded = collapsed.Contains(m.Key);
                     var color = Light(m);
-                    var capacity = config.Limit;
+                    var capacity = FleetCapacity.Max(m, config.Limit, estimate);
+                    var busySlots = FleetCapacity.Busy(m, running);
                     var current = Same(selected, m.Key);
                     var flash = Team?.MachineFlashes.Any(x => Same(ObservedKey(x, Nodes, Plan), m.Key)) == true;
                     <article class="unit @(current ? "current" : "") @(Down(m) ? "down" : "")" @key="m.Key" data-testid="station-node-@m.Key">
@@ -77,12 +78,12 @@
                             @if (on || reserve > 0 || capacity.HasValue || linked.Length > 0)
                             {
                                 <div class="loads">
-                                    <span>@(capacity.HasValue ? $"{reserve} / {capacity} occupied" : estimate.HasValue ? $"Est. {estimate} bot slots" : "Slots unset")</span>
-                                    <span title="Running GSD turns observed in the last 30 seconds">@running working · 30s</span>
+                                    <span>@FleetCapacity.Label(Math.Max(reserve, busySlots), capacity)</span>
+                                    <span title="Running jobs observed from Fleet lanes, GSD turns or PC heartbeats">@busySlots working · 30s</span>
                                 </div>
                                 <div class="meter" aria-hidden="true">
-                                    @for (var i = 0; i < Math.Max(1, Math.Max(reserve, capacity ?? estimate ?? 0)); i++)
-                                    { <i class="@(i < reserve ? (i >= capacity ? "over" : "filled") : capacity == null ? "preview" : "")"></i> }
+                                    @for (var i = 0; i < Math.Max(1, Math.Max(Math.Max(reserve, busySlots), capacity ?? 0)); i++)
+                                    { <i class="@(i < Math.Max(reserve, busySlots) ? (capacity is int cap && i >= cap ? "over" : "filled") : capacity == null ? "preview" : "")"></i> }
                                 </div>
                             }
                             <div class="tail">
@@ -201,7 +202,7 @@
         </div>
         @if (selected == null && message != null) { <div class="notice @(failed ? "error" : "")" role="status">@message</div> }
         @if (type != "PCs" && Feed?.VmReadFailed == true)
-        { <div class="vm-warning">VM inventory incomplete. Check the Azure connection and discovery filters in Fleet.</div> }
+        { <div class="vm-warning">@(Feed.VmWarning ?? "VM inventory incomplete. Check the Azure connection and discovery filters in Fleet.")</div> }
         @foreach (var kv in missing)
         {
             var gone = new TeamMachine(Display(kv.Value), null) { IsVm = kv.Value.StartsWith("vm:") };
