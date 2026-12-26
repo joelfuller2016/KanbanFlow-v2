@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Reflection;
+using System.Text;
 using System.Text.Json;
 using KanbanFlow.Data;
 using KanbanFlow.Models;
@@ -922,10 +923,14 @@ public sealed class FleetWorkerTests
             using var after = JsonDocument.Parse(heartbeat.AfterJson!);
             Assert.Equal(acquired.ClaimedAt, before.RootElement.GetProperty("claimedAt").GetDateTime());
             Assert.Equal(acquired.LeaseExpiresAt, before.RootElement.GetProperty("leaseExpiresAt").GetDateTime());
-            Assert.Equal("starting", before.RootElement.GetProperty("lastWorkerLog").GetString());
+            Assert.False(before.RootElement.TryGetProperty("lastWorkerLog", out _));
+            Assert.True(before.RootElement.GetProperty("hasLastWorkerLog").GetBoolean());
+            Assert.Equal(1, before.RootElement.GetProperty("lastWorkerLogLineCount").GetInt32());
             Assert.Equal(beat.ClaimedAt, after.RootElement.GetProperty("claimedAt").GetDateTime());
             Assert.Equal(beat.LeaseExpiresAt, after.RootElement.GetProperty("leaseExpiresAt").GetDateTime());
-            Assert.Equal("still working", after.RootElement.GetProperty("lastWorkerLog").GetString());
+            Assert.False(after.RootElement.TryGetProperty("lastWorkerLog", out _));
+            Assert.True(after.RootElement.GetProperty("hasLastWorkerLog").GetBoolean());
+            Assert.Equal(1, after.RootElement.GetProperty("lastWorkerLogLineCount").GetInt32());
         }
 
         clock.Advance(TimeSpan.FromMinutes(11));
@@ -981,6 +986,74 @@ public sealed class FleetWorkerTests
         Assert.Contains(longLine, task.LastWorkerLog);
         Assert.True(task.LastWorkerLog!.Length > 8000);
         Assert.Contains(task.Comments, c => c.Type == CommentType.Blocked && c.Text.Contains(longLine) && c.Text.Contains(task.LastWorkerLog));
+    }
+
+    [Fact]
+    public async Task LeaseFailureCapsLastWorkerLogAndKeepsTheNewestLines()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-26T01:00:00Z"));
+        var tasks = new TaskService(factory, clock: () => clock.GetUtcNow().UtcDateTime);
+        var leases = new WorkerLeaseService(factory, tasks, new FleetWorkerOptions(), clock);
+        var taskId = await SeedTodoAsync(factory);
+        await leases.AcquireAsync(taskId, "pc-worker", ["starting"], default);
+
+        var lines = Enumerable.Range(1, 40)
+            .Select(i => $"line-{i}-" + new string('z', 800) + $"-tail-{i}")
+            .ToArray();
+        var failed = await leases.FailAsync(taskId, "pc-worker", lines, default);
+
+        Assert.NotNull(failed.LastWorkerLog);
+        Assert.True(Encoding.UTF8.GetByteCount(failed.LastWorkerLog!) <= WorkerLeaseService.MaxLastWorkerLogBytes);
+        Assert.DoesNotContain("line-1-", failed.LastWorkerLog);
+        Assert.DoesNotContain("line-10-", failed.LastWorkerLog);
+        Assert.Contains("line-40-", failed.LastWorkerLog);
+        Assert.Contains("-tail-40", failed.LastWorkerLog);
+        Assert.True(failed.LastWorkerLog!.Split('\n').Length <= 30);
+
+        await using var db = factory.CreateDbContext();
+        var task = await db.Tasks.SingleAsync(t => t.Id == taskId);
+        Assert.Equal(failed.LastWorkerLog, task.LastWorkerLog);
+    }
+
+    [Fact]
+    public async Task TaskActivitySnapshotDoesNotCopyLastWorkerLogIntoClaimAudits()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-26T01:00:00Z"));
+        var tasks = new TaskService(factory, clock: () => clock.GetUtcNow().UtcDateTime);
+        var leases = new WorkerLeaseService(factory, tasks, new FleetWorkerOptions(), clock);
+        var taskId = await SeedTodoAsync(factory);
+        await leases.AcquireAsync(taskId, "pc-worker", ["starting"], default);
+
+        const string marker = "SECRET-WORKER-LOG-BODY";
+        var bulky = marker + "-" + new string('q', 4000);
+        await leases.FailAsync(taskId, "pc-worker", [bulky], default);
+        clock.Advance(TimeSpan.FromSeconds(5));
+        await tasks.ClaimAsync(taskId, "pc-worker", default);
+
+        await using var db = factory.CreateDbContext();
+        var task = await db.Tasks.SingleAsync(t => t.Id == taskId);
+        Assert.Contains(marker, task.LastWorkerLog);
+
+        var events = await db.ActivityEvents.Where(e => e.TaskId == taskId).ToListAsync();
+        Assert.NotEmpty(events);
+        Assert.All(events, e =>
+        {
+            Assert.DoesNotContain(marker, e.BeforeJson ?? "");
+            Assert.DoesNotContain(marker, e.AfterJson ?? "");
+        });
+
+        var claimAudit = events
+            .Where(e => e.EventType is "TaskClaimed" or "TaskClaimRenewed" or "TaskClaimHeartbeat")
+            .OrderByDescending(e => e.Id)
+            .First();
+        using var before = JsonDocument.Parse(claimAudit.BeforeJson!);
+        using var after = JsonDocument.Parse(claimAudit.AfterJson!);
+        Assert.False(before.RootElement.TryGetProperty("lastWorkerLog", out _));
+        Assert.False(after.RootElement.TryGetProperty("lastWorkerLog", out _));
+        Assert.True(after.RootElement.GetProperty("hasLastWorkerLog").GetBoolean());
+        Assert.Equal(1, after.RootElement.GetProperty("lastWorkerLogLineCount").GetInt32());
     }
 
     [Fact]

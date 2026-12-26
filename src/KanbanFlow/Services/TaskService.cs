@@ -63,7 +63,12 @@ public sealed partial class TaskService(
         task.ClaimedBy,
         task.ClaimedAt,
         task.LeaseExpiresAt,
-        task.LastWorkerLog,
+        // Keep the retained worker log on the task row. Copying the body into every
+        // BeforeJson/AfterJson would duplicate an unbounded diagnostic blob.
+        HasLastWorkerLog = !string.IsNullOrEmpty(task.LastWorkerLog),
+        LastWorkerLogLineCount = string.IsNullOrEmpty(task.LastWorkerLog)
+            ? 0
+            : task.LastWorkerLog.Count(c => c == '\n') + 1,
         task.SortOrder,
         task.CompletionOrder,
         task.StoryPoints,

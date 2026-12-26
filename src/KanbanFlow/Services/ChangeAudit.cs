@@ -162,8 +162,28 @@ public static class ChangeAudit
                  (entry.Property("FeatureId").IsModified && entry.Property("FeatureId").CurrentValue is null)));
     }
 
-    private static Dictionary<string, object?> Snapshot(PropertyValues values) =>
-        values.Properties.ToDictionary(p => Key(p.Name), p => values[p]);
+    private static Dictionary<string, object?> Snapshot(PropertyValues values)
+    {
+        var snapshot = new Dictionary<string, object?>();
+        foreach (var property in values.Properties)
+        {
+            // The retained worker log stays on the task row. Generic audits must not copy
+            // that blob into BeforeJson/AfterJson on later claims or unrelated edits.
+            if (property.Name == nameof(TaskItem.LastWorkerLog))
+            {
+                var log = values[property] as string;
+                snapshot["hasLastWorkerLog"] = !string.IsNullOrEmpty(log);
+                snapshot["lastWorkerLogLineCount"] = string.IsNullOrEmpty(log)
+                    ? 0
+                    : log.Count(c => c == '\n') + 1;
+                continue;
+            }
+
+            snapshot[Key(property.Name)] = values[property];
+        }
+
+        return snapshot;
+    }
     private static string? Reconcile(string? snapshot, Dictionary<string, object?>? actual)
     {
         if (snapshot is null || actual is null) return snapshot;
