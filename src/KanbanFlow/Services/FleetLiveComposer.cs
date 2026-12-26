@@ -51,18 +51,33 @@ public sealed class FleetLiveComposer(
             var key = "pc:" + beat.MachineName;
             var fresh = heartbeats.IsFresh(beat, now);
             machines.TryGetValue(key, out var existing);
-            var machine = existing ?? new TeamMachine(beat.MachineName, fresh);
+            if (!fresh)
+            {
+                // Expired heartbeats must not overwrite live inventory or keep a PC counted as busy.
+                if (existing is null)
+                {
+                    machines[key] = new TeamMachine(beat.MachineName, false)
+                    {
+                        FromHeartbeat = true,
+                        ClaudeRuns = 0,
+                        CodexRuns = 0
+                    };
+                }
+                continue;
+            }
+
+            var machine = existing ?? new TeamMachine(beat.MachineName, true);
             machines[key] = machine with
             {
-                Reachable = fresh ? true : machine.Reachable ?? false,
-                SampleAt = fresh ? new DateTimeOffset(DateTime.SpecifyKind(beat.ReceivedAt, DateTimeKind.Utc)) : machine.SampleAt,
+                Reachable = true,
+                SampleAt = new DateTimeOffset(DateTime.SpecifyKind(beat.ReceivedAt, DateTimeKind.Utc)),
                 CpuPercent = beat.CpuPercent ?? machine.CpuPercent,
                 FreeGb = beat.FreeRamGiB ?? machine.FreeGb,
                 DiskGb = beat.FreeDiskGiB ?? machine.DiskGb,
                 ClaudeRuns = beat.ClaudeProcesses,
                 CodexRuns = beat.CodexProcesses,
-                CurrentCardId = fresh ? beat.CardId : machine.CurrentCardId,
-                WorktreeBranch = fresh ? beat.WorktreeBranch : machine.WorktreeBranch,
+                CurrentCardId = beat.CardId,
+                WorktreeBranch = beat.WorktreeBranch,
                 FromHeartbeat = true,
                 RateLimited = beat.RateLimited
             };

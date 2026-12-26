@@ -41,12 +41,29 @@ public sealed class WorkerLeaseService(
             && task.LeaseExpiresAt is DateTime expiry && expiry > now)
             throw new TaskClaimConflictException(taskId, task.ClaimedBy, task.ClaimedAt);
 
-        await tasks.ClaimAsync(taskId, trimmed, ct, assignToActor: true);
-        if (task.Status is WorkStatus.Todo or WorkStatus.Backlog)
-            await tasks.ChangeStatusAsync(taskId, WorkStatus.InProgress, trimmed, ct);
+        var previousStatus = task.Status;
+        var previousClaimedBy = task.ClaimedBy;
+        var previousAssignee = task.Assignee;
+        if (previousStatus is WorkStatus.Todo or WorkStatus.Backlog)
+            await tasks.EnsureReadyToStartAsync(taskId, ct);
 
-        await PersistLeaseAsync(taskId, trimmed, now, logLines, resetBlocked: false, ct);
-        return await ReadAsync(taskId, ct);
+        var claimed = false;
+        try
+        {
+            await tasks.ClaimAsync(taskId, trimmed, ct, assignToActor: true);
+            claimed = true;
+            if (previousStatus is WorkStatus.Todo or WorkStatus.Backlog)
+                await tasks.ChangeStatusAsync(taskId, WorkStatus.InProgress, trimmed, ct);
+
+            await PersistLeaseAsync(taskId, trimmed, now, logLines, resetBlocked: false, ct);
+            return await ReadAsync(taskId, ct);
+        }
+        catch
+        {
+            if (claimed)
+                await RollbackAcquireAsync(taskId, trimmed, previousStatus, previousClaimedBy, previousAssignee, ct);
+            throw;
+        }
     }
 
     public async Task<WorkerLeaseState> HeartbeatAsync(int taskId, string actor, IReadOnlyList<string>? logLines, CancellationToken ct)
@@ -86,6 +103,25 @@ public sealed class WorkerLeaseService(
         var now = clock.GetUtcNow().UtcDateTime;
         if (task.LeaseExpiresAt is DateTime expiry && expiry > now)
             return await HeartbeatAsync(taskId, trimmed, logLines, ct);
+        return await ReadAsync(taskId, ct);
+    }
+
+    public async Task<WorkerLeaseState> UnblockAsync(int taskId, string actor, CancellationToken ct)
+    {
+        var trimmed = RequireActor(actor);
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var task = await db.Tasks.FirstOrDefaultAsync(t => t.Id == taskId, ct)
+            ?? throw new TaskNotFoundException(taskId);
+        if (!task.WorkerBlocked)
+            return await ReadAsync(taskId, ct);
+
+        task.WorkerBlocked = false;
+        task.StallRetryCount = 0;
+        task.UpdatedAt = clock.GetUtcNow().UtcDateTime;
+        await db.SaveChangesWithAuditAsync(trimmed, ct);
+        await tasks.AddCommentAsync(taskId,
+            $"Worker block cleared by {trimmed}. Stall retry count reset.",
+            trimmed, CommentType.Note, trimmed, ct);
         return await ReadAsync(taskId, ct);
     }
 
@@ -184,12 +220,39 @@ public sealed class WorkerLeaseService(
             task.StallRetryCount, task.WorkerBlocked, task.Status.ToString(), task.LastWorkerLog);
     }
 
+    private async Task RollbackAcquireAsync(
+        int taskId, string actor, WorkStatus previousStatus, string? previousClaimedBy, string? previousAssignee, CancellationToken ct)
+    {
+        try
+        {
+            await using var db = await factory.CreateDbContextAsync(ct);
+            var task = await db.Tasks.FirstOrDefaultAsync(t => t.Id == taskId, ct);
+            if (task is null) return;
+            if (task.Status != previousStatus)
+                task.Status = previousStatus;
+            task.LeaseExpiresAt = null;
+            if (string.IsNullOrWhiteSpace(previousClaimedBy))
+            {
+                task.ClaimedBy = null;
+                task.ClaimedAt = null;
+            }
+            if (!string.Equals(task.Assignee, previousAssignee, StringComparison.Ordinal))
+                task.Assignee = previousAssignee;
+            task.UpdatedAt = clock.GetUtcNow().UtcDateTime;
+            await db.SaveChangesWithAuditAsync(actor, ct);
+        }
+        catch
+        {
+            // The original failure is rethrown by the caller. A rollback miss is visible as a leftover claim.
+        }
+    }
+
     internal static string? LastLines(IReadOnlyList<string>? lines)
     {
         if (lines is null || lines.Count == 0) return null;
-        var kept = lines.Where(l => l != null).TakeLast(30).Select(l => l.Length <= 400 ? l : l[..400]);
-        var text = string.Join('\n', kept);
-        return text.Length <= 8000 ? text : text[^8000..];
+        // Keep the last 30 lines in full. Silent per-line or total truncation would drop
+        // diagnostic evidence from LastWorkerLog and the later Blocked comment.
+        return string.Join('\n', lines.Where(l => l != null).TakeLast(30));
     }
 
     private static string RequireActor(string? actor)

@@ -128,7 +128,7 @@ public class AppDbContext : DbContext
             e.HasMany(t => t.DocumentLinks).WithOne(l => l.TaskItem).HasForeignKey(l => l.TaskItemId).OnDelete(DeleteBehavior.Cascade);
             e.Property(t => t.StallRetryCount).HasDefaultValue(0).ValueGeneratedNever();
             e.Property(t => t.WorkerBlocked).HasDefaultValue(false).ValueGeneratedNever();
-            e.Property(t => t.LastWorkerLog).HasMaxLength(8000);
+            e.Property(t => t.LastWorkerLog);
         });
 
         modelBuilder.Entity<FleetPcHeartbeat>(e =>

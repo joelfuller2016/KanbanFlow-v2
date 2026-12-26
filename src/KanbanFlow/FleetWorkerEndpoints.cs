@@ -114,6 +114,9 @@ public static class FleetWorkerEndpoints
         app.MapPost("/api/tasks/{id:int}/lease/release", async (int id, LeaseDto dto, WorkerLeaseService leases, CancellationToken ct) =>
             await MapLease(id, () => leases.ReleaseAsync(id, dto.Actor ?? "", ct)));
 
+        app.MapPost("/api/tasks/{id:int}/lease/unblock", async (int id, LeaseDto dto, WorkerLeaseService leases, CancellationToken ct) =>
+            await MapLease(id, () => leases.UnblockAsync(id, dto.Actor ?? "", ct)));
+
         return app;
     }
 

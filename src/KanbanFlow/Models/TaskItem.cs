@@ -41,7 +41,7 @@ public class TaskItem
     public int StallRetryCount { get; set; }
     /// <summary>True after more than two stall recoveries. Distinct from dependency blocking.</summary>
     public bool WorkerBlocked { get; set; }
-    /// <summary>Last 30 worker log lines submitted with a lease heartbeat or failure report.</summary>
+    /// <summary>Last 30 worker log lines submitted with a lease heartbeat or failure report, stored in full.</summary>
     public string? LastWorkerLog { get; set; }
     /// <summary>
     /// Finite ordering rank. Fractional values let a drag place this task between two

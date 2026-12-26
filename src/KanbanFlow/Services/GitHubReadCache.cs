@@ -105,6 +105,7 @@ public sealed class GitHubReadCache(
 {
     private static readonly Regex OwnerRepo = new(@"\A[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\z", RegexOptions.CultureInvariant);
     private readonly ConcurrentDictionary<string, CacheEntry> cache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> refreshGates = new(StringComparer.OrdinalIgnoreCase);
 
     public Task<GitHubReadSnapshot> GetSnapshotAsync(string owner, string repo, CancellationToken ct) =>
         GetOrRefreshAsync(owner, repo, ct);
@@ -128,36 +129,71 @@ public sealed class GitHubReadCache(
     {
         var key = Normalize(owner, repo);
         var now = clock.GetUtcNow();
-        if (cache.TryGetValue(key, out var existing) && existing.ExpiresAt > now)
-            return existing.Snapshot with { Cache = Meta(existing, now, stale: false, error: existing.Snapshot.Cache.Error) };
+        if (TryFresh(key, now, out var freshHit))
+            return freshHit;
 
+        var gate = refreshGates.GetOrAdd(key, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            var fresh = await FetchAsync(key, now, ct).ConfigureAwait(false);
-            cache[key] = fresh;
-            return fresh.Snapshot;
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            var error = PublicError(ex);
-            logger.LogWarning("GitHub cached read failed for {Repo}: {Error}", key, error);
-            if (existing is not null)
-            {
-                var stale = existing.Snapshot with { Cache = Meta(existing, now, stale: true, error: error) };
-                return stale;
-            }
+            now = clock.GetUtcNow();
+            if (TryFresh(key, now, out freshHit))
+                return freshHit;
 
-            var parts = key.Split('/');
-            return new GitHubReadSnapshot(parts[0], parts[1],
-                new GitHubCacheMeta(now, now, true, 0, error), [], [], []);
+            cache.TryGetValue(key, out var existing);
+            try
+            {
+                var fetched = await FetchAsync(key, now, ct).ConfigureAwait(false);
+                if (!fetched.Complete)
+                {
+                    logger.LogWarning("GitHub cached read was incomplete for {Repo}: {Error}", key, fetched.Error);
+                    if (existing is not null)
+                        return existing.Snapshot with { Cache = Meta(existing, now, stale: true, error: fetched.Error) };
+
+                    return fetched.Entry.Snapshot with
+                    {
+                        Cache = new GitHubCacheMeta(now, now, true, 0, fetched.Error)
+                    };
+                }
+
+                cache[key] = fetched.Entry;
+                return fetched.Entry.Snapshot;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                var error = PublicError(ex);
+                logger.LogWarning("GitHub cached read failed for {Repo}: {Error}", key, error);
+                if (existing is not null)
+                    return existing.Snapshot with { Cache = Meta(existing, now, stale: true, error: error) };
+
+                var parts = key.Split('/');
+                return new GitHubReadSnapshot(parts[0], parts[1],
+                    new GitHubCacheMeta(now, now, true, 0, error), [], [], []);
+            }
+        }
+        finally
+        {
+            gate.Release();
         }
     }
 
-    private async Task<CacheEntry> FetchAsync(string key, DateTimeOffset now, CancellationToken ct)
+    private bool TryFresh(string key, DateTimeOffset now, out GitHubReadSnapshot snapshot)
+    {
+        if (cache.TryGetValue(key, out var existing) && existing.ExpiresAt > now)
+        {
+            snapshot = existing.Snapshot with { Cache = Meta(existing, now, stale: false, error: existing.Snapshot.Cache.Error) };
+            return true;
+        }
+
+        snapshot = null!;
+        return false;
+    }
+
+    private async Task<FetchResult> FetchAsync(string key, DateTimeOffset now, CancellationToken ct)
     {
         var parts = key.Split('/');
         var owner = parts[0];
@@ -169,6 +205,7 @@ public sealed class GitHubReadCache(
         var pulls = ParsePulls(pullsJson);
         var checks = new List<GitHubCheckSummary>();
         var locks = new List<GitHubPathLock>();
+        string? partialError = null;
         foreach (var pull in pulls)
         {
             if (!string.IsNullOrWhiteSpace(pull.HeadSha))
@@ -182,6 +219,7 @@ public sealed class GitHubReadCache(
                 }
                 catch (Exception ex) when (ex is GitHubReadException or HttpRequestException or JsonException)
                 {
+                    partialError ??= PublicError(ex);
                     logger.LogWarning("GitHub check read failed for {Repo}#{Number}: {Error}", key, pull.Number, PublicError(ex));
                 }
             }
@@ -195,15 +233,17 @@ public sealed class GitHubReadCache(
             }
             catch (Exception ex) when (ex is GitHubReadException or HttpRequestException or JsonException)
             {
+                partialError ??= PublicError(ex);
                 logger.LogWarning("GitHub path-lock read failed for {Repo}#{Number}: {Error}", key, pull.Number, PublicError(ex));
             }
         }
 
         var expires = now + options.GitHubCacheTtl;
+        var complete = partialError is null;
         var snapshot = new GitHubReadSnapshot(owner, repo,
-            new GitHubCacheMeta(now, expires, false, 0, null),
+            new GitHubCacheMeta(now, complete ? expires : now, !complete, 0, partialError),
             pulls, checks, locks);
-        return new CacheEntry(snapshot, now, expires);
+        return new FetchResult(new CacheEntry(snapshot, now, complete ? expires : now), complete, partialError);
     }
 
     private static GitHubCacheMeta Meta(CacheEntry entry, DateTimeOffset now, bool stale, string? error) =>
@@ -282,4 +322,6 @@ public sealed class GitHubReadCache(
     };
 
     private sealed record CacheEntry(GitHubReadSnapshot Snapshot, DateTimeOffset CachedAt, DateTimeOffset ExpiresAt);
+
+    private sealed record FetchResult(CacheEntry Entry, bool Complete, string? Error);
 }

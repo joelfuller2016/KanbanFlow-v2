@@ -5,6 +5,7 @@
 @inject IDbContextFactory<AppDbContext> DbFactory
 @inject IJSRuntime JS
 @inject ITaskService TaskSvc
+@inject WorkerLeaseService WorkerLeases
 @inject SystemMapLoader MapLoader
 @inject IConfiguration Configuration
 @implements IAsyncDisposable
@@ -468,6 +469,16 @@
                                                 data-testid="task-detail-release-button"
                                                 @onclick="ReleaseFromPanelAsync">
                                             Release
+                                        </button>
+                                    }
+                                    @if (Task.WorkerBlocked)
+                                    {
+                                        <button type="button"
+                                                class="btn btn-sm btn-outline-warning"
+                                                disabled="@claimActionBusy"
+                                                data-testid="task-detail-unblock-worker-button"
+                                                @onclick="UnblockWorkerAsync">
+                                            Clear worker block
                                         </button>
                                     }
                                 </div>
@@ -2862,6 +2873,34 @@
         catch (TaskClaimConflictException ex)
         {
             claimError = $"Task is actively claimed by {ex.ClaimedBy}; release or wait for claim TTL expiry.";
+        }
+        catch (ValidationException ex)
+        {
+            claimError = ex.Message;
+        }
+        catch (TaskNotFoundException)
+        {
+            await OnTaskUpdated.InvokeAsync();
+        }
+        finally
+        {
+            claimActionBusy = false;
+        }
+    }
+
+    private async Task UnblockWorkerAsync()
+    {
+        if (Task is null || !Task.WorkerBlocked) return;
+
+        claimActionBusy = true;
+        claimError = null;
+        try
+        {
+            var actor = string.IsNullOrWhiteSpace(workerInput) ? "User" : workerInput.Trim();
+            var state = await WorkerLeases.UnblockAsync(Task.Id, actor, CancellationToken.None);
+            Task.WorkerBlocked = state.WorkerBlocked;
+            Task.StallRetryCount = state.StallRetryCount;
+            await OnTaskUpdated.InvokeAsync();
         }
         catch (ValidationException ex)
         {

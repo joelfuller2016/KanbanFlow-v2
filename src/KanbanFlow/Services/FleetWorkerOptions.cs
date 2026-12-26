@@ -13,6 +13,7 @@ public sealed class FleetWorkerOptions
     public TimeSpan LeaseSweepInterval { get; init; } = TimeSpan.FromSeconds(15);
     public int MaxStallRetries { get; init; } = 2;
     public TimeSpan GitHubCacheTtl { get; init; } = TimeSpan.FromSeconds(60);
+    public bool CompactDashboardEnabled { get; init; }
 
     public static FleetWorkerOptions FromConfiguration(IConfiguration config, Func<string, string?> env)
     {
@@ -30,7 +31,8 @@ public sealed class FleetWorkerOptions
             HeartbeatOfflineAfter = TimeSpan.FromSeconds(Math.Clamp(config.GetValue("Fleet:HeartbeatOfflineSeconds", 90), 30, 600)),
             LeaseTtl = TimeSpan.FromMinutes(Math.Clamp(config.GetValue("Fleet:LeaseTtlMinutes", 10), 1, 120)),
             LeaseSweeperEnabled = config.GetValue("Fleet:LeaseSweeperEnabled", true),
-            GitHubCacheTtl = TimeSpan.FromSeconds(Math.Clamp(config.GetValue("GitHub:CacheSeconds", 60), 5, 600))
+            GitHubCacheTtl = TimeSpan.FromSeconds(Math.Clamp(config.GetValue("GitHub:CacheSeconds", 60), 5, 600)),
+            CompactDashboardEnabled = config.GetValue("Fleet:CompactDashboard", false)
         };
     }
 

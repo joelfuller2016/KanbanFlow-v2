@@ -62,6 +62,7 @@ export async function verifyProjectRail(browser, baseUrl, api) {
     await page.locator(`#${id}`).waitFor({ state: open ? "visible" : "hidden" });
   };
   const openRequests = async () => {
+    await page.getByTestId("fleet-step-2").click();
     await page.getByTestId("fleet-requests").click();
     await panel("project-header-menu", true);
     assert.equal(await page.getByTestId("request-workspace").count(), 1);

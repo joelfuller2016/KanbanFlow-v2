@@ -88,6 +88,51 @@ public sealed class FleetWorkerTests
     }
 
     [Fact]
+    public async Task ComposerIgnoresHeartbeatTelemetryOlderThanNinetySeconds()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-26T01:00:00Z"));
+        var options = new FleetWorkerOptions { AzureVmDiscoveryEnabled = false };
+        var store = new FleetHeartbeatStore(factory, clock, options);
+        await store.RecordAsync(new FleetHeartbeatRequest(
+            "GamingPC", 88, 4, 20, 3, 2, "stale/branch", 1839, "worker", false, null, null), default);
+
+        clock.Advance(TimeSpan.FromSeconds(91));
+        var azure = new AzureVmDiscovery(options, LoggerFactory.Create(_ => { }).CreateLogger<AzureVmDiscovery>());
+        var composer = new FleetLiveComposer(store, azure, clock);
+
+        var inventory = TeamSnapshot.Empty(11) with
+        {
+            Machines =
+            [
+                new TeamMachine("GamingPC", true)
+                {
+                    CpuPercent = 12, FreeGb = 18, ClaudeRuns = 1, CodexRuns = 0, CurrentCardId = 1700
+                }
+            ]
+        };
+        var overlaid = await composer.OverlayAsync(inventory, default);
+        var live = Assert.Single(overlaid.Machines);
+        Assert.True(live.Reachable);
+        Assert.Equal(12, live.CpuPercent);
+        Assert.Equal(18, live.FreeGb);
+        Assert.Equal(1, live.ClaudeRuns);
+        Assert.Equal(0, live.CodexRuns);
+        Assert.Equal(1700, live.CurrentCardId);
+        Assert.False(live.FromHeartbeat);
+
+        var orphan = await composer.OverlayAsync(TeamSnapshot.Empty(11), default);
+        var staleOnly = Assert.Single(orphan.Machines);
+        Assert.Equal("GamingPC", staleOnly.Name);
+        Assert.False(staleOnly.Reachable);
+        Assert.Equal(0, staleOnly.ClaudeRuns);
+        Assert.Equal(0, staleOnly.CodexRuns);
+        Assert.Null(staleOnly.CurrentCardId);
+        Assert.Equal(0, FleetCapacity.Busy(staleOnly, 0));
+        Assert.Contains(orphan.Attention, a => a.Contains("GamingPC is offline", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task GitHubCacheServesTheSameSnapshotInsideSixtySecondsAndKeepsStaleDataOnFailure()
     {
         var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-26T01:00:00Z"));
@@ -119,6 +164,66 @@ public sealed class FleetWorkerTests
         Assert.Equal("GitHub could not be reached.", stale.Cache.Error);
         Assert.DoesNotContain("token", stale.Cache.Error ?? "", StringComparison.OrdinalIgnoreCase);
         Assert.Single(stale.Pulls);
+    }
+
+    [Fact]
+    public async Task GitHubCacheKeepsTheCompleteSnapshotWhenAPartialRefreshFails()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-26T01:00:00Z"));
+        var client = new ScriptedGitHubClient();
+        client.Enqueue("https://api.github.com/repos/brew/topia/pulls?state=open&per_page=50",
+            """[{"number":7,"title":"Lease work","html_url":"https://github.com/brew/topia/pull/7","draft":false,"head":{"ref":"feat/lease","sha":"abc123"},"user":{"login":"joel"}}]""");
+        client.Enqueue("https://api.github.com/repos/brew/topia/commits/abc123/check-runs?per_page=50",
+            """{"check_runs":[{"name":"verify","status":"completed","conclusion":"success"}]}""");
+        client.Enqueue("https://api.github.com/repos/brew/topia/pulls/7/files?per_page=100",
+            """[{"filename":"src/KanbanFlow/Program.cs"}]""");
+
+        var cache = new GitHubReadCache(client, new FleetWorkerOptions(), clock,
+            LoggerFactory.Create(_ => { }).CreateLogger<GitHubReadCache>());
+        var first = await cache.GetSnapshotAsync("brew", "topia", default);
+        Assert.False(first.Cache.Stale);
+        Assert.Equal("src/KanbanFlow/Program.cs", Assert.Single(first.PathLocks).Path);
+
+        clock.Advance(TimeSpan.FromSeconds(61));
+        client.FailUrlContains = "/files";
+        var stale = await cache.GetSnapshotAsync("brew", "topia", default);
+        Assert.True(stale.Cache.Stale);
+        Assert.Equal("GitHub could not be reached.", stale.Cache.Error);
+        Assert.Equal("src/KanbanFlow/Program.cs", Assert.Single(stale.PathLocks).Path);
+        Assert.Equal("verify", Assert.Single(stale.Checks).Name);
+
+        var stillPartial = await cache.GetSnapshotAsync("brew", "topia", default);
+        Assert.True(stillPartial.Cache.Stale);
+        Assert.Equal(first.Cache.CachedAt, stillPartial.Cache.CachedAt);
+        Assert.Equal("src/KanbanFlow/Program.cs", Assert.Single(stillPartial.PathLocks).Path);
+
+        client.FailUrlContains = null;
+        var recovered = await cache.GetSnapshotAsync("brew", "topia", default);
+        Assert.False(recovered.Cache.Stale);
+        Assert.Equal("src/KanbanFlow/Program.cs", Assert.Single(recovered.PathLocks).Path);
+    }
+
+    [Fact]
+    public async Task GitHubCacheCoalescesConcurrentRefreshesForTheSameRepo()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-26T01:00:00Z"));
+        var client = new ScriptedGitHubClient { Delay = TimeSpan.FromMilliseconds(80) };
+        client.Enqueue("https://api.github.com/repos/brew/topia/pulls?state=open&per_page=50",
+            """[{"number":7,"title":"Lease work","html_url":"https://github.com/brew/topia/pull/7","draft":false,"head":{"ref":"feat/lease","sha":"abc123"},"user":{"login":"joel"}}]""");
+        client.Enqueue("https://api.github.com/repos/brew/topia/commits/abc123/check-runs?per_page=50",
+            """{"check_runs":[{"name":"verify","status":"completed","conclusion":"success"}]}""");
+        client.Enqueue("https://api.github.com/repos/brew/topia/pulls/7/files?per_page=100",
+            """[{"filename":"src/KanbanFlow/Program.cs"}]""");
+
+        var cache = new GitHubReadCache(client, new FleetWorkerOptions(), clock,
+            LoggerFactory.Create(_ => { }).CreateLogger<GitHubReadCache>());
+        var results = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => cache.GetSnapshotAsync("brew", "topia", default)));
+        Assert.All(results, snap =>
+        {
+            Assert.False(snap.Cache.Stale);
+            Assert.Equal(7, Assert.Single(snap.Pulls).Number);
+        });
+        Assert.Equal(3, client.Calls);
     }
 
     [Fact]
@@ -167,6 +272,131 @@ public sealed class FleetWorkerTests
             Assert.Equal(WorkStatus.Todo, task.Status);
             Assert.Contains(task.Comments, c => c.Type == CommentType.Blocked && c.Text.Contains("retry-2"));
             Assert.True(TaskFilter.HasIncompleteBlockers(task));
+        }
+    }
+
+    [Fact]
+    public async Task BlockedCommentKeepsFullLastThirtyLogLines()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-26T01:00:00Z"));
+        var tasks = new TaskService(factory, clock: () => clock.GetUtcNow().UtcDateTime);
+        var leases = new WorkerLeaseService(factory, tasks, new FleetWorkerOptions { MaxStallRetries = 2 }, clock);
+        var taskId = await SeedTodoAsync(factory);
+        var longLine = new string('x', 500) + "-diagnostic-tail";
+        var lines = Enumerable.Range(1, 30).Select(i => i == 30 ? longLine : $"line-{i}-" + new string('y', 300)).ToArray();
+
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            await leases.AcquireAsync(taskId, "pc-worker", lines, default);
+            clock.Advance(TimeSpan.FromMinutes(11));
+            await leases.SweepExpiredAsync(default);
+        }
+
+        await using var db = factory.CreateDbContext();
+        var task = await db.Tasks.Include(t => t.Comments).SingleAsync(t => t.Id == taskId);
+        Assert.True(task.WorkerBlocked);
+        Assert.Contains(longLine, task.LastWorkerLog);
+        Assert.True(task.LastWorkerLog!.Length > 8000);
+        Assert.Contains(task.Comments, c => c.Type == CommentType.Blocked && c.Text.Contains(longLine) && c.Text.Contains(task.LastWorkerLog));
+    }
+
+    [Fact]
+    public async Task UnblockClearsWorkerBlockedAndAllowsANewLease()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-26T01:00:00Z"));
+        var tasks = new TaskService(factory, clock: () => clock.GetUtcNow().UtcDateTime);
+        var leases = new WorkerLeaseService(factory, tasks, new FleetWorkerOptions { MaxStallRetries = 2 }, clock);
+        var taskId = await SeedTodoAsync(factory);
+
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            await leases.AcquireAsync(taskId, "pc-worker", ["stall"], default);
+            clock.Advance(TimeSpan.FromMinutes(11));
+            await leases.SweepExpiredAsync(default);
+        }
+
+        await Assert.ThrowsAsync<ValidationException>(() => leases.AcquireAsync(taskId, "pc-worker", ["again"], default));
+        var cleared = await leases.UnblockAsync(taskId, "operator", default);
+        Assert.False(cleared.WorkerBlocked);
+        Assert.Equal(0, cleared.StallRetryCount);
+
+        var acquired = await leases.AcquireAsync(taskId, "pc-worker", ["resumed"], default);
+        Assert.Equal("InProgress", acquired.Status);
+        Assert.False(acquired.WorkerBlocked);
+
+        await using var db = factory.CreateDbContext();
+        var task = await db.Tasks.Include(t => t.Comments).SingleAsync(t => t.Id == taskId);
+        Assert.Contains(task.Comments, c => c.Type == CommentType.Note && c.Text.Contains("Worker block cleared by operator"));
+    }
+
+    [Fact]
+    public async Task OrdinaryReleaseAndClaimClearLeaseExpiresAtSoTheSweeperLeavesALaterClaimAlone()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-26T01:00:00Z"));
+        var tasks = new TaskService(factory, clock: () => clock.GetUtcNow().UtcDateTime);
+        var leases = new WorkerLeaseService(factory, tasks, new FleetWorkerOptions(), clock);
+        var taskId = await SeedTodoAsync(factory);
+
+        await leases.AcquireAsync(taskId, "pc-worker", ["leased"], default);
+        await tasks.ReleaseAsync(taskId, "pc-worker");
+        await using (var db = factory.CreateDbContext())
+        {
+            var released = await db.Tasks.SingleAsync(t => t.Id == taskId);
+            Assert.Null(released.ClaimedBy);
+            Assert.Null(released.LeaseExpiresAt);
+        }
+
+        await tasks.ClaimAsync(taskId, "desk-agent");
+        await using (var db = factory.CreateDbContext())
+        {
+            var claimed = await db.Tasks.SingleAsync(t => t.Id == taskId);
+            Assert.Equal("desk-agent", claimed.ClaimedBy);
+            Assert.Null(claimed.LeaseExpiresAt);
+        }
+
+        clock.Advance(TimeSpan.FromMinutes(11));
+        Assert.Equal(0, await leases.SweepExpiredAsync(default));
+        await using (var db = factory.CreateDbContext())
+        {
+            var held = await db.Tasks.SingleAsync(t => t.Id == taskId);
+            Assert.Equal("desk-agent", held.ClaimedBy);
+            Assert.Equal(WorkStatus.InProgress, held.Status);
+            Assert.Null(held.LeaseExpiresAt);
+        }
+    }
+
+    [Fact]
+    public async Task LeaseAcquireRejectsUnreadyCardsBeforeCommittingAClaim()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-26T01:00:00Z"));
+        var tasks = new TaskService(factory, clock: () => clock.GetUtcNow().UtcDateTime);
+        var leases = new WorkerLeaseService(factory, tasks, new FleetWorkerOptions(), clock);
+        int taskId;
+        await using (var db = factory.CreateDbContext())
+        {
+            var project = new Project { Name = "Ready gate", ReadinessPolicy = ReadinessPolicy.Enforce };
+            var feature = new Feature { Name = "Work", Project = project };
+            var task = new TaskItem { Name = "Unready card", Status = WorkStatus.Todo, Feature = feature };
+            db.AddRange(project, feature, task);
+            await db.SaveChangesAsync();
+            taskId = task.Id;
+        }
+
+        await Assert.ThrowsAsync<DefinitionOfReadyNotMetException>(() =>
+            leases.AcquireAsync(taskId, "pc-worker", ["nope"], default));
+
+        await using (var db = factory.CreateDbContext())
+        {
+            var task = await db.Tasks.SingleAsync(t => t.Id == taskId);
+            Assert.Equal(WorkStatus.Todo, task.Status);
+            Assert.Null(task.ClaimedBy);
+            Assert.Null(task.ClaimedAt);
+            Assert.Null(task.LeaseExpiresAt);
+            Assert.Null(task.Assignee);
         }
     }
 
@@ -226,6 +456,20 @@ public sealed class FleetWorkerTests
         var body = await live.Content.ReadAsStringAsync();
         Assert.Contains("Dell", body);
         Assert.DoesNotContain("ghp_", body);
+
+        await using (var db = factory.CreateDbContext())
+        {
+            var task = await db.Tasks.SingleAsync(t => t.Id == taskId);
+            task.WorkerBlocked = true;
+            task.StallRetryCount = 3;
+            await db.SaveChangesAsync();
+        }
+
+        var unblock = await client.PostAsJsonAsync($"/api/tasks/{taskId}/lease/unblock", new { actor = "operator" });
+        Assert.Equal(HttpStatusCode.OK, unblock.StatusCode);
+        using var unblockDoc = JsonDocument.Parse(await unblock.Content.ReadAsStringAsync());
+        Assert.False(unblockDoc.RootElement.GetProperty("workerBlocked").GetBoolean());
+        Assert.Equal(0, unblockDoc.RootElement.GetProperty("stallRetryCount").GetInt32());
     }
 
     private static async Task<int> SeedTodoAsync(SqliteFileTestFactory factory)
@@ -266,19 +510,24 @@ public sealed class FleetWorkerTests
     private sealed class ScriptedGitHubClient : IGitHubReadClient
     {
         private readonly Dictionary<string, string> responses = new(StringComparer.Ordinal);
-        public int Calls { get; private set; }
+        private int calls;
+        public int Calls => calls;
         public bool FailNext { get; set; }
+        public string? FailUrlContains { get; set; }
+        public TimeSpan Delay { get; set; }
 
         public void Enqueue(string url, string body) => responses[url] = body;
 
-        public Task<string> GetAsync(string url, CancellationToken ct)
+        public async Task<string> GetAsync(string url, CancellationToken ct)
         {
-            Calls++;
-            if (FailNext)
+            Interlocked.Increment(ref calls);
+            if (Delay > TimeSpan.Zero)
+                await Task.Delay(Delay, ct);
+            if (FailNext || (FailUrlContains is string fragment && url.Contains(fragment, StringComparison.Ordinal)))
                 throw new HttpRequestException("network down");
             if (!responses.TryGetValue(url, out var body))
                 throw new GitHubReadException("GitHub API returned 404.", 404);
-            return Task.FromResult(body);
+            return body;
         }
     }
 }

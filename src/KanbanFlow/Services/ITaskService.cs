@@ -286,6 +286,12 @@ public interface ITaskService
     Task<TaskItem> ClaimAsync(int taskId, string actor, CancellationToken ct = default, bool? assignToActor = null);
 
     /// <summary>
+    /// Throws <see cref="DefinitionOfReadyNotMetException"/> when starting this card would fail
+    /// the project's Definition-of-Ready gate. Used before a worker lease commits a claim.
+    /// </summary>
+    Task EnsureReadyToStartAsync(int taskId, CancellationToken ct = default);
+
+    /// <summary>
     /// Assign or unassign a task atomically, optionally claiming it for the assignee/actor and
     /// transitioning <c>Backlog</c>/<c>Todo</c> tasks to <see cref="WorkStatus.InProgress"/>.
     /// </summary>

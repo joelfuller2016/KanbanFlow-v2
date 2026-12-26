@@ -462,6 +462,8 @@ public sealed class ProjectOutlineCancellationTests
             .AddSingleton<IJSRuntime>(jsRuntime ?? new NoopJsRuntime())
             .AddSingleton(new ClaimTtlSetting(ClaimPolicy.DefaultTtl))
             .AddSingleton<ITaskService>(_ => new TaskService(sqlFactory))
+            .AddSingleton(new FleetWorkerOptions())
+            .AddSingleton<WorkerLeaseService>()
             .AddSingleton(_ => new TaskAttachmentStorage(Path.Combine(Path.GetTempPath(), "kf-outline-cancel-tests")))
             .AddSingleton<ITaskResourceService>(sp => new TaskResourceService(sqlFactory, sp.GetRequiredService<TaskAttachmentStorage>()))
             .AddSingleton<IProjectSyncService>(new DummyProjectSyncService())

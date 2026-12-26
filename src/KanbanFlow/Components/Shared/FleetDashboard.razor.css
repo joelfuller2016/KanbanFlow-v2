@@ -1,7 +1,7 @@
 .fleet {
     --ink:#172d49; --sub:#536780; --line:#d7e1ec; --blue:#1658a9;
     flex:1 1 auto; min-width:0; min-height:0; overflow:auto; container-type:inline-size;
-    color:var(--ink); background:#f2f6fa; font-size:14px; line-height:1.45;
+    color:var(--ink); background:#f2f6fa; font-size:14px; line-height:1.45; overflow-wrap:anywhere;
     font-variant-numeric:tabular-nums;
 }
 .wrap { max-width:1440px; margin:auto; padding:22px clamp(12px,2.4cqw,36px) 48px }
@@ -41,18 +41,6 @@
 .guide .focus-card { text-align:left; padding:7px 0 2px; border:none; text-decoration:underline; text-underline-offset:3px; justify-content:flex-start }
 .explain { background:white; padding:14px 18px; margin:0 0 14px; border-radius:12px; border:1px solid var(--line) }
 .explain span { display:block; color:var(--sub); margin-top:4px }
-.attention { background:#fff6e8; border:1px solid #efc27a; border-radius:12px; padding:12px 16px; margin:0 0 14px }
-.attention ul { margin:6px 0 0; padding-left:18px }
-.machines { background:white; border:1px solid var(--line); border-radius:15px; overflow:auto }
-.machines table { width:100%; min-width:720px; border-collapse:collapse }
-.machines th,.machines td { text-align:left; padding:12px 14px; border-bottom:1px solid #e2e9f1; vertical-align:top; overflow-wrap:normal; word-break:normal }
-.machines th { font-size:12px; letter-spacing:.04em; text-transform:uppercase; color:var(--sub); background:#f7f9fc; white-space:nowrap }
-.machines td:first-child strong,.machines td:nth-child(2),.machines td:nth-child(3),.machines td:nth-child(4),.machines td:nth-child(5) { white-space:nowrap }
-.machines small { display:block; color:var(--sub); font-size:12px }
-.machines .card-link { white-space:normal; overflow-wrap:anywhere }
-.machines .empty { color:var(--sub); padding:24px 14px }
-.machines .card-link { border:0; background:transparent; padding:0; min-height:0; justify-content:flex-start; text-align:left }
-.hint { margin-top:12px; color:var(--sub); font-size:13px }
 .board { background:white; border:1px solid var(--line); border-radius:15px; margin-top:14px }
 .board header { padding:20px 20px 14px }
 progress { display:block; width:100%; height:8px; margin:13px 0 16px; border:0; border-radius:8px; background:#e6edf5; accent-color:#098679; overflow:hidden }

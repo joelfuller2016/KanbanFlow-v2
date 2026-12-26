@@ -1,0 +1,129 @@
+@{
+    var machines = Team?.Snapshot is { } current && current.ProjectId == Project.Id
+        ? current.Machines : [];
+    var online = machines.Count(StationLogic.Ready);
+    var working = machines.Sum(m => FleetCapacity.Busy(m, Tasks.Count(t =>
+        Team?.Snapshot.Tickets.GetValueOrDefault(t.Id) is { Recent: true } turn
+        && StationLogic.Same(turn.Pc, m.Name))));
+    var attention = Team?.Snapshot.Attention ?? [];
+    if (attention.Count == 0 && Team?.Snapshot.VmReadFailed == true)
+        attention = [Team.Snapshot.VmWarning ?? "VM inventory incomplete"];
+}
+<section class="fleet" aria-label="Fleet dashboard" data-testid="fleet-dashboard" data-project="@Project.Id">
+    <div class="wrap">
+        <header class="head">
+            <div>
+                <h1>Fleet <span> / @Project.Name</span></h1>
+                <div class="sub">Project #@Project.Id · @online of @machines.Count online · @working working</div>
+            </div>
+            <div class="actions">
+                <button type="button" data-testid="fleet-board" @onclick="OnBoard">Board</button>
+                <button type="button" data-testid="fleet-team" @onclick="OnTeam">GSD team map</button>
+                <button type="button" data-testid="fleet-add" @onclick="OnAdd">+ Add a card</button>
+                <button type="button" data-testid="fleet-requests" @onclick="OnRequests">Requests &amp; plans</button>
+                <button type="button" data-testid="fleet-guided-toggle" @onclick="OpenGuided">Guided Fleet</button>
+                <button type="button" @onclick="OnRefresh" aria-label="Refresh fleet" title="Refresh fleet">
+                    <svg width="18" height="18" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="2" aria-hidden="true"><path d="M20 11a8 8 0 1 0-1 5M20 4v7h-7"/></svg>
+                </button>
+            </div>
+        </header>
+
+        @if (attention.Count > 0)
+        {
+            <div class="attention" data-testid="fleet-attention" role="status">
+                <strong>Needs attention</strong>
+                <ul>
+                    @foreach (var item in attention)
+                    {
+                        <li>@item</li>
+                    }
+                </ul>
+            </div>
+        }
+
+        <section class="machines" aria-label="Machine table" data-testid="fleet-machine-table">
+            <table>
+                <thead>
+                    <tr>
+                        <th scope="col">PC / VM</th>
+                        <th scope="col">Status</th>
+                        <th scope="col">CPU %</th>
+                        <th scope="col">Free RAM</th>
+                        <th scope="col">Busy / max slots</th>
+                        <th scope="col">Current card</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @if (machines.Count == 0)
+                    {
+                        <tr>
+                            <td colspan="6" class="empty">@(Team == null ? "Checking computers…" : "No machines reported. PC workers can POST /api/fleet/heartbeat.")</td>
+                        </tr>
+                    }
+                    @foreach (var m in machines.OrderBy(x => x.IsVm).ThenByDescending(StationLogic.Ready).ThenBy(x => x.Name))
+                    {
+                        var recent = Tasks.Count(t => Team?.Snapshot.Tickets.GetValueOrDefault(t.Id) is { Recent: true } turn && StationLogic.Same(turn.Pc, m.Name));
+                        var busy = FleetCapacity.Busy(m, recent);
+                        var max = FleetCapacity.Max(m, Session?.Plan.Configs.GetValueOrDefault(m.Key)?.Limit, StationLogic.Estimate(m, busy));
+                        var cardId = m.CurrentCardId ?? Tasks.FirstOrDefault(t =>
+                            Team?.Snapshot.Tickets.GetValueOrDefault(t.Id) is { Recent: true } turn && StationLogic.Same(turn.Pc, m.Name))?.Id;
+                        var card = cardId is int id ? Tasks.FirstOrDefault(t => t.Id == id) : null;
+                        <tr data-testid="fleet-machine-@m.Key">
+                            <td>
+                                <strong>@m.Name</strong>
+                                <small>@(m.IsVm ? "Azure VM" : "PC")</small>
+                            </td>
+                            <td>@Status(m)</td>
+                            <td>@(m.CpuPercent is double cpu ? $"{cpu:0.#}%" : "—")</td>
+                            <td>@(m.FreeGb is double ram ? $"{ram:0.#} GiB" : "—")</td>
+                            <td>@FleetCapacity.Label(busy, max)</td>
+                            <td>
+                                @if (card != null)
+                                {
+                                    <button type="button" class="card-link" data-testid="fleet-current-card-@card.Id" @onclick="() => OnOpenTask.InvokeAsync(card.Id)">#@card.Id · @card.Name</button>
+                                }
+                                else if (cardId is int missing)
+                                {
+                                    <span>#@missing</span>
+                                }
+                                else
+                                {
+                                    <span>—</span>
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </section>
+        <p class="hint">Full card list stays on the Board tab. Machine rows update from Fleet inventory, PC heartbeats and Azure VM discovery.</p>
+    </div>
+</section>
+
+@inject NavigationManager Navigation
+
+@code {
+    [Parameter, EditorRequired] public Project Project { get; set; } = default!;
+    [Parameter] public IReadOnlyList<TaskItem> Tasks { get; set; } = [];
+    [Parameter] public IReadOnlyDictionary<int, TaskReadinessResult>? Readiness { get; set; }
+    [Parameter] public TimeSpan ClaimTtl { get; set; } = ClaimPolicy.DefaultTtl;
+    [Parameter] public EventCallback<int> OnOpenTask { get; set; }
+    [Parameter] public EventCallback OnAdd { get; set; }
+    [Parameter] public EventCallback OnRequests { get; set; }
+    [Parameter] public EventCallback OnBoard { get; set; }
+    [Parameter] public EventCallback OnTeam { get; set; }
+    [Parameter] public EventCallback OnRefresh { get; set; }
+    [CascadingParameter] public TeamMapState? Team { get; set; }
+    [CascadingParameter] public StationSession? Session { get; set; }
+
+    private static string Status(TeamMachine m) => m.IsVm
+        ? m.Power ?? "Unknown"
+        : m.Reachable switch { true => "Online", false => "Offline", _ => "Unknown" };
+
+    private void OpenGuided()
+    {
+        var uri = Navigation.ToAbsoluteUri(Navigation.Uri);
+        var path = uri.GetLeftPart(UriPartial.Path);
+        Navigation.NavigateTo(path + "?view=fleet&fleetLayout=guided");
+    }
+}
