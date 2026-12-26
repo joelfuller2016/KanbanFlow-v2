@@ -68,6 +68,9 @@ public sealed partial class TaskService(
         task.SystemMapViewSlug,
         task.SystemMapNodeId,
         task.CardType,
+        task.AssignedRole,
+        task.RequiredCapabilities,
+        task.PreferredCli,
         task.CompletedAt
     };
 
@@ -1537,7 +1540,10 @@ public sealed partial class TaskService(
             && dto.CompletionOrder is null && !dto.ClearCompletionOrder && dto.ParentTaskId is null
             && !dto.ClearParentTask && dto.StoryPoints is null && !dto.ClearStoryPoints && dto.CompletedAt is null
             && dto.SystemMapViewSlug is null && dto.SystemMapNodeId is null && !dto.ClearSystemMapLink
-            && dto.CardType is null)
+            && dto.CardType is null
+            && dto.AssignedRole is null && !dto.ClearAssignedRole
+            && dto.RequiredCapabilities is null && !dto.ClearRequiredCapabilities
+            && dto.PreferredCli is null && !dto.ClearPreferredCli)
             return task;
 
         // Validate up-front so we never do half a mutation. Service is the trust boundary
@@ -1589,6 +1595,27 @@ public sealed partial class TaskService(
         if (dto.CardType is not null
             && !string.Equals(dto.CardType.Trim(), task.CardType, StringComparison.Ordinal))
             nextCardType = await ResolveCardTypeAsync(db, task.Feature.ProjectId, dto.CardType, ct);
+
+        var nextAssignedRole = task.AssignedRole;
+        if (dto.ClearAssignedRole || dto.AssignedRole is "")
+            nextAssignedRole = null;
+        else if (dto.AssignedRole is not null)
+            nextAssignedRole = FleetRouting.NormalizeRole(dto.AssignedRole);
+
+        var nextRequired = task.RequiredCapabilities;
+        if (dto.ClearRequiredCapabilities)
+            nextRequired = null;
+        else if (dto.RequiredCapabilities is not null)
+        {
+            var normalized = FleetRouting.NormalizeRequiredCapabilities(dto.RequiredCapabilities);
+            nextRequired = normalized.Count == 0 ? null : FleetRouting.SerializeList(normalized);
+        }
+
+        var nextPreferredCli = task.PreferredCli;
+        if (dto.ClearPreferredCli || dto.PreferredCli is "")
+            nextPreferredCli = null;
+        else if (dto.PreferredCli is not null)
+            nextPreferredCli = FleetRouting.OptionalCli(dto.PreferredCli);
 
         var effectiveStatus = dto.Status ?? task.Status;
         if (dto.CompletedAt.HasValue && effectiveStatus != WorkStatus.Done)
@@ -1850,6 +1877,22 @@ public sealed partial class TaskService(
             changedFields.Add("CardType");
         }
 
+        if (!string.Equals(task.AssignedRole, nextAssignedRole, StringComparison.Ordinal))
+        {
+            task.AssignedRole = nextAssignedRole;
+            changedFields.Add("AssignedRole");
+        }
+        if (!string.Equals(task.RequiredCapabilities, nextRequired, StringComparison.Ordinal))
+        {
+            task.RequiredCapabilities = nextRequired;
+            changedFields.Add("RequiredCapabilities");
+        }
+        if (!string.Equals(task.PreferredCli, nextPreferredCli, StringComparison.Ordinal))
+        {
+            task.PreferredCli = nextPreferredCli;
+            changedFields.Add("PreferredCli");
+        }
+
         // All proposed values matched current state → idempotent, skip save + audit.
         // sortOrderChanged / completionOrderChanged keep a pure reorder from being dropped as a no-op (#190).
         if (changedFields.Count == 0 && !sortOrderChanged && !completionOrderChanged)
@@ -1958,6 +2001,12 @@ public sealed partial class TaskService(
 
         var (createViewSlug, createNodeId) = ValidateCreateSystemMapLink(dto.SystemMapViewSlug, dto.SystemMapNodeId);
         var cardType = await ResolveCardTypeAsync(db, projectId.Value, dto.CardType, ct);
+        var assignedRole = string.IsNullOrWhiteSpace(dto.AssignedRole) ? null : FleetRouting.NormalizeRole(dto.AssignedRole);
+        var requiredCapabilities = dto.RequiredCapabilities is null
+            ? null
+            : FleetRouting.SerializeList(FleetRouting.NormalizeRequiredCapabilities(dto.RequiredCapabilities));
+        if (requiredCapabilities == "[]") requiredCapabilities = null;
+        var preferredCli = FleetRouting.OptionalCli(dto.PreferredCli);
 
         var now = DateTime.UtcNow;
         var impact = string.IsNullOrWhiteSpace(dto.Impact) ? null : dto.Impact.Trim();
@@ -1982,6 +2031,9 @@ public sealed partial class TaskService(
             SystemMapViewSlug = createViewSlug,
             SystemMapNodeId = createNodeId,
             CardType = cardType,
+            AssignedRole = assignedRole,
+            RequiredCapabilities = requiredCapabilities,
+            PreferredCli = preferredCli,
             CompletedAt = status == WorkStatus.Done
                 ? (dto.CompletedAt.HasValue ? NormalizeCompletedAt(dto.CompletedAt.Value) : now)
                 : null

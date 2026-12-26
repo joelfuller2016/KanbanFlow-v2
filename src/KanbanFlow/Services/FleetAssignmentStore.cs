@@ -8,15 +8,18 @@ using Microsoft.EntityFrameworkCore;
 namespace KanbanFlow.Services;
 
 public sealed record FleetMachineRecord(
-    string MachineId, string DisplayName, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt, DateTimeOffset? LastSeenAt);
+    string MachineId, string DisplayName, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt, DateTimeOffset? LastSeenAt,
+    IReadOnlyList<FleetCliCapability>? Capabilities = null, IReadOnlyList<string>? Roles = null, string? PreferredCli = null);
 
 public sealed record FleetAssignment(
     int Id, string MachineId, int ProjectId, string? ProjectName, int MaxLanes, int Priority,
-    IReadOnlyList<string> Providers, bool Enabled, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt);
+    IReadOnlyList<string> Providers, bool Enabled, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt,
+    IReadOnlyList<string>? Roles = null, string? PreferredCli = null);
 
 public sealed record FleetAssignmentWrite(
     string MachineId, int ProjectId, int MaxLanes = 1, int Priority = 0,
-    IReadOnlyList<string>? Providers = null, bool Enabled = true);
+    IReadOnlyList<string>? Providers = null, bool Enabled = true,
+    IReadOnlyList<string>? Roles = null, string? PreferredCli = null);
 
 /// <summary>
 /// Many-to-many machine-to-project assignments. Existing station planning tables stay
@@ -58,6 +61,25 @@ public sealed class FleetAssignmentStore(IDbContextFactory<AppDbContext> factory
                 UpsertMachine(tx, key, displayName, observedAt);
             }
             return true;
+        }, ct);
+
+    public Task<FleetMachineRecord> HeartbeatAsync(FleetMachineHeartbeatWrite write, CancellationToken ct = default) =>
+        AccessAsync(tx =>
+        {
+            var machineId = NormalizeMachineId(write.MachineId);
+            var displayName = string.IsNullOrWhiteSpace(write.DisplayName) ? DisplayName(machineId) : write.DisplayName.Trim();
+            UpsertMachine(tx, machineId, displayName, DateTimeOffset.UtcNow);
+            if (write.Capabilities != null || write.Roles != null || write.PreferredCli != null)
+                SaveMachineRouting(tx, machineId, write.Capabilities, write.Roles, write.PreferredCli);
+            return ReadMachines(tx).Single(m => Names.Equals(m.MachineId, machineId));
+        }, ct);
+
+    public Task<FleetMachineRecord?> GetMachineAsync(string machineId, CancellationToken ct = default) =>
+        AccessAsync(tx =>
+        {
+            if (!TryNormalizeMachineId(machineId, out var key))
+                throw new ValidationException("Select a Fleet PC or VM.");
+            return ReadMachines(tx).FirstOrDefault(m => Names.Equals(m.MachineId, key));
         }, ct);
 
     public Task<FleetAssignment> UpsertAsync(FleetAssignmentWrite write, CancellationToken ct = default) =>
@@ -185,7 +207,9 @@ public sealed class FleetAssignmentStore(IDbContextFactory<AppDbContext> factory
         return write with
         {
             MachineId = machineId,
-            Providers = NormalizeProviders(write.Providers)
+            Providers = NormalizeProviders(write.Providers),
+            Roles = write.Roles == null ? null : FleetRouting.NormalizeRoles(write.Roles),
+            PreferredCli = write.PreferredCli == null ? null : FleetRouting.OptionalCli(write.PreferredCli) ?? ""
         };
     }
 
@@ -206,15 +230,24 @@ public sealed class FleetAssignmentStore(IDbContextFactory<AppDbContext> factory
         var before = ReadAssignments(tx, normalized.ProjectId, normalized.MachineId).FirstOrDefault();
         UpsertMachine(tx, normalized.MachineId, DisplayName(normalized.MachineId));
         var now = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+        var roles = normalized.Roles ?? before?.Roles ?? FleetRouting.NormalizeRoles(null);
+        var preferredCli = normalized.PreferredCli switch
+        {
+            null => before?.PreferredCli,
+            "" => null,
+            var value => value
+        };
         using var cmd = new SqliteCommand("""
             INSERT INTO FleetMachineProjectAssignmentV1
-                (MachineId, ProjectId, MaxLanes, Priority, Providers, Enabled, CreatedAt, UpdatedAt)
-            VALUES ($machine, $project, $lanes, $priority, $providers, $enabled, $now, $now)
+                (MachineId, ProjectId, MaxLanes, Priority, Providers, Enabled, Roles, PreferredCli, CreatedAt, UpdatedAt)
+            VALUES ($machine, $project, $lanes, $priority, $providers, $enabled, $roles, $cli, $now, $now)
             ON CONFLICT (MachineId, ProjectId) DO UPDATE SET
                 MaxLanes = excluded.MaxLanes,
                 Priority = excluded.Priority,
                 Providers = excluded.Providers,
                 Enabled = excluded.Enabled,
+                Roles = excluded.Roles,
+                PreferredCli = excluded.PreferredCli,
                 UpdatedAt = excluded.UpdatedAt
             """, tx.Connection, tx);
         cmd.Parameters.AddWithValue("$machine", normalized.MachineId);
@@ -223,6 +256,8 @@ public sealed class FleetAssignmentStore(IDbContextFactory<AppDbContext> factory
         cmd.Parameters.AddWithValue("$priority", normalized.Priority);
         cmd.Parameters.AddWithValue("$providers", JsonSerializer.Serialize(normalized.Providers, Json));
         cmd.Parameters.AddWithValue("$enabled", normalized.Enabled ? 1 : 0);
+        cmd.Parameters.AddWithValue("$roles", FleetRouting.SerializeList(roles));
+        cmd.Parameters.AddWithValue("$cli", (object?)preferredCli ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$now", now);
         cmd.ExecuteNonQuery();
         var saved = ReadAssignments(tx, normalized.ProjectId, normalized.MachineId).Single();
@@ -270,14 +305,17 @@ public sealed class FleetAssignmentStore(IDbContextFactory<AppDbContext> factory
     {
         var rows = new List<FleetMachineRecord>();
         using var cmd = new SqliteCommand("""
-            SELECT MachineId, DisplayName, CreatedAt, UpdatedAt, LastSeenAt
+            SELECT MachineId, DisplayName, CreatedAt, UpdatedAt, LastSeenAt, CapabilitiesJson, RolesJson, PreferredCli
             FROM FleetMachineV1 ORDER BY DisplayName COLLATE NOCASE, MachineId
             """, tx.Connection, tx);
         using var reader = cmd.ExecuteReader();
         while (reader.Read())
         {
             rows.Add(new(reader.GetString(0), reader.GetString(1), Stamp(reader.GetString(2)),
-                Stamp(reader.GetString(3)), reader.IsDBNull(4) ? null : Stamp(reader.GetString(4))));
+                Stamp(reader.GetString(3)), reader.IsDBNull(4) ? null : Stamp(reader.GetString(4)),
+                FleetRouting.ParseCapabilities(reader.IsDBNull(5) ? null : reader.GetString(5)),
+                FleetRouting.ParseRoles(reader.IsDBNull(6) ? null : reader.GetString(6)),
+                reader.IsDBNull(7) ? null : reader.GetString(7)));
         }
         return rows;
     }
@@ -288,7 +326,7 @@ public sealed class FleetAssignmentStore(IDbContextFactory<AppDbContext> factory
         var rows = new List<FleetAssignment>();
         using var cmd = new SqliteCommand("""
             SELECT a.Id, a.MachineId, a.ProjectId, p.Name, a.MaxLanes, a.Priority, a.Providers, a.Enabled,
-                   a.CreatedAt, a.UpdatedAt
+                   a.CreatedAt, a.UpdatedAt, a.Roles, a.PreferredCli
             FROM FleetMachineProjectAssignmentV1 a
             LEFT JOIN Projects p ON p.Id = a.ProjectId
             WHERE ($project IS NULL OR a.ProjectId = $project)
@@ -303,7 +341,9 @@ public sealed class FleetAssignmentStore(IDbContextFactory<AppDbContext> factory
             rows.Add(new(reader.GetInt32(0), reader.GetString(1), reader.GetInt32(2),
                 reader.IsDBNull(3) ? null : reader.GetString(3), reader.GetInt32(4), reader.GetInt32(5),
                 ParseProviders(reader.GetString(6)), reader.GetInt32(7) != 0,
-                Stamp(reader.GetString(8)), Stamp(reader.GetString(9))));
+                Stamp(reader.GetString(8)), Stamp(reader.GetString(9)),
+                FleetRouting.ParseRoles(reader.IsDBNull(10) ? null : reader.GetString(10)),
+                reader.IsDBNull(11) ? null : reader.GetString(11)));
         }
         return rows;
     }
@@ -397,7 +437,9 @@ public sealed class FleetAssignmentStore(IDbContextFactory<AppDbContext> factory
 
     private static bool SameAssignment(FleetAssignment left, FleetAssignment right) =>
         left.MaxLanes == right.MaxLanes && left.Priority == right.Priority && left.Enabled == right.Enabled
-        && left.Providers.SequenceEqual(right.Providers, StringComparer.Ordinal);
+        && left.Providers.SequenceEqual(right.Providers, StringComparer.Ordinal)
+        && (left.Roles ?? []).SequenceEqual(right.Roles ?? [], StringComparer.Ordinal)
+        && string.Equals(left.PreferredCli, right.PreferredCli, StringComparison.Ordinal);
 
     private static string PairKey(FleetAssignment assignment) =>
         $"{assignment.MachineId}\n{assignment.ProjectId}";
@@ -410,7 +452,77 @@ public sealed class FleetAssignmentStore(IDbContextFactory<AppDbContext> factory
         assignment.MaxLanes,
         assignment.Priority,
         assignment.Providers,
-        assignment.Enabled
+        assignment.Enabled,
+        assignment.Roles,
+        assignment.PreferredCli
+    };
+
+    private void SaveMachineRouting(SqliteTransaction tx, string machineId,
+        IReadOnlyList<FleetCliCapabilityWrite>? capabilities, IReadOnlyList<string>? roles, string? preferredCli)
+    {
+        var current = ReadMachines(tx).First(m => Names.Equals(m.MachineId, machineId));
+        var nextCapabilities = capabilities == null
+            ? current.Capabilities ?? []
+            : FleetRouting.NormalizeCapabilities(capabilities);
+        var nextRoles = roles == null ? current.Roles ?? FleetRouting.NormalizeRoles(null) : FleetRouting.NormalizeRoles(roles);
+        var nextCli = preferredCli == null ? current.PreferredCli : FleetRouting.OptionalCli(preferredCli);
+        if (SameMachineRouting(current, nextCapabilities, nextRoles, nextCli)) return;
+
+        using var cmd = new SqliteCommand("""
+            UPDATE FleetMachineV1
+            SET CapabilitiesJson = $caps, RolesJson = $roles, PreferredCli = $cli, UpdatedAt = $now
+            WHERE MachineId = $id
+            """, tx.Connection, tx);
+        cmd.Parameters.AddWithValue("$id", machineId);
+        cmd.Parameters.AddWithValue("$caps", nextCapabilities.Count == 0 ? DBNull.Value : FleetRouting.SerializeCapabilities(nextCapabilities));
+        cmd.Parameters.AddWithValue("$roles", FleetRouting.SerializeList(nextRoles));
+        cmd.Parameters.AddWithValue("$cli", (object?)nextCli ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
+        cmd.ExecuteNonQuery();
+        WriteMachineRoutingAudit(tx, current, nextCapabilities, nextRoles, nextCli);
+    }
+
+    private static bool SameMachineRouting(FleetMachineRecord current,
+        IReadOnlyList<FleetCliCapability> capabilities, IReadOnlyList<string> roles, string? preferredCli) =>
+        (current.Capabilities ?? []).SequenceEqual(capabilities)
+        && (current.Roles ?? []).SequenceEqual(roles, StringComparer.Ordinal)
+        && string.Equals(current.PreferredCli, preferredCli, StringComparison.Ordinal);
+
+    private void WriteMachineRoutingAudit(SqliteTransaction tx, FleetMachineRecord before,
+        IReadOnlyList<FleetCliCapability> capabilities, IReadOnlyList<string> roles, string? preferredCli)
+    {
+        if (!HasActivityEvents(tx)) return;
+        var hasEntityKey = HasActivityColumn(tx, "EntityKey");
+        using var cmd = new SqliteCommand(hasEntityKey
+            ? """
+            INSERT INTO ActivityEvents
+                (ProjectId, EntityType, EntityId, EntityKey, Actor, EventType, BeforeJson, AfterJson, Message, CreatedAt)
+            VALUES (0, 'FleetMachine', 0, $key, $actor, 'FleetMachineRoutingUpdated', $before, $after, $message, $now)
+            """
+            : """
+            INSERT INTO ActivityEvents
+                (ProjectId, EntityType, EntityId, Actor, EventType, BeforeJson, AfterJson, Message, CreatedAt)
+            VALUES (0, 'FleetMachine', 0, $actor, 'FleetMachineRoutingUpdated', $before, $after, $message, $now)
+            """, tx.Connection, tx);
+        if (hasEntityKey)
+            cmd.Parameters.AddWithValue("$key", before.MachineId);
+        cmd.Parameters.AddWithValue("$actor", auditActor);
+        cmd.Parameters.AddWithValue("$before", JsonSerializer.Serialize(MachineRoutingSnapshot(before.MachineId,
+            before.Capabilities ?? [], before.Roles ?? [], before.PreferredCli), Json));
+        cmd.Parameters.AddWithValue("$after", JsonSerializer.Serialize(MachineRoutingSnapshot(before.MachineId,
+            capabilities, roles, preferredCli), Json));
+        cmd.Parameters.AddWithValue("$message", $"Fleet machine {before.MachineId} routing updated");
+        cmd.Parameters.AddWithValue("$now", DateTime.UtcNow);
+        cmd.ExecuteNonQuery();
+    }
+
+    private static object MachineRoutingSnapshot(string machineId,
+        IReadOnlyList<FleetCliCapability> capabilities, IReadOnlyList<string> roles, string? preferredCli) => new
+    {
+        machineId,
+        capabilities,
+        roles,
+        preferredCli
     };
 
     private async Task<T> AccessAsync<T>(Func<SqliteTransaction, T>? work, CancellationToken ct)
@@ -461,6 +573,8 @@ public sealed class FleetAssignmentStore(IDbContextFactory<AppDbContext> factory
                 Priority INTEGER NOT NULL DEFAULT 0,
                 Providers TEXT NOT NULL,
                 Enabled INTEGER NOT NULL CHECK (Enabled IN (0, 1)),
+                Roles TEXT,
+                PreferredCli TEXT,
                 CreatedAt TEXT NOT NULL,
                 UpdatedAt TEXT NOT NULL,
                 UNIQUE (MachineId, ProjectId)
@@ -475,6 +589,11 @@ public sealed class FleetAssignmentStore(IDbContextFactory<AppDbContext> factory
         {
             create.ExecuteNonQuery();
         }
+        AddColumnIfMissing(connection, tx, "FleetMachineV1", "CapabilitiesJson", "TEXT");
+        AddColumnIfMissing(connection, tx, "FleetMachineV1", "RolesJson", "TEXT");
+        AddColumnIfMissing(connection, tx, "FleetMachineV1", "PreferredCli", "TEXT");
+        AddColumnIfMissing(connection, tx, "FleetMachineProjectAssignmentV1", "Roles", "TEXT");
+        AddColumnIfMissing(connection, tx, "FleetMachineProjectAssignmentV1", "PreferredCli", "TEXT");
         BackfillProject51(connection, tx);
         tx.Commit();
     }
@@ -549,5 +668,19 @@ public sealed class FleetAssignmentStore(IDbContextFactory<AppDbContext> factory
             """, connection, tx);
         mark.Parameters.AddWithValue("$at", now);
         mark.ExecuteNonQuery();
+    }
+
+    private static void AddColumnIfMissing(SqliteConnection connection, SqliteTransaction tx, string table, string column, string definition)
+    {
+        using var probe = new SqliteCommand($"PRAGMA table_info('{table}')", connection, tx);
+        using var reader = probe.ExecuteReader();
+        while (reader.Read())
+        {
+            if (string.Equals(reader.GetString(1), column, StringComparison.OrdinalIgnoreCase))
+                return;
+        }
+        reader.Close();
+        using var alter = new SqliteCommand($"ALTER TABLE {table} ADD COLUMN {column} {definition}", connection, tx);
+        alter.ExecuteNonQuery();
     }
 }

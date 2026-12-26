@@ -151,6 +151,9 @@ public sealed class TaskSortOrderSqliteCompatibilityTests
             SystemMapViewSlug TEXT NULL,
             SystemMapNodeId TEXT NULL,
             CardType TEXT NULL,
+            AssignedRole TEXT NULL,
+            RequiredCapabilities TEXT NULL,
+            PreferredCli TEXT NULL,
             CreatedAt TEXT NOT NULL,
             UpdatedAt TEXT NOT NULL,
             CompletedAt TEXT NULL

@@ -58,6 +58,17 @@ public class TaskItem
     /// </summary>
     [MaxLength(40)]
     public string? CardType { get; set; }
+    /// <summary>
+    /// Optional squad/role routing tag: frontend, backend, qa, infra, or any.
+    /// Null is treated as <c>any</c> so existing cards stay claimable by every machine.
+    /// </summary>
+    [MaxLength(20)]
+    public string? AssignedRole { get; set; }
+    /// <summary>JSON array of required CLI names (<c>claude</c>, <c>codex</c>, <c>agy</c>).</summary>
+    public string? RequiredCapabilities { get; set; }
+    /// <summary>Optional preferred CLI for this card: claude, codex, or agy.</summary>
+    [MaxLength(20)]
+    public string? PreferredCli { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? CompletedAt { get; set; }

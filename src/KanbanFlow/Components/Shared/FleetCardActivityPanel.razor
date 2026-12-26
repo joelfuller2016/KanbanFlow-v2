@@ -1,0 +1,163 @@
+@inject FleetCardActivityStore Activity
+
+<section class="task-detail-disclosure mt-2" data-testid="task-fleet-activity-section" aria-labelledby="task-fleet-activity-heading">
+    <button type="button"
+            class="task-detail-disclosure-trigger"
+            data-testid="task-fleet-activity-toggle"
+            aria-expanded="@(expanded ? "true" : "false")"
+            aria-controls="task-fleet-activity-body"
+            @onclick="ToggleAsync">
+        <svg class="task-detail-chevron" width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+            <path fill-rule="evenodd" d="M1.646 4.646a.5.5 0 0 1 .708 0L8 10.293l5.646-5.647a.5.5 0 0 1 .708.708l-6 6a.5.5 0 0 1-.708 0l-6-6a.5.5 0 0 1 0-.708"/>
+        </svg>
+        <span id="task-fleet-activity-heading" class="task-detail-disclosure-title">Agent Activity &amp; Handoffs</span>
+    </button>
+    @if (expanded)
+    {
+        <div id="task-fleet-activity-body" class="task-detail-disclosure-body" data-testid="task-fleet-activity-body">
+            @if (error != null)
+            {
+                <p class="text-danger small" role="status">@error</p>
+            }
+            else if (activity == null)
+            {
+                <p class="text-muted small">Loading fleet activity…</p>
+            }
+            else
+            {
+                <p class="small mb-2">
+                    <button type="button" class="btn btn-sm btn-outline-secondary"
+                            data-testid="task-fleet-activity-refresh"
+                            @onclick="LoadAsync">Refresh</button>
+                </p>
+                <p class="small mb-2">
+                    Role <strong>@activity.Routing.AssignedRole</strong>
+                    · Required CLIs @(activity.Routing.RequiredCapabilities.Count == 0 ? "none" : string.Join(", ", activity.Routing.RequiredCapabilities.Select(FleetRouting.DisplayName)))
+                    · Preferred @(activity.Routing.PreferredCli == null ? "none" : FleetRouting.DisplayName(activity.Routing.PreferredCli))
+                </p>
+                <h3 class="h6">Leases</h3>
+                @if (activity.ActiveLease == null && activity.PastLeases.Count == 0)
+                {
+                    <p class="text-muted small">No timed leases recorded for this card.</p>
+                }
+                else
+                {
+                    <ul class="small" data-testid="task-fleet-leases">
+                        @if (activity.ActiveLease is { } lease)
+                        {
+                            <li>
+                                Active · @lease.MachineId / @lease.LaneId
+                                · TTL @lease.TtlSeconds s
+                                · expires @lease.ExpiresAt.ToString("u")
+                            </li>
+                        }
+                        @foreach (var past in activity.PastLeases)
+                        {
+                            <li>
+                                @past.EndReason · @past.MachineId / @past.LaneId
+                                · TTL @past.TtlSeconds s
+                                · ended @past.EndedAt.ToString("u")
+                            </li>
+                        }
+                    </ul>
+                }
+                <h3 class="h6">Handoffs</h3>
+                @if (activity.Handoffs.Count == 0)
+                {
+                    <p class="text-muted small">No lane handoffs yet.</p>
+                }
+                else
+                {
+                    <ol class="small" data-testid="task-fleet-handoffs">
+                        @foreach (var handoff in activity.Handoffs)
+                        {
+                            <li>
+                                <strong>@handoff.AgentName</strong>
+                                @(handoff.MachineId == null ? "" : $" · {handoff.MachineId}")
+                                @(handoff.Provider == null ? "" : $" · {handoff.Provider}")
+                                · @handoff.CreatedAt.ToString("u")
+                                <div>@handoff.Summary</div>
+                                @if (!string.IsNullOrWhiteSpace(handoff.NextStep))
+                                {
+                                    <div>Next: @handoff.NextStep</div>
+                                }
+                            </li>
+                        }
+                    </ol>
+                }
+                <h3 class="h6">Verifier rounds</h3>
+                @if (activity.VerifierRounds.Count == 0)
+                {
+                    <p class="text-muted small">No verification comments yet.</p>
+                }
+                else
+                {
+                    <ul class="small" data-testid="task-fleet-verifiers">
+                        @foreach (var round in activity.VerifierRounds)
+                        {
+                            <li>@(round.Author ?? "unknown") · @round.CreatedAt.ToString("u") — @round.Text</li>
+                        }
+                    </ul>
+                }
+                <h3 class="h6">Shared memory</h3>
+                @if (activity.MemoryNotes.Count == 0)
+                {
+                    <p class="text-muted small">No shared project memory notes are linked to this card.</p>
+                }
+                else
+                {
+                    <ul class="small" data-testid="task-fleet-memory">
+                        @foreach (var note in activity.MemoryNotes)
+                        {
+                            <li>
+                                <strong>@note.Title</strong> · @note.Author
+                                <div>@note.Content</div>
+                            </li>
+                        }
+                    </ul>
+                }
+            }
+        </div>
+    }
+</section>
+
+@code {
+    [Parameter] public int TaskId { get; set; }
+
+    private bool expanded;
+    private FleetCardActivity? activity;
+    private string? error;
+    private int loadedTaskId;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (TaskId != loadedTaskId)
+        {
+            loadedTaskId = TaskId;
+            activity = null;
+            error = null;
+            if (expanded) await LoadAsync();
+        }
+    }
+
+    private async Task ToggleAsync()
+    {
+        expanded = !expanded;
+        if (expanded)
+        {
+            activity = null;
+            await LoadAsync();
+        }
+    }
+
+    private async Task LoadAsync()
+    {
+        error = null;
+        try { activity = await Activity.GetAsync(TaskId); }
+        catch (Exception ex)
+        {
+            activity = null;
+            error = "Could not load fleet activity. " + ex.Message;
+        }
+    }
+}

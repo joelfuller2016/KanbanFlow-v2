@@ -351,6 +351,9 @@ public static class ApiEndpoints
                     task.SystemMapViewSlug,
                     task.SystemMapNodeId,
                     task.CardType,
+                    task.AssignedRole,
+                    RequiredCapabilities = KanbanFlow.Services.FleetRouting.ParseRequiredCapabilities(task.RequiredCapabilities),
+                    task.PreferredCli,
                     task.CreatedAt,
                     task.UpdatedAt,
                     task.CompletedAt,
@@ -3067,6 +3070,9 @@ public static class ApiEndpoints
                     t.SystemMapViewSlug,
                     t.SystemMapNodeId,
                     t.CardType,
+                    t.AssignedRole,
+                    RequiredCapabilities = KanbanFlow.Services.FleetRouting.ParseRequiredCapabilities(t.RequiredCapabilities),
+                    t.PreferredCli,
                     t.CreatedAt,
                     t.UpdatedAt,
                     t.CompletedAt,
@@ -3135,6 +3141,9 @@ public static class ApiEndpoints
                         t.SystemMapViewSlug,
                         t.SystemMapNodeId,
                         t.CardType,
+                        t.AssignedRole,
+                        RequiredCapabilities = KanbanFlow.Services.FleetRouting.ParseRequiredCapabilities(t.RequiredCapabilities),
+                        t.PreferredCli,
                         t.CreatedAt,
                         t.UpdatedAt,
                         t.CompletedAt,
@@ -3420,6 +3429,9 @@ public static class ApiEndpoints
                 task.SystemMapViewSlug,
                 task.SystemMapNodeId,
                 task.CardType,
+                task.AssignedRole,
+                RequiredCapabilities = KanbanFlow.Services.FleetRouting.ParseRequiredCapabilities(task.RequiredCapabilities),
+                task.PreferredCli,
                 task.CreatedAt,
                 task.UpdatedAt,
                 task.CompletedAt,
@@ -3621,6 +3633,9 @@ public static class ApiEndpoints
                     task.SystemMapViewSlug,
                     task.SystemMapNodeId,
                     task.CardType,
+                    task.AssignedRole,
+                    RequiredCapabilities = KanbanFlow.Services.FleetRouting.ParseRequiredCapabilities(task.RequiredCapabilities),
+                    task.PreferredCli,
                     task.CreatedAt,
                     task.UpdatedAt,
                     task.CompletedAt,
@@ -3711,7 +3726,10 @@ public static class ApiEndpoints
                     OverrideReason: dto.OverrideReason,
                     SystemMapViewSlug: dto.SystemMapViewSlug,
                     SystemMapNodeId: dto.SystemMapNodeId,
-                    CardType: dto.CardType);
+                    CardType: dto.CardType,
+                    AssignedRole: dto.AssignedRole,
+                    RequiredCapabilities: dto.RequiredCapabilities,
+                    PreferredCli: dto.PreferredCli);
                 var task = await taskSvc.CreateAsync(create, dto.Actor, ct);
 
                 return Results.Created($"/api/tasks/{task.Id}", new
@@ -3738,6 +3756,9 @@ public static class ApiEndpoints
                     task.SystemMapViewSlug,
                     task.SystemMapNodeId,
                     task.CardType,
+                    task.AssignedRole,
+                    RequiredCapabilities = KanbanFlow.Services.FleetRouting.ParseRequiredCapabilities(task.RequiredCapabilities),
+                    task.PreferredCli,
                     task.CreatedAt,
                     task.UpdatedAt,
                     task.CompletedAt
@@ -3817,7 +3838,10 @@ public static class ApiEndpoints
                     OverrideReason: dto.OverrideReason,
                     SystemMapViewSlug: dto.SystemMapViewSlug,
                     SystemMapNodeId: dto.SystemMapNodeId,
-                    CardType: dto.CardType), dto.Actor, ct);
+                    CardType: dto.CardType,
+                    AssignedRole: dto.AssignedRole,
+                    RequiredCapabilities: dto.RequiredCapabilities,
+                    PreferredCli: dto.PreferredCli), dto.Actor, ct);
 
                 return Results.Created($"/api/tasks/{task.Id}", new
                 {
@@ -3843,6 +3867,9 @@ public static class ApiEndpoints
                     task.SystemMapViewSlug,
                     task.SystemMapNodeId,
                     task.CardType,
+                    task.AssignedRole,
+                    RequiredCapabilities = KanbanFlow.Services.FleetRouting.ParseRequiredCapabilities(task.RequiredCapabilities),
+                    task.PreferredCli,
                     task.CreatedAt,
                     task.UpdatedAt,
                     task.CompletedAt
@@ -3971,7 +3998,13 @@ public static class ApiEndpoints
                     SystemMapViewSlug: dto.SystemMapViewSlug,
                     SystemMapNodeId: dto.SystemMapNodeId,
                     CardType: dto.CardType,
-                    ClearSystemMapLink: dto.ClearSystemMapLink);
+                    ClearSystemMapLink: dto.ClearSystemMapLink,
+                    AssignedRole: dto.AssignedRole,
+                    ClearAssignedRole: dto.ClearAssignedRole,
+                    RequiredCapabilities: dto.RequiredCapabilities,
+                    ClearRequiredCapabilities: dto.ClearRequiredCapabilities,
+                    PreferredCli: dto.PreferredCli,
+                    ClearPreferredCli: dto.ClearPreferredCli);
                 var task = await taskSvc.UpdateAsync(id, update, dto.Actor, ct);
 
                 return Results.Ok(new
@@ -3998,6 +4031,9 @@ public static class ApiEndpoints
                     task.SystemMapViewSlug,
                     task.SystemMapNodeId,
                     task.CardType,
+                    task.AssignedRole,
+                    RequiredCapabilities = KanbanFlow.Services.FleetRouting.ParseRequiredCapabilities(task.RequiredCapabilities),
+                    task.PreferredCli,
                     task.CreatedAt,
                     task.UpdatedAt,
                     task.CompletedAt
@@ -5609,6 +5645,9 @@ public static class ApiEndpoints
         t.CompletionOrder,
         t.StoryPoints,
         t.CardType,
+        t.AssignedRole,
+        RequiredCapabilities = KanbanFlow.Services.FleetRouting.ParseRequiredCapabilities(t.RequiredCapabilities),
+        t.PreferredCli,
         t.CreatedAt,
         t.UpdatedAt,
         t.CompletedAt,
@@ -6708,7 +6747,13 @@ public record TaskDto(
     string? SystemMapViewSlug = null,
     string? SystemMapNodeId = null,
     bool ClearSystemMapLink = false,
-    string? CardType = null);
+    string? CardType = null,
+    string? AssignedRole = null,
+    bool ClearAssignedRole = false,
+    IReadOnlyList<string>? RequiredCapabilities = null,
+    bool ClearRequiredCapabilities = false,
+    string? PreferredCli = null,
+    bool ClearPreferredCli = false);
 
 public sealed record UpdateAttachmentDto(
     bool? IsInline = null,

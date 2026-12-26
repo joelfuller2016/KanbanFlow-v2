@@ -789,6 +789,12 @@ const tools = [
         systemMapNodeId: { type: ["string", "null"], maxLength: 120, description: "System Map Studio node id: omit or null to preserve, empty/whitespace to clear." },
         clearSystemMapLink: { type: "boolean", description: "Set true to clear both systemMapViewSlug and systemMapNodeId." },
         cardType: { type: ["string", "null"], maxLength: 40, description: "Card type, one of the project's cardTypes (case-insensitive): omit or null to preserve, empty/whitespace to clear." },
+        assignedRole: { type: ["string", "null"], description: "Squad role: frontend, backend, qa, infra, or any. Omit or null to preserve, empty to clear." },
+        clearAssignedRole: { type: "boolean", description: "Set true to clear assignedRole back to any." },
+        requiredCapabilities: { type: ["array", "null"], items: { type: "string" }, description: "Required CLI names: claude, codex, agy." },
+        clearRequiredCapabilities: { type: "boolean", description: "Set true to clear required CLI capabilities." },
+        preferredCli: { type: ["string", "null"], description: "Preferred CLI: claude, codex, or agy." },
+        clearPreferredCli: { type: "boolean", description: "Set true to clear preferredCli." },
         overrideReason: { type: "string", description: "Optional override reason when moving into InProgress under an enforced ReadinessPolicy (use update_task_status for Done overrides)." }
       },
       required: ["taskId", "name"]
@@ -1532,6 +1538,39 @@ const tools = [
         laneId: { type: "string" }
       },
       required: ["taskId", "machineId", "laneId"]
+    }
+  },
+  {
+    name: "report_fleet_capabilities",
+    description: "Heartbeat a Fleet PC/VM and persist detected CLI capabilities (claude, codex, agy).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        machineId: { type: "string" },
+        displayName: { type: "string" },
+        capabilities: { type: "array" },
+        roles: { type: "array", items: { type: "string" } },
+        preferredCli: { type: "string" }
+      },
+      required: ["machineId"]
+    }
+  },
+  {
+    name: "get_task_fleet_activity",
+    description: "Read one card's Fleet leases, handoffs, verifier rounds and linked memory notes.",
+    inputSchema: {
+      type: "object",
+      properties: { taskId: { type: "integer", minimum: 1 } },
+      required: ["taskId"]
+    }
+  },
+  {
+    name: "get_task_fleet_routing",
+    description: "Read a card's squad/CLI routing and eligible Fleet machines.",
+    inputSchema: {
+      type: "object",
+      properties: { taskId: { type: "integer", minimum: 1 } },
+      required: ["taskId"]
     }
   }
 ];
@@ -2313,6 +2352,12 @@ async function callTool(toolName, args) {
           systemMapNodeId: optionalString(args, "systemMapNodeId"),
           clearSystemMapLink: args.clearSystemMapLink === true ? true : undefined,
           cardType: optionalString(args, "cardType"),
+          assignedRole: optionalString(args, "assignedRole"),
+          clearAssignedRole: args.clearAssignedRole === true ? true : undefined,
+          requiredCapabilities: Array.isArray(args.requiredCapabilities) ? args.requiredCapabilities : undefined,
+          clearRequiredCapabilities: args.clearRequiredCapabilities === true ? true : undefined,
+          preferredCli: optionalString(args, "preferredCli"),
+          clearPreferredCli: args.clearPreferredCli === true ? true : undefined,
           overrideReason: optionalNonEmptyString(args, "overrideReason")
         }
       });
@@ -2777,6 +2822,21 @@ async function callTool(toolName, args) {
       });
       return { released: true, taskId, machineId, laneId };
     }
+    case "report_fleet_capabilities":
+      return restJson("/api/fleet/heartbeat", {
+        method: "POST",
+        body: {
+          machineId: requiredString(args, "machineId"),
+          displayName: optionalString(args, "displayName"),
+          capabilities: Array.isArray(args.capabilities) ? args.capabilities : undefined,
+          roles: Array.isArray(args.roles) ? args.roles : undefined,
+          preferredCli: optionalString(args, "preferredCli")
+        }
+      });
+    case "get_task_fleet_activity":
+      return restJson(`/api/tasks/${requiredInt(args, "taskId", { min: 1 })}/fleet-activity`);
+    case "get_task_fleet_routing":
+      return restJson(`/api/tasks/${requiredInt(args, "taskId", { min: 1 })}/fleet-routing`);
 
     default:
       throw new McpError(-32601, `Unknown tool: ${toolName}`);

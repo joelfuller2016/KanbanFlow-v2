@@ -103,7 +103,7 @@ public sealed class FleetCoordinationStoreTests
         using var db = new SqliteFileTestFactory();
         var taskId = SeedTask(db, 51, "Exclusive card");
         var clock = new ManualClock(DateTimeOffset.Parse("2026-12-26T00:00:00Z"));
-        var store = new FleetLeaseStore(db, clock);
+        var store = new FleetLeaseStore(db, clock, new FleetAssignmentStore(db));
 
         var held = await store.AcquireAsync(taskId, new("pc:Birch", "claude-1", "Claude", 15));
         Assert.Equal("claude-1", held.LaneId);
@@ -145,7 +145,7 @@ public sealed class FleetCoordinationStoreTests
         using var db = new SqliteFileTestFactory();
         var taskId = SeedTask(db, 51, "Renewed card");
         var clock = new ManualClock(DateTimeOffset.Parse("2026-12-26T00:00:00Z"));
-        var store = new FleetLeaseStore(db, clock);
+        var store = new FleetLeaseStore(db, clock, new FleetAssignmentStore(db));
 
         await store.AcquireAsync(taskId, new("pc:Birch", "claude-1", "Claude", 15));
         clock.Now = clock.Now.AddSeconds(16);

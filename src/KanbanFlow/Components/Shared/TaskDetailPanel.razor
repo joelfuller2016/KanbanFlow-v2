@@ -355,6 +355,46 @@
                                 }
                             </div>
 
+                            @* Squad / CLI routing *@
+                            <div class="task-detail-meta-field">
+                                <label class="form-label small text-muted mb-1" for="task-detail-assigned-role">Squad role</label>
+                                <select id="task-detail-assigned-role" class="form-select form-select-sm"
+                                        value="@(Task.AssignedRole ?? "any")"
+                                        data-testid="task-detail-assigned-role"
+                                        @onchange="OnAssignedRoleChanged">
+                                    @foreach (var role in FleetRouting.KnownRoles)
+                                    {
+                                        <option value="@role">@role</option>
+                                    }
+                                </select>
+                            </div>
+                            <div class="task-detail-meta-field">
+                                <label class="form-label small text-muted mb-1" for="task-detail-preferred-cli">Preferred CLI</label>
+                                <select id="task-detail-preferred-cli" class="form-select form-select-sm"
+                                        value="@(Task.PreferredCli ?? string.Empty)"
+                                        data-testid="task-detail-preferred-cli"
+                                        @onchange="OnPreferredCliChanged">
+                                    <option value="">None</option>
+                                    <option value="claude">Claude</option>
+                                    <option value="codex">Codex</option>
+                                    <option value="agy">Antigravity/agy</option>
+                                </select>
+                            </div>
+                            <div class="task-detail-meta-field" style="grid-column: 1 / -1;">
+                                <span class="form-label small text-muted mb-1 d-block">Required CLIs</span>
+                                <div class="d-flex flex-wrap gap-2" data-testid="task-detail-required-clis">
+                                    @foreach (var cli in FleetRouting.KnownClis)
+                                    {
+                                        var required = FleetRouting.ParseRequiredCapabilities(Task.RequiredCapabilities);
+                                        <label class="small">
+                                            <input type="checkbox" checked="@required.Contains(cli)"
+                                                   @onchange="e => OnRequiredCliChanged(cli, e)" />
+                                            @FleetRouting.DisplayName(cli)
+                                        </label>
+                                    }
+                                </div>
+                            </div>
+
                             @* Priority *@
                             <div class="task-detail-meta-field">
                                 <label class="form-label small text-muted mb-1" for="task-detail-priority">Priority</label>
@@ -1360,6 +1400,8 @@
             {
                 <TaskMailSection TaskId="Task.Id" ProjectId="mailProjectId" />
             }
+
+            <FleetCardActivityPanel TaskId="Task.Id" />
 
             @* ── D. Comments & History: collapsible disclosure panel + collapsible timeline items (#328) ── *@
             <section class="task-detail-comments-section task-detail-disclosure mt-2" data-testid="task-comments-section" aria-labelledby="task-comments-heading">
@@ -2442,6 +2484,43 @@
         {
         }
 
+        await OnTaskUpdated.InvokeAsync();
+    }
+
+    private async Task OnAssignedRoleChanged(ChangeEventArgs e)
+    {
+        if (Task is null) return;
+        var role = e.Value?.ToString() ?? "any";
+        if (string.Equals(role, Task.AssignedRole ?? "any", StringComparison.OrdinalIgnoreCase)) return;
+        var updated = await TaskSvc.UpdateAsync(Task.Id, new TaskUpdate(AssignedRole: role), actor: "User");
+        Task.AssignedRole = updated.AssignedRole;
+        Task.UpdatedAt = updated.UpdatedAt;
+        await OnTaskUpdated.InvokeAsync();
+    }
+
+    private async Task OnPreferredCliChanged(ChangeEventArgs e)
+    {
+        if (Task is null) return;
+        var cli = e.Value?.ToString() ?? string.Empty;
+        if (string.Equals(cli, Task.PreferredCli ?? string.Empty, StringComparison.OrdinalIgnoreCase)) return;
+        var updated = await TaskSvc.UpdateAsync(Task.Id,
+            string.IsNullOrWhiteSpace(cli) ? new TaskUpdate(ClearPreferredCli: true) : new TaskUpdate(PreferredCli: cli),
+            actor: "User");
+        Task.PreferredCli = updated.PreferredCli;
+        Task.UpdatedAt = updated.UpdatedAt;
+        await OnTaskUpdated.InvokeAsync();
+    }
+
+    private async Task OnRequiredCliChanged(string cli, ChangeEventArgs e)
+    {
+        if (Task is null) return;
+        var selected = FleetRouting.ParseRequiredCapabilities(Task.RequiredCapabilities).ToList();
+        var on = e.Value is bool flag ? flag : e.Value?.ToString() == "true";
+        if (on && !selected.Contains(cli)) selected.Add(cli);
+        if (!on) selected.RemoveAll(c => c == cli);
+        var updated = await TaskSvc.UpdateAsync(Task.Id, new TaskUpdate(RequiredCapabilities: selected), actor: "User");
+        Task.RequiredCapabilities = updated.RequiredCapabilities;
+        Task.UpdatedAt = updated.UpdatedAt;
         await OnTaskUpdated.InvokeAsync();
     }
 

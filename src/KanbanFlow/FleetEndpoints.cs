@@ -7,19 +7,26 @@ namespace KanbanFlow;
 
 public sealed record FleetAssignmentWriteRequest(
     string? MachineId, int ProjectId, int? MaxLanes, int? Priority,
-    IReadOnlyList<string>? Providers, bool? Enabled);
+    IReadOnlyList<string>? Providers, bool? Enabled,
+    IReadOnlyList<string>? Roles = null, string? PreferredCli = null);
 
 public sealed record FleetAssignmentsPutRequest(
     IReadOnlyList<FleetAssignmentWriteRequest>? Assignments, bool Replace = false);
 
 public sealed record FleetMachineAssignmentWriteRequest(
-    int ProjectId, int? MaxLanes, int? Priority, IReadOnlyList<string>? Providers, bool? Enabled);
+    int ProjectId, int? MaxLanes, int? Priority, IReadOnlyList<string>? Providers, bool? Enabled,
+    IReadOnlyList<string>? Roles = null, string? PreferredCli = null);
 
 public sealed record FleetMachineAssignmentsPutRequest(
     IReadOnlyList<FleetMachineAssignmentWriteRequest>? Assignments);
 
 public sealed record FleetMemoryWriteRequest(
-    string? Title, string? Content, string? Author, string? AgentName, string? Provider, string? Tags, int? SupersedesId);
+    string? Title, string? Content, string? Author, string? AgentName, string? Provider, string? Tags, int? SupersedesId,
+    int? TaskId = null);
+
+public sealed record FleetHeartbeatRequest(
+    string? MachineId, string? DisplayName, IReadOnlyList<FleetCliCapabilityWrite>? Capabilities,
+    IReadOnlyList<string>? Roles, string? PreferredCli);
 
 public sealed record FleetHandoffWriteRequest(
     string? MachineId, string? AgentName, string? Provider, string? Summary, string? NextStep,
@@ -36,12 +43,52 @@ public static class FleetEndpoints
             Results.Ok(await live.GetAsync(ct)));
 
         app.MapGet("/api/fleet/assignments", async (
-            int? projectId, string? machineId, IDbContextFactory<AppDbContext> factory, CancellationToken ct) =>
+            int? projectId, string? machineId, string? role, string? capability,
+            [FromServices] FleetRoutingService routing, CancellationToken ct) =>
+        {
+            try
+            {
+                return Results.Ok(new { assignments = await routing.FilterAssignmentsAsync(projectId, machineId, role, capability, ct) });
+            }
+            catch (ValidationException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
+        });
+
+        app.MapPost("/api/fleet/heartbeat", async (
+            FleetHeartbeatRequest request, IDbContextFactory<AppDbContext> factory, CancellationToken ct) =>
         {
             try
             {
                 var store = new FleetAssignmentStore(factory);
-                return Results.Ok(new { assignments = await store.ListAsync(projectId, machineId, ct) });
+                var saved = await store.HeartbeatAsync(new(
+                    request.MachineId ?? "", request.DisplayName, request.Capabilities, request.Roles, request.PreferredCli), ct);
+                return Results.Ok(saved);
+            }
+            catch (ValidationException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
+        });
+
+        app.MapGet("/api/fleet/machines/{machineId}/capabilities", async (
+            string machineId, IDbContextFactory<AppDbContext> factory, CancellationToken ct) =>
+        {
+            try
+            {
+                var store = new FleetAssignmentStore(factory);
+                var machine = await store.GetMachineAsync(machineId, ct);
+                return machine == null
+                    ? Results.NotFound(new { message = $"Machine {machineId} was not found." })
+                    : Results.Ok(machine);
+            }
+            catch (ValidationException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
+        });
+
+        app.MapPost("/api/fleet/machines/{machineId}/heartbeat", async (
+            string machineId, FleetHeartbeatRequest request, IDbContextFactory<AppDbContext> factory, CancellationToken ct) =>
+        {
+            try
+            {
+                var store = new FleetAssignmentStore(factory);
+                var saved = await store.HeartbeatAsync(new(
+                    machineId, request.DisplayName, request.Capabilities, request.Roles, request.PreferredCli), ct);
+                return Results.Ok(saved);
             }
             catch (ValidationException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
         });
@@ -125,7 +172,8 @@ public static class FleetEndpoints
             {
                 var store = new FleetAssignmentStore(factory);
                 var writes = (request.Assignments ?? []).Select(row => new FleetAssignmentWrite(
-                    machineId, row.ProjectId, row.MaxLanes ?? 1, row.Priority ?? 0, row.Providers, row.Enabled ?? true)).ToArray();
+                    machineId, row.ProjectId, row.MaxLanes ?? 1, row.Priority ?? 0, row.Providers, row.Enabled ?? true,
+                    row.Roles, row.PreferredCli)).ToArray();
                 return Results.Ok(new { assignments = await store.ReplaceMachineAsync(machineId, writes, ct) });
             }
             catch (ValidationException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
@@ -145,9 +193,10 @@ public static class FleetEndpoints
             {
                 var saved = await memory.CreateAsync(projectId, new(
                     request.Title ?? "", request.Content ?? "", request.Author, request.AgentName,
-                    request.Provider, request.Tags, request.SupersedesId), ct);
+                    request.Provider, request.Tags, request.SupersedesId, request.TaskId), ct);
                 return Results.Created($"/api/projects/{projectId}/memory/{saved.Id}", saved);
             }
+            catch (TaskNotFoundException ex) { return Results.NotFound(new { message = ex.Message }); }
             catch (KeyNotFoundException ex) { return Results.NotFound(new { message = ex.Message }); }
             catch (ValidationException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
         });
@@ -161,6 +210,21 @@ public static class FleetEndpoints
                 return Results.NoContent();
             }
             catch (KeyNotFoundException ex) { return Results.NotFound(new { message = ex.Message }); }
+            catch (ValidationException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
+        });
+
+        app.MapGet("/api/tasks/{taskId:int}/fleet-activity", async (
+            int taskId, [FromServices] FleetCardActivityStore activity, CancellationToken ct) =>
+        {
+            try { return Results.Ok(await activity.GetAsync(taskId, ct)); }
+            catch (TaskNotFoundException ex) { return Results.NotFound(new { message = ex.Message }); }
+        });
+
+        app.MapGet("/api/tasks/{taskId:int}/fleet-routing", async (
+            int taskId, [FromServices] FleetRoutingService routing, CancellationToken ct) =>
+        {
+            try { return Results.Ok(await routing.EvaluateCardAsync(taskId, ct)); }
+            catch (TaskNotFoundException ex) { return Results.NotFound(new { message = ex.Message }); }
             catch (ValidationException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
         });
 
@@ -251,6 +315,6 @@ public static class FleetEndpoints
         if (requireMachine && string.IsNullOrWhiteSpace(request.MachineId))
             throw new ValidationException("Select a Fleet PC or VM.");
         return new(request.MachineId ?? "", request.ProjectId, request.MaxLanes ?? 1, request.Priority ?? 0,
-            request.Providers, request.Enabled ?? true);
+            request.Providers, request.Enabled ?? true, request.Roles, request.PreferredCli);
     }
 }

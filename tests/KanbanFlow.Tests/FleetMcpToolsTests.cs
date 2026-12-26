@@ -29,12 +29,15 @@ public sealed class FleetMcpToolsTests
         try
         {
             var memory = new FleetProjectMemoryStore(db);
-            var leases = new FleetLeaseStore(db, TimeProvider.System);
+            var leases = new FleetLeaseStore(db, TimeProvider.System, new FleetAssignmentStore(db));
             var handoffs = new FleetHandoffStore(db, new TaskResourceService(db, new TaskAttachmentStorage(attachments)), new TaskService(db));
 
             var created = await FleetMcpTools.CreateProjectMemory(memory, 51, "Ports", "API listens on 5123", agentName: "codex-1", provider: "Codex");
             var listed = await FleetMcpTools.ListProjectMemory(memory, 51);
             Assert.Contains("notes", listed.ToString());
+            var missingCard = await Assert.ThrowsAsync<McpException>(() =>
+                FleetMcpTools.CreateProjectMemory(memory, 51, "Missing card", "No such task", agentName: "codex-1", taskId: 99999));
+            Assert.Contains("99999", missingCard.Message);
 
             var lease = await FleetMcpTools.AcquireTaskLease(leases, taskId, "pc:Birch", "codex-1", "Codex", 30);
             Assert.Equal(taskId, lease.TaskId);
@@ -50,6 +53,19 @@ public sealed class FleetMcpToolsTests
             await FleetMcpTools.ReleaseTaskLease(leases, taskId, "pc:Birch", "codex-1");
             var after = await FleetMcpTools.GetTaskLease(leases, taskId);
             Assert.Contains("active", after.ToString());
+
+            var assignments = new FleetAssignmentStore(db);
+            var reported = await FleetMcpTools.ReportFleetCapabilities(assignments, "pc:Birch",
+                capabilities: [new("claude", "2.1", "ok", true), new("agy", Available: true)]);
+            Assert.Contains(reported.Capabilities!, c => c.Name == "agy" && c.Available);
+
+            var routing = new FleetRoutingService(db, assignments);
+            var activity = new FleetCardActivityStore(db, leases, handoffs, routing);
+            var bundle = await FleetMcpTools.GetTaskFleetActivity(activity, taskId);
+            Assert.Equal(taskId, bundle.TaskId);
+            Assert.Contains(bundle.PastLeases, l => l.EndReason == "released");
+            var snapshot = await FleetMcpTools.GetTaskFleetRouting(routing, taskId);
+            Assert.Equal(taskId, snapshot.Card.TaskId);
 
             await FleetMcpTools.DeleteProjectMemory(memory, 51, created.Id, "codex-1");
         }

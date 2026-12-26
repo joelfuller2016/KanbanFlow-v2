@@ -62,7 +62,8 @@ test("stdio tools/list advertises fleet memory, handoff and lease tools", async 
     for (const name of [
       "list_project_memory", "create_project_memory", "delete_project_memory",
       "list_task_handoffs", "create_task_handoff",
-      "get_task_lease", "acquire_task_lease", "heartbeat_task_lease", "release_task_lease"
+      "get_task_lease", "acquire_task_lease", "heartbeat_task_lease", "release_task_lease",
+      "report_fleet_capabilities", "get_task_fleet_activity", "get_task_fleet_routing"
     ]) {
       assert.ok(names.includes(name), `missing ${name}`);
     }
@@ -90,5 +91,32 @@ test("stdio create_project_memory and acquire_task_lease forward to REST", async
     assert.equal(lease.error, undefined);
     assert.equal(requests[0].url, "/api/projects/51/memory");
     assert.equal(requests[1].url, "/api/tasks/9/lease");
+  });
+});
+
+test("stdio report_fleet_capabilities and card fleet reads forward to REST", async () => {
+  await withTransport((req) => {
+    if (req.method === "POST" && req.url === "/api/fleet/heartbeat")
+      return { status: 200, body: { machineId: "pc:Birch", capabilities: [{ name: "claude", available: true }] } };
+    if (req.method === "GET" && req.url === "/api/tasks/9/fleet-activity")
+      return { status: 200, body: { taskId: 9, handoffs: [] } };
+    if (req.method === "GET" && req.url === "/api/tasks/9/fleet-routing")
+      return { status: 200, body: { card: { taskId: 9, assignedRole: "backend" } } };
+    return { status: 404, body: { message: "unexpected" } };
+  }, async (rpc, requests) => {
+    const heartbeat = await rpc("tools/call", {
+      name: "report_fleet_capabilities",
+      arguments: { machineId: "pc:Birch", capabilities: [{ name: "claude", available: true }] }
+    });
+    assert.equal(heartbeat.error, undefined);
+    const activity = await rpc("tools/call", { name: "get_task_fleet_activity", arguments: { taskId: 9 } });
+    assert.equal(activity.error, undefined);
+    const routing = await rpc("tools/call", { name: "get_task_fleet_routing", arguments: { taskId: 9 } });
+    assert.equal(routing.error, undefined);
+    assert.deepEqual(requests.map(r => r.url), [
+      "/api/fleet/heartbeat",
+      "/api/tasks/9/fleet-activity",
+      "/api/tasks/9/fleet-routing"
+    ]);
   });
 });

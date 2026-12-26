@@ -54,7 +54,7 @@ public static class KanbanMcpTools
         try
         {
             var task = await service.UpdateAsync(taskId, update, NormalizeActor(actor), cancellationToken);
-            return new(task.Id, task.FeatureId, task.Name, task.Description, task.Status.ToString(), task.Priority.ToString(), task.Assignee, task.SortOrder, "Task updated", task.CompletionOrder, task.ParentTaskId, task.StoryPoints, task.ExecutiveSummary, task.Impact, task.Plan, task.PlanUpdatedAt, task.PlanApprovedBy, task.PlanApprovedAt, task.SystemMapViewSlug, task.SystemMapNodeId, task.CardType);
+            return new(task.Id, task.FeatureId, task.Name, task.Description, task.Status.ToString(), task.Priority.ToString(), task.Assignee, task.SortOrder, "Task updated", task.CompletionOrder, task.ParentTaskId, task.StoryPoints, task.ExecutiveSummary, task.Impact, task.Plan, task.PlanUpdatedAt, task.PlanApprovedBy, task.PlanApprovedAt, task.SystemMapViewSlug, task.SystemMapNodeId, task.CardType, task.AssignedRole, task.RequiredCapabilities, task.PreferredCli);
         }
         catch (TaskNotFoundException ex) { throw new McpException(ex.Message); }
         catch (DefinitionOfReadyNotMetException ex) { throw new McpException(FormatReadinessRefusal(ex)); }
@@ -731,7 +731,7 @@ public static class KanbanMcpTools
             readiness,
             task.SystemMapViewSlug,
             task.SystemMapNodeId,
-            task.CardType);
+            task.CardType, task.AssignedRole, task.RequiredCapabilities, task.PreferredCli);
     }
 
     [McpServerTool(Name = "get_step_context")]
@@ -832,7 +832,7 @@ public static class KanbanMcpTools
                 task.Status.ToString(), task.Priority.ToString(), task.Assignee, task.ClaimedBy, task.ClaimedAt,
                 task.SortOrder, task.CompletionOrder, task.StoryPoints, task.CreatedAt, task.UpdatedAt, task.CompletedAt,
                 ApiEndpoints.MapExternalWorkItemLinks(task.ExternalLinks),
-                task.CardType),
+                task.CardType, task.AssignedRole, task.RequiredCapabilities, task.PreferredCli),
             new StepFeatureBreadcrumb(task.Feature.Id, task.Feature.Name, projectId, task.Feature.Project.Name),
             readiness,
             numberedCriteria.Select(n => new StepAcceptanceCriterionItem(
@@ -1151,6 +1151,9 @@ public static class KanbanMcpTools
         [Description("Optional System Map Studio view slug linking this task to a diagram view.")] string? systemMapViewSlug = null,
         [Description("Optional System Map Studio node id linking this task to a node on the diagram.")] string? systemMapNodeId = null,
         [Description("Optional card type, one of the project's cardTypes from get_project_context (e.g. Bug, Task; case-insensitive).")] string? cardType = null,
+        [Description("Optional squad role: frontend, backend, qa, infra, or any.")] string? assignedRole = null,
+        [Description("Optional required CLI names: claude, codex, agy.")] string[]? requiredCapabilities = null,
+        [Description("Optional preferred CLI: claude, codex, or agy.")] string? preferredCli = null,
         CancellationToken cancellationToken = default)
     {
         WorkStatus? parsedStatus = null;
@@ -1174,7 +1177,7 @@ public static class KanbanMcpTools
         try
         {
             var created = await taskService.CreateAsync(
-                new TaskCreate(featureId, name, description, parsedStatus, parsedPriority, assignee, sortOrder, completionOrder, parentTaskId, storyPoints, ExecutiveSummary: executiveSummary, Impact: impact, Plan: plan, OverrideReason: overrideReason, SystemMapViewSlug: systemMapViewSlug, SystemMapNodeId: systemMapNodeId, CardType: cardType),
+                new TaskCreate(featureId, name, description, parsedStatus, parsedPriority, assignee, sortOrder, completionOrder, parentTaskId, storyPoints, ExecutiveSummary: executiveSummary, Impact: impact, Plan: plan, OverrideReason: overrideReason, SystemMapViewSlug: systemMapViewSlug, SystemMapNodeId: systemMapNodeId, CardType: cardType, AssignedRole: assignedRole, RequiredCapabilities: requiredCapabilities, PreferredCli: preferredCli),
                 string.IsNullOrWhiteSpace(actor) ? DefaultActor : actor.Trim(),
                 cancellationToken);
             return new TaskDetailResult(
@@ -1193,7 +1196,7 @@ public static class KanbanMcpTools
                 created.PlanApprovedAt,
                 created.SystemMapViewSlug,
                 created.SystemMapNodeId,
-                created.CardType);
+                created.CardType, created.AssignedRole, created.RequiredCapabilities, created.PreferredCli);
         }
         catch (FeatureNotFoundException)
         {
@@ -2452,16 +2455,16 @@ public sealed record ProjectDocDeleteResult(int Id, bool Deleted, string Message
 /// <summary>A complete current memory version with its stable reference and source metadata.</summary>
 public sealed record ProjectMemoryContext(int Id, string Reference, string Type, string Content, string? Source, DateTime ValidFrom);
 public sealed record ChecklistItem(int Id, string Text, bool Completed, string? Code = null, string? PlanReference = null);
-public sealed record TaskDetail(int Id, int FeatureId, string Name, string? Description, string Status, string Priority, string? Assignee, string? ClaimedBy, IReadOnlyList<ChecklistItem> AcceptanceCriteria, IReadOnlyList<ChecklistItem> Subtasks, IReadOnlyList<int> DependsOnTaskIds, IReadOnlyList<TaskCommentDetail>? Comments = null, double? CompletionOrder = null, int? ParentTaskId = null, int? StoryPoints = null, string? ExecutiveSummary = null, DateTime? ClaimedAt = null, string? Impact = null, string? Plan = null, DateTime? PlanUpdatedAt = null, string? PlanApprovedBy = null, DateTime? PlanApprovedAt = null, TaskReadinessResult? Readiness = null, string? SystemMapViewSlug = null, string? SystemMapNodeId = null, string? CardType = null);
+public sealed record TaskDetail(int Id, int FeatureId, string Name, string? Description, string Status, string Priority, string? Assignee, string? ClaimedBy, IReadOnlyList<ChecklistItem> AcceptanceCriteria, IReadOnlyList<ChecklistItem> Subtasks, IReadOnlyList<int> DependsOnTaskIds, IReadOnlyList<TaskCommentDetail>? Comments = null, double? CompletionOrder = null, int? ParentTaskId = null, int? StoryPoints = null, string? ExecutiveSummary = null, DateTime? ClaimedAt = null, string? Impact = null, string? Plan = null, DateTime? PlanUpdatedAt = null, string? PlanApprovedBy = null, DateTime? PlanApprovedAt = null, TaskReadinessResult? Readiness = null, string? SystemMapViewSlug = null, string? SystemMapNodeId = null, string? CardType = null, string? AssignedRole = null, string? RequiredCapabilities = null, string? PreferredCli = null);
 public sealed record TaskCommentDetail(int Id, string Text, string? Author, string Type, DateTime CreatedAt);
 public sealed record NextTask(int Id, string Name, string Status, string Priority, string? ClaimedBy, string Reason, int? StoryPoints = null, TaskReadinessResult? Readiness = null);
 public sealed record TaskStatusResult(int Id, string Name, string Status, string Message);
-public sealed record TaskDetailResult(int Id, int FeatureId, string Name, string? Description, string Status, string Priority, string? Assignee, double SortOrder, string Message, double? CompletionOrder = null, int? ParentTaskId = null, int? StoryPoints = null, string? ExecutiveSummary = null, string? Impact = null, string? Plan = null, DateTime? PlanUpdatedAt = null, string? PlanApprovedBy = null, DateTime? PlanApprovedAt = null, string? SystemMapViewSlug = null, string? SystemMapNodeId = null, string? CardType = null);
+public sealed record TaskDetailResult(int Id, int FeatureId, string Name, string? Description, string Status, string Priority, string? Assignee, double SortOrder, string Message, double? CompletionOrder = null, int? ParentTaskId = null, int? StoryPoints = null, string? ExecutiveSummary = null, string? Impact = null, string? Plan = null, DateTime? PlanUpdatedAt = null, string? PlanApprovedBy = null, DateTime? PlanApprovedAt = null, string? SystemMapViewSlug = null, string? SystemMapNodeId = null, string? CardType = null, string? AssignedRole = null, string? RequiredCapabilities = null, string? PreferredCli = null);
 public sealed record TaskDeleteResult(int Id, bool Deleted, string Message);
 public sealed record AcceptanceCriterionResult(int Id, int TaskItemId, string Text, bool Completed, int SortOrder, string Message, string? Code = null, string? PlanReference = null);
 public sealed record PlanApprovalResult(int Id, DateTime? PlanUpdatedAt, string? PlanApprovedBy, DateTime? PlanApprovedAt, TaskReadinessResult? Readiness, string Message);
 public sealed record StepContextResult(StepTaskInfo Task, StepFeatureBreadcrumb Feature, TaskReadinessResult Readiness, IReadOnlyList<StepAcceptanceCriterionItem> AcceptanceCriteria, IReadOnlyList<StepSubtaskNode> Subtasks, IReadOnlyList<StepDependencyItem> Dependencies, int OpenBlockerCount, bool IsBlocked, IReadOnlyList<TaskCommentDetail> RecentComments, IReadOnlyList<StepRequirementItem> RelatedRequirements, IReadOnlyList<StepActivityItem> RecentActivity);
-public sealed record StepTaskInfo(int Id, int FeatureId, string Name, string? ExecutiveSummary, string? Description, string? Impact, string? Plan, DateTime? PlanUpdatedAt, string? PlanApprovedBy, DateTime? PlanApprovedAt, string Status, string Priority, string? Assignee, string? ClaimedBy, DateTime? ClaimedAt, double SortOrder, double? CompletionOrder, int? StoryPoints, DateTime CreatedAt, DateTime UpdatedAt, DateTime? CompletedAt, IReadOnlyList<ExternalWorkItemLinkResponse> ExternalLinks, string? CardType = null);
+public sealed record StepTaskInfo(int Id, int FeatureId, string Name, string? ExecutiveSummary, string? Description, string? Impact, string? Plan, DateTime? PlanUpdatedAt, string? PlanApprovedBy, DateTime? PlanApprovedAt, string Status, string Priority, string? Assignee, string? ClaimedBy, DateTime? ClaimedAt, double SortOrder, double? CompletionOrder, int? StoryPoints, DateTime CreatedAt, DateTime UpdatedAt, DateTime? CompletedAt, IReadOnlyList<ExternalWorkItemLinkResponse> ExternalLinks, string? CardType = null, string? AssignedRole = null, string? RequiredCapabilities = null, string? PreferredCli = null);
 public sealed record StepFeatureBreadcrumb(int Id, string Name, int ProjectId, string ProjectName);
 public sealed record StepAcceptanceCriterionItem(int Id, string Code, string Text, bool Completed, int SortOrder, string? PlanReference, DateTime CreatedAt, DateTime UpdatedAt);
 public sealed record StepSubtaskNode(int Id, int? ParentSubtaskId, string Text, bool Completed, int SortOrder, DateTime CreatedAt, IReadOnlyList<StepSubtaskNode> Children);

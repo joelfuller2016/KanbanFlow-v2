@@ -55,10 +55,30 @@ public sealed class FleetLiveServiceTests
         Assert.Equal("online", birch.Status);
         Assert.Equal(2, birch.Assignments.Count);
         Assert.Single(birch.ActiveClaims);
-        Assert.Contains(birch.Providers, p => p.Name == "Claude" && p.Available == true && p.Runs == 1);
+        Assert.Empty(birch.Capabilities);
+        Assert.Contains(birch.Providers, p => p.Name == "Claude" && p.Available == null && p.Runs == 1);
+        Assert.Contains(birch.Providers, p => p.Name == "Codex" && p.Available == null);
         var cedar = Assert.Single(live.Machines, m => m.MachineId == "pc:Cedar");
         Assert.Equal("unknown", cedar.Status);
         Assert.Empty(cedar.Assignments);
+        Assert.Empty(cedar.Capabilities);
+    }
+
+    [Fact]
+    public void ReportedCapabilitiesStayIndependentOfReachability()
+    {
+        var now = DateTimeOffset.Parse("2026-12-25T12:00:00Z");
+        var inventory = new FleetInventory(now, true, [new TeamMachine("Birch", true) { SampleAt = now }]);
+        var registered = new[]
+        {
+            new FleetMachineRecord("pc:Birch", "Birch", now, now, now,
+                [new("codex", "Codex", "0.9", "ok", true)], ["backend"], "codex")
+        };
+        var live = FleetLiveService.Build(inventory, registered, [], []);
+        var birch = Assert.Single(live.Machines);
+        Assert.Contains(birch.Capabilities, c => c.Name == "codex" && c.Available);
+        Assert.Contains(birch.Providers, p => p.Name == "Codex" && p.Available == true);
+        Assert.Contains(birch.Providers, p => p.Name == "Claude" && p.Available == null);
     }
 
     [Fact]
@@ -87,7 +107,7 @@ public sealed class FleetLiveServiceTests
         var store = new FleetAssignmentStore(db);
         await store.UpsertAsync(new("pc:Birch", 51, 2, 3));
         await store.UpsertAsync(new("pc:Birch", 73, 1, 1, ["Codex"]));
-        var live = new FleetLiveService(db, store, new FleetLeaseStore(db, TimeProvider.System));
+        var live = new FleetLiveService(db, store, new FleetLeaseStore(db, TimeProvider.System, store));
         var snapshot = await live.GetAsync(new FleetInventory(DateTimeOffset.UtcNow, true,
             [new TeamMachine("Birch", true) { Lanes = [new("codex-1", "idle")] }]));
         var birch = Assert.Single(snapshot.Machines);
@@ -111,7 +131,7 @@ public sealed class FleetLiveServiceTests
         await store.RegisterMachinesAsync([("pc:Birch", "Birch", observed)]);
         await store.UpsertAsync(new("pc:Birch", 51, 1));
 
-        var live = new FleetLiveService(db, store, new FleetLeaseStore(db, TimeProvider.System));
+        var live = new FleetLiveService(db, store, new FleetLeaseStore(db, TimeProvider.System, store));
         var snapshot = await live.GetAsync(new FleetInventory(DateTimeOffset.UtcNow, true,
             [new TeamMachine("Birch", null)]));
         var birch = Assert.Single(snapshot.Machines);

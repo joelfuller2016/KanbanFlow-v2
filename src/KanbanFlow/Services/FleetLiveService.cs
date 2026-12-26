@@ -11,13 +11,15 @@ public sealed record FleetClaimStatus(
 
 public sealed record FleetLiveAssignment(
     int Id, int ProjectId, string? ProjectName, int MaxLanes, int Priority,
-    IReadOnlyList<string> Providers, bool Enabled);
+    IReadOnlyList<string> Providers, bool Enabled,
+    IReadOnlyList<string> Roles, string? PreferredCli);
 
 public sealed record FleetLiveMachine(
     string MachineId, string Name, string Kind, string Status, bool? Reachable, DateTimeOffset? HeartbeatAt,
     IReadOnlyList<FleetLane> Lanes, IReadOnlyList<FleetClaimStatus> ActiveClaims,
     IReadOnlyList<FleetProviderStatus> Providers, IReadOnlyList<FleetLiveAssignment> Assignments,
-    IReadOnlyList<FleetTaskLeaseView> ActiveLeases);
+    IReadOnlyList<FleetTaskLeaseView> ActiveLeases,
+    IReadOnlyList<FleetCliCapability> Capabilities, IReadOnlyList<string> Roles, string? PreferredCli);
 
 public sealed record FleetLiveSnapshot(
     DateTimeOffset GeneratedAt, bool InventoryOk, IReadOnlyList<FleetLiveMachine> Machines);
@@ -66,14 +68,17 @@ public sealed class FleetLiveService(
                 .Select(c => c.Claim).ToArray();
             var machineAssignments = assigned
                 .Where(a => string.Equals(a.MachineId, id, StringComparison.OrdinalIgnoreCase))
-                .Select(a => new FleetLiveAssignment(a.Id, a.ProjectId, a.ProjectName, a.MaxLanes, a.Priority, a.Providers, a.Enabled))
+                .Select(a => new FleetLiveAssignment(a.Id, a.ProjectId, a.ProjectName, a.MaxLanes, a.Priority, a.Providers, a.Enabled,
+                    a.Roles ?? [FleetRouting.DefaultRole], a.PreferredCli))
                 .ToArray();
             var machineLeases = leases
                 .Where(l => string.Equals(l.MachineId, id, StringComparison.OrdinalIgnoreCase))
                 .ToArray();
+            var capabilities = Capabilities(record);
             return new FleetLiveMachine(
                 id, name, kind, status, observed?.Reachable, observed?.SampleAt ?? record?.LastSeenAt,
-                observed?.Lanes ?? [], machineClaims, Providers(observed), machineAssignments, machineLeases);
+                observed?.Lanes ?? [], machineClaims, Providers(observed, capabilities), machineAssignments, machineLeases,
+                capabilities, record?.Roles ?? [FleetRouting.DefaultRole], record?.PreferredCli);
         })
         .OrderByDescending(m => m.Status == "online")
         .ThenBy(m => m.Name, StringComparer.OrdinalIgnoreCase)
@@ -119,20 +124,24 @@ public sealed class FleetLiveService(
         return machine.Reachable switch { true => "online", false => "offline", _ => "unknown" };
     }
 
-    private static IReadOnlyList<FleetProviderStatus> Providers(TeamMachine? machine)
+    private static IReadOnlyList<FleetCliCapability> Capabilities(FleetMachineRecord? record)
     {
-        if (machine == null || machine.IsVm)
-        {
-            return
-            [
-                new("Claude", null, machine?.ClaudeRuns, null),
-                new("Codex", null, machine?.CodexRuns, null)
-            ];
-        }
+        if (record?.Capabilities is { Count: > 0 } reported) return reported;
+        // Reachability is host telemetry. Until a machine reports CLI capabilities, keep
+        // Claude/Codex/agy unreported rather than treating an online PC as installed.
+        return [];
+    }
+
+    private static IReadOnlyList<FleetProviderStatus> Providers(TeamMachine? machine, IReadOnlyList<FleetCliCapability> capabilities)
+    {
+        bool? Available(string name) =>
+            capabilities.FirstOrDefault(c => c.Name == name)?.Available;
+
         return
         [
-            new("Claude", machine.Reachable, machine.ClaudeRuns, null),
-            new("Codex", machine.Reachable, machine.CodexRuns, null)
+            new("Claude", Available("claude"), machine?.ClaudeRuns, null),
+            new("Codex", Available("codex"), machine?.CodexRuns, null),
+            new("Antigravity/agy", Available("agy"), null, null)
         ];
     }
 }
