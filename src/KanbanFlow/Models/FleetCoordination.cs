@@ -10,6 +10,8 @@ public sealed class FleetProjectMemoryNote
     public required string Author { get; set; }
     public string? Provider { get; set; }
     public string? Tags { get; set; }
+    /// <summary>Optional card this note is attached to. Null keeps the note project-scoped.</summary>
+    public int? TaskId { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
     public int? SupersededById { get; set; }
@@ -44,4 +46,20 @@ public sealed class FleetTaskLease
     public DateTime AcquiredAt { get; set; } = DateTime.UtcNow;
     public DateTime HeartbeatAt { get; set; } = DateTime.UtcNow;
     public DateTime ExpiresAt { get; set; }
+}
+
+/// <summary>A completed timed lease kept so the card activity thread can show past holders.</summary>
+public sealed class FleetTaskLeaseHistory
+{
+    public int Id { get; set; }
+    public int TaskId { get; set; }
+    public required string MachineId { get; set; }
+    public required string LaneId { get; set; }
+    public string? Provider { get; set; }
+    public int TtlSeconds { get; set; }
+    public DateTime AcquiredAt { get; set; }
+    public DateTime HeartbeatAt { get; set; }
+    public DateTime ExpiresAt { get; set; }
+    public DateTime EndedAt { get; set; }
+    public required string EndReason { get; set; }
 }

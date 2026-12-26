@@ -44,6 +44,8 @@ public sealed class FleetCoordinationEndpointTests
         builder.Services.AddScoped<FleetHandoffStore>();
         builder.Services.AddScoped<FleetLeaseStore>();
         builder.Services.AddScoped<FleetLiveService>();
+        builder.Services.AddScoped<FleetRoutingService>();
+        builder.Services.AddScoped<FleetCardActivityStore>();
         await using var app = builder.Build();
         app.MapFleetEndpoints();
         await app.StartAsync();
@@ -68,6 +70,17 @@ public sealed class FleetCoordinationEndpointTests
 
             var missingProject = await client.GetAsync("/api/projects/999/memory");
             Assert.Equal(HttpStatusCode.UnprocessableEntity, missingProject.StatusCode);
+
+            var missingCard = await client.PostAsJsonAsync("/api/projects/51/memory", new
+            {
+                title = "Missing card",
+                content = "This note points at a deleted card.",
+                agentName = "claude-1",
+                taskId = 99999
+            });
+            Assert.Equal(HttpStatusCode.NotFound, missingCard.StatusCode);
+            var missingCardBody = await missingCard.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Contains("99999", missingCardBody.GetProperty("message").GetString());
 
             var handoff = await client.PostAsJsonAsync($"/api/tasks/{taskId}/handoffs", new
             {

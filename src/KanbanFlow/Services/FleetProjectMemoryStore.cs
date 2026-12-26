@@ -28,6 +28,12 @@ public sealed class FleetProjectMemoryStore(IDbContextFactory<AppDbContext> fact
 
         await using var db = await factory.CreateDbContextAsync(ct);
         await FleetCoordination.RequireProjectAsync(db, projectId, ct);
+        if (write.TaskId is int linkedTaskId)
+        {
+            var (taskProjectId, _) = await FleetCoordination.RequireTaskAsync(db, linkedTaskId, ct);
+            if (taskProjectId != projectId)
+                throw new ValidationException($"Task {linkedTaskId} does not belong to project {projectId}.");
+        }
         FleetProjectMemoryNote? previous = null;
         if (write.SupersedesId is int previousId)
         {
@@ -48,6 +54,7 @@ public sealed class FleetProjectMemoryStore(IDbContextFactory<AppDbContext> fact
             Author = author,
             Provider = provider,
             Tags = tags,
+            TaskId = write.TaskId,
             CreatedAt = now,
             UpdatedAt = now
         };
@@ -78,5 +85,5 @@ public sealed class FleetProjectMemoryStore(IDbContextFactory<AppDbContext> fact
 
     private static FleetMemoryNoteView ToView(FleetProjectMemoryNote note) =>
         new(note.Id, note.ProjectId, note.Title, note.Content, note.Author, note.Provider,
-            note.Tags, note.CreatedAt, note.UpdatedAt, note.SupersededById);
+            note.Tags, note.CreatedAt, note.UpdatedAt, note.SupersededById, note.TaskId);
 }

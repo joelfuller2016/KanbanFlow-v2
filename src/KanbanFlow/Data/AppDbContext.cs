@@ -70,6 +70,7 @@ public class AppDbContext : DbContext
     public DbSet<FleetProjectMemoryNote> FleetProjectMemoryNotes => Set<FleetProjectMemoryNote>();
     public DbSet<FleetTaskHandoff> FleetTaskHandoffs => Set<FleetTaskHandoff>();
     public DbSet<FleetTaskLease> FleetTaskLeases => Set<FleetTaskLease>();
+    public DbSet<FleetTaskLeaseHistory> FleetTaskLeaseHistories => Set<FleetTaskLeaseHistory>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -120,6 +121,8 @@ public class AppDbContext : DbContext
             e.Property(t => t.Impact).HasMaxLength(2000);
             e.Property(t => t.PlanApprovedBy).HasMaxLength(100);
             e.Property(t => t.CardType).HasMaxLength(Services.CardTypeCatalog.MaxNameLength);
+            e.Property(t => t.AssignedRole).HasMaxLength(20);
+            e.Property(t => t.PreferredCli).HasMaxLength(20);
             e.HasMany(t => t.ChildTasks).WithOne(t => t.ParentTask).HasForeignKey(t => t.ParentTaskId).OnDelete(DeleteBehavior.Restrict);
             e.HasIndex(t => t.ParentTaskId);
             e.HasMany(t => t.Subtasks).WithOne(s => s.TaskItem).HasForeignKey(s => s.TaskItemId).OnDelete(DeleteBehavior.Cascade);
@@ -269,7 +272,9 @@ public class AppDbContext : DbContext
         {
             e.HasIndex(n => new { n.ProjectId, n.UpdatedAt, n.Id });
             e.HasIndex(n => n.SupersededById);
+            e.HasIndex(n => n.TaskId);
             e.HasOne<Project>().WithMany().HasForeignKey(n => n.ProjectId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne<TaskItem>().WithMany().HasForeignKey(n => n.TaskId).OnDelete(DeleteBehavior.SetNull);
         });
 
         modelBuilder.Entity<FleetTaskHandoff>(e =>
@@ -284,6 +289,12 @@ public class AppDbContext : DbContext
             e.HasIndex(l => new { l.MachineId, l.ExpiresAt });
             e.Property(l => l.ExpiresAt).IsConcurrencyToken();
             e.HasOne<TaskItem>().WithMany().HasForeignKey(l => l.TaskId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<FleetTaskLeaseHistory>(e =>
+        {
+            e.HasIndex(h => new { h.TaskId, h.EndedAt, h.Id });
+            e.HasOne<TaskItem>().WithMany().HasForeignKey(h => h.TaskId).OnDelete(DeleteBehavior.Cascade);
         });
     }
 }

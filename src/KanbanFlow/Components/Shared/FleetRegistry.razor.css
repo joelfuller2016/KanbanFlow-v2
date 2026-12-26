@@ -12,6 +12,9 @@
 .chip { border-radius:999px; background:#ebf3ff; color:#134e94; padding:4px 10px; font-size:12px; font-weight:650; }
 .chip.current { background:#d9f3ea; color:#0d5c50; }
 .chip.off, .chip.empty { background:#f3f5f8; color:#536780; }
+.chip.cli-on { background:#e7f0ff; color:#134e94; }
+.chip.cli-off { background:#f3f5f8; color:#536780; }
+.chip.cli-unknown { background:#f7f1e4; color:#6a5420; }
 .editor { margin-top:12px; display:grid; gap:8px; }
 .assign-row { display:flex; flex-wrap:wrap; gap:10px; align-items:center; padding:8px 0; border-top:1px solid #e2e9f1; }
 .assign-row label { display:inline-flex; align-items:center; gap:6px; font-size:13px; }

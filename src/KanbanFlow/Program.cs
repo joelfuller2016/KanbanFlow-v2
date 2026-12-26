@@ -51,6 +51,8 @@ builder.Services.AddScoped<FleetProjectMemoryStore>();
 builder.Services.AddScoped<FleetHandoffStore>();
 builder.Services.AddScoped<FleetLeaseStore>();
 builder.Services.AddScoped<FleetLiveService>();
+builder.Services.AddScoped<FleetCardActivityStore>();
+builder.Services.AddScoped<FleetRoutingService>();
 builder.Services.AddScoped<IWorkspaceService>(sp => sp.GetRequiredService<WorkspaceService>());
 
 // Claim TTL: parse and validate once at startup so a malformed or non-positive value is rejected
@@ -294,6 +296,7 @@ using (var scope = app.Services.CreateScope())
     SchemaPatcher.EnsureReadinessSchema(db);
     FleetWorkerSchema.EnsureSchema(db);
     SchemaPatcher.EnsureFleetCoordinationTables(db);
+    SchemaPatcher.EnsureFleetPhase3Schema(db);
     IdeaWorkspaceSchema.EnsureTables(db);
     MailSchema.EnsureTables(db);
     MailDirectorySchema.EnsureTables(db);
