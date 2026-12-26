@@ -1263,6 +1263,92 @@ public sealed class FleetWorkerTests
     }
 
     [Fact]
+    public async Task AcquireRollbackLeavesAnOperatorStartInPlace()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-26T01:00:00Z"));
+        var tasks = new TaskService(factory, clock: () => clock.GetUtcNow().UtcDateTime);
+        var taskId = await SeedTodoAsync(factory);
+
+        using var cts = new CancellationTokenSource();
+        var proxy = DispatchProxy.Create<ITaskService, ReleaseThenClaimProxy>();
+        var interceptor = (ReleaseThenClaimProxy)(object)proxy;
+        interceptor.Inner = tasks;
+        interceptor.AfterClaim = async () =>
+        {
+            await tasks.ChangeStatusAsync(taskId, WorkStatus.InProgress, "operator");
+            cts.Cancel();
+        };
+        var racing = new WorkerLeaseService(factory, proxy, new FleetWorkerOptions(), clock);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => racing.AcquireAsync(taskId, "pc-worker", ["leased"], cts.Token));
+
+        await using var db = factory.CreateDbContext();
+        var task = await db.Tasks.SingleAsync(t => t.Id == taskId);
+        Assert.Equal(WorkStatus.InProgress, task.Status);
+        Assert.Null(task.ClaimedBy);
+        Assert.Null(task.ClaimedAt);
+        Assert.Null(task.LeaseExpiresAt);
+    }
+
+    [Fact]
+    public async Task LateFailureReportDoesNotOverwriteANewerHoldersWorkerLog()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-26T01:00:00Z"));
+        var tasks = new TaskService(factory, clock: () => clock.GetUtcNow().UtcDateTime);
+        var leases = new WorkerLeaseService(factory, tasks, new FleetWorkerOptions(), clock);
+        var taskId = await SeedTodoAsync(factory);
+
+        await leases.AcquireAsync(taskId, "worker-a", ["a-start"], default);
+        await leases.ReleaseAsync(taskId, "worker-a", default);
+        await leases.AcquireAsync(taskId, "worker-b", ["b-log"], default);
+
+        var error = await Assert.ThrowsAsync<TaskClaimConflictException>(
+            () => leases.FailAsync(taskId, "worker-a", ["a-late-failure"], default));
+        Assert.Contains("worker-b", error.Message);
+
+        await using var db = factory.CreateDbContext();
+        var task = await db.Tasks.SingleAsync(t => t.Id == taskId);
+        Assert.Equal("worker-b", task.ClaimedBy);
+        Assert.Equal("b-log", task.LastWorkerLog);
+    }
+
+    [Fact]
+    public async Task ConcurrentLateFailureDoesNotOverwriteANewerHoldersWorkerLog()
+    {
+        for (var attempt = 0; attempt < 12; attempt++)
+        {
+            using var factory = new SqliteFileTestFactory();
+            var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-26T01:00:00Z"));
+            var tasks = new TaskService(factory, clock: () => clock.GetUtcNow().UtcDateTime);
+            var leases = new WorkerLeaseService(factory, tasks, new FleetWorkerOptions(), clock);
+            var taskId = await SeedTodoAsync(factory);
+            await leases.AcquireAsync(taskId, "worker-a", ["a-start"], default);
+
+            var fail = Task.Run(async () =>
+            {
+                try { await leases.FailAsync(taskId, "worker-a", ["a-late-failure"], default); }
+                catch (TaskClaimConflictException) { /* B already holds the card */ }
+            });
+            var takeover = Task.Run(async () =>
+            {
+                try { await leases.ReleaseAsync(taskId, "worker-a", default); }
+                catch (Exception) { /* failure report may already have left the claim in place */ }
+                try { await leases.AcquireAsync(taskId, "worker-b", ["b-log"], default); }
+                catch (TaskClaimConflictException) { /* A still holds the card */ }
+            });
+            await Task.WhenAll(fail, takeover);
+
+            await using var db = factory.CreateDbContext();
+            var task = await db.Tasks.SingleAsync(t => t.Id == taskId);
+            if (ClaimPolicy.IsSameActor(task.ClaimedBy, "worker-b"))
+                Assert.Equal("b-log", task.LastWorkerLog);
+        }
+    }
+
+    [Fact]
     public async Task LateAcquireFailureDoesNotUndoANewerLeaseByTheSameActor()
     {
         using var factory = new SqliteFileTestFactory();
@@ -1700,7 +1786,7 @@ public sealed class FleetWorkerTests
         builder.Services.AddLogging();
         var app = builder.Build();
         app.MapFleetEndpoints();
-        app.MapFleetWorkerEndpoints();
+        app.MapFleetWorkerEndpoints(mapWorkerLeaseAcquireAndHeartbeat: false);
         await app.StartAsync();
         return app;
     }

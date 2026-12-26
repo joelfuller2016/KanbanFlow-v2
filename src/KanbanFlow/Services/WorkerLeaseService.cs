@@ -52,6 +52,7 @@ public sealed class WorkerLeaseService(
 
         var claimed = false;
         DateTime? expectedClaimedAt = null;
+        var committedStatusTransition = false;
         try
         {
             var claimedTask = await tasks.ClaimAsync(taskId, trimmed, ct, assignToActor: true);
@@ -59,14 +60,14 @@ public sealed class WorkerLeaseService(
             expectedClaimedAt = claimedTask.ClaimedAt;
             // Start and lease persistence share one write transaction so a card moved to
             // Review, Done, or blocked after the claim cannot be reopened or leased.
-            await StartAndPersistLeaseAsync(taskId, trimmed, expectedClaimedAt, now, logLines, ct);
+            committedStatusTransition = await StartAndPersistLeaseAsync(taskId, trimmed, expectedClaimedAt, now, logLines, ct);
             return await ReadAsync(taskId, ct);
         }
         catch
         {
             if (claimed)
                 // Compensation must still run when the request token is already cancelled.
-                await RollbackAcquireAsync(taskId, trimmed, expectedClaimedAt, previousStatus, previousClaimedBy, previousClaimedAt, previousLeaseExpiresAt, previousAssignee, CancellationToken.None);
+                await RollbackAcquireAsync(taskId, trimmed, expectedClaimedAt, previousStatus, previousClaimedBy, previousClaimedAt, previousLeaseExpiresAt, previousAssignee, committedStatusTransition, CancellationToken.None);
             throw;
         }
     }
@@ -94,21 +95,33 @@ public sealed class WorkerLeaseService(
     public async Task<WorkerLeaseState> FailAsync(int taskId, string actor, IReadOnlyList<string>? logLines, CancellationToken ct)
     {
         var trimmed = RequireActor(actor);
-        await using var db = await factory.CreateDbContextAsync(ct);
-        var task = await db.Tasks.FirstOrDefaultAsync(t => t.Id == taskId, ct)
-            ?? throw new TaskNotFoundException(taskId);
-        if (!ClaimPolicy.IsSameActor(task.ClaimedBy, trimmed))
-            throw new TaskClaimConflictException(taskId, task.ClaimedBy ?? "", task.ClaimedAt);
-
-        var log = LastLines(logLines);
-        if (log != null)
+        DateTime? leaseExpiresAt;
+        await using (var db = await factory.CreateDbContextAsync(ct))
         {
-            task.LastWorkerLog = log;
-            await db.SaveChangesWithAuditAsync(trimmed, ct);
+            // Recheck ownership and persist the failure log in one write transaction so a
+            // late report cannot overwrite a newer holder's LastWorkerLog.
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
+            var task = await db.Tasks.FirstOrDefaultAsync(t => t.Id == taskId, ct)
+                ?? throw new TaskNotFoundException(taskId);
+            if (!ClaimPolicy.IsSameActor(task.ClaimedBy, trimmed))
+            {
+                await tx.RollbackAsync(ct);
+                throw new TaskClaimConflictException(taskId, task.ClaimedBy ?? "", task.ClaimedAt);
+            }
+
+            var log = LastLines(logLines);
+            if (log != null)
+            {
+                task.LastWorkerLog = log;
+                await db.SaveChangesWithAuditAsync(trimmed, ct);
+            }
+
+            leaseExpiresAt = task.LeaseExpiresAt;
+            await tx.CommitAsync(ct);
         }
 
         var now = clock.GetUtcNow().UtcDateTime;
-        if (task.LeaseExpiresAt is DateTime expiry && expiry > now)
+        if (leaseExpiresAt is DateTime expiry && expiry > now)
             return await HeartbeatAsync(taskId, trimmed, logLines, ct);
         return await ReadAsync(taskId, ct);
     }
@@ -246,7 +259,7 @@ public sealed class WorkerLeaseService(
         return true;
     }
 
-    private async Task StartAndPersistLeaseAsync(
+    private async Task<bool> StartAndPersistLeaseAsync(
         int taskId, string actor, DateTime? expectedClaimedAt, DateTime now, IReadOnlyList<string>? logLines, CancellationToken ct)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
@@ -273,7 +286,8 @@ public sealed class WorkerLeaseService(
             throw new ValidationException("Only Ready or Todo cards can be leased.");
         }
 
-        if (task.Status is WorkStatus.Todo or WorkStatus.Backlog)
+        var startedHere = task.Status is WorkStatus.Todo or WorkStatus.Backlog;
+        if (startedHere)
             await TaskService.ChangeStatusInContextAsync(db, taskId, WorkStatus.InProgress, actor, ct);
 
         task = await db.Tasks.FirstAsync(t => t.Id == taskId, ct);
@@ -292,6 +306,7 @@ public sealed class WorkerLeaseService(
         if (log != null) task.LastWorkerLog = log;
         await db.SaveChangesWithAuditAsync(actor, ct);
         await tx.CommitAsync(ct);
+        return startedHere;
     }
 
     private async Task RenewLeaseAsync(int taskId, string actor, DateTime now, IReadOnlyList<string>? logLines, CancellationToken ct)
@@ -346,6 +361,7 @@ public sealed class WorkerLeaseService(
         DateTime? previousClaimedAt,
         DateTime? previousLeaseExpiresAt,
         string? previousAssignee,
+        bool committedStatusTransition,
         CancellationToken ct)
     {
         try
@@ -367,9 +383,10 @@ public sealed class WorkerLeaseService(
                 await tx.RollbackAsync(ct);
                 return;
             }
-            // Undo only the start transition this acquire performed. If an operator already
-            // moved the card to Review, Done, or another status, leave that status in place.
-            if (previousStatus is WorkStatus.Todo or WorkStatus.Backlog
+            // Start and lease persistence share one transaction. If this acquire never
+            // committed that start, leave Status alone so an operator move to InProgress stays.
+            if (committedStatusTransition
+                && previousStatus is WorkStatus.Todo or WorkStatus.Backlog
                 && task.Status == WorkStatus.InProgress)
                 task.Status = previousStatus;
             if (string.IsNullOrWhiteSpace(previousClaimedBy))
