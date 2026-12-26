@@ -8,6 +8,7 @@ using KanbanFlow.Services.ExternalSync;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -272,5 +273,155 @@ public sealed class FleetPhase3Tests
             await app.StopAsync();
             try { Directory.Delete(attachments, true); } catch (IOException) { }
         }
+    }
+
+    [Fact]
+    public async Task HeartbeatAuditsDurableRoutingChangesAndLeavesUnchangedTelemetryQuiet()
+    {
+        using var db = new SqliteTestFactory();
+        var store = new FleetAssignmentStore(db);
+
+        await store.HeartbeatAsync(new("pc:Birch", "Birch",
+            [new("claude", "2.1.0", "ok", true)], ["backend"], "claude"));
+        await store.HeartbeatAsync(new("pc:Birch", "Birch",
+            [new("claude", "2.1.0", "ok", true)], ["backend"], "claude"));
+        await store.HeartbeatAsync(new("pc:Birch"));
+        await store.HeartbeatAsync(new("pc:Birch", Roles: ["qa"], PreferredCli: "codex"));
+
+        using var context = db.CreateDbContext();
+        var events = context.ActivityEvents
+            .Where(e => e.EntityType == "FleetMachine" && e.EventType == "FleetMachineRoutingUpdated")
+            .OrderBy(e => e.Id)
+            .ToList();
+        Assert.Equal(2, events.Count);
+        Assert.All(events, e => Assert.Equal("pc:Birch", e.EntityKey));
+        Assert.Contains("backend", events[0].AfterJson);
+        Assert.Contains("qa", events[1].AfterJson);
+        Assert.Contains("backend", events[1].BeforeJson);
+        Assert.Contains("codex", events[1].AfterJson);
+    }
+
+    [Fact]
+    public async Task ExplicitAssignmentRolesNarrowTheDefaultMachineWildcard()
+    {
+        Assert.Equal(["qa"], FleetRouting.MergeRoles(["any"], ["qa"]));
+        Assert.Equal(["backend"], FleetRouting.MergeRoles(["backend"], ["any"]));
+        Assert.Equal(["qa"], FleetRouting.MergeRoles(["backend", "qa"], ["qa"]));
+        Assert.Empty(FleetRouting.MergeRoles(["backend"], ["qa"]));
+
+        var backendCard = new FleetCardRouting(1, 51, "backend", [], null);
+        var narrowed = FleetRouting.Evaluate("pc:Birch", [], ["any"], ["qa"], null, backendCard);
+        Assert.False(narrowed.Eligible);
+        Assert.Equal(["qa"], narrowed.Roles);
+
+        using var db = new SqliteTestFactory();
+        int taskId;
+        using (var context = db.CreateDbContext())
+        {
+            var feature = new Feature { Name = "Work", Project = new Project { Id = 51, Name = "Roadmap" } };
+            var task = new TaskItem { Name = "Needs backend", Feature = feature, AssignedRole = "backend" };
+            context.Tasks.Add(task);
+            context.SaveChanges();
+            taskId = task.Id;
+        }
+
+        var assignments = new FleetAssignmentStore(db);
+        await assignments.HeartbeatAsync(new("pc:Birch", "Birch"));
+        await assignments.UpsertAsync(new("pc:Birch", 51, 1, 0, ["Claude"], true, ["qa"]));
+        var routing = new FleetRoutingService(db, assignments);
+        var snapshot = await routing.EvaluateCardAsync(taskId);
+        Assert.False(Assert.Single(snapshot.Machines).Eligible);
+        Assert.Empty(await routing.FilterAssignmentsAsync(51, null, "backend", null));
+        Assert.Single(await routing.FilterAssignmentsAsync(51, null, "qa", null));
+
+        var leases = new FleetLeaseStore(db, TimeProvider.System, assignments);
+        var refused = await Assert.ThrowsAsync<ValidationException>(() =>
+            leases.AcquireAsync(taskId, new("pc:Birch", "claude-1", "Claude", 30)));
+        Assert.Contains("qa", refused.Message);
+    }
+
+    [Fact]
+    public async Task FailedExpiryDeletionDoesNotLeavePhantomLeaseHistory()
+    {
+        var clock = new ManualClock(DateTimeOffset.Parse("2026-12-26T00:00:00Z"));
+        var interceptor = new RenewLeaseOnExpiryDeleteInterceptor();
+        using var db = new SqliteFileTestFactory(interceptor);
+        int taskId;
+        using (var context = db.CreateDbContext())
+        {
+            var feature = new Feature { Name = "Work", Project = new Project { Id = 51, Name = "Roadmap" } };
+            var task = new TaskItem { Name = "Expiry race", Feature = feature };
+            context.Tasks.Add(task);
+            context.SaveChanges();
+            taskId = task.Id;
+        }
+
+        interceptor.TaskId = taskId;
+        interceptor.RenewedUntil = clock.Now.UtcDateTime.AddSeconds(45);
+        var leases = new FleetLeaseStore(db, clock, new FleetAssignmentStore(db));
+        await leases.AcquireAsync(taskId, new("pc:Birch", "claude-1", "Claude", 15));
+        clock.Now = clock.Now.AddSeconds(16);
+
+        // The interceptor renews the lease inside the expiry save, so the concurrency
+        // token rolls that deletion back. Acquire then continues on the same context.
+        var taken = await leases.AcquireAsync(taskId, new("pc:Cedar", "codex-1", "Codex", 30));
+        Assert.Equal("pc:Cedar", taken.MachineId);
+        Assert.Equal(1, interceptor.Renewals);
+
+        var history = await leases.ListHistoryAsync(taskId);
+        var expired = Assert.Single(history);
+        Assert.Equal("expired", expired.EndReason);
+        Assert.Equal("pc:Birch", expired.MachineId);
+    }
+
+    private sealed class ManualClock(DateTimeOffset now) : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = now;
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    private sealed class RenewLeaseOnExpiryDeleteInterceptor : Microsoft.EntityFrameworkCore.Diagnostics.SaveChangesInterceptor
+    {
+        public int TaskId { get; set; }
+        public DateTime RenewedUntil { get; set; }
+        public int Renewals { get; private set; }
+
+        public override InterceptionResult<int> SavingChanges(
+            Microsoft.EntityFrameworkCore.Diagnostics.DbContextEventData eventData, InterceptionResult<int> result)
+        {
+            RenewIfExpiring(eventData);
+            return result;
+        }
+
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            Microsoft.EntityFrameworkCore.Diagnostics.DbContextEventData eventData, InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            await RenewIfExpiringAsync(eventData, cancellationToken);
+            return result;
+        }
+
+        private void RenewIfExpiring(Microsoft.EntityFrameworkCore.Diagnostics.DbContextEventData eventData)
+        {
+            if (!ShouldRenew(eventData.Context)) return;
+            Renewals++;
+            eventData.Context!.Database.ExecuteSqlInterpolated(
+                $"UPDATE FleetTaskLeases SET ExpiresAt = {RenewedUntil}, HeartbeatAt = {RenewedUntil} WHERE TaskId = {TaskId}");
+        }
+
+        private async Task RenewIfExpiringAsync(
+            Microsoft.EntityFrameworkCore.Diagnostics.DbContextEventData eventData, CancellationToken ct)
+        {
+            if (!ShouldRenew(eventData.Context)) return;
+            Renewals++;
+            await eventData.Context!.Database.ExecuteSqlInterpolatedAsync(
+                $"UPDATE FleetTaskLeases SET ExpiresAt = {RenewedUntil}, HeartbeatAt = {RenewedUntil} WHERE TaskId = {TaskId}",
+                ct);
+        }
+
+        private bool ShouldRenew(Microsoft.EntityFrameworkCore.DbContext? context) =>
+            Renewals == 0 && TaskId > 0 && context != null
+            && context.ChangeTracker.Entries<FleetTaskLease>().Any(e => e.State == EntityState.Deleted)
+            && context.ChangeTracker.Entries<FleetTaskLeaseHistory>().Any(e => e.State == EntityState.Added);
     }
 }

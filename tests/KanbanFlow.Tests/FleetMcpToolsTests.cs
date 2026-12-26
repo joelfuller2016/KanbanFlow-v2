@@ -35,6 +35,9 @@ public sealed class FleetMcpToolsTests
             var created = await FleetMcpTools.CreateProjectMemory(memory, 51, "Ports", "API listens on 5123", agentName: "codex-1", provider: "Codex");
             var listed = await FleetMcpTools.ListProjectMemory(memory, 51);
             Assert.Contains("notes", listed.ToString());
+            var missingCard = await Assert.ThrowsAsync<McpException>(() =>
+                FleetMcpTools.CreateProjectMemory(memory, 51, "Missing card", "No such task", agentName: "codex-1", taskId: 99999));
+            Assert.Contains("99999", missingCard.Message);
 
             var lease = await FleetMcpTools.AcquireTaskLease(leases, taskId, "pc:Birch", "codex-1", "Codex", 30);
             Assert.Equal(taskId, lease.TaskId);

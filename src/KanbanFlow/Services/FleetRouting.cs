@@ -200,16 +200,33 @@ public static class FleetRouting
 
     public static IReadOnlyList<string> MergeRoles(IReadOnlyList<string> machineRoles, IReadOnlyList<string> assignmentRoles)
     {
-        var merged = new List<string>();
-        foreach (var role in machineRoles.Concat(assignmentRoles))
+        var machine = DistinctRoles(machineRoles);
+        var assignment = DistinctRoles(assignmentRoles);
+        var machineWild = IsWildcard(machine);
+        var assignmentWild = IsWildcard(assignment);
+
+        // Unreported machine roles default to ["any"]. That wildcard must not swallow an
+        // explicit project assignment such as qa; the assignment is the narrower constraint.
+        if (machineWild && assignmentWild) return [DefaultRole];
+        if (machineWild) return assignment;
+        if (assignmentWild) return machine;
+
+        return machine.Where(role => assignment.Contains(role, StringComparer.Ordinal)).ToArray();
+    }
+
+    private static IReadOnlyList<string> DistinctRoles(IReadOnlyList<string> roles)
+    {
+        var result = new List<string>();
+        foreach (var role in roles)
         {
             var normalized = NormalizeRole(role);
-            if (!merged.Contains(normalized, StringComparer.Ordinal)) merged.Add(normalized);
+            if (!result.Contains(normalized, StringComparer.Ordinal)) result.Add(normalized);
         }
-        if (merged.Count == 0) return [DefaultRole];
-        if (merged.Contains(DefaultRole, StringComparer.Ordinal)) return [DefaultRole];
-        return merged;
+        return result;
     }
+
+    private static bool IsWildcard(IReadOnlyList<string> roles) =>
+        roles.Count == 0 || roles.Contains(DefaultRole, StringComparer.Ordinal);
 
     public static bool TagsReferenceTask(string? tags, int taskId)
     {

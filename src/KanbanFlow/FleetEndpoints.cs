@@ -196,6 +196,7 @@ public static class FleetEndpoints
                     request.Provider, request.Tags, request.SupersedesId, request.TaskId), ct);
                 return Results.Created($"/api/projects/{projectId}/memory/{saved.Id}", saved);
             }
+            catch (TaskNotFoundException ex) { return Results.NotFound(new { message = ex.Message }); }
             catch (KeyNotFoundException ex) { return Results.NotFound(new { message = ex.Message }); }
             catch (ValidationException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
         });

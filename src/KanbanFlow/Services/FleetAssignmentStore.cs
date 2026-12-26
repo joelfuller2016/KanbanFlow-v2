@@ -457,7 +457,7 @@ public sealed class FleetAssignmentStore(IDbContextFactory<AppDbContext> factory
         assignment.PreferredCli
     };
 
-    private static void SaveMachineRouting(SqliteTransaction tx, string machineId,
+    private void SaveMachineRouting(SqliteTransaction tx, string machineId,
         IReadOnlyList<FleetCliCapabilityWrite>? capabilities, IReadOnlyList<string>? roles, string? preferredCli)
     {
         var current = ReadMachines(tx).First(m => Names.Equals(m.MachineId, machineId));
@@ -466,6 +466,8 @@ public sealed class FleetAssignmentStore(IDbContextFactory<AppDbContext> factory
             : FleetRouting.NormalizeCapabilities(capabilities);
         var nextRoles = roles == null ? current.Roles ?? FleetRouting.NormalizeRoles(null) : FleetRouting.NormalizeRoles(roles);
         var nextCli = preferredCli == null ? current.PreferredCli : FleetRouting.OptionalCli(preferredCli);
+        if (SameMachineRouting(current, nextCapabilities, nextRoles, nextCli)) return;
+
         using var cmd = new SqliteCommand("""
             UPDATE FleetMachineV1
             SET CapabilitiesJson = $caps, RolesJson = $roles, PreferredCli = $cli, UpdatedAt = $now
@@ -477,7 +479,51 @@ public sealed class FleetAssignmentStore(IDbContextFactory<AppDbContext> factory
         cmd.Parameters.AddWithValue("$cli", (object?)nextCli ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
         cmd.ExecuteNonQuery();
+        WriteMachineRoutingAudit(tx, current, nextCapabilities, nextRoles, nextCli);
     }
+
+    private static bool SameMachineRouting(FleetMachineRecord current,
+        IReadOnlyList<FleetCliCapability> capabilities, IReadOnlyList<string> roles, string? preferredCli) =>
+        (current.Capabilities ?? []).SequenceEqual(capabilities)
+        && (current.Roles ?? []).SequenceEqual(roles, StringComparer.Ordinal)
+        && string.Equals(current.PreferredCli, preferredCli, StringComparison.Ordinal);
+
+    private void WriteMachineRoutingAudit(SqliteTransaction tx, FleetMachineRecord before,
+        IReadOnlyList<FleetCliCapability> capabilities, IReadOnlyList<string> roles, string? preferredCli)
+    {
+        if (!HasActivityEvents(tx)) return;
+        var hasEntityKey = HasActivityColumn(tx, "EntityKey");
+        using var cmd = new SqliteCommand(hasEntityKey
+            ? """
+            INSERT INTO ActivityEvents
+                (ProjectId, EntityType, EntityId, EntityKey, Actor, EventType, BeforeJson, AfterJson, Message, CreatedAt)
+            VALUES (0, 'FleetMachine', 0, $key, $actor, 'FleetMachineRoutingUpdated', $before, $after, $message, $now)
+            """
+            : """
+            INSERT INTO ActivityEvents
+                (ProjectId, EntityType, EntityId, Actor, EventType, BeforeJson, AfterJson, Message, CreatedAt)
+            VALUES (0, 'FleetMachine', 0, $actor, 'FleetMachineRoutingUpdated', $before, $after, $message, $now)
+            """, tx.Connection, tx);
+        if (hasEntityKey)
+            cmd.Parameters.AddWithValue("$key", before.MachineId);
+        cmd.Parameters.AddWithValue("$actor", auditActor);
+        cmd.Parameters.AddWithValue("$before", JsonSerializer.Serialize(MachineRoutingSnapshot(before.MachineId,
+            before.Capabilities ?? [], before.Roles ?? [], before.PreferredCli), Json));
+        cmd.Parameters.AddWithValue("$after", JsonSerializer.Serialize(MachineRoutingSnapshot(before.MachineId,
+            capabilities, roles, preferredCli), Json));
+        cmd.Parameters.AddWithValue("$message", $"Fleet machine {before.MachineId} routing updated");
+        cmd.Parameters.AddWithValue("$now", DateTime.UtcNow);
+        cmd.ExecuteNonQuery();
+    }
+
+    private static object MachineRoutingSnapshot(string machineId,
+        IReadOnlyList<FleetCliCapability> capabilities, IReadOnlyList<string> roles, string? preferredCli) => new
+    {
+        machineId,
+        capabilities,
+        roles,
+        preferredCli
+    };
 
     private async Task<T> AccessAsync<T>(Func<SqliteTransaction, T>? work, CancellationToken ct)
     {

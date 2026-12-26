@@ -162,8 +162,14 @@ public sealed class FleetLeaseStore(
         }
         catch (DbUpdateConcurrencyException)
         {
-            foreach (var entry in db.ChangeTracker.Entries<FleetTaskLease>().ToList())
-                entry.State = EntityState.Detached;
+            // SaveChangesWithAuditAsync keeps Added entities for retry. Detach the failed
+            // expiry batch, including archived history, so a later save on this context
+            // cannot insert phantom expired rows for a lease that was renewed.
+            foreach (var entry in db.ChangeTracker.Entries().ToList())
+            {
+                if (entry.Entity is FleetTaskLease or FleetTaskLeaseHistory)
+                    entry.State = EntityState.Detached;
+            }
         }
     }
 

@@ -74,7 +74,7 @@ public sealed class FleetLiveService(
             var machineLeases = leases
                 .Where(l => string.Equals(l.MachineId, id, StringComparison.OrdinalIgnoreCase))
                 .ToArray();
-            var capabilities = Capabilities(record, observed);
+            var capabilities = Capabilities(record);
             return new FleetLiveMachine(
                 id, name, kind, status, observed?.Reachable, observed?.SampleAt ?? record?.LastSeenAt,
                 observed?.Lanes ?? [], machineClaims, Providers(observed, capabilities), machineAssignments, machineLeases,
@@ -124,37 +124,24 @@ public sealed class FleetLiveService(
         return machine.Reachable switch { true => "online", false => "offline", _ => "unknown" };
     }
 
-    private static IReadOnlyList<FleetCliCapability> Capabilities(FleetMachineRecord? record, TeamMachine? observed)
+    private static IReadOnlyList<FleetCliCapability> Capabilities(FleetMachineRecord? record)
     {
         if (record?.Capabilities is { Count: > 0 } reported) return reported;
-        if (observed == null) return [];
-        return
-        [
-            new("claude", "Claude", null, observed.ClaudeRuns is > 0 ? "running" : null, observed.Reachable == true),
-            new("codex", "Codex", null, observed.CodexRuns is > 0 ? "running" : null, observed.Reachable == true)
-        ];
+        // Reachability is host telemetry. Until a machine reports CLI capabilities, keep
+        // Claude/Codex/agy unreported rather than treating an online PC as installed.
+        return [];
     }
 
     private static IReadOnlyList<FleetProviderStatus> Providers(TeamMachine? machine, IReadOnlyList<FleetCliCapability> capabilities)
     {
-        bool? Available(string name, bool? fallback) =>
-            capabilities.FirstOrDefault(c => c.Name == name)?.Available ?? fallback;
-        int? Runs(string name, int? fallback) => fallback;
+        bool? Available(string name) =>
+            capabilities.FirstOrDefault(c => c.Name == name)?.Available;
 
-        if (machine == null || machine.IsVm)
-        {
-            return
-            [
-                new("Claude", Available("claude", null), machine?.ClaudeRuns, null),
-                new("Codex", Available("codex", null), machine?.CodexRuns, null),
-                new("Antigravity/agy", Available("agy", null), null, null)
-            ];
-        }
         return
         [
-            new("Claude", Available("claude", machine.Reachable), Runs("claude", machine.ClaudeRuns), null),
-            new("Codex", Available("codex", machine.Reachable), Runs("codex", machine.CodexRuns), null),
-            new("Antigravity/agy", Available("agy", null), null, null)
+            new("Claude", Available("claude"), machine?.ClaudeRuns, null),
+            new("Codex", Available("codex"), machine?.CodexRuns, null),
+            new("Antigravity/agy", Available("agy"), null, null)
         ];
     }
 }

@@ -37,6 +37,7 @@ public static class FleetMcpTools
         {
             return await memory.CreateAsync(projectId, new(title, content, author, agentName, provider, tags, supersedesId, taskId), cancellationToken);
         }
+        catch (TaskNotFoundException ex) { throw new McpException(ex.Message); }
         catch (KeyNotFoundException ex) { throw new McpException(ex.Message); }
         catch (ValidationException ex) { throw new McpException(ex.Message); }
     }

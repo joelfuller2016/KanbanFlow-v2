@@ -26,6 +26,11 @@
             else
             {
                 <p class="small mb-2">
+                    <button type="button" class="btn btn-sm btn-outline-secondary"
+                            data-testid="task-fleet-activity-refresh"
+                            @onclick="LoadAsync">Refresh</button>
+                </p>
+                <p class="small mb-2">
                     Role <strong>@activity.Routing.AssignedRole</strong>
                     · Required CLIs @(activity.Routing.RequiredCapabilities.Count == 0 ? "none" : string.Join(", ", activity.Routing.RequiredCapabilities.Select(FleetRouting.DisplayName)))
                     · Preferred @(activity.Routing.PreferredCli == null ? "none" : FleetRouting.DisplayName(activity.Routing.PreferredCli))
@@ -138,13 +143,21 @@
     private async Task ToggleAsync()
     {
         expanded = !expanded;
-        if (expanded && activity == null) await LoadAsync();
+        if (expanded)
+        {
+            activity = null;
+            await LoadAsync();
+        }
     }
 
     private async Task LoadAsync()
     {
         error = null;
         try { activity = await Activity.GetAsync(TaskId); }
-        catch (Exception ex) { error = "Could not load fleet activity. " + ex.Message; }
+        catch (Exception ex)
+        {
+            activity = null;
+            error = "Could not load fleet activity. " + ex.Message;
+        }
     }
 }
