@@ -85,10 +85,41 @@ public sealed class GitHubHttpReadClient(IHttpClientFactory httpClientFactory) :
         using var response = await client.SendAsync(request, ct).ConfigureAwait(false);
         var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
         if (response.StatusCode == HttpStatusCode.Forbidden || response.StatusCode == (HttpStatusCode)429)
-            throw new GitHubReadException("GitHub rate limit or permission error.", (int)response.StatusCode, ReadRetryAfter(response));
+        {
+            var rateLimited = IsRateLimited(response, body);
+            throw new GitHubReadException(
+                "GitHub rate limit or permission error.",
+                (int)response.StatusCode,
+                ReadCooldown(response, rateLimited),
+                rateLimited);
+        }
         if (!response.IsSuccessStatusCode)
             throw new GitHubReadException($"GitHub API returned {(int)response.StatusCode}.", (int)response.StatusCode, ReadRetryAfter(response));
         return body;
+    }
+
+    internal static readonly TimeSpan FallbackRateLimitCooldown = TimeSpan.FromSeconds(60);
+    internal static readonly TimeSpan MaxRateLimitCooldown = TimeSpan.FromHours(1);
+
+    private static bool IsRateLimited(HttpResponseMessage response, string body)
+    {
+        if (response.StatusCode == (HttpStatusCode)429)
+            return true;
+        if (ReadHeaderInt(response, "X-RateLimit-Remaining") == 0)
+            return true;
+        return body.Contains("rate limit", StringComparison.OrdinalIgnoreCase)
+            || body.Contains("secondary rate limit", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static TimeSpan? ReadCooldown(HttpResponseMessage response, bool rateLimited)
+    {
+        if (ReadRetryAfter(response) is TimeSpan retryAfter)
+            return CapCooldown(retryAfter);
+        if (!rateLimited)
+            return null;
+        if (ReadRateLimitReset(response) is TimeSpan untilReset)
+            return untilReset;
+        return FallbackRateLimitCooldown;
     }
 
     private static TimeSpan? ReadRetryAfter(HttpResponseMessage response)
@@ -104,12 +135,39 @@ public sealed class GitHubHttpReadClient(IHttpClientFactory httpClientFactory) :
 
         return null;
     }
+
+    private static TimeSpan? ReadRateLimitReset(HttpResponseMessage response)
+    {
+        if (ReadHeaderLong(response, "X-RateLimit-Reset") is not long epoch || epoch <= 0)
+            return null;
+        var wait = DateTimeOffset.FromUnixTimeSeconds(epoch) - DateTimeOffset.UtcNow;
+        if (wait <= TimeSpan.Zero)
+            return FallbackRateLimitCooldown;
+        return CapCooldown(wait);
+    }
+
+    private static TimeSpan CapCooldown(TimeSpan wait) =>
+        wait > MaxRateLimitCooldown ? MaxRateLimitCooldown : wait;
+
+    private static int? ReadHeaderInt(HttpResponseMessage response, string name) =>
+        ReadHeaderLong(response, name) is long value && value is >= int.MinValue and <= int.MaxValue
+            ? (int)value
+            : null;
+
+    private static long? ReadHeaderLong(HttpResponseMessage response, string name)
+    {
+        if (!response.Headers.TryGetValues(name, out var values))
+            return null;
+        var raw = values.FirstOrDefault();
+        return long.TryParse(raw, out var parsed) ? parsed : null;
+    }
 }
 
-public sealed class GitHubReadException(string message, int statusCode, TimeSpan? retryAfter = null) : Exception(message)
+public sealed class GitHubReadException(string message, int statusCode, TimeSpan? retryAfter = null, bool rateLimited = false) : Exception(message)
 {
     public int StatusCode { get; } = statusCode;
     public TimeSpan? RetryAfter { get; } = retryAfter;
+    public bool RateLimited { get; } = rateLimited;
 }
 
 public sealed class GitHubReadCache(
@@ -391,12 +449,18 @@ public sealed class GitHubReadCache(
     private TimeSpan RetryDelay(Exception ex)
     {
         if (ex is GitHubReadException { RetryAfter: TimeSpan retry } && retry > TimeSpan.Zero)
-            return retry;
+            return retry > GitHubHttpReadClient.MaxRateLimitCooldown
+                ? GitHubHttpReadClient.MaxRateLimitCooldown
+                : retry;
+        if (ex is GitHubReadException limited && IsGitHubCooldown(limited))
+            return GitHubHttpReadClient.FallbackRateLimitCooldown;
         return options.GitHubNegativeCacheTtl;
     }
 
     private static bool IsGitHubCooldown(GitHubReadException ex) =>
-        ex.StatusCode == 429 || ex.RetryAfter is TimeSpan retry && retry > TimeSpan.Zero;
+        ex.RateLimited
+        || ex.StatusCode == 429
+        || ex.RetryAfter is TimeSpan retry && retry > TimeSpan.Zero;
 
     private GateSlot RentGate(string key)
     {

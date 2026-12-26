@@ -9,51 +9,6 @@ public static class FleetWorkerEndpoints
 
     public static WebApplication MapFleetWorkerEndpoints(this WebApplication app, bool mapWorkerLeaseAcquireAndHeartbeat)
     {
-        app.MapPost("/api/fleet/heartbeat", async (
-            FleetHeartbeatRequest dto,
-            FleetHeartbeatStore store,
-            WorkerLeaseService leases,
-            CancellationToken ct) =>
-        {
-            try
-            {
-                var row = await store.RecordAsync(dto, ct);
-                WorkerLeaseState? lease = null;
-                if (row.CardId is int cardId && !string.IsNullOrWhiteSpace(row.Actor ?? dto.Actor))
-                {
-                    try
-                    {
-                        lease = await leases.HeartbeatAsync(cardId, row.Actor ?? dto.Actor!, dto.LogLines, ct);
-                    }
-                    catch (Exception ex) when (ex is TaskClaimConflictException or ValidationException or TaskNotFoundException)
-                    {
-                        // Machine telemetry still lands when the card lease is missing or held elsewhere.
-                    }
-                }
-
-                return Results.Ok(new
-                {
-                    row.MachineName,
-                    row.CpuPercent,
-                    row.FreeRamGiB,
-                    row.FreeDiskGiB,
-                    row.ClaudeProcesses,
-                    row.CodexProcesses,
-                    row.WorktreeBranch,
-                    row.CardId,
-                    row.Actor,
-                    row.RateLimited,
-                    row.EngineStatus,
-                    receivedAt = row.ReceivedAt,
-                    lease
-                });
-            }
-            catch (ValidationException ex)
-            {
-                return Results.UnprocessableEntity(new { message = ex.Message });
-            }
-        }).WithSummary("Record a PC worker heartbeat (machine metrics and optional card lease renew).");
-
         app.MapGet("/api/fleet/heartbeats", async (FleetHeartbeatStore store, FleetLiveComposer composer, int? projectId, CancellationToken ct) =>
         {
             var snapshot = await composer.ComposeAsync(projectId is > 0 ? projectId.Value : 1, ct);

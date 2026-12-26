@@ -9,6 +9,7 @@ using KanbanFlow.Services.ExternalSync;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
@@ -381,6 +382,97 @@ public sealed class FleetWorkerTests
         Assert.False(recovered.Cache.Stale);
         Assert.Equal(2, recovered.Pulls.Count);
         Assert.True(client.Calls > 7);
+    }
+
+    [Fact]
+    public async Task GitHubCacheStopsComponentReadsOnForbiddenRateLimitWithoutRetryAfter()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-26T01:00:00Z"));
+        var client = new ScriptedGitHubClient();
+        client.Enqueue("https://api.github.com/repos/brew/topia/pulls?state=open&per_page=50",
+            """[{"number":7,"title":"Lease work","html_url":"https://github.com/brew/topia/pull/7","draft":false,"head":{"ref":"feat/lease","sha":"abc123"},"user":{"login":"joel"}},{"number":8,"title":"Follow-up","html_url":"https://github.com/brew/topia/pull/8","draft":false,"head":{"ref":"feat/follow","sha":"def456"},"user":{"login":"joel"}}]""");
+        client.Enqueue("https://api.github.com/repos/brew/topia/commits/abc123/check-runs?per_page=50",
+            """{"check_runs":[{"name":"verify","status":"completed","conclusion":"success"}]}""");
+        client.Enqueue("https://api.github.com/repos/brew/topia/pulls/7/files?per_page=100",
+            """[{"filename":"src/KanbanFlow/Program.cs"}]""");
+        client.Enqueue("https://api.github.com/repos/brew/topia/commits/def456/check-runs?per_page=50",
+            """{"check_runs":[{"name":"verify","status":"completed","conclusion":"success"}]}""");
+        client.Enqueue("https://api.github.com/repos/brew/topia/pulls/8/files?per_page=100",
+            """[{"filename":"src/KanbanFlow/Services/GitHubReadCache.cs"}]""");
+
+        var cache = CreateGitHubCache(client, clock, new FleetWorkerOptions { GitHubNegativeCacheTtl = TimeSpan.FromSeconds(15) });
+        var first = await cache.GetSnapshotAsync("brew", "topia", default);
+        Assert.False(first.Cache.Stale);
+        Assert.Equal(5, client.Calls);
+
+        clock.Advance(TimeSpan.FromSeconds(61));
+        client.RateLimitUrlContains = "/commits/abc123/check-runs";
+        client.RateLimitStatusCode = 403;
+        client.RateLimitRetryAfter = null;
+        var limited = await cache.GetSnapshotAsync("brew", "topia", default);
+        Assert.True(limited.Cache.Stale);
+        Assert.Equal(first.Cache.CachedAt, limited.Cache.CachedAt);
+        Assert.Equal(7, client.Calls);
+        Assert.DoesNotContain(client.RequestedUrls.Skip(5), url => url.Contains("/files", StringComparison.Ordinal) || url.Contains("def456", StringComparison.Ordinal) || url.Contains("/pulls/8/", StringComparison.Ordinal));
+
+        clock.Advance(TimeSpan.FromSeconds(20));
+        var duringFallback = await cache.GetSnapshotAsync("brew", "topia", default);
+        Assert.True(duringFallback.Cache.Stale);
+        Assert.Equal(7, client.Calls);
+
+        clock.Advance(TimeSpan.FromSeconds(41));
+        client.RateLimitUrlContains = null;
+        var recovered = await cache.GetSnapshotAsync("brew", "topia", default);
+        Assert.False(recovered.Cache.Stale);
+        Assert.Equal(2, recovered.Pulls.Count);
+        Assert.True(client.Calls > 7);
+    }
+
+    [Fact]
+    public async Task GitHubHttpClientTreatsForbiddenRateLimitHeadersAsCooldown()
+    {
+        var reset = DateTimeOffset.UtcNow.AddMinutes(12).ToUnixTimeSeconds();
+        var handler = new StubGitHubHandler(request =>
+        {
+            var response = new HttpResponseMessage(HttpStatusCode.Forbidden)
+            {
+                Content = new StringContent("""{"message":"API rate limit exceeded"}""")
+            };
+            response.Headers.TryAddWithoutValidation("X-RateLimit-Remaining", "0");
+            response.Headers.TryAddWithoutValidation("X-RateLimit-Reset", reset.ToString());
+            return response;
+        });
+        var client = new GitHubHttpReadClient(new StubHttpClientFactory(handler));
+
+        var error = await Assert.ThrowsAsync<GitHubReadException>(() =>
+            client.GetAsync("https://api.github.com/repos/brew/topia/pulls", null, default));
+        Assert.Equal(403, error.StatusCode);
+        Assert.True(error.RateLimited);
+        Assert.NotNull(error.RetryAfter);
+        Assert.InRange(error.RetryAfter.Value, TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(13));
+    }
+
+    [Fact]
+    public void AzureSubscriptionUsesEnvironmentWhenShippedConfigIsEmpty()
+    {
+        var empty = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Azure:SubscriptionId"] = ""
+        }).Build();
+        var fromEnv = FleetWorkerOptions.FromConfiguration(empty, key =>
+            key == "AZURE_SUBSCRIPTION_ID" ? "env-subscription" : null);
+        Assert.Equal("env-subscription", fromEnv.AzureSubscriptionId);
+
+        var configured = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Azure:SubscriptionId"] = "configured-subscription"
+        }).Build();
+        var explicitConfig = FleetWorkerOptions.FromConfiguration(configured, key =>
+            key == "AZURE_SUBSCRIPTION_ID" ? "env-subscription" : null);
+        Assert.Equal("configured-subscription", explicitConfig.AzureSubscriptionId);
+
+        var fallback = FleetWorkerOptions.FromConfiguration(empty, _ => null);
+        Assert.Equal(FleetWorkerOptions.DefaultAzureSubscriptionId, fallback.AzureSubscriptionId);
     }
 
     [Fact]
@@ -881,6 +973,42 @@ public sealed class FleetWorkerTests
     }
 
     [Fact]
+    public async Task CancelledTakeoverRestoresThePreviousStaleClaim()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-26T01:00:00Z"));
+        var tasks = new TaskService(factory, clock: () => clock.GetUtcNow().UtcDateTime);
+        var taskId = await SeedTodoAsync(factory);
+
+        var original = await tasks.ClaimAsync(taskId, "worker-a");
+        var originalClaimedAt = original.ClaimedAt;
+        Assert.Equal("worker-a", original.ClaimedBy);
+        Assert.Null(original.LeaseExpiresAt);
+
+        clock.Advance(TimeSpan.FromHours(25));
+        using var cts = new CancellationTokenSource();
+        var proxy = DispatchProxy.Create<ITaskService, ReleaseThenClaimProxy>();
+        var interceptor = (ReleaseThenClaimProxy)(object)proxy;
+        interceptor.Inner = tasks;
+        interceptor.AfterClaim = () =>
+        {
+            cts.Cancel();
+            return Task.CompletedTask;
+        };
+        var racing = new WorkerLeaseService(factory, proxy, new FleetWorkerOptions(), clock);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => racing.AcquireAsync(taskId, "worker-b", ["takeover"], cts.Token));
+
+        await using var db = factory.CreateDbContext();
+        var task = await db.Tasks.SingleAsync(t => t.Id == taskId);
+        Assert.Equal("worker-a", task.ClaimedBy);
+        Assert.Equal(originalClaimedAt, task.ClaimedAt);
+        Assert.Null(task.LeaseExpiresAt);
+        Assert.Equal(WorkStatus.Todo, task.Status);
+    }
+
+    [Fact]
     public async Task LeavingInProgressClearsTheWorkerLeaseSoFinishedWorkIsNotAStall()
     {
         using var factory = new SqliteFileTestFactory();
@@ -1282,6 +1410,7 @@ public sealed class FleetWorkerTests
         builder.Services.AddScoped<WorkerLeaseService>();
         builder.Services.AddLogging();
         var app = builder.Build();
+        app.MapFleetEndpoints();
         app.MapFleetWorkerEndpoints();
         await app.StartAsync();
         return app;
@@ -1310,7 +1439,8 @@ public sealed class FleetWorkerTests
         public bool FailNext { get; set; }
         public TimeSpan? RateLimitNext { get; set; }
         public string? RateLimitUrlContains { get; set; }
-        public TimeSpan RateLimitRetryAfter { get; set; } = TimeSpan.FromSeconds(40);
+        public int RateLimitStatusCode { get; set; } = 429;
+        public TimeSpan? RateLimitRetryAfter { get; set; } = TimeSpan.FromSeconds(40);
         public string? FailUrlContains { get; set; }
         public TimeSpan Delay { get; set; }
 
@@ -1340,7 +1470,7 @@ public sealed class FleetWorkerTests
                     throw new GitHubReadException("GitHub rate limit or permission error.", 429, retryAfter);
                 }
                 if (RateLimitUrlContains is string limited && url.Contains(limited, StringComparison.Ordinal))
-                    throw new GitHubReadException("GitHub rate limit or permission error.", 429, RateLimitRetryAfter);
+                    throw new GitHubReadException("GitHub rate limit or permission error.", RateLimitStatusCode, RateLimitRetryAfter, rateLimited: true);
                 if (FailNext || (FailUrlContains is string fragment && url.Contains(fragment, StringComparison.Ordinal)))
                     throw new HttpRequestException("network down");
                 if (!responses.TryGetValue(url, out var body))
@@ -1388,5 +1518,16 @@ public sealed class FleetWorkerTests
                 await AfterClaim().ConfigureAwait(false);
             return task;
         }
+    }
+
+    private sealed class StubHttpClientFactory(HttpMessageHandler handler) : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => new(handler, disposeHandler: false);
+    }
+
+    private sealed class StubGitHubHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(respond(request));
     }
 }

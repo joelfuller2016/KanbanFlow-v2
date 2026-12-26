@@ -44,6 +44,8 @@ public sealed class WorkerLeaseService(
 
         var previousStatus = task.Status;
         var previousClaimedBy = task.ClaimedBy;
+        var previousClaimedAt = task.ClaimedAt;
+        var previousLeaseExpiresAt = task.LeaseExpiresAt;
         var previousAssignee = task.Assignee;
         if (previousStatus is WorkStatus.Todo or WorkStatus.Backlog)
             await tasks.EnsureReadyToStartAsync(taskId, ct);
@@ -64,7 +66,7 @@ public sealed class WorkerLeaseService(
         {
             if (claimed)
                 // Compensation must still run when the request token is already cancelled.
-                await RollbackAcquireAsync(taskId, trimmed, previousStatus, previousClaimedBy, previousAssignee, CancellationToken.None);
+                await RollbackAcquireAsync(taskId, trimmed, previousStatus, previousClaimedBy, previousClaimedAt, previousLeaseExpiresAt, previousAssignee, CancellationToken.None);
             throw;
         }
     }
@@ -322,7 +324,14 @@ public sealed class WorkerLeaseService(
     }
 
     private async Task RollbackAcquireAsync(
-        int taskId, string actor, WorkStatus previousStatus, string? previousClaimedBy, string? previousAssignee, CancellationToken ct)
+        int taskId,
+        string actor,
+        WorkStatus previousStatus,
+        string? previousClaimedBy,
+        DateTime? previousClaimedAt,
+        DateTime? previousLeaseExpiresAt,
+        string? previousAssignee,
+        CancellationToken ct)
     {
         try
         {
@@ -334,11 +343,19 @@ public sealed class WorkerLeaseService(
                 return;
             if (task.Status != previousStatus)
                 task.Status = previousStatus;
-            task.LeaseExpiresAt = null;
             if (string.IsNullOrWhiteSpace(previousClaimedBy))
             {
                 task.ClaimedBy = null;
                 task.ClaimedAt = null;
+                task.LeaseExpiresAt = null;
+            }
+            else
+            {
+                // Takeover of a stale claim must put the previous holder, timestamp and lease back.
+                // Leaving the new worker in place would keep a fresh 24-hour claim with no lease.
+                task.ClaimedBy = previousClaimedBy;
+                task.ClaimedAt = previousClaimedAt;
+                task.LeaseExpiresAt = previousLeaseExpiresAt;
             }
             if (!string.Equals(task.Assignee, previousAssignee, StringComparison.Ordinal))
                 task.Assignee = previousAssignee;
