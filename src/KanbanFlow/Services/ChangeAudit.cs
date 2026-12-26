@@ -153,6 +153,7 @@ public static class ChangeAudit
             // Files a person adds, uploads, copies or removes with a location (KF-41). Gathering and checks only list
             // what the mail and the providers hold, and write with a plain save, as sync does for people.
             || entry.Entity is Models.Files.ProjectFile
+            || entry.Entity is FleetProjectMemoryNote or FleetTaskHandoff or FleetTaskLease
             || (entry.Entity is ExternalWorkItemLink && entry.State == EntityState.Deleted)
             || (entry.Entity is Idea && entry.State == EntityState.Modified && entry.Property("PromotedProjectId").IsModified)
             || (entry.State == EntityState.Deleted && entry.Metadata.ClrType.Namespace == "KanbanFlow.Models.Workflows")

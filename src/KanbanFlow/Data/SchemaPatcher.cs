@@ -1055,6 +1055,107 @@ public static class SchemaPatcher
     }
 
     /// <summary>
+    /// Ensure the Phase 2 fleet coordination tables exist on databases created before shared
+    /// project memory, lane handoffs and timed card leases. Fresh databases get the same tables
+    /// from <see cref="AppDbContext"/>.EnsureCreated().
+    /// </summary>
+    public static void EnsureFleetCoordinationTables(AppDbContext db)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        if (!db.Database.IsSqlite()) return;
+
+        db.Database.OpenConnection();
+        Exception? patchException = null;
+        try
+        {
+            EnsureFleetCoordinationTables(db.Database.GetDbConnection());
+        }
+        catch (Exception ex)
+        {
+            patchException = ex;
+            throw;
+        }
+        finally
+        {
+            try { db.Database.CloseConnection(); }
+            catch when (patchException is not null) { }
+        }
+    }
+
+    /// <summary>Connection-level worker for <see cref="EnsureFleetCoordinationTables(AppDbContext)"/>.</summary>
+    public static void EnsureFleetCoordinationTables(DbConnection connection)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        using var transaction = connection.BeginTransaction();
+        Execute(connection, transaction, """
+            CREATE TABLE IF NOT EXISTS FleetProjectMemoryNotes (
+                Id INTEGER NOT NULL CONSTRAINT PK_FleetProjectMemoryNotes PRIMARY KEY AUTOINCREMENT,
+                ProjectId INTEGER NOT NULL,
+                Title TEXT NOT NULL,
+                Content TEXT NOT NULL,
+                Author TEXT NOT NULL,
+                Provider TEXT NULL,
+                Tags TEXT NULL,
+                CreatedAt TEXT NOT NULL,
+                UpdatedAt TEXT NOT NULL,
+                SupersededById INTEGER NULL,
+                CONSTRAINT FK_FleetProjectMemoryNotes_Projects_ProjectId FOREIGN KEY (ProjectId) REFERENCES Projects (Id) ON DELETE CASCADE
+            )
+            """);
+        Execute(connection, transaction, """
+            CREATE INDEX IF NOT EXISTS IX_FleetProjectMemoryNotes_ProjectId_UpdatedAt_Id
+            ON FleetProjectMemoryNotes (ProjectId, UpdatedAt, Id)
+            """);
+        Execute(connection, transaction, """
+            CREATE INDEX IF NOT EXISTS IX_FleetProjectMemoryNotes_SupersededById
+            ON FleetProjectMemoryNotes (SupersededById)
+            """);
+        Execute(connection, transaction, """
+            CREATE TABLE IF NOT EXISTS FleetTaskHandoffs (
+                Id INTEGER NOT NULL CONSTRAINT PK_FleetTaskHandoffs PRIMARY KEY AUTOINCREMENT,
+                TaskId INTEGER NOT NULL,
+                MachineId TEXT NULL,
+                AgentName TEXT NOT NULL,
+                Provider TEXT NULL,
+                Summary TEXT NOT NULL,
+                NextStep TEXT NULL,
+                Branch TEXT NULL,
+                PrUrl TEXT NULL,
+                IssueUrl TEXT NULL,
+                Status TEXT NULL,
+                CreatedAt TEXT NOT NULL,
+                CONSTRAINT FK_FleetTaskHandoffs_Tasks_TaskId FOREIGN KEY (TaskId) REFERENCES Tasks (Id) ON DELETE CASCADE
+            )
+            """);
+        Execute(connection, transaction, """
+            CREATE INDEX IF NOT EXISTS IX_FleetTaskHandoffs_TaskId_CreatedAt_Id
+            ON FleetTaskHandoffs (TaskId, CreatedAt, Id)
+            """);
+        Execute(connection, transaction, """
+            CREATE TABLE IF NOT EXISTS FleetTaskLeases (
+                Id INTEGER NOT NULL CONSTRAINT PK_FleetTaskLeases PRIMARY KEY AUTOINCREMENT,
+                TaskId INTEGER NOT NULL,
+                MachineId TEXT NOT NULL,
+                LaneId TEXT NOT NULL,
+                Provider TEXT NULL,
+                TtlSeconds INTEGER NOT NULL,
+                AcquiredAt TEXT NOT NULL,
+                HeartbeatAt TEXT NOT NULL,
+                ExpiresAt TEXT NOT NULL,
+                CONSTRAINT FK_FleetTaskLeases_Tasks_TaskId FOREIGN KEY (TaskId) REFERENCES Tasks (Id) ON DELETE CASCADE
+            )
+            """);
+        Execute(connection, transaction, """
+            CREATE UNIQUE INDEX IF NOT EXISTS IX_FleetTaskLeases_TaskId ON FleetTaskLeases (TaskId)
+            """);
+        Execute(connection, transaction, """
+            CREATE INDEX IF NOT EXISTS IX_FleetTaskLeases_MachineId_ExpiresAt
+            ON FleetTaskLeases (MachineId, ExpiresAt)
+            """);
+        transaction.Commit();
+    }
+
+    /// <summary>
     /// Adds <paramref name="column"/> to <paramref name="table"/> unless <c>PRAGMA table_info</c>
     /// already lists it, so the patch is a no-op on fresh and already-patched databases.
     /// </summary>

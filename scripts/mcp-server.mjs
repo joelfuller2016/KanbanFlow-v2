@@ -1408,6 +1408,131 @@ const tools = [
       },
       required: ["projectId", "docId"]
     }
+  },
+  {
+    name: "list_project_memory",
+    description: "List shared project memory notes that every Claude, Codex and GSD lane can read.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "integer", minimum: 1, description: "Project id." },
+        includeSuperseded: { type: "boolean", description: "When true, include superseded notes." }
+      },
+      required: ["projectId"]
+    }
+  },
+  {
+    name: "create_project_memory",
+    description: "Write a shared project memory note. Pass author or agentName, optional provider and tags, and optional supersedesId.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "integer", minimum: 1 },
+        title: { type: "string" },
+        content: { type: "string" },
+        author: { type: "string" },
+        agentName: { type: "string" },
+        provider: { type: "string" },
+        tags: { type: "string" },
+        supersedesId: { type: "integer" }
+      },
+      required: ["projectId", "title", "content"]
+    }
+  },
+  {
+    name: "delete_project_memory",
+    description: "Delete a shared project memory note by id.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "integer", minimum: 1 },
+        noteId: { type: "integer", minimum: 1 },
+        actor: { type: "string" }
+      },
+      required: ["projectId", "noteId"]
+    }
+  },
+  {
+    name: "list_task_handoffs",
+    description: "Read the structured lane handoff log for a card before taking the work over.",
+    inputSchema: {
+      type: "object",
+      properties: { taskId: { type: "integer", minimum: 1 } },
+      required: ["taskId"]
+    }
+  },
+  {
+    name: "create_task_handoff",
+    description: "Append a structured handoff to a card. GitHub PR and issue URLs are linked onto the card automatically.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        taskId: { type: "integer", minimum: 1 },
+        agentName: { type: "string" },
+        summary: { type: "string" },
+        machineId: { type: "string" },
+        provider: { type: "string" },
+        nextStep: { type: "string" },
+        branch: { type: "string" },
+        prUrl: { type: "string" },
+        issueUrl: { type: "string" },
+        status: { type: "string" }
+      },
+      required: ["taskId", "agentName", "summary"]
+    }
+  },
+  {
+    name: "get_task_lease",
+    description: "Read the active timed lease on a card.",
+    inputSchema: {
+      type: "object",
+      properties: { taskId: { type: "integer", minimum: 1 } },
+      required: ["taskId"]
+    }
+  },
+  {
+    name: "acquire_task_lease",
+    description: "Acquire a timed exclusive lease on a card for a machine lane. Another lane's fresh lease conflicts.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        taskId: { type: "integer", minimum: 1 },
+        machineId: { type: "string" },
+        laneId: { type: "string" },
+        provider: { type: "string" },
+        ttlSeconds: { type: "integer" }
+      },
+      required: ["taskId", "machineId", "laneId"]
+    }
+  },
+  {
+    name: "heartbeat_task_lease",
+    description: "Renew a card lease you hold. Pass rateLimited=true to release it so another lane can fail over.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        taskId: { type: "integer", minimum: 1 },
+        machineId: { type: "string" },
+        laneId: { type: "string" },
+        provider: { type: "string" },
+        ttlSeconds: { type: "integer" },
+        rateLimited: { type: "boolean" }
+      },
+      required: ["taskId", "machineId", "laneId"]
+    }
+  },
+  {
+    name: "release_task_lease",
+    description: "Release a card lease held by the same machine and lane.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        taskId: { type: "integer", minimum: 1 },
+        machineId: { type: "string" },
+        laneId: { type: "string" }
+      },
+      required: ["taskId", "machineId", "laneId"]
+    }
   }
 ];
 
@@ -2564,6 +2689,93 @@ async function callTool(toolName, args) {
         actor: optionalString(args, "actor")?.trim() || "mcp-agent"
       });
       return { id: docId, deleted: true, message: `Deleted document ${docId}.` };
+    }
+    case "list_project_memory": {
+      const projectId = requiredInt(args, "projectId", { min: 1 });
+      const include = optionalBool(args, "includeSuperseded");
+      const qs = include === true ? "?includeSuperseded=true" : "";
+      return restJson(`/api/projects/${projectId}/memory${qs}`);
+    }
+    case "create_project_memory":
+      return restJson(`/api/projects/${requiredInt(args, "projectId", { min: 1 })}/memory`, {
+        method: "POST",
+        body: {
+          title: requiredString(args, "title"),
+          content: requiredString(args, "content"),
+          author: optionalString(args, "author"),
+          agentName: optionalString(args, "agentName"),
+          provider: optionalString(args, "provider"),
+          tags: optionalString(args, "tags"),
+          supersedesId: optionalInt(args, "supersedesId")
+        }
+      });
+    case "delete_project_memory": {
+      const projectId = requiredInt(args, "projectId", { min: 1 });
+      const noteId = requiredInt(args, "noteId", { min: 1 });
+      const actor = optionalString(args, "actor")?.trim() || "mcp-agent";
+      await restJson(`/api/projects/${projectId}/memory/${noteId}?actor=${encodeURIComponent(actor)}`, {
+        method: "DELETE",
+        actor
+      });
+      return { deleted: true, projectId, noteId };
+    }
+    case "list_task_handoffs":
+      return restJson(`/api/tasks/${requiredInt(args, "taskId", { min: 1 })}/handoffs`);
+    case "create_task_handoff":
+      return restJson(`/api/tasks/${requiredInt(args, "taskId", { min: 1 })}/handoffs`, {
+        method: "POST",
+        body: {
+          agentName: requiredString(args, "agentName"),
+          summary: requiredString(args, "summary"),
+          machineId: optionalString(args, "machineId"),
+          provider: optionalString(args, "provider"),
+          nextStep: optionalString(args, "nextStep"),
+          branch: optionalString(args, "branch"),
+          prUrl: optionalString(args, "prUrl"),
+          issueUrl: optionalString(args, "issueUrl"),
+          status: optionalString(args, "status")
+        }
+      });
+    case "get_task_lease": {
+      const taskId = requiredInt(args, "taskId", { min: 1 });
+      try {
+        const lease = await restJson(`/api/tasks/${taskId}/lease`);
+        return { taskId, active: true, lease };
+      } catch (error) {
+        if (error instanceof McpError && /no active lease/i.test(error.message))
+          return { taskId, active: false };
+        throw error;
+      }
+    }
+    case "acquire_task_lease":
+      return restJson(`/api/tasks/${requiredInt(args, "taskId", { min: 1 })}/lease`, {
+        method: "POST",
+        body: {
+          machineId: requiredString(args, "machineId"),
+          laneId: requiredString(args, "laneId"),
+          provider: optionalString(args, "provider"),
+          ttlSeconds: optionalInt(args, "ttlSeconds")
+        }
+      });
+    case "heartbeat_task_lease":
+      return restJson(`/api/tasks/${requiredInt(args, "taskId", { min: 1 })}/lease/heartbeat`, {
+        method: "POST",
+        body: {
+          machineId: requiredString(args, "machineId"),
+          laneId: requiredString(args, "laneId"),
+          provider: optionalString(args, "provider"),
+          ttlSeconds: optionalInt(args, "ttlSeconds"),
+          rateLimited: optionalBool(args, "rateLimited") === true
+        }
+      });
+    case "release_task_lease": {
+      const taskId = requiredInt(args, "taskId", { min: 1 });
+      const machineId = requiredString(args, "machineId");
+      const laneId = requiredString(args, "laneId");
+      await restJson(`/api/tasks/${taskId}/lease?machineId=${encodeURIComponent(machineId)}&laneId=${encodeURIComponent(laneId)}`, {
+        method: "DELETE"
+      });
+      return { released: true, taskId, machineId, laneId };
     }
 
     default:

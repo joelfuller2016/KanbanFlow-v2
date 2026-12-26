@@ -66,6 +66,9 @@ public class AppDbContext : DbContext
     public DbSet<ProjectTie> ProjectTies => Set<ProjectTie>();
     public DbSet<ProjectFileLocation> ProjectFileLocations => Set<ProjectFileLocation>();
     public DbSet<ProjectFile> ProjectFiles => Set<ProjectFile>();
+    public DbSet<FleetProjectMemoryNote> FleetProjectMemoryNotes => Set<FleetProjectMemoryNote>();
+    public DbSet<FleetTaskHandoff> FleetTaskHandoffs => Set<FleetTaskHandoff>();
+    public DbSet<FleetTaskLease> FleetTaskLeases => Set<FleetTaskLease>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -246,6 +249,26 @@ public class AppDbContext : DbContext
             // Index both endpoints so edges are queryable from either side.
             e.HasIndex(r => new { r.FromType, r.FromId });
             e.HasIndex(r => new { r.ToType, r.ToId });
+        });
+
+        modelBuilder.Entity<FleetProjectMemoryNote>(e =>
+        {
+            e.HasIndex(n => new { n.ProjectId, n.UpdatedAt, n.Id });
+            e.HasIndex(n => n.SupersededById);
+            e.HasOne<Project>().WithMany().HasForeignKey(n => n.ProjectId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<FleetTaskHandoff>(e =>
+        {
+            e.HasIndex(h => new { h.TaskId, h.CreatedAt, h.Id });
+            e.HasOne<TaskItem>().WithMany().HasForeignKey(h => h.TaskId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<FleetTaskLease>(e =>
+        {
+            e.HasIndex(l => l.TaskId).IsUnique();
+            e.HasIndex(l => new { l.MachineId, l.ExpiresAt });
+            e.HasOne<TaskItem>().WithMany().HasForeignKey(l => l.TaskId).OnDelete(DeleteBehavior.Cascade);
         });
     }
 }

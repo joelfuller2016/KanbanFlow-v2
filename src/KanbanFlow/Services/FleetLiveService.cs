@@ -16,13 +16,15 @@ public sealed record FleetLiveAssignment(
 public sealed record FleetLiveMachine(
     string MachineId, string Name, string Kind, string Status, bool? Reachable, DateTimeOffset? HeartbeatAt,
     IReadOnlyList<FleetLane> Lanes, IReadOnlyList<FleetClaimStatus> ActiveClaims,
-    IReadOnlyList<FleetProviderStatus> Providers, IReadOnlyList<FleetLiveAssignment> Assignments);
+    IReadOnlyList<FleetProviderStatus> Providers, IReadOnlyList<FleetLiveAssignment> Assignments,
+    IReadOnlyList<FleetTaskLeaseView> ActiveLeases);
 
 public sealed record FleetLiveSnapshot(
     DateTimeOffset GeneratedAt, bool InventoryOk, IReadOnlyList<FleetLiveMachine> Machines);
 
 /// <summary>Aggregates inventory, claims, station configs and project assignments for GSD and the Fleet UI.</summary>
-public sealed class FleetLiveService(IDbContextFactory<AppDbContext> factory, FleetAssignmentStore assignments)
+public sealed class FleetLiveService(
+    IDbContextFactory<AppDbContext> factory, FleetAssignmentStore assignments, FleetLeaseStore leases)
 {
     public async Task<FleetLiveSnapshot> GetAsync(CancellationToken ct = default) =>
         await GetAsync(await TeamMapFeed.ReadInventoryAsync(ct).ConfigureAwait(false), ct).ConfigureAwait(false);
@@ -34,20 +36,24 @@ public sealed class FleetLiveService(IDbContextFactory<AppDbContext> factory, Fl
         var registered = await assignments.ListMachinesAsync(ct).ConfigureAwait(false);
         var assigned = await assignments.ListAsync(ct: ct).ConfigureAwait(false);
         var claims = await LoadClaimsAsync(ct).ConfigureAwait(false);
-        return Build(inventory, registered, assigned, claims);
+        var activeLeases = await leases.ListActiveAsync(ct).ConfigureAwait(false);
+        return Build(inventory, registered, assigned, claims, activeLeases);
     }
 
     internal static FleetLiveSnapshot Build(
         FleetInventory inventory,
         IReadOnlyList<FleetMachineRecord> registered,
         IReadOnlyList<FleetAssignment> assigned,
-        IReadOnlyList<(string MachineId, FleetClaimStatus Claim)> claims)
+        IReadOnlyList<(string MachineId, FleetClaimStatus Claim)> claims,
+        IReadOnlyList<FleetTaskLeaseView>? leases = null)
     {
+        leases ??= [];
         var live = inventory.Machines.ToDictionary(m => m.Key, StringComparer.OrdinalIgnoreCase);
         var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var machine in inventory.Machines) ids.Add(machine.Key);
         foreach (var machine in registered) ids.Add(machine.MachineId);
         foreach (var assignment in assigned) ids.Add(assignment.MachineId);
+        foreach (var lease in leases) ids.Add(lease.MachineId);
 
         var machines = ids.Select(id =>
         {
@@ -62,9 +68,12 @@ public sealed class FleetLiveService(IDbContextFactory<AppDbContext> factory, Fl
                 .Where(a => string.Equals(a.MachineId, id, StringComparison.OrdinalIgnoreCase))
                 .Select(a => new FleetLiveAssignment(a.Id, a.ProjectId, a.ProjectName, a.MaxLanes, a.Priority, a.Providers, a.Enabled))
                 .ToArray();
+            var machineLeases = leases
+                .Where(l => string.Equals(l.MachineId, id, StringComparison.OrdinalIgnoreCase))
+                .ToArray();
             return new FleetLiveMachine(
                 id, name, kind, status, observed?.Reachable, observed?.SampleAt ?? record?.LastSeenAt,
-                observed?.Lanes ?? [], machineClaims, Providers(observed), machineAssignments);
+                observed?.Lanes ?? [], machineClaims, Providers(observed), machineAssignments, machineLeases);
         })
         .OrderByDescending(m => m.Status == "online")
         .ThenBy(m => m.Name, StringComparer.OrdinalIgnoreCase)
