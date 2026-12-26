@@ -931,6 +931,9 @@ public sealed class FleetWorkerTests
             Assert.False(after.RootElement.TryGetProperty("lastWorkerLog", out _));
             Assert.True(after.RootElement.GetProperty("hasLastWorkerLog").GetBoolean());
             Assert.Equal(1, after.RootElement.GetProperty("lastWorkerLogLineCount").GetInt32());
+            Assert.Equal(
+                TaskService.ComputeLastWorkerLogSha256(beat.LastWorkerLog),
+                after.RootElement.GetProperty("lastWorkerLogSha256").GetString());
         }
 
         clock.Advance(TimeSpan.FromMinutes(11));
@@ -989,7 +992,7 @@ public sealed class FleetWorkerTests
     }
 
     [Fact]
-    public async Task LeaseFailureCapsLastWorkerLogAndKeepsTheNewestLines()
+    public async Task LeaseFailureKeepsTheFullLastThirtyLinesWithoutTruncation()
     {
         using var factory = new SqliteFileTestFactory();
         var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-26T01:00:00Z"));
@@ -1002,18 +1005,31 @@ public sealed class FleetWorkerTests
             .Select(i => $"line-{i}-" + new string('z', 800) + $"-tail-{i}")
             .ToArray();
         var failed = await leases.FailAsync(taskId, "pc-worker", lines, default);
+        var expected = string.Join('\n', lines.TakeLast(30));
 
-        Assert.NotNull(failed.LastWorkerLog);
-        Assert.True(Encoding.UTF8.GetByteCount(failed.LastWorkerLog!) <= WorkerLeaseService.MaxLastWorkerLogBytes);
+        Assert.Equal(expected, failed.LastWorkerLog);
+        Assert.True(Encoding.UTF8.GetByteCount(failed.LastWorkerLog!) > 16 * 1024);
         Assert.DoesNotContain("line-1-", failed.LastWorkerLog);
         Assert.DoesNotContain("line-10-", failed.LastWorkerLog);
+        Assert.Contains("line-11-", failed.LastWorkerLog);
         Assert.Contains("line-40-", failed.LastWorkerLog);
         Assert.Contains("-tail-40", failed.LastWorkerLog);
-        Assert.True(failed.LastWorkerLog!.Split('\n').Length <= 30);
+        Assert.Equal(30, failed.LastWorkerLog!.Split('\n').Length);
 
         await using var db = factory.CreateDbContext();
         var task = await db.Tasks.SingleAsync(t => t.Id == taskId);
-        Assert.Equal(failed.LastWorkerLog, task.LastWorkerLog);
+        Assert.Equal(expected, task.LastWorkerLog);
+
+        var failureAudit = await db.ActivityEvents
+            .Where(e => e.TaskId == taskId && e.EventType == "TaskUpdated")
+            .OrderByDescending(e => e.Id)
+            .FirstAsync();
+        Assert.DoesNotContain("line-40-", failureAudit.AfterJson ?? "");
+        using var after = JsonDocument.Parse(failureAudit.AfterJson!);
+        Assert.False(after.RootElement.TryGetProperty("lastWorkerLog", out _));
+        Assert.Equal(
+            TaskService.ComputeLastWorkerLogSha256(expected),
+            after.RootElement.GetProperty("lastWorkerLogSha256").GetString());
     }
 
     [Fact]
@@ -1054,6 +1070,9 @@ public sealed class FleetWorkerTests
         Assert.False(after.RootElement.TryGetProperty("lastWorkerLog", out _));
         Assert.True(after.RootElement.GetProperty("hasLastWorkerLog").GetBoolean());
         Assert.Equal(1, after.RootElement.GetProperty("lastWorkerLogLineCount").GetInt32());
+        Assert.Equal(
+            TaskService.ComputeLastWorkerLogSha256(task.LastWorkerLog),
+            after.RootElement.GetProperty("lastWorkerLogSha256").GetString());
     }
 
     [Fact]

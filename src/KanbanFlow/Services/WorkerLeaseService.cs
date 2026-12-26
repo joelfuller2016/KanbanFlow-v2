@@ -1,4 +1,3 @@
-using System.Text;
 using System.Text.Json;
 using KanbanFlow.Data;
 using KanbanFlow.Models;
@@ -399,36 +398,13 @@ public sealed class WorkerLeaseService(
         }
     }
 
-    internal const int MaxLastWorkerLogBytes = 16 * 1024;
-
     internal static string? LastLines(IReadOnlyList<string>? lines)
     {
         if (lines is null || lines.Count == 0) return null;
-        // Keep the last 30 lines, then cap the stored payload at 16 KB so one failure
-        // report cannot bloat the task row. Prefer the newest complete lines; if the
-        // newest line alone exceeds the cap, keep its UTF-8 tail.
-        var kept = lines.Where(l => l != null).TakeLast(30).ToList();
-        if (kept.Count == 0) return null;
-
-        while (kept.Count > 1 && Utf8ByteCount(kept) > MaxLastWorkerLogBytes)
-            kept.RemoveAt(0);
-
-        var joined = string.Join('\n', kept);
-        return Encoding.UTF8.GetByteCount(joined) <= MaxLastWorkerLogBytes
-            ? joined
-            : TrimUtf8Tail(joined, MaxLastWorkerLogBytes);
-    }
-
-    private static int Utf8ByteCount(IReadOnlyList<string> lines) =>
-        Encoding.UTF8.GetByteCount(string.Join('\n', lines));
-
-    private static string TrimUtf8Tail(string text, int maxBytes)
-    {
-        var bytes = Encoding.UTF8.GetBytes(text);
-        var start = Math.Max(0, bytes.Length - maxBytes);
-        while (start < bytes.Length && (bytes[start] & 0b1100_0000) == 0b1000_0000)
-            start++;
-        return Encoding.UTF8.GetString(bytes, start, bytes.Length - start);
+        // Keep the last 30 lines intact. Audits record a digest instead of copying
+        // the body, so the retained evidence can stay complete for Blocked comments.
+        var kept = lines.Where(l => l != null).TakeLast(30).ToArray();
+        return kept.Length == 0 ? null : string.Join('\n', kept);
     }
 
     private static string RequireActor(string? actor)

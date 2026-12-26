@@ -181,6 +181,7 @@ public static class ChangeAudit
             snapshot["lastWorkerLogLineCount"] = string.IsNullOrEmpty(log)
                 ? 0
                 : log.Count(c => c == '\n') + 1;
+            snapshot["lastWorkerLogSha256"] = TaskService.ComputeLastWorkerLogSha256(log);
             return;
         }
 

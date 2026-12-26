@@ -69,6 +69,7 @@ public sealed partial class TaskService(
         LastWorkerLogLineCount = string.IsNullOrEmpty(task.LastWorkerLog)
             ? 0
             : task.LastWorkerLog.Count(c => c == '\n') + 1,
+        LastWorkerLogSha256 = ComputeLastWorkerLogSha256(task.LastWorkerLog),
         task.SortOrder,
         task.CompletionOrder,
         task.StoryPoints,
@@ -80,6 +81,11 @@ public sealed partial class TaskService(
         task.PreferredCli,
         task.CompletedAt
     };
+
+    internal static string? ComputeLastWorkerLogSha256(string? log) =>
+        string.IsNullOrEmpty(log)
+            ? null
+            : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(log))).ToLowerInvariant();
 
     private static DateTime NormalizeCompletedAt(DateTime dt) =>
         dt.Kind == DateTimeKind.Unspecified

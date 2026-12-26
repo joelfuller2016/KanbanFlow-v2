@@ -179,10 +179,10 @@ public class ChangeAuditTests
             task.LastWorkerLog = secondMarker;
             var semantic = TaskEvent(fixture, "TaskClaimHeartbeat");
             semantic.BeforeJson = """
-                {"hasLastWorkerLog":true,"lastWorkerLogLineCount":2}
+                {"hasLastWorkerLog":true,"lastWorkerLogLineCount":2,"lastWorkerLogSha256":"stale"}
                 """;
             semantic.AfterJson = """
-                {"hasLastWorkerLog":true,"lastWorkerLogLineCount":1}
+                {"hasLastWorkerLog":true,"lastWorkerLogLineCount":1,"lastWorkerLogSha256":"stale"}
                 """;
             db.ActivityEvents.Add(semantic);
             await db.SaveChangesWithAuditAsync("pc-worker");
@@ -201,6 +201,54 @@ public class ChangeAuditTests
         await using var persisted = factory.CreateDbContext();
         Assert.Equal(
             secondMarker,
+            (await persisted.Tasks.SingleAsync(t => t.Id == fixture.TaskId)).LastWorkerLog);
+    }
+
+    [Fact]
+    public async Task SaveChangesWithAuditAsync_LastWorkerLogSameLineCount_StillEmitsAuditEvent()
+    {
+        using var factory = new SqliteTestFactory();
+        var fixture = await SeedAsync(factory);
+        const string firstLog = "first-worker-log";
+        const string secondLog = "other-worker-log";
+
+        await using (var db = factory.CreateDbContext())
+        {
+            var task = await db.Tasks.SingleAsync(t => t.Id == fixture.TaskId);
+            task.LastWorkerLog = firstLog;
+            await db.SaveChangesWithAuditAsync("pc-worker");
+        }
+
+        await using (var db = factory.CreateDbContext())
+        {
+            var task = await db.Tasks.SingleAsync(t => t.Id == fixture.TaskId);
+            task.LastWorkerLog = secondLog;
+            await db.SaveChangesWithAuditAsync("pc-worker");
+        }
+
+        var events = await EventsAsync(factory);
+        Assert.Equal(2, events.Count);
+        var replacement = events[1];
+        Assert.Equal("TaskUpdated", replacement.EventType);
+        AssertWorkerLogProjection(
+            replacement.BeforeJson, firstLog, present: true, lineCount: 1);
+        AssertWorkerLogProjection(
+            replacement.AfterJson, secondLog, present: true, lineCount: 1);
+        using var before = JsonDocument.Parse(replacement.BeforeJson!);
+        using var after = JsonDocument.Parse(replacement.AfterJson!);
+        Assert.Equal(
+            TaskService.ComputeLastWorkerLogSha256(firstLog),
+            before.RootElement.GetProperty("lastWorkerLogSha256").GetString());
+        Assert.Equal(
+            TaskService.ComputeLastWorkerLogSha256(secondLog),
+            after.RootElement.GetProperty("lastWorkerLogSha256").GetString());
+        Assert.NotEqual(
+            before.RootElement.GetProperty("lastWorkerLogSha256").GetString(),
+            after.RootElement.GetProperty("lastWorkerLogSha256").GetString());
+
+        await using var persisted = factory.CreateDbContext();
+        Assert.Equal(
+            secondLog,
             (await persisted.Tasks.SingleAsync(t => t.Id == fixture.TaskId)).LastWorkerLog);
     }
 
@@ -867,6 +915,11 @@ public class ChangeAuditTests
         Assert.Equal(
             lineCount,
             document.RootElement.GetProperty("lastWorkerLogLineCount").GetInt32());
+        var digest = document.RootElement.GetProperty("lastWorkerLogSha256");
+        if (present)
+            Assert.False(string.IsNullOrEmpty(digest.GetString()));
+        else
+            Assert.Equal(JsonValueKind.Null, digest.ValueKind);
     }
 
     private static void AssertIdentity(ActivityEvent change, Fixture fixture, string type, int id, string actor, int? relatedTaskId = null)
