@@ -29,6 +29,7 @@ public sealed class FleetAssignmentStore(IDbContextFactory<AppDbContext> factory
     private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
     private volatile bool initialized;
+    private string auditActor = "api";
 
     public Task EnsureReadyAsync(CancellationToken ct = default) => AccessAsync(null, ct);
 
@@ -44,18 +45,34 @@ public sealed class FleetAssignmentStore(IDbContextFactory<AppDbContext> factory
 
     public Task RegisterMachinesAsync(IEnumerable<(string MachineId, string DisplayName)> machines,
         CancellationToken ct = default) =>
+        RegisterMachinesAsync(machines.Select(m => (m.MachineId, m.DisplayName, (DateTimeOffset?)null)), ct);
+
+    public Task RegisterMachinesAsync(
+        IEnumerable<(string MachineId, string DisplayName, DateTimeOffset? ObservedAt)> machines,
+        CancellationToken ct = default) =>
         AccessAsync(tx =>
         {
-            foreach (var (machineId, displayName) in machines)
+            foreach (var (machineId, displayName, observedAt) in machines)
             {
                 if (!TryNormalizeMachineId(machineId, out var key)) continue;
-                UpsertMachine(tx, key, displayName);
+                UpsertMachine(tx, key, displayName, observedAt);
             }
             return true;
         }, ct);
 
     public Task<FleetAssignment> UpsertAsync(FleetAssignmentWrite write, CancellationToken ct = default) =>
         AccessAsync(tx => Upsert(tx, write), ct);
+
+    public Task<IReadOnlyList<FleetAssignment>> UpsertManyAsync(IReadOnlyList<FleetAssignmentWrite> writes,
+        CancellationToken ct = default) =>
+        AccessAsync(tx =>
+        {
+            var normalized = writes.Select(NormalizeWrite).ToArray();
+            EnsureUniquePairs(normalized);
+            var saved = new List<FleetAssignment>(normalized.Length);
+            foreach (var write in normalized) saved.Add(Upsert(tx, write));
+            return (IReadOnlyList<FleetAssignment>)saved;
+        }, ct);
 
     public Task<FleetAssignment> UpdateAsync(int id, FleetAssignmentWrite write, CancellationToken ct = default) =>
         AccessAsync(tx =>
@@ -73,10 +90,13 @@ public sealed class FleetAssignmentStore(IDbContextFactory<AppDbContext> factory
     public Task DeleteAsync(int id, CancellationToken ct = default) =>
         AccessAsync(tx =>
         {
+            var existing = ReadAssignments(tx).FirstOrDefault(a => a.Id == id)
+                ?? throw new KeyNotFoundException($"Assignment {id} was not found.");
             using var cmd = new SqliteCommand("DELETE FROM FleetMachineProjectAssignmentV1 WHERE Id = $id", tx.Connection, tx);
             cmd.Parameters.AddWithValue("$id", id);
             if (cmd.ExecuteNonQuery() == 0)
                 throw new KeyNotFoundException($"Assignment {id} was not found.");
+            WriteAudit(tx, existing, null);
             return true;
         }, ct);
 
@@ -86,10 +106,13 @@ public sealed class FleetAssignmentStore(IDbContextFactory<AppDbContext> factory
         {
             var normalized = writes.Select(NormalizeWrite).ToArray();
             EnsureUniquePairs(normalized);
+            var before = ReadAssignments(tx);
             using (var clear = new SqliteCommand("DELETE FROM FleetMachineProjectAssignmentV1", tx.Connection, tx))
                 clear.ExecuteNonQuery();
-            foreach (var write in normalized) Upsert(tx, write);
-            return ReadAssignments(tx);
+            foreach (var write in normalized) Upsert(tx, write, audit: false);
+            var after = ReadAssignments(tx);
+            AuditDiff(tx, before, after);
+            return after;
         }, ct);
 
     public Task<IReadOnlyList<FleetAssignment>> ReplaceMachineAsync(string machineId,
@@ -101,6 +124,7 @@ public sealed class FleetAssignmentStore(IDbContextFactory<AppDbContext> factory
             if (normalized.Any(w => !Names.Equals(w.MachineId, key)))
                 throw new ValidationException("Every assignment in this request must use the same machine.");
             EnsureUniquePairs(normalized);
+            var before = ReadAssignments(tx, machineId: key);
             UpsertMachine(tx, key, DisplayName(key));
             using (var clear = new SqliteCommand(
                 "DELETE FROM FleetMachineProjectAssignmentV1 WHERE MachineId = $id", tx.Connection, tx))
@@ -108,8 +132,10 @@ public sealed class FleetAssignmentStore(IDbContextFactory<AppDbContext> factory
                 clear.Parameters.AddWithValue("$id", key);
                 clear.ExecuteNonQuery();
             }
-            foreach (var write in normalized) Upsert(tx, write);
-            return ReadAssignments(tx, machineId: key);
+            foreach (var write in normalized) Upsert(tx, write, audit: false);
+            var after = ReadAssignments(tx, machineId: key);
+            AuditDiff(tx, before, after);
+            return after;
         }, ct);
 
     public static string NormalizeMachineId(string machineId)
@@ -133,7 +159,9 @@ public sealed class FleetAssignmentStore(IDbContextFactory<AppDbContext> factory
 
     public static IReadOnlyList<string> NormalizeProviders(IReadOnlyList<string>? providers)
     {
-        if (providers == null || providers.Count == 0) return KnownProviders;
+        if (providers == null) return KnownProviders;
+        if (providers.Count == 0)
+            throw new ValidationException("Choose at least one provider.");
         var result = new List<string>();
         foreach (var raw in providers)
         {
@@ -171,10 +199,11 @@ public sealed class FleetAssignmentStore(IDbContextFactory<AppDbContext> factory
         }
     }
 
-    private FleetAssignment Upsert(SqliteTransaction tx, FleetAssignmentWrite write)
+    private FleetAssignment Upsert(SqliteTransaction tx, FleetAssignmentWrite write, bool audit = true)
     {
         var normalized = NormalizeWrite(write);
         EnsureProjectExists(tx, normalized.ProjectId);
+        var before = ReadAssignments(tx, normalized.ProjectId, normalized.MachineId).FirstOrDefault();
         UpsertMachine(tx, normalized.MachineId, DisplayName(normalized.MachineId));
         var now = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture);
         using var cmd = new SqliteCommand("""
@@ -196,7 +225,9 @@ public sealed class FleetAssignmentStore(IDbContextFactory<AppDbContext> factory
         cmd.Parameters.AddWithValue("$enabled", normalized.Enabled ? 1 : 0);
         cmd.Parameters.AddWithValue("$now", now);
         cmd.ExecuteNonQuery();
-        return ReadAssignments(tx, normalized.ProjectId, normalized.MachineId).Single();
+        var saved = ReadAssignments(tx, normalized.ProjectId, normalized.MachineId).Single();
+        if (audit) WriteAudit(tx, before, saved);
+        return saved;
     }
 
     private static void EnsureProjectExists(SqliteTransaction tx, int projectId)
@@ -207,19 +238,27 @@ public sealed class FleetAssignmentStore(IDbContextFactory<AppDbContext> factory
             throw new ValidationException($"Project {projectId} was not found.");
     }
 
-    private static void UpsertMachine(SqliteTransaction tx, string machineId, string displayName)
+    private static void UpsertMachine(SqliteTransaction tx, string machineId, string displayName,
+        DateTimeOffset? observedAt = null)
     {
         var now = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+        var seen = observedAt?.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture);
         using var cmd = new SqliteCommand("""
             INSERT INTO FleetMachineV1 (MachineId, DisplayName, LastSeenAt, CreatedAt, UpdatedAt)
-            VALUES ($id, $name, $now, $now, $now)
+            VALUES ($id, $name, $seen, $now, $now)
             ON CONFLICT (MachineId) DO UPDATE SET
                 DisplayName = excluded.DisplayName,
-                LastSeenAt = excluded.LastSeenAt,
+                LastSeenAt = CASE
+                    WHEN excluded.LastSeenAt IS NULL THEN FleetMachineV1.LastSeenAt
+                    WHEN FleetMachineV1.LastSeenAt IS NULL THEN excluded.LastSeenAt
+                    WHEN excluded.LastSeenAt > FleetMachineV1.LastSeenAt THEN excluded.LastSeenAt
+                    ELSE FleetMachineV1.LastSeenAt
+                END,
                 UpdatedAt = excluded.UpdatedAt
             """, tx.Connection, tx);
         cmd.Parameters.AddWithValue("$id", machineId);
         cmd.Parameters.AddWithValue("$name", string.IsNullOrWhiteSpace(displayName) ? DisplayName(machineId) : displayName.Trim());
+        cmd.Parameters.AddWithValue("$seen", (object?)seen ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$now", now);
         cmd.ExecuteNonQuery();
     }
@@ -285,9 +324,99 @@ public sealed class FleetAssignmentStore(IDbContextFactory<AppDbContext> factory
     private static DateTimeOffset Stamp(string value) =>
         DateTimeOffset.ParseExact(value, "O", CultureInfo.InvariantCulture);
 
+    private void AuditDiff(SqliteTransaction tx, IReadOnlyList<FleetAssignment> before,
+        IReadOnlyList<FleetAssignment> after)
+    {
+        var previous = before.ToDictionary(PairKey, StringComparer.OrdinalIgnoreCase);
+        var next = after.ToDictionary(PairKey, StringComparer.OrdinalIgnoreCase);
+        foreach (var old in before)
+        {
+            if (!next.ContainsKey(PairKey(old))) WriteAudit(tx, old, null);
+        }
+        foreach (var saved in after)
+        {
+            previous.TryGetValue(PairKey(saved), out var old);
+            WriteAudit(tx, old, saved);
+        }
+    }
+
+    private void WriteAudit(SqliteTransaction tx, FleetAssignment? before, FleetAssignment? after)
+    {
+        if (before == null && after == null) return;
+        if (before != null && after != null && SameAssignment(before, after)) return;
+        if (!HasActivityEvents(tx)) return;
+        var current = after ?? before!;
+        var eventType = before == null ? "FleetAssignmentCreated"
+            : after == null ? "FleetAssignmentDeleted" : "FleetAssignmentUpdated";
+        var action = before == null ? "created" : after == null ? "deleted" : "updated";
+        var hasEntityKey = HasActivityColumn(tx, "EntityKey");
+        using var cmd = new SqliteCommand(hasEntityKey
+            ? """
+            INSERT INTO ActivityEvents
+                (ProjectId, EntityType, EntityId, EntityKey, Actor, EventType, BeforeJson, AfterJson, Message, CreatedAt)
+            VALUES ($project, 'FleetAssignment', $id, $key, $actor, $event, $before, $after, $message, $now)
+            """
+            : """
+            INSERT INTO ActivityEvents
+                (ProjectId, EntityType, EntityId, Actor, EventType, BeforeJson, AfterJson, Message, CreatedAt)
+            VALUES ($project, 'FleetAssignment', $id, $actor, $event, $before, $after, $message, $now)
+            """, tx.Connection, tx);
+        cmd.Parameters.AddWithValue("$project", current.ProjectId);
+        cmd.Parameters.AddWithValue("$id", current.Id);
+        if (hasEntityKey)
+            cmd.Parameters.AddWithValue("$key", $"{current.MachineId}:{current.ProjectId}");
+        cmd.Parameters.AddWithValue("$actor", auditActor);
+        cmd.Parameters.AddWithValue("$event", eventType);
+        cmd.Parameters.AddWithValue("$before", before == null ? DBNull.Value : JsonSerializer.Serialize(Snapshot(before), Json));
+        cmd.Parameters.AddWithValue("$after", after == null ? DBNull.Value : JsonSerializer.Serialize(Snapshot(after), Json));
+        cmd.Parameters.AddWithValue("$message",
+            $"Fleet assignment {current.MachineId} → project {current.ProjectId} {action}");
+        cmd.Parameters.AddWithValue("$now", DateTime.UtcNow);
+        cmd.ExecuteNonQuery();
+    }
+
+    private static bool HasActivityEvents(SqliteTransaction tx)
+    {
+        using var cmd = new SqliteCommand(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ActivityEvents' LIMIT 1",
+            tx.Connection, tx);
+        return cmd.ExecuteScalar() is not null;
+    }
+
+    private static bool HasActivityColumn(SqliteTransaction tx, string name)
+    {
+        using var cmd = new SqliteCommand("PRAGMA table_info('ActivityEvents')", tx.Connection, tx);
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            if (string.Equals(reader.GetString(1), name, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool SameAssignment(FleetAssignment left, FleetAssignment right) =>
+        left.MaxLanes == right.MaxLanes && left.Priority == right.Priority && left.Enabled == right.Enabled
+        && left.Providers.SequenceEqual(right.Providers, StringComparer.Ordinal);
+
+    private static string PairKey(FleetAssignment assignment) =>
+        $"{assignment.MachineId}\n{assignment.ProjectId}";
+
+    private static object Snapshot(FleetAssignment assignment) => new
+    {
+        assignment.Id,
+        assignment.MachineId,
+        assignment.ProjectId,
+        assignment.MaxLanes,
+        assignment.Priority,
+        assignment.Providers,
+        assignment.Enabled
+    };
+
     private async Task<T> AccessAsync<T>(Func<SqliteTransaction, T>? work, CancellationToken ct)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
+        auditActor = string.IsNullOrWhiteSpace(db.DefaultAuditActor) ? "api" : db.DefaultAuditActor;
         await db.Database.OpenConnectionAsync(ct);
         var connection = (SqliteConnection)db.Database.GetDbConnection();
         if (!initialized)
@@ -391,7 +520,7 @@ public sealed class FleetAssignmentStore(IDbContextFactory<AppDbContext> factory
             if (!TryNormalizeMachineId(key, out var machineId)) continue;
             using var machine = new SqliteCommand("""
                 INSERT INTO FleetMachineV1 (MachineId, DisplayName, LastSeenAt, CreatedAt, UpdatedAt)
-                VALUES ($id, $name, $now, $now, $now)
+                VALUES ($id, $name, NULL, $now, $now)
                 ON CONFLICT (MachineId) DO NOTHING
                 """, connection, tx);
             machine.Parameters.AddWithValue("$id", machineId);

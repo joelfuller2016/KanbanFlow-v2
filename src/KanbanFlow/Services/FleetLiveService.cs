@@ -30,7 +30,7 @@ public sealed class FleetLiveService(IDbContextFactory<AppDbContext> factory, Fl
     internal async Task<FleetLiveSnapshot> GetAsync(FleetInventory inventory, CancellationToken ct = default)
     {
         await assignments.RegisterMachinesAsync(
-            inventory.Machines.Select(m => (m.Key, m.Name)), ct).ConfigureAwait(false);
+            inventory.Machines.Select(m => (m.Key, m.Name, m.SampleAt)), ct).ConfigureAwait(false);
         var registered = await assignments.ListMachinesAsync(ct).ConfigureAwait(false);
         var assigned = await assignments.ListAsync(ct: ct).ConfigureAwait(false);
         var claims = await LoadClaimsAsync(ct).ConfigureAwait(false);
