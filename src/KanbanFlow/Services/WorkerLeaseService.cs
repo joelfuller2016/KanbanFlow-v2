@@ -128,11 +128,9 @@ public sealed class WorkerLeaseService(
     public async Task<WorkerLeaseState> ReleaseAsync(int taskId, string actor, CancellationToken ct)
     {
         var trimmed = RequireActor(actor);
+        // TaskService.ReleaseAsync already clears LeaseExpiresAt in the same atomic
+        // update as the claim. A second write here can wipe a newer worker's lease.
         await tasks.ReleaseAsync(taskId, trimmed, ct);
-        await using var db = await factory.CreateDbContextAsync(ct);
-        var task = await db.Tasks.FirstAsync(t => t.Id == taskId, ct);
-        task.LeaseExpiresAt = null;
-        await db.SaveChangesWithAuditAsync(trimmed, ct);
         return await ReadAsync(taskId, ct);
     }
 

@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Reflection;
 using System.Text.Json;
 using KanbanFlow.Data;
 using KanbanFlow.Models;
@@ -160,8 +161,7 @@ public sealed class FleetWorkerTests
         client.Enqueue("https://api.github.com/repos/brew/topia/pulls/7/files?per_page=100",
             """[{"filename":"src/KanbanFlow/Program.cs"}]""");
 
-        var cache = new GitHubReadCache(client, new FleetWorkerOptions(), clock,
-            LoggerFactory.Create(_ => { }).CreateLogger<GitHubReadCache>());
+        var cache = CreateGitHubCache(client, clock);
         var first = await cache.GetSnapshotAsync("brew", "topia", default);
         Assert.False(first.Cache.Stale);
         Assert.Equal(7, Assert.Single(first.Pulls).Number);
@@ -194,8 +194,7 @@ public sealed class FleetWorkerTests
         client.Enqueue("https://api.github.com/repos/brew/topia/pulls/7/files?per_page=100",
             """[{"filename":"src/KanbanFlow/Program.cs"}]""");
 
-        var cache = new GitHubReadCache(client, new FleetWorkerOptions(), clock,
-            LoggerFactory.Create(_ => { }).CreateLogger<GitHubReadCache>());
+        var cache = CreateGitHubCache(client, clock);
         var first = await cache.GetSnapshotAsync("brew", "topia", default);
         Assert.False(first.Cache.Stale);
         Assert.Equal("src/KanbanFlow/Program.cs", Assert.Single(first.PathLocks).Path);
@@ -231,8 +230,7 @@ public sealed class FleetWorkerTests
         client.Enqueue("https://api.github.com/repos/brew/topia/pulls/7/files?per_page=100",
             """[{"filename":"src/KanbanFlow/Program.cs"}]""");
 
-        var cache = new GitHubReadCache(client, new FleetWorkerOptions(), clock,
-            LoggerFactory.Create(_ => { }).CreateLogger<GitHubReadCache>());
+        var cache = CreateGitHubCache(client, clock);
         var results = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => cache.GetSnapshotAsync("brew", "topia", default)));
         Assert.All(results, snap =>
         {
@@ -262,8 +260,7 @@ public sealed class FleetWorkerTests
         for (var number = 2; number <= 51; number++)
             client.Enqueue($"https://api.github.com/repos/brew/topia/pulls/{number}/files?per_page=100", "[]");
 
-        var cache = new GitHubReadCache(client, new FleetWorkerOptions(), clock,
-            LoggerFactory.Create(_ => { }).CreateLogger<GitHubReadCache>());
+        var cache = CreateGitHubCache(client, clock);
         var snapshot = await cache.GetSnapshotAsync("brew", "topia", default);
 
         Assert.False(snapshot.Cache.Stale);
@@ -291,13 +288,160 @@ public sealed class FleetWorkerTests
             client.Enqueue(url, FilesJson(Enumerable.Range(1, 100).Select(i => $"src/p{page}-{i}.cs")));
         }
 
-        var cache = new GitHubReadCache(client, new FleetWorkerOptions(), clock,
-            LoggerFactory.Create(_ => { }).CreateLogger<GitHubReadCache>());
+        var cache = CreateGitHubCache(client, clock);
         var snapshot = await cache.GetSnapshotAsync("brew", "topia", default);
 
         Assert.True(snapshot.Cache.Stale);
         Assert.Equal(GitHubReadCache.PaginationCapError, snapshot.Cache.Error);
         Assert.Equal(GitHubReadCache.MaxFilePages * GitHubReadCache.FilesPerPage, snapshot.PathLocks.Count);
+    }
+
+    [Fact]
+    public async Task GitHubCacheRefusesUnapprovedRepositoriesWithoutCallingGitHub()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var client = new ScriptedGitHubClient();
+        var cache = new GitHubReadCache(client, new FleetWorkerOptions(), TimeProvider.System,
+            LoggerFactory.Create(_ => { }).CreateLogger<GitHubReadCache>(),
+            new GitHubRepoAllowlist(factory, new FleetWorkerOptions()));
+
+        var denied = await Assert.ThrowsAsync<GitHubRepoNotApprovedException>(
+            () => cache.GetSnapshotAsync("other", "private", default));
+        Assert.Contains("configured on KanbanFlow projects", denied.Message);
+        Assert.Equal(0, client.Calls);
+        Assert.Equal(0, client.CredentialResolves);
+    }
+
+    [Fact]
+    public async Task GitHubAllowlistAcceptsProjectRepositorySyncLinksAndConfiguredNames()
+    {
+        using var factory = new SqliteFileTestFactory();
+        await using (var db = factory.CreateDbContext())
+        {
+            db.Projects.Add(new Project { Name = "Named", RepositoryName = "brew/topia" });
+            db.Projects.Add(new Project { Name = "Url", RepositoryUrl = "https://github.com/acme/widget.git" });
+            db.Projects.Add(new Project
+            {
+                Name = "Sync",
+                SyncProvider = ProjectSyncProvider.GitHub,
+                SyncOrganization = "contoso",
+                SyncProject = "board"
+            });
+            var feature = new Feature { Name = "Work", Project = new Project { Name = "Links" } };
+            var task = new TaskItem { Name = "Linked", Feature = feature };
+            db.AddRange(feature, task);
+            await db.SaveChangesAsync();
+            db.ExternalWorkItemLinks.Add(new ExternalWorkItemLink
+            {
+                TaskId = task.Id,
+                Provider = ExternalProvider.GitHub,
+                RepositoryExternalId = "1",
+                RepositoryOwner = "linked",
+                RepositoryName = "repo"
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var options = new FleetWorkerOptions { GitHubAllowedRepositories = ["configured/repo"] };
+        var allowlist = new GitHubRepoAllowlist(factory, options);
+        Assert.True(await allowlist.IsApprovedAsync("brew", "topia", default));
+        Assert.True(await allowlist.IsApprovedAsync("acme", "widget", default));
+        Assert.True(await allowlist.IsApprovedAsync("contoso", "board", default));
+        Assert.True(await allowlist.IsApprovedAsync("linked", "repo", default));
+        Assert.True(await allowlist.IsApprovedAsync("configured", "repo", default));
+        Assert.False(await allowlist.IsApprovedAsync("other", "private", default));
+    }
+
+    [Fact]
+    public async Task GitHubCacheResolvesTheCredentialOncePerRefreshAndStopsAtTheRequestBudget()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-26T01:00:00Z"));
+        var client = new ScriptedGitHubClient();
+        client.Enqueue("https://api.github.com/repos/brew/topia/pulls?state=open&per_page=50",
+            $"[{PullJson(7, "abc123")}]");
+        client.Enqueue("https://api.github.com/repos/brew/topia/commits/abc123/check-runs?per_page=50",
+            """{"check_runs":[{"name":"verify","status":"completed","conclusion":"success"}]}""");
+        client.Enqueue("https://api.github.com/repos/brew/topia/pulls/7/files?per_page=100",
+            """[{"filename":"src/KanbanFlow/Program.cs"}]""");
+
+        var once = CreateGitHubCache(client, clock);
+        var snapshot = await once.GetSnapshotAsync("brew", "topia", default);
+        Assert.False(snapshot.Cache.Stale);
+        Assert.Equal(3, client.Calls);
+        Assert.Equal(1, client.CredentialResolves);
+        Assert.Equal(0, once.RefreshGateCount);
+
+        var budgetClient = new ScriptedGitHubClient();
+        budgetClient.Enqueue("https://api.github.com/repos/brew/topia/pulls?state=open&per_page=50",
+            $"[{PullJson(7, "abc123")}]");
+        budgetClient.Enqueue("https://api.github.com/repos/brew/topia/commits/abc123/check-runs?per_page=50",
+            """{"check_runs":[{"name":"verify","status":"completed","conclusion":"success"}]}""");
+        budgetClient.Enqueue("https://api.github.com/repos/brew/topia/pulls/7/files?per_page=100",
+            """[{"filename":"src/KanbanFlow/Program.cs"}]""");
+        var budgeted = CreateGitHubCache(budgetClient, clock, new FleetWorkerOptions { GitHubMaxRequestsPerRefresh = 2 });
+        var capped = await budgeted.GetSnapshotAsync("brew", "topia", default);
+        Assert.True(capped.Cache.Stale);
+        Assert.Equal(GitHubReadCache.RequestBudgetError, capped.Cache.Error);
+        Assert.Equal(2, budgetClient.Calls);
+        Assert.Equal(1, budgetClient.CredentialResolves);
+    }
+
+    [Fact]
+    public async Task GitHubCacheNegativeCachesFailuresAndSerializesRefreshesAcrossRepositories()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-26T01:00:00Z"));
+        var failing = new ScriptedGitHubClient { FailNext = true };
+        var cache = CreateGitHubCache(failing, clock, new FleetWorkerOptions { GitHubNegativeCacheTtl = TimeSpan.FromSeconds(15) });
+        var first = await cache.GetSnapshotAsync("brew", "topia", default);
+        Assert.True(first.Cache.Stale);
+        Assert.Equal(1, failing.Calls);
+
+        var second = await cache.GetSnapshotAsync("brew", "topia", default);
+        Assert.True(second.Cache.Stale);
+        Assert.Equal(1, failing.Calls);
+
+        clock.Advance(TimeSpan.FromSeconds(16));
+        failing.FailNext = false;
+        failing.Enqueue("https://api.github.com/repos/brew/topia/pulls?state=open&per_page=50", "[]");
+        var recovered = await cache.GetSnapshotAsync("brew", "topia", default);
+        Assert.False(recovered.Cache.Stale);
+        Assert.Equal(2, failing.Calls);
+
+        var concurrent = new ScriptedGitHubClient { Delay = TimeSpan.FromMilliseconds(80) };
+        concurrent.Enqueue("https://api.github.com/repos/brew/topia/pulls?state=open&per_page=50", "[]");
+        concurrent.Enqueue("https://api.github.com/repos/brew/other/pulls?state=open&per_page=50", "[]");
+        var serial = CreateGitHubCache(concurrent, clock, new FleetWorkerOptions { GitHubMaxConcurrentRefreshes = 1 });
+        await Task.WhenAll(
+            serial.GetSnapshotAsync("brew", "topia", default),
+            serial.GetSnapshotAsync("brew", "other", default));
+        Assert.Equal(1, concurrent.MaxInFlight);
+        Assert.Equal(2, concurrent.Calls);
+    }
+
+    [Fact]
+    public async Task LeaseReleaseDoesNotClearANewerWorkersLease()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-26T01:00:00Z"));
+        var tasks = new TaskService(factory, clock: () => clock.GetUtcNow().UtcDateTime);
+        var leases = new WorkerLeaseService(factory, tasks, new FleetWorkerOptions(), clock);
+        var taskId = await SeedTodoAsync(factory);
+        await leases.AcquireAsync(taskId, "worker-a", ["held"], default);
+
+        var proxy = DispatchProxy.Create<ITaskService, ReleaseThenClaimProxy>();
+        var interceptor = (ReleaseThenClaimProxy)(object)proxy;
+        interceptor.Inner = tasks;
+        interceptor.AfterRelease = () => leases.AcquireAsync(taskId, "worker-b", ["took over"], default);
+        var racing = new WorkerLeaseService(factory, proxy, new FleetWorkerOptions(), clock);
+
+        var released = await racing.ReleaseAsync(taskId, "worker-a", default);
+        Assert.Equal("worker-b", released.ClaimedBy);
+        Assert.Equal(clock.GetUtcNow().UtcDateTime.AddMinutes(10), released.LeaseExpiresAt);
+
+        await using var db = factory.CreateDbContext();
+        var held = await db.Tasks.SingleAsync(t => t.Id == taskId);
+        Assert.Equal("worker-b", held.ClaimedBy);
+        Assert.Equal(clock.GetUtcNow().UtcDateTime.AddMinutes(10), held.LeaseExpiresAt);
     }
 
     [Fact]
@@ -607,6 +751,38 @@ public sealed class FleetWorkerTests
         Assert.Equal(0, unblockDoc.RootElement.GetProperty("stallRetryCount").GetInt32());
     }
 
+    [Fact]
+    public async Task GitHubReadRoutesReturnForbiddenForRepositoriesThatAreNotConfigured()
+    {
+        using var factory = new SqliteFileTestFactory();
+        await using var app = await StartAsync(factory);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+        foreach (var path in new[]
+                 {
+                     "/api/github/other/private/reads",
+                     "/api/github/other/private/pulls",
+                     "/api/github/other/private/checks",
+                     "/api/github/other/private/path-locks"
+                 })
+        {
+            var denied = await client.GetAsync(path);
+            Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+            var body = await denied.Content.ReadAsStringAsync();
+            Assert.Contains("configured on KanbanFlow projects", body);
+            Assert.DoesNotContain("token", body, StringComparison.OrdinalIgnoreCase);
+        }
+
+        await using (var db = factory.CreateDbContext())
+        {
+            db.Projects.Add(new Project { Name = "Approved", RepositoryName = "brew/topia" });
+            await db.SaveChangesAsync();
+        }
+
+        var allowed = await client.GetAsync("/api/github/brew/topia/reads");
+        Assert.NotEqual(HttpStatusCode.Forbidden, allowed.StatusCode);
+    }
+
     private static string PullJson(int number, string? sha)
     {
         var head = sha is null
@@ -646,6 +822,7 @@ public sealed class FleetWorkerTests
         builder.Services.AddSingleton<AzureVmDiscovery>();
         builder.Services.AddSingleton<FleetLiveComposer>();
         builder.Services.AddSingleton<IGitHubReadClient, GitHubHttpReadClient>();
+        builder.Services.AddSingleton<IGitHubRepoAllowlist, GitHubRepoAllowlist>();
         builder.Services.AddSingleton<GitHubReadCache>();
         builder.Services.AddScoped<ITaskService, TaskService>();
         builder.Services.AddScoped<WorkerLeaseService>();
@@ -656,27 +833,79 @@ public sealed class FleetWorkerTests
         return app;
     }
 
+    private static GitHubReadCache CreateGitHubCache(
+        ScriptedGitHubClient client,
+        TimeProvider clock,
+        FleetWorkerOptions? options = null) =>
+        new(client, options ?? new FleetWorkerOptions(), clock,
+            LoggerFactory.Create(_ => { }).CreateLogger<GitHubReadCache>(),
+            GitHubRepoAllowlist.AllowAll);
+
     private sealed class ScriptedGitHubClient : IGitHubReadClient
     {
         private readonly Dictionary<string, string> responses = new(StringComparer.Ordinal);
         private int calls;
+        private int credentialResolves;
+        private int inFlight;
+        private int maxInFlight;
         public int Calls => calls;
+        public int CredentialResolves => credentialResolves;
+        public int MaxInFlight => maxInFlight;
         public bool FailNext { get; set; }
         public string? FailUrlContains { get; set; }
         public TimeSpan Delay { get; set; }
 
         public void Enqueue(string url, string body) => responses[url] = body;
 
-        public async Task<string> GetAsync(string url, CancellationToken ct)
+        public Task<string?> ResolveCredentialAsync(CancellationToken ct)
+        {
+            Interlocked.Increment(ref credentialResolves);
+            return Task.FromResult<string?>(null);
+        }
+
+        public async Task<string> GetAsync(string url, string? credential, CancellationToken ct)
         {
             Interlocked.Increment(ref calls);
-            if (Delay > TimeSpan.Zero)
-                await Task.Delay(Delay, ct);
-            if (FailNext || (FailUrlContains is string fragment && url.Contains(fragment, StringComparison.Ordinal)))
-                throw new HttpRequestException("network down");
-            if (!responses.TryGetValue(url, out var body))
-                throw new GitHubReadException("GitHub API returned 404.", 404);
-            return body;
+            var current = Interlocked.Increment(ref inFlight);
+            int snapshot;
+            while (current > (snapshot = maxInFlight))
+                Interlocked.CompareExchange(ref maxInFlight, current, snapshot);
+            try
+            {
+                if (Delay > TimeSpan.Zero)
+                    await Task.Delay(Delay, ct);
+                if (FailNext || (FailUrlContains is string fragment && url.Contains(fragment, StringComparison.Ordinal)))
+                    throw new HttpRequestException("network down");
+                if (!responses.TryGetValue(url, out var body))
+                    throw new GitHubReadException("GitHub API returned 404.", 404);
+                return body;
+            }
+            finally
+            {
+                Interlocked.Decrement(ref inFlight);
+            }
+        }
+    }
+
+    public class ReleaseThenClaimProxy : DispatchProxy
+    {
+        public ITaskService Inner { get; set; } = null!;
+        public Func<Task>? AfterRelease { get; set; }
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            var result = targetMethod!.Invoke(Inner, args);
+            if (targetMethod.Name == nameof(ITaskService.ReleaseAsync) && result is Task<TaskItem> released)
+                return ContinueAfterRelease(released);
+            return result;
+        }
+
+        private async Task<TaskItem> ContinueAfterRelease(Task<TaskItem> released)
+        {
+            var task = await released.ConfigureAwait(false);
+            if (AfterRelease is not null)
+                await AfterRelease().ConfigureAwait(false);
+            return task;
         }
     }
 }

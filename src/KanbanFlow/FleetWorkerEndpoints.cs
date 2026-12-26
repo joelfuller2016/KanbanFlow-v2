@@ -69,6 +69,7 @@ public static class FleetWorkerEndpoints
         app.MapGet("/api/github/{owner}/{repo}/reads", async (string owner, string repo, GitHubReadCache cache, CancellationToken ct) =>
         {
             try { return Results.Ok(await cache.GetSnapshotAsync(owner, repo, ct)); }
+            catch (GitHubRepoNotApprovedException ex) { return Results.Json(new { message = ex.Message }, statusCode: StatusCodes.Status403Forbidden); }
             catch (ValidationException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
         }).WithSummary("Cached GitHub open PRs, check runs and path locks (60s TTL).");
 
@@ -79,6 +80,7 @@ public static class FleetWorkerEndpoints
                 var snap = await cache.GetPullsAsync(owner, repo, ct);
                 return Results.Ok(new { snap.Owner, snap.Repo, snap.Cache, pulls = snap.Pulls });
             }
+            catch (GitHubRepoNotApprovedException ex) { return Results.Json(new { message = ex.Message }, statusCode: StatusCodes.Status403Forbidden); }
             catch (ValidationException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
         });
 
@@ -89,6 +91,7 @@ public static class FleetWorkerEndpoints
                 var snap = await cache.GetChecksAsync(owner, repo, sha, ct);
                 return Results.Ok(new { snap.Owner, snap.Repo, snap.Cache, checks = snap.Checks });
             }
+            catch (GitHubRepoNotApprovedException ex) { return Results.Json(new { message = ex.Message }, statusCode: StatusCodes.Status403Forbidden); }
             catch (ValidationException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
         });
 
@@ -99,6 +102,7 @@ public static class FleetWorkerEndpoints
                 var snap = await cache.GetPathLocksAsync(owner, repo, ct);
                 return Results.Ok(new { snap.Owner, snap.Repo, snap.Cache, pathLocks = snap.PathLocks });
             }
+            catch (GitHubRepoNotApprovedException ex) { return Results.Json(new { message = ex.Message }, statusCode: StatusCodes.Status403Forbidden); }
             catch (ValidationException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
         });
 

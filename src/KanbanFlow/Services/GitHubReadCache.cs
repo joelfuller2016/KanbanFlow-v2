@@ -45,33 +45,13 @@ public sealed record GitHubReadSnapshot(
 
 public interface IGitHubReadClient
 {
-    Task<string> GetAsync(string url, CancellationToken ct);
+    Task<string?> ResolveCredentialAsync(CancellationToken ct);
+    Task<string> GetAsync(string url, string? credential, CancellationToken ct);
 }
 
 public sealed class GitHubHttpReadClient(IHttpClientFactory httpClientFactory) : IGitHubReadClient
 {
-    public async Task<string> GetAsync(string url, CancellationToken ct)
-    {
-        var token = await ResolveTokenAsync(ct).ConfigureAwait(false);
-        using var client = httpClientFactory.CreateClient(nameof(GitHubHttpReadClient));
-        client.DefaultRequestHeaders.UserAgent.Clear();
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("KanbanFlow/2.0");
-        client.DefaultRequestHeaders.Accept.Clear();
-        client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
-        using var request = new HttpRequestMessage(HttpMethod.Get, url);
-        if (!string.IsNullOrWhiteSpace(token))
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-
-        using var response = await client.SendAsync(request, ct).ConfigureAwait(false);
-        var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-        if (response.StatusCode == HttpStatusCode.Forbidden || response.StatusCode == (HttpStatusCode)429)
-            throw new GitHubReadException("GitHub rate limit or permission error.", (int)response.StatusCode);
-        if (!response.IsSuccessStatusCode)
-            throw new GitHubReadException($"GitHub API returned {(int)response.StatusCode}.", (int)response.StatusCode);
-        return body;
-    }
-
-    private static async Task<string?> ResolveTokenAsync(CancellationToken ct)
+    public async Task<string?> ResolveCredentialAsync(CancellationToken ct)
     {
         var env = Environment.GetEnvironmentVariable("GITHUB_TOKEN");
         if (!string.IsNullOrWhiteSpace(env))
@@ -90,6 +70,26 @@ public sealed class GitHubHttpReadClient(IHttpClientFactory httpClientFactory) :
             return null;
         }
     }
+
+    public async Task<string> GetAsync(string url, string? credential, CancellationToken ct)
+    {
+        using var client = httpClientFactory.CreateClient(nameof(GitHubHttpReadClient));
+        client.DefaultRequestHeaders.UserAgent.Clear();
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("KanbanFlow/2.0");
+        client.DefaultRequestHeaders.Accept.Clear();
+        client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        if (!string.IsNullOrWhiteSpace(credential))
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", credential);
+
+        using var response = await client.SendAsync(request, ct).ConfigureAwait(false);
+        var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        if (response.StatusCode == HttpStatusCode.Forbidden || response.StatusCode == (HttpStatusCode)429)
+            throw new GitHubReadException("GitHub rate limit or permission error.", (int)response.StatusCode);
+        if (!response.IsSuccessStatusCode)
+            throw new GitHubReadException($"GitHub API returned {(int)response.StatusCode}.", (int)response.StatusCode);
+        return body;
+    }
 }
 
 public sealed class GitHubReadException(string message, int statusCode) : Exception(message)
@@ -101,11 +101,21 @@ public sealed class GitHubReadCache(
     IGitHubReadClient client,
     FleetWorkerOptions options,
     TimeProvider clock,
-    ILogger<GitHubReadCache> logger)
+    ILogger<GitHubReadCache> logger,
+    IGitHubRepoAllowlist allowlist)
 {
     private static readonly Regex OwnerRepo = new(@"\A[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\z", RegexOptions.CultureInvariant);
     private readonly ConcurrentDictionary<string, CacheEntry> cache = new(StringComparer.OrdinalIgnoreCase);
-    private readonly ConcurrentDictionary<string, SemaphoreSlim> refreshGates = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, GateSlot> refreshGates = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object gateLock = new();
+    private readonly SemaphoreSlim refreshConcurrency = new(
+        Math.Max(1, options.GitHubMaxConcurrentRefreshes),
+        Math.Max(1, options.GitHubMaxConcurrentRefreshes));
+
+    internal int RefreshGateCount
+    {
+        get { lock (gateLock) return refreshGates.Count; }
+    }
 
     public Task<GitHubReadSnapshot> GetSnapshotAsync(string owner, string repo, CancellationToken ct) =>
         GetOrRefreshAsync(owner, repo, ct);
@@ -128,56 +138,87 @@ public sealed class GitHubReadCache(
     private async Task<GitHubReadSnapshot> GetOrRefreshAsync(string owner, string repo, CancellationToken ct)
     {
         var key = Normalize(owner, repo);
+        await allowlist.EnsureApprovedAsync(owner, repo, ct).ConfigureAwait(false);
+
         var now = clock.GetUtcNow();
         if (TryFresh(key, now, out var freshHit))
             return freshHit;
 
-        var gate = refreshGates.GetOrAdd(key, _ => new SemaphoreSlim(1, 1));
-        await gate.WaitAsync(ct).ConfigureAwait(false);
+        GateSlot slot;
         try
         {
-            now = clock.GetUtcNow();
-            if (TryFresh(key, now, out freshHit))
-                return freshHit;
+            slot = RentGate(key);
+        }
+        catch (GitHubReadException ex)
+        {
+            var parts = key.Split('/');
+            return new GitHubReadSnapshot(parts[0], parts[1],
+                new GitHubCacheMeta(now, now, true, 0, PublicError(ex)), [], [], []);
+        }
 
-            cache.TryGetValue(key, out var existing);
+        try
+        {
+            await slot.Gate.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                var fetched = await FetchAsync(key, now, ct).ConfigureAwait(false);
-                if (!fetched.Complete)
+                now = clock.GetUtcNow();
+                if (TryFresh(key, now, out freshHit))
+                    return freshHit;
+
+                cache.TryGetValue(key, out var existing);
+                await refreshConcurrency.WaitAsync(ct).ConfigureAwait(false);
+                try
                 {
-                    logger.LogWarning("GitHub cached read was incomplete for {Repo}: {Error}", key, fetched.Error);
-                    if (existing is not null)
-                        return existing.Snapshot with { Cache = Meta(existing, now, stale: true, error: fetched.Error) };
-
-                    return fetched.Entry.Snapshot with
+                    try
                     {
-                        Cache = new GitHubCacheMeta(now, now, true, 0, fetched.Error)
-                    };
+                        var fetched = await FetchAsync(key, now, ct).ConfigureAwait(false);
+                        if (!fetched.Complete)
+                        {
+                            logger.LogWarning("GitHub cached read was incomplete for {Repo}: {Error}", key, fetched.Error);
+                            if (existing is not null && !existing.Negative)
+                                return existing.Snapshot with { Cache = Meta(existing, now, stale: true, error: fetched.Error) };
+
+                            StoreNegative(key, fetched.Entry.Snapshot, now, fetched.Error);
+                            return fetched.Entry.Snapshot with
+                            {
+                                Cache = new GitHubCacheMeta(now, now + options.GitHubNegativeCacheTtl, true, 0, fetched.Error)
+                            };
+                        }
+
+                        cache[key] = fetched.Entry;
+                        return fetched.Entry.Snapshot;
+                    }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        var error = PublicError(ex);
+                        logger.LogWarning("GitHub cached read failed for {Repo}: {Error}", key, error);
+                        if (existing is not null && !existing.Negative)
+                            return existing.Snapshot with { Cache = Meta(existing, now, stale: true, error: error) };
+
+                        var parts = key.Split('/');
+                        var failed = new GitHubReadSnapshot(parts[0], parts[1],
+                            new GitHubCacheMeta(now, now + options.GitHubNegativeCacheTtl, true, 0, error), [], [], []);
+                        StoreNegative(key, failed, now, error);
+                        return failed;
+                    }
                 }
-
-                cache[key] = fetched.Entry;
-                return fetched.Entry.Snapshot;
+                finally
+                {
+                    refreshConcurrency.Release();
+                }
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            finally
             {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                var error = PublicError(ex);
-                logger.LogWarning("GitHub cached read failed for {Repo}: {Error}", key, error);
-                if (existing is not null)
-                    return existing.Snapshot with { Cache = Meta(existing, now, stale: true, error: error) };
-
-                var parts = key.Split('/');
-                return new GitHubReadSnapshot(parts[0], parts[1],
-                    new GitHubCacheMeta(now, now, true, 0, error), [], [], []);
+                slot.Gate.Release();
             }
         }
         finally
         {
-            gate.Release();
+            ReturnGate(key, slot);
         }
     }
 
@@ -188,33 +229,42 @@ public sealed class GitHubReadCache(
     internal const int MaxCheckPages = 20;
     internal const int MaxFilePages = 30;
     internal const string PaginationCapError = "GitHub pagination exceeded the safety cap.";
+    internal const string RequestBudgetError = "GitHub refresh exceeded the request budget.";
 
-    private async Task<(IReadOnlyList<T> Items, bool Truncated)> FetchPagesAsync<T>(
+    private async Task<(IReadOnlyList<T> Items, bool Truncated, bool BudgetHit)> FetchPagesAsync<T>(
         string firstPageUrl,
         int perPage,
         int maxPages,
         Func<string, IReadOnlyList<T>> parse,
+        string? credential,
+        RefreshBudget budget,
         CancellationToken ct)
     {
         var all = new List<T>();
         for (var page = 1; page <= maxPages; page++)
         {
+            if (!budget.TryTake())
+                return (all, true, true);
+
             var url = page == 1 ? firstPageUrl : firstPageUrl + "&page=" + page;
-            var json = await client.GetAsync(url, ct).ConfigureAwait(false);
+            var json = await client.GetAsync(url, credential, ct).ConfigureAwait(false);
             var items = parse(json);
             all.AddRange(items);
             if (items.Count < perPage)
-                return (all, false);
+                return (all, false, false);
         }
 
-        return (all, true);
+        return (all, true, false);
     }
 
     private bool TryFresh(string key, DateTimeOffset now, out GitHubReadSnapshot snapshot)
     {
         if (cache.TryGetValue(key, out var existing) && existing.ExpiresAt > now)
         {
-            snapshot = existing.Snapshot with { Cache = Meta(existing, now, stale: false, error: existing.Snapshot.Cache.Error) };
+            snapshot = existing.Snapshot with
+            {
+                Cache = Meta(existing, now, stale: existing.Negative || existing.Snapshot.Cache.Stale, error: existing.Snapshot.Cache.Error)
+            };
             return true;
         }
 
@@ -224,28 +274,39 @@ public sealed class GitHubReadCache(
 
     private async Task<FetchResult> FetchAsync(string key, DateTimeOffset now, CancellationToken ct)
     {
+        var credential = await client.ResolveCredentialAsync(ct).ConfigureAwait(false);
+        var budget = new RefreshBudget(Math.Max(1, options.GitHubMaxRequestsPerRefresh));
         var parts = key.Split('/');
         var owner = parts[0];
         var repo = parts[1];
         var pullsPage = await FetchPagesAsync(
             $"https://api.github.com/repos/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(repo)}/pulls?state=open&per_page={PullsPerPage}",
-            PullsPerPage, MaxPullPages, ParsePulls, ct).ConfigureAwait(false);
+            PullsPerPage, MaxPullPages, ParsePulls, credential, budget, ct).ConfigureAwait(false);
 
         var pulls = pullsPage.Items;
         var checks = new List<GitHubCheckSummary>();
         var locks = new List<GitHubPathLock>();
-        string? partialError = pullsPage.Truncated ? PaginationCapError : null;
+        string? partialError = pullsPage.BudgetHit ? RequestBudgetError
+            : pullsPage.Truncated ? PaginationCapError : null;
         foreach (var pull in pulls)
         {
+            if (budget.Exhausted)
+            {
+                partialError ??= RequestBudgetError;
+                break;
+            }
+
             if (!string.IsNullOrWhiteSpace(pull.HeadSha))
             {
                 try
                 {
                     var checkPage = await FetchPagesAsync(
                         $"https://api.github.com/repos/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(repo)}/commits/{Uri.EscapeDataString(pull.HeadSha)}/check-runs?per_page={ChecksPerPage}",
-                        ChecksPerPage, MaxCheckPages, json => ParseChecks(json, pull.HeadSha), ct).ConfigureAwait(false);
+                        ChecksPerPage, MaxCheckPages, json => ParseChecks(json, pull.HeadSha), credential, budget, ct).ConfigureAwait(false);
                     checks.AddRange(checkPage.Items);
-                    if (checkPage.Truncated)
+                    if (checkPage.BudgetHit)
+                        partialError ??= RequestBudgetError;
+                    else if (checkPage.Truncated)
                         partialError ??= PaginationCapError;
                 }
                 catch (Exception ex) when (ex is GitHubReadException or HttpRequestException or JsonException)
@@ -255,13 +316,21 @@ public sealed class GitHubReadCache(
                 }
             }
 
+            if (budget.Exhausted)
+            {
+                partialError ??= RequestBudgetError;
+                break;
+            }
+
             try
             {
                 var filesPage = await FetchPagesAsync(
                     $"https://api.github.com/repos/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(repo)}/pulls/{pull.Number}/files?per_page={FilesPerPage}",
-                    FilesPerPage, MaxFilePages, json => ParseFiles(json, pull), ct).ConfigureAwait(false);
+                    FilesPerPage, MaxFilePages, json => ParseFiles(json, pull), credential, budget, ct).ConfigureAwait(false);
                 locks.AddRange(filesPage.Items);
-                if (filesPage.Truncated)
+                if (filesPage.BudgetHit)
+                    partialError ??= RequestBudgetError;
+                else if (filesPage.Truncated)
                     partialError ??= PaginationCapError;
             }
             catch (Exception ex) when (ex is GitHubReadException or HttpRequestException or JsonException)
@@ -276,7 +345,60 @@ public sealed class GitHubReadCache(
         var snapshot = new GitHubReadSnapshot(owner, repo,
             new GitHubCacheMeta(now, complete ? expires : now, !complete, 0, partialError),
             pulls, checks, locks);
-        return new FetchResult(new CacheEntry(snapshot, now, complete ? expires : now), complete, partialError);
+        return new FetchResult(new CacheEntry(snapshot, now, complete ? expires : now, Negative: false), complete, partialError);
+    }
+
+    private void StoreNegative(string key, GitHubReadSnapshot snapshot, DateTimeOffset now, string? error)
+    {
+        var expires = now + options.GitHubNegativeCacheTtl;
+        var stored = snapshot with { Cache = new GitHubCacheMeta(now, expires, true, 0, error) };
+        cache[key] = new CacheEntry(stored, now, expires, Negative: true);
+    }
+
+    private GateSlot RentGate(string key)
+    {
+        lock (gateLock)
+        {
+            EvictIdleGatesUnlocked();
+            if (!refreshGates.TryGetValue(key, out var slot))
+            {
+                if (refreshGates.Count >= Math.Max(1, options.GitHubMaxRefreshGates))
+                    throw new GitHubReadException("GitHub refresh capacity is busy.", 503);
+                slot = new GateSlot();
+                refreshGates[key] = slot;
+            }
+
+            slot.Refs++;
+            slot.LastUsed = clock.GetUtcNow();
+            return slot;
+        }
+    }
+
+    private void ReturnGate(string key, GateSlot slot)
+    {
+        lock (gateLock)
+        {
+            slot.Refs--;
+            slot.LastUsed = clock.GetUtcNow();
+            if (slot.Refs == 0
+                && refreshGates.TryGetValue(key, out var current)
+                && ReferenceEquals(current, slot))
+            {
+                refreshGates.Remove(key);
+                slot.Gate.Dispose();
+            }
+        }
+    }
+
+    private void EvictIdleGatesUnlocked()
+    {
+        foreach (var pair in refreshGates.ToArray())
+        {
+            if (pair.Value.Refs != 0)
+                continue;
+            refreshGates.Remove(pair.Key);
+            pair.Value.Gate.Dispose();
+        }
     }
 
     private static GitHubCacheMeta Meta(CacheEntry entry, DateTimeOffset now, bool stale, string? error) =>
@@ -354,7 +476,28 @@ public sealed class GitHubReadCache(
         _ => "GitHub read failed."
     };
 
-    private sealed record CacheEntry(GitHubReadSnapshot Snapshot, DateTimeOffset CachedAt, DateTimeOffset ExpiresAt);
+    private sealed record CacheEntry(GitHubReadSnapshot Snapshot, DateTimeOffset CachedAt, DateTimeOffset ExpiresAt, bool Negative);
 
     private sealed record FetchResult(CacheEntry Entry, bool Complete, string? Error);
+
+    private sealed class GateSlot
+    {
+        public SemaphoreSlim Gate { get; } = new(1, 1);
+        public int Refs;
+        public DateTimeOffset LastUsed;
+    }
+
+    private sealed class RefreshBudget(int limit)
+    {
+        public int Remaining { get; private set; } = limit;
+        public bool Exhausted => Remaining <= 0;
+
+        public bool TryTake()
+        {
+            if (Remaining <= 0)
+                return false;
+            Remaining--;
+            return true;
+        }
+    }
 }

@@ -13,6 +13,11 @@ public sealed class FleetWorkerOptions
     public TimeSpan LeaseSweepInterval { get; init; } = TimeSpan.FromSeconds(15);
     public int MaxStallRetries { get; init; } = 2;
     public TimeSpan GitHubCacheTtl { get; init; } = TimeSpan.FromSeconds(60);
+    public TimeSpan GitHubNegativeCacheTtl { get; init; } = TimeSpan.FromSeconds(15);
+    public int GitHubMaxConcurrentRefreshes { get; init; } = 2;
+    public int GitHubMaxRequestsPerRefresh { get; init; } = 400;
+    public int GitHubMaxRefreshGates { get; init; } = 64;
+    public IReadOnlyList<string> GitHubAllowedRepositories { get; init; } = [];
     public bool CompactDashboardEnabled { get; init; }
 
     public static FleetWorkerOptions FromConfiguration(IConfiguration config, Func<string, string?> env)
@@ -32,10 +37,37 @@ public sealed class FleetWorkerOptions
             LeaseTtl = TimeSpan.FromMinutes(Math.Clamp(config.GetValue("Fleet:LeaseTtlMinutes", 10), 1, 120)),
             LeaseSweeperEnabled = config.GetValue("Fleet:LeaseSweeperEnabled", true),
             GitHubCacheTtl = TimeSpan.FromSeconds(Math.Clamp(config.GetValue("GitHub:CacheSeconds", 60), 5, 600)),
+            GitHubNegativeCacheTtl = TimeSpan.FromSeconds(Math.Clamp(config.GetValue("GitHub:NegativeCacheSeconds", 15), 5, 120)),
+            GitHubMaxConcurrentRefreshes = Math.Clamp(config.GetValue("GitHub:MaxConcurrentRefreshes", 2), 1, 8),
+            GitHubMaxRequestsPerRefresh = Math.Clamp(config.GetValue("GitHub:MaxRequestsPerRefresh", 400), 10, 2000),
+            GitHubMaxRefreshGates = Math.Clamp(config.GetValue("GitHub:MaxRefreshGates", 64), 8, 256),
+            GitHubAllowedRepositories = ReadAllowlist(config, env),
             CompactDashboardEnabled = config.GetValue("Fleet:CompactDashboard", false)
         };
     }
 
     private static string? FirstNonBlank(params string?[] values) =>
         values.FirstOrDefault(v => !string.IsNullOrWhiteSpace(v));
+
+    private static IReadOnlyList<string> ReadAllowlist(IConfiguration config, Func<string, string?> env)
+    {
+        var values = new List<string>();
+        foreach (var child in config.GetSection("GitHub:AllowedRepositories").GetChildren())
+        {
+            if (!string.IsNullOrWhiteSpace(child.Value))
+                values.Add(child.Value.Trim());
+        }
+
+        AddCsv(values, config["GitHub:AllowedRepositories"]);
+        AddCsv(values, env("KANBANFLOW_GITHUB_ALLOWED_REPOS"));
+        return values.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
+    private static void AddCsv(List<string> values, string? csv)
+    {
+        if (string.IsNullOrWhiteSpace(csv) || csv.Contains('[', StringComparison.Ordinal))
+            return;
+        foreach (var part in csv.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            values.Add(part);
+    }
 }

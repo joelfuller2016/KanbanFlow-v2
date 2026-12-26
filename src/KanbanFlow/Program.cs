@@ -93,6 +93,7 @@ builder.Services.AddSingleton<FleetHeartbeatStore>();
 builder.Services.AddSingleton<AzureVmDiscovery>();
 builder.Services.AddSingleton<FleetLiveComposer>();
 builder.Services.AddSingleton<IGitHubReadClient, GitHubHttpReadClient>();
+builder.Services.AddSingleton<IGitHubRepoAllowlist, GitHubRepoAllowlist>();
 builder.Services.AddSingleton<GitHubReadCache>();
 builder.Services.AddScoped<WorkerLeaseService>();
 builder.Services.AddHostedService<AzureVmDiscoveryHostedService>();
