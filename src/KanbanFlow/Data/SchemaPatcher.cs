@@ -1156,6 +1156,70 @@ public static class SchemaPatcher
     }
 
     /// <summary>
+    /// Additive Phase 3 columns and lease-history table: card squad routing, optional
+    /// memory-to-card links, and completed lease rows. Fresh databases get the same
+    /// shape from <see cref="AppDbContext"/>.EnsureCreated() plus this patcher.
+    /// </summary>
+    public static void EnsureFleetPhase3Schema(AppDbContext db)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        if (!db.Database.IsSqlite()) return;
+
+        db.Database.OpenConnection();
+        Exception? patchException = null;
+        try
+        {
+            EnsureFleetPhase3Schema(db.Database.GetDbConnection());
+        }
+        catch (Exception ex)
+        {
+            patchException = ex;
+            throw;
+        }
+        finally
+        {
+            try { db.Database.CloseConnection(); }
+            catch when (patchException is not null) { }
+        }
+    }
+
+    /// <summary>Connection-level worker for <see cref="EnsureFleetPhase3Schema(AppDbContext)"/>.</summary>
+    public static void EnsureFleetPhase3Schema(DbConnection connection)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        using var transaction = connection.BeginTransaction();
+        if (TableExists(connection, transaction, "Tasks"))
+        {
+            AddColumnIfMissing(connection, transaction, "Tasks", "AssignedRole", "TEXT NULL");
+            AddColumnIfMissing(connection, transaction, "Tasks", "RequiredCapabilities", "TEXT NULL");
+            AddColumnIfMissing(connection, transaction, "Tasks", "PreferredCli", "TEXT NULL");
+        }
+        if (TableExists(connection, transaction, "FleetProjectMemoryNotes"))
+            AddColumnIfMissing(connection, transaction, "FleetProjectMemoryNotes", "TaskId", "INTEGER NULL");
+        Execute(connection, transaction, """
+            CREATE TABLE IF NOT EXISTS FleetTaskLeaseHistories (
+                Id INTEGER NOT NULL CONSTRAINT PK_FleetTaskLeaseHistories PRIMARY KEY AUTOINCREMENT,
+                TaskId INTEGER NOT NULL,
+                MachineId TEXT NOT NULL,
+                LaneId TEXT NOT NULL,
+                Provider TEXT NULL,
+                TtlSeconds INTEGER NOT NULL,
+                AcquiredAt TEXT NOT NULL,
+                HeartbeatAt TEXT NOT NULL,
+                ExpiresAt TEXT NOT NULL,
+                EndedAt TEXT NOT NULL,
+                EndReason TEXT NOT NULL,
+                CONSTRAINT FK_FleetTaskLeaseHistories_Tasks_TaskId FOREIGN KEY (TaskId) REFERENCES Tasks (Id) ON DELETE CASCADE
+            )
+            """);
+        Execute(connection, transaction, """
+            CREATE INDEX IF NOT EXISTS IX_FleetTaskLeaseHistories_TaskId_EndedAt_Id
+            ON FleetTaskLeaseHistories (TaskId, EndedAt, Id)
+            """);
+        transaction.Commit();
+    }
+
+    /// <summary>
     /// Adds <paramref name="column"/> to <paramref name="table"/> unless <c>PRAGMA table_info</c>
     /// already lists it, so the patch is a no-op on fresh and already-patched databases.
     /// </summary>

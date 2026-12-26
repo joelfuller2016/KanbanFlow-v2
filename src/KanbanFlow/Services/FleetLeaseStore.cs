@@ -4,7 +4,8 @@ using Microsoft.EntityFrameworkCore;
 
 namespace KanbanFlow.Services;
 
-public sealed class FleetLeaseStore(IDbContextFactory<AppDbContext> factory, TimeProvider clock)
+public sealed class FleetLeaseStore(
+    IDbContextFactory<AppDbContext> factory, TimeProvider clock, FleetAssignmentStore assignments)
 {
     public async Task<FleetTaskLeaseView?> GetAsync(int taskId, CancellationToken ct = default)
     {
@@ -36,6 +37,8 @@ public sealed class FleetLeaseStore(IDbContextFactory<AppDbContext> factory, Tim
         var provider = FleetCoordination.NormalizeProvider(write.Provider);
         var ttl = FleetCoordination.NormalizeTtl(write.TtlSeconds);
 
+        await EnsureEligibleAsync(taskId, machineId, ct);
+
         await using var db = await factory.CreateDbContextAsync(ct);
         var (projectId, _) = await FleetCoordination.RequireTaskAsync(db, taskId, ct);
         await ExpireStaleAsync(db, ct);
@@ -52,6 +55,8 @@ public sealed class FleetLeaseStore(IDbContextFactory<AppDbContext> factory, Tim
         }
         else if (!SameHolder(existing, machineId, laneId) || existing.ExpiresAt <= now)
         {
+            if (!SameHolder(existing, machineId, laneId) || existing.ExpiresAt <= now)
+                Archive(db, existing, now, existing.ExpiresAt <= now ? "expired" : "replaced");
             existing.AcquiredAt = now;
         }
 
@@ -83,6 +88,7 @@ public sealed class FleetLeaseStore(IDbContextFactory<AppDbContext> factory, Tim
 
         if (write.RateLimited)
         {
+            Archive(db, existing, now, "rateLimited");
             db.FleetTaskLeases.Remove(existing);
             await db.SaveChangesWithAuditAsync($"{machineId}/{laneId}", ct);
             return new(null, true, $"Lease released because {machineId}/{laneId} reported a provider rate limit.");
@@ -111,8 +117,22 @@ public sealed class FleetLeaseStore(IDbContextFactory<AppDbContext> factory, Tim
         if (existing == null) return;
         if (!SameHolder(existing, machineId, laneId))
             throw new FleetLeaseConflictException(ToView(existing, projectId));
+        Archive(db, existing, clock.GetUtcNow().UtcDateTime, "released");
         db.FleetTaskLeases.Remove(existing);
         await db.SaveChangesWithAuditAsync($"{machineId}/{laneId}", ct);
+    }
+
+    public async Task<IReadOnlyList<FleetTaskLeaseHistoryView>> ListHistoryAsync(int taskId, CancellationToken ct = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        await FleetCoordination.RequireTaskAsync(db, taskId, ct);
+        var rows = await db.FleetTaskLeaseHistories.AsNoTracking()
+            .Where(h => h.TaskId == taskId)
+            .OrderByDescending(h => h.EndedAt).ThenByDescending(h => h.Id)
+            .ToListAsync(ct);
+        return rows.Select(h => new FleetTaskLeaseHistoryView(
+            h.Id, h.TaskId, h.MachineId, h.LaneId, h.Provider, h.TtlSeconds,
+            h.AcquiredAt, h.HeartbeatAt, h.ExpiresAt, h.EndedAt, h.EndReason)).ToArray();
     }
 
     private async Task ExpireStaleAsync(AppDbContext db, CancellationToken ct)
@@ -133,6 +153,8 @@ public sealed class FleetLeaseStore(IDbContextFactory<AppDbContext> factory, Tim
         }
         if (stillStale.Count == 0) return;
 
+        foreach (var lease in stillStale)
+            Archive(db, lease, now, "expired");
         db.FleetTaskLeases.RemoveRange(stillStale);
         try
         {
@@ -152,4 +174,54 @@ public sealed class FleetLeaseStore(IDbContextFactory<AppDbContext> factory, Tim
     private static FleetTaskLeaseView ToView(FleetTaskLease lease, int projectId) =>
         new(lease.Id, lease.TaskId, projectId, lease.MachineId, lease.LaneId, lease.Provider,
             lease.TtlSeconds, lease.AcquiredAt, lease.HeartbeatAt, lease.ExpiresAt);
+
+    private async Task EnsureEligibleAsync(int taskId, string machineId, CancellationToken ct)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var task = await db.Tasks.AsNoTracking()
+            .Where(t => t.Id == taskId)
+            .Select(t => new { t.Id, t.Feature.ProjectId, t.AssignedRole, t.RequiredCapabilities, t.PreferredCli })
+            .FirstOrDefaultAsync(ct);
+        if (task == null) throw new TaskNotFoundException(taskId);
+
+        var card = new FleetCardRouting(
+            task.Id, task.ProjectId, FleetRouting.NormalizeRole(task.AssignedRole),
+            FleetRouting.ParseRequiredCapabilities(task.RequiredCapabilities),
+            string.IsNullOrWhiteSpace(task.PreferredCli) ? null : FleetRouting.OptionalCli(task.PreferredCli));
+        if (card.AssignedRole == FleetRouting.DefaultRole && card.RequiredCapabilities.Count == 0)
+            return;
+
+        var machine = await assignments.GetMachineAsync(machineId, ct);
+        var assignment = (await assignments.ListAsync(task.ProjectId, machineId, ct)).FirstOrDefault();
+        var eligibility = FleetRouting.Evaluate(
+            machineId,
+            machine?.Capabilities ?? [],
+            machine?.Roles ?? [FleetRouting.DefaultRole],
+            assignment?.Roles ?? [],
+            machine?.PreferredCli,
+            card);
+        if (!eligibility.Eligible)
+            throw new ValidationException(string.Join(" ", eligibility.Reasons));
+    }
+
+    private static void Archive(AppDbContext db, FleetTaskLease lease, DateTime endedAt, string reason)
+    {
+        db.FleetTaskLeaseHistories.Add(new FleetTaskLeaseHistory
+        {
+            TaskId = lease.TaskId,
+            MachineId = lease.MachineId,
+            LaneId = lease.LaneId,
+            Provider = lease.Provider,
+            TtlSeconds = lease.TtlSeconds,
+            AcquiredAt = lease.AcquiredAt,
+            HeartbeatAt = lease.HeartbeatAt,
+            ExpiresAt = lease.ExpiresAt,
+            EndedAt = endedAt,
+            EndReason = reason
+        });
+    }
 }
+
+public sealed record FleetTaskLeaseHistoryView(
+    int Id, int TaskId, string MachineId, string LaneId, string? Provider, int TtlSeconds,
+    DateTime AcquiredAt, DateTime HeartbeatAt, DateTime ExpiresAt, DateTime EndedAt, string EndReason);

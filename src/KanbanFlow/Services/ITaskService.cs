@@ -396,7 +396,10 @@ public sealed record TaskCreate(
     string? OverrideReason = null,
     string? SystemMapViewSlug = null,
     string? SystemMapNodeId = null,
-    string? CardType = null);
+    string? CardType = null,
+    string? AssignedRole = null,
+    IReadOnlyList<string>? RequiredCapabilities = null,
+    string? PreferredCli = null);
 
 /// <summary>
 /// Update payload for <see cref="ITaskService.UpdateAsync"/>. Optional fields are
@@ -427,7 +430,13 @@ public sealed record TaskUpdate(
     string? SystemMapViewSlug = null,
     string? SystemMapNodeId = null,
     bool ClearSystemMapLink = false,
-    string? CardType = null);
+    string? CardType = null,
+    string? AssignedRole = null,
+    bool ClearAssignedRole = false,
+    IReadOnlyList<string>? RequiredCapabilities = null,
+    bool ClearRequiredCapabilities = false,
+    string? PreferredCli = null,
+    bool ClearPreferredCli = false);
 
 public sealed class AcceptanceCriterionNotFoundException : Exception
 {

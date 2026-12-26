@@ -7,11 +7,11 @@ namespace KanbanFlow.Services;
 
 public sealed record FleetMemoryNoteView(
     int Id, int ProjectId, string Title, string Content, string Author, string? Provider,
-    string? Tags, DateTime CreatedAt, DateTime UpdatedAt, int? SupersededById);
+    string? Tags, DateTime CreatedAt, DateTime UpdatedAt, int? SupersededById, int? TaskId = null);
 
 public sealed record FleetMemoryWrite(
     string Title, string Content, string? Author = null, string? AgentName = null,
-    string? Provider = null, string? Tags = null, int? SupersedesId = null);
+    string? Provider = null, string? Tags = null, int? SupersedesId = null, int? TaskId = null);
 
 public sealed record FleetHandoffView(
     int Id, int TaskId, string? MachineId, string AgentName, string? Provider, string Summary,

@@ -44,6 +44,8 @@ public sealed class FleetCoordinationEndpointTests
         builder.Services.AddScoped<FleetHandoffStore>();
         builder.Services.AddScoped<FleetLeaseStore>();
         builder.Services.AddScoped<FleetLiveService>();
+        builder.Services.AddScoped<FleetRoutingService>();
+        builder.Services.AddScoped<FleetCardActivityStore>();
         await using var app = builder.Build();
         app.MapFleetEndpoints();
         await app.StartAsync();

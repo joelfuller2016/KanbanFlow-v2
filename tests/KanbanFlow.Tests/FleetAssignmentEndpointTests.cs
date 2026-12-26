@@ -35,6 +35,7 @@ public sealed class FleetAssignmentEndpointTests
         builder.Services.AddScoped<FleetProjectMemoryStore>();
         builder.Services.AddScoped<FleetLeaseStore>();
         builder.Services.AddScoped<FleetLiveService>();
+        builder.Services.AddScoped<FleetRoutingService>();
         await using var app = builder.Build();
         app.MapFleetEndpoints();
         await app.StartAsync();

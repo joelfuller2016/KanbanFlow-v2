@@ -31,11 +31,11 @@ public static class FleetMcpTools
         FleetProjectMemoryStore memory,
         int projectId, string title, string content,
         string? author = null, string? agentName = null, string? provider = null, string? tags = null,
-        int? supersedesId = null, CancellationToken cancellationToken = default)
+        int? supersedesId = null, int? taskId = null, CancellationToken cancellationToken = default)
     {
         try
         {
-            return await memory.CreateAsync(projectId, new(title, content, author, agentName, provider, tags, supersedesId), cancellationToken);
+            return await memory.CreateAsync(projectId, new(title, content, author, agentName, provider, tags, supersedesId, taskId), cancellationToken);
         }
         catch (KeyNotFoundException ex) { throw new McpException(ex.Message); }
         catch (ValidationException ex) { throw new McpException(ex.Message); }
@@ -133,6 +133,36 @@ public static class FleetMcpTools
         }
         catch (TaskNotFoundException ex) { throw new McpException(ex.Message); }
         catch (FleetLeaseConflictException ex) { throw new McpException(ex.Message); }
+        catch (ValidationException ex) { throw new McpException(ex.Message); }
+    }
+
+    [McpServerTool(Name = "report_fleet_capabilities")]
+    [Description("Register or heartbeat a Fleet PC/VM and persist detected CLI capabilities (claude, codex, agy) with version, status and available flags. Omitting capabilities leaves the last report unchanged.")]
+    public static async Task<FleetMachineRecord> ReportFleetCapabilities(
+        FleetAssignmentStore assignments, string machineId, string? displayName = null,
+        FleetCliCapabilityWrite[]? capabilities = null, string[]? roles = null, string? preferredCli = null,
+        CancellationToken cancellationToken = default)
+    {
+        try { return await assignments.HeartbeatAsync(new(machineId, displayName, capabilities, roles, preferredCli), cancellationToken); }
+        catch (ValidationException ex) { throw new McpException(ex.Message); }
+    }
+
+    [McpServerTool(Name = "get_task_fleet_activity")]
+    [Description("Read one card's Fleet activity: routing, active and past leases, lane handoffs, verifier rounds, and linked shared memory notes.")]
+    public static async Task<FleetCardActivity> GetTaskFleetActivity(
+        FleetCardActivityStore activity, int taskId, CancellationToken cancellationToken = default)
+    {
+        try { return await activity.GetAsync(taskId, cancellationToken); }
+        catch (TaskNotFoundException ex) { throw new McpException(ex.Message); }
+    }
+
+    [McpServerTool(Name = "get_task_fleet_routing")]
+    [Description("Read a card's squad role and required CLIs, plus which registered machines are eligible to claim it.")]
+    public static async Task<FleetRoutingSnapshot> GetTaskFleetRouting(
+        FleetRoutingService routing, int taskId, CancellationToken cancellationToken = default)
+    {
+        try { return await routing.EvaluateCardAsync(taskId, cancellationToken); }
+        catch (TaskNotFoundException ex) { throw new McpException(ex.Message); }
         catch (ValidationException ex) { throw new McpException(ex.Message); }
     }
 }
