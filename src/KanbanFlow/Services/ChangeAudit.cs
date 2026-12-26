@@ -153,6 +153,7 @@ public static class ChangeAudit
             // Files a person adds, uploads, copies or removes with a location (KF-41). Gathering and checks only list
             // what the mail and the providers hold, and write with a plain save, as sync does for people.
             || entry.Entity is Models.Files.ProjectFile
+            || entry.Entity is FleetProjectMemoryNote or FleetTaskHandoff or FleetTaskLease
             || (entry.Entity is ExternalWorkItemLink && entry.State == EntityState.Deleted)
             || (entry.Entity is Idea && entry.State == EntityState.Modified && entry.Property("PromotedProjectId").IsModified)
             || (entry.State == EntityState.Deleted && entry.Metadata.ClrType.Namespace == "KanbanFlow.Models.Workflows")
@@ -237,8 +238,11 @@ public static class ChangeAudit
         public AuditContext Resolve(string type, Dictionary<string, object?> values, Dictionary<string, object?>? before)
         {
             var taskId = type == "Task" ? Int(values, "id")
-                : type == nameof(ExternalWorkItemLink) ? Int(values, "taskId") : Int(values, "taskItemId");
-            var previousTaskId = before is null ? null : Int(before, "taskItemId");
+                : type is nameof(ExternalWorkItemLink) or nameof(FleetTaskHandoff) or nameof(FleetTaskLease)
+                    ? Int(values, "taskId") : Int(values, "taskItemId");
+            var previousTaskId = before is null ? null
+                : type is nameof(ExternalWorkItemLink) or nameof(FleetTaskHandoff) or nameof(FleetTaskLease)
+                    ? Int(before, "taskId") : Int(before, "taskItemId");
             var relatedTaskId = Int(values, "dependsOnTaskItemId") ?? (previousTaskId != taskId ? previousTaskId : null);
             taskId ??= previousTaskId;
             var projectId = type == "Project" ? Int(values, "id") : Int(values, "projectId");

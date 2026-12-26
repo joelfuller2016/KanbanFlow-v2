@@ -1,0 +1,47 @@
+namespace KanbanFlow.Models;
+
+/// <summary>A project-scoped shared memory note that Claude, Codex and GSD lanes can read and write.</summary>
+public sealed class FleetProjectMemoryNote
+{
+    public int Id { get; set; }
+    public int ProjectId { get; set; }
+    public required string Title { get; set; }
+    public required string Content { get; set; }
+    public required string Author { get; set; }
+    public string? Provider { get; set; }
+    public string? Tags { get; set; }
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
+    public int? SupersededById { get; set; }
+}
+
+/// <summary>A structured lane handoff recorded against one board card.</summary>
+public sealed class FleetTaskHandoff
+{
+    public int Id { get; set; }
+    public int TaskId { get; set; }
+    public string? MachineId { get; set; }
+    public required string AgentName { get; set; }
+    public string? Provider { get; set; }
+    public required string Summary { get; set; }
+    public string? NextStep { get; set; }
+    public string? Branch { get; set; }
+    public string? PrUrl { get; set; }
+    public string? IssueUrl { get; set; }
+    public string? Status { get; set; }
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+}
+
+/// <summary>A timed exclusive lease on a card, renewed by heartbeat and reclaimed after expiry or rate-limit failover.</summary>
+public sealed class FleetTaskLease
+{
+    public int Id { get; set; }
+    public int TaskId { get; set; }
+    public required string MachineId { get; set; }
+    public required string LaneId { get; set; }
+    public string? Provider { get; set; }
+    public int TtlSeconds { get; set; }
+    public DateTime AcquiredAt { get; set; } = DateTime.UtcNow;
+    public DateTime HeartbeatAt { get; set; } = DateTime.UtcNow;
+    public DateTime ExpiresAt { get; set; }
+}

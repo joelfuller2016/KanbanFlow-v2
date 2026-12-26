@@ -5,6 +5,7 @@ using System.Text.Json;
 using KanbanFlow.Data;
 using KanbanFlow.Models;
 using KanbanFlow.Services;
+using KanbanFlow.Services.ExternalSync;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.EntityFrameworkCore;
@@ -322,16 +323,20 @@ public sealed class FleetWorkerTests
         Assert.Equal("GitHub could not be reached.", stale.Cache.Error);
         Assert.Equal("src/KanbanFlow/Program.cs", Assert.Single(stale.PathLocks).Path);
         Assert.Equal("verify", Assert.Single(stale.Checks).Name);
+        var callsAfterPartial = client.Calls;
 
-        var stillPartial = await cache.GetSnapshotAsync("brew", "topia", default);
-        Assert.True(stillPartial.Cache.Stale);
-        Assert.Equal(first.Cache.CachedAt, stillPartial.Cache.CachedAt);
-        Assert.Equal("src/KanbanFlow/Program.cs", Assert.Single(stillPartial.PathLocks).Path);
+        var duringBackoff = await cache.GetSnapshotAsync("brew", "topia", default);
+        Assert.True(duringBackoff.Cache.Stale);
+        Assert.Equal(first.Cache.CachedAt, duringBackoff.Cache.CachedAt);
+        Assert.Equal("src/KanbanFlow/Program.cs", Assert.Single(duringBackoff.PathLocks).Path);
+        Assert.Equal(callsAfterPartial, client.Calls);
 
+        clock.Advance(TimeSpan.FromSeconds(16));
         client.FailUrlContains = null;
         var recovered = await cache.GetSnapshotAsync("brew", "topia", default);
         Assert.False(recovered.Cache.Stale);
         Assert.Equal("src/KanbanFlow/Program.cs", Assert.Single(recovered.PathLocks).Path);
+        Assert.True(client.Calls > callsAfterPartial);
     }
 
     [Fact]
@@ -922,6 +927,80 @@ public sealed class FleetWorkerTests
         using var unblockDoc = JsonDocument.Parse(await unblock.Content.ReadAsStringAsync());
         Assert.False(unblockDoc.RootElement.GetProperty("workerBlocked").GetBoolean());
         Assert.Equal(0, unblockDoc.RootElement.GetProperty("stallRetryCount").GetInt32());
+    }
+
+    [Fact]
+    public async Task CombinedLeasePostsAcceptWorkerActorAndLaneMachineBodies()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var workerTaskId = await SeedTodoAsync(factory);
+        int laneTaskId;
+        await using (var db = factory.CreateDbContext())
+        {
+            var feature = new Feature { Name = "Lanes", Project = new Project { Name = "Fleet lanes" } };
+            var task = new TaskItem { Name = "Lane card", Status = WorkStatus.Todo, Feature = feature };
+            db.Tasks.Add(task);
+            await db.SaveChangesAsync();
+            laneTaskId = task.Id;
+        }
+
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Services.AddHttpContextAccessor();
+        builder.Services.AddHttpClient();
+        builder.Services.AddDbContextFactory<AppDbContext>(options => options.UseSqlite(factory.ConnectionString));
+        builder.Services.AddSingleton(new ClaimTtlSetting(ClaimPolicy.DefaultTtl));
+        builder.Services.AddSingleton(TimeProvider.System);
+        builder.Services.AddSingleton(new FleetWorkerOptions { AzureVmDiscoveryEnabled = false, LeaseSweeperEnabled = false });
+        builder.Services.AddSingleton<FleetHeartbeatStore>();
+        builder.Services.AddSingleton<AzureVmDiscovery>();
+        builder.Services.AddSingleton<FleetLiveComposer>();
+        builder.Services.AddSingleton<IGitHubReadClient, GitHubHttpReadClient>();
+        builder.Services.AddSingleton<IGitHubRepoAllowlist, GitHubRepoAllowlist>();
+        builder.Services.AddSingleton<GitHubReadCache>();
+        var attachments = Path.Combine(Path.GetTempPath(), $"kf-fleet-lease-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(attachments);
+        builder.Services.AddSingleton(new TaskAttachmentStorage(attachments));
+        builder.Services.AddScoped<ITaskResourceService, TaskResourceService>();
+        builder.Services.AddScoped<ITaskService, TaskService>();
+        builder.Services.AddScoped<WorkerLeaseService>();
+        builder.Services.AddScoped<FleetAssignmentStore>();
+        builder.Services.AddScoped<FleetProjectMemoryStore>();
+        builder.Services.AddScoped<FleetHandoffStore>();
+        builder.Services.AddScoped<FleetLeaseStore>();
+        builder.Services.AddScoped<FleetLiveService>();
+        builder.Services.AddLogging();
+        await using var app = builder.Build();
+        app.MapFleetEndpoints();
+        app.MapFleetWorkerEndpoints(mapWorkerLeaseAcquireAndHeartbeat: false);
+        await app.StartAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+        var workerLease = await client.PostAsJsonAsync($"/api/tasks/{workerTaskId}/lease", new { actor = "dell-worker", logLines = new[] { "claimed" } });
+        Assert.Equal(HttpStatusCode.OK, workerLease.StatusCode);
+        using var workerDoc = JsonDocument.Parse(await workerLease.Content.ReadAsStringAsync());
+        Assert.Equal("dell-worker", workerDoc.RootElement.GetProperty("claimedBy").GetString());
+
+        var workerRenew = await client.PostAsJsonAsync($"/api/tasks/{workerTaskId}/lease/heartbeat", new { actor = "dell-worker" });
+        Assert.Equal(HttpStatusCode.OK, workerRenew.StatusCode);
+
+        var laneLease = await client.PostAsJsonAsync($"/api/tasks/{laneTaskId}/lease", new
+        {
+            machineId = "pc:Birch",
+            laneId = "claude-1",
+            provider = "Claude",
+            ttlSeconds = 30
+        });
+        Assert.Equal(HttpStatusCode.OK, laneLease.StatusCode);
+        using var laneDoc = JsonDocument.Parse(await laneLease.Content.ReadAsStringAsync());
+        Assert.Equal("pc:Birch", laneDoc.RootElement.GetProperty("machineId").GetString());
+
+        var laneRenew = await client.PostAsJsonAsync($"/api/tasks/{laneTaskId}/lease/heartbeat", new
+        {
+            machineId = "pc:Birch",
+            laneId = "claude-1"
+        });
+        Assert.Equal(HttpStatusCode.OK, laneRenew.StatusCode);
     }
 
     [Fact]

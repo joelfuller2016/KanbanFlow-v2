@@ -40,6 +40,8 @@ public sealed record TeamTicketInfo(
     public bool Held { get; init; }
     public string? ObservedModel { get; init; }
 }
+public sealed record FleetInventory(DateTimeOffset At, bool Ok, IReadOnlyList<TeamMachine> Machines);
+
 public sealed record TeamSnapshot(
     int ProjectId, DateTimeOffset At, bool BoardOk, bool RunOk, string? PlanId, string? RunStatus,
     int? Attempt, IReadOnlyDictionary<int, TeamTicketInfo> Tickets, IReadOnlyList<TeamMachine> Machines,
@@ -104,6 +106,31 @@ public static class TeamMapFeed
         var results = await Task.WhenAll(board, inventory).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
         return Parse(projectId, results[0], results[1], DateTimeOffset.UtcNow);
+    }
+
+    public static async Task<FleetInventory> ReadInventoryAsync(CancellationToken ct)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var json = await ReadJsonAsync("fleet.json", InventoryLimit, ct).ConfigureAwait(false);
+        return ParseInventory(json, now);
+    }
+
+    public static FleetInventory ParseInventory(string? json, DateTimeOffset now)
+    {
+        if (string.IsNullOrWhiteSpace(json) || json.Length > InventoryLimit)
+            return new(now, false, []);
+        try
+        {
+            using var doc = JsonDocument.Parse(json.TrimStart('\uFEFF'), new JsonDocumentOptions { AllowDuplicateProperties = false });
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return new(now, false, []);
+            var empty = TeamSnapshot.Empty(1) with { At = now };
+            var parsed = Inventory(doc.RootElement, empty);
+            return new(parsed.At, true, parsed.Machines);
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or ArgumentException)
+        {
+            return new(now, false, []);
+        }
     }
 
     private static async Task<string?> ReadJsonAsync(string path, int limit, CancellationToken ct)

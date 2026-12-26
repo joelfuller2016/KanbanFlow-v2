@@ -1,0 +1,138 @@
+using System.ComponentModel;
+using KanbanFlow.Services;
+using ModelContextProtocol;
+using ModelContextProtocol.Server;
+
+namespace KanbanFlow.Mcp;
+
+/// <summary>
+/// Native MCP tools for shared project memory, lane handoffs and timed card leases.
+/// Same operations as the REST routes under <c>/api/projects/{id}/memory</c>,
+/// <c>/api/tasks/{id}/handoffs</c> and <c>/api/tasks/{id}/lease</c>.
+/// </summary>
+[McpServerToolType]
+public static class FleetMcpTools
+{
+    [McpServerTool(Name = "list_project_memory")]
+    [Description("List shared project memory notes that every Claude, Codex and GSD lane can read. Current notes only unless includeSuperseded is true. Read this before starting work so you do not re-learn project context.")]
+    public static async Task<object> ListProjectMemory(
+        FleetProjectMemoryStore memory,
+        [Description("Project id.")] int projectId,
+        [Description("When true, include superseded notes.")] bool includeSuperseded = false,
+        CancellationToken cancellationToken = default)
+    {
+        try { return new { notes = await memory.ListAsync(projectId, includeSuperseded, cancellationToken) }; }
+        catch (ValidationException ex) { throw new McpException(ex.Message); }
+    }
+
+    [McpServerTool(Name = "create_project_memory")]
+    [Description("Write a shared project memory note (title + Markdown/plain content). Pass author or agentName, optional provider (Claude, Codex, GSD) and tags. Pass supersedesId to replace an earlier note without losing the chain.")]
+    public static async Task<FleetMemoryNoteView> CreateProjectMemory(
+        FleetProjectMemoryStore memory,
+        int projectId, string title, string content,
+        string? author = null, string? agentName = null, string? provider = null, string? tags = null,
+        int? supersedesId = null, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            return await memory.CreateAsync(projectId, new(title, content, author, agentName, provider, tags, supersedesId), cancellationToken);
+        }
+        catch (KeyNotFoundException ex) { throw new McpException(ex.Message); }
+        catch (ValidationException ex) { throw new McpException(ex.Message); }
+    }
+
+    [McpServerTool(Name = "delete_project_memory")]
+    [Description("Delete a shared project memory note by id.")]
+    public static async Task<object> DeleteProjectMemory(
+        FleetProjectMemoryStore memory, int projectId, int noteId, string? actor = null,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            await memory.DeleteAsync(projectId, noteId, actor, cancellationToken);
+            return new { deleted = true, projectId, noteId };
+        }
+        catch (KeyNotFoundException ex) { throw new McpException(ex.Message); }
+        catch (ValidationException ex) { throw new McpException(ex.Message); }
+    }
+
+    [McpServerTool(Name = "list_task_handoffs")]
+    [Description("Read the structured lane handoff log for a card: what was learned, changed, and linked. Call this before taking over a card from another agent.")]
+    public static async Task<object> ListTaskHandoffs(
+        FleetHandoffStore handoffs, int taskId, CancellationToken cancellationToken = default)
+    {
+        try { return new { handoffs = await handoffs.ListAsync(taskId, cancellationToken) }; }
+        catch (TaskNotFoundException ex) { throw new McpException(ex.Message); }
+    }
+
+    [McpServerTool(Name = "create_task_handoff")]
+    [Description("Append a structured handoff to a card (summary, nextStep, branch, prUrl, issueUrl, status). GitHub PR and issue URLs are linked onto the card automatically.")]
+    public static async Task<FleetHandoffView> CreateTaskHandoff(
+        FleetHandoffStore handoffs, int taskId, string agentName, string summary,
+        string? machineId = null, string? provider = null, string? nextStep = null, string? branch = null,
+        string? prUrl = null, string? issueUrl = null, string? status = null,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            return await handoffs.CreateAsync(taskId, new(
+                machineId, agentName, provider, summary, nextStep, branch, prUrl, issueUrl, status), cancellationToken);
+        }
+        catch (TaskNotFoundException ex) { throw new McpException(ex.Message); }
+        catch (ValidationException ex) { throw new McpException(ex.Message); }
+    }
+
+    [McpServerTool(Name = "get_task_lease")]
+    [Description("Read the active timed lease on a card, or report that none is held.")]
+    public static async Task<object> GetTaskLease(
+        FleetLeaseStore leases, int taskId, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var lease = await leases.GetAsync(taskId, cancellationToken);
+            return lease == null ? new { taskId, active = false } : new { taskId, active = true, lease };
+        }
+        catch (TaskNotFoundException ex) { throw new McpException(ex.Message); }
+    }
+
+    [McpServerTool(Name = "acquire_task_lease")]
+    [Description("Acquire a timed exclusive lease on a card for a machine lane. Another lane's fresh lease conflicts; an expired lease is reclaimed automatically. Re-acquiring your own lease renews it.")]
+    public static async Task<FleetTaskLeaseView> AcquireTaskLease(
+        FleetLeaseStore leases, int taskId, string machineId, string laneId,
+        string? provider = null, int? ttlSeconds = null, CancellationToken cancellationToken = default)
+    {
+        try { return await leases.AcquireAsync(taskId, new(machineId, laneId, provider, ttlSeconds), cancellationToken); }
+        catch (TaskNotFoundException ex) { throw new McpException(ex.Message); }
+        catch (FleetLeaseConflictException ex) { throw new McpException(ex.Message); }
+        catch (ValidationException ex) { throw new McpException(ex.Message); }
+    }
+
+    [McpServerTool(Name = "heartbeat_task_lease")]
+    [Description("Renew a card lease you hold. Pass rateLimited=true to release the lease immediately so another lane can fail over.")]
+    public static async Task<FleetLeaseHeartbeatResult> HeartbeatTaskLease(
+        FleetLeaseStore leases, int taskId, string machineId, string laneId,
+        string? provider = null, int? ttlSeconds = null, bool rateLimited = false,
+        CancellationToken cancellationToken = default)
+    {
+        try { return await leases.HeartbeatAsync(taskId, new(machineId, laneId, provider, ttlSeconds, rateLimited), cancellationToken); }
+        catch (TaskNotFoundException ex) { throw new McpException(ex.Message); }
+        catch (FleetLeaseConflictException ex) { throw new McpException(ex.Message); }
+        catch (ValidationException ex) { throw new McpException(ex.Message); }
+    }
+
+    [McpServerTool(Name = "release_task_lease")]
+    [Description("Release a card lease held by the same machine and lane so another agent can pick the card up.")]
+    public static async Task<object> ReleaseTaskLease(
+        FleetLeaseStore leases, int taskId, string machineId, string laneId,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            await leases.ReleaseAsync(taskId, new(machineId, laneId), cancellationToken);
+            return new { released = true, taskId, machineId, laneId };
+        }
+        catch (TaskNotFoundException ex) { throw new McpException(ex.Message); }
+        catch (FleetLeaseConflictException ex) { throw new McpException(ex.Message); }
+        catch (ValidationException ex) { throw new McpException(ex.Message); }
+    }
+}

@@ -4,7 +4,10 @@ namespace KanbanFlow;
 
 public static class FleetWorkerEndpoints
 {
-    public static WebApplication MapFleetWorkerEndpoints(this WebApplication app)
+    public static WebApplication MapFleetWorkerEndpoints(this WebApplication app) =>
+        MapFleetWorkerEndpoints(app, mapWorkerLeaseAcquireAndHeartbeat: true);
+
+    public static WebApplication MapFleetWorkerEndpoints(this WebApplication app, bool mapWorkerLeaseAcquireAndHeartbeat)
     {
         app.MapPost("/api/fleet/heartbeat", async (
             FleetHeartbeatRequest dto,
@@ -106,11 +109,14 @@ public static class FleetWorkerEndpoints
             catch (ValidationException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
         });
 
-        app.MapPost("/api/tasks/{id:int}/lease", async (int id, LeaseDto dto, WorkerLeaseService leases, CancellationToken ct) =>
-            await MapLease(id, () => leases.AcquireAsync(id, dto.Actor ?? "", dto.LogLines, ct)));
+        if (mapWorkerLeaseAcquireAndHeartbeat)
+        {
+            app.MapPost("/api/tasks/{id:int}/lease", async (int id, LeaseDto dto, WorkerLeaseService leases, CancellationToken ct) =>
+                await MapLease(id, () => leases.AcquireAsync(id, dto.Actor ?? "", dto.LogLines, ct)));
 
-        app.MapPost("/api/tasks/{id:int}/lease/heartbeat", async (int id, LeaseDto dto, WorkerLeaseService leases, CancellationToken ct) =>
-            await MapLease(id, () => leases.HeartbeatAsync(id, dto.Actor ?? "", dto.LogLines, ct)));
+            app.MapPost("/api/tasks/{id:int}/lease/heartbeat", async (int id, LeaseDto dto, WorkerLeaseService leases, CancellationToken ct) =>
+                await MapLease(id, () => leases.HeartbeatAsync(id, dto.Actor ?? "", dto.LogLines, ct)));
+        }
 
         app.MapPost("/api/tasks/{id:int}/lease/failure", async (int id, LeaseDto dto, WorkerLeaseService leases, CancellationToken ct) =>
             await MapLease(id, () => leases.FailAsync(id, dto.Actor ?? "", dto.LogLines, ct)));

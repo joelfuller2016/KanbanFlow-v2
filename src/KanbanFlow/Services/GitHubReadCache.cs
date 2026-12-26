@@ -191,7 +191,7 @@ public sealed class GitHubReadCache(
                         {
                             logger.LogWarning("GitHub cached read was incomplete for {Repo}: {Error}", key, fetched.Error);
                             if (existing is not null && !existing.Negative)
-                                return existing.Snapshot with { Cache = Meta(existing, now, stale: true, error: fetched.Error) };
+                                return RetainStaleWithBackoff(key, existing, now, fetched.Error, options.GitHubNegativeCacheTtl);
 
                             StoreNegative(key, fetched.Entry.Snapshot, now, fetched.Error, options.GitHubNegativeCacheTtl);
                             return fetched.Entry.Snapshot with

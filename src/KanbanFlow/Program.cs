@@ -46,6 +46,11 @@ builder.Services.AddSingleton(new WorkflowOptions
 });
 builder.Services.AddScoped<WorkspaceService>();
 builder.Services.AddScoped<StationStore>();
+builder.Services.AddScoped<FleetAssignmentStore>();
+builder.Services.AddScoped<FleetProjectMemoryStore>();
+builder.Services.AddScoped<FleetHandoffStore>();
+builder.Services.AddScoped<FleetLeaseStore>();
+builder.Services.AddScoped<FleetLiveService>();
 builder.Services.AddScoped<IWorkspaceService>(sp => sp.GetRequiredService<WorkspaceService>());
 
 // Claim TTL: parse and validate once at startup so a malformed or non-positive value is rejected
@@ -288,11 +293,13 @@ using (var scope = app.Services.CreateScope())
     SchemaPatcher.EnsureCardTypeColumns(db);
     SchemaPatcher.EnsureReadinessSchema(db);
     FleetWorkerSchema.EnsureSchema(db);
+    SchemaPatcher.EnsureFleetCoordinationTables(db);
     IdeaWorkspaceSchema.EnsureTables(db);
     MailSchema.EnsureTables(db);
     MailDirectorySchema.EnsureTables(db);
     ProjectFileSchema.EnsureTables(db);
     SeedData.Initialize(db);
+    scope.ServiceProvider.GetRequiredService<FleetAssignmentStore>().EnsureReadyAsync().GetAwaiter().GetResult();
 }
 
 if (!app.Environment.IsDevelopment())
@@ -324,7 +331,7 @@ app.MapGet("/openapi.json", (HttpContext ctx) =>
 });
 
 app.MapApiEndpoints();
-app.MapFleetWorkerEndpoints();
+app.MapFleetWorkerEndpoints(mapWorkerLeaseAcquireAndHeartbeat: false);
 app.MapFileViewerEndpoints();
 app.MapOrganizationEndpoints();
 app.MapIdeaWorkspaceEndpoints();

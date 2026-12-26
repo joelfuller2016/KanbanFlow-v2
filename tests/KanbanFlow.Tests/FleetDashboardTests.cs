@@ -1,9 +1,11 @@
 using AngleSharp.Html.Parser;
 using KanbanFlow.Components.Shared;
+using KanbanFlow.Data;
 using KanbanFlow.Models;
 using KanbanFlow.Services;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -19,6 +21,7 @@ public sealed class FleetDashboardTests
         var doc = new HtmlParser().ParseDocument(html);
         Assert.NotNull(doc.QuerySelector("[data-testid='fleet-step-1']"));
         Assert.NotNull(doc.QuerySelector("[data-testid='fleet-compact-toggle']"));
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-registry']"));
         Assert.Null(doc.QuerySelector("[data-testid='fleet-machine-table']"));
     }
 
@@ -42,6 +45,7 @@ public sealed class FleetDashboardTests
         var html = await RenderAsync<FleetDashboard>(project, cards, snapshot, compactQuery: true);
         var doc = new HtmlParser().ParseDocument(html);
         Assert.NotNull(doc.QuerySelector("[data-testid='fleet-machine-table']"));
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-registry']"));
         Assert.NotNull(doc.QuerySelector("[data-testid='fleet-attention']"));
         Assert.Contains("Needs attention", doc.Body!.TextContent);
         Assert.Contains("GamingPC", doc.Body.TextContent);
@@ -58,10 +62,16 @@ public sealed class FleetDashboardTests
         var nav = new TestNavigationManager(compactQuery
             ? "http://localhost/project/10?view=fleet&fleetLayout=compact"
             : "http://localhost/project/10?view=fleet");
+        using var factory = new SqliteFileTestFactory();
         await using var services = new ServiceCollection().AddLogging()
             .AddSingleton(new ClaimTtlSetting(ClaimPolicy.DefaultTtl))
             .AddSingleton<NavigationManager>(nav)
             .AddSingleton(new FleetWorkerOptions())
+            .AddDbContextFactory<AppDbContext>(options => options.UseSqlite(factory.ConnectionString))
+            .AddSingleton(TimeProvider.System)
+            .AddScoped<FleetAssignmentStore>()
+            .AddScoped<FleetLeaseStore>()
+            .AddScoped<FleetLiveService>()
             .BuildServiceProvider();
         await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
         RenderFragment child = b =>
