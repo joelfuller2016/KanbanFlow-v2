@@ -51,6 +51,14 @@ public sealed class FleetLiveComposer(
             var key = "pc:" + beat.MachineName;
             var fresh = heartbeats.IsFresh(beat, now);
             machines.TryGetValue(key, out var existing);
+            var beatAt = new DateTimeOffset(DateTime.SpecifyKind(beat.ReceivedAt, DateTimeKind.Utc));
+            if (fresh
+                && existing?.FromHeartbeat == true
+                && existing.SampleAt is DateTimeOffset prior
+                && prior > beatAt)
+            {
+                continue;
+            }
             if (!fresh)
             {
                 // Expired heartbeats must not overwrite live inventory or keep a PC counted as busy.

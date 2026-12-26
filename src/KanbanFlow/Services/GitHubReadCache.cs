@@ -85,16 +85,31 @@ public sealed class GitHubHttpReadClient(IHttpClientFactory httpClientFactory) :
         using var response = await client.SendAsync(request, ct).ConfigureAwait(false);
         var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
         if (response.StatusCode == HttpStatusCode.Forbidden || response.StatusCode == (HttpStatusCode)429)
-            throw new GitHubReadException("GitHub rate limit or permission error.", (int)response.StatusCode);
+            throw new GitHubReadException("GitHub rate limit or permission error.", (int)response.StatusCode, ReadRetryAfter(response));
         if (!response.IsSuccessStatusCode)
-            throw new GitHubReadException($"GitHub API returned {(int)response.StatusCode}.", (int)response.StatusCode);
+            throw new GitHubReadException($"GitHub API returned {(int)response.StatusCode}.", (int)response.StatusCode, ReadRetryAfter(response));
         return body;
+    }
+
+    private static TimeSpan? ReadRetryAfter(HttpResponseMessage response)
+    {
+        if (response.Headers.RetryAfter?.Delta is TimeSpan delta && delta > TimeSpan.Zero)
+            return delta;
+        if (response.Headers.RetryAfter?.Date is DateTimeOffset date)
+        {
+            var wait = date - DateTimeOffset.UtcNow;
+            if (wait > TimeSpan.Zero)
+                return wait;
+        }
+
+        return null;
     }
 }
 
-public sealed class GitHubReadException(string message, int statusCode) : Exception(message)
+public sealed class GitHubReadException(string message, int statusCode, TimeSpan? retryAfter = null) : Exception(message)
 {
     public int StatusCode { get; } = statusCode;
+    public TimeSpan? RetryAfter { get; } = retryAfter;
 }
 
 public sealed class GitHubReadCache(
@@ -178,7 +193,7 @@ public sealed class GitHubReadCache(
                             if (existing is not null && !existing.Negative)
                                 return existing.Snapshot with { Cache = Meta(existing, now, stale: true, error: fetched.Error) };
 
-                            StoreNegative(key, fetched.Entry.Snapshot, now, fetched.Error);
+                            StoreNegative(key, fetched.Entry.Snapshot, now, fetched.Error, options.GitHubNegativeCacheTtl);
                             return fetched.Entry.Snapshot with
                             {
                                 Cache = new GitHubCacheMeta(now, now + options.GitHubNegativeCacheTtl, true, 0, fetched.Error)
@@ -196,13 +211,14 @@ public sealed class GitHubReadCache(
                     {
                         var error = PublicError(ex);
                         logger.LogWarning("GitHub cached read failed for {Repo}: {Error}", key, error);
+                        var retryAfter = RetryDelay(ex);
                         if (existing is not null && !existing.Negative)
-                            return existing.Snapshot with { Cache = Meta(existing, now, stale: true, error: error) };
+                            return RetainStaleWithBackoff(key, existing, now, error, retryAfter);
 
                         var parts = key.Split('/');
                         var failed = new GitHubReadSnapshot(parts[0], parts[1],
-                            new GitHubCacheMeta(now, now + options.GitHubNegativeCacheTtl, true, 0, error), [], [], []);
-                        StoreNegative(key, failed, now, error);
+                            new GitHubCacheMeta(now, now + retryAfter, true, 0, error), [], [], []);
+                        StoreNegative(key, failed, now, error, retryAfter);
                         return failed;
                     }
                 }
@@ -348,11 +364,27 @@ public sealed class GitHubReadCache(
         return new FetchResult(new CacheEntry(snapshot, now, complete ? expires : now, Negative: false), complete, partialError);
     }
 
-    private void StoreNegative(string key, GitHubReadSnapshot snapshot, DateTimeOffset now, string? error)
+    private GitHubReadSnapshot RetainStaleWithBackoff(
+        string key, CacheEntry existing, DateTimeOffset now, string? error, TimeSpan retryAfter)
     {
-        var expires = now + options.GitHubNegativeCacheTtl;
+        var retryAt = now + retryAfter;
+        var stale = existing.Snapshot with { Cache = Meta(existing, now, stale: true, error: error) with { ExpiresAt = retryAt } };
+        cache[key] = existing with { Snapshot = stale, ExpiresAt = retryAt };
+        return stale;
+    }
+
+    private void StoreNegative(string key, GitHubReadSnapshot snapshot, DateTimeOffset now, string? error, TimeSpan retryAfter)
+    {
+        var expires = now + retryAfter;
         var stored = snapshot with { Cache = new GitHubCacheMeta(now, expires, true, 0, error) };
         cache[key] = new CacheEntry(stored, now, expires, Negative: true);
+    }
+
+    private TimeSpan RetryDelay(Exception ex)
+    {
+        if (ex is GitHubReadException { RetryAfter: TimeSpan retry } && retry > TimeSpan.Zero)
+            return retry;
+        return options.GitHubNegativeCacheTtl;
     }
 
     private GateSlot RentGate(string key)

@@ -45,7 +45,7 @@ public sealed class FleetHeartbeatStore(
         var now = clock.GetUtcNow().UtcDateTime;
 
         await using var db = await factory.CreateDbContextAsync(ct);
-        var row = await db.FleetPcHeartbeats.FindAsync([name], ct);
+        var row = await FindCanonicalAsync(db, name, ct);
         if (row is null)
         {
             row = new FleetPcHeartbeat { MachineName = name };
@@ -71,9 +71,34 @@ public sealed class FleetHeartbeatStore(
     public async Task<IReadOnlyList<FleetPcHeartbeat>> ListAsync(CancellationToken ct)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
-        return await db.FleetPcHeartbeats.AsNoTracking()
-            .OrderBy(h => h.MachineName)
+        var rows = await db.FleetPcHeartbeats.AsNoTracking().ToListAsync(ct);
+        return rows
+            .GroupBy(h => h.MachineName, StringComparer.OrdinalIgnoreCase)
+            .Select(group => group.OrderByDescending(h => h.ReceivedAt).ThenBy(h => h.MachineName, StringComparer.Ordinal).First())
+            .OrderBy(h => h.MachineName, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+    }
+
+    private static async Task<FleetPcHeartbeat?> FindCanonicalAsync(AppDbContext db, string name, CancellationToken ct)
+    {
+        var key = name.ToLowerInvariant();
+        var matches = await db.FleetPcHeartbeats
+            .Where(h => h.MachineName.ToLower() == key)
             .ToListAsync(ct);
+        if (matches.Count == 0)
+            return null;
+
+        var keep = matches
+            .OrderByDescending(h => h.ReceivedAt)
+            .ThenBy(h => h.MachineName, StringComparer.Ordinal)
+            .First();
+        foreach (var extra in matches)
+        {
+            if (!ReferenceEquals(extra, keep))
+                db.FleetPcHeartbeats.Remove(extra);
+        }
+
+        return keep;
     }
 
     public bool IsFresh(FleetPcHeartbeat heartbeat, DateTimeOffset now) =>

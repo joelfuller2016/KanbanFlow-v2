@@ -55,7 +55,8 @@ public sealed class WorkerLeaseService(
             if (previousStatus is WorkStatus.Todo or WorkStatus.Backlog)
                 await tasks.ChangeStatusAsync(taskId, WorkStatus.InProgress, trimmed, ct);
 
-            await PersistLeaseAsync(taskId, trimmed, now, logLines, resetBlocked: false, ct);
+            var expectedClaimedAt = await ReadClaimedAtAsync(taskId, trimmed, ct);
+            await PersistLeaseAsync(taskId, trimmed, expectedClaimedAt, now, logLines, resetBlocked: false, ct);
             return await ReadAsync(taskId, ct);
         }
         catch
@@ -230,16 +231,38 @@ public sealed class WorkerLeaseService(
         return true;
     }
 
-    private async Task PersistLeaseAsync(int taskId, string actor, DateTime now, IReadOnlyList<string>? logLines, bool resetBlocked, CancellationToken ct)
+    private async Task<DateTime?> ReadClaimedAtAsync(int taskId, string actor, CancellationToken ct)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
-        var task = await db.Tasks.FirstAsync(t => t.Id == taskId, ct);
+        var task = await db.Tasks.AsNoTracking().FirstOrDefaultAsync(t => t.Id == taskId, ct)
+            ?? throw new TaskNotFoundException(taskId);
+        if (!ClaimPolicy.IsSameActor(task.ClaimedBy, actor))
+            throw new TaskClaimConflictException(taskId, task.ClaimedBy ?? "", task.ClaimedAt);
+        return task.ClaimedAt;
+    }
+
+    private async Task PersistLeaseAsync(
+        int taskId, string actor, DateTime? expectedClaimedAt, DateTime now, IReadOnlyList<string>? logLines, bool resetBlocked, CancellationToken ct)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        // Re-check the holder inside a write transaction. ClaimAsync and this lease write
+        // are separate saves, so another actor can take the card in between.
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        var task = await db.Tasks.FirstOrDefaultAsync(t => t.Id == taskId, ct)
+            ?? throw new TaskNotFoundException(taskId);
+        if (!ClaimPolicy.IsSameActor(task.ClaimedBy, actor) || task.ClaimedAt != expectedClaimedAt)
+        {
+            await tx.RollbackAsync(ct);
+            throw new TaskClaimConflictException(taskId, task.ClaimedBy ?? "", task.ClaimedAt);
+        }
+
         task.LeaseExpiresAt = now + options.LeaseTtl;
         task.ClaimedAt = now;
         if (resetBlocked) task.WorkerBlocked = false;
         var log = LastLines(logLines);
         if (log != null) task.LastWorkerLog = log;
         await db.SaveChangesWithAuditAsync(actor, ct);
+        await tx.CommitAsync(ct);
     }
 
     private async Task RenewLeaseAsync(int taskId, string actor, DateTime now, IReadOnlyList<string>? logLines, CancellationToken ct)
@@ -290,6 +313,9 @@ public sealed class WorkerLeaseService(
             await using var db = await factory.CreateDbContextAsync(ct);
             var task = await db.Tasks.FirstOrDefaultAsync(t => t.Id == taskId, ct);
             if (task is null) return;
+            // A later holder must keep their claim and lease if PersistLeaseAsync refused ours.
+            if (!ClaimPolicy.IsSameActor(task.ClaimedBy, actor))
+                return;
             if (task.Status != previousStatus)
                 task.Status = previousStatus;
             task.LeaseExpiresAt = null;
