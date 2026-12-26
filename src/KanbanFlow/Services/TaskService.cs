@@ -62,6 +62,7 @@ public sealed partial class TaskService(
         task.Assignee,
         task.ClaimedBy,
         task.ClaimedAt,
+        task.LeaseExpiresAt,
         task.SortOrder,
         task.CompletionOrder,
         task.StoryPoints,
@@ -75,6 +76,15 @@ public sealed partial class TaskService(
         dt.Kind == DateTimeKind.Unspecified
             ? DateTime.SpecifyKind(dt, DateTimeKind.Utc)
             : dt.ToUniversalTime();
+
+    // A worker lease is only meaningful while the card is InProgress. Leaving that
+    // status (Review, Done, Todo, …) must drop LeaseExpiresAt so stall recovery
+    // cannot treat finished work as a missed heartbeat.
+    private static void ClearWorkerLeaseWhenLeavingInProgress(TaskItem task, WorkStatus oldStatus)
+    {
+        if (oldStatus == WorkStatus.InProgress && task.Status != WorkStatus.InProgress)
+            task.LeaseExpiresAt = null;
+    }
 
     /// <summary>
     /// Definition-of-Done gate. Returns the unmet acceptance criteria when the caller supplied a
@@ -367,6 +377,7 @@ public sealed partial class TaskService(
             task.CompletedAt = DateTime.UtcNow;
         else if (newStatus != WorkStatus.Done)
             task.CompletedAt = null;
+        ClearWorkerLeaseWhenLeavingInProgress(task, oldStatus);
 
         db.TaskComments.Add(new TaskComment
         {
@@ -484,6 +495,7 @@ public sealed partial class TaskService(
         {
             task.Status = newStatus;
             task.CompletedAt = newStatus == WorkStatus.Done ? now : null;
+            ClearWorkerLeaseWhenLeavingInProgress(task, oldStatus);
         }
 
         if (orderChanged)
@@ -552,6 +564,7 @@ public sealed partial class TaskService(
         task.Status = newStatus;
         task.UpdatedAt = DateTime.UtcNow;
         task.CompletedAt = newStatus == WorkStatus.Done ? DateTime.UtcNow : null;
+        ClearWorkerLeaseWhenLeavingInProgress(task, oldStatus);
 
         foreach (var subtask in task.Subtasks)
         {
@@ -1799,6 +1812,7 @@ public sealed partial class TaskService(
                 task.CompletedAt = null;
             else if (dto.CompletedAt.HasValue)
                 task.CompletedAt = NormalizeCompletedAt(dto.CompletedAt.Value);
+            ClearWorkerLeaseWhenLeavingInProgress(task, oldStatus);
             changedFields.Add("Status");
             statusChanged = true;
         }
@@ -2507,6 +2521,7 @@ public sealed partial class TaskService(
             {
                 task.ClaimedAt = now;
                 task.Assignee = targetSameActorAssignee;
+                task.LeaseExpiresAt = null;
                 if (renewedFromStale)
                 {
                     // Recovering an already-expired claim IS worth a timeline row: it explains why the
@@ -2584,6 +2599,7 @@ public sealed partial class TaskService(
         task.ClaimedAt = now;
         task.UpdatedAt = now;
         task.Assignee = targetAssignee;
+        task.LeaseExpiresAt = null;
 
         // A steal is audited as its OWN event type, not a plain TaskClaimed. Someone reading the
         // timeline needs to see that a claim was taken from a named holder, and how old it was —

@@ -765,6 +765,138 @@ public sealed class FleetWorkerTests
     }
 
     [Fact]
+    public async Task OrdinaryClaimRenewalAuditsClearingAnExistingWorkerLease()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-26T01:00:00Z"));
+        var tasks = new TaskService(factory, clock: () => clock.GetUtcNow().UtcDateTime);
+        var leases = new WorkerLeaseService(factory, tasks, new FleetWorkerOptions(), clock);
+        var taskId = await SeedTodoAsync(factory);
+
+        var acquired = await leases.AcquireAsync(taskId, "pc-worker", ["leased"], default);
+        Assert.NotNull(acquired.LeaseExpiresAt);
+
+        var renewed = await tasks.ClaimAsync(taskId, "pc-worker");
+        Assert.Null(renewed.LeaseExpiresAt);
+
+        await using var db = factory.CreateDbContext();
+        var heartbeat = await db.ActivityEvents
+            .Where(e => e.EntityId == taskId && e.EventType == "TaskClaimHeartbeat")
+            .OrderByDescending(e => e.Id)
+            .FirstAsync();
+        using var before = JsonDocument.Parse(heartbeat.BeforeJson!);
+        using var after = JsonDocument.Parse(heartbeat.AfterJson!);
+        Assert.Equal(acquired.LeaseExpiresAt, before.RootElement.GetProperty("leaseExpiresAt").GetDateTime());
+        Assert.Equal(JsonValueKind.Null, after.RootElement.GetProperty("leaseExpiresAt").ValueKind);
+    }
+
+    [Fact]
+    public async Task CancelledAcquireRollsBackTheCommittedClaim()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-26T01:00:00Z"));
+        var tasks = new TaskService(factory, clock: () => clock.GetUtcNow().UtcDateTime);
+        var taskId = await SeedTodoAsync(factory);
+
+        using var cts = new CancellationTokenSource();
+        var proxy = DispatchProxy.Create<ITaskService, ReleaseThenClaimProxy>();
+        var interceptor = (ReleaseThenClaimProxy)(object)proxy;
+        interceptor.Inner = tasks;
+        interceptor.AfterClaim = () =>
+        {
+            cts.Cancel();
+            return Task.CompletedTask;
+        };
+        var racing = new WorkerLeaseService(factory, proxy, new FleetWorkerOptions(), clock);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => racing.AcquireAsync(taskId, "pc-worker", ["leased"], cts.Token));
+
+        await using var db = factory.CreateDbContext();
+        var task = await db.Tasks.SingleAsync(t => t.Id == taskId);
+        Assert.Null(task.ClaimedBy);
+        Assert.Null(task.ClaimedAt);
+        Assert.Null(task.LeaseExpiresAt);
+        Assert.Equal(WorkStatus.Todo, task.Status);
+    }
+
+    [Fact]
+    public async Task LeavingInProgressClearsTheWorkerLeaseSoFinishedWorkIsNotAStall()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-26T01:00:00Z"));
+        var tasks = new TaskService(factory, clock: () => clock.GetUtcNow().UtcDateTime);
+        var leases = new WorkerLeaseService(factory, tasks, new FleetWorkerOptions { MaxStallRetries = 2 }, clock);
+        var reviewId = await SeedTodoAsync(factory);
+        var doneId = await SeedTodoAsync(factory);
+
+        await leases.AcquireAsync(reviewId, "pc-worker", ["review"], default);
+        await leases.AcquireAsync(doneId, "pc-worker", ["done"], default);
+        await tasks.ChangeStatusAsync(reviewId, WorkStatus.Review, "pc-worker");
+        await tasks.ChangeStatusAsync(doneId, WorkStatus.Done, "pc-worker");
+
+        await using (var db = factory.CreateDbContext())
+        {
+            var review = await db.Tasks.SingleAsync(t => t.Id == reviewId);
+            var done = await db.Tasks.SingleAsync(t => t.Id == doneId);
+            Assert.Equal(WorkStatus.Review, review.Status);
+            Assert.Equal(WorkStatus.Done, done.Status);
+            Assert.Equal("pc-worker", review.ClaimedBy);
+            Assert.Equal("pc-worker", done.ClaimedBy);
+            Assert.Null(review.LeaseExpiresAt);
+            Assert.Null(done.LeaseExpiresAt);
+        }
+
+        clock.Advance(TimeSpan.FromMinutes(11));
+        Assert.Equal(0, await leases.SweepExpiredAsync(default));
+        await using (var db = factory.CreateDbContext())
+        {
+            var review = await db.Tasks.Include(t => t.Comments).SingleAsync(t => t.Id == reviewId);
+            var done = await db.Tasks.Include(t => t.Comments).SingleAsync(t => t.Id == doneId);
+            Assert.Equal(WorkStatus.Review, review.Status);
+            Assert.Equal(WorkStatus.Done, done.Status);
+            Assert.Equal(0, review.StallRetryCount);
+            Assert.Equal(0, done.StallRetryCount);
+            Assert.False(review.WorkerBlocked);
+            Assert.False(done.WorkerBlocked);
+            Assert.DoesNotContain(review.Comments, c => c.Type == CommentType.Blocked);
+            Assert.DoesNotContain(done.Comments, c => c.Type == CommentType.Blocked);
+        }
+    }
+
+    [Fact]
+    public async Task ExpiredLeaseOnANonInProgressCardClearsExpiryWithoutCountingAStall()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-26T01:00:00Z"));
+        var tasks = new TaskService(factory, clock: () => clock.GetUtcNow().UtcDateTime);
+        var leases = new WorkerLeaseService(factory, tasks, new FleetWorkerOptions { MaxStallRetries = 2 }, clock);
+        var taskId = await SeedTodoAsync(factory);
+
+        await leases.AcquireAsync(taskId, "pc-worker", ["leased"], default);
+        await using (var db = factory.CreateDbContext())
+        {
+            var leftover = await db.Tasks.SingleAsync(t => t.Id == taskId);
+            leftover.Status = WorkStatus.Review;
+            leftover.StallRetryCount = 2;
+            await db.SaveChangesAsync();
+        }
+
+        clock.Advance(TimeSpan.FromMinutes(11));
+        Assert.Equal(1, await leases.SweepExpiredAsync(default));
+        await using (var db = factory.CreateDbContext())
+        {
+            var task = await db.Tasks.Include(t => t.Comments).SingleAsync(t => t.Id == taskId);
+            Assert.Equal(WorkStatus.Review, task.Status);
+            Assert.Equal("pc-worker", task.ClaimedBy);
+            Assert.Null(task.LeaseExpiresAt);
+            Assert.Equal(2, task.StallRetryCount);
+            Assert.False(task.WorkerBlocked);
+            Assert.DoesNotContain(task.Comments, c => c.Type == CommentType.Blocked);
+        }
+    }
+
+    [Fact]
     public async Task ExpiredLeaseRecoveryLeavesANewerClaimAndInProgressCardAlone()
     {
         using var factory = new SqliteFileTestFactory();

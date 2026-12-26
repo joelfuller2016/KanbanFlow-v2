@@ -62,7 +62,8 @@ public sealed class WorkerLeaseService(
         catch
         {
             if (claimed)
-                await RollbackAcquireAsync(taskId, trimmed, previousStatus, previousClaimedBy, previousAssignee, ct);
+                // Compensation must still run when the request token is already cancelled.
+                await RollbackAcquireAsync(taskId, trimmed, previousStatus, previousClaimedBy, previousAssignee, CancellationToken.None);
             throw;
         }
     }
@@ -193,6 +194,17 @@ public sealed class WorkerLeaseService(
         {
             await tx.RollbackAsync(ct);
             return false;
+        }
+
+        // Finished or otherwise non-InProgress work is not a stall. Drop the leftover
+        // expiry so the sweeper stops selecting the card, and leave the claim alone.
+        if (task.Status != WorkStatus.InProgress)
+        {
+            task.LeaseExpiresAt = null;
+            task.UpdatedAt = now;
+            await db.SaveChangesWithAuditAsync("lease-sweeper", ct);
+            await tx.CommitAsync(ct);
+            return true;
         }
 
         task.StallRetryCount = retries;
