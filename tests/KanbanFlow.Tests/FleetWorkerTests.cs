@@ -1095,6 +1095,34 @@ public sealed class FleetWorkerTests
         Assert.Equal(WorkStatus.Todo, task.Status);
     }
 
+    [Theory]
+    [InlineData(WorkStatus.Review)]
+    [InlineData(WorkStatus.Done)]
+    public async Task AcquireDoesNotReopenACardMovedAfterTheClaim(WorkStatus movedTo)
+    {
+        using var factory = new SqliteFileTestFactory();
+        var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-26T01:00:00Z"));
+        var tasks = new TaskService(factory, clock: () => clock.GetUtcNow().UtcDateTime);
+        var taskId = await SeedTodoAsync(factory);
+
+        var proxy = DispatchProxy.Create<ITaskService, ReleaseThenClaimProxy>();
+        var interceptor = (ReleaseThenClaimProxy)(object)proxy;
+        interceptor.Inner = tasks;
+        interceptor.AfterClaim = () => tasks.ChangeStatusAsync(taskId, movedTo, "operator");
+        var racing = new WorkerLeaseService(factory, proxy, new FleetWorkerOptions(), clock);
+
+        var error = await Assert.ThrowsAsync<ValidationException>(
+            () => racing.AcquireAsync(taskId, "pc-worker", ["leased"], default));
+        Assert.Contains("Ready or Todo", error.Message);
+
+        await using var db = factory.CreateDbContext();
+        var task = await db.Tasks.SingleAsync(t => t.Id == taskId);
+        Assert.Equal(movedTo, task.Status);
+        Assert.Null(task.ClaimedBy);
+        Assert.Null(task.ClaimedAt);
+        Assert.Null(task.LeaseExpiresAt);
+    }
+
     [Fact]
     public async Task LateAcquireFailureDoesNotUndoANewerLeaseByTheSameActor()
     {

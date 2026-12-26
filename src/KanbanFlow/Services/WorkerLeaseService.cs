@@ -57,11 +57,9 @@ public sealed class WorkerLeaseService(
             var claimedTask = await tasks.ClaimAsync(taskId, trimmed, ct, assignToActor: true);
             claimed = true;
             expectedClaimedAt = claimedTask.ClaimedAt;
-            if (previousStatus is WorkStatus.Todo or WorkStatus.Backlog)
-                await tasks.ChangeStatusAsync(taskId, WorkStatus.InProgress, trimmed, ct);
-
-            expectedClaimedAt = await ReadClaimedAtAsync(taskId, trimmed, ct);
-            await PersistLeaseAsync(taskId, trimmed, expectedClaimedAt, now, logLines, resetBlocked: false, ct);
+            // Start and lease persistence share one write transaction so a card moved to
+            // Review, Done, or blocked after the claim cannot be reopened or leased.
+            await StartAndPersistLeaseAsync(taskId, trimmed, expectedClaimedAt, now, logLines, ct);
             return await ReadAsync(taskId, ct);
         }
         catch
@@ -248,22 +246,12 @@ public sealed class WorkerLeaseService(
         return true;
     }
 
-    private async Task<DateTime?> ReadClaimedAtAsync(int taskId, string actor, CancellationToken ct)
+    private async Task StartAndPersistLeaseAsync(
+        int taskId, string actor, DateTime? expectedClaimedAt, DateTime now, IReadOnlyList<string>? logLines, CancellationToken ct)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
-        var task = await db.Tasks.AsNoTracking().FirstOrDefaultAsync(t => t.Id == taskId, ct)
-            ?? throw new TaskNotFoundException(taskId);
-        if (!ClaimPolicy.IsSameActor(task.ClaimedBy, actor))
-            throw new TaskClaimConflictException(taskId, task.ClaimedBy ?? "", task.ClaimedAt);
-        return task.ClaimedAt;
-    }
-
-    private async Task PersistLeaseAsync(
-        int taskId, string actor, DateTime? expectedClaimedAt, DateTime now, IReadOnlyList<string>? logLines, bool resetBlocked, CancellationToken ct)
-    {
-        await using var db = await factory.CreateDbContextAsync(ct);
-        // Re-check the holder inside a write transaction. ClaimAsync and this lease write
-        // are separate saves, so another actor can take the card in between.
+        // Re-check the holder and status inside a write transaction. ClaimAsync and this
+        // start/lease write are separate saves, so an operator can move the card in between.
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         var task = await db.Tasks.FirstOrDefaultAsync(t => t.Id == taskId, ct)
             ?? throw new TaskNotFoundException(taskId);
@@ -273,9 +261,33 @@ public sealed class WorkerLeaseService(
             throw new TaskClaimConflictException(taskId, task.ClaimedBy ?? "", task.ClaimedAt);
         }
 
+        if (task.WorkerBlocked)
+        {
+            await tx.RollbackAsync(ct);
+            throw new ValidationException($"Task {taskId} is blocked after repeated stalls.");
+        }
+
+        if (task.Status is not (WorkStatus.Todo or WorkStatus.Backlog or WorkStatus.InProgress))
+        {
+            await tx.RollbackAsync(ct);
+            throw new ValidationException("Only Ready or Todo cards can be leased.");
+        }
+
+        if (task.Status is WorkStatus.Todo or WorkStatus.Backlog)
+            await TaskService.ChangeStatusInContextAsync(db, taskId, WorkStatus.InProgress, actor, ct);
+
+        task = await db.Tasks.FirstAsync(t => t.Id == taskId, ct);
+        if (task.Status != WorkStatus.InProgress
+            || task.WorkerBlocked
+            || !ClaimPolicy.IsSameActor(task.ClaimedBy, actor)
+            || task.ClaimedAt != expectedClaimedAt)
+        {
+            await tx.RollbackAsync(ct);
+            throw new ValidationException("Only Ready or Todo cards can be leased.");
+        }
+
         task.LeaseExpiresAt = now + options.LeaseTtl;
         task.ClaimedAt = now;
-        if (resetBlocked) task.WorkerBlocked = false;
         var log = LastLines(logLines);
         if (log != null) task.LastWorkerLog = log;
         await db.SaveChangesWithAuditAsync(actor, ct);
@@ -355,7 +367,10 @@ public sealed class WorkerLeaseService(
                 await tx.RollbackAsync(ct);
                 return;
             }
-            if (task.Status != previousStatus)
+            // Undo only the start transition this acquire performed. If an operator already
+            // moved the card to Review, Done, or another status, leave that status in place.
+            if (previousStatus is WorkStatus.Todo or WorkStatus.Backlog
+                && task.Status == WorkStatus.InProgress)
                 task.Status = previousStatus;
             if (string.IsNullOrWhiteSpace(previousClaimedBy))
             {

@@ -441,7 +441,7 @@ Azure VM discovery runs every 60 seconds with `az vm list -d --subscription <id>
 
 | Route | Body | Result |
 |---|---|---|
-| `POST /api/tasks/{id}/lease` | `{ "actor", "logLines"? }` or `{ "machineId", "laneId", "provider"?, "ttlSeconds"? }` | Actor body claims a `Backlog`/`Todo`/`InProgress` card, moves Ready/Todo to `InProgress`, sets `leaseExpiresAt` 10 minutes ahead. Lane body acquires the Fleet coordination lease. |
+| `POST /api/tasks/{id}/lease` | `{ "actor", "logLines"? }` or `{ "machineId", "laneId", "provider"?, "ttlSeconds"? }` | Actor body claims a `Backlog`/`Todo`/`InProgress` card, moves Ready/Todo to `InProgress`, sets `leaseExpiresAt` 10 minutes ahead. The start transition and lease write re-check status in one transaction, so a card moved to Review or Done after the claim is not reopened or leased. Lane body acquires the Fleet coordination lease. |
 | `POST /api/tasks/{id}/lease/heartbeat` | `{ "actor", "logLines"? }` or `{ "machineId", "laneId", "provider"?, "ttlSeconds"?, "rateLimited"? }` | Actor body renews `ClaimedAt` and `leaseExpiresAt` together for 10 minutes; expected every 30 seconds. Lane body renews or, with `rateLimited: true`, releases the Fleet coordination lease. |
 | `POST /api/tasks/{id}/lease/failure` | `{ "actor", "logLines"? }` | Stores the last 30 log lines even if the lease already expired |
 | `POST /api/tasks/{id}/lease/release` | `{ "actor" }` | Releases the claim and clears `leaseExpiresAt` |
