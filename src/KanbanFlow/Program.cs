@@ -47,6 +47,9 @@ builder.Services.AddSingleton(new WorkflowOptions
 builder.Services.AddScoped<WorkspaceService>();
 builder.Services.AddScoped<StationStore>();
 builder.Services.AddScoped<FleetAssignmentStore>();
+builder.Services.AddScoped<FleetProjectMemoryStore>();
+builder.Services.AddScoped<FleetHandoffStore>();
+builder.Services.AddScoped<FleetLeaseStore>();
 builder.Services.AddScoped<FleetLiveService>();
 builder.Services.AddScoped<IWorkspaceService>(sp => sp.GetRequiredService<WorkspaceService>());
 
@@ -277,6 +280,7 @@ using (var scope = app.Services.CreateScope())
     SchemaPatcher.EnsureTaskSystemMapColumns(db);
     SchemaPatcher.EnsureCardTypeColumns(db);
     SchemaPatcher.EnsureReadinessSchema(db);
+    SchemaPatcher.EnsureFleetCoordinationTables(db);
     IdeaWorkspaceSchema.EnsureTables(db);
     MailSchema.EnsureTables(db);
     MailDirectorySchema.EnsureTables(db);

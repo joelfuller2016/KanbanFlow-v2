@@ -1,5 +1,6 @@
 using KanbanFlow.Data;
 using KanbanFlow.Services;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 
 namespace KanbanFlow;
@@ -17,16 +18,22 @@ public sealed record FleetMachineAssignmentWriteRequest(
 public sealed record FleetMachineAssignmentsPutRequest(
     IReadOnlyList<FleetMachineAssignmentWriteRequest>? Assignments);
 
+public sealed record FleetMemoryWriteRequest(
+    string? Title, string? Content, string? Author, string? AgentName, string? Provider, string? Tags, int? SupersedesId);
+
+public sealed record FleetHandoffWriteRequest(
+    string? MachineId, string? AgentName, string? Provider, string? Summary, string? NextStep,
+    string? Branch, string? PrUrl, string? IssueUrl, string? Status);
+
+public sealed record FleetLeaseWriteRequest(
+    string? MachineId, string? LaneId, string? Provider, int? TtlSeconds, bool RateLimited = false);
+
 public static class FleetEndpoints
 {
     public static WebApplication MapFleetEndpoints(this WebApplication app)
     {
-        app.MapGet("/api/fleet/live", async (
-            IDbContextFactory<AppDbContext> factory, CancellationToken ct) =>
-        {
-            var live = new FleetLiveService(factory, new FleetAssignmentStore(factory));
-            return Results.Ok(await live.GetAsync(ct));
-        });
+        app.MapGet("/api/fleet/live", async ([FromServices] FleetLiveService live, CancellationToken ct) =>
+            Results.Ok(await live.GetAsync(ct)));
 
         app.MapGet("/api/fleet/assignments", async (
             int? projectId, string? machineId, IDbContextFactory<AppDbContext> factory, CancellationToken ct) =>
@@ -124,8 +131,120 @@ public static class FleetEndpoints
             catch (ValidationException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
         });
 
+        app.MapGet("/api/projects/{projectId:int}/memory", async (
+            int projectId, bool? includeSuperseded, [FromServices] FleetProjectMemoryStore memory, CancellationToken ct) =>
+        {
+            try { return Results.Ok(new { notes = await memory.ListAsync(projectId, includeSuperseded == true, ct) }); }
+            catch (ValidationException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
+        });
+
+        app.MapPost("/api/projects/{projectId:int}/memory", async (
+            int projectId, FleetMemoryWriteRequest request, [FromServices] FleetProjectMemoryStore memory, CancellationToken ct) =>
+        {
+            try
+            {
+                var saved = await memory.CreateAsync(projectId, new(
+                    request.Title ?? "", request.Content ?? "", request.Author, request.AgentName,
+                    request.Provider, request.Tags, request.SupersedesId), ct);
+                return Results.Created($"/api/projects/{projectId}/memory/{saved.Id}", saved);
+            }
+            catch (KeyNotFoundException ex) { return Results.NotFound(new { message = ex.Message }); }
+            catch (ValidationException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
+        });
+
+        app.MapDelete("/api/projects/{projectId:int}/memory/{noteId:int}", async (
+            int projectId, int noteId, string? actor, [FromServices] FleetProjectMemoryStore memory, CancellationToken ct) =>
+        {
+            try
+            {
+                await memory.DeleteAsync(projectId, noteId, actor, ct);
+                return Results.NoContent();
+            }
+            catch (KeyNotFoundException ex) { return Results.NotFound(new { message = ex.Message }); }
+            catch (ValidationException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
+        });
+
+        app.MapGet("/api/tasks/{taskId:int}/handoffs", async (
+            int taskId, [FromServices] FleetHandoffStore handoffs, CancellationToken ct) =>
+        {
+            try { return Results.Ok(new { handoffs = await handoffs.ListAsync(taskId, ct) }); }
+            catch (TaskNotFoundException ex) { return Results.NotFound(new { message = ex.Message }); }
+        });
+
+        app.MapPost("/api/tasks/{taskId:int}/handoffs", async (
+            int taskId, FleetHandoffWriteRequest request, [FromServices] FleetHandoffStore handoffs, CancellationToken ct) =>
+        {
+            try
+            {
+                var saved = await handoffs.CreateAsync(taskId, new(
+                    request.MachineId, request.AgentName ?? "", request.Provider, request.Summary ?? "",
+                    request.NextStep, request.Branch, request.PrUrl, request.IssueUrl, request.Status), ct);
+                return Results.Created($"/api/tasks/{taskId}/handoffs/{saved.Id}", saved);
+            }
+            catch (TaskNotFoundException ex) { return Results.NotFound(new { message = ex.Message }); }
+            catch (ValidationException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
+        });
+
+        app.MapGet("/api/tasks/{taskId:int}/lease", async (
+            int taskId, [FromServices] FleetLeaseStore leases, CancellationToken ct) =>
+        {
+            try
+            {
+                var lease = await leases.GetAsync(taskId, ct);
+                return lease == null
+                    ? Results.NotFound(new { message = $"Task {taskId} has no active lease." })
+                    : Results.Ok(lease);
+            }
+            catch (TaskNotFoundException ex) { return Results.NotFound(new { message = ex.Message }); }
+        });
+
+        app.MapPost("/api/tasks/{taskId:int}/lease", async (
+            int taskId, FleetLeaseWriteRequest request, [FromServices] FleetLeaseStore leases, CancellationToken ct) =>
+        {
+            try
+            {
+                var saved = await leases.AcquireAsync(taskId, ToLease(request), ct);
+                return Results.Ok(saved);
+            }
+            catch (TaskNotFoundException ex) { return Results.NotFound(new { message = ex.Message }); }
+            catch (FleetLeaseConflictException ex) { return Conflict(ex); }
+            catch (ValidationException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
+        });
+
+        app.MapPost("/api/tasks/{taskId:int}/lease/heartbeat", async (
+            int taskId, FleetLeaseWriteRequest request, [FromServices] FleetLeaseStore leases, CancellationToken ct) =>
+        {
+            try { return Results.Ok(await leases.HeartbeatAsync(taskId, ToLease(request), ct)); }
+            catch (TaskNotFoundException ex) { return Results.NotFound(new { message = ex.Message }); }
+            catch (FleetLeaseConflictException ex) { return Conflict(ex); }
+            catch (ValidationException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
+        });
+
+        app.MapDelete("/api/tasks/{taskId:int}/lease", async (
+            int taskId, string? machineId, string? laneId, [FromServices] FleetLeaseStore leases, CancellationToken ct) =>
+        {
+            try
+            {
+                await leases.ReleaseAsync(taskId, new(machineId ?? "", laneId ?? ""), ct);
+                return Results.NoContent();
+            }
+            catch (TaskNotFoundException ex) { return Results.NotFound(new { message = ex.Message }); }
+            catch (FleetLeaseConflictException ex) { return Conflict(ex); }
+            catch (ValidationException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
+        });
+
         return app;
     }
+
+    private static IResult Conflict(FleetLeaseConflictException ex) =>
+        Results.Conflict(new
+        {
+            message = ex.Message,
+            holder = ex.Holder
+        });
+
+    private static FleetLeaseWrite ToLease(FleetLeaseWriteRequest request) =>
+        new(request.MachineId ?? "", request.LaneId ?? "", request.Provider, request.TtlSeconds, request.RateLimited);
 
     private static FleetAssignmentWrite ToWrite(FleetAssignmentWriteRequest request, bool requireMachine = true)
     {

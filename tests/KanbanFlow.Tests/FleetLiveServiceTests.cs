@@ -87,7 +87,7 @@ public sealed class FleetLiveServiceTests
         var store = new FleetAssignmentStore(db);
         await store.UpsertAsync(new("pc:Birch", 51, 2, 3));
         await store.UpsertAsync(new("pc:Birch", 73, 1, 1, ["Codex"]));
-        var live = new FleetLiveService(db, store);
+        var live = new FleetLiveService(db, store, new FleetLeaseStore(db, TimeProvider.System));
         var snapshot = await live.GetAsync(new FleetInventory(DateTimeOffset.UtcNow, true,
             [new TeamMachine("Birch", true) { Lanes = [new("codex-1", "idle")] }]));
         var birch = Assert.Single(snapshot.Machines);
@@ -111,7 +111,7 @@ public sealed class FleetLiveServiceTests
         await store.RegisterMachinesAsync([("pc:Birch", "Birch", observed)]);
         await store.UpsertAsync(new("pc:Birch", 51, 1));
 
-        var live = new FleetLiveService(db, store);
+        var live = new FleetLiveService(db, store, new FleetLeaseStore(db, TimeProvider.System));
         var snapshot = await live.GetAsync(new FleetInventory(DateTimeOffset.UtcNow, true,
             [new TeamMachine("Birch", null)]));
         var birch = Assert.Single(snapshot.Machines);
