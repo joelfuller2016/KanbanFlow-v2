@@ -67,6 +67,22 @@ public sealed class FleetAssignmentEndpointTests
                 new { machineId = "pc:Birch", projectId = 99, maxLanes = 1 });
             Assert.Equal(HttpStatusCode.UnprocessableEntity, invalidProject.StatusCode);
 
+            var emptyProviders = await client.PostAsJsonAsync("/api/fleet/assignments",
+                new { machineId = "pc:Cedar", projectId = 51, maxLanes = 1, providers = Array.Empty<string>() });
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, emptyProviders.StatusCode);
+
+            var partialBulk = await client.PutAsJsonAsync("/api/fleet/assignments", new
+            {
+                assignments = new object[]
+                {
+                    new { machineId = "pc:Cedar", projectId = 51, maxLanes = 1, providers = new[] { "Claude" }, enabled = true },
+                    new { machineId = "pc:Cedar", projectId = 99, maxLanes = 1 }
+                }
+            });
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, partialBulk.StatusCode);
+            var afterPartial = await client.GetFromJsonAsync<JsonElement>("/api/fleet/assignments?machineId=pc:Cedar");
+            Assert.Equal(0, afterPartial.GetProperty("assignments").GetArrayLength());
+
             var negative = await client.PostAsJsonAsync("/api/fleet/assignments",
                 new { machineId = "pc:Cedar", projectId = 51, maxLanes = -1 });
             Assert.Equal(HttpStatusCode.UnprocessableEntity, negative.StatusCode);

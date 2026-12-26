@@ -55,9 +55,7 @@ public static class FleetEndpoints
                 var writes = (request.Assignments ?? []).Select(row => ToWrite(row)).ToArray();
                 if (request.Replace)
                     return Results.Ok(new { assignments = await store.ReplaceAllAsync(writes, ct) });
-                var saved = new List<FleetAssignment>();
-                foreach (var write in writes) saved.Add(await store.UpsertAsync(write, ct));
-                return Results.Ok(new { assignments = saved });
+                return Results.Ok(new { assignments = await store.UpsertManyAsync(writes, ct) });
             }
             catch (ValidationException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
         });

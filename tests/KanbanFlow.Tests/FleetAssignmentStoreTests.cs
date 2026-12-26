@@ -124,4 +124,70 @@ public sealed class FleetAssignmentStoreTests
         var plan = await stations.ReadAsync(51);
         Assert.Equal(2, plan.Configs["pc:Birch"].ManualSlots);
     }
+
+    [Fact]
+    public async Task EmptyProviderListIsRejectedAndOmittedProvidersDefaultToBoth()
+    {
+        using var db = new SqliteTestFactory();
+        SeedProjects(db, 51);
+        var store = new FleetAssignmentStore(db);
+
+        var omitted = await store.UpsertAsync(new("pc:Birch", 51, 1));
+        Assert.Equal(["Claude", "Codex"], omitted.Providers);
+        await Assert.ThrowsAsync<ValidationException>(() =>
+            store.UpsertAsync(new("pc:Birch", 51, 1, 0, [])));
+        Assert.Equal(["Claude", "Codex"], (await store.GetAsync(omitted.Id))!.Providers);
+    }
+
+    [Fact]
+    public async Task BulkUpsertRollsBackWhenALaterRowIsInvalid()
+    {
+        using var db = new SqliteTestFactory();
+        SeedProjects(db, 51, 73);
+        var store = new FleetAssignmentStore(db);
+
+        await Assert.ThrowsAsync<ValidationException>(() => store.UpsertManyAsync(
+        [
+            new("pc:Birch", 51, 2),
+            new("pc:Birch", 99, 1)
+        ]));
+        Assert.Empty(await store.ListAsync());
+    }
+
+    [Fact]
+    public async Task AssignmentMutationsWriteActivityEventsInTheSameStore()
+    {
+        using var db = new SqliteTestFactory();
+        SeedProjects(db, 51);
+        var store = new FleetAssignmentStore(db);
+
+        var created = await store.UpsertAsync(new("pc:Birch", 51, 2, 4, ["Claude"], true));
+        await store.UpdateAsync(created.Id, new("pc:Birch", 51, 3, 4, ["Claude"], true));
+        await store.DeleteAsync(created.Id);
+
+        using var context = db.CreateDbContext();
+        var events = context.ActivityEvents.OrderBy(e => e.Id).Select(e => e.EventType).ToArray();
+        Assert.Equal(["FleetAssignmentCreated", "FleetAssignmentUpdated", "FleetAssignmentDeleted"], events);
+        Assert.All(context.ActivityEvents, e => Assert.Equal(51, e.ProjectId));
+    }
+
+    [Fact]
+    public async Task AssignmentWritesAndStaleInventoryDoNotInventHeartbeats()
+    {
+        using var db = new SqliteTestFactory();
+        SeedProjects(db, 51);
+        var store = new FleetAssignmentStore(db);
+        var observed = DateTimeOffset.Parse("2026-12-25T12:00:00Z");
+
+        await store.UpsertAsync(new("pc:Cedar", 51, 1));
+        Assert.Null(Assert.Single(await store.ListMachinesAsync()).LastSeenAt);
+
+        await store.RegisterMachinesAsync([("pc:Birch", "Birch", observed)]);
+        await store.UpsertAsync(new("pc:Birch", 51, 2));
+        await store.RegisterMachinesAsync([("pc:Birch", "Birch", (DateTimeOffset?)null)]);
+
+        var birch = Assert.Single(await store.ListMachinesAsync(), m => m.MachineId == "pc:Birch");
+        Assert.Equal(observed, birch.LastSeenAt);
+        Assert.Null(Assert.Single(await store.ListMachinesAsync(), m => m.MachineId == "pc:Cedar").LastSeenAt);
+    }
 }

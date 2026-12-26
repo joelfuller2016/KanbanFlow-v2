@@ -96,4 +96,26 @@ public sealed class FleetLiveServiceTests
         Assert.Single(birch.ActiveClaims);
         Assert.Equal(51, birch.ActiveClaims[0].ProjectId);
     }
+
+    [Fact]
+    public async Task StaleInventoryKeepsTheLastRealObservationAsHeartbeat()
+    {
+        using var db = new SqliteTestFactory();
+        using (var context = db.CreateDbContext())
+        {
+            context.Projects.Add(new Project { Id = 51, Name = "Roadmap" });
+            context.SaveChanges();
+        }
+        var store = new FleetAssignmentStore(db);
+        var observed = DateTimeOffset.Parse("2026-12-25T12:00:00Z");
+        await store.RegisterMachinesAsync([("pc:Birch", "Birch", observed)]);
+        await store.UpsertAsync(new("pc:Birch", 51, 1));
+
+        var live = new FleetLiveService(db, store, new FleetLeaseStore(db, TimeProvider.System));
+        var snapshot = await live.GetAsync(new FleetInventory(DateTimeOffset.UtcNow, true,
+            [new TeamMachine("Birch", null)]));
+        var birch = Assert.Single(snapshot.Machines);
+        Assert.Equal(observed, birch.HeartbeatAt);
+        Assert.Equal(observed, Assert.Single(await store.ListMachinesAsync()).LastSeenAt);
+    }
 }

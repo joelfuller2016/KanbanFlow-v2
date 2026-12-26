@@ -128,12 +128,13 @@
             live = await Live.GetAsync();
             if (Team?.Snapshot.Machines.Count > 0)
             {
-                await Assignments.RegisterMachinesAsync(Team.Snapshot.Machines.Select(m => (m.Key, m.Name)));
+                await Assignments.RegisterMachinesAsync(Team.Snapshot.Machines.Select(m => (m.Key, m.Name, m.SampleAt)));
                 live = await Live.GetAsync();
             }
             await using var db = await DbFactory.CreateDbContextAsync();
             projects = await db.Projects.AsNoTracking().OrderBy(p => p.Name).ToListAsync();
             drafts.Clear();
+            editing = null;
         }
         catch (Exception ex)
         {
@@ -184,11 +185,15 @@
         error = null;
         try
         {
-            var writes = drafts[machineId].Where(pair => pair.Value.Selected).Select(pair =>
+            if (!drafts.TryGetValue(machineId, out var machineDrafts))
+                throw new InvalidOperationException("Open Assign projects again before saving.");
+            var writes = machineDrafts.Where(pair => pair.Value.Selected).Select(pair =>
             {
                 var providers = new List<string>();
                 if (pair.Value.Claude) providers.Add("Claude");
                 if (pair.Value.Codex) providers.Add("Codex");
+                if (providers.Count == 0)
+                    throw new ValidationException("Choose at least one provider.");
                 return new FleetAssignmentWrite(machineId, pair.Key, pair.Value.MaxLanes, pair.Value.Priority,
                     providers, pair.Value.Enabled);
             }).ToArray();
