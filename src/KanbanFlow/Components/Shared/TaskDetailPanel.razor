@@ -5,6 +5,7 @@
 @inject IDbContextFactory<AppDbContext> DbFactory
 @inject IJSRuntime JS
 @inject ITaskService TaskSvc
+@inject WorkerLeaseService WorkerLeases
 @inject SystemMapLoader MapLoader
 @inject IConfiguration Configuration
 @implements IAsyncDisposable
@@ -508,6 +509,16 @@
                                                 data-testid="task-detail-release-button"
                                                 @onclick="ReleaseFromPanelAsync">
                                             Release
+                                        </button>
+                                    }
+                                    @if (Task.WorkerBlocked)
+                                    {
+                                        <button type="button"
+                                                class="btn btn-sm btn-outline-warning"
+                                                disabled="@claimActionBusy"
+                                                data-testid="task-detail-unblock-worker-button"
+                                                @onclick="UnblockWorkerAsync">
+                                            Clear worker block
                                         </button>
                                     }
                                 </div>
@@ -2956,6 +2967,34 @@
         }
     }
 
+    private async Task UnblockWorkerAsync()
+    {
+        if (Task is null || !Task.WorkerBlocked) return;
+
+        claimActionBusy = true;
+        claimError = null;
+        try
+        {
+            var actor = string.IsNullOrWhiteSpace(workerInput) ? "User" : workerInput.Trim();
+            var state = await WorkerLeases.UnblockAsync(Task.Id, actor, CancellationToken.None);
+            Task.WorkerBlocked = state.WorkerBlocked;
+            Task.StallRetryCount = state.StallRetryCount;
+            await OnTaskUpdated.InvokeAsync();
+        }
+        catch (ValidationException ex)
+        {
+            claimError = ex.Message;
+        }
+        catch (TaskNotFoundException)
+        {
+            await OnTaskUpdated.InvokeAsync();
+        }
+        finally
+        {
+            claimActionBusy = false;
+        }
+    }
+
     private async Task ReleaseFromPanelAsync()
     {
         if (Task is null || string.IsNullOrWhiteSpace(Task.ClaimedBy)) return;
@@ -4960,8 +4999,8 @@
         .ThenBy(d => d.DependsOnTaskItemId)
         .ToList() ?? [];
 
-    private bool HasIncompleteBlockers => Task?.Dependencies
-        .Any(d => d.DependsOnTaskItem?.Status != WorkStatus.Done) == true;
+    private bool HasIncompleteBlockers => Task?.WorkerBlocked == true
+        || Task?.Dependencies.Any(d => d.DependsOnTaskItem?.Status != WorkStatus.Done) == true;
 
     private int IncompleteBlockerCount => Task?.Dependencies
         .Count(d => d.DependsOnTaskItem?.Status != WorkStatus.Done) ?? 0;

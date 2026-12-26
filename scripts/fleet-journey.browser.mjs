@@ -205,6 +205,13 @@ export async function verifyFleetJourney(browser, baseUrl, { screenshots = false
       await view(id, "fleet");
       console.log("PASS", size, "Fleet controls and reload");
     }
+    await page.goto(origin + "/project/" + id + "?view=fleet&fleetLayout=compact");
+    await view(id, "fleet");
+    await by("fleet-machine-table").waitFor();
+    assert.equal(await page.locator('[data-testid^="fleet-step-"]').count(), 0, "compact Fleet still shows the guided steps");
+    await by("fleet-guided-toggle").click();
+    await by("fleet-step-1").waitFor();
+    console.log("PASS compact Fleet stays behind fleetLayout=compact");
     assert.deepEqual(errors, []);
   } catch (error) {
     await shot("failure").catch(() => {});
@@ -236,7 +243,7 @@ async function run() {
         cwd, windowsHide: true, stdio: ["ignore", "pipe", "inherit"],
         env: { ...process.env, KANBANFLOW_DB_PATH: db, ASPNETCORE_ENVIRONMENT: "Development",
           DOTNET_ENVIRONMENT: "Development", Workflow__ProjectsRoot: scratch, Sync__BackgroundEnabled: "false",
-          Mail__BackgroundEnabled: "false", Mail__AiReadingEnabled: "false", "Logging__LogLevel__Microsoft.Hosting.Lifetime": "Information" },
+          Mail__BackgroundEnabled: "false", Mail__AiReadingEnabled: "false", Azure__VmDiscoveryEnabled: "false", "Logging__LogLevel__Microsoft.Hosting.Lifetime": "Information" },
       });
       url = await new Promise((accept, reject) => {
         const timer = setTimeout(() => reject(new Error("KanbanFlow fixture startup timed out")), 90000);

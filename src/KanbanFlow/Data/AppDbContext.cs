@@ -66,6 +66,7 @@ public class AppDbContext : DbContext
     public DbSet<ProjectTie> ProjectTies => Set<ProjectTie>();
     public DbSet<ProjectFileLocation> ProjectFileLocations => Set<ProjectFileLocation>();
     public DbSet<ProjectFile> ProjectFiles => Set<ProjectFile>();
+    public DbSet<FleetPcHeartbeat> FleetPcHeartbeats => Set<FleetPcHeartbeat>();
     public DbSet<FleetProjectMemoryNote> FleetProjectMemoryNotes => Set<FleetProjectMemoryNote>();
     public DbSet<FleetTaskHandoff> FleetTaskHandoffs => Set<FleetTaskHandoff>();
     public DbSet<FleetTaskLease> FleetTaskLeases => Set<FleetTaskLease>();
@@ -131,6 +132,19 @@ public class AppDbContext : DbContext
             e.HasMany(t => t.ExternalLinks).WithOne(l => l.Task).HasForeignKey(l => l.TaskId).OnDelete(DeleteBehavior.Cascade);
             e.HasMany(t => t.Attachments).WithOne(a => a.TaskItem).HasForeignKey(a => a.TaskItemId).OnDelete(DeleteBehavior.Cascade);
             e.HasMany(t => t.DocumentLinks).WithOne(l => l.TaskItem).HasForeignKey(l => l.TaskItemId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(t => t.StallRetryCount).HasDefaultValue(0).ValueGeneratedNever();
+            e.Property(t => t.WorkerBlocked).HasDefaultValue(false).ValueGeneratedNever();
+            e.Property(t => t.LastWorkerLog);
+        });
+
+        modelBuilder.Entity<FleetPcHeartbeat>(e =>
+        {
+            e.ToTable("FleetPcHeartbeats");
+            e.HasKey(h => h.MachineName);
+            e.Property(h => h.MachineName).HasMaxLength(64);
+            e.Property(h => h.WorktreeBranch).HasMaxLength(200);
+            e.Property(h => h.Actor).HasMaxLength(200);
+            e.Property(h => h.EngineStatus).HasMaxLength(80);
         });
 
         modelBuilder.Entity<AcceptanceCriterion>(e =>

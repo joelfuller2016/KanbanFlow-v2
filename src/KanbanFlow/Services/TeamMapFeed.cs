@@ -22,6 +22,11 @@ public sealed record TeamMachine(string Name, bool? Reachable)
     public DateTimeOffset? SampleAt { get; init; }
     public IReadOnlyList<FleetLane> Lanes { get; init; } = [];
     public IReadOnlyList<FleetLane> Scheduled { get; init; } = [];
+    public double? CpuPercent { get; init; }
+    public int? CurrentCardId { get; init; }
+    public string? WorktreeBranch { get; init; }
+    public bool FromHeartbeat { get; init; }
+    public bool RateLimited { get; init; }
 }
 public sealed record TeamEvent(
     string Id, int? TaskId, DateTimeOffset At, string Kind, string Stage, string? State = null,
@@ -52,6 +57,8 @@ public sealed record TeamSnapshot(
     public bool PartialBoard { get; init; }
     public DateTimeOffset? ManualCheckAt { get; init; }
     public bool VmReadFailed { get; init; }
+    public string? VmWarning { get; init; }
+    public IReadOnlyList<string> Attention { get; init; } = [];
     // Retain only event identifiers for the brief time they could still pulse.
     internal IReadOnlyDictionary<string, DateTimeOffset>? RecentlySeen { get; init; }
 

@@ -1,5 +1,6 @@
 using KanbanFlow.Services.IdeaWorkspaces;
 using KanbanFlow.Components.Workspaces;
+using Microsoft.AspNetCore.WebUtilities;
 
 namespace KanbanFlow.Components.Pages;
 
@@ -17,8 +18,27 @@ public partial class IdeaGallery : IDisposable
 
     protected override Task OnAfterRenderAsync(bool firstRender)
     {
-        if (firstRender) { interactiveReady = true; StateHasChanged(); }
+        if (firstRender)
+        {
+            interactiveReady = true;
+            ApplyStartQuery();
+            StateHasChanged();
+        }
         return Task.CompletedTask;
+    }
+
+    private void ApplyStartQuery()
+    {
+        if (string.Equals(Start, "idea", StringComparison.OrdinalIgnoreCase))
+        {
+            showCreate = true;
+            return;
+        }
+
+        var query = Navigation.ToAbsoluteUri(Navigation.Uri).Query;
+        if (QueryHelpers.ParseQuery(query).TryGetValue("start", out var start)
+            && string.Equals(start.ToString(), "idea", StringComparison.OrdinalIgnoreCase))
+            showCreate = true;
     }
 
     private async Task Reload()

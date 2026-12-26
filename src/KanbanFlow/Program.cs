@@ -94,6 +94,18 @@ builder.Services.AddScoped<IExternalTrackerClient, GitHubTrackerClient>();
 builder.Services.AddScoped<IProjectSyncService, ProjectSyncService>();
 builder.Services.AddHostedService<ProjectSyncHostedService>();
 
+var fleetWorkerOptions = FleetWorkerOptions.FromConfiguration(builder.Configuration, Environment.GetEnvironmentVariable);
+builder.Services.AddSingleton(fleetWorkerOptions);
+builder.Services.AddSingleton<FleetHeartbeatStore>();
+builder.Services.AddSingleton<AzureVmDiscovery>();
+builder.Services.AddSingleton<FleetLiveComposer>();
+builder.Services.AddSingleton<IGitHubReadClient, GitHubHttpReadClient>();
+builder.Services.AddSingleton<IGitHubRepoAllowlist, GitHubRepoAllowlist>();
+builder.Services.AddSingleton<GitHubReadCache>();
+builder.Services.AddScoped<WorkerLeaseService>();
+builder.Services.AddHostedService<AzureVmDiscoveryHostedService>();
+builder.Services.AddHostedService<WorkerLeaseSweeperHostedService>();
+
 // Mail (KF-37, KF-43): accounts bound to projects, read-only Gmail, Microsoft 365 and IMAP sync,
 // .eml/.mbox import, one record per email. Originals and attachments live in a mail folder beside
 // the task attachments. Account sign-ins and IMAP passwords are protected with a dedicated Data
@@ -282,6 +294,7 @@ using (var scope = app.Services.CreateScope())
     SchemaPatcher.EnsureTaskSystemMapColumns(db);
     SchemaPatcher.EnsureCardTypeColumns(db);
     SchemaPatcher.EnsureReadinessSchema(db);
+    FleetWorkerSchema.EnsureSchema(db);
     SchemaPatcher.EnsureFleetCoordinationTables(db);
     SchemaPatcher.EnsureFleetPhase3Schema(db);
     IdeaWorkspaceSchema.EnsureTables(db);
@@ -321,6 +334,7 @@ app.MapGet("/openapi.json", (HttpContext ctx) =>
 });
 
 app.MapApiEndpoints();
+app.MapFleetWorkerEndpoints(mapWorkerLeaseAcquireAndHeartbeat: false);
 app.MapFileViewerEndpoints();
 app.MapOrganizationEndpoints();
 app.MapIdeaWorkspaceEndpoints();

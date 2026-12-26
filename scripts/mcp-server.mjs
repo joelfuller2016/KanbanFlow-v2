@@ -508,6 +508,18 @@ const tools = [
     }
   },
   {
+    name: "unblock_worker_card",
+    description: "Clear a workerBlocked stall flag so an operator can lease or start the card again. Resets stallRetryCount and writes an audited note.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        taskId: { type: "integer", description: "Task id to unblock." },
+        actor: { type: "string", description: "Operator clearing the block." }
+      },
+      required: ["taskId", "actor"]
+    }
+  },
+  {
     name: "update_task_status",
     description: "Move a task to a different Kanban status. Moving into InProgress from any other status under Enforce/EnforceWithApproval ReadinessPolicy refuses unready tasks (HTTP 422), and moving to Done refuses unmet acceptance criteria (HTTP 422); pass overrideReason to record an audited bypass.",
     inputSchema: {
@@ -2149,6 +2161,11 @@ async function callTool(toolName, args) {
         method: "POST",
         // Actor is optional and defaults to "mcp-agent", mirroring the native tool (#168).
         body: { actor: optionalNonEmptyString(args, "actor") ?? "mcp-agent" }
+      });
+    case "unblock_worker_card":
+      return restJson(`/api/tasks/${requiredInt(args, "taskId")}/lease/unblock`, {
+        method: "POST",
+        body: { actor: requiredString(args, "actor") }
       });
     case "update_task_status":
       assertEnum(args, "status", ["Backlog", "Todo", "InProgress", "Review", "Done"]);

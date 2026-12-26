@@ -1432,6 +1432,28 @@ public static class KanbanMcpTools
         }
     }
 
+    [McpServerTool(Name = "unblock_worker_card")]
+    [Description("Clear a workerBlocked stall flag so an operator can lease or start the card again. Resets stallRetryCount and writes an audited note. Does not change claim ownership.")]
+    public static async Task<WorkerLeaseState> UnblockWorkerCard(
+        WorkerLeaseService leases,
+        [Description("The task id to unblock.")] int taskId,
+        [Description("Operator clearing the block (required, non-empty).")] string actor,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            return await leases.UnblockAsync(taskId, actor, cancellationToken);
+        }
+        catch (TaskNotFoundException)
+        {
+            throw new McpException($"Task {taskId} not found.");
+        }
+        catch (ValidationException ex)
+        {
+            throw new McpException(ex.Message);
+        }
+    }
+
     // ── Acceptance-criteria tools (#438) — the tools the Definition-of-Done gate needs ──
     // #428 gated Done on unmet acceptance criteria across all four transition paths. Until this
     // block existed the native server had NO acceptance-criteria tools at all, so an agent on

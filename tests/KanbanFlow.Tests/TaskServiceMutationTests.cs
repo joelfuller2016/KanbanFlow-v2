@@ -357,6 +357,9 @@ public sealed class TaskServiceMutationTests
         Assert.Equal("alice", heartbeat.Actor);
         using var heartbeatBefore = System.Text.Json.JsonDocument.Parse(heartbeat.BeforeJson!);
         Assert.Equal(firstClaimedAt, heartbeatBefore.RootElement.GetProperty("claimedAt").GetDateTime());
+        Assert.Equal(JsonValueKind.Null, heartbeatBefore.RootElement.GetProperty("leaseExpiresAt").ValueKind);
+        using var heartbeatAfter = System.Text.Json.JsonDocument.Parse(heartbeat.AfterJson!);
+        Assert.Equal(JsonValueKind.Null, heartbeatAfter.RootElement.GetProperty("leaseExpiresAt").ValueKind);
     }
 
     [Fact]

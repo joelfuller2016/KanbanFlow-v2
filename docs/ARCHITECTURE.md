@@ -268,8 +268,9 @@ actual native and stdio `tools/list`, without calling a data-writing tool.
 |---|---|
 | Task Readiness & Plan Approval (`KF-34`) | `PATCH /api/tasks/{id}/impact` (`expectedSha256`), `PATCH /api/tasks/{id}/plan` (`expectedSha256`), `POST /api/tasks/{id}/plan/approve` (`ApprovePlanAsync`), `readiness` evaluation on `/api/tasks/{id}/context`, `/api/tasks`, & `/api/projects/{id}/next-tasks` (`?ready=&estimated=&planApproved=`), `ReadinessPolicy` on `/api/projects` & `PUT /api/projects/{id}`, `PlanReference` on `/api/tasks/{id}/acceptance-criteria` & `/api/acceptance-criteria/{id}`, HTTP `422` refusal with `readiness` payload on `GateStartTransitionAsync`. See [Task Readiness](TASK-READINESS.md). |
 | Fleet Query, Assignment & Claims | `/api/tasks` (`GET` cross-project/per-project filterable query with `?q=`, `assignee`, `claimedBy`, `worker`, `status`, `priority`, `projectId`, `featureId`, `blocked`, `ready`, `estimated`, `planApproved`, `unassigned`/`claimed`/`activeWork`, external refs), `/api/tasks/active-work`, `/api/projects/{id}/active-work`, `/api/tasks/{id}/assignee` (`PATCH`, optional `claim`, `startWork`, `overrideReason`), `/api/tasks/{id}/claim` (`assignToActor`). |
+| PC heartbeats, Azure VMs, GitHub read cache & worker leases | `POST /api/fleet/heartbeat`, `GET /api/fleet/heartbeats?projectId=`, `GET /api/github/{owner}/{repo}/reads\|pulls\|checks\|path-locks`, `POST /api/tasks/{id}/lease`, `/lease/heartbeat`, `/lease/failure`, `/lease/release`, `/lease/unblock`. See [Fleet worker contracts](#fleet-worker-contracts). |
 | Fleet registry & live status | `GET /api/fleet/live` (machines, heartbeat/online status, lanes, claims, provider flags, project assignments, active card leases), `GET/PUT /api/fleet/assignments`, `POST /api/fleet/assignments`, `GET/PUT/DELETE /api/fleet/assignments/{id}`, `GET/PUT /api/fleet/machines/{machineId}/assignments`. A machine may serve one or many projects with `maxLanes`, `priority`, `providers` (`Claude`/`Codex`) and `enabled`. Omitted providers default to both; an empty provider list is rejected. Bulk assignment writes commit in one transaction and each mutation writes an ActivityEvent. Heartbeats come from inventory observation timestamps, not assignment edits. Existing Project 51 station configs backfill into this registry. |
-| Fleet shared memory, handoffs & leases | `GET/POST /api/projects/{projectId}/memory`, `DELETE /api/projects/{projectId}/memory/{noteId}`; `GET/POST /api/tasks/{taskId}/handoffs` (GitHub PR/issue URLs auto-link onto the card); `GET/POST/DELETE /api/tasks/{taskId}/lease`, `POST /api/tasks/{taskId}/lease/heartbeat`. Matching MCP tools: `list_project_memory`, `create_project_memory`, `delete_project_memory`, `list_task_handoffs`, `create_task_handoff`, `get_task_lease`, `acquire_task_lease`, `heartbeat_task_lease`, `release_task_lease`. A fresh lease held by another lane returns HTTP 409; missed heartbeats expire the lease; `rateLimited: true` on heartbeat releases it immediately. |
+| Fleet shared memory, handoffs & leases | `GET/POST /api/projects/{projectId}/memory`, `DELETE /api/projects/{projectId}/memory/{noteId}`; `GET/POST /api/tasks/{taskId}/handoffs` (GitHub PR/issue URLs auto-link onto the card); `GET/POST/DELETE /api/tasks/{taskId}/lease`, `POST /api/tasks/{taskId}/lease/heartbeat`. Matching MCP tools: `list_project_memory`, `create_project_memory`, `delete_project_memory`, `list_task_handoffs`, `create_task_handoff`, `get_task_lease`, `acquire_task_lease`, `heartbeat_task_lease`, `release_task_lease`. A fresh lease held by another lane returns HTTP 409; missed heartbeats expire the lease; `rateLimited: true` on heartbeat releases it immediately. `POST /lease` and `POST /lease/heartbeat` also accept the worker-lease body `{ "actor", "logLines"? }` from the Fleet worker contracts. |
 | Fleet CLI capabilities, squad routing & card activity | `POST /api/fleet/heartbeat` and `POST /api/fleet/machines/{machineId}/heartbeat` persist detected CLIs (`claude`, `codex`, `agy`) with version/status/available; omitted capability fields leave the last report unchanged. Assignments accept optional `roles` and `preferredCli`. Cards accept `assignedRole`, `requiredCapabilities` and `preferredCli` (null/`any`/empty keep existing cards claimable). `GET /api/fleet/assignments?role=&capability=` filters the registry. `GET /api/tasks/{taskId}/fleet-routing` returns eligibility; `GET /api/tasks/{taskId}/fleet-activity` returns active/past leases, handoffs, verifier comments and linked memory notes in one query bundle. Lease acquire refuses a machine that reported missing required CLIs or a mismatched squad role. |
 | Projects, Organizations & Schedule | `/api/projects` (`GET` `?organizationId=` / `?company=`, `POST` with `organizationId` / `organizationName` / `company`, `repository*`, `systemMap*`, `readinessPolicy`, `cardTypes`), `/api/projects/{id}` (`PUT`, also `clearOrganization`), `/api/organizations` (`GET` with each organization's projects, `POST`), `/api/organizations/{id}` (`GET`/`PUT`; `DELETE` refused while it has projects), `/api/projects/{id}/velocity` (`GET`/`PATCH`), `/api/projects/{id}/time-off` (`GET`/`POST`/`DELETE`). |
 | Task-as-Folder, Links & Subtasks | `/api/tasks/{id}/child-tasks`, `/api/tasks/{id}/move-in-folder` (`PATCH` 3-zone DnD / reparent), `/api/projects/{id}/promote-subtasks`, `/api/tasks/{id}/promote-subtasks`, `/api/tasks/{id}/attachments`, `/api/tasks/{id}/links` (`POST` http/https web link), `/api/attachments/{id}` (`GET` / `DELETE`, redirects on links), `/api/tasks/{id}/documents`, `/api/tasks/{id}/folder` (inherited ancestor tree). |
@@ -323,6 +324,14 @@ a project belongs to the organization.
 | `/api/tasks/{id}/feature` | `PATCH` — reassign to another feature |
 | `/api/tasks/{id}/claim` | `POST` |
 | `/api/tasks/{id}/release` | `POST` |
+| `/api/tasks/{id}/lease` | `POST` — acquire a 10-minute worker lease |
+| `/api/tasks/{id}/lease/heartbeat` | `POST` — renew the worker lease |
+| `/api/tasks/{id}/lease/failure` | `POST` — store the last 30 worker log lines |
+| `/api/tasks/{id}/lease/release` | `POST` — release the worker lease |
+| `/api/tasks/{id}/lease/unblock` | `POST` — clear `workerBlocked` and reset `stallRetryCount` |
+| `/api/fleet/heartbeat` | `POST` — PC worker telemetry |
+| `/api/fleet/heartbeats` | `GET` — composed Fleet machines |
+| `/api/github/{owner}/{repo}/reads` | `GET` — 60s cached open PRs, checks and path locks |
 | `/api/tasks/{id}/activity` | `GET` |
 | `/api/tasks/{id}/subtasks` | `GET` · `POST` |
 | `/api/tasks/{id}/acceptance-criteria` | `GET` · `POST` |
@@ -396,6 +405,51 @@ truncation are reported rather than silently presented as complete.
 | `/api/admin/llm-ping` | `GET` — LLM connectivity self-test |
 | `/api/admin/embed-ping` | `GET` — embedding connectivity self-test |
 | `/api/admin/memory/reindex` | `POST` |
+
+### Fleet worker contracts
+
+PC workers talk to KanbanFlow instead of the Fleet daemon on port 8787 and instead of GitHub directly. Tokens and Azure credentials are never accepted in these payloads, logged, or returned.
+
+**`POST /api/fleet/heartbeat`** — expected every 15–30 seconds. The same route also accepts the Phase 3 capability body `{ "machineId", "displayName"?, "capabilities"?, "roles"?, "preferredCli"? }`. A body with `machineName` records PC worker metrics; a body with `machineId` records CLI capabilities.
+
+```json
+{
+  "machineName": "GamingPC",
+  "cpuPercent": 41.5,
+  "freeRamGiB": 18.2,
+  "freeDiskGiB": 120,
+  "claudeProcesses": 1,
+  "codexProcesses": 0,
+  "worktreeBranch": "cursor/work",
+  "cardId": 1839,
+  "actor": "GamingPC-worker",
+  "rateLimited": false,
+  "engineStatus": "ok",
+  "logLines": ["optional last worker lines"]
+}
+```
+
+`machineName` is required (1–64 letters, digits, `.`, `_`, `-`). Machine names are stored case-insensitively, so `GamingPC` and `gamingpc` update the same PC. If older case-variant rows already exist, Fleet keeps the newest `receivedAt`. A heartbeat newer than 90 seconds marks the PC online on `/project/{id}?view=fleet`. Heartbeats older than 90 seconds are ignored for live metrics so they cannot overwrite newer inventory or keep an offline PC counted as busy. When `cardId` and `actor` are present, the same request also tries to renew that card's worker lease; telemetry still lands if the lease is missing or held elsewhere. Response is the stored row plus `receivedAt` and optional `lease`.
+
+**`GET /api/fleet/heartbeats?projectId=`** returns composed machines from Fleet inventory, PC heartbeats and Azure VM discovery, plus `attention`, `vmWarning` and `vmReadFailed`. `/project/{id}?view=fleet` opens the guided five-step Fleet UI. The compact machine table is opt-in with `fleetLayout=compact` or `Fleet:CompactDashboard=true` until human usability approval is recorded.
+
+Azure VM discovery runs every 60 seconds with `az vm list -d --subscription <id> -o json`. On Windows the host launches that command through `cmd.exe /d /s /c` because `az.cmd` cannot start with `UseShellExecute=false`. Shipped `appsettings.json` leaves `Azure:SubscriptionId` empty. The subscription comes from a non-empty `Azure:SubscriptionId`, then `AZURE_SUBSCRIPTION_ID`, then `0f9f9e58-df30-420b-b802-3bc0493508ac`. Disable with `Azure:VmDiscoveryEnabled=false` or `KANBANFLOW_AZURE_DISCOVERY=off`. CLI or auth failure becomes a Fleet warning, sets `vmReadFailed`, and does not take the page down. Cached VMs stay visible while the warning is shown.
+
+**GitHub read cache** (`GET /api/github/{owner}/{repo}/reads`, `/pulls`, `/checks?sha=`, `/path-locks`) refreshes at most every 60 seconds. Reads are limited to repositories listed in `GitHub:AllowedRepositories` / `KANBANFLOW_GITHUB_ALLOWED_REPOS`. Caller-editable project repository fields are not approval. Any other `{owner}/{repo}` returns **403** and does not call GitHub. Concurrent refreshes for the same repository share one in-flight fetch. At most two refreshes run at once across repositories, each refresh resolves the GitHub credential once, and each refresh stops at a request budget (default 400). Open pulls, check runs and pull files follow GitHub pagination until a short page, with a safety cap; hitting the cap or the request budget marks the snapshot incomplete. Each response includes `cache.cachedAt`, `cache.expiresAt`, `cache.stale`, `cache.ageSeconds` and `cache.error`. A failed or partial refresh returns the previous complete snapshot with `stale: true` and does not overwrite it. After a failed or incomplete refresh, that retained snapshot is served without calling GitHub again until a 60-second failure backoff expires, or `Retry-After` when GitHub rate-limits the request. Cache expiry and that backoff are measured from when the refresh finishes, so a slow fetch cannot store an already-expired snapshot or a cooldown that ends immediately. A rate-limit response on a check-run or files read stops the remaining component requests immediately and uses that same `Retry-After` delay. A non-rate-limit 401 or 403 stops the remaining component requests immediately. Other component errors stop the loop after three consecutive failures. File paths are kept in full, and pagination uses the raw GitHub page length so a skipped item cannot hide later pages. A GitHub 403 with `X-RateLimit-Remaining: 0`, `X-RateLimit-Reset`, or a rate-limit body is treated the same way even without `Retry-After`: the cache waits until the reset time, capped at one hour, or 60 seconds when GitHub sends no reset. A failure with no prior snapshot is negative-cached for the same backoff. Idle per-repository refresh gates are released after use. Error text never includes tokens. The server uses `GITHUB_TOKEN` or `gh auth token`.
+
+**Worker leases** are separate from the existing 24-hour human/agent claim TTL.
+
+| Route | Body | Result |
+|---|---|---|
+| `POST /api/tasks/{id}/lease` | `{ "actor", "logLines"? }` or `{ "machineId", "laneId", "provider"?, "ttlSeconds"? }` | Actor body claims a `Backlog`/`Todo`/`InProgress` card, moves Ready/Todo to `InProgress`, sets `leaseExpiresAt` 10 minutes ahead. The start transition and lease write re-check status in one transaction, so a card moved to Review or Done after the claim is not reopened or leased. Lane body acquires the Fleet coordination lease. |
+| `POST /api/tasks/{id}/lease/heartbeat` | `{ "actor", "logLines"? }` or `{ "machineId", "laneId", "provider"?, "ttlSeconds"?, "rateLimited"? }` | Actor body renews `ClaimedAt` and `leaseExpiresAt` together for 10 minutes; expected every 30 seconds. Lane body renews or, with `rateLimited: true`, releases the Fleet coordination lease. |
+| `POST /api/tasks/{id}/lease/failure` | `{ "actor", "logLines"? }` | Stores the last 30 log lines intact, even if the lease already expired |
+| `POST /api/tasks/{id}/lease/release` | `{ "actor" }` | Releases the claim and clears `leaseExpiresAt` |
+| `POST /api/tasks/{id}/lease/unblock` | `{ "actor" }` | Clears `workerBlocked` and resets `stallRetryCount` |
+
+A background sweeper runs every 15 seconds. Recovery re-reads the lease inside a write transaction and clears the claim only while the same expired lease and holder are still present. An expired lease clears the claim, increments `stallRetryCount`, and returns the card to `Todo` while retries are at most 2. After more than 2 recoveries it sets `workerBlocked: true`, leaves the card in `Todo`, and writes a `Blocked` comment with the retained worker log. Task activity snapshots and generic change audits record whether a worker log is present, its line count, and a SHA-256 digest, never the log body. `isBlocked` is true while `workerBlocked` is true, and those cards are excluded from `next-tasks` and MCP `get_next_tasks`. Operators clear the block with `/lease/unblock` or MCP `unblock_worker_card`. Ordinary claim and release clear `leaseExpiresAt` so the sweeper cannot reclaim a later 24-hour claim. Moving a leased card out of `InProgress` also clears `leaseExpiresAt`. If an expired lease is still present on a card that is no longer `InProgress`, recovery clears only that expiry and does not increment `stallRetryCount` or set `workerBlocked`. Lease acquisition checks Definition of Ready before committing a claim and rolls the claim back if a later step fails, including when the request is cancelled after the claim commits. If that acquire took over a stale claim, rollback restores the previous holder, claim timestamp and lease expiry while the new worker still holds the card. The lease write re-checks that the same holder and claim timestamp are still present, so a newer claim is left alone. Conflicts return HTTP 409; validation failures return 422.
+
+### Admin health payload
 
 `status` is `ok`, `degraded` or `error`, and the endpoint returns **HTTP 200 in all three** —
 a caller that cannot read the reason is worse off than one told nothing (#498). `db` carries

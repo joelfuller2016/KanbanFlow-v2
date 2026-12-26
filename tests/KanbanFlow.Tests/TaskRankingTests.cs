@@ -70,6 +70,23 @@ public sealed class TaskRankingTests
     }
 
     [Fact]
+    public void RankNextTasks_ExcludesWorkerBlockedCards()
+    {
+        var blocked = Task(1, TaskPriority.Critical);
+        blocked.WorkerBlocked = true;
+        var ready = Task(2, TaskPriority.Low);
+        var result = TaskRanking.RankNextTasks(
+            [blocked, ready],
+            StatusById((1, WorkStatus.Todo), (2, WorkStatus.Todo)),
+            NoDeps,
+            actor: null,
+            limit: 5);
+
+        Assert.Equal([2], result.Select(r => r.Task.Id));
+        Assert.All(result, r => Assert.False(r.IsBlocked));
+    }
+
+    [Fact]
     public void RankNextTasks_TreatsMissingDependencyTargetAsUnfinishedBlocker()
     {
         var open = new[] { Task(1) };

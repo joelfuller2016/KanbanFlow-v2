@@ -56,7 +56,10 @@
             {
                 if (poll++ % 2 == 0) await stations.RefreshAsync();
                 if (disposed || ct.IsCancellationRequested || source != polling) return;
-                var current = await TeamMapFeed.ReadAsync(projectId, ct);
+                var composer = Services.GetService<FleetLiveComposer>();
+                var current = composer is null
+                    ? await TeamMapFeed.ReadAsync(projectId, ct)
+                    : await composer.ComposeAsync(projectId, ct);
                 if (disposed || ct.IsCancellationRequested || source != polling) return;
                 var previous = state?.Snapshot;
                 state = TeamMapState.Next(previous, current);

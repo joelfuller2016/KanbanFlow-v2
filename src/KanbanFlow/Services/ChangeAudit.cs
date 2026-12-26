@@ -49,7 +49,7 @@ public static class ChangeAudit
                 if (state == EntityState.Modified)
                 {
                     foreach (var property in entry.Properties.Where(p => p.IsModified))
-                        after![Key(property.Metadata.Name)] = property.CurrentValue;
+                        WriteSnapshotValue(after!, property.Metadata.Name, property.CurrentValue);
                     if (!before!.Any(p => p.Key != "updatedAt" && !Equals(p.Value, after![p.Key])))
                     {
                         if (entry.Metadata.FindProperty("UpdatedAt") is not null)
@@ -162,8 +162,31 @@ public static class ChangeAudit
                  (entry.Property("FeatureId").IsModified && entry.Property("FeatureId").CurrentValue is null)));
     }
 
-    private static Dictionary<string, object?> Snapshot(PropertyValues values) =>
-        values.Properties.ToDictionary(p => Key(p.Name), p => values[p]);
+    private static Dictionary<string, object?> Snapshot(PropertyValues values)
+    {
+        var snapshot = new Dictionary<string, object?>();
+        foreach (var property in values.Properties)
+            WriteSnapshotValue(snapshot, property.Name, values[property]);
+        return snapshot;
+    }
+
+    private static void WriteSnapshotValue(Dictionary<string, object?> snapshot, string propertyName, object? value)
+    {
+        // The retained worker log stays on the task row. Generic audits must not copy
+        // that blob into BeforeJson/AfterJson, including when LastWorkerLog itself changes.
+        if (propertyName == nameof(TaskItem.LastWorkerLog))
+        {
+            var log = value as string;
+            snapshot["hasLastWorkerLog"] = !string.IsNullOrEmpty(log);
+            snapshot["lastWorkerLogLineCount"] = string.IsNullOrEmpty(log)
+                ? 0
+                : log.Count(c => c == '\n') + 1;
+            snapshot["lastWorkerLogSha256"] = TaskService.ComputeLastWorkerLogSha256(log);
+            return;
+        }
+
+        snapshot[Key(propertyName)] = value;
+    }
     private static string? Reconcile(string? snapshot, Dictionary<string, object?>? actual)
     {
         if (snapshot is null || actual is null) return snapshot;

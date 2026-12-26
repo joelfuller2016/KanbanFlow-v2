@@ -505,7 +505,7 @@ public sealed class TaskQueryService(
             IsClaimActive: isClaimActive,
             IsClaimStale: isClaimStale,
             ActiveWorker: activeWorker,
-            IsBlocked: openBlockers.Count > 0,
+            IsBlocked: task.WorkerBlocked || openBlockers.Count > 0,
             OpenBlockerCount: openBlockers.Count,
             DependsOnTaskIds: dependsOnIds,
             StoryPoints: task.StoryPoints,

@@ -1,7 +1,9 @@
+using System.Text.Json;
 using KanbanFlow.Data;
 using KanbanFlow.Services;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace KanbanFlow;
 
@@ -24,7 +26,7 @@ public sealed record FleetMemoryWriteRequest(
     string? Title, string? Content, string? Author, string? AgentName, string? Provider, string? Tags, int? SupersedesId,
     int? TaskId = null);
 
-public sealed record FleetHeartbeatRequest(
+public sealed record FleetCapabilityHeartbeatRequest(
     string? MachineId, string? DisplayName, IReadOnlyList<FleetCliCapabilityWrite>? Capabilities,
     IReadOnlyList<string>? Roles, string? PreferredCli);
 
@@ -54,16 +56,36 @@ public static class FleetEndpoints
         });
 
         app.MapPost("/api/fleet/heartbeat", async (
-            FleetHeartbeatRequest request, IDbContextFactory<AppDbContext> factory, CancellationToken ct) =>
+            JsonElement body, HttpContext http, IDbContextFactory<AppDbContext> factory, CancellationToken ct) =>
         {
             try
             {
-                var store = new FleetAssignmentStore(factory);
-                var saved = await store.HeartbeatAsync(new(
-                    request.MachineId ?? "", request.DisplayName, request.Capabilities, request.Roles, request.PreferredCli), ct);
-                return Results.Ok(saved);
+                // PC workers send machineName metrics; Fleet runners send machineId capabilities.
+                // One route keeps both contracts after the Phase 3 merge.
+                var hasMachineName = HasText(body, "machineName");
+                var hasMachineId = HasProperty(body, "machineId");
+                if (!hasMachineName && !hasMachineId)
+                    throw new ValidationException("machineName or machineId is required.");
+
+                object? worker = null;
+                object? machine = null;
+                if (hasMachineName)
+                    worker = await RecordPcHeartbeatAsync(body, http, ct);
+                if (hasMachineId)
+                {
+                    var request = body.Deserialize<FleetCapabilityHeartbeatRequest>(HeartbeatJson)
+                        ?? throw new ValidationException("Heartbeat body is required.");
+                    var store = new FleetAssignmentStore(factory);
+                    machine = await store.HeartbeatAsync(new(
+                        request.MachineId ?? "", request.DisplayName, request.Capabilities, request.Roles, request.PreferredCli), ct);
+                }
+
+                if (worker is not null && machine is null) return Results.Ok(worker);
+                if (machine is not null && worker is null) return Results.Ok(machine);
+                return Results.Ok(new { heartbeat = worker, machine });
             }
             catch (ValidationException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
+            catch (JsonException) { return Results.UnprocessableEntity(new { message = "Heartbeat body is not valid JSON." }); }
         });
 
         app.MapGet("/api/fleet/machines/{machineId}/capabilities", async (
@@ -81,7 +103,7 @@ public static class FleetEndpoints
         });
 
         app.MapPost("/api/fleet/machines/{machineId}/heartbeat", async (
-            string machineId, FleetHeartbeatRequest request, IDbContextFactory<AppDbContext> factory, CancellationToken ct) =>
+            string machineId, FleetCapabilityHeartbeatRequest request, IDbContextFactory<AppDbContext> factory, CancellationToken ct) =>
         {
             try
             {
@@ -263,26 +285,12 @@ public static class FleetEndpoints
         });
 
         app.MapPost("/api/tasks/{taskId:int}/lease", async (
-            int taskId, FleetLeaseWriteRequest request, [FromServices] FleetLeaseStore leases, CancellationToken ct) =>
-        {
-            try
-            {
-                var saved = await leases.AcquireAsync(taskId, ToLease(request), ct);
-                return Results.Ok(saved);
-            }
-            catch (TaskNotFoundException ex) { return Results.NotFound(new { message = ex.Message }); }
-            catch (FleetLeaseConflictException ex) { return Conflict(ex); }
-            catch (ValidationException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
-        });
+            int taskId, HttpRequest http, IServiceProvider services, CancellationToken ct) =>
+            await DispatchLeaseWriteAsync(taskId, http, services, heartbeat: false, ct));
 
         app.MapPost("/api/tasks/{taskId:int}/lease/heartbeat", async (
-            int taskId, FleetLeaseWriteRequest request, [FromServices] FleetLeaseStore leases, CancellationToken ct) =>
-        {
-            try { return Results.Ok(await leases.HeartbeatAsync(taskId, ToLease(request), ct)); }
-            catch (TaskNotFoundException ex) { return Results.NotFound(new { message = ex.Message }); }
-            catch (FleetLeaseConflictException ex) { return Conflict(ex); }
-            catch (ValidationException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
-        });
+            int taskId, HttpRequest http, IServiceProvider services, CancellationToken ct) =>
+            await DispatchLeaseWriteAsync(taskId, http, services, heartbeat: true, ct));
 
         app.MapDelete("/api/tasks/{taskId:int}/lease", async (
             int taskId, string? machineId, string? laneId, [FromServices] FleetLeaseStore leases, CancellationToken ct) =>
@@ -298,6 +306,157 @@ public static class FleetEndpoints
         });
 
         return app;
+    }
+
+    private static readonly JsonSerializerOptions LeaseJson = new(JsonSerializerDefaults.Web);
+
+    private static async Task<IResult> DispatchLeaseWriteAsync(
+        int taskId, HttpRequest http, IServiceProvider services, bool heartbeat, CancellationToken ct)
+    {
+        JsonDocument doc;
+        try
+        {
+            doc = await JsonDocument.ParseAsync(http.Body, cancellationToken: ct);
+        }
+        catch (JsonException)
+        {
+            return Results.UnprocessableEntity(new { message = "Lease body must be JSON." });
+        }
+
+        using (doc)
+        {
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+                return Results.UnprocessableEntity(new { message = "Lease body must be a JSON object." });
+
+            var hasFleet = HasText(root, "machineId") || HasText(root, "laneId");
+            var hasWorker = HasText(root, "actor");
+            if (hasFleet && hasWorker)
+            {
+                return Results.UnprocessableEntity(new
+                {
+                    message = "Send either a lane lease (machineId/laneId) or a worker lease (actor), not both."
+                });
+            }
+
+            if (hasFleet)
+            {
+                var request = root.Deserialize<FleetLeaseWriteRequest>(LeaseJson) ?? new(null, null, null, null);
+                var leases = services.GetRequiredService<FleetLeaseStore>();
+                try
+                {
+                    return heartbeat
+                        ? Results.Ok(await leases.HeartbeatAsync(taskId, ToLease(request), ct))
+                        : Results.Ok(await leases.AcquireAsync(taskId, ToLease(request), ct));
+                }
+                catch (TaskNotFoundException ex) { return Results.NotFound(new { message = ex.Message }); }
+                catch (FleetLeaseConflictException ex) { return Conflict(ex); }
+                catch (ValidationException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
+            }
+
+            if (hasWorker)
+            {
+                var worker = services.GetService<WorkerLeaseService>();
+                if (worker is null)
+                {
+                    return Results.UnprocessableEntity(new
+                    {
+                        message = "Worker leases require the Fleet worker services."
+                    });
+                }
+
+                var dto = root.Deserialize<FleetWorkerEndpoints.LeaseDto>(LeaseJson) ?? new(null, null);
+                try
+                {
+                    var state = heartbeat
+                        ? await worker.HeartbeatAsync(taskId, dto.Actor ?? "", dto.LogLines, ct)
+                        : await worker.AcquireAsync(taskId, dto.Actor ?? "", dto.LogLines, ct);
+                    return Results.Ok(state);
+                }
+                catch (TaskNotFoundException) { return Results.NotFound(new { message = $"Task {taskId} not found." }); }
+                catch (TaskClaimConflictException ex)
+                {
+                    return Results.Conflict(new { message = ex.Message, ex.ClaimedBy, ex.ClaimedAt });
+                }
+                catch (ValidationException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
+                catch (DefinitionOfReadyNotMetException ex)
+                {
+                    return Results.UnprocessableEntity(new { message = ex.Message });
+                }
+            }
+
+            return Results.UnprocessableEntity(new
+            {
+                message = "Lease requires machineId and laneId, or actor."
+            });
+        }
+    }
+
+    private static readonly JsonSerializerOptions HeartbeatJson = new(JsonSerializerDefaults.Web);
+
+    private static async Task<object> RecordPcHeartbeatAsync(JsonElement body, HttpContext http, CancellationToken ct)
+    {
+        var store = http.RequestServices.GetService<FleetHeartbeatStore>()
+            ?? throw new ValidationException("PC heartbeat store is not available.");
+        var dto = body.Deserialize<FleetHeartbeatRequest>(HeartbeatJson)
+            ?? throw new ValidationException("Heartbeat body is required.");
+        var row = await store.RecordAsync(dto, ct);
+        WorkerLeaseState? lease = null;
+        var leases = http.RequestServices.GetService<WorkerLeaseService>();
+        if (leases is not null && row.CardId is int cardId && !string.IsNullOrWhiteSpace(row.Actor ?? dto.Actor))
+        {
+            try
+            {
+                lease = await leases.HeartbeatAsync(cardId, row.Actor ?? dto.Actor!, dto.LogLines, ct);
+            }
+            catch (Exception ex) when (ex is TaskClaimConflictException or ValidationException or TaskNotFoundException)
+            {
+                // Machine telemetry still lands when the card lease is missing or held elsewhere.
+            }
+        }
+
+        return new
+        {
+            row.MachineName,
+            row.CpuPercent,
+            row.FreeRamGiB,
+            row.FreeDiskGiB,
+            row.ClaudeProcesses,
+            row.CodexProcesses,
+            row.WorktreeBranch,
+            row.CardId,
+            row.Actor,
+            row.RateLimited,
+            row.EngineStatus,
+            receivedAt = row.ReceivedAt,
+            lease
+        };
+    }
+
+    private static bool HasProperty(JsonElement root, string name)
+    {
+        if (root.ValueKind != JsonValueKind.Object) return false;
+        foreach (var property in root.EnumerateObject())
+        {
+            if (string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool HasText(JsonElement root, string name)
+    {
+        if (root.ValueKind != JsonValueKind.Object) return false;
+        foreach (var property in root.EnumerateObject())
+        {
+            if (!string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase))
+                continue;
+            return property.Value.ValueKind == JsonValueKind.String
+                && !string.IsNullOrWhiteSpace(property.Value.GetString());
+        }
+
+        return false;
     }
 
     private static IResult Conflict(FleetLeaseConflictException ex) =>

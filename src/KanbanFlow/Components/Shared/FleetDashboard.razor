@@ -1,4 +1,16 @@
+@inject NavigationManager Navigation
+@inject FleetWorkerOptions FleetOptions
 @{
+    var compact = CompactRequested();
+}
+@if (compact)
+{
+    <CompactFleetDashboard Project="Project" Tasks="Tasks" Readiness="Readiness" ClaimTtl="ClaimTtl"
+                           OnOpenTask="OnOpenTask" OnAdd="OnAdd" OnRequests="OnRequests" OnBoard="OnBoard"
+                           OnTeam="OnTeam" OnRefresh="OnRefresh" />
+}
+else
+{
     var journey = FleetJourney.Build(Project, Readiness, Team?.Snapshot, ClaimTtl);
     var step = selected ?? journey.Step;
     var suggested = step == journey.Step;
@@ -16,7 +28,6 @@
         .OrderBy(c => c == focus ? 0 : c.Task.Status switch {
             WorkStatus.Review => 1, WorkStatus.InProgress => 2, WorkStatus.Todo => 3, WorkStatus.Backlog => 4, _ => 5 })
         .ThenByDescending(c => c.Task.Priority).ThenByDescending(c => c.Task.Id).ToList();
-}
 <section class="fleet" aria-label="Fleet dashboard" data-testid="fleet-dashboard" data-project="@Project.Id">
     <div class="wrap">
         <header class="head">
@@ -27,6 +38,7 @@
             <div class="actions">
                 <button type="button" data-testid="fleet-board" @onclick="OnBoard">Board</button>
                 <button type="button" data-testid="fleet-team" @onclick="OnTeam">GSD team map</button>
+                <button type="button" data-testid="fleet-compact-toggle" @onclick="OpenCompact">Compact machine table</button>
                 <button type="button" @onclick="OnRefresh" aria-label="Refresh board" title="Refresh board">
                     <svg width="18" height="18" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="2" aria-hidden="true"><path d="M20 11a8 8 0 1 0-1 5M20 4v7h-7"/></svg>
                 </button>
@@ -202,6 +214,7 @@
         </section>
     </div>
 </section>
+}
 
 @code {
     [Parameter, EditorRequired] public Project Project { get; set; } = default!;
@@ -256,5 +269,20 @@
             if (!StationLogic.Same(station, observed) && !StationLogic.Same(station, plan.Placements.GetValueOrDefault(c.Task.Id))) return false;
         }
         return string.IsNullOrWhiteSpace(search) || $"#{c.Task.Id} {c.Task.Name} {c.Task.Assignee}".Contains(search.Trim(), StringComparison.OrdinalIgnoreCase);
+    }
+
+    private bool CompactRequested()
+    {
+        var query = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(Navigation.ToAbsoluteUri(Navigation.Uri).Query);
+        if (query.TryGetValue("fleetLayout", out var layout))
+            return string.Equals(layout.ToString(), "compact", StringComparison.OrdinalIgnoreCase);
+        return FleetOptions.CompactDashboardEnabled;
+    }
+
+    private void OpenCompact()
+    {
+        var uri = Navigation.ToAbsoluteUri(Navigation.Uri);
+        var path = uri.GetLeftPart(UriPartial.Path);
+        Navigation.NavigateTo(path + "?view=fleet&fleetLayout=compact");
     }
 }

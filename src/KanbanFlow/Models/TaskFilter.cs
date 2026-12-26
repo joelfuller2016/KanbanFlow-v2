@@ -267,7 +267,8 @@ public static class TaskFilter
     public static bool HasIncompleteBlockers(TaskItem task)
     {
         ArgumentNullException.ThrowIfNull(task);
-        return task.Dependencies.Any(d => d.DependsOnTaskItem is not null && d.DependsOnTaskItem.Status != WorkStatus.Done);
+        return task.WorkerBlocked
+            || task.Dependencies.Any(d => d.DependsOnTaskItem is not null && d.DependsOnTaskItem.Status != WorkStatus.Done);
     }
 
     /// <summary>Whether a task survives every active clause of <paramref name="state"/> (AND).</summary>

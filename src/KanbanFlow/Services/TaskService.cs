@@ -42,9 +42,9 @@ public sealed partial class TaskService(
 
     private readonly Func<DateTime> _clock = clock ?? (() => DateTime.UtcNow);
 
-    private static readonly JsonSerializerOptions ActivityJsonOptions = new(JsonSerializerDefaults.Web);
+    internal static readonly JsonSerializerOptions ActivityJsonOptions = new(JsonSerializerDefaults.Web);
 
-    private static object TaskActivitySnapshot(TaskItem task) => new
+    internal static object TaskActivitySnapshot(TaskItem task) => new
     {
         task.Id,
         task.FeatureId,
@@ -62,6 +62,14 @@ public sealed partial class TaskService(
         task.Assignee,
         task.ClaimedBy,
         task.ClaimedAt,
+        task.LeaseExpiresAt,
+        // Keep the retained worker log on the task row. Copying the body into every
+        // BeforeJson/AfterJson would duplicate an unbounded diagnostic blob.
+        HasLastWorkerLog = !string.IsNullOrEmpty(task.LastWorkerLog),
+        LastWorkerLogLineCount = string.IsNullOrEmpty(task.LastWorkerLog)
+            ? 0
+            : task.LastWorkerLog.Count(c => c == '\n') + 1,
+        LastWorkerLogSha256 = ComputeLastWorkerLogSha256(task.LastWorkerLog),
         task.SortOrder,
         task.CompletionOrder,
         task.StoryPoints,
@@ -74,10 +82,24 @@ public sealed partial class TaskService(
         task.CompletedAt
     };
 
+    internal static string? ComputeLastWorkerLogSha256(string? log) =>
+        string.IsNullOrEmpty(log)
+            ? null
+            : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(log))).ToLowerInvariant();
+
     private static DateTime NormalizeCompletedAt(DateTime dt) =>
         dt.Kind == DateTimeKind.Unspecified
             ? DateTime.SpecifyKind(dt, DateTimeKind.Utc)
             : dt.ToUniversalTime();
+
+    // A worker lease is only meaningful while the card is InProgress. Leaving that
+    // status (Review, Done, Todo, …) must drop LeaseExpiresAt so stall recovery
+    // cannot treat finished work as a missed heartbeat.
+    private static void ClearWorkerLeaseWhenLeavingInProgress(TaskItem task, WorkStatus oldStatus)
+    {
+        if (oldStatus == WorkStatus.InProgress && task.Status != WorkStatus.InProgress)
+            task.LeaseExpiresAt = null;
+    }
 
     /// <summary>
     /// Definition-of-Done gate. Returns the unmet acceptance criteria when the caller supplied a
@@ -370,6 +392,7 @@ public sealed partial class TaskService(
             task.CompletedAt = DateTime.UtcNow;
         else if (newStatus != WorkStatus.Done)
             task.CompletedAt = null;
+        ClearWorkerLeaseWhenLeavingInProgress(task, oldStatus);
 
         db.TaskComments.Add(new TaskComment
         {
@@ -487,6 +510,7 @@ public sealed partial class TaskService(
         {
             task.Status = newStatus;
             task.CompletedAt = newStatus == WorkStatus.Done ? now : null;
+            ClearWorkerLeaseWhenLeavingInProgress(task, oldStatus);
         }
 
         if (orderChanged)
@@ -555,6 +579,7 @@ public sealed partial class TaskService(
         task.Status = newStatus;
         task.UpdatedAt = DateTime.UtcNow;
         task.CompletedAt = newStatus == WorkStatus.Done ? DateTime.UtcNow : null;
+        ClearWorkerLeaseWhenLeavingInProgress(task, oldStatus);
 
         foreach (var subtask in task.Subtasks)
         {
@@ -1826,6 +1851,7 @@ public sealed partial class TaskService(
                 task.CompletedAt = null;
             else if (dto.CompletedAt.HasValue)
                 task.CompletedAt = NormalizeCompletedAt(dto.CompletedAt.Value);
+            ClearWorkerLeaseWhenLeavingInProgress(task, oldStatus);
             changedFields.Add("Status");
             statusChanged = true;
         }
@@ -2429,6 +2455,18 @@ public sealed partial class TaskService(
     /// Also assigns <see cref="TaskItem.Assignee"/> atomically when unassigned (or when
     /// <paramref name="assignToActor"/> is <c>true</c>).
     /// </summary>
+    public async Task EnsureReadyToStartAsync(int taskId, CancellationToken ct = default)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        var task = await db.Tasks.Include(t => t.Feature).FirstOrDefaultAsync(t => t.Id == taskId, ct)
+            ?? throw new TaskNotFoundException(taskId);
+        if (task.Feature is null)
+            throw new InvalidOperationException($"Task {taskId} has no feature; cannot resolve project for readiness.");
+        if (task.Status == WorkStatus.InProgress)
+            return;
+        await GateStartTransitionAsync(db, task, task.Feature.ProjectId, task.Status, WorkStatus.InProgress, null, ct);
+    }
+
     public async Task<TaskItem> ClaimAsync(int taskId, string actor, CancellationToken ct = default, bool? assignToActor = null)
     {
         // The REST endpoint maps a blank actor to 422; surface it as a ValidationException.
@@ -2496,7 +2534,8 @@ public sealed partial class TaskService(
                     .ExecuteUpdateAsync(s => s
                         .SetProperty(t => t.ClaimedAt, now)
                         .SetProperty(t => t.UpdatedAt, now)
-                        .SetProperty(t => t.Assignee, targetSameActorAssignee), ct);
+                        .SetProperty(t => t.Assignee, targetSameActorAssignee)
+                        .SetProperty(t => t.LeaseExpiresAt, (DateTime?)null), ct);
             }
             else if (shouldAssignSameActor)
             {
@@ -2505,16 +2544,21 @@ public sealed partial class TaskService(
                     .ExecuteUpdateAsync(s => s
                         .SetProperty(t => t.ClaimedAt, now)
                         .SetProperty(t => t.UpdatedAt, now)
-                        .SetProperty(t => t.Assignee, targetSameActorAssignee), ct);
+                        .SetProperty(t => t.Assignee, targetSameActorAssignee)
+                        .SetProperty(t => t.LeaseExpiresAt, (DateTime?)null), ct);
             }
             else
             {
                 // Fresh heartbeat: ClaimedAt ONLY. UpdatedAt stays put so a 5-minute cadence cannot
                 // fake task activity on Home. The saved lease timestamp has its own audit event.
+                // Ordinary claim renewals clear a leftover worker lease so the stall sweeper cannot
+                // treat a later 24-hour claim as an expired 10-minute lease. WorkerLeaseService
+                // writes LeaseExpiresAt again immediately after its own heartbeat claim.
                 renewed = await db.Tasks
                     .Where(t => t.Id == taskId && t.ClaimedBy == heldBy)
                     .ExecuteUpdateAsync(s => s
-                        .SetProperty(t => t.ClaimedAt, now), ct);
+                        .SetProperty(t => t.ClaimedAt, now)
+                        .SetProperty(t => t.LeaseExpiresAt, (DateTime?)null), ct);
             }
 
             if (renewed == 0)
@@ -2541,6 +2585,7 @@ public sealed partial class TaskService(
             {
                 task.ClaimedAt = now;
                 task.Assignee = targetSameActorAssignee;
+                task.LeaseExpiresAt = null;
                 if (renewedFromStale)
                 {
                     // Recovering an already-expired claim IS worth a timeline row: it explains why the
@@ -2588,7 +2633,8 @@ public sealed partial class TaskService(
                 .SetProperty(t => t.ClaimedBy, trimmedActor)
                 .SetProperty(t => t.ClaimedAt, now)
                 .SetProperty(t => t.UpdatedAt, now)
-                .SetProperty(t => t.Assignee, targetAssignee), ct);
+                .SetProperty(t => t.Assignee, targetAssignee)
+                .SetProperty(t => t.LeaseExpiresAt, (DateTime?)null), ct);
 
         if (claimed == 0)
         {
@@ -2617,6 +2663,7 @@ public sealed partial class TaskService(
         task.ClaimedAt = now;
         task.UpdatedAt = now;
         task.Assignee = targetAssignee;
+        task.LeaseExpiresAt = null;
 
         // A steal is audited as its OWN event type, not a plain TaskClaimed. Someone reading the
         // timeline needs to see that a claim was taken from a named holder, and how old it was —
@@ -2756,6 +2803,7 @@ public sealed partial class TaskService(
         {
             task.ClaimedBy = claimActor;
             task.ClaimedAt = now;
+            task.LeaseExpiresAt = null;
         }
 
         if (!assigneeChanged && !statusChanged && !claim)
@@ -2852,6 +2900,7 @@ public sealed partial class TaskService(
             .ExecuteUpdateAsync(s => s
                 .SetProperty(t => t.ClaimedBy, (string?)null)
                 .SetProperty(t => t.ClaimedAt, (DateTime?)null)
+                .SetProperty(t => t.LeaseExpiresAt, (DateTime?)null)
                 .SetProperty(t => t.UpdatedAt, now), ct);
 
         if (released == 0)
@@ -2868,6 +2917,7 @@ public sealed partial class TaskService(
 
         task.ClaimedBy = null;
         task.ClaimedAt = null;
+        task.LeaseExpiresAt = null;
         task.UpdatedAt = now;
 
         AddActivityEvent(
