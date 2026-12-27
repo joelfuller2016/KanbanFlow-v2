@@ -34,15 +34,7 @@
                             <strong>@machine.Name</strong>
                             <span class="status" data-state="@machine.Status">@Label(machine)</span>
                             <small>@machine.Lanes.Count lanes · @machine.ActiveClaims.Count active claims</small>
-                            <div class="chips" aria-label="@($"{machine.Name} CLI capabilities")" data-testid="fleet-cli-@machine.MachineId">
-                                @foreach (var cli in BadgeCapabilities(machine))
-                                {
-                                    <span class="chip @BadgeClass(cli)"
-                                          title="@($"{cli.DisplayName} {(cli.Version ?? "version unknown")} · {BadgeStatus(cli)}")">
-                                        @cli.DisplayName@BadgeSuffix(cli)
-                                    </span>
-                                }
-                            </div>
+                            <FleetCliBadgeList Machine="machine" />
                         </div>
                         <button type="button" data-testid="fleet-assign-@machine.MachineId" @onclick="() => Edit(machine)">
                             @(editing == machine.MachineId ? "Close" : "Assign projects")
@@ -252,28 +244,6 @@
         "offline" => "Offline",
         _ => "Unknown"
     };
-
-    private static IReadOnlyList<FleetCliCapability> BadgeCapabilities(FleetLiveMachine machine)
-    {
-        var reported = machine.Capabilities.ToDictionary(c => c.Name, StringComparer.OrdinalIgnoreCase);
-        var unreported = machine.Capabilities.Count == 0;
-        return FleetRouting.KnownClis.Select(cli =>
-            reported.TryGetValue(cli, out var capability)
-                ? capability
-                : new FleetCliCapability(cli, FleetRouting.DisplayName(cli), null, unreported ? "unknown" : null, false)).ToArray();
-    }
-
-    private static bool IsUnknown(FleetCliCapability cli) =>
-        string.Equals(cli.Status, "unknown", StringComparison.OrdinalIgnoreCase);
-
-    private static string BadgeClass(FleetCliCapability cli) =>
-        IsUnknown(cli) ? "cli-unknown" : cli.Available ? "cli-on" : "cli-off";
-
-    private static string BadgeStatus(FleetCliCapability cli) =>
-        cli.Status ?? (cli.Available ? "available" : "unavailable");
-
-    private static string BadgeSuffix(FleetCliCapability cli) =>
-        IsUnknown(cli) ? " · unknown" : cli.Available ? "" : " · off";
 
     private sealed record DraftAssignment(bool Selected, int MaxLanes, int Priority, bool Claude, bool Codex, bool Enabled,
         string Role, string? PreferredCli);

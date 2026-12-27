@@ -1,0 +1,125 @@
+@inject FleetLiveService Live
+@inject IDbContextFactory<AppDbContext> DbFactory
+
+<section class="fleet-overview" data-testid="fleet-overview">
+    <header class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-3">
+        <div>
+            <h1 class="mb-1">Fleet</h1>
+            <p class="text-muted mb-0">Cross-project computers, live status, and links into each project's Fleet view.</p>
+        </div>
+        <button type="button" class="btn btn-outline-primary" data-testid="fleet-overview-refresh"
+                disabled="@busy" @onclick="ReloadAsync">
+            @(busy ? "Refreshing…" : "Refresh")
+        </button>
+    </header>
+
+    @if (error != null)
+    {
+        <div class="alert alert-warning" role="status" data-testid="fleet-overview-error">@error</div>
+    }
+    else if (overview == null)
+    {
+        <p class="text-muted" data-testid="fleet-overview-loading">Loading computers…</p>
+    }
+    else
+    {
+        <div class="d-flex flex-wrap gap-2 mb-3" data-testid="fleet-overview-counts">
+            <span class="badge text-bg-light border text-dark">@overview.MachineCount @(overview.MachineCount == 1 ? "machine" : "machines")</span>
+            <span class="badge text-bg-success" data-testid="fleet-overview-online">@overview.OnlineCount online</span>
+            <span class="badge text-bg-warning" data-testid="fleet-overview-offline">@overview.OfflineCount offline</span>
+            <span class="badge text-bg-secondary" data-testid="fleet-overview-unknown">@overview.UnknownCount unknown</span>
+        </div>
+
+        @if (overview.Machines.Count == 0)
+        {
+            <p class="text-muted" data-testid="fleet-overview-empty">No computers are registered yet. Fleet inventory and PC heartbeats appear here once they are known.</p>
+        }
+        else
+        {
+            <div class="row g-3">
+                @foreach (var machine in overview.Machines)
+                {
+                    <div class="col-12 col-lg-6">
+                        <article class="card h-100" data-testid="fleet-overview-machine-@machine.MachineId">
+                            <div class="card-body">
+                                <div class="d-flex flex-wrap justify-content-between gap-2 align-items-center mb-2">
+                                    <strong>@machine.Name</strong>
+                                    <span class="badge @StatusBadge(machine.Status)" data-testid="fleet-overview-status-@machine.MachineId">@StatusLabel(machine.Status)</span>
+                                </div>
+                                <div class="text-muted small mb-2">@(machine.Kind == "vm" ? "Azure VM" : "PC") · @machine.MachineId</div>
+                                @if (machine.Projects.Count == 0)
+                                {
+                                    <span class="text-muted small">Unassigned</span>
+                                }
+                                else
+                                {
+                                    <div class="d-flex flex-wrap gap-2" aria-label="@($"{machine.Name} assigned projects")">
+                                        @foreach (var project in machine.Projects)
+                                        {
+                                            <a class="btn btn-sm @(project.Enabled ? "btn-outline-primary" : "btn-outline-secondary")"
+                                               href="@($"/project/{project.ProjectId}?view=fleet")"
+                                               data-testid="fleet-overview-project-@machine.MachineId-@project.ProjectId">
+                                                @project.ProjectName
+                                                @if (!string.IsNullOrWhiteSpace(project.Organization))
+                                                {
+                                                    <span class="text-muted"> · @project.Organization</span>
+                                                }
+                                                @(project.Enabled ? "" : " · off")
+                                            </a>
+                                        }
+                                    </div>
+                                }
+                            </div>
+                        </article>
+                    </div>
+                }
+            </div>
+        }
+    }
+</section>
+
+@code {
+    private FleetOverviewSnapshot? overview;
+    private string? error;
+    private bool busy;
+
+    protected override async Task OnInitializedAsync() => await ReloadAsync();
+
+    private async Task ReloadAsync()
+    {
+        busy = true;
+        error = null;
+        try
+        {
+            var live = await Live.GetAsync();
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var projects = await db.Projects.AsNoTracking()
+                .Include(p => p.Organization)
+                .OrderBy(p => p.Name)
+                .ToListAsync();
+            overview = FleetOverviewComposer.Compose(live, projects.Select(FleetOverviewComposer.FromProject).ToArray());
+        }
+        catch (Exception ex)
+        {
+            error = "Could not load the Fleet overview. " + ex.Message;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private static string StatusLabel(string status) => status switch
+    {
+        "online" => "Online",
+        "offline" => "Offline",
+        _ => "Unknown"
+    };
+
+    private static string StatusBadge(string status) => status switch
+    {
+        "online" => "text-bg-success",
+        "offline" => "text-bg-warning",
+        _ => "text-bg-secondary"
+    };
+}
