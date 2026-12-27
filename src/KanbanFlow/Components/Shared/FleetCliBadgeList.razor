@@ -1,0 +1,25 @@
+<div class="chips" aria-label="@($"{Machine.Name} CLI capabilities")" data-testid="fleet-cli-@Machine.MachineId">
+    @if (FleetCliBadges.AwaitingHeartbeat(Machine))
+    {
+        <span class="chip cli-awaiting"
+              title="@FleetCliBadges.AwaitingHeartbeatTooltip"
+              data-testid="fleet-cli-awaiting-@Machine.MachineId">
+            @FleetCliBadges.AwaitingHeartbeatLabel
+        </span>
+    }
+    else
+    {
+        @foreach (var cli in FleetCliBadges.ReportedBadges(Machine))
+        {
+            <span class="chip @FleetCliBadges.BadgeClass(cli)"
+                  title="@($"{cli.DisplayName} {(cli.Version ?? "version unknown")} · {FleetCliBadges.BadgeStatus(cli)}")"
+                  data-testid="fleet-cli-@Machine.MachineId-@cli.Name">
+                @cli.DisplayName@FleetCliBadges.BadgeSuffix(cli)
+            </span>
+        }
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public FleetLiveMachine Machine { get; set; } = default!;
+}

@@ -1473,7 +1473,25 @@ else
     private async Task OnTaskUpdated()
     {
         detailPanelAddSubtaskParentId = null;
+        SyncSelectedTaskIntoBoard();
+        StateHasChanged();
         await LoadProject();
+        StateHasChanged();
+    }
+
+    /// <summary>
+    /// The detail panel mutates the selected task in place. Copy that status onto the
+    /// board's task instance so the header badge and column membership refresh before
+    /// the full project reload finishes.
+    /// </summary>
+    private void SyncSelectedTaskIntoBoard()
+    {
+        if (selectedTask is null) return;
+        var boardTask = allTasks.FirstOrDefault(t => t.Id == selectedTask.Id);
+        if (boardTask is null || ReferenceEquals(boardTask, selectedTask)) return;
+        boardTask.Status = selectedTask.Status;
+        boardTask.UpdatedAt = selectedTask.UpdatedAt;
+        boardTask.CompletedAt = selectedTask.CompletedAt;
     }
 
     private async Task OnTaskDeleted(int taskId)
@@ -2621,6 +2639,7 @@ else
     private async Task OnEditSaved()
     {
         await LoadProject();
+        StateHasChanged();
     }
 
     // ── Board filter (#112) ──
