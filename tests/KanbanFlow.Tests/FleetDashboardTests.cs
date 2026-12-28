@@ -172,6 +172,189 @@ public sealed class FleetDashboardTests
     }
 
     [Fact]
+    public async Task WorkPreviewImageUrlsIncludeACaptureRevision()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var captured = new DateTime(2026, 12, 28, 3, 0, 0, DateTimeKind.Utc);
+        await using (var db = factory.CreateDbContext())
+        {
+            var project = new Project { Id = 10, Name = "BrewTopia", ReadinessPolicy = ReadinessPolicy.Off };
+            var feature = new Feature { Id = 1, Name = "Ops", Project = project };
+            var task = new TaskItem { Id = 1816, Name = "Preview card", Status = WorkStatus.InProgress, Feature = feature };
+            db.AddRange(project, feature, task);
+            await db.SaveChangesAsync();
+            var now = DateTime.UtcNow;
+            db.FleetTaskLeases.Add(new FleetTaskLease
+            {
+                TaskId = 1816,
+                MachineId = "pc:Dell",
+                LaneId = "De-codex-1",
+                Provider = "Codex",
+                TtlSeconds = 600,
+                AcquiredAt = now,
+                HeartbeatAt = now,
+                ExpiresAt = now.AddMinutes(8)
+            });
+            db.FleetWorkPreviews.Add(new FleetWorkPreview
+            {
+                MachineId = "pc:Dell",
+                LaneId = "De-codex-1",
+                TaskId = 1816,
+                Kind = "screenshot",
+                SummaryText = "live",
+                ContentType = "image/png",
+                ImageBytes = [1, 2, 3],
+                CapturedAt = captured,
+                UpdatedAt = captured
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var projectView = new Project { Id = 10, Name = "BrewTopia", Features = [new() { Id = 1, ProjectId = 10, Name = "Ops" }] };
+        var snapshot = TeamSnapshot.Empty(10) with
+        {
+            Machines =
+            [
+                new("Dell", true)
+                {
+                    SampleAt = DateTimeOffset.UtcNow, FromHeartbeat = true, Reachable = true,
+                    ClaudeRuns = 0, CodexRuns = 1, CurrentCardId = 1816
+                }
+            ]
+        };
+        var cards = new[]
+        {
+            new TaskItem { Id = 1816, Name = "Preview card", Status = WorkStatus.InProgress, FeatureId = 1, Assignee = "Dell · Codex · De-codex-1" }
+        };
+        var html = await RenderAsync<FleetDashboard>(projectView, cards, snapshot, layout: null, factory);
+        var doc = new HtmlParser().ParseDocument(html);
+        var image = doc.QuerySelector("[data-testid='fleet-work-card-1816'] img");
+        Assert.NotNull(image);
+        var src = image!.GetAttribute("src");
+        Assert.Contains("/api/fleet/work-preview/", src);
+        Assert.Contains("?v=" + new DateTimeOffset(captured).ToUnixTimeMilliseconds(), src);
+    }
+
+    [Fact]
+    public async Task ExpiredLeaseKeepsTheClaimedCardVisibleWithReassignAndUnassign()
+    {
+        using var factory = new SqliteFileTestFactory();
+        await using (var db = factory.CreateDbContext())
+        {
+            var project = new Project { Id = 10, Name = "BrewTopia", ReadinessPolicy = ReadinessPolicy.Off };
+            var feature = new Feature { Id = 1, Name = "Ops", Project = project };
+            var task = new TaskItem
+            {
+                Id = 1816, Name = "Reserved card", Status = WorkStatus.Todo, Feature = feature,
+                Assignee = "Dell · Codex · De-codex-1", ClaimedBy = "Dell · Codex · De-codex-1",
+                ClaimedAt = DateTime.UtcNow.AddMinutes(-5)
+            };
+            db.AddRange(project, feature, task);
+            await db.SaveChangesAsync();
+            var expired = DateTime.UtcNow.AddMinutes(-3);
+            db.FleetTaskLeases.Add(new FleetTaskLease
+            {
+                TaskId = 1816,
+                MachineId = "pc:Dell",
+                LaneId = "De-codex-1",
+                Provider = "Codex",
+                TtlSeconds = 120,
+                AcquiredAt = expired.AddMinutes(-2),
+                HeartbeatAt = expired,
+                ExpiresAt = expired
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var projectView = new Project { Id = 10, Name = "BrewTopia", Features = [new() { Id = 1, ProjectId = 10, Name = "Ops" }] };
+        var snapshot = TeamSnapshot.Empty(10) with
+        {
+            Machines =
+            [
+                new("Dell", true)
+                {
+                    SampleAt = DateTimeOffset.UtcNow, FromHeartbeat = true, Reachable = true,
+                    ClaudeRuns = 0, CodexRuns = 0
+                }
+            ]
+        };
+        var cards = new[]
+        {
+            new TaskItem
+            {
+                Id = 1816, Name = "Reserved card", Status = WorkStatus.Todo, FeatureId = 1,
+                Assignee = "Dell · Codex · De-codex-1", ClaimedBy = "Dell · Codex · De-codex-1",
+                ClaimedAt = DateTime.UtcNow.AddMinutes(-5)
+            }
+        };
+        var html = await RenderAsync<FleetDashboard>(projectView, cards, snapshot, layout: null, factory);
+        var doc = new HtmlParser().ParseDocument(html);
+        var card = doc.QuerySelector("[data-testid='fleet-work-card-1816']");
+        Assert.NotNull(card);
+        Assert.Contains("Waiting", card!.TextContent);
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-reassign-1816']"));
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-unassign-1816']"));
+        Assert.Null(doc.QuerySelector("[data-testid='fleet-ready-1816']"));
+        Assert.Contains("lease expired", doc.QuerySelector("[data-testid='fleet-attention']")!.TextContent);
+    }
+
+    [Fact]
+    public async Task WorkerBlockedTaskIsCountedOnceInTheBlockedTotal()
+    {
+        using var factory = new SqliteFileTestFactory();
+        await using (var db = factory.CreateDbContext())
+        {
+            var project = new Project { Id = 10, Name = "BrewTopia", ReadinessPolicy = ReadinessPolicy.Off };
+            var feature = new Feature { Id = 1, Name = "Ops", Project = project };
+            var task = new TaskItem
+            {
+                Id = 1816, Name = "Blocked card", Status = WorkStatus.InProgress, Feature = feature,
+                WorkerBlocked = true, Assignee = "Dell · Codex · De-codex-1"
+            };
+            db.AddRange(project, feature, task);
+            await db.SaveChangesAsync();
+            var now = DateTime.UtcNow;
+            db.FleetTaskLeases.Add(new FleetTaskLease
+            {
+                TaskId = 1816,
+                MachineId = "pc:Dell",
+                LaneId = "De-codex-1",
+                Provider = "Codex",
+                TtlSeconds = 600,
+                AcquiredAt = now,
+                HeartbeatAt = now,
+                ExpiresAt = now.AddMinutes(8)
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var projectView = new Project { Id = 10, Name = "BrewTopia", Features = [new() { Id = 1, ProjectId = 10, Name = "Ops" }] };
+        var snapshot = TeamSnapshot.Empty(10) with
+        {
+            Machines =
+            [
+                new("Dell", true)
+                {
+                    SampleAt = DateTimeOffset.UtcNow, FromHeartbeat = true, Reachable = true,
+                    ClaudeRuns = 0, CodexRuns = 1, CurrentCardId = 1816
+                }
+            ]
+        };
+        var cards = new[]
+        {
+            new TaskItem
+            {
+                Id = 1816, Name = "Blocked card", Status = WorkStatus.InProgress, FeatureId = 1,
+                WorkerBlocked = true, Assignee = "Dell · Codex · De-codex-1"
+            }
+        };
+        var html = await RenderAsync<FleetDashboard>(projectView, cards, snapshot, layout: null, factory);
+        var doc = new HtmlParser().ParseDocument(html);
+        Assert.Equal("Blocked 1", doc.QuerySelector("[data-testid='fleet-count-blocked']")!.TextContent.Trim());
+        Assert.Contains("Blocked", doc.QuerySelector("[data-testid='fleet-work-card-1816']")!.TextContent);
+    }
+
+    [Fact]
     public async Task CompactFleetIsAvailableWhenTheLayoutFlagIsSet()
     {
         var project = new Project { Id = 10, Name = "BrewTopia", Features = [new() { Id = 1, ProjectId = 10, Name = "Ops" }] };

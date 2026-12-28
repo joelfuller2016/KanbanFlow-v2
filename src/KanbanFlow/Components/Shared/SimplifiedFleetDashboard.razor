@@ -17,7 +17,7 @@
     var cards = BuildCards(online, snapshot);
     var working = cards.Count(c => c.Status == "Working");
     var waiting = cards.Count(c => c.Status is "Waiting" or "Review");
-    var blocked = cards.Count(c => c.Status is "Blocked" or "Stale") + Tasks.Count(t => t.WorkerBlocked);
+    var blocked = BlockedCount(cards);
     var ready = ReadyCards().Count;
     var attention = BuildAttention(snapshot, machines);
 }
@@ -161,7 +161,7 @@
 
     <section class="band attention" aria-label="Needs attention" data-testid="fleet-attention">
         <h2>Needs attention</h2>
-        @if (attention.Count == 0)
+        @if (attention.Count == 0 && unplacedReserved.Count == 0)
         {
             <p class="empty">No blockers right now.</p>
         }
@@ -173,6 +173,38 @@
                     <li>@item</li>
                 }
             </ul>
+        }
+        @foreach (var card in unplacedReserved)
+        {
+            <div class="work-wrap" data-testid="fleet-work-card-@(card.TaskId?.ToString() ?? card.LaneId)">
+                <button type="button" class="work" @onclick="() => OpenDrawer(card)">
+                    <div class="preview">
+                        @PreviewMarkup(card)
+                        <span class="age">@Age(card.CapturedAt)</span>
+                    </div>
+                    <div class="meta">
+                        <span class="light @card.Led"></span>
+                        <strong>@card.Status</strong>
+                        @if (card.TaskId is int id)
+                        {
+                            <span>#@id · @card.Title</span>
+                            <span class="col">@card.Column</span>
+                        }
+                        else
+                        {
+                            <span>@card.Title</span>
+                        }
+                        <small>@card.Assignee · @Elapsed(card.StartedAt)</small>
+                    </div>
+                </button>
+                @if (card.TaskId is int taskId)
+                {
+                    <div class="quick">
+                        <button type="button" class="linkish" data-testid="fleet-reassign-@taskId" @onclick="() => OpenAssign(taskId, reassign: true)">Reassign</button>
+                        <button type="button" class="linkish" data-testid="fleet-unassign-@taskId" @onclick="() => Unassign(card)">Unassign</button>
+                    </div>
+                }
+            </div>
         }
     </section>
 
@@ -273,6 +305,7 @@
     private IReadOnlyList<FleetTaskLeaseView> leases = [];
     private IReadOnlyList<FleetWorkPreviewView> previews = [];
     private IReadOnlyList<FleetAssignment> assignments = [];
+    private List<WorkCard> unplacedReserved = [];
     private Dictionary<int, List<LinkBadge>> links = [];
     private readonly CancellationTokenSource lifetime = new();
 
@@ -443,8 +476,79 @@
                 cards.Add(MakeCard(machine, $"{engine.ToLowerInvariant()}-{i + 1}", engine, null, machine.SampleAt?.UtcDateTime,
                     fallback: $"{engine} running", heartbeatAt: machine.SampleAt?.UtcDateTime));
             }
+
+            foreach (var task in Tasks.Where(IsReservedWithoutLease))
+            {
+                if (cards.Any(c => c.TaskId == task.Id) || !AssignedToMachine(task, machine))
+                    continue;
+                cards.Add(MakeReservedCard(machine, task));
+            }
+        }
+
+        unplacedReserved = [];
+        foreach (var task in Tasks.Where(IsReservedWithoutLease))
+        {
+            if (cards.Any(c => c.TaskId == task.Id))
+                continue;
+            unplacedReserved.Add(MakeUnplacedReservedCard(task));
         }
         return cards;
+    }
+
+    private bool IsReservedWithoutLease(TaskItem task) =>
+        task.Status is not WorkStatus.Done
+        && (!string.IsNullOrWhiteSpace(task.ClaimedBy) || !string.IsNullOrWhiteSpace(task.Assignee))
+        && leases.All(l => l.TaskId != task.Id);
+
+    private static bool AssignedToMachine(TaskItem task, TeamMachine machine)
+    {
+        var assigned = MachineNameFrom(task.Assignee) ?? MachineNameFrom(task.ClaimedBy);
+        return assigned != null
+            && (StationLogic.Same(assigned, machine.Name) || StationLogic.Same(assigned, machine.Key));
+    }
+
+    private static string? MachineNameFrom(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        var text = value.Trim();
+        if (text.StartsWith("pc:", StringComparison.OrdinalIgnoreCase) && text.Length > 3)
+            return text[3..];
+        var separator = text.IndexOf(" · ", StringComparison.Ordinal);
+        return separator > 0 ? text[..separator] : text;
+    }
+
+    private static string LaneFrom(TaskItem task)
+    {
+        foreach (var value in new[] { task.Assignee, task.ClaimedBy })
+        {
+            if (string.IsNullOrWhiteSpace(value)) continue;
+            var separator = value.LastIndexOf(" · ", StringComparison.Ordinal);
+            if (separator >= 0 && separator + 3 < value.Length)
+                return value[(separator + 3)..];
+        }
+        return "reserved";
+    }
+
+    private WorkCard MakeReservedCard(TeamMachine machine, TaskItem task) =>
+        MakeCard(machine, LaneFrom(task), null, task, task.ClaimedAt ?? task.UpdatedAt,
+            heartbeatAt: null, expiresAt: DateTime.UnixEpoch);
+
+    private WorkCard MakeUnplacedReservedCard(TaskItem task)
+    {
+        var machineName = MachineNameFrom(task.Assignee) ?? MachineNameFrom(task.ClaimedBy) ?? "Unassigned";
+        var machine = new TeamMachine(machineName, false);
+        return MakeReservedCard(machine, task);
+    }
+
+    private int BlockedCount(IReadOnlyList<WorkCard> cards)
+    {
+        var ids = cards
+            .Where(c => c.Status is "Blocked" or "Stale" && c.TaskId is int)
+            .Select(c => c.TaskId!.Value)
+            .ToHashSet();
+        foreach (var task in Tasks.Where(t => t.WorkerBlocked))
+            ids.Add(task.Id);
+        return ids.Count + cards.Count(c => c.TaskId is null && c.Status is "Blocked" or "Stale");
     }
 
     private WorkCard MakeCard(TeamMachine machine, string laneId, string? provider, TaskItem? task, DateTime? started,
@@ -509,6 +613,8 @@
         }
         foreach (var task in Tasks.Where(t => t.WorkerBlocked))
             items.Add($"#{task.Id} is worker-blocked.");
+        foreach (var task in Tasks.Where(IsReservedWithoutLease))
+            items.Add($"#{task.Id} is reserved, but its Fleet lease expired.");
         foreach (var machine in machines.Where(m => m.RateLimited))
             items.Add($"{machine.Name} engine is rate-limited.");
         foreach (var machine in machines.Where(m => m.DiskGb is < 5))
@@ -589,7 +695,7 @@
         if (preview is { HasImage: true, Kind: "screenshot" })
         {
             builder.OpenElement(0, "img");
-            builder.AddAttribute(1, "src", "/api/fleet/work-preview/" + preview.Key);
+            builder.AddAttribute(1, "src", PreviewSrc(preview));
             builder.AddAttribute(2, "alt", preview.SummaryText ?? "Live work preview");
             builder.CloseElement();
             return;
@@ -597,7 +703,7 @@
         if (preview is { HasImage: true, Kind: "terminal" })
         {
             builder.OpenElement(12, "img");
-            builder.AddAttribute(13, "src", "/api/fleet/work-preview/" + preview.Key);
+            builder.AddAttribute(13, "src", PreviewSrc(preview));
             builder.AddAttribute(14, "alt", preview.SummaryText ?? "Terminal preview");
             builder.CloseElement();
             return;
@@ -613,7 +719,7 @@
         if (preview is { HasImage: true, Kind: "diff" })
         {
             builder.OpenElement(15, "img");
-            builder.AddAttribute(16, "src", "/api/fleet/work-preview/" + preview.Key);
+            builder.AddAttribute(16, "src", PreviewSrc(preview));
             builder.AddAttribute(17, "alt", preview.SummaryText ?? "Diff preview");
             builder.CloseElement();
             return;
@@ -631,6 +737,13 @@
         builder.AddContent(11, preview?.SummaryText ?? (card.TaskId is int id ? $"Working on #{id}" : card.Title));
         builder.CloseElement();
     };
+
+    private static string PreviewSrc(FleetWorkPreviewView preview)
+    {
+        var captured = DateTime.SpecifyKind(preview.CapturedAt, DateTimeKind.Utc);
+        var revision = new DateTimeOffset(captured).ToUnixTimeMilliseconds();
+        return "/api/fleet/work-preview/" + preview.Key + "?v=" + revision;
+    }
 
     private static string Age(DateTime? captured)
     {

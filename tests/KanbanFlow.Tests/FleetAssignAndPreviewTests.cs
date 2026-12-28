@@ -95,6 +95,7 @@ public sealed class FleetAssignAndPreviewTests
         var store = new FleetAssignmentStore(factory);
         await store.HeartbeatAsync(new("pc:GamingPC", "GamingPC"));
         await store.UpsertAsync(new("pc:GamingPC", projectId, 2, 1, ["Claude", "Codex"], true));
+        await store.UpsertAsync(new("pc:OtherPC", projectId, 1, 0, ["Claude", "Codex"], true));
         var beats = new FleetHeartbeatStore(factory, TimeProvider.System, new FleetWorkerOptions());
         await beats.RecordAsync(new("GamingPC", 20, 10, 50, 0, 1, null, null, null, false, "ok", null), default);
 
@@ -264,6 +265,14 @@ public sealed class FleetAssignAndPreviewTests
             taskId = task.Id;
         }
 
+        var store = new FleetAssignmentStore(factory);
+        await using (var db = factory.CreateDbContext())
+        {
+            var projectId = await db.Projects.Select(p => p.Id).SingleAsync();
+            await store.UpsertAsync(new("pc:GamingPC", projectId, 2, 1, ["Claude", "Codex"], true));
+            await store.UpsertAsync(new("pc:Dell", projectId, 2, 1, ["Claude", "Codex"], true));
+        }
+
         await using var app = await StartAsync(factory);
         using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
         var assigned = await client.PostAsJsonAsync("/api/fleet/assign", new
@@ -326,6 +335,13 @@ public sealed class FleetAssignAndPreviewTests
             await db.SaveChangesAsync();
             firstId = first.Id;
             secondId = second.Id;
+        }
+
+        var store = new FleetAssignmentStore(factory);
+        await using (var db = factory.CreateDbContext())
+        {
+            var projectId = await db.Projects.Select(p => p.Id).SingleAsync();
+            await store.UpsertAsync(new("pc:GamingPC", projectId, 2, 1, ["Claude", "Codex"], true));
         }
 
         await using var app = await StartAsync(factory);
@@ -404,6 +420,73 @@ public sealed class FleetAssignAndPreviewTests
     }
 
     [Fact]
+    public async Task ExplicitAssignRejectsMachinesAtMaxLanesAndAllowsSameMachineReassign()
+    {
+        using var factory = new SqliteFileTestFactory();
+        int projectId, firstId, secondId;
+        await using (var db = factory.CreateDbContext())
+        {
+            var project = new Project { Name = "Fleet capacity", ReadinessPolicy = ReadinessPolicy.Off };
+            var feature = new Feature { Name = "Work", Project = project };
+            var firstTask = new TaskItem { Name = "One", Status = WorkStatus.Todo, Feature = feature };
+            var secondTask = new TaskItem { Name = "Two", Status = WorkStatus.Todo, Feature = feature };
+            db.AddRange(project, feature, firstTask, secondTask);
+            await db.SaveChangesAsync();
+            projectId = project.Id;
+            firstId = firstTask.Id;
+            secondId = secondTask.Id;
+        }
+
+        var store = new FleetAssignmentStore(factory);
+        await store.UpsertAsync(new("pc:GamingPC", projectId, 1, 1, ["Claude", "Codex"], true));
+
+        await using var app = await StartAsync(factory);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        var firstResponse = await client.PostAsJsonAsync("/api/fleet/assign", new
+        {
+            taskId = firstId,
+            machineId = "pc:GamingPC",
+            engine = "codex",
+            actor = "tester",
+            mode = "assign"
+        });
+        Assert.Equal(HttpStatusCode.OK, firstResponse.StatusCode);
+
+        var overflow = await client.PostAsJsonAsync("/api/fleet/assign", new
+        {
+            taskId = secondId,
+            machineId = "pc:GamingPC",
+            engine = "codex",
+            actor = "tester",
+            mode = "assign"
+        });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, overflow.StatusCode);
+
+        var unassigned = await client.PostAsJsonAsync("/api/fleet/assign", new
+        {
+            taskId = secondId,
+            machineId = "pc:Dell",
+            engine = "codex",
+            actor = "tester",
+            mode = "assign"
+        });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, unassigned.StatusCode);
+
+        var sameMachine = await client.PostAsJsonAsync("/api/fleet/assign", new
+        {
+            taskId = firstId,
+            machineId = "pc:GamingPC",
+            engine = "claude",
+            actor = "Fleet UI",
+            mode = "reassign"
+        });
+        Assert.Equal(HttpStatusCode.OK, sameMachine.StatusCode);
+        using var doc = JsonDocument.Parse(await sameMachine.Content.ReadAsStringAsync());
+        Assert.Equal("pc:GamingPC", doc.RootElement.GetProperty("machineId").GetString());
+        Assert.Equal("Ga-claude-1", doc.RootElement.GetProperty("laneId").GetString());
+    }
+
+    [Fact]
     public async Task WorkPreviewKeepsTheLatestImagePerLaneAndServesIt()
     {
         using var factory = new SqliteFileTestFactory();
@@ -441,7 +524,7 @@ public sealed class FleetAssignAndPreviewTests
             Assert.Equal("terminal", row.Kind);
         }
 
-        var image = await client.GetAsync("/api/fleet/work-preview/" + Uri.EscapeDataString("pc:GamingPC") + "/GP-codex-2");
+        var image = await client.GetAsync("/api/fleet/work-preview/" + Uri.EscapeDataString("pc:GamingPC") + "/GP-codex-2?v=1");
         Assert.Equal(HttpStatusCode.OK, image.StatusCode);
         Assert.Equal("image/png", image.Content.Headers.ContentType?.MediaType);
         Assert.Equal(png, await image.Content.ReadAsByteArrayAsync());

@@ -71,6 +71,7 @@ public sealed class FleetAssignService(
         var machineId = await ResolveMachineAsync(request.MachineId, task, engine, ct);
         var transfer = request.Transfer || mode is "reassign" or "transfer";
         var existing = await leases.GetAsync(task.Id, ct);
+        await EnsureAssignedCapacityAsync(machineId, task, existing, ct);
         var laneId = string.IsNullOrWhiteSpace(request.LaneId)
             ? await AllocateLaneAsync(machineId, engine, task.Id, existing, ct)
             : FleetCoordination.NormalizeLaneId(request.LaneId);
@@ -258,6 +259,23 @@ public sealed class FleetAssignService(
         if (ranked.Length == 0)
             throw new ValidationException("No online PC assigned to this project has free capacity.");
         return ranked[0].assignment.MachineId;
+    }
+
+    private async Task EnsureAssignedCapacityAsync(
+        string machineId, TaskItem task, FleetTaskLeaseView? existing, CancellationToken ct)
+    {
+        var assignment = (await assignments.ListAsync(task.Feature.ProjectId, ct: ct))
+            .FirstOrDefault(a => a.Enabled
+                && string.Equals(a.MachineId, machineId, StringComparison.OrdinalIgnoreCase));
+        if (assignment is null)
+            throw new ValidationException($"{machineId} is not assigned to this project.");
+
+        var used = (await leases.ListActiveAsync(ct)).Count(lease =>
+            string.Equals(lease.MachineId, machineId, StringComparison.OrdinalIgnoreCase)
+            && lease.TaskId != task.Id
+            && (existing == null || lease.Id != existing.Id));
+        if (used >= assignment.MaxLanes)
+            throw new ValidationException($"{machineId} has no free lanes.");
     }
 
     private async Task<string> AllocateLaneAsync(
