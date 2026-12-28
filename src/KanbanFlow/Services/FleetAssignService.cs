@@ -12,7 +12,8 @@ public sealed record FleetAssignRequest(
     string? Actor,
     string? Mode,
     string? PrUrl,
-    string? IssueUrl);
+    string? IssueUrl,
+    bool Transfer = false);
 
 public sealed record FleetAssignResult(
     int TaskId, int? LeaseId, string? MachineId, string? Engine, string? LaneId,
@@ -54,20 +55,24 @@ public sealed class FleetAssignService(
     private async Task<FleetAssignResult> ExecuteOnceAsync(
         FleetAssignRequest request, string mode, string actor, CancellationToken ct)
     {
+        var prUrl = FleetCoordination.NormalizeGitHubUrl(request.PrUrl, "Pull request URL");
+        var issueUrl = FleetCoordination.NormalizeGitHubUrl(request.IssueUrl, "Issue URL");
+
         await using var db = await factory.CreateDbContextAsync(ct);
         var task = await db.Tasks.AsNoTracking()
             .Include(t => t.Feature)
             .FirstOrDefaultAsync(t => t.Id == request.TaskId, ct)
             ?? throw new TaskNotFoundException(request.TaskId);
-        var projectId = task.Feature.ProjectId;
 
         if (mode == "release")
             return await ReleaseAsync(task, request, actor, ct);
 
         var engine = NormalizeEngine(request.Engine);
-        var machineId = await ResolveMachineAsync(request.MachineId, projectId, engine, ct);
+        var machineId = await ResolveMachineAsync(request.MachineId, task, engine, ct);
+        var transfer = request.Transfer || mode is "reassign" or "transfer";
+        var existing = await leases.GetAsync(task.Id, ct);
         var laneId = string.IsNullOrWhiteSpace(request.LaneId)
-            ? DefaultLane(machineId, engine)
+            ? await AllocateLaneAsync(machineId, engine, task.Id, existing, ct)
             : FleetCoordination.NormalizeLaneId(request.LaneId);
         var assignee = FormatAssignee(machineId, engine, laneId);
         var provider = engine switch
@@ -77,23 +82,104 @@ public sealed class FleetAssignService(
             _ => "GSD"
         };
 
-        var lease = await leases.AcquireAsync(task.Id, new(machineId, laneId, provider), ct);
+        var previous = new TaskSnapshot(task.Assignee, task.Status, task.ClaimedBy);
+        var createdLinks = new List<int>();
+        FleetTaskLeaseView? released = null;
+        if (transfer && existing != null && !SameHolder(existing, machineId, laneId))
+        {
+            await leases.ReleaseAsync(task.Id, new(existing.MachineId, existing.LaneId), ct);
+            released = existing;
+            if (!string.IsNullOrWhiteSpace(task.ClaimedBy))
+            {
+                try { await tasks.ReleaseAsync(task.Id, task.ClaimedBy, ct); }
+                catch (TaskClaimConflictException) { }
+            }
+        }
+
+        FleetTaskLeaseView? lease = null;
         try
         {
+            lease = await leases.AcquireAsync(task.Id, new(machineId, laneId, provider), ct);
             var startWork = mode == "claim";
             var updated = await tasks.AssignAsync(task.Id, assignee, actor, claim: true, startWork, ct);
-            await LinkAsync(task.Id, request.PrUrl, "Pull request", actor, ct);
-            await LinkAsync(task.Id, request.IssueUrl, "Issue", actor, ct);
+            await LinkAsync(task.Id, prUrl, "Pull request", actor, createdLinks, ct);
+            await LinkAsync(task.Id, issueUrl, "Issue", actor, createdLinks, ct);
 
             return new(updated.Id, lease.Id, machineId, engine, laneId, updated.Assignee,
                 updated.Status.ToString(), lease.ExpiresAt);
         }
         catch
         {
-            try { await leases.ReleaseAsync(task.Id, new(machineId, laneId), ct); }
-            catch (Exception) { }
+            await CompensateAsync(task.Id, previous, actor, lease, machineId, laneId, released, createdLinks, ct);
             throw;
         }
+    }
+
+    private async Task CompensateAsync(
+        int taskId,
+        TaskSnapshot previous,
+        string actor,
+        FleetTaskLeaseView? lease,
+        string machineId,
+        string laneId,
+        FleetTaskLeaseView? released,
+        IReadOnlyList<int> createdLinks,
+        CancellationToken ct)
+    {
+        foreach (var attachmentId in createdLinks)
+        {
+            try { await resources.DeleteAttachmentAsync(attachmentId, actor, ct); }
+            catch (Exception) { }
+        }
+
+        if (lease != null)
+        {
+            try { await leases.ReleaseAsync(taskId, new(machineId, laneId), ct); }
+            catch (Exception) { }
+        }
+
+        if (released != null)
+        {
+            try
+            {
+                await leases.AcquireAsync(taskId, new(released.MachineId, released.LaneId, released.Provider), ct);
+            }
+            catch (Exception) { }
+        }
+
+        try
+        {
+            await using var db = await factory.CreateDbContextAsync(ct);
+            var current = await db.Tasks.AsNoTracking().FirstOrDefaultAsync(t => t.Id == taskId, ct);
+            if (current == null) return;
+
+            if (current.Status != previous.Status)
+                await tasks.ChangeStatusAsync(taskId, previous.Status, actor, ct);
+
+            if (!string.Equals(current.Assignee, previous.Assignee, StringComparison.Ordinal)
+                || !string.Equals(current.ClaimedBy, previous.ClaimedBy, StringComparison.Ordinal))
+            {
+                if (!string.IsNullOrWhiteSpace(current.ClaimedBy)
+                    && !string.Equals(current.ClaimedBy, previous.ClaimedBy, StringComparison.Ordinal))
+                {
+                    try { await tasks.ReleaseAsync(taskId, current.ClaimedBy, ct); }
+                    catch (Exception) { }
+                }
+
+                await tasks.AssignAsync(taskId, previous.Assignee, actor, claim: false, startWork: false, ct);
+
+                if (!string.IsNullOrWhiteSpace(previous.ClaimedBy))
+                {
+                    try
+                    {
+                        await tasks.AssignAsync(taskId, previous.Assignee ?? previous.ClaimedBy, previous.ClaimedBy,
+                            claim: true, startWork: false, ct);
+                    }
+                    catch (Exception) { }
+                }
+            }
+        }
+        catch (Exception) { }
     }
 
     private async Task<FleetAssignResult> ReleaseAsync(
@@ -120,12 +206,12 @@ public sealed class FleetAssignService(
             cleared.Assignee, cleared.Status.ToString(), null);
     }
 
-    private async Task<string> ResolveMachineAsync(string? machineId, int projectId, string engine, CancellationToken ct)
+    private async Task<string> ResolveMachineAsync(string? machineId, TaskItem task, string engine, CancellationToken ct)
     {
         if (!IsAuto(machineId))
             return FleetAssignmentStore.NormalizeMachineId(machineId ?? "");
 
-        var assigned = (await assignments.ListAsync(projectId, ct: ct))
+        var assigned = (await assignments.ListAsync(task.Feature.ProjectId, ct: ct))
             .Where(a => a.Enabled)
             .ToArray();
         if (assigned.Length == 0)
@@ -134,7 +220,13 @@ public sealed class FleetAssignService(
         var now = clock.GetUtcNow();
         var beats = (await heartbeats.ListAsync(ct)).ToDictionary(h => h.MachineName, StringComparer.OrdinalIgnoreCase);
         var active = await leases.ListActiveAsync(ct);
+        var machines = (await assignments.ListMachinesAsync(ct))
+            .ToDictionary(m => m.MachineId, StringComparer.OrdinalIgnoreCase);
         var provider = engine switch { "claude" => "Claude", "codex" => "Codex", _ => null };
+        var card = new FleetCardRouting(
+            task.Id, task.Feature.ProjectId, FleetRouting.NormalizeRole(task.AssignedRole),
+            FleetRouting.ParseRequiredCapabilities(task.RequiredCapabilities),
+            string.IsNullOrWhiteSpace(task.PreferredCli) ? null : FleetRouting.OptionalCli(task.PreferredCli));
 
         var ranked = assigned
             .Select(assignment =>
@@ -147,9 +239,17 @@ public sealed class FleetAssignService(
                 var engineOk = provider == null
                     || assignment.Providers.Count == 0
                     || assignment.Providers.Contains(provider, StringComparer.OrdinalIgnoreCase);
-                return (assignment, online, free, engineOk);
+                machines.TryGetValue(assignment.MachineId, out var machine);
+                var eligibility = FleetRouting.Evaluate(
+                    assignment.MachineId,
+                    machine?.Capabilities ?? [],
+                    machine?.Roles ?? [FleetRouting.DefaultRole],
+                    assignment.Roles ?? [],
+                    machine?.PreferredCli,
+                    card);
+                return (assignment, online, free, engineOk, eligible: eligibility.Eligible);
             })
-            .Where(row => row.online && row.free > 0 && row.engineOk)
+            .Where(row => row.online && row.free > 0 && row.engineOk && row.eligible)
             .OrderByDescending(row => row.free)
             .ThenByDescending(row => row.assignment.Priority)
             .ThenBy(row => row.assignment.MachineId, StringComparer.OrdinalIgnoreCase)
@@ -160,11 +260,37 @@ public sealed class FleetAssignService(
         return ranked[0].assignment.MachineId;
     }
 
-    private async Task LinkAsync(int taskId, string? url, string title, string actor, CancellationToken ct)
+    private async Task<string> AllocateLaneAsync(
+        string machineId, string engine, int taskId, FleetTaskLeaseView? existing, CancellationToken ct)
     {
-        var normalized = FleetCoordination.NormalizeGitHubUrl(url, title + " URL");
-        if (normalized == null) return;
-        await resources.AddLinkAsync(taskId, normalized, title, "Linked from fleet assign.", actor, ct);
+        if (existing != null
+            && string.Equals(existing.MachineId, machineId, StringComparison.OrdinalIgnoreCase)
+            && LaneMatchesEngine(existing.LaneId, engine))
+            return existing.LaneId;
+
+        var prefix = LanePrefix(machineId);
+        var used = (await leases.ListActiveAsync(ct))
+            .Where(l => string.Equals(l.MachineId, machineId, StringComparison.OrdinalIgnoreCase)
+                && l.TaskId != taskId)
+            .Select(l => l.LaneId)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        for (var index = 1; index <= FleetAssignmentStore.MaxLaneCap; index++)
+        {
+            var candidate = FleetCoordination.NormalizeLaneId($"{prefix}-{engine}-{index}");
+            if (!used.Contains(candidate))
+                return candidate;
+        }
+
+        throw new ValidationException($"No unused {engine} lane is available on {machineId}.");
+    }
+
+    private async Task LinkAsync(
+        int taskId, string? url, string title, string actor, List<int> created, CancellationToken ct)
+    {
+        if (url == null) return;
+        var saved = await resources.AddLinkAsync(taskId, url, title, "Linked from fleet assign.", actor, ct);
+        created.Add(saved.Id);
     }
 
     private static string NormalizeMode(string? mode)
@@ -172,8 +298,8 @@ public sealed class FleetAssignService(
         var value = string.IsNullOrWhiteSpace(mode) ? "assign" : mode.Trim().ToLowerInvariant();
         return value switch
         {
-            "assign" or "claim" or "release" => value,
-            _ => throw new ValidationException("mode must be assign, claim, or release.")
+            "assign" or "claim" or "release" or "reassign" or "transfer" => value,
+            _ => throw new ValidationException("mode must be assign, claim, release, or reassign.")
         };
     }
 
@@ -190,11 +316,18 @@ public sealed class FleetAssignService(
     private static bool IsAuto(string? machineId) =>
         string.Equals(machineId?.Trim(), "auto", StringComparison.OrdinalIgnoreCase);
 
-    private static string DefaultLane(string machineId, string engine)
+    private static bool SameHolder(FleetTaskLeaseView lease, string machineId, string laneId) =>
+        string.Equals(lease.MachineId, machineId, StringComparison.OrdinalIgnoreCase)
+        && string.Equals(lease.LaneId, laneId, StringComparison.OrdinalIgnoreCase);
+
+    private static bool LaneMatchesEngine(string laneId, string engine) =>
+        laneId.Contains($"-{engine}-", StringComparison.OrdinalIgnoreCase)
+        || laneId.StartsWith($"{engine}-", StringComparison.OrdinalIgnoreCase);
+
+    private static string LanePrefix(string machineId)
     {
         var name = machineId.Length > 3 ? machineId[3..] : machineId;
-        var prefix = name.Length <= 2 ? name : name[..2];
-        return FleetCoordination.NormalizeLaneId($"{prefix}-{engine}-1");
+        return name.Length <= 2 ? name : name[..2];
     }
 
     public static string FormatAssignee(string machineId, string engine, string laneId)
@@ -209,4 +342,6 @@ public sealed class FleetAssignService(
         };
         return $"{name} · {label} · {laneId}";
     }
+
+    private sealed record TaskSnapshot(string? Assignee, WorkStatus Status, string? ClaimedBy);
 }

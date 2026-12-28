@@ -209,6 +209,201 @@ public sealed class FleetAssignAndPreviewTests
     }
 
     [Fact]
+    public async Task InvalidAssignLinksLeaveTheCardUnclaimed()
+    {
+        using var factory = new SqliteFileTestFactory();
+        int taskId;
+        await using (var db = factory.CreateDbContext())
+        {
+            var project = new Project { Name = "Fleet links", ReadinessPolicy = ReadinessPolicy.Off };
+            var feature = new Feature { Name = "Work", Project = project };
+            var task = new TaskItem { Name = "Unclaimed", Status = WorkStatus.Todo, Feature = feature };
+            db.AddRange(project, feature, task);
+            await db.SaveChangesAsync();
+            taskId = task.Id;
+        }
+
+        await using var app = await StartAsync(factory);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        var response = await client.PostAsJsonAsync("/api/fleet/assign", new
+        {
+            taskId,
+            machineId = "pc:GamingPC",
+            engine = "codex",
+            laneId = "GP-codex-1",
+            actor = "tester",
+            mode = "claim",
+            prUrl = "https://github.com/brew/topia/pull/12",
+            issueUrl = "not-a-github-url"
+        });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
+
+        await using (var db = factory.CreateDbContext())
+        {
+            var task = await db.Tasks.Include(t => t.Attachments).SingleAsync(t => t.Id == taskId);
+            Assert.Equal(WorkStatus.Todo, task.Status);
+            Assert.True(string.IsNullOrWhiteSpace(task.Assignee));
+            Assert.True(string.IsNullOrWhiteSpace(task.ClaimedBy));
+            Assert.Empty(task.Attachments);
+            Assert.Empty(await db.FleetTaskLeases.ToListAsync());
+        }
+    }
+
+    [Fact]
+    public async Task ReassignTransfersTheLeaseWhileOrdinaryAssignStillConflicts()
+    {
+        using var factory = new SqliteFileTestFactory();
+        int taskId;
+        await using (var db = factory.CreateDbContext())
+        {
+            var project = new Project { Name = "Fleet reassign", ReadinessPolicy = ReadinessPolicy.Off };
+            var feature = new Feature { Name = "Work", Project = project };
+            var task = new TaskItem { Name = "Held", Status = WorkStatus.Todo, Feature = feature };
+            db.AddRange(project, feature, task);
+            await db.SaveChangesAsync();
+            taskId = task.Id;
+        }
+
+        await using var app = await StartAsync(factory);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        var assigned = await client.PostAsJsonAsync("/api/fleet/assign", new
+        {
+            taskId,
+            machineId = "pc:GamingPC",
+            engine = "codex",
+            laneId = "GP-codex-1",
+            actor = "holder",
+            mode = "assign"
+        });
+        Assert.Equal(HttpStatusCode.OK, assigned.StatusCode);
+
+        var conflict = await client.PostAsJsonAsync("/api/fleet/assign", new
+        {
+            taskId,
+            machineId = "pc:Dell",
+            engine = "claude",
+            laneId = "De-claude-1",
+            actor = "other",
+            mode = "assign"
+        });
+        Assert.Equal(HttpStatusCode.Conflict, conflict.StatusCode);
+
+        var reassigned = await client.PostAsJsonAsync("/api/fleet/assign", new
+        {
+            taskId,
+            machineId = "pc:Dell",
+            engine = "claude",
+            laneId = "De-claude-1",
+            actor = "Fleet UI",
+            mode = "reassign"
+        });
+        Assert.Equal(HttpStatusCode.OK, reassigned.StatusCode);
+        using var doc = JsonDocument.Parse(await reassigned.Content.ReadAsStringAsync());
+        Assert.Equal("pc:Dell", doc.RootElement.GetProperty("machineId").GetString());
+        Assert.Equal("De-claude-1", doc.RootElement.GetProperty("laneId").GetString());
+        Assert.Equal("Dell · Claude · De-claude-1", doc.RootElement.GetProperty("assignee").GetString());
+
+        await using (var db = factory.CreateDbContext())
+        {
+            var lease = Assert.Single(await db.FleetTaskLeases.ToListAsync());
+            Assert.Equal("pc:Dell", lease.MachineId);
+            Assert.Equal("De-claude-1", lease.LaneId);
+        }
+    }
+
+    [Fact]
+    public async Task MissingLaneIdAllocatesTheLowestUnusedLane()
+    {
+        using var factory = new SqliteFileTestFactory();
+        int firstId, secondId;
+        await using (var db = factory.CreateDbContext())
+        {
+            var project = new Project { Name = "Fleet lanes", ReadinessPolicy = ReadinessPolicy.Off };
+            var feature = new Feature { Name = "Work", Project = project };
+            var first = new TaskItem { Name = "One", Status = WorkStatus.Todo, Feature = feature };
+            var second = new TaskItem { Name = "Two", Status = WorkStatus.Todo, Feature = feature };
+            db.AddRange(project, feature, first, second);
+            await db.SaveChangesAsync();
+            firstId = first.Id;
+            secondId = second.Id;
+        }
+
+        await using var app = await StartAsync(factory);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        var firstResponse = await client.PostAsJsonAsync("/api/fleet/assign", new
+        {
+            taskId = firstId,
+            machineId = "pc:GamingPC",
+            engine = "codex",
+            actor = "tester",
+            mode = "assign"
+        });
+        var secondResponse = await client.PostAsJsonAsync("/api/fleet/assign", new
+        {
+            taskId = secondId,
+            machineId = "pc:GamingPC",
+            engine = "codex",
+            actor = "tester",
+            mode = "assign"
+        });
+        Assert.Equal(HttpStatusCode.OK, firstResponse.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, secondResponse.StatusCode);
+        using var firstDoc = JsonDocument.Parse(await firstResponse.Content.ReadAsStringAsync());
+        using var secondDoc = JsonDocument.Parse(await secondResponse.Content.ReadAsStringAsync());
+        Assert.Equal("Ga-codex-1", firstDoc.RootElement.GetProperty("laneId").GetString());
+        Assert.Equal("Ga-codex-2", secondDoc.RootElement.GetProperty("laneId").GetString());
+    }
+
+    [Fact]
+    public async Task AutoAssignSkipsIneligibleMachines()
+    {
+        using var factory = new SqliteFileTestFactory();
+        int projectId, taskId;
+        await using (var db = factory.CreateDbContext())
+        {
+            var project = new Project { Name = "Fleet auto", ReadinessPolicy = ReadinessPolicy.Off };
+            var feature = new Feature { Name = "Work", Project = project };
+            var task = new TaskItem
+            {
+                Name = "Needs Codex",
+                Status = WorkStatus.Todo,
+                Feature = feature,
+                AssignedRole = "backend",
+                RequiredCapabilities = "[\"codex\"]"
+            };
+            db.AddRange(project, feature, task);
+            await db.SaveChangesAsync();
+            projectId = project.Id;
+            taskId = task.Id;
+        }
+
+        var store = new FleetAssignmentStore(factory);
+        await store.HeartbeatAsync(new("pc:Birch", "Birch",
+            [new("claude", "2.1.0", "ok", true)], ["backend"], "claude"));
+        await store.HeartbeatAsync(new("pc:Cedar", "Cedar",
+            [new("codex", "0.9", "ok", true)], ["backend"], "codex"));
+        await store.UpsertAsync(new("pc:Birch", projectId, 4, 9, ["Claude", "Codex"], true, ["backend"]));
+        await store.UpsertAsync(new("pc:Cedar", projectId, 2, 1, ["Claude", "Codex"], true, ["backend"]));
+        var beats = new FleetHeartbeatStore(factory, TimeProvider.System, new FleetWorkerOptions());
+        await beats.RecordAsync(new("Birch", 10, 8, 40, 1, 0, null, null, null, false, "ok", null), default);
+        await beats.RecordAsync(new("Cedar", 10, 8, 40, 0, 1, null, null, null, false, "ok", null), default);
+
+        await using var app = await StartAsync(factory);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        var auto = await client.PostAsJsonAsync("/api/fleet/assign", new
+        {
+            taskId,
+            machineId = "auto",
+            engine = "codex",
+            actor = "tester",
+            mode = "assign"
+        });
+        Assert.Equal(HttpStatusCode.OK, auto.StatusCode);
+        using var doc = JsonDocument.Parse(await auto.Content.ReadAsStringAsync());
+        Assert.Equal("pc:Cedar", doc.RootElement.GetProperty("machineId").GetString());
+    }
+
+    [Fact]
     public async Task WorkPreviewKeepsTheLatestImagePerLaneAndServesIt()
     {
         using var factory = new SqliteFileTestFactory();

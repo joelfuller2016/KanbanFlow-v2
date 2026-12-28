@@ -83,6 +83,95 @@ public sealed class FleetDashboardTests
     }
 
     [Fact]
+    public async Task HealthyLongRunningLeaseStaysWorkingWhenHeartbeatsAreFresh()
+    {
+        using var factory = new SqliteFileTestFactory();
+        int taskId;
+        await using (var db = factory.CreateDbContext())
+        {
+            var project = new Project { Id = 10, Name = "BrewTopia", ReadinessPolicy = ReadinessPolicy.Off };
+            var feature = new Feature { Id = 1, Name = "Ops", Project = project };
+            var task = new TaskItem { Id = 1816, Name = "Long run", Status = WorkStatus.InProgress, Feature = feature };
+            db.AddRange(project, feature, task);
+            await db.SaveChangesAsync();
+            taskId = task.Id;
+            var now = DateTime.UtcNow;
+            db.FleetTaskLeases.Add(new FleetTaskLease
+            {
+                TaskId = taskId,
+                MachineId = "pc:Dell",
+                LaneId = "De-codex-1",
+                Provider = "Codex",
+                TtlSeconds = 600,
+                AcquiredAt = now.AddMinutes(-12),
+                HeartbeatAt = now,
+                ExpiresAt = now.AddMinutes(8)
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var projectView = new Project { Id = 10, Name = "BrewTopia", Features = [new() { Id = 1, ProjectId = 10, Name = "Ops" }] };
+        var snapshot = TeamSnapshot.Empty(10) with
+        {
+            Machines =
+            [
+                new("Dell", true)
+                {
+                    SampleAt = DateTimeOffset.UtcNow, FromHeartbeat = true, Reachable = true,
+                    ClaudeRuns = 0, CodexRuns = 1, CurrentCardId = 1816
+                }
+            ]
+        };
+        var cards = new[]
+        {
+            new TaskItem { Id = 1816, Name = "Long run", Status = WorkStatus.InProgress, FeatureId = 1, Assignee = "Dell · Codex · De-codex-1" }
+        };
+        var html = await RenderAsync<FleetDashboard>(projectView, cards, snapshot, layout: null, factory);
+        var doc = new HtmlParser().ParseDocument(html);
+        var card = doc.QuerySelector("[data-testid='fleet-work-card-1816']");
+        Assert.NotNull(card);
+        Assert.Contains("Working", card!.TextContent);
+        Assert.DoesNotContain("Stale", card.TextContent);
+        Assert.Contains("12m", card.TextContent);
+    }
+
+    [Fact]
+    public async Task IncompleteGitHubCacheDoesNotMarkAnAbsentPullRequestClosed()
+    {
+        var project = new Project { Id = 10, Name = "BrewTopia", Features = [new() { Id = 1, ProjectId = 10, Name = "Ops" }] };
+        var snapshot = TeamSnapshot.Empty(10) with
+        {
+            Machines =
+            [
+                new("Dell", true)
+                {
+                    SampleAt = DateTimeOffset.UtcNow, FromHeartbeat = true, Reachable = true,
+                    ClaudeRuns = 0, CodexRuns = 1, CurrentCardId = 1816
+                }
+            ]
+        };
+        var cards = new[]
+        {
+            new TaskItem
+            {
+                Id = 1816, Name = "Live heartbeat card", Status = WorkStatus.InProgress, FeatureId = 1,
+                Attachments = [new() { SourceUrl = "https://github.com/brew/topia/pull/12", FileName = "PR" }]
+            }
+        };
+
+        var failed = await RenderAsync<FleetDashboard>(project, cards, snapshot, layout: null,
+            github: new FakeGitHubClient { Fail = true });
+        var failedDoc = new HtmlParser().ParseDocument(failed);
+        Assert.Contains("unknown", failedDoc.QuerySelector("[data-testid='fleet-work-card-1816']")!.TextContent);
+        Assert.DoesNotContain("closed", failedDoc.QuerySelector("[data-testid='fleet-work-card-1816']")!.TextContent);
+
+        var complete = await RenderAsync<FleetDashboard>(project, cards, snapshot, layout: null,
+            github: new FakeGitHubClient { PullsJson = "[]" });
+        var completeDoc = new HtmlParser().ParseDocument(complete);
+        Assert.Contains("closed", completeDoc.QuerySelector("[data-testid='fleet-work-card-1816']")!.TextContent);
+    }
+
+    [Fact]
     public async Task CompactFleetIsAvailableWhenTheLayoutFlagIsSet()
     {
         var project = new Project { Id = 10, Name = "BrewTopia", Features = [new() { Id = 1, ProjectId = 10, Name = "Ops" }] };
@@ -115,7 +204,8 @@ public sealed class FleetDashboardTests
     }
 
     private static async Task<string> RenderAsync<T>(
-        Project project, TaskItem[] cards, TeamSnapshot snapshot, string? layout) where T : IComponent
+        Project project, TaskItem[] cards, TeamSnapshot snapshot, string? layout,
+        SqliteFileTestFactory? existingFactory = null, IGitHubReadClient? github = null) where T : IComponent
     {
         var uri = layout switch
         {
@@ -124,10 +214,11 @@ public sealed class FleetDashboardTests
             _ => "http://localhost/project/10?view=fleet"
         };
         var nav = new TestNavigationManager(uri);
-        using var factory = new SqliteFileTestFactory();
+        using var ownedFactory = existingFactory == null ? new SqliteFileTestFactory() : null;
+        var factory = existingFactory ?? ownedFactory!;
         var attachments = Path.Combine(Path.GetTempPath(), $"kf-fleet-ui-{Guid.NewGuid():N}");
         Directory.CreateDirectory(attachments);
-        await using var services = new ServiceCollection().AddLogging()
+        var services = new ServiceCollection().AddLogging()
             .AddSingleton(new ClaimTtlSetting(ClaimPolicy.DefaultTtl))
             .AddSingleton<NavigationManager>(nav)
             .AddSingleton(new FleetWorkerOptions())
@@ -141,9 +232,15 @@ public sealed class FleetDashboardTests
             .AddScoped<ITaskService, TaskService>()
             .AddSingleton(new TaskAttachmentStorage(attachments))
             .AddScoped<ITaskResourceService, TaskResourceService>()
-            .AddScoped<FleetAssignService>()
-            .BuildServiceProvider();
-        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+            .AddScoped<FleetAssignService>();
+        if (github != null)
+        {
+            services.AddSingleton<IGitHubReadClient>(github);
+            services.AddSingleton<IGitHubRepoAllowlist>(GitHubRepoAllowlist.AllowAll);
+            services.AddSingleton<GitHubReadCache>();
+        }
+        await using var provider = services.BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(provider, provider.GetRequiredService<ILoggerFactory>());
         RenderFragment child = b =>
         {
             b.OpenComponent<T>(0);
@@ -167,5 +264,20 @@ public sealed class FleetDashboardTests
     {
         public TestNavigationManager(string uri) => Initialize("http://localhost/", uri);
         protected override void NavigateToCore(string uri, bool forceLoad) { }
+    }
+
+    private sealed class FakeGitHubClient : IGitHubReadClient
+    {
+        public bool Fail { get; set; }
+        public string PullsJson { get; set; } = "[]";
+
+        public Task<string?> ResolveCredentialAsync(CancellationToken ct) => Task.FromResult<string?>(null);
+
+        public Task<string> GetAsync(string url, string? credential, CancellationToken ct)
+        {
+            if (Fail) throw new HttpRequestException("GitHub is unavailable.");
+            if (url.Contains("/pulls?", StringComparison.Ordinal)) return Task.FromResult(PullsJson);
+            return Task.FromResult("[]");
+        }
     }
 }

@@ -118,7 +118,7 @@
                             @if (card.TaskId is int taskId)
                             {
                                 <div class="quick">
-                                    <button type="button" class="linkish" data-testid="fleet-reassign-@taskId" @onclick="() => OpenAssign(taskId)">Reassign</button>
+                                    <button type="button" class="linkish" data-testid="fleet-reassign-@taskId" @onclick="() => OpenAssign(taskId, reassign: true)">Reassign</button>
                                     <button type="button" class="linkish" data-testid="fleet-unassign-@taskId" @onclick="() => Unassign(card)">Unassign</button>
                                 </div>
                             }
@@ -264,6 +264,7 @@
     private bool moreOpen;
     private bool offlineOpen;
     private bool assignOpen;
+    private bool assignIsReassign;
     private int? assignTaskId;
     private int pickedTaskId;
     private string assignEngine = "codex";
@@ -372,7 +373,10 @@
         if (pull is not null && int.TryParse(pull, out var number))
         {
             var match = snapshot.Pulls.FirstOrDefault(p => p.Number == number);
-            var state = match is null ? "closed" : match.Draft ? "draft" : "open";
+            var complete = !snapshot.Cache.Stale && string.IsNullOrEmpty(snapshot.Cache.Error);
+            var state = match is null
+                ? (complete ? "closed" : "unknown")
+                : match.Draft ? "draft" : "open";
             string? checks = null;
             if (match?.HeadSha is string sha)
             {
@@ -420,13 +424,15 @@
             foreach (var lease in machineLeases)
             {
                 var task = Tasks.FirstOrDefault(t => t.Id == lease.TaskId);
-                cards.Add(MakeCard(machine, lease.LaneId, lease.Provider, task, lease.AcquiredAt));
+                cards.Add(MakeCard(machine, lease.LaneId, lease.Provider, task, lease.AcquiredAt,
+                    heartbeatAt: lease.HeartbeatAt, expiresAt: lease.ExpiresAt));
             }
 
             if (machine.CurrentCardId is int cardId && cards.All(c => c.TaskId != cardId))
             {
                 var task = Tasks.FirstOrDefault(t => t.Id == cardId);
-                cards.Add(MakeCard(machine, machine.WorktreeBranch ?? "heartbeat", null, task, machine.SampleAt?.UtcDateTime));
+                cards.Add(MakeCard(machine, machine.WorktreeBranch ?? "heartbeat", null, task, machine.SampleAt?.UtcDateTime,
+                    heartbeatAt: machine.SampleAt?.UtcDateTime));
             }
 
             var bots = (machine.ClaudeRuns ?? 0) + (machine.CodexRuns ?? 0);
@@ -435,20 +441,20 @@
             {
                 var engine = i < (machine.ClaudeRuns ?? 0) ? "Claude" : "Codex";
                 cards.Add(MakeCard(machine, $"{engine.ToLowerInvariant()}-{i + 1}", engine, null, machine.SampleAt?.UtcDateTime,
-                    fallback: $"{engine} running"));
+                    fallback: $"{engine} running", heartbeatAt: machine.SampleAt?.UtcDateTime));
             }
         }
         return cards;
     }
 
     private WorkCard MakeCard(TeamMachine machine, string laneId, string? provider, TaskItem? task, DateTime? started,
-        string? fallback = null)
+        string? fallback = null, DateTime? heartbeatAt = null, DateTime? expiresAt = null)
     {
         var preview = previews.FirstOrDefault(p =>
             string.Equals(p.MachineId, machine.Key, StringComparison.OrdinalIgnoreCase)
             && string.Equals(p.LaneId, laneId, StringComparison.OrdinalIgnoreCase))
             ?? (task != null ? previews.FirstOrDefault(p => p.TaskId == task.Id) : null);
-        var status = StatusOf(task, machine, started);
+        var status = StatusOf(task, machine, heartbeatAt ?? started, expiresAt);
         return new WorkCard(
             machine.Name, machine.Key, laneId,
             task?.Id, task?.Name ?? fallback ?? "Working",
@@ -458,12 +464,18 @@
             started, preview, task != null && links.TryGetValue(task.Id, out var badge) ? badge : []);
     }
 
-    private static string StatusOf(TaskItem? task, TeamMachine machine, DateTime? started)
+    private static string StatusOf(TaskItem? task, TeamMachine machine, DateTime? heartbeatAt, DateTime? expiresAt)
     {
         if (machine.RateLimited || task?.WorkerBlocked == true) return "Blocked";
-        if (started is DateTime at && DateTime.UtcNow - DateTime.SpecifyKind(at, DateTimeKind.Utc) > TimeSpan.FromMinutes(3)
-            && task?.Status == WorkStatus.InProgress)
-            return "Stale";
+        if (task?.Status == WorkStatus.InProgress)
+        {
+            var now = DateTime.UtcNow;
+            if (expiresAt is DateTime expiry && DateTime.SpecifyKind(expiry, DateTimeKind.Utc) <= now)
+                return "Stale";
+            var freshness = heartbeatAt ?? machine.SampleAt?.UtcDateTime;
+            if (freshness is DateTime at && now - DateTime.SpecifyKind(at, DateTimeKind.Utc) > TimeSpan.FromMinutes(3))
+                return "Stale";
+        }
         if (task?.Status == WorkStatus.Review) return "Review";
         if (task?.Status is WorkStatus.Todo or WorkStatus.Backlog) return "Waiting";
         return "Working";
@@ -514,10 +526,11 @@
         return Math.Max(0, max - used);
     }
 
-    private void OpenAssign(int? taskId)
+    private void OpenAssign(int? taskId, bool reassign = false)
     {
         assignTaskId = taskId;
         pickedTaskId = taskId ?? 0;
+        assignIsReassign = reassign;
         assignOpen = true;
         error = null;
     }
@@ -532,7 +545,8 @@
         }
         try
         {
-            await Assign.ExecuteAsync(new(taskId, machineId, engine, null, "Fleet UI", "assign", null, null));
+            var mode = assignIsReassign ? "reassign" : "assign";
+            await Assign.ExecuteAsync(new(taskId, machineId, engine, null, "Fleet UI", mode, null, null, assignIsReassign));
             assignOpen = false;
             await ReloadAsync();
             await OnRefresh.InvokeAsync();
