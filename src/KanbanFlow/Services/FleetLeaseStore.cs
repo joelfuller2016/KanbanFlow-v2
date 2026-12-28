@@ -29,7 +29,10 @@ public sealed class FleetLeaseStore(
         return rows.Select(r => ToView(r.lease, r.ProjectId)).ToArray();
     }
 
-    public async Task<FleetTaskLeaseView> AcquireAsync(int taskId, FleetLeaseWrite write, CancellationToken ct = default)
+    public Task<FleetTaskLeaseView> AcquireAsync(int taskId, FleetLeaseWrite write, CancellationToken ct = default) =>
+        SqliteConcurrency.ExecuteWithRetryAsync(() => AcquireOnceAsync(taskId, write, ct), ct);
+
+    private async Task<FleetTaskLeaseView> AcquireOnceAsync(int taskId, FleetLeaseWrite write, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(write);
         var machineId = FleetAssignmentStore.NormalizeMachineId(write.MachineId);
@@ -70,7 +73,10 @@ public sealed class FleetLeaseStore(
         return ToView(existing, projectId);
     }
 
-    public async Task<FleetLeaseHeartbeatResult> HeartbeatAsync(int taskId, FleetLeaseWrite write, CancellationToken ct = default)
+    public Task<FleetLeaseHeartbeatResult> HeartbeatAsync(int taskId, FleetLeaseWrite write, CancellationToken ct = default) =>
+        SqliteConcurrency.ExecuteWithRetryAsync(() => HeartbeatOnceAsync(taskId, write, ct), ct);
+
+    private async Task<FleetLeaseHeartbeatResult> HeartbeatOnceAsync(int taskId, FleetLeaseWrite write, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(write);
         var machineId = FleetAssignmentStore.NormalizeMachineId(write.MachineId);
@@ -104,7 +110,10 @@ public sealed class FleetLeaseStore(
         return new(ToView(existing, projectId), false, null);
     }
 
-    public async Task ReleaseAsync(int taskId, FleetLeaseWrite write, CancellationToken ct = default)
+    public Task ReleaseAsync(int taskId, FleetLeaseWrite write, CancellationToken ct = default) =>
+        SqliteConcurrency.ExecuteWithRetryAsync(() => ReleaseOnceAsync(taskId, write, ct), ct);
+
+    private async Task ReleaseOnceAsync(int taskId, FleetLeaseWrite write, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(write);
         var machineId = FleetAssignmentStore.NormalizeMachineId(write.MachineId);

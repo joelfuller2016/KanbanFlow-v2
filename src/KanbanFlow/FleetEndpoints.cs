@@ -61,7 +61,8 @@ public static class FleetEndpoints
             try
             {
                 // PC workers send machineName metrics; Fleet runners send machineId capabilities.
-                // One route keeps both contracts after the Phase 3 merge.
+                // One route keeps both contracts after the Phase 3 merge. Callers that send
+                // machineId plus telemetry without machineName still record a PC heartbeat.
                 var hasMachineName = HasText(body, "machineName");
                 var hasMachineId = HasProperty(body, "machineId");
                 if (!hasMachineName && !hasMachineId)
@@ -69,8 +70,15 @@ public static class FleetEndpoints
 
                 object? worker = null;
                 object? machine = null;
+                var pcBody = body;
+                if (!hasMachineName && hasMachineId && HasTelemetry(body)
+                    && TryDeriveMachineName(body, out var derivedName))
+                {
+                    pcBody = WithMachineName(body, derivedName);
+                    hasMachineName = true;
+                }
                 if (hasMachineName)
-                    worker = await RecordPcHeartbeatAsync(body, http, ct);
+                    worker = await RecordPcHeartbeatAsync(pcBody, http, ct);
                 if (hasMachineId)
                 {
                     var request = body.Deserialize<FleetCapabilityHeartbeatRequest>(HeartbeatJson)
@@ -305,7 +313,132 @@ public static class FleetEndpoints
             catch (ValidationException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
         });
 
+        app.MapPost("/api/fleet/assign", async (
+            FleetAssignRequest request, [FromServices] FleetAssignService assign, CancellationToken ct) =>
+        {
+            try { return Results.Ok(await assign.ExecuteAsync(request, ct)); }
+            catch (TaskNotFoundException ex) { return Results.NotFound(new { message = ex.Message }); }
+            catch (FleetLeaseConflictException ex) { return Conflict(ex); }
+            catch (TaskClaimConflictException ex)
+            {
+                return Results.Conflict(new { message = ex.Message, holder = ex.ClaimedBy, ex.ClaimedBy, ex.ClaimedAt });
+            }
+            catch (DefinitionOfReadyNotMetException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
+            catch (ValidationException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
+        });
+
+        app.MapPost("/api/fleet/work-preview", async (HttpRequest http, [FromServices] FleetWorkPreviewStore previews, CancellationToken ct) =>
+        {
+            try { return Results.Ok(await ReadPreviewAsync(http, previews, ct)); }
+            catch (TaskNotFoundException ex) { return Results.NotFound(new { message = ex.Message }); }
+            catch (ValidationException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
+        });
+
+        app.MapPost("/api/tasks/{taskId:int}/work-preview", async (
+            int taskId, HttpRequest http, [FromServices] FleetWorkPreviewStore previews, CancellationToken ct) =>
+        {
+            try
+            {
+                var saved = await ReadPreviewAsync(http, previews, ct, taskId);
+                return Results.Ok(saved);
+            }
+            catch (TaskNotFoundException ex) { return Results.NotFound(new { message = ex.Message }); }
+            catch (ValidationException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
+        });
+
+        app.MapGet("/api/fleet/work-preview/{*key}", async (
+            string key, [FromServices] FleetWorkPreviewStore previews, CancellationToken ct) =>
+        {
+            try
+            {
+                var image = await previews.GetImageAsync(key, ct);
+                if (image is { } served)
+                    return Results.File(served.Bytes, served.ContentType);
+                var view = await previews.GetAsync(key, ct);
+                return view == null
+                    ? Results.NotFound(new { message = "No work preview is stored for that key." })
+                    : Results.Ok(view);
+            }
+            catch (ValidationException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
+        });
+
+        app.MapGet("/api/fleet/work-previews", async ([FromServices] FleetWorkPreviewStore previews, CancellationToken ct) =>
+            Results.Ok(new { previews = await previews.ListAsync(ct) }));
+
         return app;
+    }
+
+    private static async Task<FleetWorkPreviewView> ReadPreviewAsync(
+        HttpRequest http, FleetWorkPreviewStore previews, CancellationToken ct, int? taskId = null)
+    {
+        if (http.HasFormContentType)
+        {
+            var form = await http.ReadFormAsync(ct);
+            byte[]? image = null;
+            string? contentType = null;
+            var file = form.Files.GetFile("image") ?? form.Files.GetFile("file") ?? form.Files.FirstOrDefault();
+            if (file is { Length: > 0 })
+            {
+                if (file.Length > FleetWorkPreviewStore.MaxImageBytes)
+                    throw new ValidationException($"Preview image must be at most {FleetWorkPreviewStore.MaxImageBytes} bytes.");
+                await using var stream = file.OpenReadStream();
+                using var buffer = new MemoryStream();
+                await stream.CopyToAsync(buffer, ct);
+                image = buffer.ToArray();
+                contentType = file.ContentType;
+            }
+
+            return await previews.UpsertAsync(new(
+                form["machineId"], form["laneId"], taskId ?? ParseInt(form["taskId"]),
+                form["kind"], form["summaryText"], form["terminalTail"], form["diffSummary"],
+                contentType, image, ParseTime(form["capturedAt"])), ct);
+        }
+
+        JsonElement body;
+        try { body = await JsonSerializer.DeserializeAsync<JsonElement>(http.Body, HeartbeatJson, ct); }
+        catch (JsonException) { throw new ValidationException("Preview body is not valid JSON."); }
+
+        byte[]? decoded = null;
+        var imageText = ReadText(body, "imageBase64") ?? ReadText(body, "image");
+        if (!string.IsNullOrWhiteSpace(imageText))
+        {
+            var payload = imageText.Contains(',') ? imageText[(imageText.IndexOf(',') + 1)..] : imageText;
+            try { decoded = Convert.FromBase64String(payload); }
+            catch (FormatException) { throw new ValidationException("imageBase64 is not valid base64."); }
+        }
+
+        return await previews.UpsertAsync(new(
+            ReadText(body, "machineId"), ReadText(body, "laneId"),
+            taskId ?? ReadInt(body, "taskId"),
+            ReadText(body, "kind"), ReadText(body, "summaryText"),
+            ReadText(body, "terminalTail"), ReadText(body, "diffSummary"),
+            ReadText(body, "contentType"), decoded, ReadTime(body, "capturedAt")), ct);
+    }
+
+    private static int? ParseInt(string? value) =>
+        int.TryParse(value, out var parsed) && parsed > 0 ? parsed : null;
+
+    private static DateTimeOffset? ParseTime(string? value) =>
+        DateTimeOffset.TryParse(value, out var parsed) ? parsed : null;
+
+    private static int? ReadInt(JsonElement root, string name)
+    {
+        if (root.ValueKind != JsonValueKind.Object) return null;
+        foreach (var property in root.EnumerateObject())
+        {
+            if (!string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (property.Value.ValueKind == JsonValueKind.Number && property.Value.TryGetInt32(out var number))
+                return number;
+        }
+
+        return null;
+    }
+
+    private static DateTimeOffset? ReadTime(JsonElement root, string name)
+    {
+        var text = ReadText(root, name);
+        return DateTimeOffset.TryParse(text, out var parsed) ? parsed : null;
     }
 
     private static readonly JsonSerializerOptions LeaseJson = new(JsonSerializerDefaults.Web);
@@ -431,6 +564,61 @@ public static class FleetEndpoints
             receivedAt = row.ReceivedAt,
             lease
         };
+    }
+
+    private static readonly string[] TelemetryFields =
+    [
+        "claudeProcesses", "codexProcesses", "cpuPercent", "freeRamGiB", "freeDiskGiB",
+        "cardId", "actor", "engineStatus", "worktreeBranch", "rateLimited"
+    ];
+
+    private static bool HasTelemetry(JsonElement body) =>
+        TelemetryFields.Any(field => HasProperty(body, field));
+
+    private static bool TryDeriveMachineName(JsonElement body, out string machineName)
+    {
+        machineName = "";
+        var machineId = ReadText(body, "machineId");
+        if (!string.IsNullOrWhiteSpace(machineId))
+        {
+            var trimmed = machineId.Trim();
+            if (trimmed.StartsWith("pc:", StringComparison.OrdinalIgnoreCase) && trimmed.Length > 3)
+            {
+                machineName = trimmed[3..];
+                return true;
+            }
+        }
+
+        var displayName = ReadText(body, "displayName");
+        if (!string.IsNullOrWhiteSpace(displayName))
+        {
+            machineName = displayName.Trim();
+            return true;
+        }
+
+        return false;
+    }
+
+    private static JsonElement WithMachineName(JsonElement body, string machineName)
+    {
+        var node = System.Text.Json.Nodes.JsonNode.Parse(body.GetRawText()) as System.Text.Json.Nodes.JsonObject
+            ?? throw new ValidationException("Heartbeat body is required.");
+        node["machineName"] = machineName;
+        using var doc = JsonDocument.Parse(node.ToJsonString());
+        return doc.RootElement.Clone();
+    }
+
+    private static string? ReadText(JsonElement root, string name)
+    {
+        if (root.ValueKind != JsonValueKind.Object) return null;
+        foreach (var property in root.EnumerateObject())
+        {
+            if (!string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase))
+                continue;
+            return property.Value.ValueKind == JsonValueKind.String ? property.Value.GetString() : null;
+        }
+
+        return null;
     }
 
     private static bool HasProperty(JsonElement root, string name)

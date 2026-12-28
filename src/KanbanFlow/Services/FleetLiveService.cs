@@ -26,13 +26,15 @@ public sealed record FleetLiveSnapshot(
 
 /// <summary>Aggregates inventory, claims, station configs and project assignments for GSD and the Fleet UI.</summary>
 public sealed class FleetLiveService(
-    IDbContextFactory<AppDbContext> factory, FleetAssignmentStore assignments, FleetLeaseStore leases)
+    IDbContextFactory<AppDbContext> factory, FleetAssignmentStore assignments, FleetLeaseStore leases,
+    FleetHeartbeatStore? heartbeats = null, TimeProvider? clock = null)
 {
     public async Task<FleetLiveSnapshot> GetAsync(CancellationToken ct = default) =>
         await GetAsync(await TeamMapFeed.ReadInventoryAsync(ct).ConfigureAwait(false), ct).ConfigureAwait(false);
 
     internal async Task<FleetLiveSnapshot> GetAsync(FleetInventory inventory, CancellationToken ct = default)
     {
+        inventory = await OverlayHeartbeatsAsync(inventory, ct).ConfigureAwait(false);
         await assignments.RegisterMachinesAsync(
             inventory.Machines.Select(m => (m.Key, m.Name, m.SampleAt)), ct).ConfigureAwait(false);
         var registered = await assignments.ListMachinesAsync(ct).ConfigureAwait(false);
@@ -85,6 +87,54 @@ public sealed class FleetLiveService(
         .ToArray();
 
         return new(inventory.At, inventory.Ok, machines);
+    }
+
+    private async Task<FleetInventory> OverlayHeartbeatsAsync(FleetInventory inventory, CancellationToken ct)
+    {
+        if (heartbeats is null) return inventory;
+        var now = (clock ?? TimeProvider.System).GetUtcNow();
+        var beats = await heartbeats.ListAsync(ct).ConfigureAwait(false);
+        var machines = inventory.Machines.ToDictionary(m => m.Key, StringComparer.OrdinalIgnoreCase);
+        foreach (var beat in beats)
+        {
+            var key = "pc:" + beat.MachineName;
+            var fresh = heartbeats.IsFresh(beat, now);
+            machines.TryGetValue(key, out var existing);
+            if (!fresh)
+            {
+                if (existing is null)
+                {
+                    machines[key] = new TeamMachine(beat.MachineName, false)
+                    {
+                        FromHeartbeat = true,
+                        ClaudeRuns = 0,
+                        CodexRuns = 0
+                    };
+                }
+                continue;
+            }
+
+            var machine = existing ?? new TeamMachine(beat.MachineName, true);
+            machines[key] = machine with
+            {
+                Reachable = true,
+                SampleAt = new DateTimeOffset(DateTime.SpecifyKind(beat.ReceivedAt, DateTimeKind.Utc)),
+                CpuPercent = beat.CpuPercent ?? machine.CpuPercent,
+                FreeGb = beat.FreeRamGiB ?? machine.FreeGb,
+                DiskGb = beat.FreeDiskGiB ?? machine.DiskGb,
+                ClaudeRuns = beat.ClaudeProcesses,
+                CodexRuns = beat.CodexProcesses,
+                CurrentCardId = beat.CardId,
+                WorktreeBranch = beat.WorktreeBranch,
+                FromHeartbeat = true,
+                RateLimited = beat.RateLimited
+            };
+        }
+
+        return inventory with
+        {
+            Machines = machines.Values.OrderBy(m => m.IsVm).ThenBy(m => m.Name, StringComparer.OrdinalIgnoreCase).ToArray()
+        };
     }
 
     private async Task<IReadOnlyList<(string MachineId, FleetClaimStatus Claim)>> LoadClaimsAsync(CancellationToken ct)

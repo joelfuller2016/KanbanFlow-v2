@@ -25,6 +25,7 @@ public sealed class FleetHeartbeatStore(
     FleetWorkerOptions options)
 {
     private static readonly Regex MachineNamePattern = new(@"\A[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}\z", RegexOptions.CultureInvariant);
+    private static readonly SemaphoreSlim WriteGate = new(1, 1);
 
     public async Task<FleetPcHeartbeat> RecordAsync(FleetHeartbeatRequest request, CancellationToken ct)
     {
@@ -44,28 +45,41 @@ public sealed class FleetHeartbeatStore(
         var cardId = request.CardId is > 0 ? request.CardId : null;
         var now = clock.GetUtcNow().UtcDateTime;
 
-        await using var db = await factory.CreateDbContextAsync(ct);
-        var row = await FindCanonicalAsync(db, name, ct);
-        if (row is null)
+        return await SqliteConcurrency.ExecuteWithRetryAsync(async () =>
         {
-            row = new FleetPcHeartbeat { MachineName = name };
-            db.FleetPcHeartbeats.Add(row);
-        }
+            await WriteGate.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                await using var db = await factory.CreateDbContextAsync(ct);
+                await db.Database.OpenConnectionAsync(ct).ConfigureAwait(false);
+                SqliteConcurrency.Apply(db.Database.GetDbConnection());
+                var row = await FindCanonicalAsync(db, name, ct);
+                if (row is null)
+                {
+                    row = new FleetPcHeartbeat { MachineName = name };
+                    db.FleetPcHeartbeats.Add(row);
+                }
 
-        row.CpuPercent = cpu;
-        row.FreeRamGiB = ram;
-        row.FreeDiskGiB = disk;
-        row.ClaudeProcesses = claude;
-        row.CodexProcesses = codex;
-        row.WorktreeBranch = branch;
-        row.CardId = cardId;
-        row.Actor = actor;
-        row.RateLimited = request.RateLimited == true
-            || string.Equals(engine, "rate-limited", StringComparison.OrdinalIgnoreCase);
-        row.EngineStatus = engine;
-        row.ReceivedAt = now;
-        await db.SaveChangesAsync(ct);
-        return row;
+                row.CpuPercent = cpu;
+                row.FreeRamGiB = ram;
+                row.FreeDiskGiB = disk;
+                row.ClaudeProcesses = claude;
+                row.CodexProcesses = codex;
+                row.WorktreeBranch = branch;
+                row.CardId = cardId;
+                row.Actor = actor;
+                row.RateLimited = request.RateLimited == true
+                    || string.Equals(engine, "rate-limited", StringComparison.OrdinalIgnoreCase);
+                row.EngineStatus = engine;
+                row.ReceivedAt = now;
+                await db.SaveChangesAsync(ct);
+                return row;
+            }
+            finally
+            {
+                WriteGate.Release();
+            }
+        }, ct).ConfigureAwait(false);
     }
 
     public async Task<IReadOnlyList<FleetPcHeartbeat>> ListAsync(CancellationToken ct)

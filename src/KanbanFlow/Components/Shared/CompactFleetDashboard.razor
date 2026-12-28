@@ -119,7 +119,8 @@
 
     private static string Status(TeamMachine m) => m.IsVm
         ? m.Power ?? "Unknown"
-        : m.Reachable switch { true => "Online", false => "Offline", _ => "Unknown" };
+        : m.FromHeartbeat && m.Reachable == true || m.Reachable == true ? "Online"
+        : m.Reachable switch { false => "Offline", _ => "Unknown" };
 
     private void OpenGuided()
     {

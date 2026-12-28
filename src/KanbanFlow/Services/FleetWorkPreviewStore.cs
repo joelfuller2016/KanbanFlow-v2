@@ -1,0 +1,207 @@
+using KanbanFlow.Data;
+using KanbanFlow.Models;
+using Microsoft.EntityFrameworkCore;
+
+namespace KanbanFlow.Services;
+
+public sealed record FleetWorkPreviewWrite(
+    string? MachineId,
+    string? LaneId,
+    int? TaskId,
+    string? Kind,
+    string? SummaryText,
+    string? TerminalTail,
+    string? DiffSummary,
+    string? ContentType,
+    byte[]? ImageBytes,
+    DateTimeOffset? CapturedAt);
+
+public sealed record FleetWorkPreviewView(
+    int Id, string MachineId, string LaneId, int? TaskId, string Kind,
+    string? SummaryText, string? TerminalTail, string? DiffSummary,
+    string? ContentType, bool HasImage, DateTime CapturedAt, string Key);
+
+public sealed class FleetWorkPreviewStore(
+    IDbContextFactory<AppDbContext> factory, TimeProvider clock)
+{
+    public const int MaxImageBytes = 256 * 1024;
+    public const int MaxTextChars = 8_000;
+    public static readonly IReadOnlyList<string> KnownKinds = ["screenshot", "terminal", "diff", "text"];
+    private static readonly HashSet<string> ImageTypes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "image/png", "image/webp", "image/jpeg", "image/jpg"
+    };
+
+    public async Task<FleetWorkPreviewView> UpsertAsync(FleetWorkPreviewWrite write, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(write);
+        var machineId = FleetAssignmentStore.NormalizeMachineId(write.MachineId ?? "");
+        var laneId = FleetCoordination.NormalizeLaneId(write.LaneId);
+        var kind = NormalizeKind(write.Kind);
+        var summary = FleetCoordination.OptionalText(write.SummaryText, "summaryText", 500);
+        var terminal = BoundText(write.TerminalTail, "terminalTail");
+        var diff = BoundText(write.DiffSummary, "diffSummary");
+        var image = write.ImageBytes;
+        string? contentType = null;
+        if (image is { Length: > 0 })
+        {
+            if (image.Length > MaxImageBytes)
+                throw new ValidationException($"Preview image must be at most {MaxImageBytes} bytes.");
+            contentType = NormalizeContentType(write.ContentType, image);
+        }
+        else
+        {
+            image = null;
+        }
+
+        if (image is null && string.IsNullOrWhiteSpace(terminal) && string.IsNullOrWhiteSpace(diff)
+            && string.IsNullOrWhiteSpace(summary))
+        {
+            throw new ValidationException("Send a preview image, terminal tail, diff summary, or summary text.");
+        }
+
+        var captured = (write.CapturedAt ?? clock.GetUtcNow()).UtcDateTime;
+        var now = clock.GetUtcNow().UtcDateTime;
+        int? taskId = write.TaskId is > 0 ? write.TaskId : null;
+
+        return await SqliteConcurrency.ExecuteWithRetryAsync(async () =>
+        {
+            await using var db = await factory.CreateDbContextAsync(ct);
+            if (taskId is int id)
+                await FleetCoordination.RequireTaskAsync(db, id, ct);
+
+            var row = await db.FleetWorkPreviews
+                .FirstOrDefaultAsync(p => p.MachineId == machineId && p.LaneId == laneId, ct);
+            if (row is null)
+            {
+                row = new FleetWorkPreview { MachineId = machineId, LaneId = laneId, Kind = kind };
+                db.FleetWorkPreviews.Add(row);
+            }
+
+            row.TaskId = taskId ?? row.TaskId;
+            row.Kind = kind;
+            row.SummaryText = summary;
+            row.TerminalTail = terminal;
+            row.DiffSummary = diff;
+            row.ContentType = contentType;
+            row.ImageBytes = image;
+            row.CapturedAt = captured;
+            row.UpdatedAt = now;
+            await db.SaveChangesWithAuditAsync("fleet-preview", ct);
+            return ToView(row);
+        }, ct);
+    }
+
+    public async Task<FleetWorkPreviewView?> GetAsync(string key, CancellationToken ct = default)
+    {
+        var parsed = ParseKey(key);
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var row = await FindAsync(db, parsed, ct);
+        return row is null ? null : ToView(row);
+    }
+
+    public async Task<(FleetWorkPreviewView View, byte[] Bytes, string ContentType)?> GetImageAsync(
+        string key, CancellationToken ct = default)
+    {
+        var parsed = ParseKey(key);
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var row = await FindAsync(db, parsed, ct);
+        if (row?.ImageBytes is not { Length: > 0 } bytes)
+            return null;
+        return (ToView(row), bytes, row.ContentType ?? "image/png");
+    }
+
+    public async Task<IReadOnlyList<FleetWorkPreviewView>> ListAsync(CancellationToken ct = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var rows = await db.FleetWorkPreviews.AsNoTracking().ToListAsync(ct);
+        return rows.Select(ToView).ToArray();
+    }
+
+    public async Task<FleetWorkPreviewView?> FindForLaneAsync(string machineId, string laneId, CancellationToken ct = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var row = await db.FleetWorkPreviews.AsNoTracking()
+            .FirstOrDefaultAsync(p => p.MachineId == machineId && p.LaneId == laneId, ct);
+        return row is null ? null : ToView(row);
+    }
+
+    public static string MakeKey(string machineId, string laneId) =>
+        Uri.EscapeDataString(machineId) + "/" + Uri.EscapeDataString(laneId);
+
+    private static async Task<FleetWorkPreview?> FindAsync(
+        AppDbContext db, (string? MachineId, string? LaneId, int? TaskId) parsed, CancellationToken ct)
+    {
+        if (parsed.TaskId is int taskId)
+        {
+            return await db.FleetWorkPreviews.AsNoTracking()
+                .Where(p => p.TaskId == taskId)
+                .OrderByDescending(p => p.CapturedAt)
+                .FirstOrDefaultAsync(ct);
+        }
+
+        return await db.FleetWorkPreviews.AsNoTracking()
+            .FirstOrDefaultAsync(p => p.MachineId == parsed.MachineId && p.LaneId == parsed.LaneId, ct);
+    }
+
+    private static (string? MachineId, string? LaneId, int? TaskId) ParseKey(string key)
+    {
+        if (string.IsNullOrWhiteSpace(key))
+            throw new ValidationException("Preview key is required.");
+        var decoded = Uri.UnescapeDataString(key.Trim());
+        if (decoded.StartsWith("task:", StringComparison.OrdinalIgnoreCase)
+            && int.TryParse(decoded[5..], out var taskId) && taskId > 0)
+            return (null, null, taskId);
+        if (int.TryParse(decoded, out taskId) && taskId > 0)
+            return (null, null, taskId);
+
+        var slash = decoded.IndexOf('/');
+        if (slash <= 0 || slash == decoded.Length - 1)
+            throw new ValidationException("Preview key must be machineId/laneId or a task id.");
+        return (FleetAssignmentStore.NormalizeMachineId(decoded[..slash]),
+            FleetCoordination.NormalizeLaneId(decoded[(slash + 1)..]), null);
+    }
+
+    private static string NormalizeKind(string? kind)
+    {
+        var value = string.IsNullOrWhiteSpace(kind) ? "text" : kind.Trim().ToLowerInvariant();
+        if (!KnownKinds.Contains(value, StringComparer.Ordinal))
+            throw new ValidationException("kind must be screenshot, terminal, diff, or text.");
+        return value;
+    }
+
+    private static string NormalizeContentType(string? contentType, byte[] image)
+    {
+        var type = string.IsNullOrWhiteSpace(contentType) ? Sniff(image) : contentType.Trim();
+        if (string.Equals(type, "image/jpg", StringComparison.OrdinalIgnoreCase))
+            type = "image/jpeg";
+        if (!ImageTypes.Contains(type))
+            throw new ValidationException("Preview image must be PNG, WebP, or JPEG.");
+        return type;
+    }
+
+    private static string Sniff(byte[] image)
+    {
+        if (image.Length >= 8 && image[0] == 0x89 && image[1] == 0x50 && image[2] == 0x4E && image[3] == 0x47)
+            return "image/png";
+        if (image.Length >= 3 && image[0] == 0xFF && image[1] == 0xD8 && image[2] == 0xFF)
+            return "image/jpeg";
+        if (image.Length >= 12 && image[0] == (byte)'R' && image[1] == (byte)'I' && image[2] == (byte)'F' && image[3] == (byte)'F'
+            && image[8] == (byte)'W' && image[9] == (byte)'E' && image[10] == (byte)'B' && image[11] == (byte)'P')
+            return "image/webp";
+        throw new ValidationException("Preview image must be PNG, WebP, or JPEG.");
+    }
+
+    private static string? BoundText(string? value, string name)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        if (value.Length > MaxTextChars)
+            throw new ValidationException($"{name} must be at most {MaxTextChars} characters.");
+        return value;
+    }
+
+    private static FleetWorkPreviewView ToView(FleetWorkPreview row) =>
+        new(row.Id, row.MachineId, row.LaneId, row.TaskId, row.Kind, row.SummaryText, row.TerminalTail,
+            row.DiffSummary, row.ContentType, row.ImageBytes is { Length: > 0 }, row.CapturedAt,
+            MakeKey(row.MachineId, row.LaneId));
+}

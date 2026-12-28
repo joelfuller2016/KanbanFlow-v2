@@ -71,6 +71,7 @@ public class AppDbContext : DbContext
     public DbSet<FleetTaskHandoff> FleetTaskHandoffs => Set<FleetTaskHandoff>();
     public DbSet<FleetTaskLease> FleetTaskLeases => Set<FleetTaskLease>();
     public DbSet<FleetTaskLeaseHistory> FleetTaskLeaseHistories => Set<FleetTaskLeaseHistory>();
+    public DbSet<FleetWorkPreview> FleetWorkPreviews => Set<FleetWorkPreview>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -295,6 +296,19 @@ public class AppDbContext : DbContext
         {
             e.HasIndex(h => new { h.TaskId, h.EndedAt, h.Id });
             e.HasOne<TaskItem>().WithMany().HasForeignKey(h => h.TaskId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<FleetWorkPreview>(e =>
+        {
+            e.ToTable("FleetWorkPreviews");
+            e.HasIndex(p => new { p.MachineId, p.LaneId }).IsUnique();
+            e.HasIndex(p => p.TaskId);
+            e.Property(p => p.MachineId).HasMaxLength(80);
+            e.Property(p => p.LaneId).HasMaxLength(64);
+            e.Property(p => p.Kind).HasMaxLength(20);
+            e.Property(p => p.SummaryText).HasMaxLength(500);
+            e.Property(p => p.ContentType).HasMaxLength(40);
+            e.HasOne<TaskItem>().WithMany().HasForeignKey(p => p.TaskId).OnDelete(DeleteBehavior.SetNull);
         });
     }
 }
