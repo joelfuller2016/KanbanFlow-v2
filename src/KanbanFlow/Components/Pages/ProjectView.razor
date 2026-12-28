@@ -2185,7 +2185,7 @@ else
                 "calendar" => Nav.GetUriWithQueryParameters(new Dictionary<string, object?> { ["view"] = "calendar", ["doc"] = null, ["mapView"] = null, ["mapNode"] = null }),
                 "comms" => Nav.GetUriWithQueryParameters(new Dictionary<string, object?> { ["view"] = "comms", ["doc"] = null, ["mapView"] = null, ["mapNode"] = null }),
                 "files" => Nav.GetUriWithQueryParameters(new Dictionary<string, object?> { ["view"] = "files", ["doc"] = null, ["mapView"] = null, ["mapNode"] = null }),
-                "fleet" or "team-map" => Nav.GetUriWithQueryParameters(new Dictionary<string, object?> { ["view"] = next, ["doc"] = null, ["mapView"] = null, ["mapNode"] = null, ["task"] = null }),
+                "fleet" or "team-map" => Nav.GetUriWithQueryParameters(new Dictionary<string, object?> { ["view"] = next, ["doc"] = null, ["mapView"] = null, ["mapNode"] = null, ["task"] = null, ["fleetLayout"] = null }),
                 "system-map" => Nav.GetUriWithQueryParameters(new Dictionary<string, object?>
                 {
                     ["view"] = "system-map",

@@ -40,7 +40,9 @@ public static class StationLogic
     public static bool Failed(TeamTicketInfo? info) =>
         info?.State is "blocked" or "failed" or "expired" or "interrupted" or "stopped";
 
-    public static bool Ready(TeamMachine m) => m.IsVm ? m.Power == "running" : m.Reachable == true;
+    public static bool Ready(TeamMachine m) => m.IsVm
+        ? m.Power == "running"
+        : m.Reachable == true || (m.FromHeartbeat && m.Reachable != false);
     public static bool Down(TeamMachine m) => m.IsVm
         ? m.Power is "stopped" or "deallocated" or "hibernated" : m.Reachable == false;
 

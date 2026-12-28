@@ -3,6 +3,7 @@ using KanbanFlow.Components.Shared;
 using KanbanFlow.Data;
 using KanbanFlow.Models;
 using KanbanFlow.Services;
+using KanbanFlow.Services.ExternalSync;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.EntityFrameworkCore;
@@ -14,15 +15,343 @@ namespace KanbanFlow.Tests;
 public sealed class FleetDashboardTests
 {
     [Fact]
-    public async Task GuidedFleetRemainsTheDefaultDashboard()
+    public async Task SimplifiedFleetIsTheDefaultDashboard()
     {
         var project = new Project { Id = 10, Name = "BrewTopia", Features = [new() { Id = 1, ProjectId = 10, Name = "Ops" }] };
-        var html = await RenderAsync<FleetDashboard>(project, [], TeamSnapshot.Empty(10), compactQuery: false);
+        var snapshot = TeamSnapshot.Empty(10) with
+        {
+            Machines =
+            [
+                new("Dell", true)
+                {
+                    SampleAt = DateTimeOffset.UtcNow, FromHeartbeat = true, Reachable = true,
+                    ClaudeRuns = 1, CodexRuns = 1, CurrentCardId = 1816
+                },
+                new("Acer", false) { FromHeartbeat = true }
+            ]
+        };
+        var cards = new[]
+        {
+            new TaskItem
+            {
+                Id = 1816, Name = "Live heartbeat card", Status = WorkStatus.InProgress, FeatureId = 1,
+                Assignee = "Dell · Codex · GP-codex-2",
+                Attachments =
+                [
+                    new() { SourceUrl = "https://github.com/brew/topia/pull/12", FileName = "PR" },
+                    new() { SourceUrl = "https://github.com/brew/topia/issues/9", FileName = "Issue" }
+                ]
+            },
+            new TaskItem { Id = 1817, Name = "Ready card", Status = WorkStatus.Todo, FeatureId = 1, Priority = TaskPriority.High }
+        };
+        var html = await RenderAsync<FleetDashboard>(project, cards, snapshot, layout: null);
+        var doc = new HtmlParser().ParseDocument(html);
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-dashboard'][data-layout='simple']"));
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-assign-work']"));
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-more']"));
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-pc-pc:Dell']"));
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-leds-pc:Dell']"));
+        Assert.Contains("Dell", doc.Body!.TextContent);
+        Assert.DoesNotContain("Offline", doc.QuerySelector("[data-testid='fleet-pc-pc:Dell']")!.TextContent);
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-ready-1817']"));
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-ready-assign-1817']"));
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-offline-summary']"));
+        Assert.Contains("Acer", doc.QuerySelector("[data-testid='fleet-offline-summary']")!.TextContent);
+        Assert.Null(doc.QuerySelector("[data-testid='fleet-step-1']"));
+        Assert.Null(doc.QuerySelector("[data-testid='fleet-registry']"));
+        Assert.Null(doc.QuerySelector("[data-testid='fleet-machine-table']"));
+        Assert.Contains("Working", doc.Body.TextContent);
+        Assert.Contains("#1816", doc.Body.TextContent);
+        Assert.Contains(doc.QuerySelectorAll("[data-testid='fleet-work-card-1816'] a"),
+            a => a.GetAttribute("href") == "https://github.com/brew/topia/pull/12");
+        Assert.Contains(doc.QuerySelectorAll("[data-testid='fleet-work-card-1816'] a"),
+            a => a.GetAttribute("href") == "https://github.com/brew/topia/issues/9");
+        Assert.Contains("PR #12", doc.Body.TextContent);
+        Assert.Contains("#9", doc.Body.TextContent);
+    }
+
+    [Fact]
+    public async Task GuidedFleetRemainsAvailableBehindTheLayoutFlag()
+    {
+        var project = new Project { Id = 10, Name = "BrewTopia", Features = [new() { Id = 1, ProjectId = 10, Name = "Ops" }] };
+        var html = await RenderAsync<FleetDashboard>(project, [], TeamSnapshot.Empty(10), layout: "guided");
         var doc = new HtmlParser().ParseDocument(html);
         Assert.NotNull(doc.QuerySelector("[data-testid='fleet-step-1']"));
         Assert.NotNull(doc.QuerySelector("[data-testid='fleet-compact-toggle']"));
         Assert.NotNull(doc.QuerySelector("[data-testid='fleet-registry']"));
         Assert.Null(doc.QuerySelector("[data-testid='fleet-machine-table']"));
+    }
+
+    [Fact]
+    public async Task HealthyLongRunningLeaseStaysWorkingWhenHeartbeatsAreFresh()
+    {
+        using var factory = new SqliteFileTestFactory();
+        int taskId;
+        await using (var db = factory.CreateDbContext())
+        {
+            var project = new Project { Id = 10, Name = "BrewTopia", ReadinessPolicy = ReadinessPolicy.Off };
+            var feature = new Feature { Id = 1, Name = "Ops", Project = project };
+            var task = new TaskItem { Id = 1816, Name = "Long run", Status = WorkStatus.InProgress, Feature = feature };
+            db.AddRange(project, feature, task);
+            await db.SaveChangesAsync();
+            taskId = task.Id;
+            var now = DateTime.UtcNow;
+            db.FleetTaskLeases.Add(new FleetTaskLease
+            {
+                TaskId = taskId,
+                MachineId = "pc:Dell",
+                LaneId = "De-codex-1",
+                Provider = "Codex",
+                TtlSeconds = 600,
+                AcquiredAt = now.AddMinutes(-12),
+                HeartbeatAt = now,
+                ExpiresAt = now.AddMinutes(8)
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var projectView = new Project { Id = 10, Name = "BrewTopia", Features = [new() { Id = 1, ProjectId = 10, Name = "Ops" }] };
+        var snapshot = TeamSnapshot.Empty(10) with
+        {
+            Machines =
+            [
+                new("Dell", true)
+                {
+                    SampleAt = DateTimeOffset.UtcNow, FromHeartbeat = true, Reachable = true,
+                    ClaudeRuns = 0, CodexRuns = 1, CurrentCardId = 1816
+                }
+            ]
+        };
+        var cards = new[]
+        {
+            new TaskItem { Id = 1816, Name = "Long run", Status = WorkStatus.InProgress, FeatureId = 1, Assignee = "Dell · Codex · De-codex-1" }
+        };
+        var html = await RenderAsync<FleetDashboard>(projectView, cards, snapshot, layout: null, factory);
+        var doc = new HtmlParser().ParseDocument(html);
+        var card = doc.QuerySelector("[data-testid='fleet-work-card-1816']");
+        Assert.NotNull(card);
+        Assert.Contains("Working", card!.TextContent);
+        Assert.DoesNotContain("Stale", card.TextContent);
+        Assert.Contains("12m", card.TextContent);
+    }
+
+    [Fact]
+    public async Task IncompleteGitHubCacheDoesNotMarkAnAbsentPullRequestClosed()
+    {
+        var project = new Project { Id = 10, Name = "BrewTopia", Features = [new() { Id = 1, ProjectId = 10, Name = "Ops" }] };
+        var snapshot = TeamSnapshot.Empty(10) with
+        {
+            Machines =
+            [
+                new("Dell", true)
+                {
+                    SampleAt = DateTimeOffset.UtcNow, FromHeartbeat = true, Reachable = true,
+                    ClaudeRuns = 0, CodexRuns = 1, CurrentCardId = 1816
+                }
+            ]
+        };
+        var cards = new[]
+        {
+            new TaskItem
+            {
+                Id = 1816, Name = "Live heartbeat card", Status = WorkStatus.InProgress, FeatureId = 1,
+                Attachments = [new() { SourceUrl = "https://github.com/brew/topia/pull/12", FileName = "PR" }]
+            }
+        };
+
+        var failed = await RenderAsync<FleetDashboard>(project, cards, snapshot, layout: null,
+            github: new FakeGitHubClient { Fail = true });
+        var failedDoc = new HtmlParser().ParseDocument(failed);
+        Assert.Contains("unknown", failedDoc.QuerySelector("[data-testid='fleet-work-card-1816']")!.TextContent);
+        Assert.DoesNotContain("closed", failedDoc.QuerySelector("[data-testid='fleet-work-card-1816']")!.TextContent);
+
+        var complete = await RenderAsync<FleetDashboard>(project, cards, snapshot, layout: null,
+            github: new FakeGitHubClient { PullsJson = "[]" });
+        var completeDoc = new HtmlParser().ParseDocument(complete);
+        Assert.Contains("closed", completeDoc.QuerySelector("[data-testid='fleet-work-card-1816']")!.TextContent);
+    }
+
+    [Fact]
+    public async Task WorkPreviewImageUrlsIncludeACaptureRevision()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var captured = new DateTime(2026, 12, 28, 3, 0, 0, DateTimeKind.Utc);
+        await using (var db = factory.CreateDbContext())
+        {
+            var project = new Project { Id = 10, Name = "BrewTopia", ReadinessPolicy = ReadinessPolicy.Off };
+            var feature = new Feature { Id = 1, Name = "Ops", Project = project };
+            var task = new TaskItem { Id = 1816, Name = "Preview card", Status = WorkStatus.InProgress, Feature = feature };
+            db.AddRange(project, feature, task);
+            await db.SaveChangesAsync();
+            var now = DateTime.UtcNow;
+            db.FleetTaskLeases.Add(new FleetTaskLease
+            {
+                TaskId = 1816,
+                MachineId = "pc:Dell",
+                LaneId = "De-codex-1",
+                Provider = "Codex",
+                TtlSeconds = 600,
+                AcquiredAt = now,
+                HeartbeatAt = now,
+                ExpiresAt = now.AddMinutes(8)
+            });
+            db.FleetWorkPreviews.Add(new FleetWorkPreview
+            {
+                MachineId = "pc:Dell",
+                LaneId = "De-codex-1",
+                TaskId = 1816,
+                Kind = "screenshot",
+                SummaryText = "live",
+                ContentType = "image/png",
+                ImageBytes = [1, 2, 3],
+                CapturedAt = captured,
+                UpdatedAt = captured
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var projectView = new Project { Id = 10, Name = "BrewTopia", Features = [new() { Id = 1, ProjectId = 10, Name = "Ops" }] };
+        var snapshot = TeamSnapshot.Empty(10) with
+        {
+            Machines =
+            [
+                new("Dell", true)
+                {
+                    SampleAt = DateTimeOffset.UtcNow, FromHeartbeat = true, Reachable = true,
+                    ClaudeRuns = 0, CodexRuns = 1, CurrentCardId = 1816
+                }
+            ]
+        };
+        var cards = new[]
+        {
+            new TaskItem { Id = 1816, Name = "Preview card", Status = WorkStatus.InProgress, FeatureId = 1, Assignee = "Dell · Codex · De-codex-1" }
+        };
+        var html = await RenderAsync<FleetDashboard>(projectView, cards, snapshot, layout: null, factory);
+        var doc = new HtmlParser().ParseDocument(html);
+        var image = doc.QuerySelector("[data-testid='fleet-work-card-1816'] img");
+        Assert.NotNull(image);
+        var src = image!.GetAttribute("src");
+        Assert.Contains("/api/fleet/work-preview/", src);
+        Assert.Contains("?v=" + new DateTimeOffset(captured).ToUnixTimeMilliseconds(), src);
+    }
+
+    [Fact]
+    public async Task ExpiredLeaseKeepsTheClaimedCardVisibleWithReassignAndUnassign()
+    {
+        using var factory = new SqliteFileTestFactory();
+        await using (var db = factory.CreateDbContext())
+        {
+            var project = new Project { Id = 10, Name = "BrewTopia", ReadinessPolicy = ReadinessPolicy.Off };
+            var feature = new Feature { Id = 1, Name = "Ops", Project = project };
+            var task = new TaskItem
+            {
+                Id = 1816, Name = "Reserved card", Status = WorkStatus.Todo, Feature = feature,
+                Assignee = "Dell · Codex · De-codex-1", ClaimedBy = "Dell · Codex · De-codex-1",
+                ClaimedAt = DateTime.UtcNow.AddMinutes(-5)
+            };
+            db.AddRange(project, feature, task);
+            await db.SaveChangesAsync();
+            var expired = DateTime.UtcNow.AddMinutes(-3);
+            db.FleetTaskLeases.Add(new FleetTaskLease
+            {
+                TaskId = 1816,
+                MachineId = "pc:Dell",
+                LaneId = "De-codex-1",
+                Provider = "Codex",
+                TtlSeconds = 120,
+                AcquiredAt = expired.AddMinutes(-2),
+                HeartbeatAt = expired,
+                ExpiresAt = expired
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var projectView = new Project { Id = 10, Name = "BrewTopia", Features = [new() { Id = 1, ProjectId = 10, Name = "Ops" }] };
+        var snapshot = TeamSnapshot.Empty(10) with
+        {
+            Machines =
+            [
+                new("Dell", true)
+                {
+                    SampleAt = DateTimeOffset.UtcNow, FromHeartbeat = true, Reachable = true,
+                    ClaudeRuns = 0, CodexRuns = 0
+                }
+            ]
+        };
+        var cards = new[]
+        {
+            new TaskItem
+            {
+                Id = 1816, Name = "Reserved card", Status = WorkStatus.Todo, FeatureId = 1,
+                Assignee = "Dell · Codex · De-codex-1", ClaimedBy = "Dell · Codex · De-codex-1",
+                ClaimedAt = DateTime.UtcNow.AddMinutes(-5)
+            }
+        };
+        var html = await RenderAsync<FleetDashboard>(projectView, cards, snapshot, layout: null, factory);
+        var doc = new HtmlParser().ParseDocument(html);
+        var card = doc.QuerySelector("[data-testid='fleet-work-card-1816']");
+        Assert.NotNull(card);
+        Assert.Contains("Waiting", card!.TextContent);
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-reassign-1816']"));
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-unassign-1816']"));
+        Assert.Null(doc.QuerySelector("[data-testid='fleet-ready-1816']"));
+        Assert.Contains("lease expired", doc.QuerySelector("[data-testid='fleet-attention']")!.TextContent);
+    }
+
+    [Fact]
+    public async Task WorkerBlockedTaskIsCountedOnceInTheBlockedTotal()
+    {
+        using var factory = new SqliteFileTestFactory();
+        await using (var db = factory.CreateDbContext())
+        {
+            var project = new Project { Id = 10, Name = "BrewTopia", ReadinessPolicy = ReadinessPolicy.Off };
+            var feature = new Feature { Id = 1, Name = "Ops", Project = project };
+            var task = new TaskItem
+            {
+                Id = 1816, Name = "Blocked card", Status = WorkStatus.InProgress, Feature = feature,
+                WorkerBlocked = true, Assignee = "Dell · Codex · De-codex-1"
+            };
+            db.AddRange(project, feature, task);
+            await db.SaveChangesAsync();
+            var now = DateTime.UtcNow;
+            db.FleetTaskLeases.Add(new FleetTaskLease
+            {
+                TaskId = 1816,
+                MachineId = "pc:Dell",
+                LaneId = "De-codex-1",
+                Provider = "Codex",
+                TtlSeconds = 600,
+                AcquiredAt = now,
+                HeartbeatAt = now,
+                ExpiresAt = now.AddMinutes(8)
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var projectView = new Project { Id = 10, Name = "BrewTopia", Features = [new() { Id = 1, ProjectId = 10, Name = "Ops" }] };
+        var snapshot = TeamSnapshot.Empty(10) with
+        {
+            Machines =
+            [
+                new("Dell", true)
+                {
+                    SampleAt = DateTimeOffset.UtcNow, FromHeartbeat = true, Reachable = true,
+                    ClaudeRuns = 0, CodexRuns = 1, CurrentCardId = 1816
+                }
+            ]
+        };
+        var cards = new[]
+        {
+            new TaskItem
+            {
+                Id = 1816, Name = "Blocked card", Status = WorkStatus.InProgress, FeatureId = 1,
+                WorkerBlocked = true, Assignee = "Dell · Codex · De-codex-1"
+            }
+        };
+        var html = await RenderAsync<FleetDashboard>(projectView, cards, snapshot, layout: null, factory);
+        var doc = new HtmlParser().ParseDocument(html);
+        Assert.Equal("Blocked 1", doc.QuerySelector("[data-testid='fleet-count-blocked']")!.TextContent.Trim());
+        Assert.Contains("Blocked", doc.QuerySelector("[data-testid='fleet-work-card-1816']")!.TextContent);
     }
 
     [Fact]
@@ -42,7 +371,7 @@ public sealed class FleetDashboardTests
             Attention = ["Dell is offline"]
         };
         var cards = new[] { new TaskItem { Id = 1839, Name = "Heartbeat ingestion", Status = WorkStatus.InProgress, FeatureId = 1 } };
-        var html = await RenderAsync<FleetDashboard>(project, cards, snapshot, compactQuery: true);
+        var html = await RenderAsync<FleetDashboard>(project, cards, snapshot, layout: "compact");
         var doc = new HtmlParser().ParseDocument(html);
         Assert.NotNull(doc.QuerySelector("[data-testid='fleet-machine-table']"));
         Assert.NotNull(doc.QuerySelector("[data-testid='fleet-registry']"));
@@ -52,28 +381,49 @@ public sealed class FleetDashboardTests
         Assert.Contains("33%", doc.Body.TextContent);
         Assert.Contains("12.4 GiB", doc.Body.TextContent);
         Assert.Contains("#1839", doc.Body.TextContent);
+        Assert.Contains("Online", doc.Body.TextContent);
         Assert.Null(doc.QuerySelector("[data-testid='fleet-step-1']"));
         Assert.Null(doc.QuerySelector("[data-testid='fleet-card-1839']"));
     }
 
     private static async Task<string> RenderAsync<T>(
-        Project project, TaskItem[] cards, TeamSnapshot snapshot, bool compactQuery) where T : IComponent
+        Project project, TaskItem[] cards, TeamSnapshot snapshot, string? layout,
+        SqliteFileTestFactory? existingFactory = null, IGitHubReadClient? github = null) where T : IComponent
     {
-        var nav = new TestNavigationManager(compactQuery
-            ? "http://localhost/project/10?view=fleet&fleetLayout=compact"
-            : "http://localhost/project/10?view=fleet");
-        using var factory = new SqliteFileTestFactory();
-        await using var services = new ServiceCollection().AddLogging()
+        var uri = layout switch
+        {
+            "compact" => "http://localhost/project/10?view=fleet&fleetLayout=compact",
+            "guided" => "http://localhost/project/10?view=fleet&fleetLayout=guided",
+            _ => "http://localhost/project/10?view=fleet"
+        };
+        var nav = new TestNavigationManager(uri);
+        using var ownedFactory = existingFactory == null ? new SqliteFileTestFactory() : null;
+        var factory = existingFactory ?? ownedFactory!;
+        var attachments = Path.Combine(Path.GetTempPath(), $"kf-fleet-ui-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(attachments);
+        var services = new ServiceCollection().AddLogging()
             .AddSingleton(new ClaimTtlSetting(ClaimPolicy.DefaultTtl))
             .AddSingleton<NavigationManager>(nav)
             .AddSingleton(new FleetWorkerOptions())
             .AddDbContextFactory<AppDbContext>(options => options.UseSqlite(factory.ConnectionString))
             .AddSingleton(TimeProvider.System)
+            .AddSingleton<FleetHeartbeatStore>()
             .AddScoped<FleetAssignmentStore>()
             .AddScoped<FleetLeaseStore>()
             .AddScoped<FleetLiveService>()
-            .BuildServiceProvider();
-        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+            .AddScoped<FleetWorkPreviewStore>()
+            .AddScoped<ITaskService, TaskService>()
+            .AddSingleton(new TaskAttachmentStorage(attachments))
+            .AddScoped<ITaskResourceService, TaskResourceService>()
+            .AddScoped<FleetAssignService>();
+        if (github != null)
+        {
+            services.AddSingleton<IGitHubReadClient>(github);
+            services.AddSingleton<IGitHubRepoAllowlist>(GitHubRepoAllowlist.AllowAll);
+            services.AddSingleton<GitHubReadCache>();
+        }
+        await using var provider = services.BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(provider, provider.GetRequiredService<ILoggerFactory>());
         RenderFragment child = b =>
         {
             b.OpenComponent<T>(0);
@@ -97,5 +447,20 @@ public sealed class FleetDashboardTests
     {
         public TestNavigationManager(string uri) => Initialize("http://localhost/", uri);
         protected override void NavigateToCore(string uri, bool forceLoad) { }
+    }
+
+    private sealed class FakeGitHubClient : IGitHubReadClient
+    {
+        public bool Fail { get; set; }
+        public string PullsJson { get; set; } = "[]";
+
+        public Task<string?> ResolveCredentialAsync(CancellationToken ct) => Task.FromResult<string?>(null);
+
+        public Task<string> GetAsync(string url, string? credential, CancellationToken ct)
+        {
+            if (Fail) throw new HttpRequestException("GitHub is unavailable.");
+            if (url.Contains("/pulls?", StringComparison.Ordinal)) return Task.FromResult(PullsJson);
+            return Task.FromResult("[]");
+        }
     }
 }

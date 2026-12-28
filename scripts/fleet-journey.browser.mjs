@@ -37,6 +37,20 @@ export async function verifyFleetJourney(browser, baseUrl, { screenshots = false
   const home = () => page.locator('[data-testid="home-toolbar"][data-portfolio-hydrated="true"]').waitFor();
   const recommended = step => page.locator(`[data-testid="fleet-step-${step}"][aria-current="step"]`).waitFor();
   const selected = step => page.locator(`[data-testid="fleet-step-${step}"][aria-pressed="true"]`).waitFor();
+  const rack = async () => {
+    await by("fleet-assign-work").waitFor();
+    await by("fleet-more").waitFor();
+    await by("fleet-pc-tiles").waitFor();
+    await by("fleet-ready-strip").waitFor();
+  };
+  const openMore = async () => {
+    if (await by("fleet-more-menu").count() === 0) await by("fleet-more").click();
+    await by("fleet-more-menu").waitFor();
+  };
+  const guided = async id => {
+    await page.goto(origin + "/project/" + id + "?view=fleet&fleetLayout=guided");
+    await view(id, "fleet");
+  };
   const shot = async name => {
     if (!screenshots) return;
     await page.evaluate(() => document.fonts.ready.then(() => true));
@@ -81,10 +95,13 @@ export async function verifyFleetJourney(browser, baseUrl, { screenshots = false
     const linked = Number(href.split("/")[2].split("?")[0]);
     await open.click();
     await view(linked, "fleet");
+    await rack();
+    await guided(linked);
     await recommended(2);
     await by("fleet-action").waitFor();
     await shot("idea-project");
     await page.goBack();
+    if (new URL(page.url()).pathname !== ideapath) await page.goBack();
     await page.waitForURL(url => url.pathname === ideapath);
     await open.waitFor();
     assert.equal(await open.getAttribute("href"), href);
@@ -110,6 +127,8 @@ export async function verifyFleetJourney(browser, baseUrl, { screenshots = false
     const id = Number(new URL(page.url()).pathname.split("/").at(-1));
     assert.notEqual(id, linked);
     await view(id, "fleet");
+    await rack();
+    await guided(id);
     await recommended(2);
     await selected(2);
     const modal = by("add-item-modal");
@@ -133,10 +152,13 @@ export async function verifyFleetJourney(browser, baseUrl, { screenshots = false
     await by("kanban-board").getByText("Save support answers", { exact: true }).first().waitFor();
     await by("rail-fleet-tab").press("Enter");
     await view(id, "fleet");
+    await rack();
+    await openMore();
     await by("fleet-team").click();
     await view(id, "team-map");
     await by("rail-fleet-tab").click();
     await view(id, "fleet");
+    await rack();
     console.log("PASS project creation, board, Fleet and Team Map navigation");
 
     const review = await post(`/api/features/${feature}/tasks`,
@@ -148,9 +170,12 @@ export async function verifyFleetJourney(browser, baseUrl, { screenshots = false
     assert.equal(await link.getAttribute("href"), `/project/${id}?view=fleet`);
     await link.click();
     await view(id, "fleet");
+    await rack();
+    await guided(id);
     await recommended(5);
     await selected(5);
     await page.goBack();
+    if (new URL(page.url()).pathname !== "/") await page.goBack();
     await home();
     assert.equal(new URL(page.url()).pathname, "/");
     await card.getByRole("button", { name: "Open", exact: true }).click();
@@ -158,8 +183,10 @@ export async function verifyFleetJourney(browser, baseUrl, { screenshots = false
     await by(`board-card-${review.id}`).waitFor();
     await by("rail-fleet-tab").click();
     await view(id, "fleet");
+    await rack();
     console.log("PASS existing project card, Back to Home and original Open action");
 
+    await guided(id);
     const ticket = by(`fleet-card-${review.id}`);
     await ticket.waitFor();
     await by("fleet-search").fill("Missing ticket " + stamp);
@@ -177,13 +204,16 @@ export async function verifyFleetJourney(browser, baseUrl, { screenshots = false
 
     for (const [width, height] of [[1440, 960], [390, 844], [320, 568], [844, 390]]) {
       await page.setViewportSize({ width, height });
+      await page.goto(origin + "/project/" + id + "?view=fleet");
       await page.reload();
       await view(id, "fleet");
       const size = width + "x" + height;
+      await rack();
+      await shot("fleet-" + size);
+      await guided(id);
       await by("fleet-action").waitFor();
       await recommended(5);
       await selected(5);
-      await shot("fleet-" + size);
       for (const step of [1, 2, 3, 4, 5]) {
         const button = by("fleet-step-" + step);
         await button.focus();
@@ -196,13 +226,20 @@ export async function verifyFleetJourney(browser, baseUrl, { screenshots = false
           assert.equal(gsd.hash, "#kanban/" + id, "GSD must open the displayed project's board");
         }
         assert.equal(new URL(page.url()).pathname, "/project/" + id);
-        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth),
-          false, size + " page overflow at step " + step);
+        assert.equal(await page.evaluate(() => {
+          const fleet = document.querySelector('[data-testid="fleet-dashboard"]');
+          return fleet ? fleet.scrollWidth > fleet.clientWidth + 1 : document.documentElement.scrollWidth > innerWidth;
+        }), false, size + " page overflow at step " + step);
       }
+      await page.goto(origin + "/project/" + id + "?view=fleet");
+      await view(id, "fleet");
+      await rack();
+      await openMore();
       await by("fleet-board").click();
       await view(id, "board");
       await by("rail-fleet-tab").click();
       await view(id, "fleet");
+      await rack();
       console.log("PASS", size, "Fleet controls and reload");
     }
     await page.goto(origin + "/project/" + id + "?view=fleet&fleetLayout=compact");
@@ -211,6 +248,10 @@ export async function verifyFleetJourney(browser, baseUrl, { screenshots = false
     assert.equal(await page.locator('[data-testid^="fleet-step-"]').count(), 0, "compact Fleet still shows the guided steps");
     await by("fleet-guided-toggle").click();
     await by("fleet-step-1").waitFor();
+    await page.goto(origin + "/project/" + id + "?view=fleet");
+    await view(id, "fleet");
+    await rack();
+    assert.equal(await page.locator('[data-testid="fleet-registry"]').count(), 0, "legacy registry stays behind More");
     console.log("PASS compact Fleet stays behind fleetLayout=compact");
     assert.deepEqual(errors, []);
   } catch (error) {

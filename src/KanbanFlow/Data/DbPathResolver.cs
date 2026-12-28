@@ -349,7 +349,11 @@ public static class DbPathResolver
     /// user installed into, so the path is not under our control. The builder quotes it correctly.
     /// </remarks>
     public static string ToConnectionString(string databasePath) =>
-        new SqliteConnectionStringBuilder { DataSource = databasePath }.ConnectionString;
+        new SqliteConnectionStringBuilder
+        {
+            DataSource = databasePath,
+            DefaultTimeout = SqliteConcurrency.BusyTimeoutSeconds
+        }.ConnectionString;
 
     private static void EnsureParentDirectory(string path)
     {

@@ -525,12 +525,16 @@ public sealed class FleetAssignmentStore(IDbContextFactory<AppDbContext> factory
         preferredCli
     };
 
-    private async Task<T> AccessAsync<T>(Func<SqliteTransaction, T>? work, CancellationToken ct)
+    private Task<T> AccessAsync<T>(Func<SqliteTransaction, T>? work, CancellationToken ct) =>
+        SqliteConcurrency.ExecuteWithRetryAsync(() => AccessOnceAsync(work, ct), ct);
+
+    private async Task<T> AccessOnceAsync<T>(Func<SqliteTransaction, T>? work, CancellationToken ct)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
         auditActor = string.IsNullOrWhiteSpace(db.DefaultAuditActor) ? "api" : db.DefaultAuditActor;
         await db.Database.OpenConnectionAsync(ct);
         var connection = (SqliteConnection)db.Database.GetDbConnection();
+        SqliteConcurrency.Apply(connection);
         if (!initialized)
         {
             EnsureSchema(connection);

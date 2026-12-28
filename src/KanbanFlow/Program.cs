@@ -36,8 +36,10 @@ var dbResolution = DbPathResolver.Resolve(builder.Environment.ContentRootPath);
 builder.Services.AddSingleton(dbResolution);
 
 builder.Services.AddHttpContextAccessor();
-builder.Services.AddDbContextFactory<AppDbContext>(
-    options => options.UseSqlite(DbPathResolver.ToConnectionString(dbResolution.Path)));
+builder.Services.AddSingleton<SqliteBusyTimeoutInterceptor>();
+builder.Services.AddDbContextFactory<AppDbContext>((sp, options) =>
+    options.UseSqlite(DbPathResolver.ToConnectionString(dbResolution.Path))
+        .AddInterceptors(sp.GetRequiredService<SqliteBusyTimeoutInterceptor>()));
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton(new WorkflowOptions
 {
@@ -51,6 +53,8 @@ builder.Services.AddScoped<FleetProjectMemoryStore>();
 builder.Services.AddScoped<FleetHandoffStore>();
 builder.Services.AddScoped<FleetLeaseStore>();
 builder.Services.AddScoped<FleetLiveService>();
+builder.Services.AddScoped<FleetAssignService>();
+builder.Services.AddScoped<FleetWorkPreviewStore>();
 builder.Services.AddScoped<FleetCardActivityStore>();
 builder.Services.AddScoped<FleetRoutingService>();
 builder.Services.AddScoped<IWorkspaceService>(sp => sp.GetRequiredService<WorkspaceService>());
@@ -297,6 +301,7 @@ using (var scope = app.Services.CreateScope())
     FleetWorkerSchema.EnsureSchema(db);
     SchemaPatcher.EnsureFleetCoordinationTables(db);
     SchemaPatcher.EnsureFleetPhase3Schema(db);
+    FleetWorkPreviewSchema.EnsureSchema(db);
     IdeaWorkspaceSchema.EnsureTables(db);
     MailSchema.EnsureTables(db);
     MailDirectorySchema.EnsureTables(db);
