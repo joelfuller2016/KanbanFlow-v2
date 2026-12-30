@@ -279,12 +279,24 @@ public static class TaskFilter
     /// Whether a task survives every active clause of <paramref name="state"/> (AND), using
     /// <paramref name="allowedFeatureIds"/> when evaluating a selected feature subtree.
     /// </summary>
-    public static bool Matches(TaskItem task, TaskFilterState state, IReadOnlySet<int>? allowedFeatureIds)
+    public static bool Matches(TaskItem task, TaskFilterState state, IReadOnlySet<int>? allowedFeatureIds) =>
+        Matches(task, state, allowedFeatureIds, alwaysVisibleTaskIds: null);
+
+    /// <summary>
+    /// Whether a task survives every active clause of <paramref name="state"/> (AND).
+    /// Queued or claimed Fleet cards stay visible even when nested subtasks are hidden.
+    /// </summary>
+    public static bool Matches(
+        TaskItem task,
+        TaskFilterState state,
+        IReadOnlySet<int>? allowedFeatureIds,
+        IReadOnlySet<int>? alwaysVisibleTaskIds)
     {
         ArgumentNullException.ThrowIfNull(task);
         ArgumentNullException.ThrowIfNull(state);
 
-        if (!state.ShowSubtasks && task.ParentTaskId.HasValue)
+        var fleetVisible = alwaysVisibleTaskIds is not null && alwaysVisibleTaskIds.Contains(task.Id);
+        if (!state.ShowSubtasks && task.ParentTaskId.HasValue && !fleetVisible)
             return false;
 
         if (state.HideDone && task.Status == WorkStatus.Done)
@@ -336,10 +348,18 @@ public static class TaskFilter
         Apply(tasks, state, allowedFeatureIds: null);
 
     /// <summary>Narrow a task list using a resolved feature subtree, preserving the caller's order.</summary>
-    public static List<TaskItem> Apply(IEnumerable<TaskItem> tasks, TaskFilterState state, IReadOnlySet<int>? allowedFeatureIds)
+    public static List<TaskItem> Apply(IEnumerable<TaskItem> tasks, TaskFilterState state, IReadOnlySet<int>? allowedFeatureIds) =>
+        Apply(tasks, state, allowedFeatureIds, alwaysVisibleTaskIds: null);
+
+    /// <summary>Narrow a task list, keeping queued or claimed Fleet cards visible.</summary>
+    public static List<TaskItem> Apply(
+        IEnumerable<TaskItem> tasks,
+        TaskFilterState state,
+        IReadOnlySet<int>? allowedFeatureIds,
+        IReadOnlySet<int>? alwaysVisibleTaskIds)
     {
         ArgumentNullException.ThrowIfNull(tasks);
-        return [.. tasks.Where(task => Matches(task, state, allowedFeatureIds))];
+        return [.. tasks.Where(task => Matches(task, state, allowedFeatureIds, alwaysVisibleTaskIds))];
     }
 
     /// <summary>Resolve <paramref name="rootFeatureId"/> and all descendant feature IDs in <paramref name="features"/>.</summary>

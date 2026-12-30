@@ -103,8 +103,10 @@ public sealed class FleetBoardComposerTests
         var tile = model.Columns.SelectMany(c => c.Tiles).Single(t => t.TaskId == 1816);
         Assert.Equal(FleetBoardColumn.Building, tile.Column);
         Assert.False(tile.Quiet);
-        Assert.Equal(0, model.WorkingCount);
-        Assert.Equal(1, model.IdleCount);
+        Assert.Equal(model.WorkingHere.Count, model.WorkingCount);
+        Assert.Equal(model.WorkingHere.Count, model.AgentCount);
+        Assert.Equal(1, model.WorkingCount);
+        Assert.Equal(0, model.IdleCount);
         Assert.Equal(0, model.NeedsYouCount);
         Assert.Contains(model.WorkingHere, row => row.Label.Contains("Dell", StringComparison.Ordinal));
         Assert.Contains(model.LiveStrip, bot => bot.TaskId == 1816 && bot.Active);
@@ -245,6 +247,12 @@ public sealed class FleetBoardComposerTests
         var markup = FleetBoardComposer.Build(Input(project, [], [], new Dictionary<int, IReadOnlyList<FleetBoardLink>>()));
         Assert.Contains("Keep the board honest", markup.Goal);
         Assert.DoesNotContain("<", markup.Goal);
+
+        project.Description = "Synced from https://github.com/joelfuller2016/KanbanFlow-v2. Then rest.";
+        var urlGoal = FleetBoardComposer.Build(Input(project, [], [], new Dictionary<int, IReadOnlyList<FleetBoardLink>>()));
+        Assert.Equal("Synced from https://github.com/joelfuller2016/KanbanFlow-v2.", urlGoal.Goal);
+        Assert.NotEqual("Synced from https://github.", urlGoal.Goal);
+        Assert.Contains("https://github.com/joelfuller2016/KanbanFlow-v2", urlGoal.Goal);
         var note = Assert.Single(model.MemoryNotes);
         Assert.Equal(1, note.Id);
         Assert.Equal("Keep PRs small.", note.Title);
@@ -399,7 +407,7 @@ public sealed class FleetBoardComposerTests
     }
 
     [Fact]
-    public void WorkingAndIdleCountsUseLeaseOrDispatchOnTheSameLanes()
+    public void WorkingAndIdleCountsUseTheSameRunningBotsAsWorkingHere()
     {
         var machines = new TeamMachine[]
         {
@@ -413,6 +421,7 @@ public sealed class FleetBoardComposerTests
         var tasks = new[] { Task(2, "Leased card", WorkStatus.InProgress, "Dell · Codex · lane-a") };
         var model = FleetBoardComposer.Build(Input(Project(), tasks, leases,
             new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), machines));
+        Assert.Equal(model.WorkingHere.Count, model.WorkingCount);
         Assert.Equal(1, model.WorkingCount);
         Assert.Equal(1, model.AgentCount);
         Assert.Equal(1, model.IdleCount);

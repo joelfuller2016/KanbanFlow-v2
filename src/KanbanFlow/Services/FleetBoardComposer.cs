@@ -173,8 +173,9 @@ public static class FleetBoardComposer
                 b.StatusLine, b.StartedAt, b.Quiet))
             .ToArray();
         var lanes = org.Computers.SelectMany(pc => pc.Bots).ToArray();
-        var working = lanes.Count(bot => LaneHasLeaseOrDispatch(bot, input));
-        var idle = lanes.Length - working;
+        // Header counts use the same running bots as Working here, including heartbeat lanes.
+        var working = workingHere.Length;
+        var idle = lanes.Count(bot => !IsRunningBot(bot));
         var needsYou = tiles.Count(t => t.NeedsYou);
         var agents = working;
         var stale = tiles.Count(t => t.StatusLine == "Stale reservation");
@@ -1725,9 +1726,46 @@ public static class FleetBoardComposer
     {
         if (string.IsNullOrWhiteSpace(text)) return null;
         var trimmed = text.Trim().Replace('\n', ' ').Replace('\r', ' ');
-        var stop = trimmed.IndexOfAny(['.', '!', '?']);
-        var sentence = stop >= 0 ? trimmed[..(stop + 1)] : trimmed;
-        return sentence.Length > 180 ? sentence[..180].TrimEnd() + "…" : sentence;
+        while (trimmed.Contains("  ", StringComparison.Ordinal))
+            trimmed = trimmed.Replace("  ", " ", StringComparison.Ordinal);
+        var sentence = ReadFirstSentence(trimmed);
+        return string.IsNullOrWhiteSpace(sentence) ? null : sentence;
+    }
+
+    private static string ReadFirstSentence(string text)
+    {
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (StartsUrl(text, i))
+            {
+                var end = SkipUrl(text, i);
+                if (end > i && text[end - 1] is '.' or '!' or '?'
+                    && (end == text.Length || char.IsWhiteSpace(text[end])))
+                    return text[..end].Trim();
+                i = end - 1;
+                continue;
+            }
+
+            var ch = text[i];
+            if (ch is not ('.' or '!' or '?')) continue;
+            var next = i + 1 < text.Length ? text[i + 1] : '\0';
+            if (next == '\0' || char.IsWhiteSpace(next))
+                return text[..(i + 1)].Trim();
+        }
+
+        return text;
+    }
+
+    private static bool StartsUrl(string text, int index) =>
+        text.AsSpan(index).StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+        || text.AsSpan(index).StartsWith("http://", StringComparison.OrdinalIgnoreCase);
+
+    private static int SkipUrl(string text, int index)
+    {
+        var end = index;
+        while (end < text.Length && !char.IsWhiteSpace(text[end]))
+            end++;
+        return end;
     }
 
     private static double? RamUsed(TeamMachine machine)

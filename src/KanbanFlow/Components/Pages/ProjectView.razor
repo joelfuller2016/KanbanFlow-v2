@@ -953,7 +953,7 @@ else
                     <KanbanCard @key="(task.Id, checkboxResetToken)"
                                 Task="task"
                                 CompletionRank="@(projectCompletionRanks.TryGetValue(task.Id, out var completionRank) ? completionRank : null)"
-                                ShowCompletionRank="@(projectCompletionRanks.ContainsKey(task.Id))"
+                                ShowCompletionRank="false"
                                 EffectiveStoryPoints="effectiveSp"
                                 UsesDefaultStoryPointsBaseline="usesDefaultBaseline"
                                 ProjectReadinessPolicy="project.ReadinessPolicy"
@@ -1291,7 +1291,6 @@ else
     private int? lastSelectedCardId;
     private Dictionary<int, FleetWorkQueueItemView> fleetQueueByTask = [];
     private Dictionary<int, FleetCardStatusView> fleetCardStatusByTask = [];
-    private Dictionary<int, string> fleetStatusByTask = [];
     private string queueTargetEngine = "";
     private string queueTargetMachine = "";
     private string queueTargetLane = "";
@@ -2212,6 +2211,7 @@ else
             // LoadProject, and each of them can change whether a task still matches the filter.
             ApplyFilter();
             await LoadFleetQueueAsync();
+            ApplyFilter();
             if (selectedTask is not null)
             {
                 selectedTask = allTasks.FirstOrDefault(t => t.Id == selectedTask.Id);
@@ -2815,7 +2815,20 @@ else
         IReadOnlySet<int>? allowedFeatures = filter.FeatureId is int selectedFeatureId && project is not null
             ? TaskFilter.ResolveFeatureSubtree(project.Features, selectedFeatureId)
             : null;
-        filteredTasks = TaskFilter.Apply(allTasks, filter, allowedFeatures);
+        filteredTasks = TaskFilter.Apply(allTasks, filter, allowedFeatures, FleetVisibleTaskIds());
+    }
+
+    private HashSet<int> FleetVisibleTaskIds()
+    {
+        var ids = new HashSet<int>(fleetQueueByTask.Keys);
+        foreach (var id in fleetCardStatusByTask.Keys)
+            ids.Add(id);
+        foreach (var task in allTasks)
+        {
+            if (!string.IsNullOrWhiteSpace(task.ClaimedBy))
+                ids.Add(task.Id);
+        }
+        return ids;
     }
 
     /// <summary>
@@ -3113,7 +3126,7 @@ else
     }
 
     private string? QueueBadgeTitleFor(int taskId) =>
-        fleetStatusByTask.TryGetValue(taskId, out var status) ? status : QueueBadgeFor(taskId);
+        FleetStatusFor(taskId)?.Label ?? QueueBadgeFor(taskId);
 
     private async Task LoadFleetQueueAsync()
     {
@@ -3121,21 +3134,12 @@ else
         {
             fleetQueueByTask = [];
             fleetCardStatusByTask = [];
-            fleetStatusByTask = [];
             return;
         }
         try { fleetQueueByTask = (await FleetQueue.ListActiveByTaskAsync(project.Id)).ToDictionary(p => p.Key, p => p.Value); }
         catch { fleetQueueByTask = []; }
         try { fleetCardStatusByTask = (await FleetCardStatus.ListAsync(project.Id)).ToDictionary(p => p.Key, p => p.Value); }
         catch { fleetCardStatusByTask = []; }
-        try
-        {
-            var pipeline = await FleetPipeline.ListProjectPipelineAsync(project.Id);
-            fleetStatusByTask = pipeline.Cards
-                .Where(c => !string.IsNullOrWhiteSpace(c.LastStatus))
-                .ToDictionary(c => c.TaskId, c => c.LastStatus!);
-        }
-        catch { fleetStatusByTask = []; }
     }
 
     private FleetCardStatusView? FleetStatusFor(int taskId) =>
@@ -3175,6 +3179,7 @@ else
         {
             await FleetQueue.RemoveAsync(project.Id, taskId, "owner");
             await LoadFleetQueueAsync();
+            ApplyFilter();
         }
         catch (Exception ex)
         {
@@ -3254,6 +3259,7 @@ else
             ClearCardSelection();
             briefPromptTaskId = null;
             await LoadFleetQueueAsync();
+            ApplyFilter();
         }
         catch (Exception ex)
         {
