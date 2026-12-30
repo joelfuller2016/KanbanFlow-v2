@@ -1,0 +1,88 @@
+const stores = new WeakMap();
+
+function reducedMotion() {
+    return window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+function tiles(root) {
+    return [...root.querySelectorAll("[data-flip-id]")];
+}
+
+function snapshot(root) {
+    const map = new Map();
+    for (const el of tiles(root)) {
+        const id = el.getAttribute("data-flip-id");
+        if (!id) continue;
+        const rect = el.getBoundingClientRect();
+        map.set(id, { x: rect.left, y: rect.top, w: rect.width, h: rect.height });
+    }
+    return map;
+}
+
+export function capture(root) {
+    if (!root) return;
+    stores.set(root, snapshot(root));
+}
+
+export function play(root, durationMs) {
+    if (!root) return;
+    const first = stores.get(root) ?? new Map();
+    const last = snapshot(root);
+    stores.set(root, last);
+    if (reducedMotion()) return;
+
+    const duration = Math.max(180, durationMs || 340);
+    const seen = new Set();
+    for (const el of tiles(root)) {
+        const id = el.getAttribute("data-flip-id");
+        if (!id) continue;
+        seen.add(id);
+        const from = first.get(id);
+        const to = last.get(id);
+        if (!to) continue;
+        if (el.classList.contains("leaving")) {
+            el.animate(
+                [
+                    { opacity: 1, transform: "scale(1)" },
+                    { opacity: 0, transform: "scale(0.96)" }
+                ],
+                { duration, easing: "cubic-bezier(.2,.8,.2,1)" }
+            );
+            continue;
+        }
+        if (!from) {
+            el.animate(
+                [
+                    { opacity: 0, transform: "scale(0.96)" },
+                    { opacity: 1, transform: "scale(1)" }
+                ],
+                { duration, easing: "cubic-bezier(.2,.8,.2,1)" }
+            );
+            continue;
+        }
+        const dx = from.x - to.x;
+        const dy = from.y - to.y;
+        if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) continue;
+        el.animate(
+            [
+                { transform: `translate(${dx}px, ${dy}px)` },
+                { transform: "translate(0, 0)" }
+            ],
+            { duration, easing: "cubic-bezier(.2,.8,.2,1)" }
+        );
+    }
+}
+
+export function preload(src) {
+    if (!src) return Promise.resolve(false);
+    return new Promise((resolve) => {
+        const image = new Image();
+        image.onload = () => resolve(true);
+        image.onerror = () => resolve(false);
+        image.src = src;
+    });
+}
+
+export function prefersReducedMotion() {
+    return reducedMotion();
+}

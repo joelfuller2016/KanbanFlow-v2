@@ -1,0 +1,726 @@
+@using Microsoft.Extensions.DependencyInjection
+@inject FleetLeaseStore Leases
+@inject FleetWorkPreviewStore Previews
+@inject FleetAssignService Assign
+@inject FleetAssignmentStore Assignments
+@inject FleetProjectMemoryStore Memory
+@inject IDbContextFactory<AppDbContext> DbFactory
+@inject NavigationManager Navigation
+@inject IServiceProvider Services
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+@{
+    var snapshot = Team?.Snapshot is { } current && current.ProjectId == Project.Id ? current : null;
+    var machines = snapshot?.Machines ?? [];
+    var online = machines.Where(m => !m.IsVm && StationLogic.Ready(m)).OrderBy(m => m.Name).ToArray();
+}
+<HeadContent>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" />
+</HeadContent>
+<section class="fleet-board" aria-label="Fleet board" data-testid="fleet-dashboard" data-project="@Project.Id" data-layout="board" @ref="boardRoot">
+    <header class="top">
+        <button type="button" class="icon" data-testid="fleet-back" title="Back to board" aria-label="Back to board" @onclick="OnBoard">←</button>
+        <button type="button" class="toggle" data-testid="fleet-org-toggle" aria-pressed="@(orgView ? "true" : "false")" @onclick="ToggleOrg">Org chart</button>
+        <h1 data-testid="fleet-board-title">@(model?.Title ?? $"{Project.Name} · Factory")</h1>
+        <input class="search" type="search" placeholder="Search tiles" aria-label="Search tiles"
+               data-testid="fleet-search" @bind="search" @bind:event="oninput" />
+        <div class="summary" data-testid="fleet-status-counts">
+            <span data-testid="fleet-count-working"><strong>@(model?.WorkingCount ?? 0)</strong> working</span>
+            <span data-testid="fleet-count-needs"><strong>@(model?.NeedsYouCount ?? 0)</strong> need you</span>
+            <span class="avatar" title="Joel" aria-label="Joel">J</span>
+        </div>
+        <button type="button" class="primary" data-testid="fleet-assign-work" @onclick="() => OpenAssign(null)">Assign work</button>
+        <div class="more">
+            <button type="button" class="ghost" data-testid="fleet-more" aria-expanded="@(moreOpen ? "true" : "false")" @onclick="() => moreOpen = !moreOpen">More ▾</button>
+            @if (moreOpen)
+            {
+                <div class="menu" data-testid="fleet-more-menu" role="menu">
+                    <button type="button" data-testid="fleet-board" @onclick="OnBoard">Board</button>
+                    <button type="button" data-testid="fleet-team" @onclick="OnTeam">GSD team map</button>
+                    <button type="button" data-testid="fleet-add" @onclick="OnAdd">Add a card</button>
+                    <button type="button" data-testid="fleet-requests" @onclick="OnRequests">Requests &amp; plans</button>
+                    <button type="button" data-testid="fleet-guided-toggle" @onclick="OpenGuided">Guided setup</button>
+                    <button type="button" data-testid="fleet-compact-toggle" @onclick="OpenCompact">PC table</button>
+                    <button type="button" data-testid="fleet-rack-toggle" @onclick="OpenRack">Fleet rack</button>
+                    <button type="button" @onclick="OnRefresh">Refresh</button>
+                </div>
+            }
+        </div>
+    </header>
+
+    @if (!string.IsNullOrWhiteSpace(error))
+    {
+        <p class="error" role="status" data-testid="fleet-assign-error">@error</p>
+    }
+
+    <div class="shell">
+        <aside class="side" data-testid="fleet-sidebar">
+            <h2>Goal</h2>
+            <p class="goal" data-testid="fleet-goal">@(model?.Goal ?? "Loading…")</p>
+            <h2>Memory</h2>
+            @{
+                var notes = model?.MemoryNotes ?? [];
+                var visibleNotes = memoryShowAll
+                    ? notes
+                    : notes.Take(FleetBoardComposer.MemoryPreviewCap).ToArray();
+            }
+            <ul class="memory" data-testid="fleet-memory">
+                @if (notes.Count == 0)
+                {
+                    <li class="empty">No shared memory notes yet.</li>
+                }
+                @foreach (var note in visibleNotes)
+                {
+                    var expanded = expandedMemory.Contains(note.Id);
+                    <li @key="note.Id" data-testid="fleet-memory-note-@note.Id">
+                        <button type="button" class="memory-note"
+                                data-testid="fleet-memory-toggle-@note.Id"
+                                aria-expanded="@(expanded ? "true" : "false")"
+                                @onclick="() => ToggleMemory(note.Id)">
+                            @(expanded && !string.IsNullOrWhiteSpace(note.Title) ? note.Title : note.Summary)
+                        </button>
+                        @if (expanded)
+                        {
+                            <div class="memory-body" data-testid="fleet-memory-body-@note.Id">
+                                @if (!string.IsNullOrWhiteSpace(note.Title))
+                                {
+                                    <strong>@note.Title</strong>
+                                }
+                                <p>@note.Content</p>
+                            </div>
+                        }
+                    </li>
+                }
+            </ul>
+            @if (notes.Count > FleetBoardComposer.MemoryPreviewCap)
+            {
+                <button type="button" class="more-count" data-testid="fleet-memory-more"
+                        aria-expanded="@(memoryShowAll ? "true" : "false")"
+                        @onclick="ToggleMemoryShowAll">
+                    @(memoryShowAll ? "Show fewer" : $"Show all ({notes.Count})")
+                </button>
+            }
+            <h2>Working here</h2>
+            <div data-testid="fleet-working-here">
+                @if (model is null || model.WorkingHere.Count == 0)
+                {
+                    <p class="empty">No bots running.</p>
+                }
+                @foreach (var row in model?.WorkingHere ?? [])
+                {
+                    <div class="bot-row @(row.Quiet ? "quiet" : null)" data-testid="fleet-sidebar-bot-@row.Key" @key="row.Key">
+                        <span class="engine @row.EngineColor" aria-hidden="true"></span>
+                        <div>
+                            <div class="name">@row.Label</div>
+                            <div class="status">@row.StatusLine · @Elapsed(row.StartedAt)</div>
+                        </div>
+                    </div>
+                }
+            </div>
+        </aside>
+
+        <div class="main">
+            @if (!orgView)
+            {
+                <div class="columns" data-testid="fleet-board-columns">
+                    @foreach (var column in VisibleColumns())
+                    {
+                        <section class="column @(column.Column == FleetBoardColumn.NeedsYou ? "needs" : null)"
+                                 data-testid="fleet-column-@ColumnId(column.Column)" @key="column.Column">
+                            <header>
+                                <span>@column.Title</span>
+                                <b>@(column.Column == FleetBoardColumn.Ready ? column.Tiles.Count : column.Tiles.Count + column.HiddenCount)</b>
+                            </header>
+                            @foreach (var tile in DisplayedTiles(column).Concat(LeavingIn(column.Column)))
+                            {
+                                <div class="tile-wrap" @key="tile.Key">
+                                    <button type="button"
+                                            class="tile @(leaving.Contains(tile.Key) ? "leaving" : null) @(tile.Column == FleetBoardColumn.Building ? "building" : null)"
+                                            data-flip-id="@tile.Key"
+                                            data-testid="fleet-tile-@tile.TaskId"
+                                            @onclick="() => OpenTile(tile)">
+                                        <span class="title">
+                                            <span class="id">#@tile.TaskId</span>
+                                            <span class="name">@tile.Title</span>
+                                        </span>
+                                        <span class="status">@tile.StatusLine</span>
+                                        <span class="meta">
+                                            @if (tile.Column == FleetBoardColumn.Building)
+                                            {
+                                                <span class="dot building" aria-hidden="true"></span>
+                                            }
+                                            else if (tile.Quiet || tile.Column == FleetBoardColumn.NeedsYou)
+                                            {
+                                                <span class="dot fail" aria-hidden="true"></span>
+                                            }
+                                            <span class="chip"><span class="engine @tile.EngineColor"></span>@tile.ChipLabel</span>
+                                            <span class="age">@Elapsed(tile.StartedAt)</span>
+                                            @if (tile.PullRequest is { } pull)
+                                            {
+                                                <span class="pr">@pull.Label <span class="dot @(pull.Checks ?? "pending")"></span></span>
+                                            }
+                                        </span>
+                                    </button>
+                                    @if (tile.CanReassign && tile.TaskId is int taskId && !leaving.Contains(tile.Key))
+                                    {
+                                        <div class="quick">
+                                            <button type="button" data-testid="fleet-reassign-@taskId" @onclick="() => OpenAssign(taskId, reassign: true)" @onclick:stopPropagation="true">Reassign</button>
+                                            <button type="button" data-testid="fleet-unassign-@taskId" @onclick="() => Unassign(tile)" @onclick:stopPropagation="true">Unassign</button>
+                                        </div>
+                                    }
+                                </div>
+                            }
+                            @{
+                                var hidden = HiddenDisplayCount(column);
+                            }
+                            @if (hidden > 0)
+                            {
+                                <button type="button" class="more-count" data-testid="fleet-column-more-@ColumnId(column.Column)"
+                                        @onclick="() => ExpandColumn(column.Column)">+@hidden more</button>
+                            }
+                        </section>
+                    }
+                </div>
+            }
+            else if (model is not null)
+            {
+                <div class="org" data-testid="fleet-org-chart">
+                    <div class="owner" data-testid="fleet-org-owner">@model.Org.OwnerName</div>
+                    <div class="connector" aria-hidden="true"></div>
+                    <div class="tree">
+                        @foreach (var pc in model.Org.Computers)
+                        {
+                            <div class="pc-col" @key="pc.Key">
+                                <article class="pc @(pc.Online ? null : "offline")" data-testid="fleet-org-pc-@pc.Key" data-online="@(pc.Online ? "true" : "false")">
+                                    <div class="name">@pc.Name</div>
+                                    <div class="status">@(pc.Online ? "Online" : "Offline") · @pc.Working of @pc.Slots working</div>
+                                    @if (pc.Online)
+                                    {
+                                        <div class="bars">
+                                            <div class="bar" title="CPU"><span style="width:@Pct(pc.CpuPercent)"></span></div>
+                                            <div class="bar" title="RAM"><span style="width:@Pct(pc.RamUsedPercent)"></span></div>
+                                            <div class="bar" title="Disk"><span style="width:@Pct(pc.DiskUsedPercent)"></span></div>
+                                        </div>
+                                    }
+                                </article>
+                                @if (!pc.Collapsed)
+                                {
+                                    <div class="connector" aria-hidden="true"></div>
+                                    <div class="bots">
+                                        @foreach (var bot in pc.Bots)
+                                        {
+                                            var work = bot.TaskId is int id ? VisibleTiles().FirstOrDefault(t => t.TaskId == id) : null;
+                                            <div @key="bot.Key">
+                                                <article class="bot @(bot.Active ? null : "idle")" data-flip-id="@bot.Key" data-testid="fleet-org-bot-@bot.Key" data-active="@(bot.Active ? "true" : "false")">
+                                                    <div class="meta">
+                                                        <span class="engine @bot.EngineColor"></span>
+                                                        <strong>@bot.LaneId</strong>
+                                                    </div>
+                                                    <div class="status">@bot.StatusLine</div>
+                                                    <div class="preview">@PreviewMarkup(bot.Preview, bot.Key)</div>
+                                                </article>
+                                                @if (work != null)
+                                                {
+                                                    <div class="connector" aria-hidden="true"></div>
+                                                    <button type="button" class="work" data-flip-id="@work.Key" data-testid="fleet-org-work-@work.TaskId" @onclick="() => OpenTile(work)">
+                                                        <span class="id">#@work.TaskId</span> @work.Title
+                                                    </button>
+                                                }
+                                            </div>
+                                        }
+                                    </div>
+                                }
+                            </div>
+                        }
+                    </div>
+                </div>
+            }
+        </div>
+    </div>
+
+    <footer class="strip" data-testid="fleet-live-strip">
+        <div class="live-row">
+            @foreach (var bot in model?.LiveStrip ?? [])
+            {
+                <article class="live" data-testid="fleet-live-@bot.Key" @key="bot.Key">
+                    <div class="preview">@PreviewMarkup(bot.Preview, "live-" + bot.Key)</div>
+                    <div class="caption">@bot.MachineName · @bot.LaneId<span>@bot.StatusLine</span></div>
+                </article>
+            }
+        </div>
+        <div class="footer" data-testid="fleet-footer-counts">@(model?.WorkingCount ?? 0) working · @(model?.NeedsYouCount ?? 0) need you</div>
+    </footer>
+
+    @if (assignOpen)
+    {
+        <div class="dialog" role="dialog" aria-modal="true" aria-label="Assign work" data-testid="fleet-assign-dialog">
+            <div class="panel">
+                <h2>Assign work</h2>
+                @if (assignTaskId is int selected)
+                {
+                    var task = Tasks.FirstOrDefault(t => t.Id == selected);
+                    <p data-testid="fleet-assign-card">#@selected · @(task?.Name ?? "Card")</p>
+                }
+                else
+                {
+                    <label>Card
+                        <select data-testid="fleet-assign-picker" @bind="pickedTaskId">
+                            <option value="0">Choose a Ready card</option>
+                            @foreach (var tile in model?.Columns.FirstOrDefault(c => c.Column == FleetBoardColumn.Ready)?.Tiles ?? [])
+                            {
+                                <option value="@tile.TaskId">#@tile.TaskId · @tile.Title</option>
+                            }
+                        </select>
+                    </label>
+                }
+                <button type="button" class="primary" data-testid="fleet-assign-auto" @onclick='() => SubmitAssign("auto", assignEngine)'>Auto (most free capacity)</button>
+                @foreach (var machine in online)
+                {
+                    var free = FreeSlots(machine);
+                    <div class="pc-choice" data-testid="fleet-assign-pc-@machine.Key">
+                        <strong>@machine.Name</strong>
+                        <span>@free free slots · Claude @(machine.ClaudeRuns ?? 0) · Codex @(machine.CodexRuns ?? 0)</span>
+                        <button type="button" disabled="@(free <= 0)" @onclick='() => SubmitAssign(machine.Key, "claude")'>Claude</button>
+                        <button type="button" disabled="@(free <= 0)" @onclick='() => SubmitAssign(machine.Key, "codex")'>Codex</button>
+                    </div>
+                }
+                <button type="button" class="ghost" @onclick="() => assignOpen = false">Cancel</button>
+            </div>
+        </div>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public Project Project { get; set; } = default!;
+    [Parameter] public IReadOnlyList<TaskItem> Tasks { get; set; } = [];
+    [Parameter] public IReadOnlyDictionary<int, TaskReadinessResult>? Readiness { get; set; }
+    [Parameter] public TimeSpan ClaimTtl { get; set; } = ClaimPolicy.DefaultTtl;
+    [Parameter] public EventCallback<int> OnOpenTask { get; set; }
+    [Parameter] public EventCallback OnAdd { get; set; }
+    [Parameter] public EventCallback OnRequests { get; set; }
+    [Parameter] public EventCallback OnBoard { get; set; }
+    [Parameter] public EventCallback OnTeam { get; set; }
+    [Parameter] public EventCallback OnRefresh { get; set; }
+    [CascadingParameter] public TeamMapState? Team { get; set; }
+
+    private ElementReference boardRoot;
+    private IJSObjectReference? module;
+    private bool moreOpen;
+    private bool orgView;
+    private bool assignOpen;
+    private bool assignIsReassign;
+    private int? assignTaskId;
+    private int pickedTaskId;
+    private string assignEngine = "codex";
+    private string search = "";
+    private string? error;
+    private FleetBoardModel? model;
+    private IReadOnlyList<FleetTaskLeaseView> leases = [];
+    private IReadOnlyList<FleetWorkPreviewView> previews = [];
+    private IReadOnlyList<FleetAssignment> assignments = [];
+    private IReadOnlyList<FleetMemoryNoteView> memory = [];
+    private Dictionary<int, List<FleetBoardLink>> links = [];
+    private readonly Dictionary<string, string> shownImages = [];
+    private readonly HashSet<FleetBoardColumn> expandedColumns = [];
+    private readonly HashSet<int> expandedMemory = [];
+    private bool memoryShowAll;
+    private readonly HashSet<string> leaving = [];
+    private readonly Dictionary<string, FleetBoardTile> leavingTiles = [];
+    private Dictionary<string, FleetBoardTile> previousTiles = [];
+    private readonly CancellationTokenSource lifetime = new();
+    private bool captured;
+
+    protected override async Task OnParametersSetAsync() => await ReloadAsync();
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        try
+        {
+            module ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/fleet-board.js");
+            if (module is null) return;
+            if (captured)
+                await module.InvokeVoidAsync("play", boardRoot, 340);
+            await module.InvokeVoidAsync("capture", boardRoot);
+            captured = true;
+            await SwapLoadedImagesAsync();
+        }
+        catch (JSException) { }
+        catch (InvalidOperationException) { }
+        catch (JSDisconnectedException) { }
+    }
+
+    private async Task ReloadAsync()
+    {
+        try
+        {
+            leases = await Leases.ListActiveAsync(lifetime.Token);
+            previews = await Previews.ListAsync(lifetime.Token);
+            assignments = await Assignments.ListAsync(Project.Id, ct: lifetime.Token);
+            try { memory = await Memory.ListAsync(Project.Id, ct: lifetime.Token); }
+            catch (Exception) { memory = []; }
+            await LoadLinksAsync();
+            var snapshot = Team?.Snapshot is { } current && current.ProjectId == Project.Id ? current : null;
+            var next = FleetBoardComposer.Build(new(
+                Project, Tasks, snapshot?.Machines ?? [], leases, previews,
+                links.ToDictionary(p => p.Key, p => (IReadOnlyList<FleetBoardLink>)p.Value),
+                memory, Readiness, DateTime.UtcNow));
+            TrackLeaving(next);
+            model = next;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            error = ex.Message;
+        }
+    }
+
+    private void TrackLeaving(FleetBoardModel next)
+    {
+        var current = next.Columns.SelectMany(c => c.Tiles).ToDictionary(t => t.Key);
+        foreach (var gone in previousTiles.Where(p => !current.ContainsKey(p.Key)))
+        {
+            leaving.Add(gone.Key);
+            leavingTiles[gone.Key] = gone.Value;
+        }
+        previousTiles = current;
+        if (leaving.Count > 0)
+            _ = ClearLeavingAsync();
+    }
+
+    private IEnumerable<FleetBoardTile> LeavingIn(FleetBoardColumn column) =>
+        leavingTiles.Values.Where(t => t.Column == column && leaving.Contains(t.Key));
+
+    private async Task ClearLeavingAsync()
+    {
+        try
+        {
+            await Task.Delay(320, lifetime.Token);
+            leaving.Clear();
+            leavingTiles.Clear();
+            await InvokeAsync(StateHasChanged);
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private async Task LoadLinksAsync()
+    {
+        await using var db = await DbFactory.CreateDbContextAsync(lifetime.Token);
+        var ids = Tasks.Select(t => t.Id).ToArray();
+        var stored = await db.ExternalWorkItemLinks.AsNoTracking()
+            .Where(l => ids.Contains(l.TaskId) && l.State == ExternalLinkState.Active)
+            .ToListAsync(lifetime.Token);
+        var attachments = await db.TaskAttachments.AsNoTracking()
+            .Where(a => ids.Contains(a.TaskItemId) && a.SourceUrl != "")
+            .ToListAsync(lifetime.Token);
+        var handoffs = await db.FleetTaskHandoffs.AsNoTracking()
+            .Where(h => ids.Contains(h.TaskId))
+            .ToListAsync(lifetime.Token);
+        links = [];
+        foreach (var link in stored)
+        {
+            if (!string.IsNullOrWhiteSpace(link.Url))
+                AddLink(link.TaskId, link.Url);
+        }
+        foreach (var attachment in attachments)
+            AddLink(attachment.TaskItemId, attachment.SourceUrl);
+        foreach (var handoff in handoffs)
+        {
+            if (!string.IsNullOrWhiteSpace(handoff.PrUrl)) AddLink(handoff.TaskId, handoff.PrUrl);
+            if (!string.IsNullOrWhiteSpace(handoff.IssueUrl)) AddLink(handoff.TaskId, handoff.IssueUrl);
+        }
+        foreach (var task in Tasks)
+        {
+            foreach (var attachment in task.Attachments)
+                AddLink(task.Id, attachment.SourceUrl);
+            if (MirroredDescription.IssueUrl(task.Description) is string issue)
+                AddLink(task.Id, issue);
+            foreach (var pull in MirroredDescription.PullRequestUrls(task.Description))
+                AddLink(task.Id, pull);
+        }
+        await EnrichLinksAsync();
+    }
+
+    private void AddLink(int taskId, string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return;
+        if (!links.TryGetValue(taskId, out var list))
+            links[taskId] = list = [];
+        if (list.Any(l => string.Equals(l.Url, url, StringComparison.OrdinalIgnoreCase))) return;
+        var pull = MirroredDescription.ItemNumberForUrl(url, "pull");
+        var issue = MirroredDescription.ItemNumberForUrl(url, "issues");
+        var label = pull is not null ? $"PR #{pull}" : issue is not null ? $"#{issue}" : "GitHub";
+        var state = pull is not null ? "open" : issue is not null ? "open" : "linked";
+        list.Add(new(url, label, state, null));
+    }
+
+    private async Task EnrichLinksAsync()
+    {
+        var cache = Services.GetService<GitHubReadCache>();
+        if (cache is null) return;
+        var snapshots = new Dictionary<string, GitHubReadSnapshot>(StringComparer.OrdinalIgnoreCase);
+        foreach (var pair in links.ToArray())
+        {
+            var updated = new List<FleetBoardLink>();
+            foreach (var badge in pair.Value)
+                updated.Add(await EnrichBadgeAsync(cache, snapshots, badge));
+            links[pair.Key] = updated;
+        }
+    }
+
+    private async Task<FleetBoardLink> EnrichBadgeAsync(
+        GitHubReadCache cache, Dictionary<string, GitHubReadSnapshot> snapshots, FleetBoardLink badge)
+    {
+        if (!TryGitHubRepo(badge.Url, out var owner, out var repo)) return badge;
+        var key = owner + "/" + repo;
+        if (!snapshots.TryGetValue(key, out var snapshot))
+        {
+            try { snapshot = await cache.GetSnapshotAsync(owner, repo, lifetime.Token); }
+            catch (Exception) { return badge; }
+            snapshots[key] = snapshot;
+        }
+
+        var pull = MirroredDescription.ItemNumberForUrl(badge.Url, "pull");
+        if (pull is not null && int.TryParse(pull, out var number))
+        {
+            var match = snapshot.Pulls.FirstOrDefault(p => p.Number == number);
+            var complete = !snapshot.Cache.Stale && string.IsNullOrEmpty(snapshot.Cache.Error);
+            var state = match is null ? (complete ? "closed" : "unknown") : match.Draft ? "draft" : "open";
+            string? checks = null;
+            if (match?.HeadSha is string sha)
+            {
+                var runs = snapshot.Checks.Where(c => string.Equals(c.Sha, sha, StringComparison.OrdinalIgnoreCase)).ToArray();
+                if (runs.Any(c => c.Conclusion is "failure" or "cancelled" or "timed_out" or "action_required"))
+                    checks = "fail";
+                else if (runs.Length > 0 && runs.All(c => c.Conclusion is "success" or "neutral" or "skipped"))
+                    checks = "pass";
+                else if (runs.Length > 0)
+                    checks = "pending";
+            }
+            return badge with { State = state, Checks = checks };
+        }
+        return badge;
+    }
+
+    private static bool TryGitHubRepo(string url, out string owner, out string repo)
+    {
+        owner = "";
+        repo = "";
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)
+            || uri.Scheme != Uri.UriSchemeHttps || uri.Host != "github.com")
+            return false;
+        var parts = uri.AbsolutePath.Trim('/').Split('/');
+        if (parts.Length < 2) return false;
+        owner = parts[0];
+        repo = parts[1];
+        return owner.Length > 0 && repo.Length > 0;
+    }
+
+    private IEnumerable<FleetBoardColumnView> VisibleColumns()
+    {
+        if (model is null) return [];
+        if (string.IsNullOrWhiteSpace(search)) return model.Columns;
+        var q = search.Trim();
+        return model.Columns.Select(c =>
+        {
+            var tiles = c.Tiles.Where(t => Matches(t, q)).ToArray();
+            return c with { Tiles = tiles, HiddenCount = 0 };
+        });
+    }
+
+    private IReadOnlyList<FleetBoardTile> DisplayedTiles(FleetBoardColumnView column) =>
+        FleetBoardComposer.DisplayTiles(column, expandedColumns.Contains(column.Column),
+            !string.IsNullOrWhiteSpace(search));
+
+    private int HiddenDisplayCount(FleetBoardColumnView column)
+    {
+        if (!string.IsNullOrWhiteSpace(search) || expandedColumns.Contains(column.Column))
+            return 0;
+        return Math.Max(0, column.Tiles.Count - DisplayedTiles(column).Count);
+    }
+
+    private void ExpandColumn(FleetBoardColumn column) => expandedColumns.Add(column);
+
+    private void ToggleMemory(int noteId)
+    {
+        if (!expandedMemory.Add(noteId))
+            expandedMemory.Remove(noteId);
+    }
+
+    private void ToggleMemoryShowAll() => memoryShowAll = !memoryShowAll;
+
+    private IEnumerable<FleetBoardTile> VisibleTiles() =>
+        VisibleColumns().SelectMany(c => c.Tiles);
+
+    private static bool Matches(FleetBoardTile tile, string q) =>
+        $"#{tile.TaskId} {tile.Title} {tile.ChipLabel} {tile.StatusLine}".Contains(q, StringComparison.OrdinalIgnoreCase);
+
+    private async Task OpenTile(FleetBoardTile tile)
+    {
+        if (tile.TaskId is int id)
+            await OnOpenTask.InvokeAsync(id);
+    }
+
+    private void ToggleOrg() => orgView = !orgView;
+
+    private int FreeSlots(TeamMachine machine)
+    {
+        var assignment = assignments.FirstOrDefault(a => string.Equals(a.MachineId, machine.Key, StringComparison.OrdinalIgnoreCase));
+        var max = assignment?.MaxLanes ?? Math.Max(1, (machine.ClaudeRuns ?? 0) + (machine.CodexRuns ?? 0) + 1);
+        var used = leases.Count(l => string.Equals(l.MachineId, machine.Key, StringComparison.OrdinalIgnoreCase));
+        return Math.Max(0, max - used);
+    }
+
+    private void OpenAssign(int? taskId, bool reassign = false)
+    {
+        assignTaskId = taskId;
+        pickedTaskId = taskId ?? 0;
+        assignIsReassign = reassign;
+        assignOpen = true;
+        error = null;
+    }
+
+    private async Task SubmitAssign(string machineId, string engine)
+    {
+        var taskId = assignTaskId ?? pickedTaskId;
+        if (taskId <= 0)
+        {
+            error = "Choose a card to assign.";
+            return;
+        }
+        try
+        {
+            var mode = assignIsReassign ? "reassign" : "claim";
+            await Assign.ExecuteAsync(new(taskId, machineId, engine, null, "Fleet UI", mode, null, null, assignIsReassign));
+            assignOpen = false;
+            await ReloadAsync();
+            await OnRefresh.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+        }
+    }
+
+    private async Task Unassign(FleetBoardTile tile)
+    {
+        if (tile.TaskId is not int taskId) return;
+        try
+        {
+            await Assign.ExecuteAsync(new(taskId, tile.MachineId, null, tile.LaneId, "Fleet UI", "release", null, null));
+            await ReloadAsync();
+            await OnRefresh.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+        }
+    }
+
+    private RenderFragment PreviewMarkup(FleetBoardPreview preview, string key) => builder =>
+    {
+        FleetBoardComposer.ClearShownPreviewIfNoImage(shownImages, key, preview.ImageSrc);
+        var src = shownImages.GetValueOrDefault(key) ?? preview.ImageSrc;
+        if (!string.IsNullOrWhiteSpace(src))
+        {
+            builder.OpenElement(0, "img");
+            builder.AddAttribute(1, "src", src);
+            builder.AddAttribute(2, "alt", preview.SummaryText ?? "Live work preview");
+            builder.AddAttribute(3, "data-preview-next", preview.ImageSrc);
+            builder.CloseElement();
+            return;
+        }
+        if (preview.Kind == "terminal" && !string.IsNullOrWhiteSpace(preview.TerminalTail))
+        {
+            builder.OpenElement(4, "pre");
+            builder.AddContent(5, TrimPreview(preview.TerminalTail));
+            builder.CloseElement();
+            return;
+        }
+        if (preview.Kind == "diff" && !string.IsNullOrWhiteSpace(preview.DiffSummary))
+        {
+            builder.OpenElement(6, "pre");
+            builder.AddContent(7, TrimPreview(preview.DiffSummary));
+            builder.CloseElement();
+            return;
+        }
+        builder.OpenElement(8, "p");
+        builder.AddContent(9, preview.FallbackText);
+        builder.CloseElement();
+    };
+
+    private async Task SwapLoadedImagesAsync()
+    {
+        if (module is null || model is null) return;
+        var current = model.LiveStrip.Select(b => ("live-" + b.Key, b.Preview.ImageSrc))
+            .Concat(model.Org.Computers.SelectMany(pc => pc.Bots.Select(b => (b.Key, b.Preview.ImageSrc))))
+            .ToArray();
+        var liveKeys = current.Select(p => p.Item1).ToHashSet(StringComparer.Ordinal);
+        var changed = false;
+        foreach (var stale in shownImages.Keys.Where(k => !liveKeys.Contains(k)).ToArray())
+        {
+            shownImages.Remove(stale);
+            changed = true;
+        }
+        foreach (var (key, src) in current)
+        {
+            if (FleetBoardComposer.ClearShownPreviewIfNoImage(shownImages, key, src))
+            {
+                changed = true;
+                continue;
+            }
+            if (string.IsNullOrWhiteSpace(src)) continue;
+            if (shownImages.TryGetValue(key, out var shown) && shown == src) continue;
+            var ok = await module.InvokeAsync<bool>("preload", src);
+            if (!ok) continue;
+            shownImages[key] = src!;
+            changed = true;
+        }
+        if (changed) StateHasChanged();
+    }
+
+    private static string TrimPreview(string text) =>
+        text.Length <= 180 ? text : text[..180];
+
+    private static string ColumnId(FleetBoardColumn column) => column switch
+    {
+        FleetBoardColumn.Ready => "ready",
+        FleetBoardColumn.Building => "building",
+        FleetBoardColumn.Checking => "checking",
+        FleetBoardColumn.NeedsYou => "needs-you",
+        FleetBoardColumn.Done => "done",
+        _ => column.ToString().ToLowerInvariant()
+    };
+
+    private static string Pct(double? value) => $"{Math.Clamp(value ?? 0, 0, 100):0}%";
+
+    private static string Elapsed(DateTime? started)
+    {
+        if (started is not DateTime at) return "now";
+        var span = DateTime.UtcNow - DateTime.SpecifyKind(at, DateTimeKind.Utc);
+        if (span.TotalMinutes < 1) return $"{Math.Max(0, (int)span.TotalSeconds)}s";
+        if (span.TotalHours < 1) return $"{(int)span.TotalMinutes}m";
+        return $"{(int)span.TotalHours}h {span.Minutes}m";
+    }
+
+    private void OpenGuided() => Navigate("guided");
+    private void OpenCompact() => Navigate("compact");
+    private void OpenRack() => Navigate("rack");
+
+    private void Navigate(string layout)
+    {
+        var uri = Navigation.ToAbsoluteUri(Navigation.Uri);
+        Navigation.NavigateTo(uri.GetLeftPart(UriPartial.Path) + "?view=fleet&fleetLayout=" + layout);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        lifetime.Cancel();
+        lifetime.Dispose();
+        if (module is not null)
+        {
+            try { await module.DisposeAsync(); }
+            catch (JSDisconnectedException) { }
+        }
+    }
+}

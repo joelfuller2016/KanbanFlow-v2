@@ -44,6 +44,7 @@
                         <button type="button" data-testid="fleet-add" @onclick="OnAdd">Add a card</button>
                         <button type="button" data-testid="fleet-requests" @onclick="OnRequests">Requests &amp; plans</button>
                         <button type="button" data-testid="fleet-guided-toggle" @onclick="OpenGuided">Guided setup</button>
+                        <button type="button" data-testid="fleet-board-toggle" @onclick="OpenBoard">Fleet board</button>
                         <button type="button" data-testid="fleet-compact-toggle" @onclick="OpenCompact">Compact machine table</button>
                         <button type="button" @onclick="OnRefresh">Refresh</button>
                     </div>
@@ -682,6 +683,11 @@
 
     private void OpenGuided() => Navigate("guided");
     private void OpenCompact() => Navigate("compact");
+    private void OpenBoard()
+    {
+        var uri = Navigation.ToAbsoluteUri(Navigation.Uri);
+        Navigation.NavigateTo(uri.GetLeftPart(UriPartial.Path) + "?view=fleet");
+    }
 
     private void Navigate(string layout)
     {
