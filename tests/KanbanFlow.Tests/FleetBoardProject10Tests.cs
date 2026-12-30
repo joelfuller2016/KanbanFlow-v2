@@ -316,9 +316,12 @@ public sealed class FleetBoardProject10Tests
             "brewtopia-paylocity-genius-integration",
             new GitHubCacheMeta(DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, true, 0, "GitHub API returned 404."),
             [], [], []);
-        Assert.Equal(
-            "joelfuller2016/brewtopia-paylocity-genius-integration: GitHub API returned 404.",
-            FleetBoardGitHubStatus.SnapshotReason(snapshot));
+        var explained = FleetBoardGitHubStatus.SnapshotReason(snapshot);
+        Assert.Contains("GITHUB_TOKEN", explained, StringComparison.Ordinal);
+        Assert.Contains("repo read access", explained, StringComparison.Ordinal);
+        Assert.Contains("joelfuller2016/brewtopia-paylocity-genius-integration", explained, StringComparison.Ordinal);
+        Assert.DoesNotContain("ghp_", explained, StringComparison.Ordinal);
+        Assert.DoesNotContain("GitHub API returned 404.", explained, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -388,7 +391,13 @@ public sealed class FleetBoardProject10Tests
         Assert.Contains(".age + .pr", css, StringComparison.Ordinal);
         Assert.Contains(".tile.building .meta", css, StringComparison.Ordinal);
         Assert.Contains("flex-wrap: wrap", css, StringComparison.Ordinal);
-        Assert.Contains("max-height: 280px", css, StringComparison.Ordinal);
+        Assert.Contains(".live-row", css, StringComparison.Ordinal);
+        Assert.Contains("flex-wrap: nowrap", css, StringComparison.Ordinal);
+        Assert.Contains("overflow-x: auto", css, StringComparison.Ordinal);
+        Assert.Contains("scrollbar-color: #3a3a46 #121218", css, StringComparison.Ordinal);
+        Assert.Contains("justify-content: center", css, StringComparison.Ordinal);
+        Assert.Contains("repeat(auto-fill, minmax(168px, 1fr))", css, StringComparison.Ordinal);
+        Assert.Contains("GITHUB_TOKEN", guide, StringComparison.Ordinal);
         Assert.Contains("scrollStrip", js, StringComparison.Ordinal);
         Assert.Contains("cardId", guide, StringComparison.Ordinal);
         Assert.Contains("worktreeBranch", guide, StringComparison.Ordinal);
@@ -553,6 +562,117 @@ public sealed class FleetBoardProject10Tests
         Assert.Equal(2201, Assert.Single(model.LiveStrip, b => b.LaneId == "lane-b").TaskId);
         Assert.Equal(tile, FleetBoardComposer.TileForBot(model.Columns.SelectMany(c => c.Tiles),
             Assert.Single(model.LiveStrip, b => b.LaneId == "lane-b")));
+    }
+
+    [Fact]
+    public void HeartbeatOrPreviewCardTextLinksAProjectCardWhenNothingCurrentExists()
+    {
+        var card = Task(3449, "Paylocity card", WorkStatus.Todo);
+        var machines = new TeamMachine[]
+        {
+            new("T00FJLE", true)
+            {
+                SampleAt = new DateTimeOffset(Now), FromHeartbeat = true, Reachable = true,
+                EngineStatus = "codex running · card #3449",
+                WorktreeBranch = "codex-6",
+                Lanes = [new("codex-6", "working"), new("codex-7", "working")]
+            }
+        };
+        var preview = new FleetWorkPreviewView(1, "pc:T00FJLE", "codex-7", null, "terminal",
+            "working PR 7439 · card #3449", "card #3449 payroll", null, null, false, Now, "pc:T00FJLE/codex-7");
+        var model = FleetBoardComposer.Build(new(
+            Project(), [card], machines, [], [preview],
+            new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), [], null, Now));
+
+        Assert.Equal(3449, Assert.Single(model.LiveStrip, b => b.LaneId == "codex-6").TaskId);
+        Assert.Equal(3449, Assert.Single(model.LiveStrip, b => b.LaneId == "codex-7").TaskId);
+        var tile = Assert.Single(model.Columns.SelectMany(c => c.Tiles), t => t.TaskId == 3449);
+        Assert.Equal(FleetBoardColumn.Building, tile.Column);
+        Assert.DoesNotContain(model.Columns.SelectMany(c => c.Tiles), t => t.StatusLine.Contains("no card linked", StringComparison.Ordinal));
+
+        var missing = FleetBoardComposer.Build(new(
+            Project(), [], machines, [], [preview],
+            new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), [], null, Now));
+        Assert.All(missing.LiveStrip, bot => Assert.Null(bot.TaskId));
+    }
+
+    [Fact]
+    public void CurrentAssignmentStillBeatsAParsedPreviewCard()
+    {
+        var assigned = Task(3501, "Assigned card", WorkStatus.InProgress, "T00FJLE · Codex · lane-a", Now);
+        var parsed = Task(3449, "Parsed card", WorkStatus.Todo);
+        var machines = new TeamMachine[]
+        {
+            new("T00FJLE", true)
+            {
+                SampleAt = new DateTimeOffset(Now), FromHeartbeat = true, Reachable = true,
+                Lanes = [new("lane-a", "working")]
+            }
+        };
+        var preview = new FleetWorkPreviewView(1, "pc:T00FJLE", "lane-a", null, "terminal",
+            "card #3449", "card #3449", null, null, false, Now.AddMinutes(-10), "pc:T00FJLE/lane-a");
+        var model = FleetBoardComposer.Build(new(
+            Project(), [assigned, parsed], machines, [], [preview],
+            new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), [], null, Now));
+        Assert.Equal(3501, Assert.Single(model.LiveStrip, b => b.LaneId == "lane-a").TaskId);
+    }
+
+    [Fact]
+    public void CodexLaneKeepsCodexWhenTheCardAssigneeSaysClaude()
+    {
+        var task = Task(3601, "Codex lane card", WorkStatus.InProgress, "T00FJLE · Claude · codex-6", Now);
+        var machines = new TeamMachine[]
+        {
+            new("T00FJLE", true)
+            {
+                SampleAt = new DateTimeOffset(Now), FromHeartbeat = true, Reachable = true,
+                ClaudeRuns = 6, CodexRuns = 1,
+                Lanes = [new("codex-6", "working")]
+            }
+        };
+        var model = FleetBoardComposer.Build(new(
+            Project(), [task], machines, [], [],
+            new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), [], null, Now));
+        var bot = Assert.Single(model.LiveStrip, b => b.LaneId == "codex-6");
+        Assert.Equal("Codex", bot.Engine);
+        Assert.Equal("codex", bot.EngineColor);
+        var tile = Assert.Single(model.Columns.SelectMany(c => c.Tiles), t => t.TaskId == 3601);
+        Assert.Contains("Codex", tile.ChipLabel, StringComparison.Ordinal);
+        Assert.DoesNotContain("Claude", tile.ChipLabel, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void IdleAndOfflinePcsMuteTheActivityBar()
+    {
+        var machines = new TeamMachine[]
+        {
+            new("Dell", true)
+            {
+                SampleAt = new DateTimeOffset(Now), FromHeartbeat = true, Reachable = true,
+                CpuPercent = 91, RamGb = 32, FreeGb = 2, DiskGb = 4
+            },
+            new("TDesk", true)
+            {
+                SampleAt = new DateTimeOffset(Now), FromHeartbeat = true, Reachable = true,
+                CpuPercent = 88, RamGb = 16, FreeGb = 1, DiskGb = 3,
+                Lanes = [new("lane-a", "working")]
+            },
+            new("Acer", false) { FromHeartbeat = true, CpuPercent = 70 }
+        };
+        var model = FleetBoardComposer.Build(new(
+            Project(), [], machines, [], [],
+            new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), [], null, Now));
+        var dell = Assert.Single(model.Org.Computers, p => p.Name == "Dell");
+        Assert.Equal(0, dell.Working);
+        Assert.True(dell.ActivityMuted);
+        Assert.Equal(0, dell.ActivityPercent);
+        var desk = Assert.Single(model.Org.Computers, p => p.Name == "TDesk");
+        Assert.True(desk.Working > 0);
+        Assert.False(desk.ActivityMuted);
+        Assert.True(desk.ActivityPercent > 0);
+        var acer = Assert.Single(model.Org.Computers, p => p.Name == "Acer");
+        Assert.True(acer.ActivityMuted);
+        Assert.Equal(0, acer.ActivityPercent);
     }
 
     [Fact]
