@@ -20,6 +20,7 @@
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" />
 </HeadContent>
 <section class="fleet-board" aria-label="Fleet board" data-testid="fleet-dashboard" data-project="@Project.Id" data-layout="board" @ref="boardRoot">
+    <div class="board-chrome">
     <header class="top">
         <button type="button" class="icon" data-testid="fleet-back" title="Back to board" aria-label="Back to board" @onclick="OnBoard">←</button>
         <button type="button" class="toggle" data-testid="fleet-org-toggle" aria-pressed="@(orgView ? "true" : "false")" @onclick="ToggleOrg">Org chart</button>
@@ -71,6 +72,7 @@
     {
         <p class="github-status" role="status" data-testid="fleet-github-status">GitHub status unavailable: @githubStatusReason</p>
     }
+    </div>
 
     <div class="shell">
         <aside class="side" data-testid="fleet-sidebar">

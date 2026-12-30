@@ -400,6 +400,12 @@ public sealed class FleetBoardProject10Tests
         Assert.Contains("stacked lane chips", guide, StringComparison.Ordinal);
         Assert.Contains(".tile.tall", css, StringComparison.Ordinal);
         Assert.Contains("data-flip-id=\"@(bot.Key)-work\"", razor, StringComparison.Ordinal);
+        Assert.Contains("class=\"board-chrome\"", razor, StringComparison.Ordinal);
+        Assert.Contains(".board-chrome", css, StringComparison.Ordinal);
+        var chrome = razor.IndexOf("class=\"board-chrome\"", StringComparison.Ordinal);
+        var banner = razor.IndexOf("data-testid=\"fleet-github-status\"", StringComparison.Ordinal);
+        var shell = razor.IndexOf("class=\"shell\"", StringComparison.Ordinal);
+        Assert.True(chrome >= 0 && banner > chrome && shell > banner);
     }
 
     [Fact]

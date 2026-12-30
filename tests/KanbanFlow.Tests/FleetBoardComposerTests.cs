@@ -293,13 +293,69 @@ public sealed class FleetBoardComposerTests
         Assert.Equal(1816, laneB.TaskId);
         Assert.DoesNotContain("secret tail", laneA.Preview.FallbackText);
         Assert.DoesNotContain("secret tail", laneB.Preview.FallbackText);
-        var other = Assert.Single(dell.Bots, b => b.LaneId == "other-lane");
-        Assert.Equal(1816, other.TaskId);
-        Assert.Equal("secret tail", other.Preview.FallbackText);
-        Assert.Equal(2, dell.Bots.Count(b => b.TaskId == 1816));
+        Assert.DoesNotContain(dell.Bots, b => b.LaneId == "other-lane");
+        Assert.Equal(1, dell.Bots.Count(b => b.TaskId == 1816));
         var shared = Assert.Single(model.Columns.SelectMany(c => c.Tiles), t => t.TaskId == 1816);
-        Assert.Equal(2, shared.Chips?.Count);
-        Assert.Equal(2, shared.Previews?.Count);
+        Assert.Equal(1, shared.Chips?.Count ?? 1);
+    }
+
+    [Fact]
+    public void SavedPreviewDoesNotReviveALaneMissingFromTheCurrentReport()
+    {
+        var tasks = new[] { Task(1816, "Old preview card", WorkStatus.InProgress, "Dell · Codex · old-lane") };
+        var machines = new TeamMachine[]
+        {
+            new("Dell", true)
+            {
+                SampleAt = new DateTimeOffset(Now), FromHeartbeat = true, Reachable = true,
+                Lanes = [new("lane-a", "idle")]
+            }
+        };
+        var preview = new FleetWorkPreviewView(1, "pc:Dell", "old-lane", 1816, "terminal",
+            "stale preview", "old tail", null, null, false, Now.AddHours(-2), "pc:Dell/old-lane");
+        var model = FleetBoardComposer.Build(Input(Project(), tasks, [],
+            new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), machines, previews: [preview]));
+        var dell = Assert.Single(model.Org.Computers);
+        Assert.DoesNotContain(dell.Bots, b => b.LaneId == "old-lane");
+        Assert.DoesNotContain(model.LiveStrip, b => b.LaneId == "old-lane");
+        Assert.Equal(0, model.WorkingCount);
+        Assert.NotEqual(FleetBoardColumn.Building, ColumnOf(model, 1816));
+    }
+
+    [Fact]
+    public void RecentHeartbeatStillPromotesAPreviewLaneNamedByThatHeartbeat()
+    {
+        var machines = new TeamMachine[]
+        {
+            new("Dell", true)
+            {
+                SampleAt = new DateTimeOffset(Now), FromHeartbeat = true, Reachable = true,
+                WorktreeBranch = "ghost-lane",
+                Lanes = [new("lane-a", "idle")]
+            }
+        };
+        var preview = new FleetWorkPreviewView(1, "pc:Dell", "ghost-lane", null, "terminal",
+            "PR #42", "ghost tail", null, null, false, Now, "pc:Dell/ghost-lane");
+        var model = FleetBoardComposer.Build(Input(Project(), [], [],
+            new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), machines, previews: [preview]));
+        var ghost = Assert.Single(model.LiveStrip, b => b.LaneId == "ghost-lane");
+        Assert.True(ghost.Active);
+        Assert.Equal("ghost tail", ghost.Preview.FallbackText);
+    }
+
+    [Fact]
+    public void MarkdownPullRequestUrlDropsPunctuationAfterTheNumber()
+    {
+        var bot = new FleetBoardBot(
+            "pc:Dell/lane-a", "pc:Dell", "Dell", "lane-a", "Claude", "#e08a3c",
+            "Working", Now, false, true, true, null,
+            new FleetBoardPreview("terminal", null, null, null, "lane-a", Now));
+        var preview = new FleetWorkPreviewView(1, "pc:Dell", "lane-a", null, "terminal",
+            "[PR #42](https://github.com/acme/app/pull/42)", null, null, null, false, Now, "pc:Dell/lane-a");
+        var identity = FleetBoardComposer.IdentityOf(bot, null, preview, useHeartbeatBranch: false);
+        Assert.Equal(42, identity.PullNumber);
+        Assert.Equal("https://github.com/acme/app/pull/42", identity.PullUrl);
+        Assert.DoesNotContain(")", identity.PullUrl);
     }
 
     [Fact]

@@ -539,6 +539,7 @@ public static class FleetBoardComposer
                 !m.IsVm && StationLogic.Ready(m)
                 && (StationLogic.Same(m.Key, preview.MachineId) || StationLogic.Same(m.Name, preview.MachineId)));
             if (machine is null || string.IsNullOrWhiteSpace(preview.LaneId)) continue;
+            if (!PreviewLaneIsCurrent(machine, preview.LaneId, input.UtcNow)) continue;
             var key = machine.Key + "/" + preview.LaneId;
             if (!seen.Add(key)) continue;
             var cardId = CardOnProject(input, preview.TaskId);
@@ -1001,6 +1002,34 @@ public static class FleetBoardComposer
         machine.SampleAt is DateTimeOffset at
         && utcNow - at.UtcDateTime <= QuietAfter;
 
+    private static bool PreviewLaneIsCurrent(TeamMachine machine, string laneId, DateTime utcNow)
+    {
+        if (machine.Lanes.Any(l => string.Equals(l.Name, laneId, StringComparison.OrdinalIgnoreCase)))
+            return true;
+        if (ProcessReportHasLane(machine, laneId))
+            return true;
+        if (!HasFreshHeartbeatSample(machine, utcNow))
+            return false;
+        if (string.Equals(machine.WorktreeBranch, laneId, StringComparison.OrdinalIgnoreCase))
+            return true;
+        var heartbeatLane = MatchHeartbeatLane(machine, [], []);
+        return heartbeatLane != null
+            && string.Equals(heartbeatLane, laneId, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool ProcessReportHasLane(TeamMachine machine, string laneId)
+    {
+        var claude = machine.ClaudeRuns ?? 0;
+        var codex = machine.CodexRuns ?? 0;
+        for (var i = 0; i < claude + codex; i++)
+        {
+            var engine = i < claude ? "claude" : "codex";
+            if (string.Equals($"{engine}-{i + 1}", laneId, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
     private static bool IsQuiet(TaskItem? task, FleetTaskLeaseView? lease, TeamMachine? machine, DateTime utcNow)
     {
         if (task?.Status != WorkStatus.InProgress && lease is null) return false;
@@ -1116,7 +1145,7 @@ public static class FleetBoardComposer
             if (int.TryParse(digits, out number) && number > 0)
             {
                 var start = text.LastIndexOf("http", marker, StringComparison.OrdinalIgnoreCase);
-                url = start >= 0 ? text[start..].Split(' ', '\n', '\r', '\t')[0] : null;
+                url = start >= 0 ? text[start..(marker + 6 + digits.Length)] : null;
                 return true;
             }
         }

@@ -31,6 +31,7 @@
     font: inherit;
     color: inherit;
 }
+.board-chrome { min-width: 0; }
 .top {
     display: flex;
     align-items: center;
