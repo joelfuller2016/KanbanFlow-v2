@@ -55,6 +55,14 @@
     color: inherit;
 }
 .board-chrome { min-width: 0; }
+.queue-banner {
+    margin: 0;
+    padding: 8px 14px;
+    border-bottom: 1px solid var(--line);
+    background: #2c2430;
+    color: var(--text);
+}
+.queue-banner span { color: #f2c063; }
 .top {
     display: flex;
     align-items: center;

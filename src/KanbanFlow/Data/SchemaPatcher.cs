@@ -1209,6 +1209,7 @@ public static class SchemaPatcher
                 ExpiresAt TEXT NOT NULL,
                 EndedAt TEXT NOT NULL,
                 EndReason TEXT NOT NULL,
+                LeaseId INTEGER NULL,
                 CONSTRAINT FK_FleetTaskLeaseHistories_Tasks_TaskId FOREIGN KEY (TaskId) REFERENCES Tasks (Id) ON DELETE CASCADE
             )
             """);
@@ -1216,6 +1217,8 @@ public static class SchemaPatcher
             CREATE INDEX IF NOT EXISTS IX_FleetTaskLeaseHistories_TaskId_EndedAt_Id
             ON FleetTaskLeaseHistories (TaskId, EndedAt, Id)
             """);
+        if (TableExists(connection, transaction, "FleetTaskLeaseHistories"))
+            AddColumnIfMissing(connection, transaction, "FleetTaskLeaseHistories", "LeaseId", "INTEGER NULL");
         transaction.Commit();
     }
 

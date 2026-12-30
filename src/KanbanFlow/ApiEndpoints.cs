@@ -20,6 +20,7 @@ public static class ApiEndpoints
         app.MapTaskEndpoints();
         app.MapDispatchEndpoints();
         app.MapFleetEndpoints();
+        app.MapFleetQueueEndpoints();
         app.MapExternalWorkItemEndpoints();
         app.MapTaskDependencyEndpoints();
         app.MapSubtaskEndpoints();

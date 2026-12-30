@@ -1,4 +1,4 @@
-<div class="card mb-2 board-card @(HasIncompleteBlockers ? "board-card-blocked" : null)"
+<div class="card mb-2 board-card @(HasIncompleteBlockers ? "board-card-blocked" : null) @(IsSelected ? "board-card-selected" : null)"
      data-testid="board-card-@Task.Id"
      data-task-id="@Task.Id"
      data-feature-id="@Task.FeatureId"
@@ -8,6 +8,14 @@
     <div class="card-body p-2">
         <div class="d-flex align-items-center justify-content-between gap-1 mb-1 board-card-top-row">
             <div class="d-flex align-items-center gap-1">
+                <input type="checkbox" class="form-check-input flex-shrink-0" style="margin-top: 0; cursor: pointer;"
+                       checked="@IsSelected"
+                       @onclick="OnSelectClick"
+                       @onclick:stopPropagation="true"
+                       @onclick:preventDefault="true"
+                       @onkeydown:stopPropagation="true"
+                       aria-label="Select @Task.Name for Fleet queue"
+                       data-testid="board-card-@Task.Id-select-checkbox" />
                 <input type="checkbox" class="form-check-input flex-shrink-0" style="margin-top: 0; cursor: pointer;"
                        checked="@IsDone"
                        @onchange="() => OnToggleTaskDone.InvokeAsync(Task)"
@@ -36,6 +44,29 @@
                 }
             </div>
             <div class="d-flex align-items-center gap-1 flex-shrink-0 ms-auto">
+                @if (!string.IsNullOrWhiteSpace(QueueBadge))
+                {
+                    <span class="badge rounded-pill board-card-queue-badge flex-shrink-0"
+                          data-testid="board-card-@Task.Id-queue-badge">@QueueBadge</span>
+                }
+                <div class="dropdown">
+                    <button type="button" class="btn btn-sm btn-link p-0 text-muted board-card-menu-toggle"
+                            data-testid="board-card-@Task.Id-menu"
+                            aria-label="Open card actions for @Task.Name"
+                            @onclick="ToggleMenu"
+                            @onclick:stopPropagation="true">⋮</button>
+                    @if (menuOpen)
+                    {
+                        <ul class="dropdown-menu show dropdown-menu-end" data-testid="board-card-@Task.Id-menu-list">
+                            <li>
+                                <button type="button" class="dropdown-item"
+                                        data-testid="board-card-@Task.Id-queue-fleet"
+                                        @onclick="QueueThisCard"
+                                        @onclick:stopPropagation="true">Queue for Fleet</button>
+                            </li>
+                        </ul>
+                    }
+                </div>
                 @if (HasIncompleteBlockers)
                 {
                     <span class="badge rounded-pill board-card-blocked-badge flex-shrink-0"
@@ -166,9 +197,25 @@
     [Parameter] public EventCallback<TaskItem> OnToggleTaskDone { get; set; }
     [Parameter] public EventCallback<TaskItem> OnOpenTaskDetail { get; set; }
     [Parameter] public EventCallback<(string? ViewSlug, string? NodeId)> OnOpenSystemMapNode { get; set; }
+    [Parameter] public bool IsSelected { get; set; }
+    [Parameter] public string? QueueBadge { get; set; }
+    [Parameter] public EventCallback<(TaskItem Task, bool ShiftKey)> OnSelectToggle { get; set; }
+    [Parameter] public EventCallback<TaskItem> OnQueueForFleet { get; set; }
 
+    private bool menuOpen;
     private string ResolvedPhaseColor => string.IsNullOrWhiteSpace(PhaseColor) ? TaskVisuals.DefaultPhaseColor : PhaseColor;
     private bool IsDone => Task.Status == WorkStatus.Done;
+
+    private async Task OnSelectClick(MouseEventArgs args) =>
+        await OnSelectToggle.InvokeAsync((Task, args.ShiftKey));
+
+    private void ToggleMenu() => menuOpen = !menuOpen;
+
+    private async Task QueueThisCard()
+    {
+        menuOpen = false;
+        await OnQueueForFleet.InvokeAsync(Task);
+    }
     private bool IsClaimStale => !string.IsNullOrWhiteSpace(Task.ClaimedBy)
         && ClaimPolicy.IsStale(Task.ClaimedBy, Task.ClaimedAt, DateTime.UtcNow, ClaimTtl);
     private IReadOnlyList<TaskDependency> IncompleteBlockers => Task.Dependencies

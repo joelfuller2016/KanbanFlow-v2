@@ -886,6 +886,8 @@ public sealed class FleetDashboardTests
             .AddSingleton(new TaskAttachmentStorage(attachments))
             .AddScoped<ITaskResourceService, TaskResourceService>()
             .AddScoped<FleetAssignService>()
+            .AddScoped<FleetWorkQueueStore>()
+            .AddScoped<FleetWorkQueueService>()
             .AddScoped<FleetProjectMemoryStore>()
             .AddSingleton<IJSRuntime, NullJsRuntime>();
         if (github != null)

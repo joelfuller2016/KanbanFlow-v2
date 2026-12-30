@@ -62,4 +62,6 @@ public sealed class FleetTaskLeaseHistory
     public DateTime ExpiresAt { get; set; }
     public DateTime EndedAt { get; set; }
     public required string EndReason { get; set; }
+    /// <summary>The lease row this history archived. Null on rows written before the column existed.</summary>
+    public int? LeaseId { get; set; }
 }
