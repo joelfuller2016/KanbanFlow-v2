@@ -15,7 +15,8 @@
     var offline = machines.Where(m => !m.IsVm && !StationLogic.Ready(m)).OrderBy(m => m.Name).ToArray();
     var vms = machines.Where(m => m.IsVm).ToArray();
     var cards = BuildCards(online, snapshot);
-    var working = cards.Count(c => c.Status == "Working");
+    bool IsWorking(WorkCard c) => c.Status == "Working" && scoped?.LaneReports.IsAmbiguous(c.MachineId, c.LaneId) != true;
+    var working = cards.Count(IsWorking);
     var waiting = cards.Count(c => c.Status is "Waiting" or "Review");
     var blocked = BlockedCount(cards);
     var ready = ReadyCards().Count;
@@ -67,7 +68,7 @@
             @foreach (var machine in online)
             {
                 var machineCards = cards.Where(c => StationLogic.Same(c.MachineName, machine.Name)).ToArray();
-                var workingHere = machineCards.Count(c => c.Status == "Working");
+                var workingHere = machineCards.Count(IsWorking);
                 var slots = Math.Max(machineCards.Length,
                     (machine.ClaudeRuns ?? 0) + (machine.CodexRuns ?? 0) - (scoped?.LaneReports.WorkElsewhere(machine) ?? 0));
                 <article class="tile" data-testid="fleet-pc-@machine.Key" data-online="true">
@@ -492,7 +493,7 @@
                 if (!bot.Active && (bot.TaskId is null || bot.TaskId != machine.CurrentCardId) || Drawn(bot.LaneId)) continue;
                 var report = scoped.LaneReports.Find(machine.Key, bot.LaneId);
                 cards.Add(MakeCard(machine, bot.LaneId, bot.Engine, Tasks.FirstOrDefault(t => t.Id == bot.TaskId), bot.StartedAt,
-                    fallback: report?.LaneName ?? (bot.FromProcessCount ? $"{bot.Engine} running" : bot.StatusLine),
+                    fallback: FleetText.Repair(report?.LaneName) ?? (bot.FromProcessCount ? $"{bot.Engine} running" : bot.StatusLine),
                     // A lane with a late report is only here because the PC sample still shows it running.
                     heartbeatAt: report is not null && FleetLaneReportSet.IsFresh(report, scoped.UtcNow) ? report.CapturedAt : machine.SampleAt?.UtcDateTime));
             }
@@ -578,9 +579,10 @@
         string Slot(string machineId, string lane) => scoped?.LaneReports.SlotOf(machineId, lane) ?? machineId + "/" + lane;
         var slot = Slot(machine.Key, laneId);
         var bot = board?.LiveStrip.FirstOrDefault(b => StationLogic.Same(Slot(b.MachineId, b.LaneId), slot));
-        // A preview of the card from another slot stands in only while no worker of that slot shows it as its own.
+        // A preview of the card from another slot of this machine stands in only while no worker of that slot shows it as its own.
         var preview = previews.FirstOrDefault(p => StationLogic.Same(Slot(p.MachineId, p.LaneId), slot))
             ?? (task != null ? previews.FirstOrDefault(p => p.TaskId == task.Id
+                && StationLogic.Same(MachineNameFrom(p.MachineId), MachineNameFrom(machine.Key))
                 && board?.LiveStrip.Any(b => StationLogic.Same(Slot(b.MachineId, b.LaneId), Slot(p.MachineId, p.LaneId))) != true) : null)
             ?? (bot is null ? null : new FleetWorkPreviewView(0, machine.Key, laneId, task?.Id, "text", bot.Preview.FallbackText,
                 null, null, null, false, machine.SampleAt?.UtcDateTime ?? DateTime.UtcNow, ""));

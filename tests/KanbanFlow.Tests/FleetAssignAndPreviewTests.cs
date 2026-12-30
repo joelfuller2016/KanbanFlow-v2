@@ -754,14 +754,16 @@ public sealed class FleetAssignAndPreviewTests
         await using (var db = factory.CreateDbContext())
         {
             await db.Database.ExecuteSqlRawAsync("ALTER TABLE FleetWorkPreviews DROP COLUMN TaskIdSent");
+            await db.Database.ExecuteSqlRawAsync("ALTER TABLE FleetWorkPreviews DROP COLUMN TaskIdAt");
             FleetWorkPreviewSchema.EnsureSchema(db);
             FleetWorkPreviewSchema.EnsureSchema(db);
             var row = await db.FleetWorkPreviews.AsNoTracking().SingleAsync();
-            Assert.Equal((seededId, false), (row.TaskId, row.TaskIdSent));
+            Assert.Equal((seededId, false, null), (row.TaskId, row.TaskIdSent, row.TaskIdAt));
         }
         var saved = await new FleetWorkPreviewStore(factory, TimeProvider.System).UpsertAsync(
             new("pc:T00FJLE", "claude-4", seededId, "terminal", null, "again", null, null, null, null));
         Assert.True(saved.TaskIdSent);
+        Assert.Equal(saved.CapturedAt, saved.TaskIdAt);
     }
 
     [Theory]

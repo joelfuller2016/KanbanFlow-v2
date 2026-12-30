@@ -10,6 +10,12 @@ public sealed class FleetWorkPreview
 
     /// <summary>True when the latest write sent <see cref="TaskId"/> itself, false when an earlier write's card was kept.</summary>
     public bool TaskIdSent { get; set; }
+
+    /// <summary>
+    /// The capture time of the write that last sent <see cref="TaskId"/>, kept while later writes omit it. Null when no
+    /// write sent it, or when newer evidence cleared the card.
+    /// </summary>
+    public DateTime? TaskIdAt { get; set; }
     public required string Kind { get; set; }
     public string? SummaryText { get; set; }
     public string? TerminalTail { get; set; }

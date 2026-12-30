@@ -25,6 +25,7 @@ public static class FleetWorkPreviewSchema
                     LaneId TEXT NOT NULL,
                     TaskId INTEGER NULL,
                     TaskIdSent INTEGER NOT NULL DEFAULT 0,
+                    TaskIdAt TEXT NULL,
                     Kind TEXT NOT NULL,
                     SummaryText TEXT NULL,
                     TerminalTail TEXT NULL,
@@ -37,11 +38,12 @@ public static class FleetWorkPreviewSchema
                 )
                 """;
             command.ExecuteNonQuery();
-            // Rows from before this column keep 0: nothing says whether their card was sent or kept.
-            command.CommandText = "SELECT COUNT(*) FROM pragma_table_info('FleetWorkPreviews') WHERE name = 'TaskIdSent'";
-            if (Convert.ToInt64(command.ExecuteScalar()) == 0)
+            // Rows from before these columns keep the defaults: nothing says whether or when their card was sent.
+            foreach (var (name, type) in new[] { ("TaskIdSent", "INTEGER NOT NULL DEFAULT 0"), ("TaskIdAt", "TEXT NULL") })
             {
-                command.CommandText = "ALTER TABLE FleetWorkPreviews ADD COLUMN TaskIdSent INTEGER NOT NULL DEFAULT 0";
+                command.CommandText = $"SELECT COUNT(*) FROM pragma_table_info('FleetWorkPreviews') WHERE name = '{name}'";
+                if (Convert.ToInt64(command.ExecuteScalar()) != 0) continue;
+                command.CommandText = $"ALTER TABLE FleetWorkPreviews ADD COLUMN {name} {type}";
                 command.ExecuteNonQuery();
             }
             command.CommandText = """

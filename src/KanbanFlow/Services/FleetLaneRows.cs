@@ -87,7 +87,7 @@ public static class FleetLaneRows
             : (FleetLaneLight.Running, report.SlowNote is null ? "Running" : "Running longer than usual");
         return Row(input, machine.Key + "/" + report.SlotId, report.LaneName, report.SlotId, report.Engine,
             report.PullNumber, report.PullUrl, report.Branch, report.TaskId, light, status, report.StartedAt)
-            with { CardUnknown = !report.HasHeader && report.TaskId is null };
+            with { CardUnknown = !report.CardKnown };
     }
 
     private static FleetLaneRow FromBot(
@@ -104,8 +104,8 @@ public static class FleetLaneRows
         int? pull, string? pullUrl, string? branch, int? taskId, FleetLaneLight light, string status, DateTime? started)
     {
         var task = taskId is int id ? input.Tasks.FirstOrDefault(t => t.Id == id) : null;
-        return new(key, laneName, slotId, engine, FleetBoardComposer.EngineColor(engine), Stage(task), pull,
-            PullUrl(input, pull, taskId) ?? HttpsUrl(pullUrl), branch, taskId, task?.Name, false, false, light, status, started);
+        return new(key, FleetText.Repair(laneName)!, slotId, engine, FleetBoardComposer.EngineColor(engine), Stage(task), pull,
+            PullUrl(input, pull, taskId) ?? HttpsUrl(pullUrl), FleetText.Repair(branch), taskId, task?.Name, false, false, light, status, started);
     }
 
     /// <summary>A lane known only from a lease, the PC inventory or one PC heartbeat. Slots made up from process counts are not lanes.</summary>
@@ -113,7 +113,8 @@ public static class FleetLaneRows
         FleetBoardComposer.IsRunningBot(bot)
         && (StationLogic.Same(bot.MachineId, machine.Key) || StationLogic.Same(bot.MachineName, machine.Name))
         && (!bot.FromProcessCount || bot.TaskId is int id && machine.CurrentCardId == id)
-        && input.LaneReports.Find(bot.MachineId, bot.LaneId) is null;
+        && input.LaneReports.Find(bot.MachineId, bot.LaneId) is null
+        && !input.LaneReports.IsAmbiguous(bot.MachineId, bot.LaneId);
 
     private static string? LeaseEngine(FleetBoardInput input, FleetBoardBot bot)
     {

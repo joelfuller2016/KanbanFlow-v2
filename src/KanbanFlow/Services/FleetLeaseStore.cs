@@ -186,7 +186,7 @@ public sealed class FleetLeaseStore(
         string.Equals(lease.MachineId, machineId, StringComparison.OrdinalIgnoreCase)
         && string.Equals(lease.LaneId, laneId, StringComparison.OrdinalIgnoreCase);
 
-    private static FleetTaskLeaseView ToView(FleetTaskLease lease, int projectId) =>
+    internal static FleetTaskLeaseView ToView(FleetTaskLease lease, int projectId) =>
         new(lease.Id, lease.TaskId, projectId, lease.MachineId, lease.LaneId, lease.Provider,
             lease.TtlSeconds, lease.AcquiredAt, lease.HeartbeatAt, lease.ExpiresAt);
 

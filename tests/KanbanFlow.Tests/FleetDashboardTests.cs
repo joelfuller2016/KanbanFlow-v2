@@ -755,6 +755,48 @@ public sealed class FleetDashboardTests
         Assert.Single(cards, text => text.Contains("second-slot-status"));
     }
 
+    [Theory]
+    [InlineData(null, "article.live")]
+    [InlineData("rack", "[data-testid='fleet-work-card-311']")]
+    public async Task TwoPcsOnOneCardAndSlotNameShowTheirOwnText(string? layout, string selector)
+    {
+        using var factory = new SqliteFileTestFactory();
+        TaskItem Work() => new() { Id = 311, Name = "Work 311", Status = WorkStatus.InProgress, UpdatedAt = DateTime.UtcNow };
+        await using (var db = factory.CreateDbContext())
+        {
+            db.Add(new Feature { Name = "A", Project = new Project { Id = 37, Name = "First" }, Tasks = [Work()] });
+            await db.SaveChangesAsync();
+            db.Add(new FleetWorkPreview
+            {
+                MachineId = "pc:Demo", LaneId = "codex-1", TaskId = 311, Kind = "terminal", CapturedAt = DateTime.UtcNow, TerminalTail = "demo-only-terminal"
+            });
+            await db.SaveChangesAsync();
+        }
+        var demo = Demo() with { CodexRuns = 1, CurrentCardId = 311, WorktreeBranch = "codex-1", EngineStatus = "demo-status" };
+        var html = await RenderAsync<FleetDashboard>(new Project { Id = 37, Name = "First" }, [Work()],
+            TeamSnapshot.Empty(37) with { Machines = [demo, demo with { Name = "Desk", EngineStatus = "desk-status" }] }, layout, factory);
+        var texts = new HtmlParser().ParseDocument(html).QuerySelectorAll(selector).Select(e => e.TextContent).ToArray();
+        Assert.Equal(2, texts.Length);
+        Assert.Contains("demo-only-terminal", Assert.Single(texts, t => t.Contains("Demo")));
+        var desk = Assert.Single(texts, t => t.Contains("Desk"));
+        Assert.Contains("desk-status", desk);
+        Assert.DoesNotContain("demo-only-terminal", desk);
+    }
+
+    [Fact]
+    public async Task TheBranchTooltipRepairsBrokenPunctuation()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var render = await TwoProjectPcAsync(factory, Demo(), [37], new FleetWorkPreview
+        {
+            MachineId = "pc:Demo", LaneId = "codex-1", Kind = "terminal", CapturedAt = DateTime.UtcNow,
+            TerminalTail = "alpha | codex | PR #5 | fix/AΓÇôH | no linked card\noutput"
+        });
+        var board = await render(37, null);
+        Assert.NotNull(board.QuerySelector("[data-testid='fleet-lane-row-pc:Demo/codex-1'] td[title='fix/A–H']"));
+        Assert.DoesNotContain("ΓÇô", board.DocumentElement.OuterHtml);
+    }
+
     [Fact]
     public async Task TheCompactHeaderCountsWorkersOfEveryPc()
     {

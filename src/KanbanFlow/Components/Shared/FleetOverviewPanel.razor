@@ -91,7 +91,7 @@
                     <ul class="list-unstyled small mb-0">
                         @foreach (var lane in group.OrderBy(l => l.Report.MachineId).ThenBy(l => l.Report.LaneName))
                         {
-                            <li>@lane.Report.LaneName · @FleetBoardComposer.MachineNameFrom(lane.Report.MachineId) · @(lane.Report.Engine ?? "Unknown") · @(lane.Report.PullNumber is int pull ? $"PR #{pull}" : "No PR") · @(lane.Report.TaskId is int card ? $"card #{card}" : lane.Report.HasHeader ? "No card" : "Card unknown")</li>
+                            <li>@FleetText.Repair(lane.Report.LaneName) · @FleetBoardComposer.MachineNameFrom(lane.Report.MachineId) · @(lane.Report.Engine ?? "Unknown") · @(lane.Report.PullNumber is int pull ? $"PR #{pull}" : "No PR") · @(lane.Report.TaskId is int card ? $"card #{card}" : lane.Report.CardKnown ? "No card" : "Card unknown")</li>
                         }
                     </ul>
                 </section>

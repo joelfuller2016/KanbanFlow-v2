@@ -150,7 +150,8 @@
             : board?.LiveStrip.FirstOrDefault(b => StationLogic.Same(b.MachineId, machine.Key) && b.TaskId is not null)?.TaskId;
     }
 
-    private int WorkingLanes(TeamMachine machine) => board?.LiveStrip.Where(b => StationLogic.Same(b.MachineId, machine.Key))
+    private int WorkingLanes(TeamMachine machine) => board?.LiveStrip
+        .Where(b => StationLogic.Same(b.MachineId, machine.Key) && scoped?.LaneReports.IsAmbiguous(b.MachineId, b.LaneId) != true)
         .Select(b => scoped?.LaneReports.SlotOf(b.MachineId, b.LaneId) ?? b.LaneId).Distinct(StringComparer.OrdinalIgnoreCase).Count() ?? 0;
 
     public void Dispose()

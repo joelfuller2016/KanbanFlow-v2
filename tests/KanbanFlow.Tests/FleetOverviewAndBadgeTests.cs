@@ -255,6 +255,28 @@ public sealed class FleetOverviewAndBadgeTests
         Assert.Contains("runner · Demo · Unknown · PR #897 · Card unknown", unplaced.TextContent);
     }
 
+    [Fact]
+    public async Task OverviewKeepsALaneWhenItsPcGetsAProject()
+    {
+        using var factory = new SqliteFileTestFactory();
+        await using (var db = factory.CreateDbContext())
+        {
+            db.Add(new Project { Id = 29, Name = "Alpha" });
+            await db.SaveChangesAsync();
+        }
+        await new FleetHeartbeatStore(factory, TimeProvider.System, new FleetWorkerOptions())
+            .RecordAsync(new("Demo", null, null, null, 0, 1, "runner", null, null, false, "working on PR #897", null), default);
+        var stations = new FleetAssignmentStore(factory);
+        await stations.RegisterMachinesAsync([("pc:Demo", "Demo")]);
+        await stations.UpsertAsync(new("pc:Demo", 29));
+        var doc = new HtmlParser().ParseDocument(await RenderOverviewAsync(factory));
+        Assert.Null(doc.QuerySelector("[data-testid='fleet-overview-lanes-none']"));
+        var group = doc.QuerySelector("[data-testid='fleet-overview-lanes-29']");
+        Assert.NotNull(group);
+        Assert.Contains("Alpha", group.TextContent);
+        Assert.Contains("runner · Demo · Unknown · PR #897", group.TextContent);
+    }
+
     private static FleetLiveMachine Machine(string id, IReadOnlyList<FleetCliCapability> capabilities) =>
         new(id, id[3..], "pc", "online", true, DateTimeOffset.UtcNow, [], [], [], [], [], capabilities, ["any"], null);
 
