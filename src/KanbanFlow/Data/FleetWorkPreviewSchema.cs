@@ -66,7 +66,8 @@ public static class FleetWorkPreviewSchema
                     HeaderSent INTEGER NOT NULL,
                     HeaderTaskId INTEGER NULL,
                     TextTaskId INTEGER NULL,
-                    LaneName TEXT NULL
+                    LaneName TEXT NULL,
+                    ProjectId INTEGER NULL
                 )
                 """);
             Execute(connection, """
@@ -74,6 +75,7 @@ public static class FleetWorkPreviewSchema
                 ON FleetSlotEvents (MachineId, At)
                 """);
             AddColumn(connection, "FleetSlotEvents", "MachineInferred", "INTEGER NOT NULL DEFAULT 0");
+            AddColumn(connection, "FleetSlotEvents", "ProjectId", "INTEGER NULL");
             // Rows from before these columns keep the defaults: nothing says whether or when their card was sent.
             foreach (var (name, type) in new[]
                      {
@@ -83,16 +85,21 @@ public static class FleetWorkPreviewSchema
                          ("ReportedAt", "TEXT NULL"), ("WriteCount", "INTEGER NOT NULL DEFAULT 0")
                      })
                 AddColumn(connection, "FleetWorkPreviews", name, type);
-            // An empty card id is a clear, unless the evidence shows that a card was sent then and has been deleted since.
-            if (AddColumn(connection, "FleetWorkPreviews", "TaskIdCleared", "INTEGER NOT NULL DEFAULT 0"))
-                Execute(connection, """
+            // An empty card id is a clear, unless the evidence shows that a card was sent then and has been deleted since. The
+            // new column is what tells that older rows still have to be read, so it is only there once they have been.
+            using (var once = connection.BeginTransaction())
+            {
+                if (AddColumn(connection, "FleetWorkPreviews", "TaskIdCleared", "INTEGER NOT NULL DEFAULT 0", once))
+                    Execute(connection, """
                     UPDATE FleetWorkPreviews AS p SET TaskIdCleared = 1
                     WHERE p.TaskId IS NULL AND (p.TaskIdSent = 1 OR p.TaskIdAt IS NOT NULL) AND (
                         SELECT v.TaskId FROM FleetSlotEvents AS v
                         WHERE v.Kind = 'preview' AND v.TaskIdSent = 1 AND v.At = coalesce(p.TaskIdAt, p.CapturedAt)
                             AND v.MachineId = p.MachineId COLLATE NOCASE AND v.LaneId = p.LaneId COLLATE NOCASE
                         ORDER BY v.ReportedAt DESC, v.Id DESC LIMIT 1) IS NULL
-                    """);
+                    """, once);
+                once.Commit();
+            }
             Execute(connection, """
                 CREATE UNIQUE INDEX IF NOT EXISTS IX_FleetWorkPreviews_MachineId_LaneId
                 ON FleetWorkPreviews (MachineId, LaneId)
@@ -130,17 +137,18 @@ public static class FleetWorkPreviewSchema
     }
 
     /// <summary>True when the column was missing.</summary>
-    private static bool AddColumn(DbConnection connection, string table, string name, string type)
+    private static bool AddColumn(DbConnection connection, string table, string name, string type, DbTransaction? transaction = null)
     {
-        if (Count(connection, $"SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = '{name}'") > 0) return false;
-        Execute(connection, $"ALTER TABLE {table} ADD COLUMN {name} {type}");
+        if (Count(connection, $"SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = '{name}'", transaction) > 0) return false;
+        Execute(connection, $"ALTER TABLE {table} ADD COLUMN {name} {type}", transaction);
         return true;
     }
 
-    private static long Count(DbConnection connection, string sql)
+    private static long Count(DbConnection connection, string sql, DbTransaction? transaction = null)
     {
         using var command = connection.CreateCommand();
         command.CommandText = sql;
+        command.Transaction = transaction;
         return Convert.ToInt64(command.ExecuteScalar());
     }
 

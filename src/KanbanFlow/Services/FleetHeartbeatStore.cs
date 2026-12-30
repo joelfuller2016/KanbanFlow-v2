@@ -75,8 +75,9 @@ public sealed class FleetHeartbeatStore(
                 row.DiskLow = FleetHandoffPipelineService.IsDiskLow(disk, request.DiskLow);
                 row.ReceivedAt = now;
                 // The next lane on this PC overwrites the row, so what it says about this one is kept.
-                if (branch is not null)
-                    await FleetSlotLedger.RememberHeartbeatAsync(db, "pc:" + name, branch, cardId, engine, now, ct);
+                await FleetSlotLedger.RememberHeartbeatAsync(db, "pc:" + name, branch, cardId, engine,
+                    // A sender that leaves the counts out does not say that nothing runs.
+                    (request.ClaudeProcesses ?? request.CodexProcesses) is not null && claude + codex == 0, now, ct);
                 await db.SaveChangesAsync(ct);
                 return row;
             }
@@ -103,13 +104,20 @@ public sealed class FleetHeartbeatStore(
     {
         await using var db = await factory.CreateDbContextAsync(ct);
         var cutoff = clock.GetUtcNow().UtcDateTime - FleetLaneReportSet.KeepFor;
-        var events = await db.FleetSlotEvents.AsNoTracking()
-            .Where(v => v.Kind == FleetSlotEventKinds.Heartbeat && v.TaskId != null && v.At >= cutoff).ToListAsync(ct);
-        return events.GroupBy(v => FleetSlotId.Of(v.MachineId, v.LaneId)).Select(lane => lane.OrderBy(v => v.At).ThenBy(v => v.Id).ToArray())
-            .ToLookup(lane => FleetSlotId.Name(lane[^1].MachineId), lane => new FleetSlotBeat(lane[^1].LaneId, lane[^1].TaskId!.Value, lane[^1].At)
+        // Only PCs send heartbeats. What an older version knew of a VM's slot is kept in the same form, and is not this PC's.
+        // Neither is a card that only a claim gave the slot, since that claim may mean the VM.
+        var events = (await db.FleetSlotEvents.AsNoTracking()
+                .Where(v => v.Kind == FleetSlotEventKinds.Heartbeat && !v.MachineInferred && v.At >= cutoff).ToListAsync(ct))
+            .Where(v => !FleetSlotId.IsVm(v.MachineId));
+        return events.GroupBy(v => FleetSlotId.Of(v.MachineId, v.LaneId))
+            .Select(lane => (All: lane.OrderBy(v => v.At).ThenBy(v => v.Id).ToArray(), Cards: lane.Where(v => v.TaskId is not null).OrderBy(v => v.At).ThenBy(v => v.Id).ToArray()))
+            .Where(lane => lane.Cards.Length > 0)
+            .ToLookup(lane => FleetSlotId.Name(lane.All[^1].MachineId), lane => Beat(lane.Cards[^1]) with
             {
-                Earlier = [.. lane.SkipLast(1).Select(v => new FleetSlotBeat(v.LaneId, v.TaskId!.Value, v.At))]
+                Earlier = [.. lane.Cards.SkipLast(1).Select(Beat)], StoppedAt = lane.All[^1].TaskId is null ? lane.All[^1].At : null
             }, StringComparer.OrdinalIgnoreCase);
+
+        static FleetSlotBeat Beat(FleetSlotEvent item) => new(item.LaneId, item.TaskId!.Value, item.At);
     }
 
     /// <summary>The observed PC with a fresh heartbeat laid over it. The inventory keeps the time it was taken.</summary>
@@ -129,7 +137,18 @@ public sealed class FleetHeartbeatStore(
             EngineStatus = beat.EngineStatus,
             FromHeartbeat = true,
             RateLimited = beat.RateLimited,
-            SlotBeats = [.. slotBeats]
+            SlotBeats = [.. slotBeats],
+            SlotBeatsExpired = false
+        };
+
+    /// <summary>
+    /// A PC whose heartbeat has expired. It says nothing about what runs now, but still which card each slot had when, so
+    /// output from before the last handover does not come back.
+    /// </summary>
+    public static TeamMachine Expired(TeamMachine? machine, FleetPcHeartbeat beat, IEnumerable<FleetSlotBeat> slotBeats) =>
+        (machine ?? new TeamMachine(beat.MachineName, false) { FromHeartbeat = true, ClaudeRuns = 0, CodexRuns = 0 }) with
+        {
+            SlotBeats = [.. slotBeats], SlotBeatsExpired = true
         };
 
     private static async Task<FleetPcHeartbeat?> FindCanonicalAsync(AppDbContext db, string name, CancellationToken ct)

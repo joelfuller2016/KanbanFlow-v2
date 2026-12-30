@@ -26,7 +26,10 @@ public sealed class FleetSlotEvent
     public DateTime ReportedAt { get; set; }
     public DateTime ReceivedAt { get; set; }
 
-    /// <summary>The card. No foreign key, so deleting a card never turns this into a statement that there is none.</summary>
+    /// <summary>
+    /// The card. No foreign key, so deleting a card never turns this into a statement that there is none. A heartbeat
+    /// without one says that the lane stopped.
+    /// </summary>
     public int? TaskId { get; set; }
 
     /// <summary>True when a preview sent taskId, even as null. Null then means that the lane has no card.</summary>
@@ -41,6 +44,9 @@ public sealed class FleetSlotEvent
 
     /// <summary>The lane name a preview gave its slot.</summary>
     public string? LaneName { get; set; }
+
+    /// <summary>The project a preview named in its first line or summary. With the name it tells one cardless lane from the next.</summary>
+    public int? ProjectId { get; set; }
 }
 
 public static class FleetSlotEventKinds

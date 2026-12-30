@@ -12,6 +12,7 @@ public sealed class FleetLeaseStore(
 {
     /// <summary>The end reason of a lease whose assignment failed. Its work never began, so it says nothing about the slot.</summary>
     public const string RolledBack = "rolledBack";
+    private const string Transferred = "transferred";
 
     private FleetWorkQueueStore? Queue => services?.GetService<FleetWorkQueueStore>();
     private FleetHandoffPipelineService? Pipeline => services?.GetService<FleetHandoffPipelineService>();
@@ -87,6 +88,40 @@ public sealed class FleetLeaseStore(
         return ToView(existing, projectId);
     }
 
+    /// <summary>
+    /// Puts back a lease that a failed assignment only renewed. It held the slot before and still does. A renewal by its
+    /// holder since then stays.
+    /// </summary>
+    public async Task UndoRenewalAsync(FleetTaskLeaseView before, FleetTaskLeaseView renewed, CancellationToken ct = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        await db.FleetTaskLeases
+            .Where(l => l.Id == renewed.Id && l.AcquiredAt == renewed.AcquiredAt && l.HeartbeatAt == renewed.HeartbeatAt && l.ExpiresAt == renewed.ExpiresAt)
+            .ExecuteUpdateAsync(s => s.SetProperty(l => l.Provider, before.Provider).SetProperty(l => l.TtlSeconds, before.TtlSeconds)
+                .SetProperty(l => l.HeartbeatAt, before.HeartbeatAt).SetProperty(l => l.ExpiresAt, before.ExpiresAt), ct);
+    }
+
+    /// <summary>
+    /// Puts back a lease that a failed transfer took away. It is the same lease as before and not a new one, so the work under
+    /// it stays the same run. Does nothing when the card has a lease again.
+    /// </summary>
+    public Task RestoreTransferredAsync(FleetTaskLeaseView before, CancellationToken ct = default) =>
+        SqliteConcurrency.ExecuteWithRetryAsync(async () =>
+        {
+            await using var db = await factory.CreateDbContextAsync(ct);
+            if (await db.FleetTaskLeases.AnyAsync(l => l.TaskId == before.TaskId, ct)) return;
+            // SQLite can have given the id of the removed row to another card's lease.
+            var idTaken = await db.FleetTaskLeases.AnyAsync(l => l.Id == before.Id, ct);
+            db.FleetTaskLeaseHistories.RemoveRange(await db.FleetTaskLeaseHistories
+                .Where(h => h.LeaseId == before.Id && h.TaskId == before.TaskId && h.AcquiredAt == before.AcquiredAt && h.EndReason == Transferred).ToListAsync(ct));
+            db.FleetTaskLeases.Add(new FleetTaskLease
+            {
+                Id = idTaken ? 0 : before.Id, TaskId = before.TaskId, MachineId = before.MachineId, LaneId = before.LaneId, Provider = before.Provider,
+                TtlSeconds = before.TtlSeconds, AcquiredAt = before.AcquiredAt, HeartbeatAt = before.HeartbeatAt, ExpiresAt = before.ExpiresAt
+            });
+            await db.SaveChangesWithAuditAsync($"{before.MachineId}/{before.LaneId}", ct);
+        }, ct);
+
     public Task<FleetLeaseHeartbeatResult> HeartbeatAsync(int taskId, FleetLeaseWrite write, CancellationToken ct = default) =>
         SqliteConcurrency.ExecuteWithRetryAsync(() => HeartbeatOnceAsync(taskId, write, ct), ct);
 
@@ -144,7 +179,7 @@ public sealed class FleetLeaseStore(
             throw new FleetLeaseConflictException(ToView(existing, projectId));
         // A release without a finished packet requeues the same stage below, so EnsureReleaseAllowedAsync only decides
         // there, through HasCompletedPacketAsync, whether the stage advances. It never refuses the release.
-        Archive(db, existing, clock.GetUtcNow().UtcDateTime, write.Rollback ? RolledBack : write.Transfer ? "transferred" : "released");
+        Archive(db, existing, clock.GetUtcNow().UtcDateTime, write.Rollback ? RolledBack : write.Transfer ? Transferred : "released");
         db.FleetTaskLeases.Remove(existing);
         await db.SaveChangesWithAuditAsync($"{machineId}/{laneId}", ct);
         if (!write.Transfer)

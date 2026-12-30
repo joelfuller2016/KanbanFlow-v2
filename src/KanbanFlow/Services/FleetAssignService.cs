@@ -100,7 +100,8 @@ public sealed class FleetAssignService(
             _ => "GSD"
         };
 
-        var previous = new TaskSnapshot(task.Assignee, task.Status, task.ClaimedBy);
+        var previous = new TaskSnapshot(task.Assignee, task.Status, task.ClaimedBy, task.ClaimedAt);
+        var lastEvent = await FleetSlotLedger.LastEventAsync(db, ct);
         var createdLinks = new List<int>();
         FleetTaskLeaseView? released = null;
         if (transfer && existing != null && !SameHolder(existing, machineId, laneId))
@@ -135,14 +136,17 @@ public sealed class FleetAssignService(
         catch
         {
             // A caller that went away must not stop the undo.
-            await CompensateAsync(task.Id, previous, actor, lease, machineId, laneId, released, createdLinks, CancellationToken.None);
+            // Acquiring a lease that this lane already holds only renews it, and the work under it goes on.
+            var renewed = existing is not null && lease is not null && existing.Id == lease.Id && existing.AcquiredAt == lease.AcquiredAt ? existing : null;
+            await CompensateAsync(task.Id, previous, actor, lease, renewed, machineId, laneId, released, createdLinks, CancellationToken.None);
             // A preview that arrived meanwhile can have been given the card, and can have kept the claim as evidence.
             if (lease is not null)
             {
                 try
                 {
                     await using var undo = await factory.CreateDbContextAsync(CancellationToken.None);
-                    await FleetSlotLedger.ForgetClaimAsync(undo, machineId, laneId, task.Id, lease.AcquiredAt, clock.GetUtcNow().UtcDateTime, CancellationToken.None);
+                    await FleetSlotLedger.ForgetClaimAsync(undo, machineId, laneId, task.Id, lastEvent, previous.ClaimedAt ?? DateTime.MinValue,
+                        clock.GetUtcNow().UtcDateTime, CancellationToken.None);
                 }
                 catch (Exception) { }
             }
@@ -155,6 +159,7 @@ public sealed class FleetAssignService(
         TaskSnapshot previous,
         string actor,
         FleetTaskLeaseView? lease,
+        FleetTaskLeaseView? renewed,
         string machineId,
         string laneId,
         FleetTaskLeaseView? released,
@@ -169,7 +174,11 @@ public sealed class FleetAssignService(
 
         if (lease != null)
         {
-            try { await leases.ReleaseAsync(taskId, new(machineId, laneId, Rollback: true), ct); }
+            try
+            {
+                if (renewed != null) await leases.UndoRenewalAsync(renewed, lease, ct);
+                else await leases.ReleaseAsync(taskId, new(machineId, laneId, Rollback: true), ct);
+            }
             catch (Exception) { }
         }
 
@@ -177,7 +186,7 @@ public sealed class FleetAssignService(
         {
             try
             {
-                await leases.AcquireAsync(taskId, new(released.MachineId, released.LaneId, released.Provider), ct);
+                await leases.RestoreTransferredAsync(released, ct);
             }
             catch (Exception) { }
         }
@@ -213,6 +222,11 @@ public sealed class FleetAssignService(
                     catch (Exception) { }
                 }
             }
+
+            // The claim goes back to when it was made. Its time says when the work in the slot began.
+            if (!string.IsNullOrWhiteSpace(previous.ClaimedBy))
+                await db.Tasks.Where(t => t.Id == taskId && t.ClaimedBy == previous.ClaimedBy)
+                    .ExecuteUpdateAsync(s => s.SetProperty(t => t.ClaimedAt, previous.ClaimedAt), ct);
         }
         catch (Exception) { }
     }
@@ -423,5 +437,5 @@ public sealed class FleetAssignService(
         return $"{name} · {label} · {laneId}";
     }
 
-    private sealed record TaskSnapshot(string? Assignee, WorkStatus Status, string? ClaimedBy);
+    private sealed record TaskSnapshot(string? Assignee, WorkStatus Status, string? ClaimedBy, DateTime? ClaimedAt);
 }

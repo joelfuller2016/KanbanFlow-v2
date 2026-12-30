@@ -161,7 +161,8 @@ public sealed partial class FleetLaneReportSet
             if (pc.CardIsFromText && pc.BeatLane is null && hasOwnLane) machine = machine with { CurrentCardId = null };
 
             var working = settled.Leases.Except(leases).Where(l => SameMachine(l.MachineId, machine.Name)).Select(l => l.LaneId)
-                .Concat(set.elsewhere.Where(r => SameMachine(r.MachineId, machine.Key)).Select(r => r.SlotId))
+                // A late report's process may have ended. While it runs, the inventory or a lease counts it here.
+                .Concat(set.elsewhere.Where(r => SameMachine(r.MachineId, machine.Key) && IsFresh(r, input.UtcNow)).Select(r => r.SlotId))
                 .Concat(removed).Concat(drawn).Select(pc.SlotFor)
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
             // The foreign heartbeat is one more worker, unless it only repeats a lease on the same card.
@@ -185,7 +186,7 @@ public sealed partial class FleetLaneReportSet
                 : IsMine(pc.BeatLane) != true);
             machine = machine with { HeartbeatSlot = pc.BeatLane };
             var keepsHeartbeat = !foreignBeat && !foreignLane && (local.Length == 0
-                || NamesAnotherLane(machine, local) && !set.Replaced(machine.Name, pc.BeatLane ?? machine.WorktreeBranch ?? ""));
+                || NamesAnotherLane(machine, local, input.UtcNow) && !set.Replaced(machine.Name, pc.BeatLane ?? machine.WorktreeBranch ?? ""));
             if (!keepsHeartbeat) return machine with { Lanes = lanes, HeartbeatSlot = null, CurrentCardId = null, WorktreeBranch = null, EngineStatus = null };
             var foreignText = FleetBoardComposer.LastCard(machine.EngineStatus, id => CardProject(id) is not null) is int named
                 && CardProject(named) is int textOwner && textOwner != projectId;
@@ -284,14 +285,18 @@ public sealed partial class FleetLaneReportSet
             bool Here(string machineId, string laneId) => SameMachine(machineId, Machine.Key) && (StationLogic.Same(laneId, slot) || StationLogic.Same(laneId, lane));
             var evidence = settled.AllLeases.Where(l => Here(l.MachineId, settled.Names.SlotOf(l)))
                 .Select(l => new FleetSlotEvidence(Utc(l.AcquiredAt), FleetSlotSource.Lease, l.TaskId, Utc(l.ExpiresAt)))
-                .Concat(assignments.Where(a => (a.StartKnown || a.FromHeartbeat) && Here(a.MachineName, a.LaneId))
-                    .Select(a => new FleetSlotEvidence(a.AssignedAt, a.FromHeartbeat ? FleetSlotSource.Heartbeat : FleetSlotSource.Claim, a.TaskId)))
-                .Concat(settled.Sent.Where(p => Here(p.MachineId, p.LaneId) && (p.TaskId is not null || p.CardCleared))
-                    .Select(p => new FleetSlotEvidence(Utc(p.TaskIdAt ?? p.CapturedAt), FleetSlotSource.Sent, p.TaskId)))
+                .Concat(assignments.Where(a => a.StartKnown && Here(a.MachineName, a.LaneId))
+                    .Select(a => new FleetSlotEvidence(a.AssignedAt, FleetSlotSource.Claim, a.TaskId)))
+                // Every heartbeat counts and not only the last, since a card can come back after other work.
+                .Concat(settled.EveryBeat.Where(b => Here(b.MachineId, settled.Names.SlotOf(b.MachineId, b.Lane, b.Card, b.At)))
+                    .Select(b => new FleetSlotEvidence(b.At, FleetSlotSource.Heartbeat, b.Card)))
                 .ToList();
             var beatHere = observedCard is not null && StationLogic.Same(observedSlot, slot);
             if (beatHere && Machine.SampleAt is DateTimeOffset beatAt)
                 evidence.Add(new(beatAt.UtcDateTime, FleetSlotSource.Heartbeat, observedCard));
+            // The store has settled which of several statements with one time counts, so its answer comes last.
+            evidence.AddRange(settled.Sent.Where(p => Here(p.MachineId, p.LaneId) && (p.TaskId is not null || p.CardCleared))
+                .Select(p => new FleetSlotEvidence(Utc(p.TaskIdAt ?? p.CapturedAt), FleetSlotSource.Sent, p.TaskId)));
 
             if (HolderOf(lane) is { } holder && Utc(holder.AcquiredAt) > taken) return true;
             // The store knows statements that newer ones have replaced here.
@@ -305,7 +310,7 @@ public sealed partial class FleetLaneReportSet
         /// The lanes known only from a fresh heartbeat that another lane's has replaced on the PC. Each is a worker, unless
         /// it reports for itself, a newer inventory leaves it out, or the slot was given to other work since.
         /// </summary>
-        public IEnumerable<FleetSlotAssignment> BeatLanes() => assignments.Where(a => a.FromHeartbeat && SameMachine(a.MachineName, Machine.Name)
+        public IEnumerable<FleetSlotAssignment> BeatLanes() => Machine.SlotBeatsExpired ? [] : assignments.Where(a => a.FromHeartbeat && SameMachine(a.MachineName, Machine.Name)
                 && utcNow - a.AssignedAt <= FleetBoardComposer.QuietAfter)
             .GroupBy(a => SlotFor(a.LaneId), StringComparer.OrdinalIgnoreCase).Select(slot => slot.MaxBy(a => a.AssignedAt)!)
             .Where(a => !StationLogic.Same(SlotFor(a.LaneId), observedSlot) && !Taken(a.LaneId) && HolderOf(a.LaneId) is null
@@ -314,20 +319,26 @@ public sealed partial class FleetLaneReportSet
                     || Machine.Lanes.Any(l => StationLogic.Same(SlotFor(l.Name), SlotFor(a.LaneId)) && FleetBoardComposer.LaneIsRunning(l.State))));
 
         /// <summary>
-        /// Beside lanes that report, the processes that a card was assigned to, as far as the count leaves room for them
-        /// after every worker that is known otherwise.
+        /// The processes that a card was assigned to, as far as the count of their engine leaves
+        /// room for them after every worker that is known otherwise. A count gives no slot id, so the assignment does.
         /// </summary>
         public (string Engine, string Lane)[] AssignedProcesses()
         {
-            var processes = FleetBoardComposer.ProcessLanes(Machine).ToArray();
-            var known = settled.Lanes.Where(l => SameMachine(l.Report.MachineId, Machine.Key)).Select(l => l.Report.SlotId)
-                .Concat(settled.Leases.Where(l => SameMachine(l.MachineId, Machine.Key) && FleetBoardComposer.IsActiveLease(l, utcNow)).Select(settled.Names.SlotOf))
-                .Concat(Machine.Lanes.Where(l => FleetBoardComposer.LaneIsRunning(l.State)).Select(l => SlotFor(l.Name)))
-                .Concat(BeatLanes().Select(a => SlotFor(a.LaneId)))
-                .Concat(BeatLane is string lane && Machine.CurrentCardId is not null ? [SlotFor(lane)] : [])
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
-            return processes.Where(l => !known.Contains(l.Lane) && !Taken(l.Lane) && AssignedTo(l.Lane) is not null)
-                .Take(Math.Max(0, processes.Length - known.Count)).ToArray();
+            // A report that went quiet stands for no process, unless something else shows that its lane still runs.
+            var known = settled.Lanes.Select(l => l.Report).Where(r => SameMachine(r.MachineId, Machine.Key) && IsFresh(r, utcNow)).Select(r => (Slot: r.SlotId, r.Engine))
+                .Concat(settled.Leases.Where(l => SameMachine(l.MachineId, Machine.Key) && FleetBoardComposer.IsActiveLease(l, utcNow))
+                    .Select(l => (Slot: settled.Names.SlotOf(l), Engine: (string?)l.Provider)))
+                .Concat(Machine.Lanes.Where(l => FleetBoardComposer.LaneIsRunning(l.State)).Select(l => (Slot: SlotFor(l.Name), Engine: (string?)null)))
+                .Concat(BeatLanes().Select(a => (Slot: SlotFor(a.LaneId), Engine: (string?)null)))
+                .Concat(BeatLane is string lane && Machine.CurrentCardId is not null ? [(Slot: SlotFor(lane), Engine: (string?)null)] : [])
+                .GroupBy(k => k.Slot, StringComparer.OrdinalIgnoreCase)
+                .Select(slot => (Slot: slot.Key, Engine: slot.Select(k => k.Engine).FirstOrDefault(e => !string.IsNullOrWhiteSpace(e)))).ToArray();
+            var counted = FleetBoardComposer.ProcessLanes(Machine).ToArray();
+            var assigned = assignments.Where(a => SameMachine(a.MachineName, Machine.Name) && FleetBoardComposer.ProcessEngine(a.LaneId) is not null
+                    && !Taken(a.LaneId) && ReferenceEquals(AssignedTo(a.LaneId), a))
+                .OrderBy(a => counted.Any(l => StationLogic.Same(l.Lane, a.LaneId)) ? 0 : 1).ThenByDescending(a => a.AssignedAt).ThenBy(a => a.LaneId, StringComparer.OrdinalIgnoreCase)
+                .Select(a => (FleetBoardComposer.ProcessEngine(a.LaneId)!, a.LaneId));
+            return [.. FleetBoardComposer.UnmatchedProcesses(Machine, known, 0, assigned)];
         }
 
         private bool Taken(string lane) => SlotReports(lane) || settled.Names.Candidates(Machine.Name, lane).Length > 0
@@ -402,8 +413,8 @@ public sealed partial class FleetLaneReportSet
         public FleetLaneReport? Find(string machineId, string laneId, int? card, DateTime? at = null)
         {
             var found = Candidates(machineId, laneId);
-            if (at is DateTime used && found.Length > 1
-                && found.Where(r => !(r.NamedSince > used)).ToArray() is { Length: > 0 } then) found = then;
+            // The id of the slot itself holds at any time, and its name only since it took it.
+            if (at is DateTime used) found = [.. found.Where(r => InSlot(r, machineId, laneId) || !(r.NamedSince > used))];
             if (found.Length < 2) return found.FirstOrDefault();
             if (card is not null)
             {
@@ -479,10 +490,10 @@ public sealed partial class FleetLaneReportSet
             .Means(reports[0], reports[0].MachineId, name, card);
 
     /// <summary>The lane name in a preview's text, and the card in its first line.</summary>
-    internal static (string? LaneName, bool HeaderSent, int? TaskId) StatedBy(string? summary, string? terminal, DateTime capturedAt)
+    internal static (string? LaneName, bool HeaderSent, int? TaskId, int? ProjectId) StatedBy(string? summary, string? terminal, DateTime capturedAt)
     {
         var report = Parse(new(0, "", "", null, "text", summary, terminal, null, null, false, capturedAt, ""));
-        return (report?.LaneName, report?.HasHeader == true, report?.TaskId);
+        return (report?.LaneName, report?.HasHeader == true, report?.TaskId, report?.ProjectId);
     }
 
     /// <summary>Two slots that report one lane name have the same lane only if the card or pull request is the same too.</summary>
@@ -518,15 +529,19 @@ public sealed partial class FleetLaneReportSet
     /// A PC keeps one heartbeat, so lanes overwrite each other's. Beside lane reports it is used only when it
     /// names a lane that none of those reports describe. The card may be the same, since lanes can share one.
     /// </summary>
-    private static bool NamesAnotherLane(TeamMachine machine, FleetLaneReport[] reports)
+    private static bool NamesAnotherLane(TeamMachine machine, FleetLaneReport[] reports, DateTime utcNow)
     {
         var name = machine.WorktreeBranch;
         var card = machine.CurrentCardId;
         bool Listed(string lane) => machine.Lanes.Any(l => StationLogic.Same(l.Name, lane));
         // A name with a slash is a Git branch. Such a heartbeat, or one without a name, is about the only running slot.
+        // Only the slot tells whether that is a reporting one, since two workers can share a card and a branch.
         if (string.IsNullOrWhiteSpace(name) || name.Contains('/') && !Listed(name))
-            return BeatLane(machine) is string only && Listed(only)
-                && !reports.Any(r => IsLane(r, machine.Name, only) || name is not null && StationLogic.Same(r.Branch, name) || card is not null && r.TaskId == card);
+        {
+            if (BeatLane(machine) is not string only || reports.Any(r => IsLane(r, machine.Name, only))) return false;
+            // A counted process has no slot id. It is a reporting lane's, unless each of those has gone quiet on another card.
+            return Listed(only) || card is not null && reports.All(r => !IsFresh(r, utcNow) && (r.TaskId is int other ? other != card : r.CardCleared));
+        }
         if (reports.Any(r => IsLane(r, machine.Name, name))) return false;
         // A slot can be called like another one's branch, and a report without its header does not give its branch. The name
         // is then that report's lane unless the cards show two workers.
@@ -629,17 +644,12 @@ public sealed partial class FleetLaneReportSet
 
             // A process count names no lane, but a card can have been assigned to the slot that it stands for.
             var local = settled.Lanes.Select(l => l.Report).Where(r => SameMachine(r.MachineId, machine.Key)).ToArray();
-            if (local.Length == 0)
-                foreach (var (engine, lane) in FleetBoardComposer.ProcessLanes(machine).Skip(observed.Values.Count(l => SameMachine(l.Report.MachineId, machine.Key))))
-                    if (pc.AssignedTo(lane) is { } claim && claim.ProjectId == pc.Owner(lane, out _))
-                        AddHere(lane, at, claim.TaskId, engine);
-            if (local.Length > 0)
-                foreach (var (engine, lane) in pc.AssignedProcesses())
-                    if (pc.AssignedTo(lane) is { } claim && claim.ProjectId == pc.Owner(lane, out _))
-                        AddHere(lane, at, claim.TaskId, engine);
+            foreach (var (engine, lane) in pc.AssignedProcesses())
+                if (pc.AssignedTo(lane) is { } claim && claim.ProjectId == pc.Owner(lane, out _))
+                    AddHere(lane, at, claim.TaskId, engine);
 
             if (!beatFresh) continue;
-            if (local.Length > 0 && !NamesAnotherLane(machine, local) || pc.BeatLane is string named && Listed(named)) continue;
+            if (local.Length > 0 && !NamesAnotherLane(machine, local, utcNow) || pc.BeatLane is string named && Listed(named)) continue;
             var works = machine.CurrentCardId is not null
                 || machine.EngineStatus is string status && FleetBoardComposer.TryPull(status, out var _, out var _)
                 || !string.IsNullOrWhiteSpace(machine.WorktreeBranch) && FleetBoardComposer.ProcessLanes(machine).Any();
@@ -697,18 +707,25 @@ public sealed partial class FleetLaneReportSet
         IReadOnlyList<FleetSlotAssignment> Assignments,
         IReadOnlyList<FleetTaskLeaseView> AllLeases,
         IReadOnlyList<FleetWorkPreviewView> Sent,
-        IReadOnlyList<FleetTaskLeaseView> Reservations);
+        IReadOnlyList<FleetTaskLeaseView> Reservations,
+        IReadOnlyList<Beat> EveryBeat);
 
     /// <summary>One stored preview, what it reports, and the lane it is: PC, resolved project and lane name.</summary>
     private sealed record Entry(FleetWorkPreviewView Preview, FleetLaneReport? Report, int? ProjectId, string LaneKey)
     {
         /// <summary>True when a newer heartbeat gave the slot another card, so only the lane is left of the preview.</summary>
         public bool OutputIsOld { get; init; }
+
+        /// <summary>True when that other work has stopped too, so nothing is left of the preview.</summary>
+        public bool HasEnded { get; init; }
     }
 
     /// <summary>One lane's heartbeat with a card that exists. <c>Current</c> is the PC's newest, which the boards draw by themselves.</summary>
-    /// <param name="Inferred">True when it names no lane and is taken to be about the only one running.</param>
-    private sealed record Beat(string MachineId, string Lane, int Card, DateTime At, bool Current, bool Inferred = false);
+    private sealed record Beat(string MachineId, string Lane, int Card, DateTime At, bool Current)
+    {
+        /// <summary>True when the lane said since then that it stopped, or its PC went quiet, so this is no worker any more.</summary>
+        public bool Stopped { get; init; }
+    }
 
     private static Settled Settle(
         IReadOnlyList<FleetWorkPreviewView> previews, IReadOnlyList<FleetTaskLeaseView> leases,
@@ -733,15 +750,15 @@ public sealed partial class FleetLaneReportSet
         var beats = machines.Where(m => !m.IsVm).SelectMany(m =>
         {
             var current = BeatLane(m) is string lane && m.SampleAt is DateTimeOffset at && BeatCard(m, id => CardProject(id)) is int card
-                ? new Beat(m.Key, lane, card, at.UtcDateTime, true, !StationLogic.Same(lane, m.WorktreeBranch)) : null;
+                ? new Beat(m.Key, lane, card, at.UtcDateTime, true) : null;
             // A name with a slash is a Git branch, which tells no slot.
-            return m.SlotBeats.Where(b => CardProject(b.CardId) is not null && !StationLogic.Same(b.LaneName, m.WorktreeBranch)
+            return m.SlotBeats.Where(b => !b.Stopped && CardProject(b.CardId) is not null && !StationLogic.Same(b.LaneName, m.WorktreeBranch)
                     && (!b.LaneName.Contains('/') || m.Lanes.Any(l => StationLogic.Same(l.Name, b.LaneName))))
                 .Select(b => new Beat(m.Key, b.LaneName, b.CardId, Utc(b.At), false)).Concat(current is null ? [] : [current]);
         }).ToArray();
         // With the ones that a later heartbeat of the same lane replaced, so a card that came back is a run of its own.
         var everyBeat = machines.Where(m => !m.IsVm).SelectMany(m => m.SlotBeats.SelectMany(b => b.Earlier.Append(b)
-                .Where(e => CardProject(e.CardId) is not null).Select(e => new Beat(m.Key, e.LaneName, e.CardId, Utc(e.At), false))))
+                .Where(e => CardProject(e.CardId) is not null).Select(e => new Beat(m.Key, e.LaneName, e.CardId, Utc(e.At), false) { Stopped = e.Stopped || m.SlotBeatsExpired })))
             .Concat(beats).DistinctBy(b => (FleetSlotId.Of(b.MachineId, b.Lane), b.Card, b.At)).OrderBy(b => b.At).ToArray();
         assignments = [.. Typed(assignments), .. beats.Where(b => !b.Current).Select(b =>
             new FleetSlotAssignment(b.Card, CardProject(b.Card)!.Value, b.MachineId, b.Lane, b.At) { StartKnown = false, FromHeartbeat = true })];
@@ -754,14 +771,22 @@ public sealed partial class FleetLaneReportSet
         // two lanes that use one name. So they are when the old slot still reported after the new one had the name. Neither one card nor one pull request makes them the same worker.
         // An inventory from before the new slot had the lane cannot show both, and one from after it does, however late the
         // old slot's report is.
+        // Leases on both slots that were renewed since then show the same without an inventory.
         bool Apart(FleetLaneReport older, FleetLaneReport newer) => IsFresh(older, utcNow) && older.CapturedAt > newer.NamedSince
+            || new[] { older, newer }.All(r => NewestLease(leases, l => InSlot(r, l.MachineId, l.LaneId) && FleetBoardComposer.IsActiveLease(l, utcNow)) is { } own
+                && own.TaskId == r.TaskId && Utc(own.HeartbeatAt) > newer.CapturedAt)
             || machines.Any(m => !m.IsVm && SameMachine(m.Key, older.MachineId) && m.InventoryAt?.UtcDateTime >= (newer.NamedSince ?? newer.CapturedAt)
                 && new[] { older, newer }.All(r => m.Lanes.Any(l =>
                     StationLogic.Same(l.Name, r.SlotId) && FleetBoardComposer.LaneIsRunning(l.State))));
 
-        // A first line can name a card that does not exist, while the text below it names the lane's own.
-        var parsed = previews.Select(p => (Preview: p, Report: Parse(p) is { TaskId: int stated } report
-            && CardProject(stated) is null && TextCard(p) is int text ? report with { TaskId = text } : Parse(p))).ToArray();
+        // A first line can name a card that does not exist, like one that was deleted. The text below it can still name the
+        // lane's own. Otherwise the lane's card is unknown.
+        FleetLaneReport? Read(FleetWorkPreviewView preview) => Parse(preview) is not { } report ? null
+            : report.TaskId is null || CardProject(report.TaskId) is not null ? report
+            : TextCard(preview) is int text ? report with { TaskId = text }
+            : report with { TaskId = null, HasHeader = false, CardCleared = false };
+
+        var parsed = previews.Select(p => (Preview: p, Report: Read(p))).ToArray();
         LaneNames EveryName()
         {
             var recent = parsed.Where(p => InWindow(p.Preview.CapturedAt, utcNow)).ToArray();
@@ -795,14 +820,15 @@ public sealed partial class FleetLaneReportSet
             return new Entry(preview, report, project, SlotKey(report.MachineId, project + "/" + report.LaneName));
         }).Select(HandOver).ToArray();
         // A lane can move between slots, and the old slot keeps its last preview. Only the newest one is the lane.
+        // A heartbeat names its slot and not the lane, so a slot known only from one can be the old one but never the new one.
         var newest = read.Where(e => e.Report is not null).GroupBy(e => e.LaneKey, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(g => g.Key, g => Newest(g, e => e.Report!), StringComparer.OrdinalIgnoreCase);
-        bool Moved(Entry e) => !e.OutputIsOld && e.Report is not null && !ReferenceEquals(newest[e.LaneKey], e) && !Apart(e.Report, newest[e.LaneKey].Report!);
+            .ToDictionary(g => g.Key, g => Newest(g.Any(e => !e.OutputIsOld) ? g.Where(e => !e.OutputIsOld) : g, e => e.Report!), StringComparer.OrdinalIgnoreCase);
+        bool Moved(Entry e) => e.Report is not null && !ReferenceEquals(newest[e.LaneKey], e) && !newest[e.LaneKey].OutputIsOld && !Apart(e.Report, newest[e.LaneKey].Report!);
         var occupied = read.Where(e => !Moved(e) && InWindow(e.Preview.CapturedAt, utcNow))
             .Select(e => SlotKey(e.Preview.MachineId, e.Preview.LaneId)).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var settledNames = Names(read.Where(e => e.Report is not null && !Moved(e)).Select(e => e.Report!), occupied);
 
-        var kept = read.Where(e => e.OutputIsOld || !StartedLater(e, Moved(e))).ToArray();
+        var kept = read.Where(e => !e.HasEnded && (e.OutputIsOld || !StartedLater(e, Moved(e)))).ToArray();
         var stated = kept.Where(e => e.Report is not null && !Moved(e) && InWindow(e.Report.CapturedAt, utcNow))
             .Select(e => new FleetPlacedLane(WithLease(e.Report!, leases, settledNames, utcNow), e.ProjectId)).ToArray();
         var statedNames = Names(stated.Select(l => l.Report), occupied);
@@ -811,12 +837,14 @@ public sealed partial class FleetLaneReportSet
         var names = Names(current.Select(l => l.Report), occupied, before: Names(
             read.Where(e => e.Report is not null && !Moved(e) && InWindow(e.Report.CapturedAt, utcNow)).Select(e => e.Report!), occupied));
 
-        // The slot a lane left is only blocked while that lane still reports from its new slot.
-        var left = kept.Where(e => Moved(e) && InWindow(newest[e.LaneKey].Report!.CapturedAt, utcNow))
+        // The slot a lane left is only blocked while that lane still reports from its new slot. That holds too when work that
+        // began there before the move had already replaced the old output. Where the store does not know when the new slot took
+        // the name, the last report from the old one is all that dates the move.
+        var left = read.Where(e => Moved(e) && InWindow(newest[e.LaneKey].Report!.CapturedAt, utcNow))
             .Select(e => (Old: e.Report!, New: newest[e.LaneKey].Report!)).ToArray();
         var held = leases.Where(lease =>
         {
-            if (left.Any(m => InSlot(m.Old, lease.MachineId, lease.LaneId) && Utc(lease.AcquiredAt) <= m.New.CapturedAt)) return false;
+            if (left.Any(m => InSlot(m.Old, lease.MachineId, lease.LaneId) && Utc(lease.AcquiredAt) <= (m.New.NamedSince ?? m.Old.CapturedAt))) return false;
             // What is left here is older than the report, so the lane has since moved on to other work.
             var holders = names.Candidates(lease.MachineId, lease.LaneId);
             // Where several slots use the name, a first line without a card does not tell which of them the lease is not about.
@@ -843,7 +871,8 @@ public sealed partial class FleetLaneReportSet
                 ? p.Preview with { TaskId = stated, TaskIdAt = p.Preview.CapturedAt } : p.Preview).ToArray(),
             // An older lease on a slot that a newer one holds still reserves its card, but does not run there.
             leases.Where(l => Utc(l.ExpiresAt) > utcNow && !liveLeases.Contains(l)
-                && liveLeases.Any(holder => LeaseSlot(holder) == LeaseSlot(l) && holder.AcquiredAt >= l.AcquiredAt)).ToArray());
+                && liveLeases.Any(holder => LeaseSlot(holder) == LeaseSlot(l) && holder.AcquiredAt >= l.AcquiredAt)).ToArray(),
+            everyBeat);
         var observed = machines.Where(m => !m.IsVm).Select(m => new PcSlots(m, settled, id => CardProject(id), machineProjects, utcNow).Machine).ToArray();
         return settled with { Lanes = [.. current.Select(l => l with { Report = WithInventory(l.Report) })] };
 
@@ -879,19 +908,20 @@ public sealed partial class FleetLaneReportSet
             {
                 bool OnSlot(string machineId, string laneId, int card, DateTime at) => FleetSlotId.Same(machineId, laneId, preview.MachineId, preview.LaneId)
                     || report is not null && everyName.Means(report, machineId, laneId, card, at);
+                // The store has settled which of several statements with one time counts, so its answer comes last.
                 var card = FleetSlotCard.At(
-                    [new(Utc(sentAt), FleetSlotSource.Sent, preview.TaskId),
-                    .. leases.Where(l => OnSlot(l.MachineId, l.LaneId, l.TaskId, Utc(l.AcquiredAt)))
+                    [.. leases.Where(l => OnSlot(l.MachineId, l.LaneId, l.TaskId, Utc(l.AcquiredAt)))
                         .Select(l => new FleetSlotEvidence(Utc(l.AcquiredAt), FleetSlotSource.Lease, l.TaskId, Utc(l.ExpiresAt))),
                     .. assignments.Where(a => a.StartKnown && OnSlot(a.MachineName, a.LaneId, a.TaskId, a.AssignedAt))
                         .Select(a => new FleetSlotEvidence(a.AssignedAt, FleetSlotSource.Claim, a.TaskId)),
-                    .. everyBeat.Where(b => OnSlot(b.MachineId, b.Lane, b.Card, b.At)).Select(b => new FleetSlotEvidence(b.At, FleetSlotSource.Heartbeat, b.Card))],
+                    .. everyBeat.Where(b => OnSlot(b.MachineId, b.Lane, b.Card, b.At)).Select(b => new FleetSlotEvidence(b.At, FleetSlotSource.Heartbeat, b.Card)),
+                    new(Utc(sentAt), FleetSlotSource.Sent, preview.TaskId)],
                     captured);
                 preview = preview with
                 {
                     TaskId = card.Card, TaskIdAt = card.SentAt ?? card.HolderAt, CardSince = card.Card == preview.TaskId ? preview.CardSince : card.Since
                 };
-                report = Parse(preview);
+                report = Read(preview);
             }
             if (report is null && (preview.CardCleared || CardProject(preview.TaskId) is not null)
                 && (preview.TaskIdAt ?? (preview.TaskIdSent ? captured : null)) is DateTime known
@@ -901,14 +931,16 @@ public sealed partial class FleetLaneReportSet
         }
 
         // The heartbeats of this slot since the preview, when they show that other work began there: another card than the
-        // output's, a card after the lane said that it had none, or the same card after another one.
+        // output's, a card after the lane said that it had none, or the same card after another one. That stays true when
+        // the heartbeat itself has become too old to show a worker.
         Beat? NewRun(FleetWorkPreviewView preview, FleetLaneReport? report, LaneNames byName)
         {
             var captured = Utc(preview.CapturedAt);
             var since = everyBeat.Where(b => b.At > captured && (FleetSlotId.Same(b.MachineId, b.Lane, preview.MachineId, preview.LaneId)
                 || report is not null && byName.Means(report, b.MachineId, b.Lane, b.Card, b.At))).ToArray();
-            if (since.Length == 0 || utcNow - since[^1].At > FleetBoardComposer.QuietAfter) return null;
-            var shown = report is null ? PlainCard(preview, since[^1].Card) : report.TaskId;
+            if (since.Length == 0) return null;
+            var shown = (report is null ? PlainCard(preview, since[^1].Card) : report.TaskId)
+                ?? (report?.CardCleared ?? preview.CardCleared ? null : BeatOn(preview, report).Card);
             if (shown is null && !(report?.CardCleared ?? preview.CardCleared)) return null;
             return since.Any(b => b.Card != shown) ? since[^1] : null;
         }
@@ -923,7 +955,8 @@ public sealed partial class FleetLaneReportSet
             bool OnSlot(string machineId, string laneId, int? card, DateTime at) => FleetSlotId.Same(machineId, laneId, preview.MachineId, preview.LaneId)
                 || report is not null && everyName.Means(report, machineId, laneId, card, at);
             if (NewestLease(leases, l => OnSlot(l.MachineId, l.LaneId, l.TaskId, Utc(l.AcquiredAt)) && Utc(l.ExpiresAt) > utcNow) is not null) return entry;
-            if (beat.Current && (beat.Inferred || report is null || utcNow - captured > FleetBoardComposer.QuietAfter)) return entry;
+            if (beat.Stopped) return entry with { HasEnded = true };
+            if (beat.Current && (report is null || utcNow - captured > FleetBoardComposer.QuietAfter)) return entry;
             if (NewestAssignment(assignments, a => a.StartKnown && OnSlot(a.MachineName, a.LaneId, a.TaskId, a.AssignedAt)) is { } next
                 && next.TaskId != beat.Card && next.AssignedAt > beat.At) return entry;
             var project = CardProject(beat.Card);
@@ -962,18 +995,21 @@ public sealed partial class FleetLaneReportSet
             return CardProject(slotCard ?? preview.TaskId) ?? AssignedProject(preview, report);
         }
 
-        // The card a fresh heartbeat gives for this preview's slot. The heartbeat has no start time, so one sent after the
-        // capture may already be about the next lane: soon after, a stored card of another project makes it unsure,
-        // and later on it says nothing about the preview. One sent before the capture loses to what is known since.
+        // The card a heartbeat gives for this preview's slot. The last one from before the capture tells what the output is
+        // about, whatever took the slot since. A heartbeat has no start time, so one sent after the capture may already be
+        // about the next lane: soon after, a stored card of another project makes it unsure, and later on it says nothing
+        // about the preview. One sent before the capture loses to what is known since.
         (int? Card, bool Unsure) BeatOn(FleetWorkPreviewView preview, FleetLaneReport? report)
         {
-            var beat = beats.Where(b => (FleetSlotId.Same(b.MachineId, b.Lane, preview.MachineId, preview.LaneId)
-                    || report is not null && everyName.Means(report, b.MachineId, b.Lane, b.Card, b.At))
-                && utcNow - b.At <= FleetBoardComposer.QuietAfter).MaxBy(b => b.At);
+            var captured = Utc(preview.CapturedAt);
+            var here = everyBeat.Where(b => FleetSlotId.Same(b.MachineId, b.Lane, preview.MachineId, preview.LaneId)
+                || report is not null && everyName.Means(report, b.MachineId, b.Lane, b.Card, b.At)).ToArray();
+            var beat = here.LastOrDefault(b => b.At <= captured && captured - b.At <= FleetBoardComposer.QuietAfter)
+                ?? here.FirstOrDefault(b => b.At > captured && utcNow - b.At <= FleetBoardComposer.QuietAfter);
             if (beat is null) return (null, false);
             var card = beat.Card;
             if (preview.TaskId == card) return (card, false);
-            var (sampled, captured) = (beat.At, Utc(preview.CapturedAt));
+            var sampled = beat.At;
             if (sampled - captured > FleetBoardComposer.QuietAfter) return (null, false);
             var otherStored = CardProject(preview.TaskId) is int stored && stored != CardProject(card);
             if (sampled < captured)
@@ -1027,10 +1063,12 @@ public sealed partial class FleetLaneReportSet
             if (held is { } lease)
             {
                 var card = report is null ? PlainCard(preview, lease.TaskId) : report.TaskId;
-                // Renewing keeps the acquisition time, so a later one is a new run even on the same card and engine.
+                // Renewing keeps the acquisition time, so a later one is a new run even on the same card and engine. A lease
+                // from before the capture says nothing new, however late the report has become since.
                 if (Utc(lease.AcquiredAt) > captured) return true;
+                // So is claiming the card again while its lease goes on.
+                if (assignments.Any(a => a.StartKnown && a.TaskId == lease.TaskId && a.AssignedAt > captured && OnSlot(a.MachineName, a.LaneId, a.TaskId, a.AssignedAt))) return true;
                 var otherWork = report is null ? card is not null && lease.TaskId != card : Contradicts(report, lease);
-                if (late && otherWork && FleetBoardComposer.IsActiveLease(lease, utcNow)) return true;
                 // One board would draw the leased card with the text that was sent for another.
                 if (report is null && otherWork && CardProject(card) == CardProject(lease.TaskId)) return true;
             }
@@ -1057,12 +1095,16 @@ public sealed partial class FleetLaneReportSet
 
         // Once a report is late, a newer inventory entry for its lane knows the current pull request better. Output that
         // names none takes it at any time. PcSlots has dropped the entries that are older than the lane's card.
+        // A lane that gives a number alone can still take the address of that pull request from the entry of its own slot.
         FleetLaneReport WithInventory(FleetLaneReport report)
         {
             var unnamed = report is { IsPlain: true, PullNumber: null };
-            if (IsFresh(report, utcNow) && !unnamed) return report;
+            var numberOnly = report is { PullNumber: not null, PullUrls.Count: 0 };
+            if (IsFresh(report, utcNow) && !unnamed && !numberOnly) return report;
             var machine = observed.FirstOrDefault(m => !m.IsVm && SameMachine(m.Key, report.MachineId));
-            if (machine is null || !unnamed && machine.InventoryAt is DateTimeOffset at && at.UtcDateTime <= report.CapturedAt) return report;
+            if (machine is null) return report;
+            var newer = !IsFresh(report, utcNow) && !(machine.InventoryAt?.UtcDateTime <= report.CapturedAt);
+            if (!unnamed && !numberOnly && !newer) return report;
             var lane = machine.Lanes.FirstOrDefault(l => StationLogic.Same(l.Name, report.SlotId))
                 ?? machine.Lanes.FirstOrDefault(l => StationLogic.Same(l.Name, report.LaneName)
                     && ReferenceEquals(report, statedNames.InInventory(machine, l.Name,
@@ -1073,6 +1115,7 @@ public sealed partial class FleetLaneReportSet
             var sameNumber = number == report.PullNumber;
             // Numbers repeat across repositories, so the same number at another address is other work.
             if (sameNumber && (address is null || StationLogic.Same(address, report.PullUrl))) return report;
+            if (!unnamed && !newer && !sameNumber) return report;
             return report with { PullNumber = number, PullUrl = address, PullUrls = address is null ? [] : [address], Branch = sameNumber && report.PullUrl is null ? report.Branch : null };
         }
     }
@@ -1186,8 +1229,7 @@ public sealed partial class FleetLaneReportSet
     /// <summary>The lane named by a PC heartbeat that no report describes, even when a reporting lane has the same card.</summary>
     public string? HeartbeatLane(TeamMachine machine) =>
         machine.CurrentCardId is null || !Reports(machine) ? null
-        : machine.HeartbeatSlot is string slot && machine.Lanes.Any(l => StationLogic.Same(l.Name, slot)) ? slot
-        : string.IsNullOrWhiteSpace(machine.WorktreeBranch) ? null : machine.WorktreeBranch;
+        : machine.HeartbeatSlot ?? (string.IsNullOrWhiteSpace(machine.WorktreeBranch) ? null : machine.WorktreeBranch);
 
     /// <summary>
     /// The lane named by a PC heartbeat that is on the same card as a lease from a different slot. The lease does not
@@ -1225,12 +1267,16 @@ public sealed partial class FleetLaneReportSet
             : null;
         var header = ParseHeader(preview, captured);
         // A card sent as an id, or its absence, is what the sender means. A first line about another card or about none is
-        // left over, and so is one without a card that names another project than the summary. Nothing in it but the lane's
-        // name says anything about this work.
+        // left over, and so is one that names another project than the summary. Nothing in it but the lane's name says
+        // anything about this work, and an address in it is about the earlier work too.
         var sentOther = preview.TaskIdSent && header is not null && header.TaskId != preview.TaskId;
-        var otherProject = header is { TaskId: null, ProjectId: int stated } && summary?.ProjectId is int current && current != stated;
+        var otherProject = header is { ProjectId: int stated } && summary?.ProjectId is int current && current != stated;
+        var output = preview;
         if (header is not null && (sentOther || otherProject))
+        {
             header = summary is not null ? null : new(preview.MachineId, preview.LaneId, header.LaneName, null, null, null, null, null, null, captured, HasHeader: false);
+            output = preview with { TerminalTail = preview.TerminalTail!.IndexOf('\n') is >= 0 and var end ? preview.TerminalTail[(end + 1)..] : null };
+        }
         // A header for another lane is this lane's own output, left first by a cut tail.
         var report = header is null || summary is not null && !StationLogic.Same(summary.LaneName, header.LaneName)
             ? summary
@@ -1240,7 +1286,7 @@ public sealed partial class FleetLaneReportSet
         // A card kept from an earlier update counts when it is known when it was sent. Otherwise it can be the previous lane's.
         var card = preview.TaskIdSent ? preview.TaskId ?? report.TaskId
             : report.TaskId ?? (report.HasHeader || preview.TaskIdAt is null ? null : preview.TaskId);
-        var urls = OwnPullUrls(preview, report.PullNumber);
+        var urls = OwnPullUrls(output, report.PullNumber);
         return report with
         {
             PullUrl = urls is [var url] ? url : null,

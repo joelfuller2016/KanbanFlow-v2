@@ -203,7 +203,11 @@ public partial class FleetSlotEvidenceTests
     }
 
     /// <summary>The table as an older version made it, which compares slot names by case.</summary>
-    private static async Task OlderTable(AppDbContext db, params (string Slot, int? Card, bool Sent, double? SentAt, string Text, double At)[] rows)
+    private static Task OlderTable(AppDbContext db, params (string Slot, int? Card, bool Sent, double? SentAt, string Text, double At)[] rows) =>
+        OlderTableAt(db, null, rows);
+
+    /// <param name="arrived">When every row reached the server, when that is not at its capture.</param>
+    private static async Task OlderTableAt(AppDbContext db, double? arrived, (string Slot, int? Card, bool Sent, double? SentAt, string Text, double At)[] rows)
     {
         await db.Database.ExecuteSqlRawAsync("DROP TABLE FleetWorkPreviews");
         await db.Database.ExecuteSqlRawAsync("DROP TABLE FleetSlotEvents");
@@ -216,8 +220,8 @@ public partial class FleetSlotEvidenceTests
         foreach (var row in rows)
             await db.Database.ExecuteSqlRawAsync("""
                 INSERT INTO FleetWorkPreviews (MachineId, LaneId, TaskId, TaskIdSent, TaskIdAt, Kind, TerminalTail, CapturedAt, UpdatedAt)
-                VALUES ('pc:Desk', {0}, {1}, {2}, {3}, 'terminal', {4}, {5}, {5})
-                """, row.Slot, row.Card!, row.Sent, row.SentAt is double at ? At(at) : null!, row.Text, At(row.At));
+                VALUES ('pc:Desk', {0}, {1}, {2}, {3}, 'terminal', {4}, {5}, {6})
+                """, row.Slot, row.Card!, row.Sent, row.SentAt is double at ? At(at) : null!, row.Text, At(row.At), At(arrived ?? row.At));
         FleetWorkPreviewSchema.EnsureSchema(db);
         FleetWorkPreviewSchema.EnsureSchema(db);
     }

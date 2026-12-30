@@ -685,7 +685,7 @@ public static class FleetBoardComposer
                 if (running && cardId is int knownCard)
                     status = $"{RunningText(engine)} · card #{knownCard}";
                 else if (running)
-                    status = $"{RunningText(engine)} · card unknown";
+                    status = $"{RunningText(engine)} · {CardlessText(input, machine.Key, slot)}";
                 var lanePreviewText = ReadablePreviewText(
                     HeartbeatActivity(machine, lane.Name, matched), cardId, engine, running, machine.SampleAt?.UtcDateTime, input.UtcNow);
                 bots.Add(new(
@@ -712,37 +712,30 @@ public static class FleetBoardComposer
                     PreviewFallback(preview, cardId, ReadablePreviewText(null, cardId, engine, true, at, input.UtcNow)), FromProcessCount: process));
             }
 
-            var existing = bots.Count(b => FleetSlotId.SameMachine(b.MachineId, machine.Key) && b.Active)
-                + input.LaneReports.WorkElsewhere(machine);
-            // Lanes that report for themselves replace the slots guessed from process counts.
-            var guessed = ProcessLanes(machine).ToArray();
             // The heartbeat's own lane is drawn below, so one of the processes is already accounted for.
-            if (machine.CurrentCardId is not null && heartbeatLane is not null && !seen.Contains(machine.Key + "/" + heartbeatLane)
-                && !guessed.Any(l => StationLogic.Same(l.Lane, heartbeatLane)))
-                existing++;
-            var free = guessed.Take(existing).Where(l => !input.LaneReports.BelongsElsewhere(machine, l.Lane)
-                && !seen.Contains(machine.Key + "/" + l.Lane)).GetEnumerator();
-            for (var i = input.LaneReports.Reports(machine) ? guessed.Length : existing; i < guessed.Length; i++)
+            var beatLaneIsDrawn = machine.CurrentCardId is not null && heartbeatLane is not null && !seen.Contains(machine.Key + "/" + heartbeatLane)
+                && !ProcessReportHasLane(machine, heartbeatLane);
+            var known = bots.Where(b => FleetSlotId.SameMachine(b.MachineId, machine.Key) && b.Active).Select(b => (b.LaneId, (string?)b.Engine))
+                .Concat(beatLaneIsDrawn ? [(heartbeatLane!, null)] : []).ToArray();
+            // Lanes that report for themselves replace the slots guessed from process counts. Neither another project's lane
+            // nor one that is drawn already can stand for a process that is still to be counted.
+            var guessed = input.LaneReports.Reports(machine) ? []
+                : UnmatchedProcesses(machine, known, input.LaneReports.WorkElsewhere(machine),
+                    lane => input.LaneReports.BelongsElsewhere(machine, lane) || seen.Contains(machine.Key + "/" + lane)).ToArray();
+            foreach (var (counted, lane) in guessed)
             {
-                var (engine, lane) = guessed[i];
-                // This id is another project's lane, so the process counted here needs a different one.
-                if (input.LaneReports.BelongsElsewhere(machine, lane))
-                {
-                    if (!free.MoveNext()) continue;
-                    (engine, lane) = free.Current;
-                }
                 var key = machine.Key + "/" + lane;
                 if (!seen.Add(key)) continue;
                 var matched = heartbeatLane != null
                     && string.Equals(heartbeatLane, lane, StringComparison.OrdinalIgnoreCase);
-                engine = EngineForLane(input, machine.Key, lane, machine, LeaseForLane(input, machine, lane), matched: matched);
+                var engine = EngineForLane(input, machine.Key, lane, machine, LeaseForLane(input, machine, lane), matched: matched);
                 var cardId = ChooseLaneCard(input, machine, lane, matched);
                 var preview = FindPreview(input, machine.Key, lane, cardId);
                 var runPreview = ReadablePreviewText(
                     HeartbeatActivity(machine, lane, matched), cardId, engine, true, machine.SampleAt?.UtcDateTime, input.UtcNow);
                 bots.Add(new(
                     key, machine.Key, machine.Name, lane, engine, EngineColor(engine),
-                    $"{engine} running", machine.SampleAt?.UtcDateTime, false, true, true,
+                    $"{counted} running", machine.SampleAt?.UtcDateTime, false, true, true,
                     cardId,
                     PreviewFallback(preview, cardId, runPreview),
                     FromProcessCount: true));
@@ -802,7 +795,7 @@ public static class FleetBoardComposer
             var engine = ResolveEngine(preview.LaneId, machine, LeaseForLane(input, machine, preview.LaneId), heartbeatMatched: matched);
             bots.Add(new(
                 key, machine.Key, machine.Name, preview.LaneId, engine, EngineColor(engine),
-                cardId is int known ? $"{engine} running · card #{known}" : $"{engine} running · card unknown",
+                $"{engine} running · {(cardId is int known ? $"card #{known}" : CardlessText(input, machine.Key, preview.LaneId))}",
                 preview.CapturedAt, false, true, true, cardId,
                 PreviewFallback(preview, cardId, preview.SummaryText ?? preview.TerminalTail ?? engine)));
         }
@@ -931,15 +924,15 @@ public static class FleetBoardComposer
                 SummaryText = PreviewSummary(lanePreview, current.Preview.FallbackText),
                 Kind = string.IsNullOrWhiteSpace(current.Preview.ImageSrc) ? current.Preview.Kind : current.Preview.Kind
             };
+            var cardText = report?.TaskId is int stated ? $"card #{stated}"
+                : report is null ? CardlessText(input, current.MachineId, current.LaneId) : report.CardKnown ? "no card linked" : "card unknown";
             if (!string.IsNullOrWhiteSpace(identity.Title))
             {
                 tiles.Add(WithLane(new(
                     "lane-" + current.Key,
                     null,
                     identity.Title!,
-                    (report is null ? SaysNoCard(input, current.MachineId, current.LaneId) : report.CardKnown && report.TaskId is null)
-                        ? $"{RunningText(current.Engine)} · no card linked"
-                        : $"{RunningText(current.Engine)} · {(report is null ? "card unknown" : ReportedCard(report))}",
+                    $"{RunningText(current.Engine)} · {cardText}",
                     FleetBoardColumn.Building,
                     current.MachineName,
                     current.MachineId,
@@ -961,8 +954,8 @@ public static class FleetBoardComposer
             tiles.Add(WithLane(new(
                 "bot-" + current.Key,
                 null,
-                "Working · card unknown",
-                $"{RunningText(current.Engine)} · card unknown",
+                $"Working · {cardText}",
+                $"{RunningText(current.Engine)} · {cardText}",
                 FleetBoardColumn.Building,
                 current.MachineName,
                 current.MachineId,
@@ -982,6 +975,10 @@ public static class FleetBoardComposer
 
     private static string ReportedCard(FleetLaneReport report) =>
         report.TaskId is int id ? $"card #{id}" : report.CardKnown ? "no card" : "card unknown";
+
+    /// <summary>What to say of a lane without a card: only the lane itself can say that it has none.</summary>
+    private static string CardlessText(FleetBoardInput input, string machineId, string laneId) =>
+        SaysNoCard(input, machineId, laneId) ? "no card linked" : "card unknown";
 
     private static string RunningText(string engine) =>
         engine == UnknownEngine ? "Running" : engine + " running";
@@ -1529,11 +1526,14 @@ public static class FleetBoardComposer
     {
         var laneId = preview.LaneId;
         var captured = DateTime.SpecifyKind(preview.CapturedAt, DateTimeKind.Utc);
+        // The lane said since then that it stopped.
+        if (machine.SlotBeats.Any(b => b.StoppedAt > captured && StationLogic.Same(b.LaneName, laneId))) return false;
         var shownElsewhere = preview.TaskId is int card && card == machine.CurrentCardId
             && !StationLogic.Same(machine.WorktreeBranch, laneId) && machine.Lanes.Any(l => StationLogic.Same(l.Name, machine.WorktreeBranch));
         if (utcNow - captured <= QuietAfter && !shownElsewhere && (machine.Lanes.Count == 0 || captured >= machine.InventoryAt?.UtcDateTime))
             return true;
-        if (machine.Lanes.Any(l => string.Equals(l.Name, laneId, StringComparison.OrdinalIgnoreCase)))
+        // An inventory that lists the lane as idle does not show that it runs.
+        if (machine.Lanes.Any(l => StationLogic.Same(l.Name, laneId) && LaneIsRunning(l.State)))
             return true;
         if (ProcessReportHasLane(machine, laneId))
             return true;
@@ -1556,6 +1556,43 @@ public static class FleetBoardComposer
         for (var i = 0; i < claude + (machine.CodexRuns ?? 0); i++)
             yield return i < claude ? ("Claude", $"claude-{i + 1}") : ("Codex", $"codex-{i + 1}");
     }
+
+    /// <summary>The engine of a slot id of the kind that stands for a counted process, or null for any other id.</summary>
+    internal static string? ProcessEngine(string laneId) =>
+        laneId.LastIndexOf('-') is > 0 and var at && int.TryParse(laneId.AsSpan(at + 1), out _)
+            ? laneId[..at].ToLowerInvariant() switch { "claude" => "Claude", "codex" => "Codex", _ => null } : null;
+
+    /// <summary>
+    /// The counted processes that no known worker stands for, each in a slot of its own. A worker takes a process of its own
+    /// engine. One of an unknown engine takes any.
+    /// </summary>
+    /// <param name="known">The slots that run, each once, with the engine where it is known.</param>
+    /// <param name="elsewhere">How many more workers are known without their slot here.</param>
+    /// <param name="slots">The slots that can stand for them, best first. Without any they are numbered after the known ones.</param>
+    internal static IEnumerable<(string Engine, string Lane)> UnmatchedProcesses(
+        TeamMachine machine, IReadOnlyCollection<(string Slot, string? Engine)> known, int elsewhere,
+        IEnumerable<(string Engine, string Lane)>? slots, Func<string, bool>? taken = null)
+    {
+        var counted = ProcessLanes(machine).ToArray();
+        var left = counted.Length - known.Count - elsewhere;
+        if (left <= 0) yield break;
+        var free = counted.GroupBy(l => l.Engine).ToDictionary(g => g.Key, g => g.Count());
+        foreach (var (slot, stated) in known)
+            if ((ProcessEngine(slot) ?? EngineFromLane(slot) ?? stated) is string engine && free.TryGetValue(engine, out var count)) free[engine] = Math.Max(0, count - 1);
+        var skip = counted.Length - left;
+        foreach (var (engine, lane) in slots ?? counted.Skip(skip).Concat(counted.Take(skip)))
+        {
+            if (left == 0) yield break;
+            if (free.GetValueOrDefault(engine) == 0 || taken?.Invoke(lane) == true || known.Any(k => StationLogic.Same(k.Slot, lane))) continue;
+            free[engine]--;
+            left--;
+            yield return (engine, lane);
+        }
+    }
+
+    internal static IEnumerable<(string Engine, string Lane)> UnmatchedProcesses(
+        TeamMachine machine, IReadOnlyCollection<(string Slot, string? Engine)> known, int elsewhere, Func<string, bool>? taken = null) =>
+        UnmatchedProcesses(machine, known, elsewhere, null, taken);
 
     private static bool IsQuiet(TaskItem? task, FleetTaskLeaseView? lease, TeamMachine? machine, DateTime utcNow)
     {
@@ -1644,6 +1681,8 @@ public static class FleetBoardComposer
         branch = FleetText.Repair(branch);
         // Several addresses in the source that gave the number do not tell which repository it is in.
         var urls = FleetLaneReportSet.PullUrlsIn(texts.Where(t => t.Source == pullSource).Select(t => t.Text), pull);
+        // The inventory lists this very slot, so for a number alone it knows the repository better than a link of the card.
+        if (url is null && urls.Length == 0 && (urls = FleetLaneReportSet.PullUrlsIn([reference], pull)) is [var listed]) url = listed;
         if (urls.Length > 1) url = null;
 
         var title = pull is int pr && !string.IsNullOrWhiteSpace(branch) ? $"PR #{pr} · {branch}"
