@@ -68,7 +68,8 @@
             {
                 var machineCards = cards.Where(c => StationLogic.Same(c.MachineName, machine.Name)).ToArray();
                 var workingHere = machineCards.Count(c => c.Status == "Working");
-                var slots = Math.Max(machineCards.Length, (machine.ClaudeRuns ?? 0) + (machine.CodexRuns ?? 0));
+                var slots = Math.Max(machineCards.Length,
+                    (machine.ClaudeRuns ?? 0) + (machine.CodexRuns ?? 0) - (scoped?.LaneReports.WorkElsewhere(machine) ?? 0));
                 <article class="tile" data-testid="fleet-pc-@machine.Key" data-online="true">
                     <header>
                         <strong>@machine.Name</strong>
@@ -305,6 +306,7 @@
     private WorkCard? drawer;
     private IReadOnlyList<FleetTaskLeaseView> leases = [];
     private FleetBoardInput? scoped;
+    private FleetBoardModel? board;
     private IReadOnlyList<FleetAssignment> assignments = [];
     private List<WorkCard> unplacedReserved = [];
     private Dictionary<int, List<LinkBadge>> links = [];
@@ -324,8 +326,8 @@
             var everyPreview = await Previews.ListAsync(lifetime.Token);
             var machines = Team?.Snapshot is { } current && current.ProjectId == Project.Id ? current.Machines : [];
             // The same ownership rules as the Fleet board: another project's lanes, cards and output stay off this rack.
-            scoped = FleetLaneReportSet.Apply(await Previews.BoardInputAsync(
-                Project, Tasks, machines, leases, everyPreview, everyAssignment, lifetime.Token));
+            var input = await Previews.BoardInputAsync(
+                Project, Tasks, machines, leases, everyPreview, everyAssignment, lifetime.Token);
             await using var db = await DbFactory.CreateDbContextAsync(lifetime.Token);
             var ids = Tasks.Select(t => t.Id).ToArray();
             var stored = await db.ExternalWorkItemLinks.AsNoTracking()
@@ -362,6 +364,14 @@
                     AddLink(task.Id, pull);
             }
             await EnrichLinksAsync();
+            input = input with
+            {
+                Links = links.ToDictionary(p => p.Key, p => (IReadOnlyList<FleetBoardLink>)p.Value
+                    .Select(l => new FleetBoardLink(l.Url, l.Label, l.State, l.Checks)).ToArray()),
+                Readiness = Readiness
+            };
+            board = FleetBoardComposer.Build(input);
+            scoped = FleetLaneReportSet.Apply(input);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -456,8 +466,8 @@
         .OrderByDescending(t => t.Priority).ThenBy(t => t.SortOrder).ThenBy(t => t.Id)
         .ToList();
 
-    /// <summary>Every lease on this project's cards. <see cref="leases"/> has all projects, which free-slot counts need.</summary>
-    private IEnumerable<FleetTaskLeaseView> ProjectLeases => leases.Where(l => l.ProjectId == Project.Id);
+    /// <summary>Leases on this project's cards that still hold their slot. <see cref="leases"/> has all projects, which free-slot counts need.</summary>
+    private IEnumerable<FleetTaskLeaseView> ProjectLeases => scoped?.Leases.Where(l => l.ProjectId == Project.Id) ?? [];
 
     private List<WorkCard> BuildCards(IReadOnlyList<TeamMachine> online, TeamSnapshot? snapshot)
     {
@@ -474,28 +484,17 @@
                     heartbeatAt: lease.HeartbeatAt, expiresAt: lease.ExpiresAt));
             }
 
-            if (machine.CurrentCardId is int cardId && cards.All(c => c.TaskId != cardId))
-            {
-                var task = Tasks.FirstOrDefault(t => t.Id == cardId);
-                cards.Add(MakeCard(machine, machine.WorktreeBranch ?? "heartbeat", null, task, machine.SampleAt?.UtcDateTime,
-                    heartbeatAt: machine.SampleAt?.UtcDateTime));
-            }
-
+            // Every other worker comes from the Fleet board, so both layouts show and count the same ones.
             bool Drawn(string slot) => cards.Any(c => StationLogic.Same(c.MachineName, machine.Name)
                 && StationLogic.Same(scoped.LaneReports.SlotOf(machine.Key, c.LaneId), scoped.LaneReports.SlotOf(machine.Key, slot)));
-            foreach (var report in scoped.LaneReports.For(machine).Where(r => FleetLaneReportSet.IsFresh(r, scoped.UtcNow) && !Drawn(r.SlotId)))
-                cards.Add(MakeCard(machine, report.SlotId, report.Engine, Tasks.FirstOrDefault(t => t.Id == report.TaskId),
-                    report.StartedAt ?? report.CapturedAt, fallback: report.LaneName, heartbeatAt: report.CapturedAt));
-
-            // The PC counts the processes of every project, so the ones known to work elsewhere are left out.
-            var existing = cards.Count(c => StationLogic.Same(c.MachineName, machine.Name));
-            var guessed = FleetBoardComposer.ProcessLanes(machine).ToArray();
-            foreach (var (engine, lane) in guessed.Skip(existing).Concat(guessed.Take(existing))
-                         .Where(l => !scoped.LaneReports.BelongsElsewhere(machine, l.Lane) && !Drawn(l.Lane))
-                         .Take(Math.Max(0, guessed.Length - existing - scoped.LaneReports.WorkElsewhere(machine))).ToArray())
+            foreach (var bot in board?.Org.Computers.FirstOrDefault(pc => StationLogic.Same(pc.Key, machine.Key))?.Bots ?? [])
             {
-                cards.Add(MakeCard(machine, lane, engine, null, machine.SampleAt?.UtcDateTime,
-                    fallback: $"{engine} running", heartbeatAt: machine.SampleAt?.UtcDateTime));
+                if (!bot.Active && (bot.TaskId is null || bot.TaskId != machine.CurrentCardId) || Drawn(bot.LaneId)) continue;
+                var report = scoped.LaneReports.Find(machine.Key, bot.LaneId);
+                cards.Add(MakeCard(machine, bot.LaneId, bot.Engine, Tasks.FirstOrDefault(t => t.Id == bot.TaskId), bot.StartedAt,
+                    fallback: report?.LaneName ?? (bot.FromProcessCount ? $"{bot.Engine} running" : bot.StatusLine),
+                    // A lane with a late report is only here because the PC sample still shows it running.
+                    heartbeatAt: report is not null && FleetLaneReportSet.IsFresh(report, scoped.UtcNow) ? report.CapturedAt : machine.SampleAt?.UtcDateTime));
             }
 
             foreach (var task in Tasks.Where(IsReservedWithoutLease))

@@ -337,7 +337,7 @@ public sealed class FleetBoardComposerTests
         var preview = new FleetWorkPreviewView(1, "pc:Dell", "ghost-lane", null, "terminal",
             "PR #42", "ghost tail", null, null, false, Now, "pc:Dell/ghost-lane");
         var model = FleetBoardComposer.Build(Input(Project(), [], [],
-            new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), machines, previews: [preview]) with { MachineProjects = new Dictionary<string, int> { ["Dell"] = 10 } });
+            new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), machines, previews: [preview]));
         var ghost = Assert.Single(model.LiveStrip, b => b.LaneId == "ghost-lane");
         Assert.True(ghost.Active);
         Assert.Equal("ghost tail", ghost.Preview.FallbackText);
@@ -408,5 +408,9 @@ public sealed class FleetBoardComposerTests
         IReadOnlyList<FleetWorkPreviewView>? previews = null,
         IReadOnlyList<FleetMemoryNoteView>? memory = null) =>
         new(project, tasks, machines ?? [new TeamMachine("Dell", true) { FromHeartbeat = true, Reachable = true, SampleAt = new DateTimeOffset(Now) }],
-            leases, previews ?? [], links, memory ?? [], null, Now);
+            leases, previews ?? [], links, memory ?? [], null, Now)
+        {
+            // Every PC here works only for this project. A PC of no or several projects needs other evidence for its lanes.
+            MachineProjects = (machines ?? [new TeamMachine("Dell", true)]).ToDictionary(m => m.Name, _ => project.Id)
+        };
 }

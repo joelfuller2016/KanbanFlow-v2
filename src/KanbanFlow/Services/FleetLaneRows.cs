@@ -56,7 +56,7 @@ public static class FleetLaneRows
                     .ToArray();
                 var processes = (machine.ClaudeRuns ?? 0) + (machine.CodexRuns ?? 0);
                 return new FleetLanePc(machine.Key, machine.Name, online,
-                    online ? Math.Max(0, processes - rows.Length) : 0, rows);
+                    online ? Math.Max(0, processes - rows.Length - input.LaneReports.WorkElsewhere(machine)) : 0, rows);
             })
             .ToArray();
 

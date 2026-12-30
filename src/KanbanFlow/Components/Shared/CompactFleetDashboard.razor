@@ -1,10 +1,14 @@
+@inject FleetLeaseStore Leases
+@inject FleetWorkPreviewStore Previews
+@inject FleetAssignmentStore Assignments
+@implements IDisposable
 @{
     var machines = Team?.Snapshot is { } current && current.ProjectId == Project.Id
         ? current.Machines : [];
     var online = machines.Count(StationLogic.Ready);
-    var working = machines.Sum(m => FleetCapacity.Busy(m, Tasks.Count(t =>
+    var working = Math.Max(board?.WorkingCount ?? 0, Tasks.Count(t =>
         Team?.Snapshot.Tickets.GetValueOrDefault(t.Id) is { Recent: true } turn
-        && StationLogic.Same(turn.Pc, m.Name))));
+        && machines.Any(m => StationLogic.Same(turn.Pc, m.Name))));
     var attention = Team?.Snapshot.Attention ?? [];
     if (attention.Count == 0 && Team?.Snapshot.VmReadFailed == true)
         attention = [Team.Snapshot.VmWarning ?? "VM inventory incomplete"];
@@ -66,7 +70,7 @@
                         var recent = Tasks.Count(t => Team?.Snapshot.Tickets.GetValueOrDefault(t.Id) is { Recent: true } turn && StationLogic.Same(turn.Pc, m.Name));
                         var busy = FleetCapacity.Busy(m, recent);
                         var max = FleetCapacity.Max(m, Session?.Plan.Configs.GetValueOrDefault(m.Key)?.Limit, StationLogic.Estimate(m, busy));
-                        var cardId = m.CurrentCardId ?? Tasks.FirstOrDefault(t =>
+                        var cardId = OwnCard(m) ?? Tasks.FirstOrDefault(t =>
                             Team?.Snapshot.Tickets.GetValueOrDefault(t.Id) is { Recent: true } turn && StationLogic.Same(turn.Pc, m.Name))?.Id;
                         var card = cardId is int id ? Tasks.FirstOrDefault(t => t.Id == id) : null;
                         <tr data-testid="fleet-machine-@m.Key">
@@ -82,10 +86,6 @@
                                 @if (card != null)
                                 {
                                     <button type="button" class="card-link" data-testid="fleet-current-card-@card.Id" @onclick="() => OnOpenTask.InvokeAsync(card.Id)">#@card.Id · @card.Name</button>
-                                }
-                                else if (cardId is int missing)
-                                {
-                                    <span>#@missing</span>
                                 }
                                 else
                                 {
@@ -116,6 +116,44 @@
     [Parameter] public EventCallback OnRefresh { get; set; }
     [CascadingParameter] public TeamMapState? Team { get; set; }
     [CascadingParameter] public StationSession? Session { get; set; }
+
+    private FleetBoardModel? board;
+    private FleetBoardInput? scoped;
+    private readonly CancellationTokenSource lifetime = new();
+
+    protected override async Task OnParametersSetAsync()
+    {
+        // The page can render while this loads, and must not draw the previous project's cards.
+        if (scoped?.Project.Id != Project.Id) (scoped, board) = (null, null);
+        if (Team?.Snapshot is not { } snapshot || snapshot.ProjectId != Project.Id) return;
+        try
+        {
+            var ct = lifetime.Token;
+            var input = await Previews.BoardInputAsync(Project, Tasks, snapshot.Machines,
+                await Leases.ListActiveAsync(ct), await Previews.ListAsync(ct), await Assignments.ListAsync(ct: ct), ct);
+            board = FleetBoardComposer.Build(input);
+            scoped = FleetLaneReportSet.Apply(input);
+        }
+        catch (Exception)
+        {
+            // Without the ownership data no card is shown, since it could be another project's.
+            (scoped, board) = (null, null);
+        }
+    }
+
+    /// <summary>The card this PC works on for this project. A PC heartbeat can be about any project.</summary>
+    private int? OwnCard(TeamMachine machine)
+    {
+        var reported = scoped?.Machines.FirstOrDefault(m => StationLogic.Same(m.Key, machine.Key))?.CurrentCardId;
+        return Tasks.Any(t => t.Id == reported) ? reported
+            : board?.LiveStrip.FirstOrDefault(b => StationLogic.Same(b.MachineId, machine.Key) && b.TaskId is not null)?.TaskId;
+    }
+
+    public void Dispose()
+    {
+        lifetime.Cancel();
+        lifetime.Dispose();
+    }
 
     private static string Status(TeamMachine m) => m.IsVm
         ? m.Power ?? "Unknown"

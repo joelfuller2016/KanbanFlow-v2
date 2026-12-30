@@ -154,6 +154,9 @@ public sealed record FleetBoardInput(
 /// <summary>A card assigned to one PC slot.</summary>
 public sealed record FleetSlotAssignment(int TaskId, int ProjectId, string MachineName, string LaneId, DateTime AssignedAt)
 {
+    /// <summary>False when the card has no claim time, so <see cref="AssignedAt"/> is only its last edit.</summary>
+    public bool StartKnown { get; init; } = true;
+
     /// <summary>The assignment of a card, or null when it names no slot, is done, or is too old to be current.</summary>
     public static FleetSlotAssignment? From(TaskItem task, int projectId, DateTime utcNow)
     {
@@ -161,7 +164,7 @@ public sealed record FleetSlotAssignment(int TaskId, int ProjectId, string Machi
         var machine = FleetBoardComposer.MachineNameFrom(task.Assignee) ?? FleetBoardComposer.MachineNameFrom(task.ClaimedBy);
         var at = DateTime.SpecifyKind(task.ClaimedAt ?? (task.UpdatedAt == default ? task.CreatedAt : task.UpdatedAt), DateTimeKind.Utc);
         return task.Status == WorkStatus.Done || lane.Length == 0 || machine is null || utcNow - at > FleetBoardComposer.ReservationWindow
-            ? null : new(task.Id, projectId, machine, lane, at);
+            ? null : new(task.Id, projectId, machine, lane, at) { StartKnown = task.ClaimedAt is not null };
     }
 }
 
@@ -556,6 +559,10 @@ public static class FleetBoardComposer
                 + input.LaneReports.WorkElsewhere(machine);
             // Lanes that report for themselves replace the slots guessed from process counts.
             var guessed = ProcessLanes(machine).ToArray();
+            // The heartbeat's own lane is drawn below, so one of the processes is already accounted for.
+            if (machine.CurrentCardId is not null && heartbeatLane is not null && !seen.Contains(machine.Key + "/" + heartbeatLane)
+                && !guessed.Any(l => StationLogic.Same(l.Lane, heartbeatLane)))
+                existing++;
             var free = guessed.Take(existing).Where(l => !input.LaneReports.BelongsElsewhere(machine, l.Lane)
                 && !seen.Contains(machine.Key + "/" + l.Lane)).GetEnumerator();
             for (var i = input.LaneReports.Reports(machine) ? guessed.Length : existing; i < guessed.Length; i++)
@@ -655,7 +662,8 @@ public static class FleetBoardComposer
                 var machineBots = bots.Where(b => StationLogic.Same(b.MachineId, machine.Key)
                     || StationLogic.Same(b.MachineName, machine.Name)).ToArray();
                 var working = CountLanes(input, machineBots.Where(b => IsRunningBot(b) && !b.Quiet));
-                var slots = Math.Max(machineBots.Length, (machine.ClaudeRuns ?? 0) + (machine.CodexRuns ?? 0));
+                var slots = Math.Max(machineBots.Length,
+                    (machine.ClaudeRuns ?? 0) + (machine.CodexRuns ?? 0) - input.LaneReports.WorkElsewhere(machine));
                 var recent = HasFreshHeartbeatSample(machine, input.UtcNow);
                 var muted = !online || working == 0 || !recent;
                 var capacity = Math.Max(slots, working);
@@ -1427,7 +1435,7 @@ public static class FleetBoardComposer
             if (TryPull(text, out var number, out var foundUrl))
             {
                 // Text about another pull request is about other work, so its branch does not belong here either.
-                if (pull is int chosen && chosen != number) continue;
+                if (pull is int chosen && (chosen != number || url is not null && foundUrl is not null && !StationLogic.Same(url, foundUrl))) continue;
                 pull = number;
                 pullSource ??= source;
                 // Numbers repeat across repositories, so an address counts only from the source that gave the number.

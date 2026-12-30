@@ -97,9 +97,16 @@ public sealed class FleetWorkPreviewStore(
                 var held = await db.FleetTaskLeases.AsNoTracking()
                     .Where(l => l.MachineId == machineId && l.LaneId == laneId && l.ExpiresAt > now)
                     .Select(l => l.TaskId).ToListAsync(ct);
+                // A fresh heartbeat for this slot shows the same thing for senders that take no lease.
+                var pc = machineId[3..].ToLowerInvariant();
+                var cutoff = now - FleetBoardComposer.QuietAfter;
+                var beats = await db.FleetPcHeartbeats.AsNoTracking()
+                    .Where(h => h.MachineName.ToLower() == pc && h.ReceivedAt >= cutoff && h.CardId != null && h.CardId != previous)
+                    .Select(h => h.WorktreeBranch).ToListAsync(ct);
                 // Text that names another card is about that card, so the previous one no longer describes it.
                 var named = FleetBoardComposer.CardInText(terminal, summary, diff);
                 if (held.Count > 0 && !held.Contains(previous)
+                    || held.Count == 0 && beats.Any(branch => StationLogic.Same(branch, laneId))
                     || named is int other && other != previous && await db.Tasks.AnyAsync(t => t.Id == other, ct))
                     row.TaskId = null;
             }
@@ -172,6 +179,10 @@ public sealed class FleetWorkPreviewStore(
             EnabledProjects = FleetLaneReportSet.ProjectsByMachine(enabled)
         };
     }
+
+    /// <summary>The current card assignments of every project, so a slot shows only its newest.</summary>
+    public Task<IReadOnlyList<FleetSlotAssignment>> SlotAssignmentsAsync(CancellationToken ct = default) =>
+        SlotAssignmentsAsync(clock.GetUtcNow().UtcDateTime, ct);
 
     private async Task<IReadOnlyList<FleetSlotAssignment>> SlotAssignmentsAsync(DateTime now, CancellationToken ct)
     {

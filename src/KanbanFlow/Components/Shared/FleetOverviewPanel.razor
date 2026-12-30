@@ -142,7 +142,7 @@
         return FleetLaneReportSet.Place(
                 previews, leases,
                 await Previews.CardProjectsAsync(previews, FleetLaneReportSet.HeartbeatCards(live.Observed).Concat(leases.Select(l => l.TaskId))),
-                single, DateTime.UtcNow, live.Observed)
+                single, DateTime.UtcNow, live.Observed, await Previews.SlotAssignmentsAsync())
             .GroupBy(l => l.ProjectId)
             .OrderBy(g => g.Key is null).ThenBy(g => ProjectName(g.Key), StringComparer.OrdinalIgnoreCase)
             .ToArray();

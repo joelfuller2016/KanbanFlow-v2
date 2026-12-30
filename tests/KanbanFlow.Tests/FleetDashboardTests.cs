@@ -638,6 +638,107 @@ public sealed class FleetDashboardTests
         Assert.NotNull(doc.QuerySelector("[data-testid='fleet-memory-toggle-5']"));
     }
 
+    /// <summary>Card 311 belongs to project 37 and card 322 to project 84. The PC "Demo" is enabled for the given projects.</summary>
+    private static async Task<Func<int, string?, Task<AngleSharp.Html.Dom.IHtmlDocument>>> TwoProjectPcAsync(
+        SqliteFileTestFactory factory, TeamMachine machine, int[] enabled, params object[] rows)
+    {
+        TaskItem Work(int id) => new() { Id = id, Name = "Work " + id, Status = WorkStatus.InProgress, UpdatedAt = DateTime.UtcNow };
+        await using (var db = factory.CreateDbContext())
+        {
+            db.Add(new Feature { Id = 1, Name = "A", Project = new Project { Id = 37, Name = "First" }, Tasks = [Work(311)] });
+            db.Add(new Feature { Id = 2, Name = "B", Project = new Project { Id = 84, Name = "Second" }, Tasks = [Work(322)] });
+            await db.SaveChangesAsync();
+            db.AddRange(rows);
+            await db.SaveChangesAsync();
+        }
+        var assignments = new FleetAssignmentStore(factory);
+        await assignments.RegisterMachinesAsync([("pc:Demo", "Demo")]);
+        foreach (var project in enabled) await assignments.UpsertAsync(new("pc:Demo", project));
+        return async (id, layout) => new HtmlParser().ParseDocument(await RenderAsync<FleetDashboard>(
+            new Project { Id = id, Name = "P" + id }, [Work(id == 37 ? 311 : 322)],
+            TeamSnapshot.Empty(id) with { Machines = [machine] }, layout, factory));
+    }
+
+    private static FleetTaskLease DemoLease(int card, string slot, int minutesAgo, int secondsLeft = 480) => new()
+    {
+        TaskId = card, MachineId = "pc:Demo", LaneId = slot, Provider = "Codex", TtlSeconds = 600,
+        AcquiredAt = DateTime.UtcNow.AddMinutes(-minutesAgo), HeartbeatAt = DateTime.UtcNow, ExpiresAt = DateTime.UtcNow.AddSeconds(secondsLeft)
+    };
+
+    private static TeamMachine Demo() => new("Demo", true) { SampleAt = DateTimeOffset.UtcNow, FromHeartbeat = true };
+
+    private static string TextOf(AngleSharp.Html.Dom.IHtmlDocument doc, string id) =>
+        doc.QuerySelector($"[data-testid='{id}']")?.TextContent.Trim() ?? "";
+
+    [Fact]
+    public async Task TheRackDrawsALeaseAndAnotherSlotsHeartbeatOnOneCardAsTwoWorkers()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var render = await TwoProjectPcAsync(factory, Demo() with { CurrentCardId = 311, WorktreeBranch = "codex-2" }, [37, 84],
+            DemoLease(311, "codex-1", 5));
+        var rack = await render(37, "rack");
+        Assert.Equal("Working 2", TextOf(rack, "fleet-count-working"));
+        Assert.Equal(2, rack.QuerySelectorAll("[data-testid='fleet-work-card-311']").Length);
+        Assert.Equal("Working 0", TextOf(await render(84, "rack"), "fleet-count-working"));
+    }
+
+    [Fact]
+    public async Task TheRackDrawsAPlainPreviewOnTheProjectOfItsCard()
+    {
+        using var factory = new SqliteFileTestFactory();
+        // The PC is enabled only for the other project.
+        var render = await TwoProjectPcAsync(factory, Demo() with { CodexRuns = 1 }, [37], new FleetWorkPreview
+        {
+            MachineId = "pc:Demo", LaneId = "codex-1", Kind = "terminal", CapturedAt = DateTime.UtcNow, TerminalTail = "card #322 marker"
+        });
+        var owner = await render(84, "rack");
+        Assert.Equal("Working 1", TextOf(owner, "fleet-count-working"));
+        Assert.Contains("marker", TextOf(owner, "fleet-work-card-322"));
+        var other = await render(37, "rack");
+        Assert.Equal("Working 0", TextOf(other, "fleet-count-working"));
+        Assert.Equal("Online · 0 working", TextOf(other, "fleet-pc-status-pc:Demo"));
+        Assert.DoesNotContain("marker", other.Body!.TextContent);
+    }
+
+    [Fact]
+    public async Task TheRackDoesNotWarnAboutALeaseThatLostItsSlot()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var render = await TwoProjectPcAsync(factory, Demo() with { CodexRuns = 1 }, [37, 84],
+            DemoLease(311, "codex-1", 4, secondsLeft: 50), DemoLease(322, "codex-1", 2, secondsLeft: 50));
+        var old = await render(37, "rack");
+        Assert.Equal("Working 0", TextOf(old, "fleet-count-working"));
+        Assert.DoesNotContain("stalling", TextOf(old, "fleet-attention"));
+        Assert.Contains("Lease on #322 is stalling", TextOf(await render(84, "rack"), "fleet-attention"));
+    }
+
+    [Fact]
+    public async Task ThePcLineLeavesOutProcessesOfAnotherProject()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var render = await TwoProjectPcAsync(factory, Demo() with { CodexRuns = 1, CurrentCardId = 322, WorktreeBranch = "codex-1" }, [37, 84],
+            DemoLease(322, "codex-1", 5));
+        Assert.Equal("No reported lanes: Demo", TextOf(await render(37, null), "fleet-lanes-idle"));
+        Assert.Contains("#322", TextOf(await render(84, null), "fleet-lane-row-pc:Demo/codex-1"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheCompactTableShowsOnlyThisProjectsCard(bool leased)
+    {
+        using var factory = new SqliteFileTestFactory();
+        var render = await TwoProjectPcAsync(factory, Demo() with { CodexRuns = 1, CurrentCardId = 322, WorktreeBranch = "codex-1" }, [37, 84],
+            leased ? [DemoLease(322, "codex-1", 5)] : []);
+        var other = await render(37, "compact");
+        Assert.NotNull(other.QuerySelector("[data-testid='fleet-machine-pc:Demo']"));
+        Assert.DoesNotContain("322", other.Body!.TextContent);
+        Assert.Contains("0 working", other.QuerySelector(".sub")!.TextContent);
+        var owner = await render(84, "compact");
+        Assert.Equal("#322 · Work 322", TextOf(owner, "fleet-current-card-322"));
+        Assert.Contains("1 working", owner.QuerySelector(".sub")!.TextContent);
+    }
+
     [Fact]
     public async Task CompactFleetIsAvailableWhenTheLayoutFlagIsSet()
     {

@@ -85,7 +85,7 @@ public sealed class FleetBoardProject10Tests
                 Lanes = [new("T00-claude-1", "working")]
             }
         };
-        var model = FleetBoardComposer.Build(new(
+        var model = BuildOnOwnPcs(new(
             Project(), [], machines, [], [],
             new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), [], null, Now));
         Assert.Equal(1, model.WorkingCount);
@@ -119,7 +119,7 @@ public sealed class FleetBoardProject10Tests
                 Lanes = [new("T00-claude-1", "working"), new("T00-claude-2", "working")]
             }
         };
-        var model = FleetBoardComposer.Build(new(
+        var model = BuildOnOwnPcs(new(
             Project(), [approval, quiet], machines, leases, [],
             new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), [], readiness, Now));
 
@@ -146,7 +146,7 @@ public sealed class FleetBoardProject10Tests
                 Lanes = [new("T00-claude-1", "working")]
             }
         };
-        var model = FleetBoardComposer.Build(new(
+        var model = BuildOnOwnPcs(new(
             Project(), [done], machines, [], [],
             new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), [], null, Now));
 
@@ -183,7 +183,7 @@ public sealed class FleetBoardProject10Tests
                 Lanes = [new("T00-claude-1", "working")]
             }
         };
-        var model = FleetBoardComposer.Build(new(
+        var model = BuildOnOwnPcs(new(
             Project(), [blocked], machines, [], [],
             new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), [], null, Now));
 
@@ -212,7 +212,7 @@ public sealed class FleetBoardProject10Tests
                 Lanes = [new("T00-claude-1", "working")]
             }
         };
-        var model = FleetBoardComposer.Build(new(
+        var model = BuildOnOwnPcs(new(
             Project(), [task], machines, [lease], [],
             new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), [], null, Now));
 
@@ -240,7 +240,7 @@ public sealed class FleetBoardProject10Tests
                 Lanes = [new("T00-claude-1", "working"), new("T00-claude-2", "working")]
             }
         };
-        var model = FleetBoardComposer.Build(new(
+        var model = BuildOnOwnPcs(new(
             Project(), [stale, oldReview, older, newer], machines, [], [],
             new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), [], null, Now));
 
@@ -348,7 +348,7 @@ public sealed class FleetBoardProject10Tests
                 Lanes = [new("T00-claude-1", "working")]
             }
         };
-        var model = FleetBoardComposer.Build(new(
+        var model = BuildOnOwnPcs(new(
             Project(), [], machines, [], [],
             new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), [], null, Now));
         var bot = Assert.Single(model.LiveStrip);
@@ -357,7 +357,7 @@ public sealed class FleetBoardProject10Tests
         Assert.Contains("Working · card unknown", Column(model, FleetBoardColumn.Building).Tiles.Select(t => t.Title));
 
         var assigned = Task(1901, "Live lane", WorkStatus.InProgress, "T00FJLE · Claude · T00-claude-1", Now);
-        var linked = FleetBoardComposer.Build(new(
+        var linked = BuildOnOwnPcs(new(
             Project(), [assigned], machines, [], [],
             new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), [], null, Now));
         Assert.Equal("editing checkout", Assert.Single(linked.LiveStrip).Preview.FallbackText);
@@ -371,7 +371,7 @@ public sealed class FleetBoardProject10Tests
                 Lanes = [new("T00-claude-1", "working"), new("T00-claude-2", "working")]
             }
         };
-        var scoped = FleetBoardComposer.Build(new(
+        var scoped = BuildOnOwnPcs(new(
             Project(), [], twoLanes, [], [],
             new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), [], null, Now));
         Assert.DoesNotContain("editing checkout", Assert.Single(scoped.LiveStrip, b => b.LaneId == "T00-claude-1").Preview.FallbackText);
@@ -475,7 +475,7 @@ public sealed class FleetBoardProject10Tests
             new FleetWorkPreviewView(2, "pc:T00FJLE", "codex-7", 1901, "terminal",
                 "codex preview", "codex tail", null, null, false, Now, "pc:T00FJLE/codex-7")
         };
-        var model = FleetBoardComposer.Build(new(
+        var model = BuildOnOwnPcs(new(
             Project(), [task], machines, [], previews,
             new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), [], null, Now));
 
@@ -516,7 +516,7 @@ public sealed class FleetBoardProject10Tests
         };
         var preview = new FleetWorkPreviewView(1, "pc:Dell", "lane-a", 2101, "terminal",
             "old card preview", "old tail", null, null, false, Now.AddHours(-2), "pc:Dell/lane-a");
-        var model = FleetBoardComposer.Build(new(
+        var model = BuildOnOwnPcs(new(
             Project(), [older, newer], machines, [], [preview],
             new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), [], null, Now));
 
@@ -551,7 +551,7 @@ public sealed class FleetBoardProject10Tests
             new FleetWorkPreviewView(2, "pc:Acer", "lane-b", 2201, "terminal",
                 "acer preview", "acer tail", null, null, false, Now, "pc:Acer/lane-b")
         };
-        var model = FleetBoardComposer.Build(new(
+        var model = BuildOnOwnPcs(new(
             Project(), [task], machines, [], previews,
             new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), [], null, Now));
 
@@ -587,7 +587,7 @@ public sealed class FleetBoardProject10Tests
         };
         var preview = new FleetWorkPreviewView(1, "pc:T00FJLE", "codex-7", null, "terminal",
             "working PR 7439 · card #3449", "card #3449 payroll", null, null, false, Now, "pc:T00FJLE/codex-7");
-        var model = FleetBoardComposer.Build(new(
+        var model = BuildOnOwnPcs(new(
             Project(), [card], machines, [], [preview],
             new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), [], null, Now));
 
@@ -597,7 +597,7 @@ public sealed class FleetBoardProject10Tests
         Assert.Equal(FleetBoardColumn.Building, tile.Column);
         Assert.DoesNotContain(model.Columns.SelectMany(c => c.Tiles), t => t.StatusLine.Contains("no card linked", StringComparison.Ordinal));
 
-        var missing = FleetBoardComposer.Build(new(
+        var missing = BuildOnOwnPcs(new(
             Project(), [], machines, [], [preview],
             new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), [], null, Now));
         Assert.All(missing.LiveStrip, bot => Assert.Null(bot.TaskId));
@@ -613,7 +613,7 @@ public sealed class FleetBoardProject10Tests
         };
         var olderPreview = new FleetWorkPreviewView(2, "pc:T00FJLE", "codex-6", null, "terminal",
             "card #3449", "card #3449", null, null, false, Now, "pc:T00FJLE/codex-6");
-        var afterBeat = FleetBoardComposer.Build(new(
+        var afterBeat = BuildOnOwnPcs(new(
             Project(), [card, Task(1901, "Heartbeat card", WorkStatus.InProgress, "T00FJLE · Claude · T00-claude-1", Now)],
             laterHeartbeat, [], [olderPreview],
             new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), [], null, Now.AddMinutes(1)));
@@ -637,7 +637,7 @@ public sealed class FleetBoardProject10Tests
         };
         var preview = new FleetWorkPreviewView(3, "pc:T00FJLE", "lane-a", null, "terminal",
             "card #3449", "card #3449", null, null, false, Now, "pc:T00FJLE/lane-a");
-        var model = FleetBoardComposer.Build(new(
+        var model = BuildOnOwnPcs(new(
             Project(), [card], machines, [], [preview],
             new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), [], null, Now.AddMinutes(1)));
 
@@ -660,7 +660,7 @@ public sealed class FleetBoardProject10Tests
         };
         var preview = new FleetWorkPreviewView(1, "pc:T00FJLE", "lane-a", null, "terminal",
             "card #3449", "card #3449", null, null, false, Now.AddMinutes(-10), "pc:T00FJLE/lane-a");
-        var model = FleetBoardComposer.Build(new(
+        var model = BuildOnOwnPcs(new(
             Project(), [assigned, parsed], machines, [], [preview],
             new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), [], null, Now));
         Assert.Equal(3501, Assert.Single(model.LiveStrip, b => b.LaneId == "lane-a").TaskId);
@@ -679,7 +679,7 @@ public sealed class FleetBoardProject10Tests
                 Lanes = [new("codex-6", "working")]
             }
         };
-        var model = FleetBoardComposer.Build(new(
+        var model = BuildOnOwnPcs(new(
             Project(), [task], machines, [], [],
             new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), [], null, Now));
         var bot = Assert.Single(model.LiveStrip, b => b.LaneId == "codex-6");
@@ -705,7 +705,7 @@ public sealed class FleetBoardProject10Tests
                 Lanes = [new("lane-a", "working")]
             }
         };
-        var model = FleetBoardComposer.Build(new(
+        var model = BuildOnOwnPcs(new(
             Project(), [task], machines, [lease], [],
             new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), [], null, Now));
         var bot = Assert.Single(model.LiveStrip, b => b.LaneId == "lane-a");
@@ -734,7 +734,7 @@ public sealed class FleetBoardProject10Tests
             },
             new("Acer", false) { FromHeartbeat = true, CpuPercent = 70 }
         };
-        var model = FleetBoardComposer.Build(new(
+        var model = BuildOnOwnPcs(new(
             Project(), [], machines, [], [],
             new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), [], null, Now));
         var dell = Assert.Single(model.Org.Computers, p => p.Name == "Dell");
@@ -871,6 +871,12 @@ public sealed class FleetBoardProject10Tests
         task.WorkerBlocked = true;
         return task;
     }
+
+    /// <summary>Every PC works only for this project. A PC of no or several projects needs other evidence for its lanes.</summary>
+    private static FleetBoardModel BuildOnOwnPcs(FleetBoardInput input) => FleetBoardComposer.Build(input with
+    {
+        MachineProjects = input.Machines.ToDictionary(m => m.Name, _ => input.Project.Id)
+    });
 
     private static FleetBoardInput Input(
         IReadOnlyList<TaskItem> tasks,
