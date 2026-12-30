@@ -162,6 +162,65 @@ public sealed class FleetBoardProject10Tests
         Assert.Contains("display: none", css, StringComparison.Ordinal);
         Assert.Contains("img.hidden = true", js, StringComparison.Ordinal);
         Assert.Contains("img.style.display = \"none\"", js, StringComparison.Ordinal);
+        Assert.Contains("img.onload", js, StringComparison.Ordinal);
+        Assert.Contains("img.hidden = false", js, StringComparison.Ordinal);
+        Assert.Contains("img.style.display = \"\"", js, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RunningLaneKeepsItsNeedsYouCardAndDoesNotAddAnUnknownTile()
+    {
+        var blocked = Blocked(71, "Blocked lane card");
+        blocked.Assignee = "T00FJLE · Claude · T00-claude-1";
+        blocked.UpdatedAt = Now.AddMinutes(-15);
+        var machines = new TeamMachine[]
+        {
+            new("T00FJLE", true)
+            {
+                SampleAt = new DateTimeOffset(Now), FromHeartbeat = true, Reachable = true,
+                Lanes = [new("T00-claude-1", "working")]
+            }
+        };
+        var model = FleetBoardComposer.Build(new(
+            Project(), [blocked], machines, [], [],
+            new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), [], null, Now));
+
+        Assert.Equal(FleetBoardColumn.NeedsYou, ColumnOf(model, 71));
+        var bot = Assert.Single(model.LiveStrip);
+        Assert.Equal(71, bot.TaskId);
+        Assert.Contains("#71", bot.StatusLine, StringComparison.Ordinal);
+        Assert.DoesNotContain(Column(model, FleetBoardColumn.Building).Tiles, t => t.Title == "Working · card unknown");
+        Assert.Equal(0, Column(model, FleetBoardColumn.Building).TotalCount);
+        var orgBot = Assert.Single(Assert.Single(model.Org.Computers).Bots, b => b.LaneId == "T00-claude-1");
+        Assert.Equal(71, orgBot.TaskId);
+    }
+
+    [Fact]
+    public void RateLimitedFreshLeaseLandsInNeedsYouWithTheQuietWarning()
+    {
+        var task = Task(81, "Rate limited card", WorkStatus.InProgress, "T00FJLE · Claude · T00-claude-1");
+        var lease = new FleetTaskLeaseView(81, 81, 10, "T00FJLE", "T00-claude-1", "Claude", 600,
+            Now.AddMinutes(-2), Now, Now.AddMinutes(8));
+        var machines = new TeamMachine[]
+        {
+            new("T00FJLE", true)
+            {
+                SampleAt = new DateTimeOffset(Now), FromHeartbeat = true, Reachable = true,
+                RateLimited = true,
+                Lanes = [new("T00-claude-1", "working")]
+            }
+        };
+        var model = FleetBoardComposer.Build(new(
+            Project(), [task], machines, [lease], [],
+            new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), [], null, Now));
+
+        Assert.Equal(FleetBoardColumn.NeedsYou, ColumnOf(model, 81));
+        var tile = model.Columns.SelectMany(c => c.Tiles).Single(t => t.TaskId == 81);
+        Assert.True(tile.Quiet);
+        Assert.Equal("Quiet — check this lane", tile.StatusLine);
+        Assert.DoesNotContain(Column(model, FleetBoardColumn.Building).Tiles, t => t.TaskId == 81);
+        Assert.Equal(FleetBoardColumn.NeedsYou, FleetBoardComposer.MapColumn(
+            task, lease, [], machines[0], Now, null));
     }
 
     [Fact]

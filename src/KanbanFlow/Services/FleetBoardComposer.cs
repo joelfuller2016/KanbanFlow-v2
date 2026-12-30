@@ -240,6 +240,9 @@ public static class FleetBoardComposer
         if (task.WorkerBlocked || failed || needsApproval)
             return FleetBoardColumn.NeedsYou;
 
+        if (quiet && (machine?.RateLimited == true || recentQuiet))
+            return FleetBoardColumn.NeedsYou;
+
         if (IsActiveLease(lease, utcNow) || HasFreshHeartbeatWork(task, lease, machine, utcNow))
             return FleetBoardColumn.Building;
 
@@ -504,7 +507,7 @@ public static class FleetBoardComposer
     }
 
     private static List<FleetBoardTile> PromoteRunningWork(
-        FleetBoardInput input, List<FleetBoardTile> tiles, IReadOnlyList<FleetBoardBot> bots)
+        FleetBoardInput input, List<FleetBoardTile> tiles, List<FleetBoardBot> bots)
     {
         var running = bots.Where(IsRunningBot).ToArray();
         var claimed = new HashSet<int>();
@@ -513,6 +516,7 @@ public static class FleetBoardComposer
             var taskId = CardForBot(input, bot, tiles, claimed);
             if (taskId is not int id) continue;
             claimed.Add(id);
+            RememberBotCard(bots, bot.Key, id);
             var task = input.Tasks.FirstOrDefault(t => t.Id == id);
             if (task is null || task.Status == WorkStatus.Done) continue;
             var index = tiles.FindIndex(t => t.TaskId == id);
@@ -559,12 +563,13 @@ public static class FleetBoardComposer
         }
 
         var assignedBots = tiles
-            .Where(t => t.Column == FleetBoardColumn.Building && t.TaskId is int)
+            .Where(t => t.TaskId is int && t.Column is FleetBoardColumn.Building or FleetBoardColumn.NeedsYou)
             .Select(t => (t.MachineId ?? t.MachineName ?? "") + "/" + (t.LaneId ?? ""))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var bot in running)
         {
-            if (bot.TaskId is int known && claimed.Contains(known))
+            var current = bots.FirstOrDefault(b => b.Key == bot.Key) ?? bot;
+            if (current.TaskId is int known && claimed.Contains(known))
                 continue;
             if (assignedBots.Contains(bot.MachineId + "/" + bot.LaneId)
                 || assignedBots.Contains((bot.MachineName ?? "") + "/" + bot.LaneId))
@@ -593,6 +598,13 @@ public static class FleetBoardComposer
         }
 
         return tiles;
+    }
+
+    private static void RememberBotCard(List<FleetBoardBot> bots, string key, int taskId)
+    {
+        var index = bots.FindIndex(b => b.Key == key);
+        if (index < 0 || bots[index].TaskId == taskId) return;
+        bots[index] = bots[index] with { TaskId = taskId };
     }
 
     private static int? CardForBot(
@@ -702,7 +714,7 @@ public static class FleetBoardComposer
                 : tiles.FirstOrDefault(t => t.TaskId is int
                     && string.Equals(t.LaneId, bot.LaneId, StringComparison.OrdinalIgnoreCase)
                     && (t.MachineId == bot.MachineId || t.MachineName == bot.MachineName)
-                    && t.Column == FleetBoardColumn.Building);
+                    && t.Column is FleetBoardColumn.Building or FleetBoardColumn.NeedsYou);
             if (tile?.TaskId is not int id) return bot;
             return bot with
             {
