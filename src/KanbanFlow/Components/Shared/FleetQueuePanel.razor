@@ -1,0 +1,167 @@
+@inject FleetWorkQueueStore Queue
+
+<div class="fleet-queue" data-testid="fleet-queue-panel">
+    <div class="fleet-queue-banner" data-testid="fleet-queue-banner" role="status">
+        Bots only work queued cards. Queue empty → bots wait.
+        <span data-testid="fleet-queue-counts">
+            @queuedCount queued · @dispatchedCount dispatched · @idleCount idle bot@(idleCount == 1 ? "" : "s")
+        </span>
+        @if (buildCapped)
+        {
+            <span data-testid="fleet-build-capped">
+                Build paused: @inReviewCount in review (limit @maxInReview). Bots pick up review/QA first.
+            </span>
+        }
+    </div>
+    <h2>Queue</h2>
+    @if (!string.IsNullOrWhiteSpace(error))
+    {
+        <p class="fleet-queue-error" data-testid="fleet-queue-error">@error</p>
+    }
+    @if (items.Count == 0)
+    {
+        <p class="empty" data-testid="fleet-queue-empty">No cards queued. Bots wait.</p>
+    }
+    else
+    {
+        <ol class="fleet-queue-list" data-testid="fleet-queue-list">
+            @foreach (var item in items)
+            {
+                <li @key="item.Id"
+                    class="fleet-queue-item"
+                    draggable="@(item.Status == "queued" ? "true" : "false")"
+                    data-testid="fleet-queue-item-@item.TaskId"
+                    @ondragstart="() => dragTaskId = item.TaskId"
+                    @ondragover:preventDefault="true"
+                    @ondrop="() => DropOn(item.TaskId)">
+                    <div class="fleet-queue-row">
+                        <span class="pos">#@item.Position</span>
+                        <button type="button" class="title" data-testid="fleet-queue-open-@item.TaskId"
+                                @onclick="() => OnOpenTask.InvokeAsync(item.TaskId)">
+                            @(item.TaskName ?? $"Card {item.TaskId}")
+                        </button>
+                    </div>
+                    <div class="chips">
+                        <span class="chip">@item.Status</span>
+                        <span class="chip">@item.Stage</span>
+                        <span class="chip">@item.Role</span>
+                        @if (!string.IsNullOrWhiteSpace(item.TargetMachineId))
+                        {
+                            <span class="chip">@item.TargetMachineId</span>
+                        }
+                        @if (!string.IsNullOrWhiteSpace(item.TargetEngine))
+                        {
+                            <span class="chip">@item.TargetEngine</span>
+                        }
+                        @if (!string.IsNullOrWhiteSpace(item.TargetLaneId))
+                        {
+                            <span class="chip">@item.TargetLaneId</span>
+                        }
+                        @if (item.Status == "dispatched" && !string.IsNullOrWhiteSpace(item.DispatchedLaneId))
+                        {
+                            <span class="chip">@item.DispatchedMachineId · @item.DispatchedLaneId</span>
+                        }
+                    </div>
+                    @if (item.Status == "queued")
+                    {
+                        <div class="fleet-queue-actions">
+                            <button type="button" data-testid="fleet-queue-up-@item.TaskId" @onclick="() => Move(item.TaskId, -1)">Up</button>
+                            <button type="button" data-testid="fleet-queue-down-@item.TaskId" @onclick="() => Move(item.TaskId, 1)">Down</button>
+                            <button type="button" data-testid="fleet-queue-remove-@item.TaskId" @onclick="() => Remove(item.TaskId)">Remove</button>
+                        </div>
+                    }
+                </li>
+            }
+        </ol>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public int ProjectId { get; set; }
+    [Parameter] public EventCallback<int> OnOpenTask { get; set; }
+    [Parameter] public EventCallback OnChanged { get; set; }
+
+    private IReadOnlyList<FleetWorkQueueItemView> items = [];
+    private int queuedCount;
+    private int dispatchedCount;
+    private int idleCount;
+    private int maxInReview = 20;
+    private int inReviewCount;
+    private bool buildCapped;
+    private int? dragTaskId;
+    private string? error;
+    private int loadedProjectId;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (ProjectId <= 0) return;
+        await ReloadAsync();
+        loadedProjectId = ProjectId;
+    }
+
+    public async Task ReloadAsync()
+    {
+        try
+        {
+            var view = await Queue.GetAsync(ProjectId);
+            items = view.Items;
+            queuedCount = view.QueuedCount;
+            dispatchedCount = view.DispatchedCount;
+            idleCount = IdleHint ?? 0;
+            maxInReview = view.MaxInReview;
+            inReviewCount = view.InReviewCount;
+            buildCapped = view.BuildCapped;
+            error = null;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+        }
+    }
+
+    [Parameter] public int? IdleHint { get; set; }
+
+    private async Task Move(int taskId, int delta)
+    {
+        var queued = items.Where(i => i.Status == "queued").Select(i => i.TaskId).ToList();
+        var index = queued.IndexOf(taskId);
+        var next = index + delta;
+        if (index < 0 || next < 0 || next >= queued.Count) return;
+        (queued[index], queued[next]) = (queued[next], queued[index]);
+        await SaveOrder(queued);
+    }
+
+    private async Task DropOn(int taskId)
+    {
+        if (dragTaskId is not int from || from == taskId) return;
+        var queued = items.Where(i => i.Status == "queued").Select(i => i.TaskId).ToList();
+        queued.Remove(from);
+        var index = queued.IndexOf(taskId);
+        if (index < 0) queued.Add(from);
+        else queued.Insert(index, from);
+        dragTaskId = null;
+        await SaveOrder(queued);
+    }
+
+    private async Task SaveOrder(List<int> queued)
+    {
+        try
+        {
+            await Queue.ReorderAsync(ProjectId, queued, "Fleet UI");
+            await ReloadAsync();
+            await OnChanged.InvokeAsync();
+        }
+        catch (Exception ex) { error = ex.Message; }
+    }
+
+    private async Task Remove(int taskId)
+    {
+        try
+        {
+            await Queue.RemoveAsync(ProjectId, taskId, "Fleet UI");
+            await ReloadAsync();
+            await OnChanged.InvokeAsync();
+        }
+        catch (Exception ex) { error = ex.Message; }
+    }
+}

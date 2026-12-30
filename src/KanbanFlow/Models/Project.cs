@@ -73,6 +73,15 @@ public class Project
     /// through <see cref="Services.CardTypeCatalog.Resolve"/>.
     /// </summary>
     public string? CardTypes { get; set; }
+    /// <summary>
+    /// When true (the default), Fleet bots may claim only cards the owner queued or explicitly assigned.
+    /// </summary>
+    public bool FleetQueueOnly { get; set; } = true;
+    /// <summary>
+    /// Review-backlog cap. When the project's Review card count is at or above this
+    /// value, <c>POST /api/fleet/next</c> withholds build-stage queue items.
+    /// </summary>
+    public int FleetMaxInReview { get; set; } = 20;
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 

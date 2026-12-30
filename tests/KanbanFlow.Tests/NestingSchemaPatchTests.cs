@@ -103,6 +103,7 @@ public sealed class NestingSchemaPatchTests
         SchemaPatcher.EnsureCalendarScheduleSchema(legacy);
         SchemaPatcher.EnsureReadinessSchema(legacy);
         SchemaPatcher.EnsureCardTypeColumns(legacy);
+        FleetWorkQueueSchema.EnsureSchema(legacy);
         SchemaPatcher.EnsureNestingSchema(legacy);
         SchemaPatcher.EnsureProjectSyncColumns(legacy);
         OrganizationSchema.EnsureSchema(legacy);
@@ -110,6 +111,7 @@ public sealed class NestingSchemaPatchTests
         SchemaPatcher.EnsureCalendarScheduleSchema(legacy);
         SchemaPatcher.EnsureReadinessSchema(legacy);
         SchemaPatcher.EnsureCardTypeColumns(legacy);
+        FleetWorkQueueSchema.EnsureSchema(legacy);
 
         await using var fresh = await OpenFreshAsync();
         foreach (var table in PatchedTables)
@@ -129,6 +131,7 @@ public sealed class NestingSchemaPatchTests
         SchemaPatcher.EnsureCalendarScheduleSchema(legacy);
         SchemaPatcher.EnsureReadinessSchema(legacy);
         SchemaPatcher.EnsureCardTypeColumns(legacy);
+        FleetWorkQueueSchema.EnsureSchema(legacy);
 
         Assert.Equal(rowsBefore, await DumpAsync(legacy, LegacyRowQueries));
 
@@ -189,6 +192,7 @@ public sealed class NestingSchemaPatchTests
         SchemaPatcher.EnsureCalendarScheduleSchema(fresh);
         SchemaPatcher.EnsureReadinessSchema(fresh);
         SchemaPatcher.EnsureCardTypeColumns(fresh);
+        FleetWorkQueueSchema.EnsureSchema(fresh);
         SchemaPatcher.EnsureNestingSchema(fresh);
         SchemaPatcher.EnsureProjectSyncColumns(fresh);
         OrganizationSchema.EnsureSchema(fresh);
@@ -196,6 +200,7 @@ public sealed class NestingSchemaPatchTests
         SchemaPatcher.EnsureCalendarScheduleSchema(fresh);
         SchemaPatcher.EnsureReadinessSchema(fresh);
         SchemaPatcher.EnsureCardTypeColumns(fresh);
+        FleetWorkQueueSchema.EnsureSchema(fresh);
 
         Assert.Equal(schemaBefore, await DumpAsync(fresh, ["SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name"]));
         Assert.Equal(rowsBefore, await DumpAsync(fresh, PatchedTables.Select(table => $"SELECT * FROM {table} ORDER BY Id").ToArray()));
