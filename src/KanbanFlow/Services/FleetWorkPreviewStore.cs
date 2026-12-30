@@ -14,7 +14,8 @@ public sealed record FleetWorkPreviewWrite(
     string? DiffSummary,
     string? ContentType,
     byte[]? ImageBytes,
-    DateTimeOffset? CapturedAt);
+    DateTimeOffset? CapturedAt,
+    bool TaskIdProvided = false);
 
 public sealed record FleetWorkPreviewView(
     int Id, string MachineId, string LaneId, int? TaskId, string Kind,
@@ -32,9 +33,14 @@ public sealed class FleetWorkPreviewStore(
         "image/png", "image/webp", "image/jpeg", "image/jpg"
     };
 
+    public const string InvalidTaskIdMessage =
+        "taskId must be a positive integer. Send null (or an empty form field) to clear the card, or omit it to keep the stored card.";
+
     public async Task<FleetWorkPreviewView> UpsertAsync(FleetWorkPreviewWrite write, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(write);
+        if (write.TaskId is <= 0)
+            throw new ValidationException(InvalidTaskIdMessage);
         var machineId = FleetAssignmentStore.NormalizeMachineId(write.MachineId ?? "");
         var laneId = FleetCoordination.NormalizeLaneId(write.LaneId);
         var kind = NormalizeKind(write.Kind);
@@ -62,7 +68,7 @@ public sealed class FleetWorkPreviewStore(
 
         var captured = (write.CapturedAt ?? clock.GetUtcNow()).UtcDateTime;
         var now = clock.GetUtcNow().UtcDateTime;
-        int? taskId = write.TaskId is > 0 ? write.TaskId : null;
+        var taskId = write.TaskId;
 
         return await SqliteConcurrency.ExecuteWithRetryAsync(async () =>
         {
@@ -78,7 +84,9 @@ public sealed class FleetWorkPreviewStore(
                 db.FleetWorkPreviews.Add(row);
             }
 
-            row.TaskId = taskId ?? row.TaskId;
+            // A caller that sends taskId (even null) replaces the stored card, so a lane with no card
+            // stops showing the card of the lane that used this slot before. Callers that omit taskId keep it.
+            row.TaskId = (taskId is not null || write.TaskIdProvided) ? taskId : row.TaskId;
             row.Kind = kind;
             row.SummaryText = summary;
             row.TerminalTail = terminal;
