@@ -38,10 +38,11 @@ public sealed class FleetBoardComposerTests
         Assert.Equal(FleetBoardColumn.Building, FleetBoardComposer.MapColumn(
             Task(2, "Building card", WorkStatus.Todo, "Dell · Codex · De-codex-1"),
             Lease(2, "pc:Dell", "De-codex-1", "Codex"), [], null, Now, null));
-        Assert.Equal(FleetBoardColumn.Checking, ColumnOf(model, 3));
+        Assert.Equal(FleetBoardColumn.Building, ColumnOf(model, 3));
         Assert.Equal(FleetBoardColumn.NeedsYou, ColumnOf(model, 4));
         Assert.Equal(FleetBoardColumn.Done, ColumnOf(model, 5));
         Assert.Equal(FleetBoardColumn.Checking, ColumnOf(model, 6));
+        Assert.Equal(2, model.WorkingCount);
         Assert.Equal("Needs you", model.Columns.Single(c => c.Column == FleetBoardColumn.NeedsYou).Title);
     }
 
@@ -199,7 +200,7 @@ public sealed class FleetBoardComposerTests
         Assert.Equal("diff --git", FleetBoardComposer.PreviewFallback(diffOnly, 9, "Quiet card").FallbackText);
         var textOnly = preview with { TerminalTail = null, DiffSummary = null, Kind = "text" };
         Assert.Equal("summary", FleetBoardComposer.PreviewFallback(textOnly, 9, "Quiet card").FallbackText);
-        Assert.Equal("Working on #9", FleetBoardComposer.PreviewFallback(null, 9, "Quiet card").FallbackText);
+        Assert.Equal("Working · card #9", FleetBoardComposer.PreviewFallback(null, 9, "Quiet card").FallbackText);
         var pictured = preview with { HasImage = true };
         Assert.Contains("%3A", FleetBoardComposer.PreviewFallback(pictured, 9, "Quiet card").ImageSrc);
     }

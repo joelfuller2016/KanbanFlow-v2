@@ -27,8 +27,15 @@
         <input class="search" type="search" placeholder="Search tiles" aria-label="Search tiles"
                data-testid="fleet-search" @bind="search" @bind:event="oninput" />
         <div class="summary" data-testid="fleet-status-counts">
-            <span data-testid="fleet-count-working"><strong>@(model?.WorkingCount ?? 0)</strong> working</span>
-            <span data-testid="fleet-count-needs"><strong>@(model?.NeedsYouCount ?? 0)</strong> need you</span>
+            @if (model is null)
+            {
+                <span class="skeleton-line" data-testid="fleet-count-loading">Loading counts</span>
+            }
+            else
+            {
+                <span data-testid="fleet-count-working"><strong>@model.WorkingCount</strong> working</span>
+                <span data-testid="fleet-count-needs"><strong>@model.NeedsYouCount</strong> need you</span>
+            }
             <span class="avatar" title="Joel" aria-label="Joel">J</span>
         </div>
         <button type="button" class="primary" data-testid="fleet-assign-work" @onclick="() => OpenAssign(null)">Assign work</button>
@@ -45,6 +52,12 @@
                     <button type="button" data-testid="fleet-compact-toggle" @onclick="OpenCompact">PC table</button>
                     <button type="button" data-testid="fleet-rack-toggle" @onclick="OpenRack">Fleet rack</button>
                     <button type="button" @onclick="OnRefresh">Refresh</button>
+                    @if (model?.StaleReservationCount > 0)
+                    {
+                        <button type="button" data-testid="fleet-stale-reservations" @onclick="ShowStaleReservations">
+                            Stale reservations (@model.StaleReservationCount)
+                        </button>
+                    }
                 </div>
             }
         </div>
@@ -104,7 +117,12 @@
             }
             <h2>Working here</h2>
             <div data-testid="fleet-working-here">
-                @if (model is null || model.WorkingHere.Count == 0)
+                @if (model is null)
+                {
+                    <div class="skeleton-tile" data-testid="fleet-sidebar-skeleton"></div>
+                    <div class="skeleton-tile"></div>
+                }
+                else if (model.WorkingHere.Count == 0)
                 {
                     <p class="empty">No bots running.</p>
                 }
@@ -122,7 +140,21 @@
         </aside>
 
         <div class="main">
-            @if (!orgView)
+            @if (model is null)
+            {
+                <div class="columns" data-testid="fleet-board-skeleton">
+                    @foreach (var title in new[] { "Ready", "Building", "Checking", "Needs you", "Done" })
+                    {
+                        <section class="column">
+                            <header><span>@title</span><b class="skeleton-line"></b></header>
+                            <div class="skeleton-tile"></div>
+                            <div class="skeleton-tile"></div>
+                            <div class="skeleton-tile"></div>
+                        </section>
+                    }
+                </div>
+            }
+            else if (!orgView)
             {
                 <div class="columns" data-testid="fleet-board-columns">
                     @foreach (var column in VisibleColumns())
@@ -131,7 +163,7 @@
                                  data-testid="fleet-column-@ColumnId(column.Column)" @key="column.Column">
                             <header>
                                 <span>@column.Title</span>
-                                <b>@(column.Column == FleetBoardColumn.Ready ? column.Tiles.Count : column.Tiles.Count + column.HiddenCount)</b>
+                                <b>@column.TotalCount</b>
                             </header>
                             @foreach (var tile in DisplayedTiles(column).Concat(LeavingIn(column.Column)))
                             {
@@ -139,10 +171,10 @@
                                     <button type="button"
                                             class="tile @(leaving.Contains(tile.Key) ? "leaving" : null) @(tile.Column == FleetBoardColumn.Building ? "building" : null)"
                                             data-flip-id="@tile.Key"
-                                            data-testid="fleet-tile-@tile.TaskId"
+                                            data-testid="@(tile.TaskId is int tileId ? $"fleet-tile-{tileId}" : $"fleet-tile-{tile.Key}")"
                                             @onclick="() => OpenTile(tile)">
                                         <span class="title">
-                                            <span class="id">#@tile.TaskId</span>
+                                            <span class="id">@(tile.TaskId is int shownId ? $"#{shownId}" : "Bot")</span>
                                             <span class="name">@tile.Title</span>
                                         </span>
                                         <span class="status">@tile.StatusLine</span>
@@ -159,7 +191,7 @@
                                             <span class="age">@Elapsed(tile.StartedAt)</span>
                                             @if (tile.PullRequest is { } pull)
                                             {
-                                                <span class="pr">@pull.Label <span class="dot @(pull.Checks ?? "pending")"></span></span>
+                                                <span class="pr">@(pull.State == "unknown" ? "PR status unavailable" : pull.Label) <span class="dot @(pull.State == "unknown" ? "pending" : pull.Checks ?? "pending")"></span></span>
                                             }
                                         </span>
                                     </button>
@@ -192,7 +224,11 @@
                     <div class="tree">
                         @foreach (var pc in model.Org.Computers)
                         {
-                            <div class="pc-col" @key="pc.Key">
+                            var idle = pc.Bots.Where(b => !b.Active).ToArray();
+                            var active = pc.Bots.Where(b => b.Active).ToArray();
+                            var showIdle = expandedIdle.Contains(pc.Key);
+                            <div class="pc-col @(pc.Online ? null : "offline")" @key="pc.Key">
+                                <div class="connector" aria-hidden="true"></div>
                                 <article class="pc @(pc.Online ? null : "offline")" data-testid="fleet-org-pc-@pc.Key" data-online="@(pc.Online ? "true" : "false")">
                                     <div class="name">@pc.Name</div>
                                     <div class="status">@(pc.Online ? "Online" : "Offline") · @pc.Working of @pc.Slots working</div>
@@ -205,30 +241,49 @@
                                         </div>
                                     }
                                 </article>
-                                @if (!pc.Collapsed)
+                                @if (pc.Online)
                                 {
                                     <div class="connector" aria-hidden="true"></div>
                                     <div class="bots">
-                                        @foreach (var bot in pc.Bots)
+                                        @foreach (var bot in active.Concat(showIdle ? idle : []))
                                         {
-                                            var work = bot.TaskId is int id ? VisibleTiles().FirstOrDefault(t => t.TaskId == id) : null;
+                                            var work = bot.TaskId is int id
+                                                ? model.Columns.SelectMany(c => c.Tiles).FirstOrDefault(t => t.TaskId == id)
+                                                : null;
                                             <div @key="bot.Key">
                                                 <article class="bot @(bot.Active ? null : "idle")" data-flip-id="@bot.Key" data-testid="fleet-org-bot-@bot.Key" data-active="@(bot.Active ? "true" : "false")">
                                                     <div class="meta">
                                                         <span class="engine @bot.EngineColor"></span>
                                                         <strong>@bot.LaneId</strong>
                                                     </div>
-                                                    <div class="status">@bot.StatusLine</div>
+                                                    <div class="status">@(bot.Active ? bot.StatusLine : "Idle")</div>
                                                     <div class="preview">@PreviewMarkup(bot.Preview, bot.Key)</div>
                                                 </article>
+                                                <div class="connector" aria-hidden="true"></div>
                                                 @if (work != null)
                                                 {
-                                                    <div class="connector" aria-hidden="true"></div>
                                                     <button type="button" class="work" data-flip-id="@work.Key" data-testid="fleet-org-work-@work.TaskId" @onclick="() => OpenTile(work)">
                                                         <span class="id">#@work.TaskId</span> @work.Title
+                                                        <span class="status">@work.StatusLine</span>
                                                     </button>
                                                 }
+                                                else if (bot.Active)
+                                                {
+                                                    <div class="work" data-testid="fleet-org-work-unknown-@bot.Key">Working · card unknown</div>
+                                                }
+                                                else
+                                                {
+                                                    <div class="work idle" data-testid="fleet-org-idle-@bot.Key">Idle</div>
+                                                }
                                             </div>
+                                        }
+                                        @if (idle.Length > 0)
+                                        {
+                                            <button type="button" class="idle-pill" data-testid="fleet-org-idle-@pc.Key"
+                                                    aria-expanded="@(showIdle ? "true" : "false")"
+                                                    @onclick="() => ToggleIdle(pc.Key)">
+                                                @(showIdle ? "Hide idle lanes" : $"{idle.Length} idle lane{(idle.Length == 1 ? "" : "s")}")
+                                            </button>
                                         }
                                     </div>
                                 }
@@ -237,21 +292,36 @@
                     </div>
                 </div>
             }
+
+            <footer class="strip" data-testid="fleet-live-strip">
+                <div class="live-row">
+                    @if (model is null)
+                    {
+                        <article class="live skeleton-tile" data-testid="fleet-live-skeleton"></article>
+                        <article class="live skeleton-tile"></article>
+                        <article class="live skeleton-tile"></article>
+                    }
+                    @foreach (var bot in model?.LiveStrip ?? [])
+                    {
+                        <article class="live" data-testid="fleet-live-@bot.Key" @key="bot.Key">
+                            <div class="preview">@PreviewMarkup(bot.Preview, "live-" + bot.Key)</div>
+                            <div class="caption">@bot.MachineName · @bot.LaneId<span>@bot.StatusLine · @Elapsed(bot.StartedAt)</span></div>
+                        </article>
+                    }
+                </div>
+                <div class="footer" data-testid="fleet-footer-counts">
+                    @if (model is null)
+                    {
+                        <span>Loading live work</span>
+                    }
+                    else
+                    {
+                        <span>@model.WorkingCount working · @model.NeedsYouCount need you</span>
+                    }
+                </div>
+            </footer>
         </div>
     </div>
-
-    <footer class="strip" data-testid="fleet-live-strip">
-        <div class="live-row">
-            @foreach (var bot in model?.LiveStrip ?? [])
-            {
-                <article class="live" data-testid="fleet-live-@bot.Key" @key="bot.Key">
-                    <div class="preview">@PreviewMarkup(bot.Preview, "live-" + bot.Key)</div>
-                    <div class="caption">@bot.MachineName · @bot.LaneId<span>@bot.StatusLine</span></div>
-                </article>
-            }
-        </div>
-        <div class="footer" data-testid="fleet-footer-counts">@(model?.WorkingCount ?? 0) working · @(model?.NeedsYouCount ?? 0) need you</div>
-    </footer>
 
     @if (assignOpen)
     {
@@ -324,6 +394,7 @@
     private Dictionary<int, List<FleetBoardLink>> links = [];
     private readonly Dictionary<string, string> shownImages = [];
     private readonly HashSet<FleetBoardColumn> expandedColumns = [];
+    private readonly HashSet<string> expandedIdle = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<int> expandedMemory = [];
     private bool memoryShowAll;
     private readonly HashSet<string> leaving = [];
@@ -344,6 +415,7 @@
                 await module.InvokeVoidAsync("play", boardRoot, 340);
             await module.InvokeVoidAsync("capture", boardRoot);
             captured = true;
+            await module.InvokeVoidAsync("bindPreviewFallbacks", boardRoot);
             await SwapLoadedImagesAsync();
         }
         catch (JSException) { }
@@ -362,8 +434,10 @@
             catch (Exception) { memory = []; }
             await LoadLinksAsync();
             var snapshot = Team?.Snapshot is { } current && current.ProjectId == Project.Id ? current : null;
+            if (snapshot is null)
+                return;
             var next = FleetBoardComposer.Build(new(
-                Project, Tasks, snapshot?.Machines ?? [], leases, previews,
+                Project, Tasks, snapshot.Machines, leases, previews,
                 links.ToDictionary(p => p.Key, p => (IReadOnlyList<FleetBoardLink>)p.Value),
                 memory, Readiness, DateTime.UtcNow));
             TrackLeaving(next);
@@ -541,6 +615,19 @@
 
     private void ExpandColumn(FleetBoardColumn column) => expandedColumns.Add(column);
 
+    private void ShowStaleReservations()
+    {
+        moreOpen = false;
+        orgView = false;
+        expandedColumns.Add(FleetBoardColumn.Ready);
+    }
+
+    private void ToggleIdle(string pcKey)
+    {
+        if (!expandedIdle.Add(pcKey))
+            expandedIdle.Remove(pcKey);
+    }
+
     private void ToggleMemory(int noteId)
     {
         if (!expandedMemory.Add(noteId))
@@ -621,31 +708,35 @@
     {
         FleetBoardComposer.ClearShownPreviewIfNoImage(shownImages, key, preview.ImageSrc);
         var src = shownImages.GetValueOrDefault(key) ?? preview.ImageSrc;
+        var fallback = string.IsNullOrWhiteSpace(preview.FallbackText) ? "No live preview yet" : preview.FallbackText;
         if (!string.IsNullOrWhiteSpace(src))
         {
             builder.OpenElement(0, "img");
             builder.AddAttribute(1, "src", src);
             builder.AddAttribute(2, "alt", preview.SummaryText ?? "Live work preview");
             builder.AddAttribute(3, "data-preview-next", preview.ImageSrc);
+            builder.AddAttribute(4, "data-preview-fallback", fallback);
             builder.CloseElement();
-            return;
         }
         if (preview.Kind == "terminal" && !string.IsNullOrWhiteSpace(preview.TerminalTail))
         {
-            builder.OpenElement(4, "pre");
-            builder.AddContent(5, TrimPreview(preview.TerminalTail));
+            builder.OpenElement(5, "pre");
+            builder.AddAttribute(6, "hidden", !string.IsNullOrWhiteSpace(src));
+            builder.AddContent(7, TrimPreview(preview.TerminalTail));
             builder.CloseElement();
             return;
         }
         if (preview.Kind == "diff" && !string.IsNullOrWhiteSpace(preview.DiffSummary))
         {
-            builder.OpenElement(6, "pre");
-            builder.AddContent(7, TrimPreview(preview.DiffSummary));
+            builder.OpenElement(8, "pre");
+            builder.AddAttribute(9, "hidden", !string.IsNullOrWhiteSpace(src));
+            builder.AddContent(10, TrimPreview(preview.DiffSummary));
             builder.CloseElement();
             return;
         }
-        builder.OpenElement(8, "p");
-        builder.AddContent(9, preview.FallbackText);
+        builder.OpenElement(11, "p");
+        builder.AddAttribute(12, "hidden", !string.IsNullOrWhiteSpace(src));
+        builder.AddContent(13, fallback);
         builder.CloseElement();
     };
 
@@ -700,7 +791,8 @@
         var span = DateTime.UtcNow - DateTime.SpecifyKind(at, DateTimeKind.Utc);
         if (span.TotalMinutes < 1) return $"{Math.Max(0, (int)span.TotalSeconds)}s";
         if (span.TotalHours < 1) return $"{(int)span.TotalMinutes}m";
-        return $"{(int)span.TotalHours}h {span.Minutes}m";
+        if (span.TotalDays < 1) return $"{(int)span.TotalHours}h {span.Minutes}m";
+        return span.Hours == 0 ? $"{(int)span.TotalDays}d" : $"{(int)span.TotalDays}d {span.Hours}h";
     }
 
     private void OpenGuided() => Navigate("guided");
