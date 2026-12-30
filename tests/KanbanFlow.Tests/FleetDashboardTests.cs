@@ -470,6 +470,56 @@ public sealed class FleetDashboardTests
     }
 
     [Fact]
+    public async Task BoardDrawsOneRowPerStoredLaneReport()
+    {
+        using var factory = new SqliteFileTestFactory();
+        await using (var db = factory.CreateDbContext())
+        {
+            db.Add(new Feature
+            {
+                Id = 1, Name = "Ops", Project = new Project { Id = 10, Name = "BrewTopia" },
+                Tasks = [new TaskItem { Id = 3449, Name = "Shared card" }]
+            });
+            FleetWorkPreview Lane(string slot, string lane, string engine, int pull, int? card) => new()
+            {
+                MachineId = "pc:T00FJLE", LaneId = slot, TaskId = card, Kind = "terminal",
+                SummaryText = $"{lane} PR #{pull}", CapturedAt = DateTime.UtcNow,
+                TerminalTail = $"{lane} | {engine} | PR #{pull} | fix/x | {(card is int id ? $"card #{id}" : "no linked card")}"
+            };
+            db.FleetWorkPreviews.AddRange(
+                Lane("codex-5", "nightfix7439d", "claude", 7439, 3449),
+                Lane("codex-7", "nightrev7443d", "codex", 7443, 3449),
+                Lane("claude-1", "nightfix7473c", "claude", 7473, null));
+            await db.SaveChangesAsync();
+        }
+
+        var project = new Project { Id = 10, Name = "BrewTopia", Features = [new() { Id = 1, ProjectId = 10, Name = "Ops" }] };
+        var snapshot = TeamSnapshot.Empty(10) with
+        {
+            Machines =
+            [
+                new("T00FJLE", true) { SampleAt = DateTimeOffset.UtcNow, FromHeartbeat = true, ClaudeRuns = 2, CodexRuns = 1 },
+                new("Acer", false) { FromHeartbeat = true }
+            ]
+        };
+        var cards = new[] { new TaskItem { Id = 3449, Name = "Shared card", Status = WorkStatus.InProgress, FeatureId = 1 } };
+        var doc = new HtmlParser().ParseDocument(
+            await RenderAsync<FleetDashboard>(project, cards, snapshot, layout: null, factory));
+
+        string Row(string slot) => doc.QuerySelector($"[data-testid='fleet-lane-row-pc:T00FJLE/{slot}']")!.TextContent;
+        Assert.Contains("nightfix7439d", Row("codex-5"));
+        Assert.Contains("Claude", Row("codex-5"));
+        Assert.Contains("PR #7439", Row("codex-5"));
+        Assert.Contains("#3449", Row("codex-5"));
+        Assert.Contains("shared card", Row("codex-5"));
+        Assert.Contains("Codex", Row("codex-7"));
+        Assert.Contains("shared card", Row("codex-7"));
+        Assert.Contains("No card", Row("claude-1"));
+        Assert.DoesNotContain("shared card", Row("claude-1"));
+        Assert.Contains("Acer (offline)", doc.QuerySelector("[data-testid='fleet-lanes-idle']")!.TextContent);
+    }
+
+    [Fact]
     public async Task SidebarMemoryKeepsFullNotesAndOffersShowAll()
     {
         using var factory = new SqliteFileTestFactory();

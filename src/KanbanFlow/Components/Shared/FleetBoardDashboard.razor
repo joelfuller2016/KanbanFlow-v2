@@ -145,7 +145,82 @@
             </div>
         </aside>
 
-        <div class="main">
+        <div class="main @(ShowLanes ? "with-lanes" : null)">
+            @if (ShowLanes)
+            {
+                <section class="lanes" data-testid="fleet-lanes" aria-label="Running lanes" tabindex="0">
+                    @foreach (var pc in model!.LanePcs.Where(p => p.Rows.Count > 0))
+                    {
+                        <article class="lane-pc" data-testid="fleet-lanes-pc-@pc.Key" @key="pc.Key">
+                            <header>
+                                <strong>@pc.Name</strong>
+                                <span>@(pc.Online ? "Online" : "Offline") · @pc.Rows.Count lane@(pc.Rows.Count == 1 ? "" : "s")</span>
+                                @if (pc.UnmatchedProcesses > 0)
+                                {
+                                    <span data-testid="fleet-lanes-unmatched-@pc.Key">@pc.UnmatchedProcesses other agent process@(pc.UnmatchedProcesses == 1 ? "" : "es")</span>
+                                }
+                            </header>
+                            <table>
+                                <thead>
+                                    <tr>
+                                        <th scope="col">Status</th><th scope="col">Lane</th><th scope="col">Engine</th>
+                                        <th scope="col">Card stage</th><th scope="col">PR</th><th scope="col">Card</th>
+                                        <th scope="col">Running</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @foreach (var row in pc.Rows)
+                                    {
+                                        <tr data-testid="fleet-lane-row-@row.Key" @key="row.Key">
+                                            <td><span class="dot @LightClass(row.Light)" aria-hidden="true"></span> @row.Status</td>
+                                            <th scope="row" title="@($"Slot {row.SlotId}")">@row.LaneName</th>
+                                            <td><span class="chip"><span class="engine @row.EngineColor" aria-hidden="true"></span>@(row.Engine ?? "Unknown")</span></td>
+                                            <td>@(row.CardStage ?? "—")</td>
+                                            <td title="@row.Branch">
+                                                @if (row.PullNumber is not int pullNumber)
+                                                {
+                                                    <text>No PR</text>
+                                                }
+                                                else if (row.PullUrl is string pullUrl)
+                                                {
+                                                    <a href="@pullUrl" target="_blank" rel="noopener noreferrer">PR #@pullNumber</a>
+                                                }
+                                                else
+                                                {
+                                                    <text>PR #@pullNumber</text>
+                                                }
+                                            </td>
+                                            <td class="lane-card">
+                                                @if (row.TaskId is not int cardId)
+                                                {
+                                                    <span class="no-card">No card</span>
+                                                }
+                                                else if (row.TaskTitle is string cardTitle)
+                                                {
+                                                    <button type="button" title="@cardTitle" @onclick="() => OnOpenTask.InvokeAsync(cardId)">#@cardId · @cardTitle</button>
+                                                }
+                                                else
+                                                {
+                                                    <text>#@cardId · not on this board</text>
+                                                }
+                                                @if (row.SharedCard)
+                                                {
+                                                    <span class="shared-card">shared card</span>
+                                                }
+                                            </td>
+                                            <td>@(row.StartedAt is null ? "—" : Elapsed(row.StartedAt))</td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </article>
+                    }
+                    @if (model.LanePcs.Where(p => p.Rows.Count == 0).ToArray() is { Length: > 0 } quietPcs)
+                    {
+                        <p class="lanes-idle" data-testid="fleet-lanes-idle">No reported lanes: @string.Join(", ", quietPcs.Select(IdlePcLabel))</p>
+                    }
+                </section>
+            }
             @if (model is null)
             {
                 <div class="columns" data-testid="fleet-board-skeleton">
@@ -462,6 +537,20 @@
     private Dictionary<string, FleetBoardTile> previousTiles = [];
     private readonly CancellationTokenSource lifetime = new();
     private bool captured;
+
+    private bool ShowLanes => !orgView && model is { LanePcs.Count: > 0 };
+
+    private static string IdlePcLabel(FleetLanePc pc) =>
+        !pc.Online ? $"{pc.Name} (offline)"
+        : pc.UnmatchedProcesses > 0 ? $"{pc.Name} ({pc.UnmatchedProcesses} agent process{(pc.UnmatchedProcesses == 1 ? "" : "es")})"
+        : pc.Name;
+
+    private static string LightClass(FleetLaneLight light) => light switch
+    {
+        FleetLaneLight.Running => "pass",
+        FleetLaneLight.Late => "pending",
+        _ => "fail"
+    };
 
     protected override async Task OnParametersSetAsync() => await ReloadAsync();
 
