@@ -486,6 +486,76 @@ public sealed class FleetBoardProject10Tests
     }
 
     [Fact]
+    public void CurrentAssignmentBeatsAnOlderPreviewCard()
+    {
+        var older = Task(2101, "Previous lane card", WorkStatus.InProgress, "Dell · Claude · lane-a", Now.AddHours(-2));
+        var newer = Task(2102, "Current lane card", WorkStatus.InProgress, "Dell · Claude · lane-a", Now);
+        var machines = new TeamMachine[]
+        {
+            new("Dell", true)
+            {
+                SampleAt = new DateTimeOffset(Now), FromHeartbeat = true, Reachable = true,
+                Lanes = [new("lane-a", "working")]
+            }
+        };
+        var preview = new FleetWorkPreviewView(1, "pc:Dell", "lane-a", 2101, "terminal",
+            "old card preview", "old tail", null, null, false, Now.AddHours(-2), "pc:Dell/lane-a");
+        var model = FleetBoardComposer.Build(new(
+            Project(), [older, newer], machines, [], [preview],
+            new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), [], null, Now));
+
+        var bot = Assert.Single(model.LiveStrip, b => b.LaneId == "lane-a");
+        Assert.Equal(2102, bot.TaskId);
+        var tile = Assert.Single(Column(model, FleetBoardColumn.Building).Tiles, t => t.TaskId == 2102);
+        Assert.Equal(2102, tile.TaskId);
+        Assert.DoesNotContain(Column(model, FleetBoardColumn.Building).Tiles, t => t.TaskId == 2101);
+    }
+
+    [Fact]
+    public void SharedCardAcrossTwoPcsKeepsOneTileAndBothMachines()
+    {
+        var task = Task(2201, "Cross-PC card", WorkStatus.InProgress, "Dell · Claude · lane-a", Now);
+        var machines = new TeamMachine[]
+        {
+            new("Dell", true)
+            {
+                SampleAt = new DateTimeOffset(Now), FromHeartbeat = true, Reachable = true,
+                Lanes = [new("lane-a", "working")]
+            },
+            new("Acer", true)
+            {
+                SampleAt = new DateTimeOffset(Now), FromHeartbeat = true, Reachable = true,
+                Lanes = [new("lane-b", "working")]
+            }
+        };
+        var previews = new[]
+        {
+            new FleetWorkPreviewView(1, "pc:Dell", "lane-a", 2201, "terminal",
+                "dell preview", "dell tail", null, null, false, Now, "pc:Dell/lane-a"),
+            new FleetWorkPreviewView(2, "pc:Acer", "lane-b", 2201, "terminal",
+                "acer preview", "acer tail", null, null, false, Now, "pc:Acer/lane-b")
+        };
+        var model = FleetBoardComposer.Build(new(
+            Project(), [task], machines, [], previews,
+            new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), [], null, Now));
+
+        var tile = Assert.Single(model.Columns.SelectMany(c => c.Tiles), t => t.TaskId == 2201);
+        Assert.Equal(FleetBoardColumn.Building, tile.Column);
+        Assert.Contains(tile.Chips!, c => c.Label == "lane-a");
+        Assert.Contains(tile.Chips!, c => c.Label == "lane-b");
+        Assert.Contains(tile.MachineIds!, id => id.Contains("Dell", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(tile.MachineIds!, id => id.Contains("Acer", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains("Dell", tile.MachineName, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Acer", tile.MachineName, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Dell", tile.StatusLine, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Acer", tile.StatusLine, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(Column(model, FleetBoardColumn.Building).Tiles, t => t.TaskId is null);
+        Assert.Equal(2201, Assert.Single(model.LiveStrip, b => b.LaneId == "lane-b").TaskId);
+        Assert.Equal(tile, FleetBoardComposer.TileForBot(model.Columns.SelectMany(c => c.Tiles),
+            Assert.Single(model.LiveStrip, b => b.LaneId == "lane-b")));
+    }
+
+    [Fact]
     public void EveryColumnCapsTheFirstScreenAndKeepsTheRealHeaderCount()
     {
         var tasks = Enumerable.Range(1, 20)
