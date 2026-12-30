@@ -157,6 +157,7 @@ public sealed class TaskSortOrderSqliteCompatibilityTests
             AssignedRole TEXT NULL,
             RequiredCapabilities TEXT NULL,
             PreferredCli TEXT NULL,
+            RepositoryOverride TEXT NULL,
             CreatedAt TEXT NOT NULL,
             UpdatedAt TEXT NOT NULL,
             CompletedAt TEXT NULL

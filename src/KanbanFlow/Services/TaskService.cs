@@ -79,6 +79,7 @@ public sealed partial class TaskService(
         task.AssignedRole,
         task.RequiredCapabilities,
         task.PreferredCli,
+        task.RepositoryOverride,
         task.CompletedAt
     };
 
@@ -383,6 +384,10 @@ public sealed partial class TaskService(
         var overriddenCriteria = await GateDoneTransitionAsync(db, taskId, oldStatus, newStatus, overrideReason, ct);
         var (startReadiness, wasStartOverridden) = await GateStartTransitionAsync(
             db, task, task.Feature.ProjectId, oldStatus, newStatus, overrideReason, ct);
+        if (newStatus == WorkStatus.Review)
+            await FleetHandoffPipelineGates.EnsureReviewMoveAllowedAsync(db, taskId, ct);
+        if (newStatus == WorkStatus.Done && oldStatus != WorkStatus.Done)
+            await FleetHandoffPipelineGates.EnsureDoneAllowedAsync(db, taskId, ct);
 
         var before = TaskActivitySnapshot(task);
 
@@ -414,6 +419,8 @@ public sealed partial class TaskService(
         if (wasStartOverridden)
             AddStartOverrideRecords(db, task, task.Feature.ProjectId, actor, overrideReason!, startReadiness!);
 
+        if (newStatus == WorkStatus.Done && oldStatus != WorkStatus.Done)
+            await FleetHandoffPipelineGates.EmitCleanupIfDoneAsync(db, taskId, ct);
         await db.SaveChangesWithAuditAsync(actor, ct);
         return task;
     }
@@ -501,6 +508,10 @@ public sealed partial class TaskService(
             await GateDoneTransitionAsync(db, taskId, oldStatus, newStatus, overrideReason: null, ct);
             (startReadiness, wasStartOverridden) = await GateStartTransitionAsync(
                 db, task, projectId, oldStatus, newStatus, overrideReason, ct);
+            if (newStatus == WorkStatus.Review)
+                await FleetHandoffPipelineGates.EnsureReviewMoveAllowedAsync(db, taskId, ct);
+            if (newStatus == WorkStatus.Done && oldStatus != WorkStatus.Done)
+                await FleetHandoffPipelineGates.EnsureDoneAllowedAsync(db, taskId, ct);
         }
 
         var before = TaskActivitySnapshot(task);
@@ -538,6 +549,8 @@ public sealed partial class TaskService(
                 AddStartOverrideRecords(db, task, projectId, actor, overrideReason!, startReadiness!);
         }
 
+        if (statusChanged && newStatus == WorkStatus.Done && oldStatus != WorkStatus.Done)
+            await FleetHandoffPipelineGates.EmitCleanupIfDoneAsync(db, taskId, ct);
         await db.SaveChangesWithAuditAsync(actor, ct);
         await tx.CommitAsync(ct);
         return task;
@@ -573,6 +586,8 @@ public sealed partial class TaskService(
         // Definition-of-Done gate. The toggle carries no reason, so it refuses rather than
         // overriding; un-toggling (Done → Todo) is unaffected because the gate is Done-only.
         await GateDoneTransitionAsync(db, taskId, oldStatus, newStatus, overrideReason: null, ct);
+        if (newStatus == WorkStatus.Done && oldStatus != WorkStatus.Done)
+            await FleetHandoffPipelineGates.EnsureDoneAllowedAsync(db, taskId, ct);
 
         var before = TaskActivitySnapshot(task);
 
@@ -600,6 +615,8 @@ public sealed partial class TaskService(
             "TaskStatusChanged", before, TaskActivitySnapshot(task),
             $"Task '{task.Name}' status changed from {oldStatus} to {newStatus}");
 
+        if (newStatus == WorkStatus.Done && oldStatus != WorkStatus.Done)
+            await FleetHandoffPipelineGates.EmitCleanupIfDoneAsync(db, taskId, ct);
         await db.SaveChangesWithAuditAsync(actor, ct);
         await tx.CommitAsync(ct);
         return task;
@@ -1842,6 +1859,10 @@ public sealed partial class TaskService(
             await GateDoneTransitionAsync(db, taskId, oldStatus, newStatus, overrideReason: null, ct);
             (startReadiness, wasStartOverridden) = await GateStartTransitionAsync(
                 db, task, task.Feature.ProjectId, oldStatus, newStatus, dto.OverrideReason, ct);
+            if (newStatus == WorkStatus.Review)
+                await FleetHandoffPipelineGates.EnsureReviewMoveAllowedAsync(db, taskId, ct);
+            if (newStatus == WorkStatus.Done && oldStatus != WorkStatus.Done)
+                await FleetHandoffPipelineGates.EnsureDoneAllowedAsync(db, taskId, ct);
 
             task.Status = newStatus;
             // Mirror ChangeStatusAsync's CompletedAt invariant unless caller supplied an explicit CompletedAt for Done.
@@ -1968,6 +1989,40 @@ public sealed partial class TaskService(
                 $"Task '{task.Name}' updated: {string.Join(", ", nonStatusChanges)}");
         }
 
+        if (statusChanged && newStatus == WorkStatus.Done && oldStatus != WorkStatus.Done)
+            await FleetHandoffPipelineGates.EmitCleanupIfDoneAsync(db, taskId, ct);
+        await db.SaveChangesWithAuditAsync(actor, ct);
+        return task;
+    }
+
+    public async Task<TaskItem> SetRepositoryOverrideAsync(
+        int taskId, string? repository, string? actor, CancellationToken ct = default)
+    {
+        var normalized = string.IsNullOrWhiteSpace(repository) ? null : FleetRepoResolver.NormalizeOwnerName(repository);
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        var task = await db.Tasks.Include(t => t.Feature).FirstOrDefaultAsync(t => t.Id == taskId, ct)
+            ?? throw new TaskNotFoundException(taskId);
+        if (string.Equals(task.RepositoryOverride, normalized, StringComparison.Ordinal))
+            return task;
+
+        var now = clock?.Invoke() ?? DateTime.UtcNow;
+        var before = TaskActivitySnapshot(task);
+        task.RepositoryOverride = normalized;
+        task.UpdatedAt = now;
+        db.TaskComments.Add(new TaskComment
+        {
+            TaskItemId = task.Id,
+            Text = normalized is null
+                ? "Cleared the card repository override."
+                : $"Set the card repository override to {normalized}.",
+            Author = string.IsNullOrWhiteSpace(actor) ? "System" : actor.Trim(),
+            Type = CommentType.Note,
+            CreatedAt = now
+        });
+        AddActivityEvent(
+            db, task.Feature.ProjectId, "Task", task.Id, actor, "TaskUpdated",
+            before, TaskActivitySnapshot(task),
+            normalized is null ? "Cleared repository override" : $"Repository override {normalized}");
         await db.SaveChangesWithAuditAsync(actor, ct);
         return task;
     }

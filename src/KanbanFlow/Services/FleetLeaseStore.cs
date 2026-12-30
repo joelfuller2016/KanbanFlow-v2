@@ -10,6 +10,8 @@ public sealed class FleetLeaseStore(
     IServiceProvider? services = null)
 {
     private FleetWorkQueueStore? Queue => services?.GetService<FleetWorkQueueStore>();
+    private FleetHandoffPipelineService? Pipeline => services?.GetService<FleetHandoffPipelineService>();
+    private FleetCardEventStore? Events => services?.GetService<FleetCardEventStore>();
 
     public async Task<FleetTaskLeaseView?> GetAsync(int taskId, CancellationToken ct = default)
     {
@@ -54,6 +56,7 @@ public sealed class FleetLeaseStore(
         if (existing != null && existing.ExpiresAt > now && !SameHolder(existing, machineId, laneId))
             throw new FleetLeaseConflictException(ToView(existing, projectId));
 
+        var claimedNow = existing == null || existing.ExpiresAt <= now || !SameHolder(existing, machineId, laneId);
         if (existing == null)
         {
             existing = new FleetTaskLease { TaskId = taskId, MachineId = machineId, LaneId = laneId };
@@ -74,6 +77,9 @@ public sealed class FleetLeaseStore(
         existing.HeartbeatAt = now;
         existing.ExpiresAt = now.AddSeconds(ttl);
         await db.SaveChangesWithAuditAsync($"{machineId}/{laneId}", ct);
+        if (claimedNow && Events != null)
+            await Events.TryRecordAsync(taskId, FleetCardEventKinds.Claimed, $"{machineId}/{laneId}",
+                $"Claimed by {laneId} on {machineId}.", machineId, laneId, null, ct);
         return ToView(existing, projectId);
     }
 
@@ -132,9 +138,13 @@ public sealed class FleetLeaseStore(
         if (existing == null) return;
         if (!SameHolder(existing, machineId, laneId))
             throw new FleetLeaseConflictException(ToView(existing, projectId));
+        if (!write.Rollback && !write.Transfer && !write.Advance && Pipeline != null)
+            await Pipeline.EnsureReleaseAllowedAsync(taskId, ct);
         Archive(db, existing, clock.GetUtcNow().UtcDateTime, write.Transfer ? "transferred" : "released");
         db.FleetTaskLeases.Remove(existing);
         await db.SaveChangesWithAuditAsync($"{machineId}/{laneId}", ct);
+        if (!write.Transfer)
+            await ClearOutgoingClaimAsync(db, taskId, machineId, laneId, ct);
         if (Queue != null)
         {
             // Compensation after a failed claim is not a successful completion. Keep the
@@ -146,13 +156,22 @@ public sealed class FleetLeaseStore(
                 // The owner is moving this card to another lane. Keep the queue item
                 // dispatched; the replacement assign updates the lane and lease.
             }
+            else if (write.Advance)
+            {
+                await Queue.OnCardFinishedAsync(taskId, ct);
+            }
             else
             {
-                var task = await db.Tasks.AsNoTracking().FirstOrDefaultAsync(t => t.Id == taskId, ct);
-                if (task is { Status: WorkStatus.Done or WorkStatus.Review })
-                    await Queue.OnCardFinishedAsync(taskId, ct);
+                if (Pipeline != null && await Pipeline.IsPipelineCardAsync(taskId, ct))
+                    await Pipeline.OnReleasedAsync(taskId, ct);
                 else
-                    await Queue.OnLeaseReleasedAsync(taskId, ct);
+                {
+                    var task = await db.Tasks.AsNoTracking().FirstOrDefaultAsync(t => t.Id == taskId, ct);
+                    if (task is { Status: WorkStatus.Done or WorkStatus.Review })
+                        await Queue.OnCardFinishedAsync(taskId, ct);
+                    else
+                        await Queue.OnLeaseReleasedAsync(taskId, ct);
+                }
             }
         }
     }
@@ -198,6 +217,12 @@ public sealed class FleetLeaseStore(
             {
                 foreach (var lease in stillStale)
                     await Queue.OnLeaseExpiredAsync(lease.TaskId, ct);
+            }
+            if (Events != null)
+            {
+                foreach (var lease in stillStale)
+                    await Events.TryRecordAsync(lease.TaskId, FleetCardEventKinds.LeaseExpired, $"{lease.MachineId}/{lease.LaneId}",
+                        $"Lease expired for {lease.LaneId} on {lease.MachineId}.", lease.MachineId, lease.LaneId, null, ct);
             }
         }
         catch (DbUpdateConcurrencyException)
@@ -248,6 +273,24 @@ public sealed class FleetLeaseStore(
             card);
         if (!eligibility.Eligible)
             throw new ValidationException(string.Join(" ", eligibility.Reasons));
+    }
+
+    private static async Task ClearOutgoingClaimAsync(
+        AppDbContext db, int taskId, string machineId, string laneId, CancellationToken ct)
+    {
+        var task = await db.Tasks.FirstOrDefaultAsync(t => t.Id == taskId, ct);
+        if (task is null || string.IsNullOrWhiteSpace(task.ClaimedBy)) return;
+        if (!IsOutgoingHolder(task.ClaimedBy, machineId, laneId)) return;
+        task.ClaimedBy = null;
+        task.ClaimedAt = null;
+        task.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesWithAuditAsync($"{machineId}/{laneId}", ct);
+    }
+
+    private static bool IsOutgoingHolder(string claimedBy, string machineId, string laneId)
+    {
+        if (claimedBy.EndsWith(" · " + laneId, StringComparison.OrdinalIgnoreCase)) return true;
+        return string.Equals(claimedBy, $"{machineId}/{laneId}", StringComparison.OrdinalIgnoreCase);
     }
 
     private static void Archive(AppDbContext db, FleetTaskLease lease, DateTime endedAt, string reason)

@@ -70,10 +70,20 @@
         · @(queueView?.QueuedCount ?? 0) queued
         · @(queueView?.DispatchedCount ?? 0) dispatched
         · @IdleBotCount() idle bot@(IdleBotCount() == 1 ? "" : "s")
+        @if (!string.IsNullOrWhiteSpace(queueView?.DispatchReasonText))
+        {
+            <span data-testid="fleet-queue-reason-top">· @queueView.DispatchReasonText</span>
+        }
         @if (queueView?.BuildCapped == true)
         {
             <span data-testid="fleet-build-capped-top">
-                · Build paused: @queueView.InReviewCount in review (limit @queueView.MaxInReview). Bots pick up review/QA first.
+                · Bots pick up review/QA first.
+            </span>
+        }
+        @foreach (var low in machines.Where(m => m.DiskLow))
+        {
+            <span class="disk-low" data-testid="fleet-disk-low-banner-@low.Key" role="status">
+                · Disk low on @low.Name@(low.DiskGb is double free ? $" ({free:0.#} GB free)" : "")
             </span>
         }
     </div>
@@ -333,6 +343,10 @@
                                         <a class="setup-hint" data-testid="fleet-unknown-setup-@tile.Key"
                                            href="@SetupHref()">Runner isn't reporting its card. See setup</a>
                                     }
+                                    @if (tile.TaskId is int packetTaskId)
+                                    {
+                                        <FleetHandoffPacketView TaskId="packetTaskId" Compact="true" />
+                                    }
                                     @if (tile.CanReassign && tile.TaskId is int taskId && !leaving.Contains(tile.Key))
                                     {
                                         <div class="quick">
@@ -377,6 +391,12 @@
                                 <article class="pc @(pc.Online ? null : "offline")" data-testid="fleet-org-pc-@pc.Key" data-online="@(pc.Online ? "true" : "false")">
                                     <div class="name">@pc.Name</div>
                                     <div class="status">@(pc.Online ? "Online" : "Offline") · @pc.Working of @pc.Slots working</div>
+                                    @if (pc.DiskLow)
+                                    {
+                                        <div class="disk-low" data-testid="fleet-disk-low-@pc.Key" role="status">
+                                            Disk low@(pc.FreeDiskGiB is double free ? $" · {free:0.#} GB free" : "")
+                                        </div>
+                                    }
                                     <div class="bars">
                                         <div class="bar @(pc.ActivityMuted ? "muted" : null)" title="Working lanes" data-testid="fleet-org-activity-@pc.Key" data-muted="@(pc.ActivityMuted ? "true" : "false")">
                                             <span style="width:@Pct(pc.ActivityMuted ? 0 : pc.ActivityPercent)"></span>

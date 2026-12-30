@@ -1,0 +1,81 @@
+@inject FleetCardEventStore Events
+
+<section class="task-detail-disclosure mt-2" data-testid="fleet-card-timeline-section" aria-labelledby="fleet-card-timeline-heading">
+    <button type="button" class="task-detail-disclosure-trigger" data-testid="fleet-card-timeline-toggle"
+            aria-expanded="@(expanded ? "true" : "false")" @onclick="() => expanded = !expanded">
+        <span id="fleet-card-timeline-heading" class="task-detail-disclosure-title">Fleet activity</span>
+    </button>
+    @if (expanded)
+    {
+        <div class="task-detail-disclosure-body" data-testid="fleet-card-timeline-body">
+            @if (error is not null)
+            {
+                <p class="text-danger small" role="alert">@error</p>
+            }
+            else if (rows.Count == 0)
+            {
+                <p class="text-muted small">No Fleet milestones yet.</p>
+            }
+            else
+            {
+                <ol class="small" data-testid="fleet-card-timeline">
+                    @foreach (var row in VisibleRows())
+                    {
+                        <li data-testid="fleet-card-timeline-@row.Kind">
+                            <strong>@row.Kind</strong> · @row.Actor · @row.CreatedAt.ToString("u")
+                            <div>@row.Message</div>
+                        </li>
+                    }
+                </ol>
+                @if (HiddenCommitCount() > 0 && !showAllCommits)
+                {
+                    <button type="button" class="btn btn-sm btn-link p-0" data-testid="fleet-card-timeline-more-commits"
+                            @onclick="() => showAllCommits = true">Show @HiddenCommitCount() more commits</button>
+                }
+            }
+        </div>
+    }
+</section>
+
+@code {
+    [Parameter] public int TaskId { get; set; }
+    [Parameter] public int RefreshKey { get; set; }
+    private bool expanded = true;
+    private bool showAllCommits;
+    private string? error;
+    private IReadOnlyList<FleetCardEventView> rows = [];
+
+    protected override async Task OnParametersSetAsync()
+    {
+        error = null;
+        try
+        {
+            var board = await Events.GetBoardAsync(TaskId);
+            rows = board.Events;
+        }
+        catch (Exception ex)
+        {
+            rows = [];
+            error = ex.Message;
+        }
+    }
+
+    private IEnumerable<FleetCardEventView> VisibleRows()
+    {
+        if (showAllCommits) return rows;
+        var commits = 0;
+        var visible = new List<FleetCardEventView>();
+        foreach (var row in rows)
+        {
+            if (row.Kind == FleetCardEventKinds.Commit)
+            {
+                commits++;
+                if (commits > 3) continue;
+            }
+            visible.Add(row);
+        }
+        return visible;
+    }
+
+    private int HiddenCommitCount() => Math.Max(0, rows.Count(r => r.Kind == FleetCardEventKinds.Commit) - 3);
+}

@@ -6,10 +6,14 @@
         <span data-testid="fleet-queue-counts">
             @queuedCount queued · @dispatchedCount dispatched · @idleCount idle bot@(idleCount == 1 ? "" : "s")
         </span>
+        @if (!string.IsNullOrWhiteSpace(dispatchReasonText))
+        {
+            <span data-testid="fleet-queue-reason">@dispatchReasonText</span>
+        }
         @if (buildCapped)
         {
             <span data-testid="fleet-build-capped">
-                Build paused: @inReviewCount in review (limit @maxInReview). Bots pick up review/QA first.
+                Bots pick up review/QA first.
             </span>
         }
     </div>
@@ -88,6 +92,7 @@
     private int maxInReview = 20;
     private int inReviewCount;
     private bool buildCapped;
+    private string? dispatchReasonText;
     private int? dragTaskId;
     private string? error;
     private int loadedProjectId;
@@ -111,6 +116,7 @@
             maxInReview = view.MaxInReview;
             inReviewCount = view.InReviewCount;
             buildCapped = view.BuildCapped;
+            dispatchReasonText = view.DispatchReasonText;
             error = null;
         }
         catch (Exception ex)

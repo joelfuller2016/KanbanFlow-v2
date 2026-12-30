@@ -104,6 +104,7 @@ public sealed class FleetWorkQueueTests
             machineId = "pc:Dell", laneId = "De-codex-1", engine = "codex"
         });
         Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        Assert.Equal("queue-empty", response.Headers.GetValues("X-Fleet-Queue-Reason").Single());
     }
 
     [Fact]
@@ -224,6 +225,8 @@ public sealed class FleetWorkQueueTests
         Assert.Equal(HttpStatusCode.OK, (await client.PutAsJsonAsync(
             $"/api/projects/{projectId}/fleet-queue/settings", new { maxInReview = 1 })).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync(
+            $"/api/projects/{projectId}/fleet-queue", new { taskId = reviewId, stage = "review", role = "reviewer" })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync(
             $"/api/projects/{projectId}/fleet-queue", new { taskId = buildId })).StatusCode);
 
         var capped = await client.PostAsJsonAsync("/api/fleet/next", new
@@ -236,7 +239,9 @@ public sealed class FleetWorkQueueTests
         var view = await client.GetFromJsonAsync<JsonElement>($"/api/projects/{projectId}/fleet-queue");
         Assert.True(view.GetProperty("buildCapped").GetBoolean());
         Assert.Equal(1, view.GetProperty("inReviewCount").GetInt32());
-        Assert.Equal("queued", view.GetProperty("items")[0].GetProperty("status").GetString());
+        Assert.Contains(view.GetProperty("items").EnumerateArray(), i => i.GetProperty("taskId").GetInt32() == buildId
+            && i.GetProperty("status").GetString() == "queued");
+        Assert.Equal("Build capped: 1 in review / cap 1", view.GetProperty("dispatchReasonText").GetString());
     }
 
     [Fact]
@@ -259,6 +264,10 @@ public sealed class FleetWorkQueueTests
         Assert.False(next.Headers.Contains("X-Fleet-Queue-Reason"));
         using var doc = JsonDocument.Parse(await next.Content.ReadAsStringAsync());
         Assert.Equal(buildId, doc.RootElement.GetProperty("taskId").GetInt32());
+        Assert.Equal("First", doc.RootElement.GetProperty("title").GetString());
+        Assert.Equal("build", doc.RootElement.GetProperty("stage").GetString());
+        Assert.Equal("dev", doc.RootElement.GetProperty("role").GetString());
+        Assert.Equal("master", doc.RootElement.GetProperty("defaultBranch").GetString());
     }
 
     [Fact]
@@ -282,6 +291,8 @@ public sealed class FleetWorkQueueTests
         using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
         Assert.Equal(HttpStatusCode.OK, (await client.PutAsJsonAsync(
             $"/api/projects/{projectId}/fleet-queue/settings", new { maxInReview = 1 })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync(
+            $"/api/projects/{projectId}/fleet-queue", new { taskId = reviewId, stage = "review", role = "reviewer" })).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync(
             $"/api/projects/{projectId}/fleet-queue", new { taskId = buildId })).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync(
@@ -447,6 +458,7 @@ public sealed class FleetWorkQueueTests
             machineId = "pc:Dell", laneId = "De-codex-1", engine = "codex"
         });
         Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        Assert.Equal(HttpStatusCode.Created, (await client.PostAsJsonAsync($"/api/fleet/cards/{taskId}/handoff", PacketBody(taskId))).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync("/api/fleet/assign", new
         {
             taskId,
@@ -457,11 +469,9 @@ public sealed class FleetWorkQueueTests
             mode = "release"
         })).StatusCode);
 
-        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync(
-            $"/api/projects/{projectId}/fleet-queue", new { taskId })).StatusCode);
         var second = await client.PostAsJsonAsync("/api/fleet/next", new
         {
-            machineId = "pc:Dell", laneId = "De-codex-1", engine = "codex"
+            machineId = "pc:Dell", laneId = "De-codex-1", engine = "codex", role = "reviewer"
         });
         Assert.Equal(HttpStatusCode.OK, second.StatusCode);
         using var secondDoc = JsonDocument.Parse(await second.Content.ReadAsStringAsync());
@@ -650,11 +660,214 @@ public sealed class FleetWorkQueueTests
         Assert.Equal("review", reviewItem.GetProperty("stage").GetString());
     }
 
+    [Fact]
+    public async Task Next204ExplainsWhyNothingMatched()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (projectId, firstId, secondId) = await SeedProjectAsync(factory, "Reasons", 2);
+        await using var app = await StartAsync(factory);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync(
+            $"/api/projects/{projectId}/fleet-queue", new { taskId = firstId })).StatusCode);
+
+        var unassigned = await client.PostAsJsonAsync("/api/fleet/next", new
+        {
+            machineId = "pc:Dell", laneId = "De-codex-1", engine = "codex", projectId
+        });
+        Assert.Equal(HttpStatusCode.NoContent, unassigned.StatusCode);
+        Assert.Equal("machine-not-assigned", unassigned.Headers.GetValues("X-Fleet-Queue-Reason").Single());
+
+        var view = await client.GetFromJsonAsync<JsonElement>($"/api/projects/{projectId}/fleet-queue");
+        Assert.Equal("machine-not-assigned", view.GetProperty("dispatchReason").GetString());
+        Assert.Equal("No PC assigned to this project", view.GetProperty("dispatchReasonText").GetString());
+
+        await SeedMachineAsync(factory, projectId, "pc:Dell", 2);
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync(
+            $"/api/projects/{projectId}/fleet-queue",
+            new { taskId = secondId, target = new { engine = "claude" } })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.DeleteAsync(
+            $"/api/projects/{projectId}/fleet-queue/{firstId}")).StatusCode);
+
+        var engineMiss = await client.PostAsJsonAsync("/api/fleet/next", new
+        {
+            machineId = "pc:Dell", laneId = "De-codex-1", engine = "codex"
+        });
+        Assert.Equal(HttpStatusCode.NoContent, engineMiss.StatusCode);
+        Assert.Equal("engine-mismatch", engineMiss.Headers.GetValues("X-Fleet-Queue-Reason").Single());
+
+        Assert.Equal(HttpStatusCode.OK, (await client.DeleteAsync(
+            $"/api/projects/{projectId}/fleet-queue/{secondId}")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync(
+            $"/api/projects/{projectId}/fleet-queue",
+            new { taskId = firstId, role = "qa", stage = "qa" })).StatusCode);
+
+        var roleMiss = await client.PostAsJsonAsync("/api/fleet/next", new
+        {
+            machineId = "pc:Dell", laneId = "De-codex-1", engine = "codex"
+        });
+        Assert.Equal(HttpStatusCode.NoContent, roleMiss.StatusCode);
+        Assert.Equal("role-mismatch", roleMiss.Headers.GetValues("X-Fleet-Queue-Reason").Single());
+    }
+
+    [Fact]
+    public async Task BoardReviewCardsDoNotCountTowardTheBuildCap()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (projectId, buildId, _) = await SeedProjectAsync(factory, "Board review", 1);
+        await SeedMachineAsync(factory, projectId, "pc:Dell", 1);
+        await using (var db = factory.CreateDbContext())
+        {
+            var featureId = await db.Tasks.Where(t => t.Id == buildId).Select(t => t.FeatureId).SingleAsync();
+            db.Tasks.Add(new TaskItem { Name = "Historic review", Status = WorkStatus.Review, FeatureId = featureId });
+            await db.SaveChangesAsync();
+        }
+
+        await using var app = await StartAsync(factory);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        Assert.Equal(HttpStatusCode.OK, (await client.PutAsJsonAsync(
+            $"/api/projects/{projectId}/fleet-queue/settings", new { maxInReview = 1 })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync(
+            $"/api/projects/{projectId}/fleet-queue", new { taskId = buildId })).StatusCode);
+
+        var view = await client.GetFromJsonAsync<JsonElement>($"/api/projects/{projectId}/fleet-queue");
+        Assert.False(view.GetProperty("buildCapped").GetBoolean());
+        Assert.Equal(0, view.GetProperty("inReviewCount").GetInt32());
+
+        var next = await client.PostAsJsonAsync("/api/fleet/next", new
+        {
+            machineId = "pc:Dell", laneId = "De-codex-1", engine = "codex"
+        });
+        Assert.Equal(HttpStatusCode.OK, next.StatusCode);
+    }
+
+    [Fact]
+    public async Task QueueAcceptsAgyAndGsdTargetEngines()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (projectId, firstId, secondId) = await SeedProjectAsync(factory, "Engines", 2);
+        await SeedMachineAsync(factory, projectId, "pc:Dell", 2);
+        await using var app = await StartAsync(factory);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync(
+            $"/api/projects/{projectId}/fleet-queue",
+            new { taskId = firstId, target = new { engine = "agy" } })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync(
+            $"/api/projects/{projectId}/fleet-queue",
+            new { taskId = secondId, engine = "gsd" })).StatusCode);
+
+        var rejected = await client.PostAsJsonAsync(
+            $"/api/projects/{projectId}/fleet-queue",
+            new { taskId = firstId, target = new { engine = "gpt" } });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, rejected.StatusCode);
+
+        var agy = await client.PostAsJsonAsync("/api/fleet/next", new
+        {
+            machineId = "pc:Dell", laneId = "De-agy-1", engine = "agy"
+        });
+        Assert.Equal(HttpStatusCode.OK, agy.StatusCode);
+        using var agyDoc = JsonDocument.Parse(await agy.Content.ReadAsStringAsync());
+        Assert.Equal(firstId, agyDoc.RootElement.GetProperty("taskId").GetInt32());
+
+        var gsd = await client.PostAsJsonAsync("/api/fleet/next", new
+        {
+            machineId = "pc:Dell", laneId = "De-gsd-1", engine = "gsd"
+        });
+        Assert.Equal(HttpStatusCode.OK, gsd.StatusCode);
+        using var gsdDoc = JsonDocument.Parse(await gsd.Content.ReadAsStringAsync());
+        Assert.Equal(secondId, gsdDoc.RootElement.GetProperty("taskId").GetInt32());
+    }
+
+    [Fact]
+    public async Task NextReturnsResolvedRepositoryAndCardFields()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (projectId, firstId, secondId) = await SeedProjectAsync(factory, "Repos", 2);
+        await SeedMachineAsync(factory, projectId, "pc:Dell", 2);
+        await using (var db = factory.CreateDbContext())
+        {
+            var project = await db.Projects.SingleAsync(p => p.Id == projectId);
+            project.RepositoryName = "joelfuller2016/KanbanFlow-v2";
+            var firstCard = await db.Tasks.SingleAsync(t => t.Id == firstId);
+            firstCard.Description = "Work lives in repo:joelfuller2016/gsd-workflow for this card.";
+            await db.SaveChangesAsync();
+        }
+
+        await using var app = await StartAsync(factory);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        Assert.Equal(HttpStatusCode.OK, (await client.PutAsJsonAsync(
+            $"/api/projects/{projectId}/fleet-queue/settings",
+            new { defaultBranch = "main", repositoryName = "joelfuller2016/KanbanFlow-v2" })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.PutAsJsonAsync(
+            $"/api/tasks/{secondId}/repository",
+            new { repository = "joelfuller2016/other-repo", actor = "owner" })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync(
+            $"/api/projects/{projectId}/fleet-queue", new { taskIds = new[] { firstId, secondId } })).StatusCode);
+
+        var first = await client.PostAsJsonAsync("/api/fleet/next", new
+        {
+            machineId = "pc:Dell", laneId = "De-codex-1", engine = "codex"
+        });
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        using var firstDoc = JsonDocument.Parse(await first.Content.ReadAsStringAsync());
+        Assert.Equal(firstId, firstDoc.RootElement.GetProperty("taskId").GetInt32());
+        Assert.Equal("First", firstDoc.RootElement.GetProperty("title").GetString());
+        Assert.Equal("Work lives in repo:joelfuller2016/gsd-workflow for this card.",
+            firstDoc.RootElement.GetProperty("description").GetString());
+        Assert.Equal("Ship the card", firstDoc.RootElement.GetProperty("brief").GetProperty("goal").GetString());
+        Assert.Equal("build", firstDoc.RootElement.GetProperty("stage").GetString());
+        Assert.Equal("dev", firstDoc.RootElement.GetProperty("role").GetString());
+        Assert.Equal(JsonValueKind.Null, firstDoc.RootElement.GetProperty("handoffId").ValueKind);
+        Assert.Equal("joelfuller2016/gsd-workflow", firstDoc.RootElement.GetProperty("repository").GetString());
+        Assert.Equal("main", firstDoc.RootElement.GetProperty("defaultBranch").GetString());
+
+        var secondNext = await client.PostAsJsonAsync("/api/fleet/next", new
+        {
+            machineId = "pc:Dell", laneId = "De-codex-2", engine = "codex"
+        });
+        Assert.Equal(HttpStatusCode.OK, secondNext.StatusCode);
+        using var secondDoc = JsonDocument.Parse(await secondNext.Content.ReadAsStringAsync());
+        Assert.Equal("joelfuller2016/other-repo", secondDoc.RootElement.GetProperty("repository").GetString());
+        Assert.Equal("main", secondDoc.RootElement.GetProperty("defaultBranch").GetString());
+    }
+
+    [Fact]
+    public async Task NextFallsBackToProjectRepositoryUrlWhenDisplayNameIsShort()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (projectId, firstId, _) = await SeedProjectAsync(factory, "Url fallback", 1);
+        await SeedMachineAsync(factory, projectId, "pc:Dell", 1);
+        await using (var db = factory.CreateDbContext())
+        {
+            var project = await db.Projects.SingleAsync(p => p.Id == projectId);
+            project.RepositoryName = "service";
+            project.RepositoryUrl = "https://github.com/joelfuller2016/gsd-workflow";
+            var card = await db.Tasks.SingleAsync(t => t.Id == firstId);
+            card.Description = "Ship repo:joelfuller2016/lane-";
+            await db.SaveChangesAsync();
+        }
+
+        await using var app = await StartAsync(factory);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync(
+            $"/api/projects/{projectId}/fleet-queue", new { taskId = firstId })).StatusCode);
+
+        var next = await client.PostAsJsonAsync("/api/fleet/next", new
+        {
+            machineId = "pc:Dell", laneId = "De-codex-1", engine = "codex"
+        });
+        Assert.Equal(HttpStatusCode.OK, next.StatusCode);
+        using var doc = JsonDocument.Parse(await next.Content.ReadAsStringAsync());
+        Assert.Equal("joelfuller2016/lane-", doc.RootElement.GetProperty("repository").GetString());
+    }
+
     private static async Task<(int ProjectId, int FirstId, int SecondId)> SeedProjectAsync(
         SqliteFileTestFactory factory, string name, int cards)
     {
         await using var db = factory.CreateDbContext();
         FleetWorkQueueSchema.EnsureSchema(db);
+        FleetHandoffPipelineSchema.EnsureSchema(db);
         var project = new Project { Name = name, ReadinessPolicy = ReadinessPolicy.Off, FleetQueueOnly = true };
         var feature = new Feature { Name = "Work", Project = project };
         var first = new TaskItem { Name = "First", Status = WorkStatus.Todo, Feature = feature };
@@ -664,6 +877,20 @@ public sealed class FleetWorkQueueTests
         {
             second = new TaskItem { Name = "Second", Status = WorkStatus.Todo, Feature = feature };
             db.Tasks.Add(second);
+        }
+        await db.SaveChangesAsync();
+        db.FleetCardBriefs.Add(new FleetCardBrief
+        {
+            TaskId = first.Id, Goal = "Ship the card", FilesToTouch = "src/", TestPlan = "dotnet test",
+            DoneWhen = "Tests pass", UpdatedBy = "owner"
+        });
+        if (second != null)
+        {
+            db.FleetCardBriefs.Add(new FleetCardBrief
+            {
+                TaskId = second.Id, Goal = "Ship the card", FilesToTouch = "src/", TestPlan = "dotnet test",
+                DoneWhen = "Tests pass", UpdatedBy = "owner"
+            });
         }
         await db.SaveChangesAsync();
         return (project.Id, first.Id, second?.Id ?? first.Id);
@@ -693,6 +920,9 @@ public sealed class FleetWorkQueueTests
         builder.Services.AddScoped<FleetLeaseStore>();
         builder.Services.AddScoped<FleetWorkQueueStore>();
         builder.Services.AddScoped<FleetWorkQueueService>();
+        builder.Services.AddScoped<FleetHandoffStore>();
+        builder.Services.AddScoped<FleetCardEventStore>();
+        builder.Services.AddScoped<FleetHandoffPipelineService>();
         builder.Services.AddScoped<ITaskService, TaskService>();
         var attachments = Path.Combine(Path.GetTempPath(), $"kf-fleet-queue-{Guid.NewGuid():N}");
         Directory.CreateDirectory(attachments);
@@ -708,10 +938,28 @@ public sealed class FleetWorkQueueTests
             SchemaPatcher.EnsureFleetCoordinationTables(context);
             SchemaPatcher.EnsureFleetPhase3Schema(context);
             FleetWorkQueueSchema.EnsureSchema(context);
+            FleetHandoffPipelineSchema.EnsureSchema(context);
         }
         app.MapFleetEndpoints();
         app.MapFleetQueueEndpoints();
+        app.MapFleetHandoffEndpoints();
         await app.StartAsync();
         return app;
     }
+
+    private static object PacketBody(int taskId) => new
+    {
+        machineId = "pc:Dell",
+        agentName = "De-codex-1",
+        summary = $"Built card {taskId}",
+        branch = $"cursor/card-{taskId}",
+        prUrl = "https://github.com/joelfuller2016/KanbanFlow-v2/pull/718",
+        worktreePath = $"/tmp/wt-{taskId}",
+        testsRun = "dotnet test: passed",
+        whatsLeft = "Review",
+        risks = "None known",
+        howToVerify = "Open the PR and run the gate",
+        stage = "build",
+        packet = true
+    };
 }

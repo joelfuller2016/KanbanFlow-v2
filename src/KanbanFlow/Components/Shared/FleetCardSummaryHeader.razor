@@ -1,0 +1,64 @@
+@inject FleetCardEventStore Events
+
+@if (board is not null && (!string.IsNullOrWhiteSpace(board.Stage) || board.ChecklistCount > 0 || board.Events.Count > 0))
+{
+    <section class="fleet-card-summary border rounded p-2 mb-2" data-testid="fleet-card-summary">
+        <div class="small">
+            <strong data-testid="fleet-card-summary-stage">@(string.IsNullOrWhiteSpace(board.Stage) ? "Fleet" : board.Stage)</strong>
+            @if (!string.IsNullOrWhiteSpace(board.Status))
+            {
+                <span data-testid="fleet-card-summary-status"> · @board.Status</span>
+            }
+            <span data-testid="fleet-card-summary-completed"> · Completed: @board.CompletedCount of @board.ChecklistCount</span>
+        </div>
+        @if (!string.IsNullOrWhiteSpace(board.LastStatus))
+        {
+            <div class="small text-muted" data-testid="fleet-card-summary-last">
+                @board.LastStatus
+                @if (board.LastStatusAt is DateTime at)
+                {
+                    <span> · @at.ToString("u")</span>
+                }
+                @if (!string.IsNullOrWhiteSpace(board.LastStatusActor))
+                {
+                    <span> · @board.LastStatusActor</span>
+                }
+            </div>
+        }
+        <div class="small">
+            @if (!string.IsNullOrWhiteSpace(board.PrUrl))
+            {
+                <a href="@board.PrUrl" target="_blank" rel="noopener noreferrer" data-testid="fleet-card-summary-pr">PR</a>
+            }
+            @if (!string.IsNullOrWhiteSpace(board.PrUrl) && board.Events.Any(e => e.Kind == "packet"))
+            {
+                <span> · </span>
+            }
+            @if (board.Events.Any(e => e.Kind == "packet"))
+            {
+                <a href="#fleet-handoff-packet-@TaskId" data-testid="fleet-card-summary-packet">Handoff packet</a>
+            }
+        </div>
+        @if (board.Checklist.Count > 0)
+        {
+            <ul class="small mb-0 mt-1" data-testid="fleet-card-summary-checklist">
+                @foreach (var item in board.Checklist)
+                {
+                    <li>@(item.Done ? "☑" : "☐") @item.Text</li>
+                }
+            </ul>
+        }
+    </section>
+}
+
+@code {
+    [Parameter] public int TaskId { get; set; }
+    [Parameter] public int RefreshKey { get; set; }
+    private FleetCardBoardView? board;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        try { board = await Events.GetBoardAsync(TaskId); }
+        catch { board = null; }
+    }
+}

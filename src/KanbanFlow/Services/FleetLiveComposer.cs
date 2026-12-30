@@ -76,7 +76,10 @@ public sealed class FleetLiveComposer(
             }
 
             var machine = existing ?? new TeamMachine(beat.MachineName, true);
-            machines[key] = FleetHeartbeatStore.Overlay(machine, beat, slotBeats[beat.MachineName]);
+            machines[key] = FleetHeartbeatStore.Overlay(machine, beat, slotBeats[beat.MachineName]) with
+            {
+                DiskLow = beat.DiskLow || FleetHandoffPipelineService.IsDiskLow(beat.FreeDiskGiB)
+            };
         }
 
         foreach (var vm in azureSnap.Machines)

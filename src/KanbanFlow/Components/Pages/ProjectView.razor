@@ -11,6 +11,7 @@
 @inject IProjectSyncService ProjectSync
 @inject IConfiguration Configuration
 @inject FleetWorkQueueStore FleetQueue
+@inject FleetHandoffPipelineService FleetPipeline
 @implements IAsyncDisposable
 
 <PageTitle>@(project?.Name ?? "Project") - KanbanFlow</PageTitle>
@@ -964,6 +965,7 @@ else
                                 OnOpenSystemMapNode="OpenSystemMapAtNodeAsync"
                                 IsSelected="selectedCardIds.Contains(task.Id)"
                                 QueueBadge="@QueueBadgeFor(task.Id)"
+                                QueueBadgeTitle="@QueueBadgeTitleFor(task.Id)"
                                 OnSelectToggle="ToggleCardSelection"
                                 OnQueueForFleet="QueueOneCardForFleetAsync" />
                 </CardTemplate>
@@ -1031,6 +1033,17 @@ else
                     {
                         <span class="text-danger small" data-testid="board-queue-error">@queueActionError</span>
                     }
+                </div>
+            }
+            @if (briefPromptTaskId is int promptId)
+            {
+                <div class="board-fleet-brief-prompt border rounded p-2 mt-2" data-testid="board-fleet-brief-prompt">
+                    <strong>Brief required for card #@promptId</strong>
+                    <textarea class="form-control form-control-sm mt-1" rows="2" placeholder="Goal" data-testid="board-brief-goal" @bind="briefGoal"></textarea>
+                    <textarea class="form-control form-control-sm mt-1" rows="2" placeholder="Files to touch" data-testid="board-brief-files" @bind="briefFiles"></textarea>
+                    <textarea class="form-control form-control-sm mt-1" rows="2" placeholder="Test" data-testid="board-brief-test" @bind="briefTest"></textarea>
+                    <textarea class="form-control form-control-sm mt-1" rows="2" placeholder="Done when" data-testid="board-brief-done" @bind="briefDoneWhen"></textarea>
+                    <button type="button" class="btn btn-sm btn-primary mt-1" data-testid="board-brief-save-and-queue" @onclick="SaveBriefPromptAsync">Save brief and queue</button>
                 </div>
             }
             }
@@ -1240,10 +1253,14 @@ else
     private readonly HashSet<int> selectedCardIds = [];
     private int? lastSelectedCardId;
     private Dictionary<int, FleetWorkQueueItemView> fleetQueueByTask = [];
+    private Dictionary<int, string> fleetStatusByTask = [];
     private string queueTargetEngine = "";
     private string queueTargetMachine = "";
     private string queueTargetLane = "";
     private string? queueActionError;
+    private int? briefPromptTaskId;
+    private int[]? briefPromptTaskIds;
+    private string briefGoal = "", briefFiles = "", briefTest = "", briefDoneWhen = "";
 
     // ── Board filter (#112) ──
     //
@@ -2990,15 +3007,27 @@ else
         return $"Queued #{item.Position}";
     }
 
+    private string? QueueBadgeTitleFor(int taskId) =>
+        fleetStatusByTask.TryGetValue(taskId, out var status) ? status : QueueBadgeFor(taskId);
+
     private async Task LoadFleetQueueAsync()
     {
         if (project is null)
         {
             fleetQueueByTask = [];
+            fleetStatusByTask = [];
             return;
         }
         try { fleetQueueByTask = (await FleetQueue.ListActiveByTaskAsync(project.Id)).ToDictionary(p => p.Key, p => p.Value); }
         catch { fleetQueueByTask = []; }
+        try
+        {
+            var pipeline = await FleetPipeline.ListProjectPipelineAsync(project.Id);
+            fleetStatusByTask = pipeline.Cards
+                .Where(c => !string.IsNullOrWhiteSpace(c.LastStatus))
+                .ToDictionary(c => c.TaskId, c => c.LastStatus!);
+        }
+        catch { fleetStatusByTask = []; }
     }
 
     private void ToggleCardSelection((TaskItem Task, bool ShiftKey) args)
@@ -3053,6 +3082,17 @@ else
         if (project is null || taskIds.Count == 0) return;
         try
         {
+            foreach (var taskId in taskIds)
+            {
+                var bundle = await FleetPipeline.GetBriefBundleAsync(taskId);
+                if (bundle.Brief is null)
+                {
+                    briefPromptTaskId = taskId;
+                    briefPromptTaskIds = taskIds.ToArray();
+                    queueActionError = $"Card {taskId} needs a brief before it can be queued for build.";
+                    return;
+                }
+            }
             await FleetQueue.AddAsync(project.Id, new(
                 taskIds, null, "owner",
                 new(string.IsNullOrWhiteSpace(queueTargetMachine) ? null : queueTargetMachine,
@@ -3060,7 +3100,30 @@ else
                     string.IsNullOrWhiteSpace(queueTargetLane) ? null : queueTargetLane),
                 null, null, null));
             ClearCardSelection();
+            briefPromptTaskId = null;
             await LoadFleetQueueAsync();
+        }
+        catch (Exception ex)
+        {
+            queueActionError = ex.Message;
+            if (ex.Message.Contains("brief", StringComparison.OrdinalIgnoreCase) && taskIds.Count > 0)
+            {
+                briefPromptTaskId = taskIds[0];
+                briefPromptTaskIds = taskIds.ToArray();
+            }
+        }
+    }
+
+    private async Task SaveBriefPromptAsync()
+    {
+        if (briefPromptTaskId is not int taskId) return;
+        try
+        {
+            await FleetPipeline.SaveBriefAsync(taskId, new(briefGoal, briefFiles, briefTest, briefDoneWhen, "owner"));
+            briefGoal = briefFiles = briefTest = briefDoneWhen = "";
+            var remaining = briefPromptTaskIds ?? [];
+            briefPromptTaskId = null;
+            await QueueCardsForFleetAsync(remaining);
         }
         catch (Exception ex)
         {

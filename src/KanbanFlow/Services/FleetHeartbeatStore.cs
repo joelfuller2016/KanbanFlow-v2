@@ -17,7 +17,8 @@ public sealed record FleetHeartbeatRequest(
     string? Actor,
     bool? RateLimited,
     string? EngineStatus,
-    IReadOnlyList<string>? LogLines);
+    IReadOnlyList<string>? LogLines,
+    bool? DiskLow = null);
 
 public sealed class FleetHeartbeatStore(
     IDbContextFactory<AppDbContext> factory,
@@ -71,6 +72,7 @@ public sealed class FleetHeartbeatStore(
                 row.RateLimited = request.RateLimited == true
                     || string.Equals(engine, "rate-limited", StringComparison.OrdinalIgnoreCase);
                 row.EngineStatus = engine;
+                row.DiskLow = FleetHandoffPipelineService.IsDiskLow(disk, request.DiskLow);
                 row.ReceivedAt = now;
                 // The next lane on this PC overwrites the row, so what it says about this one is kept.
                 if (branch is not null)

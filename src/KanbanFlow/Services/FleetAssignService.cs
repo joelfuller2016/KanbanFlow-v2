@@ -33,6 +33,7 @@ public sealed class FleetAssignService(
     IServiceProvider? services = null)
 {
     private FleetWorkQueueStore? Queue => services?.GetService<FleetWorkQueueStore>();
+    private FleetHandoffPipelineService? Pipeline => services?.GetService<FleetHandoffPipelineService>();
     private static readonly SemaphoreSlim Gate = new(1, 1);
 
     public async Task<FleetAssignResult> ExecuteAsync(FleetAssignRequest request, CancellationToken ct = default)
@@ -206,6 +207,9 @@ public sealed class FleetAssignService(
     private async Task<FleetAssignResult> ReleaseAsync(
         TaskItem task, FleetAssignRequest request, string actor, CancellationToken ct)
     {
+        if (Pipeline != null)
+            await Pipeline.EnsureReleaseAllowedAsync(task.Id, ct);
+
         var existing = await leases.GetAsync(task.Id, ct);
         if (existing != null)
         {
@@ -223,8 +227,13 @@ public sealed class FleetAssignService(
         }
 
         var cleared = await tasks.AssignAsync(task.Id, null, actor, claim: false, startWork: false, ct);
-        if (Queue != null)
-            await Queue.OnLeaseReleasedAsync(task.Id, ct);
+        if (existing == null)
+        {
+            if (Pipeline != null && await Pipeline.IsPipelineCardAsync(task.Id, ct))
+                await Pipeline.OnReleasedAsync(task.Id, ct);
+            else if (Queue != null)
+                await Queue.OnLeaseReleasedAsync(task.Id, ct);
+        }
         return new(cleared.Id, null, existing?.MachineId, request.Engine, existing?.LaneId,
             cleared.Assignee, cleared.Status.ToString(), null);
     }

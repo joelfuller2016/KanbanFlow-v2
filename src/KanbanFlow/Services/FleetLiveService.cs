@@ -122,7 +122,10 @@ public sealed class FleetLiveService(
             }
 
             var machine = existing ?? new TeamMachine(beat.MachineName, true);
-            machines[key] = FleetHeartbeatStore.Overlay(machine, beat, slotBeats[beat.MachineName]);
+            machines[key] = FleetHeartbeatStore.Overlay(machine, beat, slotBeats[beat.MachineName]) with
+            {
+                DiskLow = beat.DiskLow || FleetHandoffPipelineService.IsDiskLow(beat.FreeDiskGiB)
+            };
         }
 
         return inventory with

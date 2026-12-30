@@ -933,6 +933,9 @@ public sealed class FleetDashboardTests
             .AddScoped<FleetAssignService>()
             .AddScoped<FleetWorkQueueStore>()
             .AddScoped<FleetWorkQueueService>()
+            .AddScoped<FleetHandoffStore>()
+            .AddScoped<FleetCardEventStore>()
+            .AddScoped<FleetHandoffPipelineService>()
             .AddScoped<FleetProjectMemoryStore>()
             .AddSingleton<IJSRuntime, NullJsRuntime>();
         if (github != null)

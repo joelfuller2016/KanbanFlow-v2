@@ -88,6 +88,7 @@
         var staleCriterionIdSet = readiness.PlanDrift.StaleCompletedCriterionIds.ToHashSet();
 
         <div class="offcanvas-body task-detail-body">
+            <FleetCardSummaryHeader TaskId="Task.Id" RefreshKey="fleetBoardRefreshToken" />
             @if (ancestorList.Count > 0)
             {
                 <nav class="task-detail-breadcrumbs" aria-label="Task hierarchy breadcrumbs" data-testid="task-detail-breadcrumbs">
@@ -1412,6 +1413,8 @@
                 <TaskMailSection TaskId="Task.Id" ProjectId="mailProjectId" />
             }
 
+            <FleetCardBriefPanel @key="Task.Id" TaskId="Task.Id" OnChanged="RefreshFleetBoard" />
+            <FleetCardTimeline TaskId="Task.Id" RefreshKey="fleetBoardRefreshToken" />
             <FleetCardActivityPanel TaskId="Task.Id" />
 
             @* ── D. Comments & History: collapsible disclosure panel + collapsible timeline items (#328) ── *@
@@ -1688,7 +1691,10 @@
     // Audit trail (#328). ActivityTimeline only re-queries ActivityEvents when TaskId or this
     // token changes, so mutations must announce themselves.
     private int activityRefreshToken;
+    private int fleetBoardRefreshToken;
     private DateTime? lastSeenTaskUpdatedAt;
+
+    private void RefreshFleetBoard() => fleetBoardRefreshToken++;
 
     protected override async Task OnParametersSetAsync()
     {

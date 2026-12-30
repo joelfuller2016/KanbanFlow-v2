@@ -74,6 +74,12 @@ public class AppDbContext : DbContext
     public DbSet<FleetWorkPreview> FleetWorkPreviews => Set<FleetWorkPreview>();
     public DbSet<FleetSlotEvent> FleetSlotEvents => Set<FleetSlotEvent>();
     public DbSet<FleetWorkQueueItem> FleetWorkQueueItems => Set<FleetWorkQueueItem>();
+    public DbSet<FleetCardBrief> FleetCardBriefs => Set<FleetCardBrief>();
+    public DbSet<FleetCardPipeline> FleetCardPipelines => Set<FleetCardPipeline>();
+    public DbSet<FleetCleanupItem> FleetCleanupItems => Set<FleetCleanupItem>();
+    public DbSet<FleetCardEvent> FleetCardEvents => Set<FleetCardEvent>();
+    public DbSet<FleetCardChecklistItem> FleetCardChecklistItems => Set<FleetCardChecklistItem>();
+    public DbSet<FleetLaneUpdateLimit> FleetLaneUpdateLimits => Set<FleetLaneUpdateLimit>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -98,6 +104,7 @@ public class AppDbContext : DbContext
             e.Property(p => p.ReadinessPolicy).HasDefaultValue(ReadinessPolicy.Off).ValueGeneratedNever();
             e.Property(p => p.FleetQueueOnly).HasDefaultValue(true).ValueGeneratedNever();
             e.Property(p => p.FleetMaxInReview).HasDefaultValue(20).ValueGeneratedNever();
+            e.Property(p => p.FleetDefaultBranch).HasMaxLength(200);
             // KF-44: deleting an organization leaves its projects in place, unassigned. The
             // OrganizationSchema patcher adds the same column, reference and index to older databases.
             e.HasOne(p => p.Organization).WithMany(o => o.Projects).HasForeignKey(p => p.OrganizationId).OnDelete(DeleteBehavior.SetNull);
@@ -128,6 +135,7 @@ public class AppDbContext : DbContext
             e.Property(t => t.CardType).HasMaxLength(Services.CardTypeCatalog.MaxNameLength);
             e.Property(t => t.AssignedRole).HasMaxLength(20);
             e.Property(t => t.PreferredCli).HasMaxLength(20);
+            e.Property(t => t.RepositoryOverride).HasMaxLength(200);
             e.HasMany(t => t.ChildTasks).WithOne(t => t.ParentTask).HasForeignKey(t => t.ParentTaskId).OnDelete(DeleteBehavior.Restrict);
             e.HasIndex(t => t.ParentTaskId);
             e.HasMany(t => t.Subtasks).WithOne(s => s.TaskItem).HasForeignKey(s => s.TaskItemId).OnDelete(DeleteBehavior.Cascade);
@@ -150,6 +158,7 @@ public class AppDbContext : DbContext
             e.Property(h => h.WorktreeBranch).HasMaxLength(200);
             e.Property(h => h.Actor).HasMaxLength(200);
             e.Property(h => h.EngineStatus).HasMaxLength(80);
+            e.Property(h => h.DiskLow).HasDefaultValue(false).ValueGeneratedNever();
         });
 
         modelBuilder.Entity<AcceptanceCriterion>(e =>
@@ -285,6 +294,12 @@ public class AppDbContext : DbContext
         modelBuilder.Entity<FleetTaskHandoff>(e =>
         {
             e.HasIndex(h => new { h.TaskId, h.CreatedAt, h.Id });
+            e.Property(h => h.WorktreePath).HasMaxLength(500);
+            e.Property(h => h.DriveNotesUrl).HasMaxLength(500);
+            e.Property(h => h.Stage).HasMaxLength(20);
+            e.Property(h => h.Outcome).HasMaxLength(40);
+            e.Property(h => h.Environment).HasMaxLength(40);
+            e.Property(h => h.Packet).HasDefaultValue(false).ValueGeneratedNever();
             e.HasOne<TaskItem>().WithMany().HasForeignKey(h => h.TaskId).OnDelete(DeleteBehavior.Cascade);
         });
 
@@ -347,6 +362,66 @@ public class AppDbContext : DbContext
             e.Property(i => i.Role).HasMaxLength(20).HasDefaultValue(FleetWorkQueueRoles.Dev);
             e.HasOne<Project>().WithMany().HasForeignKey(i => i.ProjectId).OnDelete(DeleteBehavior.Cascade);
             e.HasOne<TaskItem>().WithMany().HasForeignKey(i => i.TaskId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<FleetCardBrief>(e =>
+        {
+            e.ToTable("FleetCardBriefs");
+            e.HasKey(b => b.TaskId);
+            e.Property(b => b.UpdatedBy).HasMaxLength(200);
+            e.HasOne<TaskItem>().WithMany().HasForeignKey(b => b.TaskId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<FleetCardPipeline>(e =>
+        {
+            e.ToTable("FleetCardPipelines");
+            e.HasKey(p => p.TaskId);
+            e.Property(p => p.Stage).HasMaxLength(20);
+            e.Property(p => p.PreferredMachineId).HasMaxLength(80);
+            e.Property(p => p.WorktreePath).HasMaxLength(500);
+            e.Property(p => p.Branch).HasMaxLength(200);
+            e.Property(p => p.ReviewVerdict).HasMaxLength(20);
+            e.Property(p => p.Reviewer).HasMaxLength(200);
+            e.Property(p => p.QaEnvironment).HasMaxLength(40);
+            e.Property(p => p.DeployApprovedBy).HasMaxLength(200);
+            e.HasOne<TaskItem>().WithMany().HasForeignKey(p => p.TaskId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne<Project>().WithMany().HasForeignKey(p => p.ProjectId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<FleetCleanupItem>(e =>
+        {
+            e.ToTable("FleetCleanupItems");
+            e.HasIndex(c => new { c.MachineId, c.ConsumedAt, c.Id });
+            e.Property(c => c.MachineId).HasMaxLength(80);
+            e.Property(c => c.WorktreePath).HasMaxLength(500);
+            e.Property(c => c.Branch).HasMaxLength(200);
+            e.HasOne<TaskItem>().WithMany().HasForeignKey(c => c.TaskId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<FleetCardEvent>(e =>
+        {
+            e.ToTable("FleetCardEvents");
+            e.HasIndex(v => new { v.TaskId, v.CreatedAt, v.Id });
+            e.Property(v => v.Kind).HasMaxLength(40);
+            e.Property(v => v.Actor).HasMaxLength(200);
+            e.Property(v => v.MachineId).HasMaxLength(80);
+            e.Property(v => v.LaneId).HasMaxLength(64);
+            e.HasOne<TaskItem>().WithMany().HasForeignKey(v => v.TaskId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<FleetCardChecklistItem>(e =>
+        {
+            e.ToTable("FleetCardChecklistItems");
+            e.HasIndex(v => new { v.TaskId, v.Position, v.Id });
+            e.Property(v => v.DoneBy).HasMaxLength(200);
+            e.HasOne<TaskItem>().WithMany().HasForeignKey(v => v.TaskId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<FleetLaneUpdateLimit>(e =>
+        {
+            e.ToTable("FleetLaneUpdateLimits");
+            e.HasKey(v => v.LaneId);
+            e.Property(v => v.LaneId).HasMaxLength(64);
         });
     }
 }

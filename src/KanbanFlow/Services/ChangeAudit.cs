@@ -61,7 +61,7 @@ public static class ChangeAudit
                     }
                 }
 
-                var id = entry.Property("Id").CurrentValue;
+                var id = EntityId(entry);
                 // Established Task/Idea/etc. services retain their semantic event and comment
                 // contracts. Their event already describes this write; do not add a duplicate.
                 var entityKey = EntityKey(id!);
@@ -99,14 +99,15 @@ public static class ChangeAudit
                 var after = change.After;
                 if (change.State == EntityState.Added) after = Snapshot(change.Entry.CurrentValues);
                 var values = after ?? change.Before!;
-                var id = values["id"] is int intId ? intId : 0;
-                var entityKey = EntityKey(values["id"]!);
+                var rawId = values.GetValueOrDefault("id") ?? values.GetValueOrDefault("taskId") ?? 0;
+                var id = rawId is int intId ? intId : 0;
+                var entityKey = EntityKey(rawId);
                 var context = (change.State == EntityState.Added ? addedContexts : contexts)
                     .Resolve(change.Type, values, change.Before);
                 var action = change.State switch { EntityState.Added => "Created", EntityState.Deleted => "Deleted", _ => "Updated" };
                 var eventType = change.Type == "Task" && change.State == EntityState.Modified &&
                     change.Before!.Any(p => p.Key == "sortOrder" && !Equals(p.Value, after![p.Key])) ? "TaskReordered" : change.Type + action;
-                var label = values.GetValueOrDefault("name") ?? values.GetValueOrDefault("title") ?? values.GetValueOrDefault("text") ?? values["id"];
+                var label = values.GetValueOrDefault("name") ?? values.GetValueOrDefault("title") ?? values.GetValueOrDefault("text") ?? rawId;
                 var message = $"{change.Type} '{label}' {action.ToLowerInvariant()}";
                 var beforeJson = change.Before is null ? null : JsonSerializer.Serialize(change.Before, Json);
                 var afterJson = after is null ? null : JsonSerializer.Serialize(after, Json);
@@ -155,6 +156,8 @@ public static class ChangeAudit
             || entry.Entity is Models.Files.ProjectFile
             || entry.Entity is FleetProjectMemoryNote or FleetTaskHandoff or FleetTaskLease or FleetTaskLeaseHistory
             || entry.Entity is FleetWorkQueueItem
+            || entry.Entity is FleetCardBrief or FleetCardPipeline or FleetCleanupItem
+            || entry.Entity is FleetCardEvent or FleetCardChecklistItem
             || (entry.Entity is ExternalWorkItemLink && entry.State == EntityState.Deleted)
             || (entry.Entity is Idea && entry.State == EntityState.Modified && entry.Property("PromotedProjectId").IsModified)
             || (entry.State == EntityState.Deleted && entry.Metadata.ClrType.Namespace == "KanbanFlow.Models.Workflows")
@@ -198,6 +201,11 @@ public static class ChangeAudit
     private static string Key(string name) => JsonNamingPolicy.CamelCase.ConvertName(name);
     private static int? Int(Dictionary<string, object?> values, string key) => values.GetValueOrDefault(key) is int id && id > 0 ? id : null;
 
+    private static object EntityId(EntityEntry entry) =>
+        entry.Metadata.FindProperty("Id") is not null
+            ? entry.Property("Id").CurrentValue!
+            : entry.Property("TaskId").CurrentValue!;
+
     private static string EntityKey(object id) => id is Guid guid ? guid.ToString("D")
         : Convert.ToString(id, CultureInfo.InvariantCulture)!;
 
@@ -212,21 +220,25 @@ public static class ChangeAudit
         foreach (var group in entries.Where(e => e.State != EntityState.Added).GroupBy(e => e.Metadata))
         {
             var batch = group.ToArray();
-            var read = ReadBatchMethod.MakeGenericMethod(group.Key.ClrType, group.Key.FindProperty("Id")!.ClrType);
-            var values = await (Task<Dictionary<object, PropertyValues>>)read.Invoke(null, [db, batch, ct])!;
+            var keyName = KeyProperty(group.Key);
+            var read = ReadBatchMethod.MakeGenericMethod(group.Key.ClrType, group.Key.FindProperty(keyName)!.ClrType);
+            var values = await (Task<Dictionary<object, PropertyValues>>)read.Invoke(null, [db, batch, keyName, ct])!;
             foreach (var entry in batch)
-                if (values.TryGetValue(entry.Property("Id").CurrentValue!, out var snapshot)) result.Add(entry, snapshot);
+                if (values.TryGetValue(entry.Property(keyName).CurrentValue!, out var snapshot)) result.Add(entry, snapshot);
         }
         return result;
     }
 
     private static async Task<Dictionary<object, PropertyValues>> ReadBatchAsync<TEntity, TKey>(
-        AppDbContext db, EntityEntry[] entries, CancellationToken ct) where TEntity : class where TKey : notnull
+        AppDbContext db, EntityEntry[] entries, string keyName, CancellationToken ct) where TEntity : class where TKey : notnull
     {
-        var keys = entries.Select(e => (TKey)e.Property("Id").CurrentValue!).Distinct().ToArray();
-        var rows = await db.Set<TEntity>().AsNoTracking().Where(e => keys.Contains(EF.Property<TKey>(e, "Id"))).ToListAsync(ct);
-        return rows.Select(e => db.Entry(e).CurrentValues).ToDictionary(v => v["Id"]!, v => v);
+        var keys = entries.Select(e => (TKey)e.Property(keyName).CurrentValue!).Distinct().ToArray();
+        var rows = await db.Set<TEntity>().AsNoTracking().Where(e => keys.Contains(EF.Property<TKey>(e, keyName))).ToListAsync(ct);
+        return rows.Select(e => db.Entry(e).CurrentValues).ToDictionary(v => v[keyName]!, v => v);
     }
+
+    private static string KeyProperty(Microsoft.EntityFrameworkCore.Metadata.IEntityType type) =>
+        type.FindProperty("Id") is not null ? "Id" : "TaskId";
 
     private sealed class ContextLookup
     {
@@ -262,10 +274,10 @@ public static class ChangeAudit
         public AuditContext Resolve(string type, Dictionary<string, object?> values, Dictionary<string, object?>? before)
         {
             var taskId = type == "Task" ? Int(values, "id")
-                : type is nameof(ExternalWorkItemLink) or nameof(FleetTaskHandoff) or nameof(FleetTaskLease) or nameof(FleetTaskLeaseHistory) or nameof(FleetWorkQueueItem)
+                : type is nameof(ExternalWorkItemLink) or nameof(FleetTaskHandoff) or nameof(FleetTaskLease) or nameof(FleetTaskLeaseHistory) or nameof(FleetWorkQueueItem) or nameof(FleetCardBrief) or nameof(FleetCardPipeline) or nameof(FleetCleanupItem) or nameof(FleetCardEvent) or nameof(FleetCardChecklistItem)
                     ? Int(values, "taskId") : Int(values, "taskItemId");
             var previousTaskId = before is null ? null
-                : type is nameof(ExternalWorkItemLink) or nameof(FleetTaskHandoff) or nameof(FleetTaskLease) or nameof(FleetTaskLeaseHistory) or nameof(FleetWorkQueueItem)
+                : type is nameof(ExternalWorkItemLink) or nameof(FleetTaskHandoff) or nameof(FleetTaskLease) or nameof(FleetTaskLeaseHistory) or nameof(FleetWorkQueueItem) or nameof(FleetCardBrief) or nameof(FleetCardPipeline) or nameof(FleetCleanupItem) or nameof(FleetCardEvent) or nameof(FleetCardChecklistItem)
                     ? Int(before, "taskId") : Int(before, "taskItemId");
             var relatedTaskId = Int(values, "dependsOnTaskItemId") ?? (previousTaskId != taskId ? previousTaskId : null);
             taskId ??= previousTaskId;
