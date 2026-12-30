@@ -355,14 +355,11 @@
                                 <article class="pc @(pc.Online ? null : "offline")" data-testid="fleet-org-pc-@pc.Key" data-online="@(pc.Online ? "true" : "false")">
                                     <div class="name">@pc.Name</div>
                                     <div class="status">@(pc.Online ? "Online" : "Offline") · @pc.Working of @pc.Slots working</div>
-                                    @if (pc.Online)
-                                    {
-                                        <div class="bars">
-                                            <div class="bar" title="CPU"><span style="width:@Pct(pc.CpuPercent)"></span></div>
-                                            <div class="bar" title="RAM"><span style="width:@Pct(pc.RamUsedPercent)"></span></div>
-                                            <div class="bar" title="Disk"><span style="width:@Pct(pc.DiskUsedPercent)"></span></div>
+                                    <div class="bars">
+                                        <div class="bar @(pc.ActivityMuted ? "muted" : null)" title="Working lanes" data-testid="fleet-org-activity-@pc.Key" data-muted="@(pc.ActivityMuted ? "true" : "false")">
+                                            <span style="width:@Pct(pc.ActivityMuted ? 0 : pc.ActivityPercent)"></span>
                                         </div>
-                                    }
+                                    </div>
                                 </article>
                                 @if (pc.Online)
                                 {

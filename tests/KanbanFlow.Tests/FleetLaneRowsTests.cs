@@ -417,6 +417,37 @@ public sealed class FleetLaneRowsTests
         Assert.Equal(10, FleetLaneReportSet.SingleProjectMachines([("pc:T00FJLE", 10)])["t00fjle"]);
     }
 
+    [Fact]
+    public void ReportedEngineBeatsTheSlotNameOnACardThatNeedsAttention()
+    {
+        var card = Card(501);
+        card.WorkerBlocked = true;
+        var model = Build([Preview("claude-2", "F41", "codex", 716, 501)], [card],
+            leases: [Lease(501, "claude-2", "Codex")]);
+
+        var tile = Assert.Single(Tiles(model), t => t.TaskId == 501);
+        Assert.Equal("Codex", tile.Engine);
+        Assert.Equal("Codex", Assert.Single(model.LiveStrip).Engine);
+        Assert.Equal("Codex", Assert.Single(Rows(model)).Engine);
+    }
+
+    [Theory]
+    [InlineData(10, true)]
+    [InlineData(20, false)]
+    public void ACardNamedOnlyInPreviewTextPlacesThePreviewOnItsOwnProject(int owner, bool shown)
+    {
+        var preview = new FleetWorkPreviewView(1, "pc:T00FJLE", "codex-7", null, "terminal",
+            "working", "card #501 payroll", null, null, false, Now, "pc%3AT00FJLE/codex-7");
+        var machine = Machine() with { Lanes = [new("codex-7", "working")] };
+        var model = Build([preview], owner == 10 ? [Card(501)] : [], machine, machineProject: shown ? null : 10,
+            cardProjects: new Dictionary<int, int> { [501] = owner });
+
+        var bot = Assert.Single(model.LiveStrip);
+        Assert.Equal(shown ? 501 : null, bot.TaskId);
+        Assert.Equal(shown, bot.Preview.SummaryText?.Contains("payroll", StringComparison.Ordinal) == true
+            || bot.Preview.FallbackText?.Contains("payroll", StringComparison.Ordinal) == true);
+    }
+
     private static void AssertNoWork(FleetBoardModel model)
     {
         Assert.Empty(Rows(model));

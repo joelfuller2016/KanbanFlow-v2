@@ -122,7 +122,7 @@ public sealed class FleetWorkPreviewStore(
     public async Task<IReadOnlyDictionary<int, int>> CardProjectsAsync(
         IEnumerable<FleetWorkPreviewView> previews, IEnumerable<int> otherCardIds, CancellationToken ct = default)
     {
-        var ids = previews.SelectMany(p => new[] { p.TaskId, FleetLaneReportSet.Parse(p)?.TaskId })
+        var ids = previews.SelectMany(p => new[] { p.TaskId, FleetLaneReportSet.CardOf(p, FleetLaneReportSet.Parse(p)) })
             .OfType<int>().Concat(otherCardIds).Distinct().ToArray();
         if (ids.Length == 0) return new Dictionary<int, int>();
         await using var db = await factory.CreateDbContextAsync(ct);

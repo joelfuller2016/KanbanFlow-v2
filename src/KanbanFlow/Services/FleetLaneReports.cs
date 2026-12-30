@@ -170,10 +170,14 @@ public sealed partial class FleetLaneReportSet
             current.Select(r => new FleetPlacedLane(r, ProjectOf(r.MachineId, r.SlotId, r.TaskId, r.ProjectId))).ToArray(),
             kept.Where(e => e.Report is null || !Moved(e.Report)).Select(e => (e.Preview, ProjectOf(
                 e.Preview.MachineId, e.Preview.LaneId,
-                e.Report is null ? e.Preview.TaskId : e.Report.TaskId, e.Report?.ProjectId))).ToArray(),
+                CardOf(e.Preview, e.Report), e.Report?.ProjectId))).ToArray(),
             liveLeases,
             replaced);
     }
+
+    /// <summary>The card a preview is about. Without a lane report, a card named in its text counts too.</summary>
+    internal static int? CardOf(FleetWorkPreviewView preview, FleetLaneReport? report) =>
+        report is null ? preview.TaskId ?? FleetBoardComposer.CardInText(preview) : report.TaskId;
 
     /// <summary>True when the slot was given to different work after this preview was captured.</summary>
     private static bool StartedLater(
@@ -181,7 +185,7 @@ public sealed partial class FleetLaneReportSet
         IReadOnlyList<FleetTaskLeaseView> leases, IReadOnlyList<TeamMachine> machines, DateTime utcNow)
     {
         var captured = Utc(preview.CapturedAt);
-        var card = report is null ? preview.TaskId : report.TaskId;
+        var card = CardOf(preview, report);
         var late = utcNow - captured > FleetBoardComposer.QuietAfter;
         bool Here(string machineId, string laneId) => SameMachine(machineId, preview.MachineId)
             && (StationLogic.Same(laneId, preview.LaneId) || report is not null && !moved && StationLogic.Same(laneId, report.LaneName));
