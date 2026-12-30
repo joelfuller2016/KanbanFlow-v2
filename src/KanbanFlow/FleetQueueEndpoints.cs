@@ -5,7 +5,11 @@ namespace KanbanFlow;
 
 public sealed record FleetQueueReorderRequest(IReadOnlyList<int>? TaskIds, string? Actor);
 
-public sealed record FleetQueueSettingsRequest(bool? QueueOnly, int? MaxInReview, string? Actor);
+public sealed record FleetQueueSettingsRequest(
+    bool? QueueOnly, int? MaxInReview, string? Actor,
+    string? DefaultBranch = null, string? RepositoryName = null);
+
+public sealed record FleetCardRepositoryRequest(string? Repository, string? Actor);
 
 public static class FleetQueueEndpoints
 {
@@ -44,7 +48,12 @@ public static class FleetQueueEndpoints
         app.MapPut("/api/projects/{projectId:int}/fleet-queue/settings", async (
             int projectId, FleetQueueSettingsRequest request, [FromServices] FleetWorkQueueStore queue, CancellationToken ct) =>
         {
-            try { return Results.Ok(await queue.SetSettingsAsync(projectId, request.QueueOnly, request.MaxInReview, request.Actor, ct)); }
+            try
+            {
+                return Results.Ok(await queue.SetSettingsAsync(
+                    projectId, request.QueueOnly, request.MaxInReview, request.Actor, ct,
+                    request.DefaultBranch, request.RepositoryName));
+            }
             catch (KeyNotFoundException ex) { return Results.NotFound(new { message = ex.Message }); }
             catch (ValidationException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
         });
@@ -57,8 +66,8 @@ public static class FleetQueueEndpoints
                 var outcome = await queue.NextAsync(request, ct);
                 if (outcome.Result is null)
                 {
-                    if (!string.IsNullOrWhiteSpace(outcome.Reason))
-                        http.Response.Headers["X-Fleet-Queue-Reason"] = outcome.Reason;
+                    http.Response.Headers["X-Fleet-Queue-Reason"] =
+                        string.IsNullOrWhiteSpace(outcome.Reason) ? FleetQueueReasons.NoMatch : outcome.Reason;
                     return Results.NoContent();
                 }
                 return Results.Ok(outcome.Result);
@@ -73,6 +82,18 @@ public static class FleetQueueEndpoints
                 return Results.Conflict(new { message = ex.Message, holder = ex.ClaimedBy, ex.ClaimedBy, ex.ClaimedAt });
             }
             catch (DefinitionOfReadyNotMetException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
+            catch (ValidationException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
+        });
+
+        app.MapPut("/api/tasks/{taskId:int}/repository", async (
+            int taskId, FleetCardRepositoryRequest request, [FromServices] ITaskService tasks, CancellationToken ct) =>
+        {
+            try
+            {
+                var task = await tasks.SetRepositoryOverrideAsync(taskId, request.Repository, request.Actor, ct);
+                return Results.Ok(new { taskId = task.Id, repositoryOverride = task.RepositoryOverride });
+            }
+            catch (TaskNotFoundException ex) { return Results.NotFound(new { message = ex.Message }); }
             catch (ValidationException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
         });
 

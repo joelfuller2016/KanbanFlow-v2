@@ -103,6 +103,7 @@ public class AppDbContext : DbContext
             e.Property(p => p.ReadinessPolicy).HasDefaultValue(ReadinessPolicy.Off).ValueGeneratedNever();
             e.Property(p => p.FleetQueueOnly).HasDefaultValue(true).ValueGeneratedNever();
             e.Property(p => p.FleetMaxInReview).HasDefaultValue(20).ValueGeneratedNever();
+            e.Property(p => p.FleetDefaultBranch).HasMaxLength(200);
             // KF-44: deleting an organization leaves its projects in place, unassigned. The
             // OrganizationSchema patcher adds the same column, reference and index to older databases.
             e.HasOne(p => p.Organization).WithMany(o => o.Projects).HasForeignKey(p => p.OrganizationId).OnDelete(DeleteBehavior.SetNull);
@@ -133,6 +134,7 @@ public class AppDbContext : DbContext
             e.Property(t => t.CardType).HasMaxLength(Services.CardTypeCatalog.MaxNameLength);
             e.Property(t => t.AssignedRole).HasMaxLength(20);
             e.Property(t => t.PreferredCli).HasMaxLength(20);
+            e.Property(t => t.RepositoryOverride).HasMaxLength(200);
             e.HasMany(t => t.ChildTasks).WithOne(t => t.ParentTask).HasForeignKey(t => t.ParentTaskId).OnDelete(DeleteBehavior.Restrict);
             e.HasIndex(t => t.ParentTaskId);
             e.HasMany(t => t.Subtasks).WithOne(s => s.TaskItem).HasForeignKey(s => s.TaskItemId).OnDelete(DeleteBehavior.Cascade);

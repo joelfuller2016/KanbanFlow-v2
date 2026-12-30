@@ -77,6 +77,12 @@ public class TaskItem
     /// <summary>Optional preferred CLI for this card: claude, codex, or agy.</summary>
     [MaxLength(20)]
     public string? PreferredCli { get; set; }
+    /// <summary>
+    /// Optional GitHub <c>owner/name</c> override when this card's code lives in a
+    /// different repository from the project default.
+    /// </summary>
+    [MaxLength(200)]
+    public string? RepositoryOverride { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? CompletedAt { get; set; }
