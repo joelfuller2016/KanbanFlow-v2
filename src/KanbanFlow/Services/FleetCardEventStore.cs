@@ -42,7 +42,7 @@ public sealed class FleetCardEventStore(
         string? machineId = null, string? laneId = null, string? detail = null,
         CancellationToken ct = default)
     {
-        var plain = FleetBotText.RequirePlain(message, "Event message", 2_000);
+        var plain = FleetBotText.Fit(FleetBotText.RequirePlain(message, "Event message", int.MaxValue), 2_000);
         var who = string.IsNullOrWhiteSpace(actor) ? "fleet" : actor.Trim();
         await using var db = await factory.CreateDbContextAsync(ct);
         await FleetCoordination.RequireTaskAsync(db, taskId, ct);
@@ -54,7 +54,7 @@ public sealed class FleetCardEventStore(
             MachineId = machineId,
             LaneId = laneId,
             Message = plain,
-            Detail = FleetBotText.OptionalPlain(detail, "Event detail", 2_000),
+            Detail = string.IsNullOrWhiteSpace(detail) ? null : FleetBotText.Fit(FleetBotText.ToPlain(detail), 2_000),
             CreatedAt = clock.GetUtcNow().UtcDateTime
         });
         await db.SaveChangesWithAuditAsync(who, ct);

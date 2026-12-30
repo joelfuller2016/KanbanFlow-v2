@@ -63,6 +63,13 @@
                 test = brief.TestPlan;
                 doneWhen = brief.DoneWhen;
             }
+            else
+            {
+                goal = "";
+                files = "";
+                test = "";
+                doneWhen = "";
+            }
         }
         catch (Exception ex) { error = ex.Message; }
     }

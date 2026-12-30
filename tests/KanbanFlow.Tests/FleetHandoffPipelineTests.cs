@@ -1,14 +1,19 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Reflection;
 using System.Text.Json;
+using KanbanFlow.Components.Shared;
 using KanbanFlow.Data;
 using KanbanFlow.Models;
 using KanbanFlow.Services;
 using KanbanFlow.Services.ExternalSync;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Web;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace KanbanFlow.Tests;
 
@@ -435,6 +440,237 @@ public sealed class FleetHandoffPipelineTests
         });
         Assert.Equal(HttpStatusCode.NoContent, low.StatusCode);
         Assert.Equal("disk-low", low.Headers.GetValues("X-Fleet-Queue-Reason").Single());
+    }
+
+    [Fact]
+    public async Task DeleteLeaseClearsOutgoingClaimBeforeAdvancingStage()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (projectId, taskId) = await SeedAsync(factory);
+        await SeedMachineAsync(factory, projectId);
+        await using var app = await StartAsync(factory);
+        using var client = Client(app);
+        await QueueAndTakeAsync(client, projectId, taskId);
+
+        await using (var db = factory.CreateDbContext())
+            Assert.False(string.IsNullOrWhiteSpace((await db.Tasks.SingleAsync(t => t.Id == taskId)).ClaimedBy));
+
+        Assert.Equal(HttpStatusCode.Created, (await client.PostAsJsonAsync($"/api/fleet/cards/{taskId}/handoff", Packet(taskId))).StatusCode);
+        var released = await client.DeleteAsync($"/api/tasks/{taskId}/lease?machineId=pc:Dell&laneId=De-codex-1");
+        Assert.Equal(HttpStatusCode.NoContent, released.StatusCode);
+
+        await using (var db = factory.CreateDbContext())
+            Assert.True(string.IsNullOrWhiteSpace((await db.Tasks.SingleAsync(t => t.Id == taskId)).ClaimedBy));
+
+        var bundle = await client.GetFromJsonAsync<JsonElement>($"/api/fleet/cards/{taskId}/brief");
+        Assert.Equal("review", bundle.GetProperty("pipeline").GetProperty("stage").GetString());
+
+        var next = await client.PostAsJsonAsync("/api/fleet/next", new
+        {
+            machineId = "pc:Dell", laneId = "De-codex-1", engine = "codex", role = "reviewer"
+        });
+        Assert.Equal(HttpStatusCode.OK, next.StatusCode);
+    }
+
+    [Fact]
+    public async Task PipelineDoneRequiresReviewQaAndDeployApproval()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (projectId, taskId) = await SeedAsync(factory);
+        await SeedMachineAsync(factory, projectId);
+        await using var app = await StartAsync(factory);
+        using var client = Client(app);
+        await QueueAndTakeAsync(client, projectId, taskId);
+
+        var blocked = await client.PatchAsJsonAsync($"/api/tasks/{taskId}/status", new { status = "Done", actor = "owner" });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, blocked.StatusCode);
+        using var blockedDoc = JsonDocument.Parse(await blocked.Content.ReadAsStringAsync());
+        Assert.Contains("review", blockedDoc.RootElement.GetProperty("message").GetString(), StringComparison.OrdinalIgnoreCase);
+
+        var tasks = new TaskService(factory);
+        var drag = await Assert.ThrowsAsync<ValidationException>(() =>
+            tasks.MoveOnBoardAsync(taskId, WorkStatus.Done, projectId, beforeTaskId: 0, actor: "owner"));
+        Assert.Contains("review", drag.Message, StringComparison.OrdinalIgnoreCase);
+
+        var bundle = await client.GetFromJsonAsync<JsonElement>($"/api/fleet/cards/{taskId}/brief");
+        Assert.Equal("build", bundle.GetProperty("pipeline").GetProperty("stage").GetString());
+        var cleanup = await client.GetFromJsonAsync<JsonElement>("/api/fleet/cleanup?machineId=pc:Dell");
+        Assert.Empty(cleanup.GetProperty("items").EnumerateArray());
+
+        Assert.Equal(HttpStatusCode.Created, (await client.PostAsJsonAsync($"/api/fleet/cards/{taskId}/handoff", Packet(taskId))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync($"/api/fleet/cards/{taskId}/advance", new { actor = "runner" })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync("/api/fleet/next", new
+        {
+            machineId = "pc:Dell", laneId = "De-codex-1", engine = "codex", role = "reviewer"
+        })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync($"/api/fleet/cards/{taskId}/review", new
+        {
+            reviewer = "codex", verdict = "approved", notes = "ok", actor = "codex"
+        })).StatusCode);
+        Assert.Equal(HttpStatusCode.Created, (await client.PostAsJsonAsync($"/api/fleet/cards/{taskId}/handoff", Packet(taskId, "review"))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync($"/api/fleet/cards/{taskId}/advance", new { actor = "reviewer" })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync("/api/fleet/next", new
+        {
+            machineId = "pc:Dell", laneId = "De-codex-1", engine = "codex", role = "qa"
+        })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync($"/api/fleet/cards/{taskId}/qa", new
+        {
+            environment = "TEST", passed = true, findings = "ok", actor = "qa"
+        })).StatusCode);
+        Assert.Equal(HttpStatusCode.Created, (await client.PostAsJsonAsync($"/api/fleet/cards/{taskId}/handoff", Packet(taskId, "qa"))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync($"/api/fleet/cards/{taskId}/advance", new { actor = "qa", environment = "TEST" })).StatusCode);
+        var pending = await client.PatchAsJsonAsync($"/api/tasks/{taskId}/status", new { status = "Done", actor = "owner" });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, pending.StatusCode);
+        using var pendingDoc = JsonDocument.Parse(await pending.Content.ReadAsStringAsync());
+        Assert.Contains("Approve deploy", pendingDoc.RootElement.GetProperty("message").GetString(), StringComparison.OrdinalIgnoreCase);
+
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync($"/api/fleet/cards/{taskId}/approve-deploy", new
+        {
+            actor = "owner", ownerApproved = true
+        })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.PatchAsJsonAsync($"/api/tasks/{taskId}/status", new { status = "Done", actor = "owner" })).StatusCode);
+        var done = await client.GetFromJsonAsync<JsonElement>($"/api/fleet/cards/{taskId}/brief");
+        Assert.Equal("done", done.GetProperty("pipeline").GetProperty("stage").GetString());
+        var ready = await client.GetFromJsonAsync<JsonElement>("/api/fleet/cleanup?machineId=pc:Dell");
+        Assert.Equal(taskId, Assert.Single(ready.GetProperty("items").EnumerateArray()).GetProperty("taskId").GetInt32());
+    }
+
+    [Fact]
+    public async Task LongHandoffSummaryRecordsFittedMilestoneWithoutLosingPacket()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (_, taskId) = await SeedAsync(factory);
+        await using var app = await StartAsync(factory);
+        using var client = Client(app);
+
+        var summary = new string('A', 3_000);
+        var saved = await client.PostAsJsonAsync($"/api/fleet/cards/{taskId}/handoff", Packet(taskId) with { Summary = summary });
+        Assert.Equal(HttpStatusCode.Created, saved.StatusCode);
+
+        var bundle = await client.GetFromJsonAsync<JsonElement>($"/api/fleet/cards/{taskId}/brief");
+        Assert.Equal(summary, bundle.GetProperty("packet").GetProperty("summary").GetString());
+
+        var board = await client.GetFromJsonAsync<JsonElement>($"/api/fleet/cards/{taskId}/activity");
+        var packetEvent = Assert.Single(board.GetProperty("events").EnumerateArray(), e => e.GetProperty("kind").GetString() == "packet");
+        var message = packetEvent.GetProperty("message").GetString();
+        Assert.False(string.IsNullOrWhiteSpace(message));
+        Assert.True(message!.Length <= 2_000);
+        Assert.StartsWith("Handoff packet posted for build:", message);
+    }
+
+    [Fact]
+    public async Task NextFallsBackWhenPreferredMachineAssignmentIsDisabled()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (projectId, taskId) = await SeedAsync(factory);
+        await SeedMachineAsync(factory, projectId, "pc:Dell");
+        await SeedMachineAsync(factory, projectId, "pc:Other");
+        await using var app = await StartAsync(factory);
+        using var client = Client(app);
+        await AdvanceToAsync(client, projectId, taskId, "review");
+
+        var store = new FleetAssignmentStore(factory);
+        await store.UpsertAsync(new("pc:Dell", projectId, 2, 1, ["Claude", "Codex"], false));
+
+        var fallback = await client.PostAsJsonAsync("/api/fleet/next", new
+        {
+            machineId = "pc:Other", laneId = "Ot-codex-1", engine = "codex", role = "reviewer"
+        });
+        Assert.Equal(HttpStatusCode.OK, fallback.StatusCode);
+    }
+
+    [Fact]
+    public async Task BriefPanelClearsFieldsWhenSwitchingToACardWithoutABrief()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (_, withBriefId) = await SeedAsync(factory);
+        int withoutBriefId;
+        await using (var db = factory.CreateDbContext())
+        {
+            var feature = await db.Features.SingleAsync();
+            var other = new TaskItem { Name = "No brief", Status = WorkStatus.Todo, FeatureId = feature.Id };
+            db.Tasks.Add(other);
+            await db.SaveChangesAsync();
+            withoutBriefId = other.Id;
+        }
+
+        var attachments = Path.Combine(Path.GetTempPath(), $"kf-fleet-brief-ui-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(attachments);
+        try
+        {
+            await using var services = new ServiceCollection()
+                .AddLogging()
+                .AddSingleton<IDbContextFactory<AppDbContext>>(factory)
+                .AddSingleton(TimeProvider.System)
+                .AddSingleton(new FleetWorkerOptions { AzureVmDiscoveryEnabled = false, LeaseSweeperEnabled = false })
+                .AddSingleton<FleetHeartbeatStore>()
+                .AddSingleton<FleetAssignmentStore>()
+                .AddSingleton<ITaskService>(_ => new TaskService(factory))
+                .AddSingleton(_ => new TaskAttachmentStorage(attachments))
+                .AddSingleton<ITaskResourceService>(sp => new TaskResourceService(factory, sp.GetRequiredService<TaskAttachmentStorage>()))
+                .AddSingleton<FleetHandoffStore>()
+                .AddSingleton<FleetLeaseStore>()
+                .AddSingleton<FleetWorkQueueStore>()
+                .AddSingleton<FleetCardEventStore>()
+                .AddSingleton<FleetHandoffPipelineService>()
+                .BuildServiceProvider();
+            await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+            var rendered = await renderer.Dispatcher.InvokeAsync(() =>
+                renderer.RenderComponentAsync<FleetCardBriefPanel>(ParameterView.FromDictionary(
+                    new Dictionary<string, object?> { [nameof(FleetCardBriefPanel.TaskId)] = withBriefId })));
+            var first = await renderer.Dispatcher.InvokeAsync(rendered.ToHtmlString);
+            Assert.Contains("Ship the card", first);
+
+            var panel = GetBriefPanel(renderer, rendered);
+            await renderer.Dispatcher.InvokeAsync(() => panel.SetParametersAsync(ParameterView.FromDictionary(
+                new Dictionary<string, object?> { [nameof(FleetCardBriefPanel.TaskId)] = withoutBriefId })));
+            var second = await renderer.Dispatcher.InvokeAsync(rendered.ToHtmlString);
+            Assert.DoesNotContain("Ship the card", second);
+            Assert.DoesNotContain("src/", second);
+            Assert.DoesNotContain("dotnet test", second);
+            Assert.DoesNotContain("Tests pass", second);
+        }
+        finally
+        {
+            try { Directory.Delete(attachments, true); } catch (IOException) { }
+        }
+    }
+
+    [Fact]
+    public async Task PacketTrueOnTaskHandoffsUpdatesPipelineAndCleanupMetadata()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (projectId, taskId) = await SeedAsync(factory);
+        await SeedMachineAsync(factory, projectId);
+        await using var app = await StartAsync(factory);
+        using var client = Client(app);
+        await QueueAndTakeAsync(client, projectId, taskId);
+
+        var saved = await client.PostAsJsonAsync($"/api/tasks/{taskId}/handoffs", Packet(taskId));
+        Assert.Equal(HttpStatusCode.Created, saved.StatusCode);
+        using var savedDoc = JsonDocument.Parse(await saved.Content.ReadAsStringAsync());
+        var handoffId = savedDoc.RootElement.GetProperty("id").GetInt32();
+
+        var bundle = await client.GetFromJsonAsync<JsonElement>($"/api/fleet/cards/{taskId}/brief");
+        Assert.Equal(handoffId, bundle.GetProperty("pipeline").GetProperty("lastHandoffId").GetInt32());
+        Assert.Equal("pc:Dell", bundle.GetProperty("pipeline").GetProperty("preferredMachineId").GetString());
+        Assert.Equal($"/tmp/wt-{taskId}", bundle.GetProperty("pipeline").GetProperty("worktreePath").GetString());
+        Assert.Equal($"cursor/card-{taskId}", bundle.GetProperty("pipeline").GetProperty("branch").GetString());
+
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync($"/api/fleet/cards/{taskId}/advance", new { actor = "runner" })).StatusCode);
+        var advanced = await client.GetFromJsonAsync<JsonElement>($"/api/fleet/cards/{taskId}/brief");
+        Assert.Equal("review", advanced.GetProperty("pipeline").GetProperty("stage").GetString());
+    }
+
+    private static FleetCardBriefPanel GetBriefPanel(
+        HtmlRenderer renderer, Microsoft.AspNetCore.Components.Web.HtmlRendering.HtmlRootComponent rendered)
+    {
+        var inner = typeof(HtmlRenderer).GetField("_passiveHtmlRenderer", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(renderer)!;
+        var componentId = (int)typeof(Microsoft.AspNetCore.Components.Web.HtmlRendering.HtmlRootComponent)
+            .GetField("_componentId", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(rendered)!;
+        var getState = inner.GetType().GetMethod("GetComponentState", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, [typeof(int)]);
+        var state = getState!.Invoke(inner, [componentId])!;
+        return (FleetCardBriefPanel)state.GetType().GetProperty("Component")!.GetValue(state)!;
     }
 
     private static async Task AdvanceToAsync(HttpClient client, int projectId, int taskId, string stage)

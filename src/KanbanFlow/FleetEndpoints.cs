@@ -275,16 +275,21 @@ public static class FleetEndpoints
         });
 
         app.MapPost("/api/tasks/{taskId:int}/handoffs", async (
-            int taskId, FleetHandoffWriteRequest request, [FromServices] FleetHandoffStore handoffs, CancellationToken ct) =>
+            int taskId, FleetHandoffWriteRequest request, [FromServices] FleetHandoffStore handoffs,
+            HttpContext http, CancellationToken ct) =>
         {
             try
             {
-                var saved = await handoffs.CreateAsync(taskId, new(
+                var write = new FleetHandoffWrite(
                     request.MachineId, request.AgentName ?? "", request.Provider, request.Summary ?? "",
                     request.NextStep, request.Branch, request.PrUrl, request.IssueUrl, request.Status,
                     request.WorktreePath, request.TestsRun, request.WhatsLeft, request.Risks,
                     request.HowToVerify, request.DriveNotesUrl, request.Stage, request.Outcome,
-                    request.Environment, request.Packet), ct);
+                    request.Environment, request.Packet);
+                var saved = request.Packet
+                    ? await http.RequestServices.GetRequiredService<FleetHandoffPipelineService>()
+                        .SavePacketAsync(taskId, write, ct)
+                    : await handoffs.CreateAsync(taskId, write, ct);
                 return Results.Created($"/api/tasks/{taskId}/handoffs/{saved.Id}", saved);
             }
             catch (TaskNotFoundException ex) { return Results.NotFound(new { message = ex.Message }); }

@@ -30,6 +30,10 @@
             {
                 <a href="@board.PrUrl" target="_blank" rel="noopener noreferrer" data-testid="fleet-card-summary-pr">PR</a>
             }
+            @if (!string.IsNullOrWhiteSpace(board.PrUrl) && board.Events.Any(e => e.Kind == "packet"))
+            {
+                <span> · </span>
+            }
             @if (board.Events.Any(e => e.Kind == "packet"))
             {
                 <a href="#fleet-handoff-packet-@TaskId" data-testid="fleet-card-summary-packet">Handoff packet</a>

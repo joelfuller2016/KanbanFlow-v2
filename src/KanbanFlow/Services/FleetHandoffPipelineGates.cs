@@ -20,9 +20,27 @@ public static class FleetHandoffPipelineGates
             throw new ValidationException("A handoff packet and a PR link are required before this card can move to Review.");
     }
 
+    public static async Task EnsureDoneAllowedAsync(AppDbContext db, int taskId, CancellationToken ct)
+    {
+        if (!await TableReadyAsync(db, "FleetCardPipelines", ct)) return;
+        var pipeline = await db.FleetCardPipelines.AsNoTracking().FirstOrDefaultAsync(p => p.TaskId == taskId, ct);
+        if (pipeline is null) return;
+        if (string.Equals(pipeline.Stage, FleetPipelineStages.Done, StringComparison.OrdinalIgnoreCase))
+            return;
+        if (!pipeline.ReviewRecorded
+            || !string.Equals(pipeline.ReviewVerdict, FleetReviewVerdicts.Approved, StringComparison.OrdinalIgnoreCase))
+            throw new ValidationException("A recorded review approval is required before this pipeline card can be marked Done.");
+        if (pipeline.QaPassed != true
+            || !string.Equals(pipeline.QaEnvironment, "TEST", StringComparison.OrdinalIgnoreCase))
+            throw new ValidationException("QA must pass on TEST before this pipeline card can be marked Done.");
+        if (!pipeline.DeployApproved)
+            throw new ValidationException("Deploy requires the owner's Approve deploy action before this card can be marked Done.");
+    }
+
     public static async Task EmitCleanupIfDoneAsync(AppDbContext db, int taskId, CancellationToken ct)
     {
         if (!await TableReadyAsync(db, "FleetCardPipelines", ct)) return;
+        await EnsureDoneAllowedAsync(db, taskId, ct);
         var pipeline = await db.FleetCardPipelines.FirstOrDefaultAsync(p => p.TaskId == taskId, ct);
         if (pipeline is null) return;
         var now = DateTime.UtcNow;

@@ -161,7 +161,7 @@ public sealed class FleetWorkQueueStore(
                 if (pipelines.TryGetValue(item.TaskId, out var pipeline)
                     && !string.IsNullOrWhiteSpace(pipeline.PreferredMachineId)
                     && !string.Equals(pipeline.PreferredMachineId, machineId, StringComparison.OrdinalIgnoreCase)
-                    && PreferredMachineAvailable(pipeline.PreferredMachineId, beats, now))
+                    && await PreferredMachineCanTakeAsync(db, item, pipeline.PreferredMachineId, beats, now, ct))
                     continue;
                 var task = await db.Tasks.AsNoTracking().Include(t => t.Feature)
                     .FirstOrDefaultAsync(t => t.Id == item.TaskId, ct);
@@ -780,6 +780,31 @@ public sealed class FleetWorkQueueStore(
                 && string.Equals(pipeline.PreferredMachineId, machineId, StringComparison.OrdinalIgnoreCase))
             .ThenBy(item => item.Position)
             .ThenBy(item => item.Id);
+
+    private async Task<bool> PreferredMachineCanTakeAsync(
+        AppDbContext db,
+        FleetWorkQueueItem item,
+        string preferredMachineId,
+        IReadOnlyDictionary<string, FleetPcHeartbeat> beats,
+        DateTimeOffset now,
+        CancellationToken ct)
+    {
+        if (!PreferredMachineAvailable(preferredMachineId, beats, now)) return false;
+        var assigned = await AssignedProjectIdsAsync(preferredMachineId, item.ProjectId, ct);
+        if (!assigned.Contains(item.ProjectId)) return false;
+
+        var assignment = (await assignments.ListAsync(item.ProjectId, preferredMachineId, ct)).FirstOrDefault();
+        if (assignment is null || !assignment.Enabled) return false;
+        var activeLeases = await db.FleetTaskLeases.AsNoTracking()
+            .CountAsync(l => l.MachineId == preferredMachineId && l.ExpiresAt > now.UtcDateTime, ct);
+        if (activeLeases >= assignment.MaxLanes) return false;
+
+        var task = await db.Tasks.AsNoTracking().Include(t => t.Feature)
+            .FirstOrDefaultAsync(t => t.Id == item.TaskId, ct);
+        if (task is null) return false;
+        var machine = await assignments.GetMachineAsync(preferredMachineId, ct);
+        return await MachineCanRunAsync(task, preferredMachineId, machine, new Dictionary<int, IReadOnlyList<string>>(), ct);
+    }
 
     private bool PreferredMachineAvailable(
         string preferredMachineId, IReadOnlyDictionary<string, FleetPcHeartbeat> beats, DateTimeOffset now)

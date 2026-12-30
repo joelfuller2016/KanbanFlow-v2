@@ -30,6 +30,13 @@ public static class FleetBotText
         return RequirePlain(value, name, maxLength);
     }
 
+    public static string Fit(string value, int maxLength)
+    {
+        if (string.IsNullOrEmpty(value) || value.Length <= maxLength) return value;
+        if (maxLength <= 1) return value[..maxLength];
+        return value[..(maxLength - 1)] + "…";
+    }
+
     public static string ToPlain(string? value)
     {
         if (string.IsNullOrEmpty(value)) return "";

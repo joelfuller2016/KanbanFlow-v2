@@ -1413,7 +1413,7 @@
                 <TaskMailSection TaskId="Task.Id" ProjectId="mailProjectId" />
             }
 
-            <FleetCardBriefPanel TaskId="Task.Id" OnChanged="RefreshFleetBoard" />
+            <FleetCardBriefPanel @key="Task.Id" TaskId="Task.Id" OnChanged="RefreshFleetBoard" />
             <FleetCardTimeline TaskId="Task.Id" RefreshKey="fleetBoardRefreshToken" />
             <FleetCardActivityPanel TaskId="Task.Id" />
 

@@ -567,11 +567,12 @@ public sealed class FleetHandoffPipelineService(
         await leases.ReleaseAsync(taskId, new(lease.MachineId, lease.LaneId, Advance: true), ct);
         await using var db = await factory.CreateDbContextAsync(ct);
         var task = await db.Tasks.AsNoTracking().FirstOrDefaultAsync(t => t.Id == taskId, ct);
-        if (!string.IsNullOrWhiteSpace(task?.ClaimedBy))
-        {
-            try { await tasks.ReleaseAsync(taskId, task.ClaimedBy, ct); }
-            catch (TaskClaimConflictException) { }
-        }
+        if (string.IsNullOrWhiteSpace(task?.ClaimedBy)) return;
+        if (!task.ClaimedBy.EndsWith(" · " + lease.LaneId, StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(task.ClaimedBy, $"{lease.MachineId}/{lease.LaneId}", StringComparison.OrdinalIgnoreCase))
+            return;
+        try { await tasks.ReleaseAsync(taskId, task.ClaimedBy, ct); }
+        catch (TaskClaimConflictException) { }
     }
 
     private async Task RequeueCurrentStageAsync(int taskId, CancellationToken ct)
