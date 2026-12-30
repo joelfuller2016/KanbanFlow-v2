@@ -14,7 +14,8 @@ public static partial class FleetRepoResolver
     public const int MaxOwnerNameLength = 200;
     public const int MaxBranchLength = 200;
 
-    [GeneratedRegex(@"\brepo:([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    // Trailing hyphen is a valid GitHub name character, so the token cannot end at a word boundary.
+    [GeneratedRegex(@"(?<![A-Za-z0-9_])repo:([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(?![A-Za-z0-9_.-])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex RepoToken();
 
     public static string? NormalizeOwnerName(string? value)
@@ -72,9 +73,23 @@ public static partial class FleetRepoResolver
         if (!string.IsNullOrWhiteSpace(linkOwner) && !string.IsNullOrWhiteSpace(linkName)
             && TryNormalizeOwnerName($"{linkOwner.Trim()}/{linkName.Trim()}") is { } fromLink)
             return fromLink;
+        return ResolveProjectDefault(project);
+    }
+
+    /// <summary>
+    /// Project default <c>owner/name</c>. A short display label such as <c>service</c> is
+    /// ignored so a GitHub repository URL or sync identity can still be used.
+    /// </summary>
+    public static string? ResolveProjectDefault(Project project)
+    {
+        if (TryNormalizeOwnerName(project.RepositoryName) is { } named)
+            return named;
         var display = ProjectRepositoryHelper.ResolveDisplay(
-            project.RepositoryName, project.RepositoryUrl,
-            project.SyncProvider, project.SyncOrganization, project.SyncProject);
+            repositoryName: null,
+            project.RepositoryUrl,
+            project.SyncProvider,
+            project.SyncOrganization,
+            project.SyncProject);
         return TryNormalizeOwnerName(display?.Name);
     }
 }

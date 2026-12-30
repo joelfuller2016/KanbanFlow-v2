@@ -950,11 +950,7 @@ public sealed class FleetWorkQueueStore(
         return new(project.Id, project.FleetQueueOnly, items, queued, dispatched,
             project.FleetMaxInReview, inReview, capped, assignedMachineCount, reason,
             FleetQueueReasons.ProjectText(assignedMachineCount, queued, dispatched, capped, inReview, project.FleetMaxInReview),
-            FleetRepoResolver.TryNormalizeOwnerName(project.RepositoryName)
-                ?? FleetRepoResolver.TryNormalizeOwnerName(
-                    ProjectRepositoryHelper.ResolveDisplay(
-                        project.RepositoryName, project.RepositoryUrl,
-                        project.SyncProvider, project.SyncOrganization, project.SyncProject)?.Name),
+            FleetRepoResolver.ResolveProjectDefault(project),
             FleetRepoResolver.NormalizeBranch(project.FleetDefaultBranch));
     }
 

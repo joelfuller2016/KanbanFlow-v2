@@ -832,6 +832,36 @@ public sealed class FleetWorkQueueTests
         Assert.Equal("main", secondDoc.RootElement.GetProperty("defaultBranch").GetString());
     }
 
+    [Fact]
+    public async Task NextFallsBackToProjectRepositoryUrlWhenDisplayNameIsShort()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (projectId, firstId, _) = await SeedProjectAsync(factory, "Url fallback", 1);
+        await SeedMachineAsync(factory, projectId, "pc:Dell", 1);
+        await using (var db = factory.CreateDbContext())
+        {
+            var project = await db.Projects.SingleAsync(p => p.Id == projectId);
+            project.RepositoryName = "service";
+            project.RepositoryUrl = "https://github.com/joelfuller2016/gsd-workflow";
+            var card = await db.Tasks.SingleAsync(t => t.Id == firstId);
+            card.Description = "Ship repo:joelfuller2016/lane-";
+            await db.SaveChangesAsync();
+        }
+
+        await using var app = await StartAsync(factory);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync(
+            $"/api/projects/{projectId}/fleet-queue", new { taskId = firstId })).StatusCode);
+
+        var next = await client.PostAsJsonAsync("/api/fleet/next", new
+        {
+            machineId = "pc:Dell", laneId = "De-codex-1", engine = "codex"
+        });
+        Assert.Equal(HttpStatusCode.OK, next.StatusCode);
+        using var doc = JsonDocument.Parse(await next.Content.ReadAsStringAsync());
+        Assert.Equal("joelfuller2016/lane-", doc.RootElement.GetProperty("repository").GetString());
+    }
+
     private static async Task<(int ProjectId, int FirstId, int SecondId)> SeedProjectAsync(
         SqliteFileTestFactory factory, string name, int cards)
     {
