@@ -541,6 +541,37 @@ public sealed class FleetAssignAndPreviewTests
         Assert.Contains("Working on issue #4214", await meta.Content.ReadAsStringAsync());
     }
 
+    [Fact]
+    public async Task WorkPreviewAndHeartbeatDecodeUtf8AndRepairMojibake()
+    {
+        using var factory = new SqliteFileTestFactory();
+        await using var app = await StartAsync(factory);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+        var utf8 = await client.PostAsync("/api/fleet/work-preview", new StringContent(
+            """{"machineId":"pc:Dell","laneId":"lane-a","kind":"text","summaryText":"A–H","terminalTail":"wait—now"}""",
+            Encoding.UTF8, "application/json"));
+        Assert.Equal(HttpStatusCode.OK, utf8.StatusCode);
+        var utf8Meta = await client.GetFromJsonAsync<JsonElement>("/api/fleet/work-preview/" + Uri.EscapeDataString("pc:Dell") + "/lane-a");
+        Assert.Equal("A–H", utf8Meta.GetProperty("summaryText").GetString());
+        Assert.Equal("wait—now", utf8Meta.GetProperty("terminalTail").GetString());
+
+        var broken = await client.PostAsync("/api/fleet/work-preview", new StringContent(
+            """{"machineId":"pc:Dell","laneId":"lane-b","kind":"text","summaryText":"AΓÇôH","terminalTail":"itΓÇÖs â€“ done"}""",
+            Encoding.UTF8, "application/json"));
+        Assert.Equal(HttpStatusCode.OK, broken.StatusCode);
+        var brokenMeta = await client.GetFromJsonAsync<JsonElement>("/api/fleet/work-preview/" + Uri.EscapeDataString("pc:Dell") + "/lane-b");
+        Assert.Equal("A–H", brokenMeta.GetProperty("summaryText").GetString());
+        Assert.Equal("it’s – done", brokenMeta.GetProperty("terminalTail").GetString());
+
+        var heartbeat = await client.PostAsync("/api/fleet/heartbeat", new StringContent(
+            """{"machineName":"Dell","engineStatus":"AΓÇôH","worktreeBranch":"cursor/paylocity"}""",
+            Encoding.UTF8, "application/json"));
+        Assert.Equal(HttpStatusCode.OK, heartbeat.StatusCode);
+        var reported = await heartbeat.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("A–H", reported.GetProperty("engineStatus").GetString());
+    }
+
     private static async Task<WebApplication> StartAsync(SqliteFileTestFactory factory)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });

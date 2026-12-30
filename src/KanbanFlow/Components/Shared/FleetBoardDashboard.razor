@@ -267,8 +267,15 @@
             else if (model is not null)
             {
                 <div class="org" data-testid="fleet-org-chart">
+                    <div class="org-zoom" data-testid="fleet-org-zoom">
+                        <button type="button" data-testid="fleet-org-zoom-out" aria-label="Zoom out" @onclick="() => NudgeOrgZoom(-0.1)">−</button>
+                        <button type="button" data-testid="fleet-org-fit" @onclick="FitOrgWidth">Fit width</button>
+                        <button type="button" data-testid="fleet-org-zoom-in" aria-label="Zoom in" @onclick="() => NudgeOrgZoom(0.1)">+</button>
+                        <span data-testid="fleet-org-zoom-label">@OrgZoomLabel</span>
+                    </div>
                     <div class="owner" data-testid="fleet-org-owner">@model.Org.OwnerName</div>
                     <div class="connector" aria-hidden="true"></div>
+                    <div class="org-scale">
                     <div class="tree">
                         @foreach (var pc in model.Org.Computers)
                         {
@@ -306,7 +313,7 @@
                                                 @if (work != null)
                                                 {
                                                     <button type="button" class="work" data-flip-id="@(bot.Key)-work" data-testid="fleet-org-work-@(work.TaskId?.ToString() ?? work.Key)-@bot.Key" @onclick="() => OpenTile(work)">
-                                                        <span class="id">@(work.TaskId is int workId ? $"#{workId}" : "PR")</span> @work.Title
+                                                        @OrgWorkMarkup(work)
                                                         <span class="status">@work.StatusLine</span>
                                                     </button>
                                                 }
@@ -335,6 +342,7 @@
                                 }
                             </div>
                         }
+                    </div>
                     </div>
                 </div>
             }
@@ -459,6 +467,8 @@
     private Dictionary<string, FleetBoardTile> previousTiles = [];
     private readonly CancellationTokenSource lifetime = new();
     private bool captured;
+    private double? orgZoom;
+    private double orgFitScale = 1;
 
     protected override async Task OnParametersSetAsync() => await ReloadAsync();
 
@@ -473,6 +483,8 @@
             await module.InvokeVoidAsync("capture", boardRoot);
             captured = true;
             await module.InvokeVoidAsync("bindPreviewFallbacks", boardRoot);
+            if (orgView)
+                orgFitScale = await module.InvokeAsync<double>("fitOrg", boardRoot, orgZoom);
             await SwapLoadedImagesAsync();
         }
         catch (JSException) { }
@@ -729,7 +741,52 @@
             await OnOpenTask.InvokeAsync(id);
     }
 
-    private void ToggleOrg() => orgView = !orgView;
+    private void ToggleOrg()
+    {
+        orgView = !orgView;
+        if (orgView) orgZoom = null;
+    }
+
+    private string OrgZoomLabel => orgZoom is double zoom
+        ? $"{Math.Round(zoom * 100)}%"
+        : "Fit";
+
+    private void FitOrgWidth() => orgZoom = null;
+
+    private void NudgeOrgZoom(double delta)
+    {
+        var current = orgZoom ?? orgFitScale;
+        orgZoom = Math.Clamp(Math.Round((current + delta) * 10) / 10, 0.2, 1.6);
+    }
+
+    private static RenderFragment OrgWorkMarkup(FleetBoardTile work) => builder =>
+    {
+        if (work.TaskId is int workId)
+        {
+            builder.OpenElement(0, "span");
+            builder.AddAttribute(1, "class", "id");
+            builder.AddContent(2, $"#{workId}");
+            builder.CloseElement();
+            builder.AddContent(3, " ");
+            builder.AddContent(4, work.Title);
+            return;
+        }
+
+        if (work.PullRequest is not null)
+        {
+            builder.OpenElement(5, "span");
+            builder.AddAttribute(6, "class", "id");
+            builder.AddContent(7, "PR");
+            builder.CloseElement();
+            builder.AddContent(8, " ");
+            builder.AddContent(9, work.Title);
+            return;
+        }
+
+        var unknown = string.IsNullOrWhiteSpace(work.Title)
+            || work.Title.Contains("card unknown", StringComparison.OrdinalIgnoreCase);
+        builder.AddContent(10, unknown ? "Card unknown" : work.Title);
+    };
 
     private int FreeSlots(TeamMachine machine)
     {
@@ -820,7 +877,7 @@
         var src = shownImages.GetValueOrDefault(key) ?? preview.ImageSrc;
         var fallback = string.IsNullOrWhiteSpace(preview.FallbackText)
             ? "No terminal output or heartbeat status yet"
-            : preview.FallbackText;
+            : FleetText.Repair(preview.FallbackText)!;
         if (!string.IsNullOrWhiteSpace(src))
         {
             builder.OpenElement(0, "img");
@@ -834,7 +891,7 @@
         {
             builder.OpenElement(5, "pre");
             builder.AddAttribute(6, "hidden", !string.IsNullOrWhiteSpace(src));
-            builder.AddContent(7, TrimPreview(preview.TerminalTail));
+            builder.AddMarkupContent(7, PreviewHtml(preview.TerminalTail));
             builder.CloseElement();
             return;
         }
@@ -842,13 +899,13 @@
         {
             builder.OpenElement(8, "pre");
             builder.AddAttribute(9, "hidden", !string.IsNullOrWhiteSpace(src));
-            builder.AddContent(10, TrimPreview(preview.DiffSummary));
+            builder.AddMarkupContent(10, PreviewHtml(preview.DiffSummary));
             builder.CloseElement();
             return;
         }
         builder.OpenElement(11, "pre");
         builder.AddAttribute(12, "hidden", !string.IsNullOrWhiteSpace(src));
-        builder.AddContent(13, fallback);
+        builder.AddMarkupContent(13, PreviewHtml(fallback));
         builder.CloseElement();
     };
 
@@ -882,8 +939,36 @@
         if (changed) StateHasChanged();
     }
 
-    private static string TrimPreview(string text) =>
-        text.Length <= 180 ? text : text[..180];
+    private static string PreviewHtml(string? text)
+    {
+        var repaired = FleetText.Repair(text) ?? "";
+        if (repaired.Length > 180) repaired = repaired[..180];
+        var html = new StringBuilder();
+        var token = new StringBuilder();
+        void Flush()
+        {
+            if (token.Length == 0) return;
+            var encoded = System.Net.WebUtility.HtmlEncode(token.ToString());
+            if (token.Length >= 18)
+                html.Append("<span class=\"long-token\">").Append(encoded).Append("</span>");
+            else
+                html.Append(encoded);
+            token.Clear();
+        }
+
+        foreach (var ch in repaired)
+        {
+            if (char.IsWhiteSpace(ch))
+            {
+                Flush();
+                html.Append(ch);
+            }
+            else token.Append(ch);
+        }
+
+        Flush();
+        return html.ToString();
+    }
 
     private static string ColumnId(FleetBoardColumn column) => column switch
     {

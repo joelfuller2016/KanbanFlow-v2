@@ -39,9 +39,9 @@ public sealed class FleetHeartbeatStore(
         var disk = Bound(request.FreeDiskGiB, 0, 1_048_576);
         var claude = BoundCount(request.ClaudeProcesses);
         var codex = BoundCount(request.CodexProcesses);
-        var branch = TrimTo(request.WorktreeBranch, 200);
-        var actor = TrimTo(request.Actor, 200);
-        var engine = TrimTo(request.EngineStatus, 80);
+        var branch = TrimTo(FleetText.Repair(request.WorktreeBranch), 200);
+        var actor = TrimTo(FleetText.Repair(request.Actor), 200);
+        var engine = TrimTo(FleetText.Repair(request.EngineStatus), 80);
         var cardId = request.CardId is > 0 ? request.CardId : null;
         var now = clock.GetUtcNow().UtcDateTime;
 
@@ -89,6 +89,7 @@ public sealed class FleetHeartbeatStore(
         return rows
             .GroupBy(h => h.MachineName, StringComparer.OrdinalIgnoreCase)
             .Select(group => group.OrderByDescending(h => h.ReceivedAt).ThenBy(h => h.MachineName, StringComparer.Ordinal).First())
+            .Select(RepairRow)
             .OrderBy(h => h.MachineName, StringComparer.OrdinalIgnoreCase)
             .ToArray();
     }
@@ -129,5 +130,13 @@ public sealed class FleetHeartbeatStore(
         if (string.IsNullOrWhiteSpace(value)) return null;
         var trimmed = value.Trim();
         return trimmed.Length <= max ? trimmed : trimmed[..max];
+    }
+
+    private static FleetPcHeartbeat RepairRow(FleetPcHeartbeat row)
+    {
+        row.WorktreeBranch = FleetText.Repair(row.WorktreeBranch);
+        row.Actor = FleetText.Repair(row.Actor);
+        row.EngineStatus = FleetText.Repair(row.EngineStatus);
+        return row;
     }
 }
