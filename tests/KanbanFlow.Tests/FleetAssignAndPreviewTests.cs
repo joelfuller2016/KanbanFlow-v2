@@ -547,18 +547,7 @@ public sealed class FleetAssignAndPreviewTests
         using var factory = new SqliteFileTestFactory();
         await using var app = await StartAsync(factory);
         using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
-        await using (var db = factory.CreateDbContext())
-        {
-            var task = new TaskItem { Name = "Older lane card", Feature = new Feature { Name = "Feature", Project = new Project { Name = "Preview test" } } };
-            db.Tasks.Add(task);
-            await db.SaveChangesAsync();
-            db.FleetWorkPreviews.Add(new FleetWorkPreview
-            {
-                MachineId = "pc:T00FJLE", LaneId = "claude-4", TaskId = task.Id, Kind = "terminal",
-                TerminalTail = "older lane", CapturedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow
-            });
-            await db.SaveChangesAsync();
-        }
+        var (seededId, _) = await SeedLinkedPreviewAsync(factory);
 
         // taskId omitted: the stored card stays.
         var omitted = await client.PostAsJsonAsync("/api/fleet/work-preview", new
@@ -567,7 +556,7 @@ public sealed class FleetAssignAndPreviewTests
         });
         Assert.Equal(HttpStatusCode.OK, omitted.StatusCode);
         await using (var db = factory.CreateDbContext())
-            Assert.NotNull(Assert.Single(await db.FleetWorkPreviews.ToListAsync()).TaskId);
+            Assert.Equal(seededId, Assert.Single(await db.FleetWorkPreviews.ToListAsync()).TaskId);
 
         // taskId sent as null: the lane has no card, so the old card is cleared.
         var cleared = await client.PostAsync("/api/fleet/work-preview", new StringContent(
@@ -577,6 +566,154 @@ public sealed class FleetAssignAndPreviewTests
         await using (var db = factory.CreateDbContext())
             Assert.Null(Assert.Single(await db.FleetWorkPreviews.ToListAsync()).TaskId);
     }
+
+    [Theory]
+    [InlineData("\"abc\"")]
+    [InlineData("\"\"")]
+    [InlineData("0")]
+    [InlineData("-1")]
+    [InlineData("1.5")]
+    [InlineData("99999999999")]
+    [InlineData("true")]
+    [InlineData("{}")]
+    public async Task WorkPreviewRejectsAMalformedJsonTaskIdAndKeepsTheStoredPreview(string taskIdJson)
+    {
+        using var factory = new SqliteFileTestFactory();
+        await using var app = await StartAsync(factory);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        var (seededId, _) = await SeedLinkedPreviewAsync(factory);
+
+        var response = await client.PostAsync("/api/fleet/work-preview", PreviewJson(taskIdJson));
+
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
+        Assert.Contains("taskId must be a positive integer", await response.Content.ReadAsStringAsync());
+        await AssertStoredPreviewAsync(factory, seededId, "older lane");
+    }
+
+    [Theory]
+    [InlineData("abc")]
+    [InlineData("0")]
+    [InlineData("-1")]
+    [InlineData(" ")]
+    public async Task WorkPreviewRejectsAMalformedMultipartTaskIdAndKeepsTheStoredPreview(string taskId)
+    {
+        using var factory = new SqliteFileTestFactory();
+        await using var app = await StartAsync(factory);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        var (seededId, _) = await SeedLinkedPreviewAsync(factory);
+
+        using var form = PreviewForm(taskId);
+        var response = await client.PostAsync("/api/fleet/work-preview", form);
+
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
+        Assert.Contains("taskId must be a positive integer", await response.Content.ReadAsStringAsync());
+        await AssertStoredPreviewAsync(factory, seededId, "older lane");
+    }
+
+    [Fact]
+    public async Task WorkPreviewMultipartKeepsTheCardWhenOmittedReplacesItWhenValidAndClearsItWhenEmpty()
+    {
+        using var factory = new SqliteFileTestFactory();
+        await using var app = await StartAsync(factory);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        var (seededId, otherId) = await SeedLinkedPreviewAsync(factory);
+
+        using var omitted = PreviewForm(null);
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsync("/api/fleet/work-preview", omitted)).StatusCode);
+        await AssertStoredPreviewAsync(factory, seededId, "new content");
+
+        using var valid = PreviewForm(otherId.ToString());
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsync("/api/fleet/work-preview", valid)).StatusCode);
+        await AssertStoredPreviewAsync(factory, otherId, "new content");
+
+        using var empty = PreviewForm("");
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsync("/api/fleet/work-preview", empty)).StatusCode);
+        await AssertStoredPreviewAsync(factory, null, "new content");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TaskScopedWorkPreviewUsesTheUrlCardOverTheBodyCard(bool multipart)
+    {
+        using var factory = new SqliteFileTestFactory();
+        await using var app = await StartAsync(factory);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        var (seededId, otherId) = await SeedLinkedPreviewAsync(factory);
+
+        // The body names the seeded card, then no card; the URL card wins both times.
+        foreach (var bodyId in new[] { seededId.ToString(), null })
+        {
+            using HttpContent body = multipart ? PreviewForm(bodyId ?? "") : PreviewJson(bodyId ?? "null");
+            var response = await client.PostAsync($"/api/tasks/{otherId}/work-preview", body);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            await AssertStoredPreviewAsync(factory, otherId, "new content");
+        }
+    }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(0, true)]
+    [InlineData(-1, false)]
+    [InlineData(-1, true)]
+    public async Task TaskScopedWorkPreviewRejectsANonpositiveUrlIdAndKeepsTheStoredPreview(int routeId, bool multipart)
+    {
+        using var factory = new SqliteFileTestFactory();
+        await using var app = await StartAsync(factory);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        var (seededId, _) = await SeedLinkedPreviewAsync(factory);
+
+        // A valid body card does not rescue an invalid URL id.
+        using HttpContent body = multipart ? PreviewForm(seededId.ToString()) : PreviewJson(seededId.ToString());
+        var response = await client.PostAsync($"/api/tasks/{routeId}/work-preview", body);
+
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
+        await AssertStoredPreviewAsync(factory, seededId, "older lane");
+    }
+
+    private static async Task<(int SeededId, int OtherId)> SeedLinkedPreviewAsync(SqliteFileTestFactory factory)
+    {
+        await using var db = factory.CreateDbContext();
+        var feature = new Feature { Name = "Feature", Project = new Project { Name = "Preview test" } };
+        var seeded = new TaskItem { Name = "Older lane card", Feature = feature };
+        var other = new TaskItem { Name = "Other card", Feature = feature };
+        db.Tasks.AddRange(seeded, other);
+        await db.SaveChangesAsync();
+        db.FleetWorkPreviews.Add(new FleetWorkPreview
+        {
+            MachineId = "pc:T00FJLE", LaneId = "claude-4", TaskId = seeded.Id, Kind = "terminal",
+            TerminalTail = "older lane", CapturedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow
+        });
+        await db.SaveChangesAsync();
+        return (seeded.Id, other.Id);
+    }
+
+    private static async Task AssertStoredPreviewAsync(SqliteFileTestFactory factory, int? taskId, string terminalTail)
+    {
+        await using var db = factory.CreateDbContext();
+        var row = Assert.Single(await db.FleetWorkPreviews.ToListAsync());
+        Assert.Equal(taskId, row.TaskId);
+        Assert.Equal(terminalTail, row.TerminalTail);
+    }
+
+    private static StringContent PreviewJson(string taskIdJson) => new(
+        "{\"machineId\":\"pc:T00FJLE\",\"laneId\":\"claude-4\",\"taskId\":" + taskIdJson
+        + ",\"kind\":\"terminal\",\"terminalTail\":\"new content\"}", Encoding.UTF8, "application/json");
+
+    private static MultipartFormDataContent PreviewForm(string? taskId)
+    {
+        var form = new MultipartFormDataContent
+        {
+            { new StringContent("pc:T00FJLE"), "machineId" },
+            { new StringContent("claude-4"), "laneId" },
+            { new StringContent("terminal"), "kind" },
+            { new StringContent("new content"), "terminalTail" }
+        };
+        if (taskId is not null)
+            form.Add(new StringContent(taskId), "taskId");
+        return form;
+    }
+
     private static async Task<WebApplication> StartAsync(SqliteFileTestFactory factory)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
