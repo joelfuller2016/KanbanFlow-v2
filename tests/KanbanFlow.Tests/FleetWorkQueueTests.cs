@@ -447,6 +447,7 @@ public sealed class FleetWorkQueueTests
             machineId = "pc:Dell", laneId = "De-codex-1", engine = "codex"
         });
         Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        Assert.Equal(HttpStatusCode.Created, (await client.PostAsJsonAsync($"/api/fleet/cards/{taskId}/handoff", PacketBody(taskId))).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync("/api/fleet/assign", new
         {
             taskId,
@@ -457,11 +458,9 @@ public sealed class FleetWorkQueueTests
             mode = "release"
         })).StatusCode);
 
-        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync(
-            $"/api/projects/{projectId}/fleet-queue", new { taskId })).StatusCode);
         var second = await client.PostAsJsonAsync("/api/fleet/next", new
         {
-            machineId = "pc:Dell", laneId = "De-codex-1", engine = "codex"
+            machineId = "pc:Dell", laneId = "De-codex-1", engine = "codex", role = "reviewer"
         });
         Assert.Equal(HttpStatusCode.OK, second.StatusCode);
         using var secondDoc = JsonDocument.Parse(await second.Content.ReadAsStringAsync());
@@ -655,6 +654,7 @@ public sealed class FleetWorkQueueTests
     {
         await using var db = factory.CreateDbContext();
         FleetWorkQueueSchema.EnsureSchema(db);
+        FleetHandoffPipelineSchema.EnsureSchema(db);
         var project = new Project { Name = name, ReadinessPolicy = ReadinessPolicy.Off, FleetQueueOnly = true };
         var feature = new Feature { Name = "Work", Project = project };
         var first = new TaskItem { Name = "First", Status = WorkStatus.Todo, Feature = feature };
@@ -664,6 +664,20 @@ public sealed class FleetWorkQueueTests
         {
             second = new TaskItem { Name = "Second", Status = WorkStatus.Todo, Feature = feature };
             db.Tasks.Add(second);
+        }
+        await db.SaveChangesAsync();
+        db.FleetCardBriefs.Add(new FleetCardBrief
+        {
+            TaskId = first.Id, Goal = "Ship the card", FilesToTouch = "src/", TestPlan = "dotnet test",
+            DoneWhen = "Tests pass", UpdatedBy = "owner"
+        });
+        if (second != null)
+        {
+            db.FleetCardBriefs.Add(new FleetCardBrief
+            {
+                TaskId = second.Id, Goal = "Ship the card", FilesToTouch = "src/", TestPlan = "dotnet test",
+                DoneWhen = "Tests pass", UpdatedBy = "owner"
+            });
         }
         await db.SaveChangesAsync();
         return (project.Id, first.Id, second?.Id ?? first.Id);
@@ -693,6 +707,9 @@ public sealed class FleetWorkQueueTests
         builder.Services.AddScoped<FleetLeaseStore>();
         builder.Services.AddScoped<FleetWorkQueueStore>();
         builder.Services.AddScoped<FleetWorkQueueService>();
+        builder.Services.AddScoped<FleetHandoffStore>();
+        builder.Services.AddScoped<FleetCardEventStore>();
+        builder.Services.AddScoped<FleetHandoffPipelineService>();
         builder.Services.AddScoped<ITaskService, TaskService>();
         var attachments = Path.Combine(Path.GetTempPath(), $"kf-fleet-queue-{Guid.NewGuid():N}");
         Directory.CreateDirectory(attachments);
@@ -708,10 +725,28 @@ public sealed class FleetWorkQueueTests
             SchemaPatcher.EnsureFleetCoordinationTables(context);
             SchemaPatcher.EnsureFleetPhase3Schema(context);
             FleetWorkQueueSchema.EnsureSchema(context);
+            FleetHandoffPipelineSchema.EnsureSchema(context);
         }
         app.MapFleetEndpoints();
         app.MapFleetQueueEndpoints();
+        app.MapFleetHandoffEndpoints();
         await app.StartAsync();
         return app;
     }
+
+    private static object PacketBody(int taskId) => new
+    {
+        machineId = "pc:Dell",
+        agentName = "De-codex-1",
+        summary = $"Built card {taskId}",
+        branch = $"cursor/card-{taskId}",
+        prUrl = "https://github.com/joelfuller2016/KanbanFlow-v2/pull/718",
+        worktreePath = $"/tmp/wt-{taskId}",
+        testsRun = "dotnet test: passed",
+        whatsLeft = "Review",
+        risks = "None known",
+        howToVerify = "Open the PR and run the gate",
+        stage = "build",
+        packet = true
+    };
 }

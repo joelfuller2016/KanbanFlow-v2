@@ -87,7 +87,9 @@ public sealed record FleetBoardPc(
     int Slots,
     IReadOnlyList<FleetBoardBot> Bots,
     double ActivityPercent = 0,
-    bool ActivityMuted = true);
+    bool ActivityMuted = true,
+    bool DiskLow = false,
+    double? FreeDiskGiB = null);
 
 public sealed record FleetBoardOrg(
     string OwnerName,
@@ -586,7 +588,7 @@ public static class FleetBoardComposer
                     machine.CpuPercent, RamUsed(machine), DiskUsed(machine),
                     working, Math.Max(slots, working),
                     online ? machineBots : [],
-                    activity, muted);
+                    activity, muted, machine.DiskLow, machine.DiskGb);
             })
             .ToArray();
         return new(input.OwnerName, computers);

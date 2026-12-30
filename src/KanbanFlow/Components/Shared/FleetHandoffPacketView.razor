@@ -1,0 +1,34 @@
+@inject FleetHandoffPipelineService Pipeline
+
+@if (bundle?.Packet is { } packet)
+{
+    <details class="fleet-handoff-packet" id="fleet-handoff-packet-@TaskId" data-testid="fleet-handoff-packet-@TaskId">
+        <summary>Handoff packet</summary>
+        <dl>
+            <div><dt>PR</dt><dd>@packet.PrUrl</dd></div>
+            <div><dt>Branch</dt><dd>@packet.Branch</dd></div>
+            <div><dt>Worktree</dt><dd>@packet.WorktreePath · @packet.MachineId</dd></div>
+            <div><dt>Summary</dt><dd>@packet.Summary</dd></div>
+            <div><dt>Tests</dt><dd>@packet.TestsRun</dd></div>
+            <div><dt>What's left</dt><dd>@packet.WhatsLeft</dd></div>
+            <div><dt>Risks</dt><dd>@packet.Risks</dd></div>
+            <div><dt>How to verify</dt><dd>@packet.HowToVerify</dd></div>
+            @if (!string.IsNullOrWhiteSpace(packet.DriveNotesUrl))
+            {
+                <div><dt>Drive notes</dt><dd><a href="@packet.DriveNotesUrl" target="_blank" rel="noopener noreferrer">@packet.DriveNotesUrl</a></dd></div>
+            }
+        </dl>
+    </details>
+}
+
+@code {
+    [Parameter] public int TaskId { get; set; }
+    [Parameter] public bool Compact { get; set; }
+    private FleetCardBriefBundle? bundle;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        try { bundle = await Pipeline.GetBriefBundleAsync(TaskId); }
+        catch { bundle = null; }
+    }
+}

@@ -37,6 +37,25 @@ public sealed class FleetHandoffStore(
 
         await using var db = await factory.CreateDbContextAsync(ct);
         await FleetCoordination.RequireTaskAsync(db, taskId, ct);
+        var packet = write.Packet;
+        string? worktree = null, testsRun = null, whatsLeft = null, risks = null, howToVerify = null, driveNotes = null, stage = null, outcome = null, environment = null;
+        if (packet)
+        {
+            prUrl = FleetCoordination.NormalizeGitHubPrUrl(write.PrUrl);
+            branch = FleetCoordination.RequireText(write.Branch, "Branch", 200);
+            worktree = FleetCoordination.RequireText(write.WorktreePath, "Worktree path", 500);
+            if (machineId is null)
+                throw new ValidationException("machineId is required on a handoff packet.");
+            testsRun = FleetCoordination.RequireAuthoredText(write.TestsRun, "Tests run", 20_000);
+            whatsLeft = FleetCoordination.RequireAuthoredText(write.WhatsLeft, "What's left", 8_000);
+            risks = FleetCoordination.RequireAuthoredText(write.Risks, "Risks", 8_000);
+            howToVerify = FleetCoordination.RequireAuthoredText(write.HowToVerify, "How to verify", 8_000);
+            driveNotes = FleetCoordination.NormalizeDriveNotesUrl(write.DriveNotesUrl);
+            stage = string.IsNullOrWhiteSpace(write.Stage) ? null : write.Stage.Trim().ToLowerInvariant();
+            outcome = FleetCoordination.OptionalText(write.Outcome, "Outcome", 40);
+            environment = FleetCoordination.OptionalText(write.Environment, "Environment", 40);
+        }
+
         var handoff = new FleetTaskHandoff
         {
             TaskId = taskId,
@@ -49,7 +68,17 @@ public sealed class FleetHandoffStore(
             PrUrl = prUrl,
             IssueUrl = issueUrl,
             Status = status,
-            CreatedAt = DateTime.UtcNow
+            CreatedAt = DateTime.UtcNow,
+            WorktreePath = worktree,
+            TestsRun = testsRun,
+            WhatsLeft = whatsLeft,
+            Risks = risks,
+            HowToVerify = howToVerify,
+            DriveNotesUrl = driveNotes,
+            Stage = stage,
+            Outcome = outcome,
+            Environment = environment,
+            Packet = packet
         };
         db.FleetTaskHandoffs.Add(handoff);
         await db.SaveChangesWithAuditAsync(agentName, ct);
@@ -62,6 +91,12 @@ public sealed class FleetHandoffStore(
         if (!string.IsNullOrWhiteSpace(branch)) comment += $"\nBranch: {branch}";
         if (!string.IsNullOrWhiteSpace(prUrl)) comment += $"\nPR: {prUrl}";
         if (!string.IsNullOrWhiteSpace(issueUrl)) comment += $"\nIssue: {issueUrl}";
+        if (!string.IsNullOrWhiteSpace(worktree)) comment += $"\nWorktree: {worktree}";
+        if (!string.IsNullOrWhiteSpace(testsRun)) comment += $"\nTests: {testsRun}";
+        if (!string.IsNullOrWhiteSpace(whatsLeft)) comment += $"\nWhat's left: {whatsLeft}";
+        if (!string.IsNullOrWhiteSpace(risks)) comment += $"\nRisks: {risks}";
+        if (!string.IsNullOrWhiteSpace(howToVerify)) comment += $"\nHow to verify: {howToVerify}";
+        if (!string.IsNullOrWhiteSpace(driveNotes)) comment += $"\nDrive notes: {driveNotes}";
         await tasks.AddCommentAsync(taskId, comment, agentName, CommentType.Handoff, agentName, ct);
 
         return ToView(handoff);
@@ -81,5 +116,7 @@ public sealed class FleetHandoffStore(
     private static FleetHandoffView ToView(FleetTaskHandoff handoff) =>
         new(handoff.Id, handoff.TaskId, handoff.MachineId, handoff.AgentName, handoff.Provider,
             handoff.Summary, handoff.NextStep, handoff.Branch, handoff.PrUrl, handoff.IssueUrl,
-            handoff.Status, handoff.CreatedAt);
+            handoff.Status, handoff.CreatedAt, handoff.WorktreePath, handoff.TestsRun, handoff.WhatsLeft,
+            handoff.Risks, handoff.HowToVerify, handoff.DriveNotesUrl, handoff.Stage, handoff.Outcome,
+            handoff.Environment, handoff.Packet);
 }

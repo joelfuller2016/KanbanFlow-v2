@@ -88,7 +88,8 @@ public sealed class FleetLiveComposer(
                 WorktreeBranch = beat.WorktreeBranch,
                 EngineStatus = beat.EngineStatus,
                 FromHeartbeat = true,
-                RateLimited = beat.RateLimited
+                RateLimited = beat.RateLimited,
+                DiskLow = beat.DiskLow || FleetHandoffPipelineService.IsDiskLow(beat.FreeDiskGiB)
             };
         }
 
