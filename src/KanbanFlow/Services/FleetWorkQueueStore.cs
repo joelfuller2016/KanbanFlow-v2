@@ -110,6 +110,9 @@ public sealed class FleetWorkQueueStore(
     public Task OnLeaseReleasedAsync(int taskId, CancellationToken ct = default) =>
         WithGate(() => FinishAsync(taskId, FleetWorkQueueStatuses.Done, ct), ct);
 
+    public Task OnClaimRolledBackAsync(int taskId, CancellationToken ct = default) =>
+        WithGate(() => RestoreOriginalOnceAsync(taskId, ct), ct);
+
     public Task OnLeaseExpiredAsync(int taskId, CancellationToken ct = default) =>
         WithGate(() => RequeueTopOnceAsync(taskId, ct), ct);
 
@@ -129,6 +132,8 @@ public sealed class FleetWorkQueueStore(
             await using var db = await factory.CreateDbContextAsync(ct);
             var assignedProjects = await AssignedProjectIdsAsync(machineId, projectId, ct);
             var caps = await LoadBuildCapsAsync(db, assignedProjects, ct);
+            var machine = await assignments.GetMachineAsync(machineId, ct);
+            var assignmentRoles = new Dictionary<int, IReadOnlyList<string>>();
 
             var candidates = await db.FleetWorkQueueItems
                 .Where(i => i.Status == FleetWorkQueueStatuses.Queued && assignedProjects.Contains(i.ProjectId))
@@ -148,6 +153,8 @@ public sealed class FleetWorkQueueStore(
                     buildCapped = true;
                     continue;
                 }
+                if (!await MachineCanRunAsync(task, machineId, machine, assignmentRoles, ct))
+                    continue;
 
                 item.Status = FleetWorkQueueStatuses.Dispatched;
                 item.DispatchedMachineId = machineId;
@@ -218,10 +225,17 @@ public sealed class FleetWorkQueueStore(
             // take or GET must not treat that in-flight window as an abandoned dispatch.
             if (lease is null && IsInFlightDispatch(item, now)) continue;
 
-            var history = await db.FleetTaskLeaseHistories.AsNoTracking()
-                .Where(h => h.TaskId == item.TaskId)
-                .OrderByDescending(h => h.EndedAt).ThenByDescending(h => h.Id)
-                .FirstOrDefaultAsync(ct);
+            // An expired lease that has not been archived yet is this dispatch's expiry.
+            // Do not consult older released history for the same card.
+            if (lease != null && lease.ExpiresAt <= now
+                && (item.DispatchedLeaseId is null || lease.Id == item.DispatchedLeaseId))
+            {
+                await RequeueTopTrackedAsync(db, item, now, ct);
+                changed = true;
+                continue;
+            }
+
+            var history = await HistoryForDispatchAsync(db, item, ct);
             if (history is { EndReason: "released" })
             {
                 Mark(item, FleetWorkQueueStatuses.Done, now);
@@ -409,8 +423,82 @@ public sealed class FleetWorkQueueStore(
         if (!string.Equals(item.DispatchedMachineId, machineId, StringComparison.OrdinalIgnoreCase)
             || !string.Equals(item.DispatchedLaneId, laneId, StringComparison.OrdinalIgnoreCase))
             return;
-        await RequeueTopTrackedAsync(db, item, clock.GetUtcNow().UtcDateTime, ct);
+        RestoreQueuedAtOriginalPosition(item, clock.GetUtcNow().UtcDateTime);
         await db.SaveChangesWithAuditAsync("fleet-queue-revert", ct);
+    }
+
+    private async Task RestoreOriginalOnceAsync(int taskId, CancellationToken ct)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var item = await db.FleetWorkQueueItems.FirstOrDefaultAsync(i =>
+            i.TaskId == taskId && i.Status == FleetWorkQueueStatuses.Dispatched, ct);
+        if (item is null) return;
+        RestoreQueuedAtOriginalPosition(item, clock.GetUtcNow().UtcDateTime);
+        await db.SaveChangesWithAuditAsync("fleet-queue-rollback", ct);
+    }
+
+    private static void RestoreQueuedAtOriginalPosition(FleetWorkQueueItem item, DateTime now)
+    {
+        item.Status = FleetWorkQueueStatuses.Queued;
+        item.DispatchedMachineId = null;
+        item.DispatchedLaneId = null;
+        item.DispatchedLeaseId = null;
+        item.DispatchedAt = null;
+        item.UpdatedAt = now;
+    }
+
+    private static async Task<FleetTaskLeaseHistory?> HistoryForDispatchAsync(
+        AppDbContext db, FleetWorkQueueItem item, CancellationToken ct)
+    {
+        var query = db.FleetTaskLeaseHistories.AsNoTracking().Where(h => h.TaskId == item.TaskId);
+        if (item.DispatchedLeaseId is int leaseId)
+        {
+            var matched = await query.Where(h => h.LeaseId == leaseId)
+                .OrderByDescending(h => h.EndedAt).ThenByDescending(h => h.Id)
+                .FirstOrDefaultAsync(ct);
+            if (matched != null) return matched;
+            // Rows written before LeaseId existed still belong to this dispatch when they
+            // ended after it started and match the holder.
+            query = query.Where(h => h.LeaseId == null);
+        }
+        if (item.DispatchedAt is DateTime dispatchedAt)
+            query = query.Where(h => h.EndedAt >= dispatchedAt);
+        if (!string.IsNullOrWhiteSpace(item.DispatchedMachineId))
+            query = query.Where(h => h.MachineId == item.DispatchedMachineId);
+        if (!string.IsNullOrWhiteSpace(item.DispatchedLaneId))
+            query = query.Where(h => h.LaneId == item.DispatchedLaneId);
+        return await query.OrderByDescending(h => h.EndedAt).ThenByDescending(h => h.Id)
+            .FirstOrDefaultAsync(ct);
+    }
+
+    private async Task<bool> MachineCanRunAsync(
+        TaskItem task,
+        string machineId,
+        FleetMachineRecord? machine,
+        Dictionary<int, IReadOnlyList<string>> assignmentRoles,
+        CancellationToken ct)
+    {
+        var card = new FleetCardRouting(
+            task.Id, task.Feature.ProjectId, FleetRouting.NormalizeRole(task.AssignedRole),
+            FleetRouting.ParseRequiredCapabilities(task.RequiredCapabilities),
+            string.IsNullOrWhiteSpace(task.PreferredCli) ? null : FleetRouting.OptionalCli(task.PreferredCli));
+        if (card.AssignedRole == FleetRouting.DefaultRole && card.RequiredCapabilities.Count == 0)
+            return true;
+
+        if (!assignmentRoles.TryGetValue(task.Feature.ProjectId, out var roles))
+        {
+            roles = (await assignments.ListAsync(task.Feature.ProjectId, machineId, ct)).FirstOrDefault()?.Roles ?? [];
+            assignmentRoles[task.Feature.ProjectId] = roles;
+        }
+
+        var eligibility = FleetRouting.Evaluate(
+            machineId,
+            machine?.Capabilities ?? [],
+            machine?.Roles ?? [FleetRouting.DefaultRole],
+            roles,
+            machine?.PreferredCli,
+            card);
+        return eligibility.Eligible;
     }
 
     private static async Task RequeueTopTrackedAsync(AppDbContext db, FleetWorkQueueItem item, DateTime now, CancellationToken ct)

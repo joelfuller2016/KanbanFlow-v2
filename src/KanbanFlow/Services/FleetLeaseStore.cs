@@ -137,11 +137,18 @@ public sealed class FleetLeaseStore(
         await db.SaveChangesWithAuditAsync($"{machineId}/{laneId}", ct);
         if (Queue != null)
         {
-            var task = await db.Tasks.AsNoTracking().FirstOrDefaultAsync(t => t.Id == taskId, ct);
-            if (task is { Status: WorkStatus.Done or WorkStatus.Review })
-                await Queue.OnCardFinishedAsync(taskId, ct);
+            // Compensation after a failed claim is not a successful completion. Keep the
+            // owner-queued card queued at its original position.
+            if (write.Rollback)
+                await Queue.OnClaimRolledBackAsync(taskId, ct);
             else
-                await Queue.OnLeaseReleasedAsync(taskId, ct);
+            {
+                var task = await db.Tasks.AsNoTracking().FirstOrDefaultAsync(t => t.Id == taskId, ct);
+                if (task is { Status: WorkStatus.Done or WorkStatus.Review })
+                    await Queue.OnCardFinishedAsync(taskId, ct);
+                else
+                    await Queue.OnLeaseReleasedAsync(taskId, ct);
+            }
         }
     }
 
@@ -251,7 +258,8 @@ public sealed class FleetLeaseStore(
             HeartbeatAt = lease.HeartbeatAt,
             ExpiresAt = lease.ExpiresAt,
             EndedAt = endedAt,
-            EndReason = reason
+            EndReason = reason,
+            LeaseId = lease.Id
         });
     }
 }

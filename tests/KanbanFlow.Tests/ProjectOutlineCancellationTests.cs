@@ -445,6 +445,43 @@ public sealed class ProjectOutlineCancellationTests
         Assert.Equal("demo-sys", after.RootElement.GetProperty("systemMapSlug").GetString());
     }
 
+    [Fact]
+    public async Task ChangingProjectClearsFleetCardSelection()
+    {
+        using var factory = new SqliteTestFactory();
+        using var db = factory.CreateDbContext();
+        var first = new Project { Name = "Project A" };
+        var second = new Project { Name = "Project B" };
+        var firstTask = new TaskItem
+        {
+            Name = "Queue me", Feature = new Feature { Name = "A", Project = first }, Status = WorkStatus.Todo
+        };
+        var secondTask = new TaskItem
+        {
+            Name = "Other board", Feature = new Feature { Name = "B", Project = second }, Status = WorkStatus.Todo
+        };
+        db.AddRange(first, second, firstTask, secondTask);
+        await db.SaveChangesAsync();
+
+        await using var services = CreateProjectViewServices(factory, factory);
+        await using var renderer = new ProjectViewRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var output = renderer.BeginRenderingComponent(typeof(ProjectView),
+                ParameterView.FromDictionary(new Dictionary<string, object?> { [nameof(ProjectView.Id)] = first.Id }));
+            await output.QuiescenceTask;
+            var view = Assert.IsType<ProjectView>(renderer.View);
+            InvokeMethod(view, "ToggleCardSelection", (firstTask, false));
+            Assert.Contains(firstTask.Id, GetField<HashSet<int>>(view, "selectedCardIds"));
+            Assert.Equal(firstTask.Id, GetField<int?>(view, "lastSelectedCardId"));
+
+            await view.SetParametersAsync(ParameterView.FromDictionary(
+                new Dictionary<string, object?> { [nameof(ProjectView.Id)] = second.Id }));
+            Assert.Empty(GetField<HashSet<int>>(view, "selectedCardIds"));
+            Assert.Null(GetField<int?>(view, "lastSelectedCardId"));
+        });
+    }
+
     // TaskDetailPanel renders the file viewer (KF-42), which injects IFileViewerService: hence the
     // docs-asset storage and AddFileViewer registrations below.
     private static ServiceProvider CreateProjectViewServices(

@@ -1651,6 +1651,9 @@ else
             if (filter.IsActive || WorkflowRequestId.HasValue) headerMenuOpen = true;
             detailPanelOpen = editModalOpen = addModalOpen = false;
             selectedTask = null;
+            selectedCardIds.Clear();
+            lastSelectedCardId = null;
+            queueActionError = null;
             pendingDetailFocusReturnTaskId = detailPanelAddSubtaskParentId = null;
             project = null;
             allTasks = [];

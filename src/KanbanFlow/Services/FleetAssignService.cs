@@ -153,7 +153,7 @@ public sealed class FleetAssignService(
 
         if (lease != null)
         {
-            try { await leases.ReleaseAsync(taskId, new(machineId, laneId), ct); }
+            try { await leases.ReleaseAsync(taskId, new(machineId, laneId, Rollback: true), ct); }
             catch (Exception) { }
         }
 
