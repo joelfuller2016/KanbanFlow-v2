@@ -308,6 +308,7 @@ using (var scope = app.Services.CreateScope())
     FleetWorkPreviewSchema.EnsureSchema(db);
     FleetWorkQueueSchema.EnsureSchema(db);
     FleetHandoffPipelineSchema.EnsureSchema(db);
+    FleetWorkQueueSchema.EnsureProjectDefaultRepository(db);
     IdeaWorkspaceSchema.EnsureTables(db);
     MailSchema.EnsureTables(db);
     MailDirectorySchema.EnsureTables(db);
@@ -320,6 +321,20 @@ if (!app.Environment.IsDevelopment())
 {
     app.UseExceptionHandler("/Error", createScopeForErrors: true);
 }
+
+// API failures must stay JSON. UseExceptionHandler re-executes /Error with the
+// original method, and that page is GET-only, which turned DELETE lease failures into 405.
+app.Use(async (context, next) =>
+{
+    try
+    {
+        await next();
+    }
+    catch (Exception ex) when (!context.Response.HasStarted && ApiExceptionHandling.IsApiPath(context.Request.Path))
+    {
+        await ApiExceptionHandling.WriteJsonAsync(context, ex);
+    }
+});
 
 app.UseCors();
 app.UseAntiforgery();
@@ -334,6 +349,11 @@ app.MapRazorComponents<App>()
         if (connection is not null)
             connection.ApplicationMaxBufferSize = editorMessageLimit * 2;
     });
+
+// The Blazor /Error page is GET-only. Accept the other methods so an exception
+// re-execute cannot answer DELETE or POST with 405.
+app.MapMethods("/Error", ["POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"], () =>
+    Results.Content("An error occurred while processing your request.", "text/plain"));
 
 // OpenAPI: serve at /openapi/v1.json (default) and redirect /openapi.json → /openapi/v1.json
 // so the README-documented path works for agents doing discovery.
