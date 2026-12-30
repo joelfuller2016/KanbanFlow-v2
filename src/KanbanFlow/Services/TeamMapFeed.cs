@@ -28,6 +28,7 @@ public sealed record TeamMachine(string Name, bool? Reachable)
     public string? EngineStatus { get; init; }
     public bool FromHeartbeat { get; init; }
     public bool RateLimited { get; init; }
+    public bool DiskLow { get; init; }
 }
 public sealed record TeamEvent(
     string Id, int? TaskId, DateTimeOffset At, string Kind, string Stage, string? State = null,

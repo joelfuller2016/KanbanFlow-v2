@@ -17,6 +17,7 @@ public sealed class FleetWorkQueueService(
     FleetAssignService assign)
 {
     public const string BuildCappedReason = "build-capped";
+    public const string DiskLowReason = "disk-low";
 
     public async Task<FleetNextOutcome> NextAsync(FleetNextRequest request, CancellationToken ct = default)
     {
@@ -46,7 +47,7 @@ public sealed class FleetWorkQueueService(
 
         var taken = await queue.TryTakeMatchingAsync(machineId, laneId, engine, request.ProjectId, role, stage, ct);
         if (taken.Item is null)
-            return new(null, taken.BuildCapped ? BuildCappedReason : null);
+            return new(null, taken.DiskLow ? DiskLowReason : taken.BuildCapped ? BuildCappedReason : null);
 
         try
         {

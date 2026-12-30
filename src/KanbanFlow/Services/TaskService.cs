@@ -383,6 +383,8 @@ public sealed partial class TaskService(
         var overriddenCriteria = await GateDoneTransitionAsync(db, taskId, oldStatus, newStatus, overrideReason, ct);
         var (startReadiness, wasStartOverridden) = await GateStartTransitionAsync(
             db, task, task.Feature.ProjectId, oldStatus, newStatus, overrideReason, ct);
+        if (newStatus == WorkStatus.Review)
+            await FleetHandoffPipelineGates.EnsureReviewMoveAllowedAsync(db, taskId, ct);
 
         var before = TaskActivitySnapshot(task);
 
@@ -414,6 +416,8 @@ public sealed partial class TaskService(
         if (wasStartOverridden)
             AddStartOverrideRecords(db, task, task.Feature.ProjectId, actor, overrideReason!, startReadiness!);
 
+        if (newStatus == WorkStatus.Done && oldStatus != WorkStatus.Done)
+            await FleetHandoffPipelineGates.EmitCleanupIfDoneAsync(db, taskId, ct);
         await db.SaveChangesWithAuditAsync(actor, ct);
         return task;
     }
@@ -501,6 +505,8 @@ public sealed partial class TaskService(
             await GateDoneTransitionAsync(db, taskId, oldStatus, newStatus, overrideReason: null, ct);
             (startReadiness, wasStartOverridden) = await GateStartTransitionAsync(
                 db, task, projectId, oldStatus, newStatus, overrideReason, ct);
+            if (newStatus == WorkStatus.Review)
+                await FleetHandoffPipelineGates.EnsureReviewMoveAllowedAsync(db, taskId, ct);
         }
 
         var before = TaskActivitySnapshot(task);
@@ -538,6 +544,8 @@ public sealed partial class TaskService(
                 AddStartOverrideRecords(db, task, projectId, actor, overrideReason!, startReadiness!);
         }
 
+        if (statusChanged && newStatus == WorkStatus.Done && oldStatus != WorkStatus.Done)
+            await FleetHandoffPipelineGates.EmitCleanupIfDoneAsync(db, taskId, ct);
         await db.SaveChangesWithAuditAsync(actor, ct);
         await tx.CommitAsync(ct);
         return task;

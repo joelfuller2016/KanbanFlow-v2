@@ -35,10 +35,12 @@ public static class FleetWorkerSchema
                     Actor TEXT NULL,
                     RateLimited INTEGER NOT NULL,
                     EngineStatus TEXT NULL,
-                    ReceivedAt TEXT NOT NULL
+                    ReceivedAt TEXT NOT NULL,
+                    DiskLow INTEGER NOT NULL DEFAULT 0
                 )
                 """);
 
+            AddColumn(connection, "FleetPcHeartbeats", "DiskLow", "INTEGER NOT NULL DEFAULT 0");
             AddColumn(connection, "Tasks", "LeaseExpiresAt", "TEXT NULL");
             AddColumn(connection, "Tasks", "StallRetryCount", "INTEGER NOT NULL DEFAULT 0");
             AddColumn(connection, "Tasks", "WorkerBlocked", "INTEGER NOT NULL DEFAULT 0");

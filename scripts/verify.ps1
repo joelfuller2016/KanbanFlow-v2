@@ -23,6 +23,23 @@ try {
 
     Write-Host "Verifying: $target`n" -ForegroundColor Cyan
 
+    Write-Host "=== AGENTS.md sections ===" -ForegroundColor Cyan
+    $agentsPath = Join-Path $repoRoot 'AGENTS.md'
+    if (-not (Test-Path -LiteralPath $agentsPath)) {
+        throw "FAILED: AGENTS.md sections (AGENTS.md is missing)"
+    }
+    $agentsText = Get-Content -LiteralPath $agentsPath -Raw
+    $agentsLines = @(Get-Content -LiteralPath $agentsPath)
+    if ($agentsLines.Count -gt 150) {
+        throw "FAILED: AGENTS.md sections (AGENTS.md has $($agentsLines.Count) lines; keep it at or under 150)"
+    }
+    foreach ($section in @('## Repo map', '## Conventions', '## Build and tests')) {
+        if ($agentsText -notlike "*$section*") {
+            throw "FAILED: AGENTS.md sections (missing $section)"
+        }
+    }
+    Write-Host ""
+
     function Invoke-Step {
         param([string]$Name, [scriptblock]$Action)
         Write-Host "=== $Name ===" -ForegroundColor Cyan

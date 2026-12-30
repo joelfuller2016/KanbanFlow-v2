@@ -26,6 +26,22 @@ function runGate({ exits = {}, invocation = "call", hasTests = true } = {}) {
     const gate = join(scripts, "verify.ps1");
     const target = join(repo, "Gate Fixture.slnx");
     copyFileSync(join(repository, "scripts", "verify.ps1"), gate);
+    writeFileSync(join(repo, "AGENTS.md"), [
+      "# Fixture",
+      "",
+      "## Repo map",
+      "",
+      "- fixture",
+      "",
+      "## Conventions",
+      "",
+      "- fixture",
+      "",
+      "## Build and tests",
+      "",
+      "dotnet test",
+      "",
+    ].join("\n"));
     writeFileSync(target, "<Solution />\n");
     if (hasTests) writeFileSync(join(repo, "Fixture.Tests.csproj"), "<Project />\n");
     const traceFile = join(fixture, "steps.jsonl");
@@ -132,4 +148,30 @@ test("verify preserves the documented no-test-project path and advisory exit", (
   assert.deepEqual(result.steps, ["restore", "build", "format"]);
   assert.match(result.stdout, /test \(skipped/);
   assert.match(result.stdout, /WARNING: formatting drift detected/);
+});
+
+test("verify exits one when AGENTS.md is missing a required section", () => {
+  mkdirSync(scratch, { recursive: true });
+  const fixture = mkdtempSync(join(scratch, "gate with spaces-"));
+  try {
+    const repo = join(fixture, "repo");
+    const scripts = join(repo, "scripts");
+    mkdirSync(scripts, { recursive: true });
+    copyFileSync(join(repository, "scripts", "verify.ps1"), join(scripts, "verify.ps1"));
+    writeFileSync(join(repo, "Gate Fixture.slnx"), "<Solution />\n");
+    writeFileSync(join(repo, "AGENTS.md"), "# Fixture\n\n## Repo map\n");
+    const result = spawnSync("pwsh", ["-NoProfile", "-NonInteractive", "-File", join(scripts, "verify.ps1")], {
+      cwd: repo,
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 30_000,
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stdout, /FAILED: AGENTS.md sections/);
+    assert.doesNotMatch(result.stdout, /Safe to push/);
+  } finally {
+    assert.ok(resolve(fixture).startsWith(resolve(scratch) + sep));
+    rmSync(fixture, { recursive: true, force: true });
+  }
 });

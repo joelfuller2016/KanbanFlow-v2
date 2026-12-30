@@ -47,6 +47,7 @@
                 @if (!string.IsNullOrWhiteSpace(QueueBadge))
                 {
                     <span class="badge rounded-pill board-card-queue-badge flex-shrink-0"
+                          title="@QueueBadgeTitle"
                           data-testid="board-card-@Task.Id-queue-badge">@QueueBadge</span>
                 }
                 <div class="dropdown">
@@ -199,6 +200,7 @@
     [Parameter] public EventCallback<(string? ViewSlug, string? NodeId)> OnOpenSystemMapNode { get; set; }
     [Parameter] public bool IsSelected { get; set; }
     [Parameter] public string? QueueBadge { get; set; }
+    [Parameter] public string? QueueBadgeTitle { get; set; }
     [Parameter] public EventCallback<(TaskItem Task, bool ShiftKey)> OnSelectToggle { get; set; }
     [Parameter] public EventCallback<TaskItem> OnQueueForFleet { get; set; }
 

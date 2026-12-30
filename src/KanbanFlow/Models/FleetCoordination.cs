@@ -32,6 +32,17 @@ public sealed class FleetTaskHandoff
     public string? IssueUrl { get; set; }
     public string? Status { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    public string? WorktreePath { get; set; }
+    public string? TestsRun { get; set; }
+    public string? WhatsLeft { get; set; }
+    public string? Risks { get; set; }
+    public string? HowToVerify { get; set; }
+    public string? DriveNotesUrl { get; set; }
+    public string? Stage { get; set; }
+    public string? Outcome { get; set; }
+    public string? Environment { get; set; }
+    /// <summary>True when this row is a required stage handoff packet.</summary>
+    public bool Packet { get; set; }
 }
 
 /// <summary>A timed exclusive lease on a card, renewed by heartbeat and reclaimed after expiry or rate-limit failover.</summary>
