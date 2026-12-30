@@ -73,6 +73,32 @@ export function play(root, durationMs) {
     }
 }
 
+export function bindPreviewFallbacks(root) {
+    if (!root) return;
+    for (const img of root.querySelectorAll(".preview img")) {
+        img.onload = () => {
+            img.hidden = false;
+            img.style.display = "";
+            const host = img.parentElement;
+            if (!host) return;
+            for (const node of host.querySelectorAll("pre, p")) node.hidden = true;
+        };
+        img.onerror = () => {
+            img.hidden = true;
+            img.style.display = "none";
+            const host = img.parentElement;
+            if (!host) return;
+            for (const node of host.querySelectorAll("pre, p")) node.hidden = false;
+            if (!host.querySelector("pre, p")) {
+                const fallback = document.createElement("p");
+                fallback.textContent = img.getAttribute("data-preview-fallback") || "No live preview yet";
+                host.appendChild(fallback);
+            }
+        };
+        if (img.complete && img.naturalWidth > 0) img.onload();
+    }
+}
+
 export function preload(src) {
     if (!src) return Promise.resolve(false);
     return new Promise((resolve) => {
