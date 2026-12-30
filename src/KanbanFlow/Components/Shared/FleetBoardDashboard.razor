@@ -95,9 +95,9 @@
                                  data-testid="fleet-column-@ColumnId(column.Column)" @key="column.Column">
                             <header>
                                 <span>@column.Title</span>
-                                <b>@(column.Tiles.Count + column.HiddenCount)</b>
+                                <b>@(column.Column == FleetBoardColumn.Ready ? column.Tiles.Count : column.Tiles.Count + column.HiddenCount)</b>
                             </header>
-                            @foreach (var tile in column.Tiles.Concat(LeavingIn(column.Column)))
+                            @foreach (var tile in DisplayedTiles(column).Concat(LeavingIn(column.Column)))
                             {
                                 <div class="tile-wrap" @key="tile.Key">
                                     <button type="button"
@@ -136,9 +136,13 @@
                                     }
                                 </div>
                             }
-                            @if (column.HiddenCount > 0)
+                            @{
+                                var hidden = HiddenDisplayCount(column);
+                            }
+                            @if (hidden > 0)
                             {
-                                <div class="more-count" data-testid="fleet-column-more-@ColumnId(column.Column)">+@column.HiddenCount more</div>
+                                <button type="button" class="more-count" data-testid="fleet-column-more-@ColumnId(column.Column)"
+                                        @onclick="() => ExpandColumn(column.Column)">+@hidden more</button>
                             }
                         </section>
                     }
@@ -173,7 +177,7 @@
                                         {
                                             var work = bot.TaskId is int id ? VisibleTiles().FirstOrDefault(t => t.TaskId == id) : null;
                                             <div @key="bot.Key">
-                                                <article class="bot" data-flip-id="@bot.Key" data-testid="fleet-org-bot-@bot.Key">
+                                                <article class="bot @(bot.Active ? null : "idle")" data-flip-id="@bot.Key" data-testid="fleet-org-bot-@bot.Key" data-active="@(bot.Active ? "true" : "false")">
                                                     <div class="meta">
                                                         <span class="engine @bot.EngineColor"></span>
                                                         <strong>@bot.LaneId</strong>
@@ -283,6 +287,7 @@
     private IReadOnlyList<FleetMemoryNoteView> memory = [];
     private Dictionary<int, List<FleetBoardLink>> links = [];
     private readonly Dictionary<string, string> shownImages = [];
+    private readonly HashSet<FleetBoardColumn> expandedColumns = [];
     private readonly HashSet<string> leaving = [];
     private readonly Dictionary<string, FleetBoardTile> leavingTiles = [];
     private Dictionary<string, FleetBoardTile> previousTiles = [];
@@ -485,6 +490,19 @@
         });
     }
 
+    private IReadOnlyList<FleetBoardTile> DisplayedTiles(FleetBoardColumnView column) =>
+        FleetBoardComposer.DisplayTiles(column, expandedColumns.Contains(column.Column),
+            !string.IsNullOrWhiteSpace(search));
+
+    private int HiddenDisplayCount(FleetBoardColumnView column)
+    {
+        if (!string.IsNullOrWhiteSpace(search) || expandedColumns.Contains(column.Column))
+            return 0;
+        return Math.Max(0, column.Tiles.Count - DisplayedTiles(column).Count);
+    }
+
+    private void ExpandColumn(FleetBoardColumn column) => expandedColumns.Add(column);
+
     private IEnumerable<FleetBoardTile> VisibleTiles() =>
         VisibleColumns().SelectMany(c => c.Tiles);
 
@@ -555,6 +573,7 @@
 
     private RenderFragment PreviewMarkup(FleetBoardPreview preview, string key) => builder =>
     {
+        FleetBoardComposer.ClearShownPreviewIfNoImage(shownImages, key, preview.ImageSrc);
         var src = shownImages.GetValueOrDefault(key) ?? preview.ImageSrc;
         if (!string.IsNullOrWhiteSpace(src))
         {
@@ -587,14 +606,25 @@
     private async Task SwapLoadedImagesAsync()
     {
         if (module is null || model is null) return;
-        var pending = model.LiveStrip.Select(b => ("live-" + b.Key, b.Preview.ImageSrc))
+        var current = model.LiveStrip.Select(b => ("live-" + b.Key, b.Preview.ImageSrc))
             .Concat(model.Org.Computers.SelectMany(pc => pc.Bots.Select(b => (b.Key, b.Preview.ImageSrc))))
-            .Where(p => !string.IsNullOrWhiteSpace(p.ImageSrc))
             .ToArray();
+        var liveKeys = current.Select(p => p.Item1).ToHashSet(StringComparer.Ordinal);
         var changed = false;
-        foreach (var (key, src) in pending)
+        foreach (var stale in shownImages.Keys.Where(k => !liveKeys.Contains(k)).ToArray())
         {
-            if (shownImages.TryGetValue(key, out var current) && current == src) continue;
+            shownImages.Remove(stale);
+            changed = true;
+        }
+        foreach (var (key, src) in current)
+        {
+            if (FleetBoardComposer.ClearShownPreviewIfNoImage(shownImages, key, src))
+            {
+                changed = true;
+                continue;
+            }
+            if (string.IsNullOrWhiteSpace(src)) continue;
+            if (shownImages.TryGetValue(key, out var shown) && shown == src) continue;
             var ok = await module.InvokeAsync<bool>("preload", src);
             if (!ok) continue;
             shownImages[key] = src!;

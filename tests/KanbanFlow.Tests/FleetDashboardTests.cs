@@ -51,6 +51,27 @@ public sealed class FleetDashboardTests
         Assert.NotNull(doc.QuerySelector("[data-testid='fleet-working-here']"));
         Assert.NotNull(doc.QuerySelector("[data-testid='fleet-live-strip']"));
         Assert.Contains("BrewTopia · Factory", doc.QuerySelector("[data-testid='fleet-board-title']")!.TextContent);
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-tile-1816']"));
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-column-building'] [data-testid='fleet-tile-1816']"));
+    }
+
+    [Fact]
+    public async Task ReadyColumnKeepsOverflowCardsReachableFromTheBoard()
+    {
+        var project = new Project { Id = 10, Name = "BrewTopia", Features = [new() { Id = 1, ProjectId = 10, Name = "Ops" }] };
+        var cards = Enumerable.Range(1, 14)
+            .Select(i => new TaskItem { Id = i, Name = "Ready " + i, Status = WorkStatus.Todo, FeatureId = 1 })
+            .ToArray();
+        var html = await RenderAsync<FleetDashboard>(project, cards, TeamSnapshot.Empty(10), layout: null);
+        var doc = new HtmlParser().ParseDocument(html);
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-tile-1']"));
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-tile-12']"));
+        Assert.Null(doc.QuerySelector("[data-testid='fleet-tile-13']"));
+        var more = doc.QuerySelector("[data-testid='fleet-column-more-ready']");
+        Assert.NotNull(more);
+        Assert.Equal("button", more!.TagName, ignoreCase: true);
+        Assert.Contains("+2 more", more.TextContent);
+        Assert.Equal("14", doc.QuerySelector("[data-testid='fleet-column-ready'] b")!.TextContent.Trim());
     }
 
     [Fact]
