@@ -383,6 +383,10 @@ public sealed partial class TaskService(
         var overriddenCriteria = await GateDoneTransitionAsync(db, taskId, oldStatus, newStatus, overrideReason, ct);
         var (startReadiness, wasStartOverridden) = await GateStartTransitionAsync(
             db, task, task.Feature.ProjectId, oldStatus, newStatus, overrideReason, ct);
+        if (newStatus == WorkStatus.Review)
+            await FleetHandoffPipelineGates.EnsureReviewMoveAllowedAsync(db, taskId, ct);
+        if (newStatus == WorkStatus.Done && oldStatus != WorkStatus.Done)
+            await FleetHandoffPipelineGates.EnsureDoneAllowedAsync(db, taskId, ct);
 
         var before = TaskActivitySnapshot(task);
 
@@ -414,6 +418,8 @@ public sealed partial class TaskService(
         if (wasStartOverridden)
             AddStartOverrideRecords(db, task, task.Feature.ProjectId, actor, overrideReason!, startReadiness!);
 
+        if (newStatus == WorkStatus.Done && oldStatus != WorkStatus.Done)
+            await FleetHandoffPipelineGates.EmitCleanupIfDoneAsync(db, taskId, ct);
         await db.SaveChangesWithAuditAsync(actor, ct);
         return task;
     }
@@ -501,6 +507,10 @@ public sealed partial class TaskService(
             await GateDoneTransitionAsync(db, taskId, oldStatus, newStatus, overrideReason: null, ct);
             (startReadiness, wasStartOverridden) = await GateStartTransitionAsync(
                 db, task, projectId, oldStatus, newStatus, overrideReason, ct);
+            if (newStatus == WorkStatus.Review)
+                await FleetHandoffPipelineGates.EnsureReviewMoveAllowedAsync(db, taskId, ct);
+            if (newStatus == WorkStatus.Done && oldStatus != WorkStatus.Done)
+                await FleetHandoffPipelineGates.EnsureDoneAllowedAsync(db, taskId, ct);
         }
 
         var before = TaskActivitySnapshot(task);
@@ -538,6 +548,8 @@ public sealed partial class TaskService(
                 AddStartOverrideRecords(db, task, projectId, actor, overrideReason!, startReadiness!);
         }
 
+        if (statusChanged && newStatus == WorkStatus.Done && oldStatus != WorkStatus.Done)
+            await FleetHandoffPipelineGates.EmitCleanupIfDoneAsync(db, taskId, ct);
         await db.SaveChangesWithAuditAsync(actor, ct);
         await tx.CommitAsync(ct);
         return task;
@@ -573,6 +585,8 @@ public sealed partial class TaskService(
         // Definition-of-Done gate. The toggle carries no reason, so it refuses rather than
         // overriding; un-toggling (Done → Todo) is unaffected because the gate is Done-only.
         await GateDoneTransitionAsync(db, taskId, oldStatus, newStatus, overrideReason: null, ct);
+        if (newStatus == WorkStatus.Done && oldStatus != WorkStatus.Done)
+            await FleetHandoffPipelineGates.EnsureDoneAllowedAsync(db, taskId, ct);
 
         var before = TaskActivitySnapshot(task);
 
@@ -600,6 +614,8 @@ public sealed partial class TaskService(
             "TaskStatusChanged", before, TaskActivitySnapshot(task),
             $"Task '{task.Name}' status changed from {oldStatus} to {newStatus}");
 
+        if (newStatus == WorkStatus.Done && oldStatus != WorkStatus.Done)
+            await FleetHandoffPipelineGates.EmitCleanupIfDoneAsync(db, taskId, ct);
         await db.SaveChangesWithAuditAsync(actor, ct);
         await tx.CommitAsync(ct);
         return task;
@@ -1842,6 +1858,10 @@ public sealed partial class TaskService(
             await GateDoneTransitionAsync(db, taskId, oldStatus, newStatus, overrideReason: null, ct);
             (startReadiness, wasStartOverridden) = await GateStartTransitionAsync(
                 db, task, task.Feature.ProjectId, oldStatus, newStatus, dto.OverrideReason, ct);
+            if (newStatus == WorkStatus.Review)
+                await FleetHandoffPipelineGates.EnsureReviewMoveAllowedAsync(db, taskId, ct);
+            if (newStatus == WorkStatus.Done && oldStatus != WorkStatus.Done)
+                await FleetHandoffPipelineGates.EnsureDoneAllowedAsync(db, taskId, ct);
 
             task.Status = newStatus;
             // Mirror ChangeStatusAsync's CompletedAt invariant unless caller supplied an explicit CompletedAt for Done.
@@ -1968,6 +1988,8 @@ public sealed partial class TaskService(
                 $"Task '{task.Name}' updated: {string.Join(", ", nonStatusChanges)}");
         }
 
+        if (statusChanged && newStatus == WorkStatus.Done && oldStatus != WorkStatus.Done)
+            await FleetHandoffPipelineGates.EmitCleanupIfDoneAsync(db, taskId, ct);
         await db.SaveChangesWithAuditAsync(actor, ct);
         return task;
     }

@@ -34,7 +34,10 @@ public sealed record FleetCapabilityHeartbeatRequest(
 
 public sealed record FleetHandoffWriteRequest(
     string? MachineId, string? AgentName, string? Provider, string? Summary, string? NextStep,
-    string? Branch, string? PrUrl, string? IssueUrl, string? Status);
+    string? Branch, string? PrUrl, string? IssueUrl, string? Status,
+    string? WorktreePath = null, string? TestsRun = null, string? WhatsLeft = null, string? Risks = null,
+    string? HowToVerify = null, string? DriveNotesUrl = null, string? Stage = null, string? Outcome = null,
+    string? Environment = null, bool Packet = false);
 
 public sealed record FleetLeaseWriteRequest(
     string? MachineId, string? LaneId, string? Provider, int? TtlSeconds, bool RateLimited = false);
@@ -272,13 +275,21 @@ public static class FleetEndpoints
         });
 
         app.MapPost("/api/tasks/{taskId:int}/handoffs", async (
-            int taskId, FleetHandoffWriteRequest request, [FromServices] FleetHandoffStore handoffs, CancellationToken ct) =>
+            int taskId, FleetHandoffWriteRequest request, [FromServices] FleetHandoffStore handoffs,
+            HttpContext http, CancellationToken ct) =>
         {
             try
             {
-                var saved = await handoffs.CreateAsync(taskId, new(
+                var write = new FleetHandoffWrite(
                     request.MachineId, request.AgentName ?? "", request.Provider, request.Summary ?? "",
-                    request.NextStep, request.Branch, request.PrUrl, request.IssueUrl, request.Status), ct);
+                    request.NextStep, request.Branch, request.PrUrl, request.IssueUrl, request.Status,
+                    request.WorktreePath, request.TestsRun, request.WhatsLeft, request.Risks,
+                    request.HowToVerify, request.DriveNotesUrl, request.Stage, request.Outcome,
+                    request.Environment, request.Packet);
+                var saved = request.Packet
+                    ? await http.RequestServices.GetRequiredService<FleetHandoffPipelineService>()
+                        .SavePacketAsync(taskId, write, ct)
+                    : await handoffs.CreateAsync(taskId, write, ct);
                 return Results.Created($"/api/tasks/{taskId}/handoffs/{saved.Id}", saved);
             }
             catch (TaskNotFoundException ex) { return Results.NotFound(new { message = ex.Message }); }
@@ -606,6 +617,7 @@ public static class FleetEndpoints
             row.Actor,
             row.RateLimited,
             row.EngineStatus,
+            diskLow = row.DiskLow,
             receivedAt = row.ReceivedAt,
             lease
         };
@@ -614,7 +626,7 @@ public static class FleetEndpoints
     private static readonly string[] TelemetryFields =
     [
         "claudeProcesses", "codexProcesses", "cpuPercent", "freeRamGiB", "freeDiskGiB",
-        "cardId", "actor", "engineStatus", "worktreeBranch", "rateLimited"
+        "cardId", "actor", "engineStatus", "worktreeBranch", "rateLimited", "diskLow"
     ];
 
     private static bool HasTelemetry(JsonElement body) =>

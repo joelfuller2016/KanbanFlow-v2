@@ -1,4 +1,38 @@
-# KanbanFlow working agreements
+# KanbanFlow
+
+KanbanFlow v2 is an AI-first project board: Blazor UI, REST, and MCP over one SQLite graph. GitHub owns issues and PRs. The board owns claims, dependencies, acceptance criteria, ordering, and Fleet execution.
+
+## Repo map
+
+- `src/KanbanFlow/` — app, API, Blazor UI, MCP, and Fleet services
+- `src/KanbanFlow/Services/FleetWorkQueueStore.cs` — owner queue and `POST /api/fleet/next`
+- `src/KanbanFlow/Services/FleetHandoffPipelineService.cs` — briefs, packets, stage gates, deploy approval, cleanup
+- `src/KanbanFlow/Services/FleetCardEventStore.cs` — card milestone timeline and bot status updates
+- `tests/KanbanFlow.Tests/` — xUnit
+- `scripts/verify.ps1` — local gate (restore, build, tests, AGENTS.md sections)
+- `docs/USER-GUIDE.md` — product and runner contract
+- `JOURNAL.md` — running work record; newest entry first
+
+## Conventions
+
+- Schema changes are additive `Ensure*` startup patchers, not EF migrations.
+- Board mutations go through domain services or `SaveChangesWithAuditAsync`. Data and audit commit together.
+- Open access is intentional: no auth, CORS lock, or rate limiting.
+- Preserve full authored text. Do not truncate stored requests, comments, or evidence.
+- Keep the current UI unless a change is bounded, verified, and user-tested.
+- Never print secrets. Never merge; the owner merges.
+
+## Build and tests
+
+```bash
+dotnet build KanbanFlow.slnx -warnaserror
+dotnet test KanbanFlow.slnx --no-build
+pwsh -NoProfile -File scripts/verify.ps1
+```
+
+Start the app with `dotnet run --project src/KanbanFlow/KanbanFlow.csproj --urls http://127.0.0.1:5123`. Smoke REST with `scripts/smoke-api.ps1` and MCP with `KANBANFLOW_API_URL=http://127.0.0.1:5123 node scripts/smoke-mcp.mjs 1`.
+
+## Working agreements
 
 These repository rules record the user's September 7, 2026 direction. Apply them with the user's local development agreements.
 

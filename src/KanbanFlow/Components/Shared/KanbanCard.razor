@@ -44,6 +44,12 @@
                 }
             </div>
             <div class="d-flex align-items-center gap-1 flex-shrink-0 ms-auto">
+                @if (!string.IsNullOrWhiteSpace(QueueBadge))
+                {
+                    <span class="badge rounded-pill board-card-queue-badge flex-shrink-0"
+                          title="@QueueBadgeTitle"
+                          data-testid="board-card-@Task.Id-queue-badge">@QueueBadge</span>
+                }
                 <button type="button" class="btn btn-sm btn-link p-0 text-muted board-card-menu-toggle"
                         data-testid="board-card-@Task.Id-menu"
                         aria-label="Open card actions for @Task.Name"
@@ -218,6 +224,7 @@
     [Parameter] public bool IsSelected { get; set; }
     [Parameter] public string? QueueBadge { get; set; }
     [Parameter] public FleetCardStatusView? FleetStatus { get; set; }
+    [Parameter] public string? QueueBadgeTitle { get; set; }
     [Parameter] public EventCallback<(TaskItem Task, bool ShiftKey)> OnSelectToggle { get; set; }
     [Parameter] public EventCallback<TaskItem> OnQueueForFleet { get; set; }
     [Parameter] public EventCallback<TaskItem> OnOpenFleetStatus { get; set; }

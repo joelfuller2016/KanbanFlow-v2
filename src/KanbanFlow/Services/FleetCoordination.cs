@@ -15,15 +15,21 @@ public sealed record FleetMemoryWrite(
 
 public sealed record FleetHandoffView(
     int Id, int TaskId, string? MachineId, string AgentName, string? Provider, string Summary,
-    string? NextStep, string? Branch, string? PrUrl, string? IssueUrl, string? Status, DateTime CreatedAt);
+    string? NextStep, string? Branch, string? PrUrl, string? IssueUrl, string? Status, DateTime CreatedAt,
+    string? WorktreePath = null, string? TestsRun = null, string? WhatsLeft = null, string? Risks = null,
+    string? HowToVerify = null, string? DriveNotesUrl = null, string? Stage = null, string? Outcome = null,
+    string? Environment = null, bool Packet = false);
 
 public sealed record FleetHandoffWrite(
     string? MachineId, string AgentName, string? Provider, string Summary, string? NextStep,
-    string? Branch, string? PrUrl, string? IssueUrl, string? Status);
+    string? Branch, string? PrUrl, string? IssueUrl, string? Status,
+    string? WorktreePath = null, string? TestsRun = null, string? WhatsLeft = null, string? Risks = null,
+    string? HowToVerify = null, string? DriveNotesUrl = null, string? Stage = null, string? Outcome = null,
+    string? Environment = null, bool Packet = false);
 
 public sealed record FleetLeaseWrite(
     string MachineId, string LaneId, string? Provider = null, int? TtlSeconds = null, bool RateLimited = false,
-    bool Rollback = false, bool Transfer = false);
+    bool Rollback = false, bool Transfer = false, bool Advance = false);
 
 /// <summary>Shared helpers for fleet memory, handoff and lease writes.</summary>
 public static class FleetCoordination
@@ -106,6 +112,24 @@ public static class FleetCoordination
         if (value == null) return null;
         if (!GitHubWorkItem.IsMatch(value))
             throw new ValidationException($"{name} must be a GitHub pull request or issue URL.");
+        return value;
+    }
+
+    public static string NormalizeGitHubPrUrl(string? url, string name = "PR URL")
+    {
+        var value = RequireText(url, name, 500);
+        if (!GitHubWorkItem.IsMatch(value) || value.Contains("/issues/", StringComparison.OrdinalIgnoreCase))
+            throw new ValidationException($"{name} must be a GitHub pull request URL.");
+        return value;
+    }
+
+    public static string? NormalizeDriveNotesUrl(string? url)
+    {
+        var value = OptionalText(url, "Drive notes URL", 500);
+        if (value == null) return null;
+        if (!Uri.TryCreate(value, UriKind.Absolute, out var uri)
+            || uri.Scheme != Uri.UriSchemeHttps)
+            throw new ValidationException("Drive notes URL must be an https URL.");
         return value;
     }
 

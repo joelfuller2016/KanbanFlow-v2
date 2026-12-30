@@ -1,0 +1,100 @@
+@inject FleetHandoffPipelineService Pipeline
+
+<section class="task-detail-disclosure mt-2" data-testid="task-fleet-brief-section" aria-labelledby="task-fleet-brief-heading">
+    <button type="button" class="task-detail-disclosure-trigger" data-testid="task-fleet-brief-toggle"
+            aria-expanded="@(expanded ? "true" : "false")" @onclick="() => expanded = !expanded">
+        <span id="task-fleet-brief-heading" class="task-detail-disclosure-title">Fleet brief &amp; handoff</span>
+    </button>
+    @if (expanded)
+    {
+        <div class="task-detail-disclosure-body" data-testid="task-fleet-brief-body">
+            @if (!string.IsNullOrWhiteSpace(error))
+            {
+                <p class="text-danger small" role="alert" data-testid="task-fleet-brief-error">@error</p>
+            }
+            @if (pipeline is not null)
+            {
+                <p class="small" data-testid="task-fleet-pipeline-stage">Stage <strong>@pipeline.Stage</strong>
+                    @if (pipeline.DeployApproved)
+                    {
+                        <span> · Deploy approved by @pipeline.DeployApprovedBy</span>
+                    }
+                </p>
+            }
+            <label class="form-label small" for="fleet-brief-goal">Goal</label>
+            <textarea id="fleet-brief-goal" class="form-control form-control-sm mb-2" rows="2" data-testid="fleet-brief-goal" @bind="goal"></textarea>
+            <label class="form-label small" for="fleet-brief-files">Files to touch</label>
+            <textarea id="fleet-brief-files" class="form-control form-control-sm mb-2" rows="2" data-testid="fleet-brief-files" @bind="files"></textarea>
+            <label class="form-label small" for="fleet-brief-test">Test</label>
+            <textarea id="fleet-brief-test" class="form-control form-control-sm mb-2" rows="2" data-testid="fleet-brief-test" @bind="test"></textarea>
+            <label class="form-label small" for="fleet-brief-done">Done when</label>
+            <textarea id="fleet-brief-done" class="form-control form-control-sm mb-2" rows="2" data-testid="fleet-brief-done" @bind="doneWhen"></textarea>
+            <button type="button" class="btn btn-sm btn-primary" data-testid="fleet-brief-save" @onclick="SaveAsync">Save brief</button>
+            @if (pipeline?.Stage == "deploy" && pipeline.DeployApproved == false)
+            {
+                <button type="button" class="btn btn-sm btn-warning ms-2" data-testid="fleet-approve-deploy" @onclick="ApproveDeployAsync">Approve deploy</button>
+            }
+            <FleetHandoffPacketView TaskId="TaskId" />
+        </div>
+    }
+</section>
+
+@code {
+    [Parameter] public int TaskId { get; set; }
+    [Parameter] public EventCallback OnChanged { get; set; }
+    private bool expanded = true;
+    private string goal = "", files = "", test = "", doneWhen = "";
+    private string? error;
+    private FleetCardPipelineView? pipeline;
+
+    protected override async Task OnParametersSetAsync() => await LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        error = null;
+        try
+        {
+            var bundle = await Pipeline.GetBriefBundleAsync(TaskId);
+            pipeline = bundle.Pipeline;
+            if (bundle.Brief is { } brief)
+            {
+                goal = brief.Goal;
+                files = brief.FilesToTouch;
+                test = brief.TestPlan;
+                doneWhen = brief.DoneWhen;
+            }
+            else
+            {
+                goal = "";
+                files = "";
+                test = "";
+                doneWhen = "";
+            }
+        }
+        catch (Exception ex) { error = ex.Message; }
+    }
+
+    private async Task SaveAsync()
+    {
+        error = null;
+        try
+        {
+            await Pipeline.SaveBriefAsync(TaskId, new(goal, files, test, doneWhen, "owner"));
+            await LoadAsync();
+            await OnChanged.InvokeAsync();
+        }
+        catch (Exception ex) { error = ex.Message; }
+    }
+
+    private async Task ApproveDeployAsync()
+    {
+        error = null;
+        try
+        {
+            await Pipeline.ApproveDeployAsync(TaskId, new("owner", OwnerApproved: true));
+            await LoadAsync();
+            await OnChanged.InvokeAsync();
+        }
+        catch (Exception ex) { error = ex.Message; }
+    }
+}

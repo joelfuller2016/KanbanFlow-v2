@@ -57,6 +57,8 @@ builder.Services.AddScoped<FleetAssignService>();
 builder.Services.AddScoped<FleetWorkQueueStore>();
 builder.Services.AddScoped<FleetCardStatusService>();
 builder.Services.AddScoped<FleetWorkQueueService>();
+builder.Services.AddScoped<FleetCardEventStore>();
+builder.Services.AddScoped<FleetHandoffPipelineService>();
 builder.Services.AddScoped<FleetWorkPreviewStore>();
 builder.Services.AddScoped<FleetCardActivityStore>();
 builder.Services.AddScoped<FleetRoutingService>();
@@ -306,6 +308,7 @@ using (var scope = app.Services.CreateScope())
     SchemaPatcher.EnsureFleetPhase3Schema(db);
     FleetWorkPreviewSchema.EnsureSchema(db);
     FleetWorkQueueSchema.EnsureSchema(db);
+    FleetHandoffPipelineSchema.EnsureSchema(db);
     IdeaWorkspaceSchema.EnsureTables(db);
     MailSchema.EnsureTables(db);
     MailDirectorySchema.EnsureTables(db);
