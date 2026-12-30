@@ -989,7 +989,13 @@ public static class FleetBoardComposer
             return false;
 
         DateTime? latest = null;
-        if (machine?.SampleAt is DateTimeOffset sample)
+        var ownsHeartbeat = machine != null
+            && string.Equals(machine.WorktreeBranch, laneId, StringComparison.OrdinalIgnoreCase);
+        if (ownsHeartbeat
+            && machine?.CurrentCardId is int heartbeatCard
+            && previewCard is int reported
+            && heartbeatCard != reported
+            && machine.SampleAt is DateTimeOffset sample)
             latest = sample.UtcDateTime;
         foreach (var task in input.Tasks)
         {

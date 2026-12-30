@@ -395,6 +395,8 @@ public sealed class FleetBoardProject10Tests
         Assert.Contains("flex-wrap: nowrap", css, StringComparison.Ordinal);
         Assert.Contains("overflow-x: auto", css, StringComparison.Ordinal);
         Assert.Contains("scrollbar-color: #3a3a46 #121218", css, StringComparison.Ordinal);
+        Assert.Contains(".preview ::deep pre", css, StringComparison.Ordinal);
+        Assert.Contains("white-space: pre-wrap", css, StringComparison.Ordinal);
         Assert.Contains("justify-content: center", css, StringComparison.Ordinal);
         Assert.Contains("repeat(auto-fill, minmax(168px, 1fr))", css, StringComparison.Ordinal);
         Assert.Contains("GITHUB_TOKEN", guide, StringComparison.Ordinal);
@@ -594,6 +596,23 @@ public sealed class FleetBoardProject10Tests
             Project(), [], machines, [], [preview],
             new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), [], null, Now));
         Assert.All(missing.LiveStrip, bot => Assert.Null(bot.TaskId));
+
+        var laterHeartbeat = new TeamMachine[]
+        {
+            new("T00FJLE", true)
+            {
+                SampleAt = new DateTimeOffset(Now.AddMinutes(1)), FromHeartbeat = true, Reachable = true,
+                EngineStatus = "editing checkout", WorktreeBranch = "T00-claude-1", CurrentCardId = 1901,
+                Lanes = [new("T00-claude-1", "working"), new("codex-6", "working")]
+            }
+        };
+        var olderPreview = new FleetWorkPreviewView(2, "pc:T00FJLE", "codex-6", null, "terminal",
+            "card #3449", "card #3449", null, null, false, Now, "pc:T00FJLE/codex-6");
+        var afterBeat = FleetBoardComposer.Build(new(
+            Project(), [card, Task(1901, "Heartbeat card", WorkStatus.InProgress, "T00FJLE · Claude · T00-claude-1", Now)],
+            laterHeartbeat, [], [olderPreview],
+            new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), [], null, Now.AddMinutes(1)));
+        Assert.Equal(3449, Assert.Single(afterBeat.LiveStrip, b => b.LaneId == "codex-6").TaskId);
     }
 
     [Fact]
