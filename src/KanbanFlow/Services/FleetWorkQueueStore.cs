@@ -727,8 +727,8 @@ public sealed class FleetWorkQueueStore(
         if (!string.Equals(item.DispatchedMachineId, machineId, StringComparison.OrdinalIgnoreCase)
             || !string.Equals(item.DispatchedLaneId, laneId, StringComparison.OrdinalIgnoreCase))
             return;
-        RestoreQueuedAtOriginalPosition(item, clock.GetUtcNow().UtcDateTime);
         await RestorePreviousStatusAsync(db, item, ct);
+        RestoreQueuedAtOriginalPosition(item, clock.GetUtcNow().UtcDateTime);
         await db.SaveChangesWithAuditAsync("fleet-queue-revert", ct);
     }
 
@@ -750,8 +750,8 @@ public sealed class FleetWorkQueueStore(
         var item = await db.FleetWorkQueueItems.FirstOrDefaultAsync(i =>
             i.TaskId == taskId && i.Status == FleetWorkQueueStatuses.Dispatched, ct);
         if (item is null) return;
-        RestoreQueuedAtOriginalPosition(item, clock.GetUtcNow().UtcDateTime);
         await RestorePreviousStatusAsync(db, item, ct);
+        RestoreQueuedAtOriginalPosition(item, clock.GetUtcNow().UtcDateTime);
         await db.SaveChangesWithAuditAsync("fleet-queue-rollback", ct);
     }
 
@@ -860,8 +860,11 @@ public sealed class FleetWorkQueueStore(
         var task = await db.Tasks.FirstOrDefaultAsync(t => t.Id == item.TaskId, ct);
         if (task is null || task.Status is WorkStatus.Done or WorkStatus.Review)
             return;
+        // In Progress recorded at queue time is the dispatch status, so a requeued
+        // card with no holder returns to Todo and the board matches the Queued chip.
         var restore = item.PreviousStatus is int previous
             && Enum.IsDefined(typeof(WorkStatus), previous)
+            && (WorkStatus)previous is not WorkStatus.InProgress
             ? (WorkStatus)previous
             : WorkStatus.Todo;
         if (restore is WorkStatus.Done or WorkStatus.Review)
