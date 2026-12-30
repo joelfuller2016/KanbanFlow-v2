@@ -141,6 +141,9 @@ public sealed record FleetBoardInput(
     /// <summary>Project of each PC assigned to only one. See <see cref="FleetLaneReportSet.SingleProjectMachines"/>.</summary>
     public IReadOnlyDictionary<string, int> MachineProjects { get; init; } = new Dictionary<string, int>();
 
+    /// <summary>Enabled projects of each assigned PC. See <see cref="FleetLaneReportSet.ProjectsByMachine"/>.</summary>
+    public IReadOnlyDictionary<string, IReadOnlySet<int>> EnabledProjects { get; init; } = new Dictionary<string, IReadOnlySet<int>>();
+
     /// <summary>Set by <see cref="FleetBoardComposer.Build"/> from the previews.</summary>
     public FleetLaneReportSet LaneReports { get; init; } = FleetLaneReportSet.Empty;
 }
@@ -498,7 +501,8 @@ public static class FleetBoardComposer
                     PreviewFallback(preview, cardId, report.LaneName)));
             }
 
-            var heartbeatLane = MatchHeartbeatLane(machine, tiles, bots);
+            var separateLane = input.LaneReports.HeartbeatLane(machine);
+            var heartbeatLane = separateLane ?? MatchHeartbeatLane(machine, tiles, bots);
             foreach (var lane in machine.Lanes)
             {
                 // Inventories list a lane by name; its report may come from a numbered slot.
@@ -555,7 +559,9 @@ public static class FleetBoardComposer
             }
 
             if (machine.CurrentCardId is int heartbeatCardId
-                && bots.All(b => b.TaskId != heartbeatCardId || !StationLogic.Same(b.MachineId, machine.Key)))
+                && bots.All(b => b.TaskId != heartbeatCardId && separateLane is null
+                    || separateLane is not null && !StationLogic.Same(b.LaneId, separateLane)
+                    || !StationLogic.Same(b.MachineId, machine.Key)))
             {
                 var lane = !string.IsNullOrWhiteSpace(heartbeatLane)
                     ? heartbeatLane!
@@ -780,13 +786,22 @@ public static class FleetBoardComposer
     private static string RunningText(string engine) =>
         engine == UnknownEngine ? "Running" : engine + " running";
 
-    /// <summary>The PR and branch tied to one lane: its preview, its inventory entry, then a heartbeat that is its own.</summary>
+    /// <summary>The PR and branch tied to one lane: its fresh preview, its inventory entry, a heartbeat that is its own, then a late preview.</summary>
     internal static FleetBoardWorkIdentity LaneIdentity(
         FleetBoardInput input, FleetBoardBot bot, IReadOnlyList<FleetBoardBot> bots, IReadOnlyList<FleetBoardTile> tiles)
     {
         var preview = FindLanePreview(input.Previews, bot.MachineId, bot.LaneId);
+        var latePreview = false;
         var machine = input.Machines.FirstOrDefault(m =>
             StationLogic.Same(m.Key, bot.MachineId) || StationLogic.Same(m.Name, bot.MachineName));
+        if (preview is not null && input.UtcNow - DateTime.SpecifyKind(preview.CapturedAt, DateTimeKind.Utc) is var age)
+        {
+            // Past the reporting window only a lease held since then shows that this is still the same run.
+            var holds = input.Leases.Where(l => l.TaskId == bot.TaskId && StationLogic.Same(l.LaneId, bot.LaneId)
+                && StationLogic.Same(l.MachineId, bot.MachineId) && IsActiveLease(l, input.UtcNow)).ToArray();
+            if (holds.Length == 0 ? age > FleetLaneReportSet.KeepFor : holds.All(l => l.AcquiredAt > preview.CapturedAt)) preview = null;
+            else latePreview = age > QuietAfter;
+        }
         // A sample taken before the lane got this card describes the slot's earlier work.
         if (machine is null || input.Leases.Any(l => l.TaskId == bot.TaskId
                 && string.Equals(l.LaneId, bot.LaneId, StringComparison.OrdinalIgnoreCase)
@@ -797,12 +812,12 @@ public static class FleetBoardComposer
             && (StationLogic.Same(b.MachineId, machine.Key) || StationLogic.Same(b.MachineName, machine.Name))).ToArray();
         var heartbeatLane = MatchHeartbeatLane(machine, tiles, others);
         var otherCard = bot.TaskId is int card && machine.CurrentCardId is int beat && beat != card;
-        var ownsHeartbeat = !otherCard
+        var ownsHeartbeat = !otherCard && !HeartbeatNamesAnotherLane(machine, bot.LaneId)
             && (StationLogic.Same(machine.WorktreeBranch, bot.LaneId)
                 || StationLogic.Same(heartbeatLane, bot.LaneId)
                 || !input.LaneReports.Reports(machine) && !others.Any(IsRunningBot));
         var reference = machine.Lanes.FirstOrDefault(l => StationLogic.Same(l.Name, bot.LaneId))?.Reference;
-        return IdentityOf(bot, machine, preview, ownsHeartbeat, reference);
+        return IdentityOf(bot, machine, preview, ownsHeartbeat, reference, latePreview);
     }
 
     private static FleetBoardWorkIdentity ReportedIdentity(FleetLaneReport report)
@@ -821,6 +836,11 @@ public static class FleetBoardComposer
             ? report.Engine ?? (string.IsNullOrWhiteSpace(lease?.Provider) ? UnknownEngine : lease.Provider)
             : ResolveEngine(laneId, machine, lease, task, matched);
 
+    /// <summary>Senders put the lane id in the heartbeat's branch field. A value with a slash is a real branch.</summary>
+    private static bool HeartbeatNamesAnotherLane(TeamMachine machine, string laneId) =>
+        machine.WorktreeBranch is { } name && !string.IsNullOrWhiteSpace(name) && !StationLogic.Same(name, laneId)
+        && (!name.Contains('/') || machine.Lanes.Any(l => StationLogic.Same(l.Name, name)));
+
     private static string? HeartbeatActivity(
         TeamMachine? machine, string laneId, bool? matched = null)
     {
@@ -829,6 +849,7 @@ public static class FleetBoardComposer
         if (!string.IsNullOrWhiteSpace(machine.WorktreeBranch)
             && string.Equals(machine.WorktreeBranch, laneId, StringComparison.OrdinalIgnoreCase))
             return machine.EngineStatus;
+        if (HeartbeatNamesAnotherLane(machine, laneId)) return null;
         if (matched == false)
         {
             var running = machine.Lanes.Count(l => LaneIsRunning(l.State));
@@ -1362,28 +1383,24 @@ public static class FleetBoardComposer
 
     public static FleetBoardWorkIdentity IdentityOf(
         FleetBoardBot bot, TeamMachine? machine, FleetWorkPreviewView? preview, bool useHeartbeatBranch = true,
-        string? reference = null)
+        string? reference = null, bool latePreview = false)
     {
         var heartbeatBranch = useHeartbeatBranch ? BranchHint(machine, bot.LaneId) : null;
-        var texts = new[]
-        {
-            preview?.SummaryText,
-            preview?.TerminalTail,
-            preview?.DiffSummary,
-            reference,
-            useHeartbeatBranch ? machine?.EngineStatus : null,
-            heartbeatBranch
-        };
+        string?[] reported = [preview?.SummaryText, preview?.TerminalTail, preview?.DiffSummary];
+        string?[] live = [reference, useHeartbeatBranch ? machine?.EngineStatus : null, heartbeatBranch];
+        string?[] texts = latePreview ? [.. live, .. reported] : [.. reported, .. live];
         int? pull = null;
         string? url = null;
         string? branch = heartbeatBranch;
         foreach (var text in texts)
         {
             if (string.IsNullOrWhiteSpace(text)) continue;
-            if (pull is null && TryPull(text, out var number, out var foundUrl))
+            if (TryPull(text, out var number, out var foundUrl))
             {
+                // Text about another pull request is about other work, so its branch does not belong here either.
+                if (pull is int chosen && chosen != number) continue;
                 pull = number;
-                url = foundUrl;
+                url ??= foundUrl;
             }
             branch ??= BranchFrom(text, bot.LaneId);
         }

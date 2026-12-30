@@ -78,6 +78,14 @@ public sealed class FleetWorkPreviewStore(
                 db.FleetWorkPreviews.Add(row);
             }
 
+            if (taskId is null && row.TaskId is int previous)
+            {
+                // The previous card is kept only while no other card holds this slot.
+                var held = await db.FleetTaskLeases.AsNoTracking()
+                    .Where(l => l.MachineId == machineId && l.LaneId == laneId && l.ExpiresAt > now)
+                    .Select(l => l.TaskId).ToListAsync(ct);
+                if (held.Count > 0 && !held.Contains(previous)) row.TaskId = null;
+            }
             row.TaskId = taskId ?? row.TaskId;
             row.Kind = kind;
             row.SummaryText = summary;

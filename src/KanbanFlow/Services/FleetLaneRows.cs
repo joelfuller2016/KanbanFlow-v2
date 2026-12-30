@@ -46,7 +46,7 @@ public static class FleetLaneRows
             {
                 var online = StationLogic.Ready(machine);
                 var rows = input.LaneReports.For(machine)
-                    .Select(report => FromReport(input, machine, report, online))
+                    .Select(report => FromReport(input, machine, report, online, bots))
                     .Concat(bots.Where(bot => IsOlderSenderLane(input, machine, bot))
                         // One slot runs one lane, so of two leases on it the newest is the row.
                         .GroupBy(bot => input.LaneReports.SlotOf(bot.MachineId, bot.LaneId), StringComparer.OrdinalIgnoreCase)
@@ -74,9 +74,13 @@ public static class FleetLaneRows
     }
 
     private static FleetLaneRow FromReport(
-        FleetBoardInput input, TeamMachine machine, FleetLaneReport report, bool online)
+        FleetBoardInput input, TeamMachine machine, FleetLaneReport report, bool online, IReadOnlyList<FleetBoardBot> bots)
     {
-        var fresh = FleetLaneReportSet.IsFresh(report, input.UtcNow);
+        // A renewed lease or a working inventory lane also shows that the lane runs, and the live strip counts it.
+        var slot = input.LaneReports.SlotOf(report.MachineId, report.SlotId);
+        var fresh = FleetLaneReportSet.IsFresh(report, input.UtcNow)
+            || bots.Any(bot => FleetBoardComposer.IsRunningBot(bot) && !bot.Quiet
+                && StationLogic.Same(input.LaneReports.SlotOf(bot.MachineId, bot.LaneId), slot));
         var (light, status) = !online ? (FleetLaneLight.Offline, "PC offline")
             : !fresh ? (FleetLaneLight.Late,
                 $"No report for {FleetBoardComposer.CompactElapsed(report.CapturedAt, input.UtcNow)}")

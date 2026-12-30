@@ -320,10 +320,12 @@
             var everyAssignment = await Assignments.ListAsync(ct: lifetime.Token);
             assignments = everyAssignment.Where(a => a.ProjectId == Project.Id).ToArray();
             var everyPreview = await Previews.ListAsync(lifetime.Token);
+            var machines = Team?.Snapshot is { } current && current.ProjectId == Project.Id ? current.Machines : [];
+            var otherCards = machines.Select(m => m.CurrentCardId).OfType<int>().Concat(leases.Select(l => l.TaskId));
             previews = FleetLaneReportSet.PreviewsFor(
-                Project.Id, everyPreview, leases, await Previews.CardProjectsAsync(everyPreview, [], lifetime.Token),
+                Project.Id, everyPreview, leases, await Previews.CardProjectsAsync(everyPreview, otherCards, lifetime.Token),
                 FleetLaneReportSet.SingleProjectMachines(
-                    everyAssignment.Where(a => a.Enabled).Select(a => (a.MachineId, a.ProjectId))), DateTime.UtcNow);
+                    everyAssignment.Where(a => a.Enabled).Select(a => (a.MachineId, a.ProjectId))), DateTime.UtcNow, machines);
             await using var db = await DbFactory.CreateDbContextAsync(lifetime.Token);
             var ids = Tasks.Select(t => t.Id).ToArray();
             var stored = await db.ExternalWorkItemLinks.AsNoTracking()

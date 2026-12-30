@@ -138,9 +138,10 @@
         var previews = await Previews.ListAsync();
         var single = FleetLaneReportSet.SingleProjectMachines(live.Machines
             .SelectMany(m => m.Assignments.Where(a => a.Enabled).Select(a => (m.MachineId, a.ProjectId))));
+        var leases = live.Machines.SelectMany(m => m.ActiveLeases).ToArray();
         return FleetLaneReportSet.Place(
-                previews, live.Machines.SelectMany(m => m.ActiveLeases).ToArray(),
-                await Previews.CardProjectsAsync(previews, []), single, DateTime.UtcNow)
+                previews, leases,
+                await Previews.CardProjectsAsync(previews, leases.Select(l => l.TaskId)), single, DateTime.UtcNow)
             .GroupBy(l => l.ProjectId)
             .OrderBy(g => g.Key is null).ThenBy(g => ProjectName(g.Key), StringComparer.OrdinalIgnoreCase)
             .ToArray();
