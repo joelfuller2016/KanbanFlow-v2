@@ -268,8 +268,11 @@ public sealed class FleetAssignService(
                 var name = assignment.MachineId.Length > 3 ? assignment.MachineId[3..] : assignment.MachineId;
                 beats.TryGetValue(name, out var beat);
                 var online = beat != null && heartbeats.IsFresh(beat, now);
-                var used = active.Count(l => string.Equals(l.MachineId, assignment.MachineId, StringComparison.OrdinalIgnoreCase));
-                var free = Math.Max(0, assignment.MaxLanes - used);
+                var used = CountProjectLeases(active, assignment.MachineId, task.Feature.ProjectId);
+                var machineUsed = CountMachineLeases(active, assignment.MachineId);
+                var free = machineUsed >= FleetAssignmentStore.MaxLaneCap
+                    ? 0
+                    : Math.Max(0, assignment.MaxLanes - used);
                 var engineOk = provider == null
                     || assignment.Providers.Count == 0
                     || assignment.Providers.Contains(provider, StringComparer.OrdinalIgnoreCase);
@@ -303,11 +306,14 @@ public sealed class FleetAssignService(
         if (assignment is null)
             throw new ValidationException($"{machineId} is not assigned to this project.");
 
-        var used = (await leases.ListActiveAsync(ct)).Count(lease =>
-            string.Equals(lease.MachineId, machineId, StringComparison.OrdinalIgnoreCase)
-            && lease.TaskId != task.Id
-            && (existing == null || lease.Id != existing.Id));
-        if (used >= assignment.MaxLanes)
+        var active = (await leases.ListActiveAsync(ct))
+            .Where(lease =>
+                string.Equals(lease.MachineId, machineId, StringComparison.OrdinalIgnoreCase)
+                && lease.TaskId != task.Id
+                && (existing == null || lease.Id != existing.Id))
+            .ToArray();
+        var used = active.Count(lease => lease.ProjectId == task.Feature.ProjectId);
+        if (used >= assignment.MaxLanes || active.Length >= FleetAssignmentStore.MaxLaneCap)
             throw new ValidationException($"{machineId} has no free lanes.");
     }
 
@@ -366,6 +372,14 @@ public sealed class FleetAssignService(
 
     private static bool IsAuto(string? machineId) =>
         string.Equals(machineId?.Trim(), "auto", StringComparison.OrdinalIgnoreCase);
+
+    private static int CountProjectLeases(IReadOnlyList<FleetTaskLeaseView> active, string machineId, int projectId) =>
+        active.Count(lease =>
+            lease.ProjectId == projectId
+            && string.Equals(lease.MachineId, machineId, StringComparison.OrdinalIgnoreCase));
+
+    private static int CountMachineLeases(IReadOnlyList<FleetTaskLeaseView> active, string machineId) =>
+        active.Count(lease => string.Equals(lease.MachineId, machineId, StringComparison.OrdinalIgnoreCase));
 
     private static bool SameHolder(FleetTaskLeaseView lease, string machineId, string laneId) =>
         string.Equals(lease.MachineId, machineId, StringComparison.OrdinalIgnoreCase)
