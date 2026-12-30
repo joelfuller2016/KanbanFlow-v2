@@ -70,10 +70,14 @@
         · @(queueView?.QueuedCount ?? 0) queued
         · @(queueView?.DispatchedCount ?? 0) dispatched
         · @IdleBotCount() idle bot@(IdleBotCount() == 1 ? "" : "s")
+        @if (!string.IsNullOrWhiteSpace(queueView?.DispatchReasonText))
+        {
+            <span data-testid="fleet-queue-reason-top">· @queueView.DispatchReasonText</span>
+        }
         @if (queueView?.BuildCapped == true)
         {
             <span data-testid="fleet-build-capped-top">
-                · Build paused: @queueView.InReviewCount in review (limit @queueView.MaxInReview). Bots pick up review/QA first.
+                · Bots pick up review/QA first.
             </span>
         }
         @foreach (var low in machines.Where(m => m.DiskLow))

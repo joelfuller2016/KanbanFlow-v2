@@ -79,6 +79,7 @@ public sealed partial class TaskService(
         task.AssignedRole,
         task.RequiredCapabilities,
         task.PreferredCli,
+        task.RepositoryOverride,
         task.CompletedAt
     };
 
@@ -1990,6 +1991,38 @@ public sealed partial class TaskService(
 
         if (statusChanged && newStatus == WorkStatus.Done && oldStatus != WorkStatus.Done)
             await FleetHandoffPipelineGates.EmitCleanupIfDoneAsync(db, taskId, ct);
+        await db.SaveChangesWithAuditAsync(actor, ct);
+        return task;
+    }
+
+    public async Task<TaskItem> SetRepositoryOverrideAsync(
+        int taskId, string? repository, string? actor, CancellationToken ct = default)
+    {
+        var normalized = string.IsNullOrWhiteSpace(repository) ? null : FleetRepoResolver.NormalizeOwnerName(repository);
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        var task = await db.Tasks.Include(t => t.Feature).FirstOrDefaultAsync(t => t.Id == taskId, ct)
+            ?? throw new TaskNotFoundException(taskId);
+        if (string.Equals(task.RepositoryOverride, normalized, StringComparison.Ordinal))
+            return task;
+
+        var now = clock?.Invoke() ?? DateTime.UtcNow;
+        var before = TaskActivitySnapshot(task);
+        task.RepositoryOverride = normalized;
+        task.UpdatedAt = now;
+        db.TaskComments.Add(new TaskComment
+        {
+            TaskItemId = task.Id,
+            Text = normalized is null
+                ? "Cleared the card repository override."
+                : $"Set the card repository override to {normalized}.",
+            Author = string.IsNullOrWhiteSpace(actor) ? "System" : actor.Trim(),
+            Type = CommentType.Note,
+            CreatedAt = now
+        });
+        AddActivityEvent(
+            db, task.Feature.ProjectId, "Task", task.Id, actor, "TaskUpdated",
+            before, TaskActivitySnapshot(task),
+            normalized is null ? "Cleared repository override" : $"Repository override {normalized}");
         await db.SaveChangesWithAuditAsync(actor, ct);
         return task;
     }
