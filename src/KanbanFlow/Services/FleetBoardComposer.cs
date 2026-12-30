@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using KanbanFlow.Models;
 
 namespace KanbanFlow.Services;
@@ -84,7 +85,9 @@ public sealed record FleetBoardPc(
     double? DiskUsedPercent,
     int Working,
     int Slots,
-    IReadOnlyList<FleetBoardBot> Bots);
+    IReadOnlyList<FleetBoardBot> Bots,
+    double ActivityPercent = 0,
+    bool ActivityMuted = true);
 
 public sealed record FleetBoardOrg(
     string OwnerName,
@@ -141,6 +144,7 @@ public static class FleetBoardComposer
     public static readonly TimeSpan DoneWindow = TimeSpan.FromHours(24);
     public static readonly TimeSpan CheckingWindow = TimeSpan.FromDays(7);
     public static readonly TimeSpan ReservationWindow = TimeSpan.FromHours(24);
+    private static readonly Regex CardNumber = new(@"card\s*#\s*(\d+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     public static FleetBoardModel Build(FleetBoardInput input)
     {
@@ -335,8 +339,8 @@ public static class FleetBoardComposer
                 && task.Status != WorkStatus.Review)
                 continue;
 
-            var engine = EngineOf(task, lease);
             var lane = lease?.LaneId ?? LaneFrom(task);
+            var engine = ResolveEngine(lane, machine, lease, task);
             var machineName = machine?.Name ?? MachineNameFrom(task.Assignee) ?? MachineNameFrom(task.ClaimedBy);
             var preview = FindPreview(input.Previews, lease?.MachineId ?? machine?.Key, lane, task.Id);
             var quiet = IsQuiet(task, lease, machine, input.UtcNow);
@@ -432,7 +436,7 @@ public static class FleetBoardComposer
                 StationLogic.Same(m.Key, lease.MachineId) || StationLogic.Same(m.Name, MachineNameFrom(lease.MachineId)));
             var task = input.Tasks.FirstOrDefault(t => t.Id == lease.TaskId);
             var tile = tiles.FirstOrDefault(t => t.TaskId == lease.TaskId);
-            var engine = lease.Provider ?? EngineOf(task, lease) ?? "Codex";
+            var engine = ResolveEngine(lease.LaneId, machine, lease, task);
             var laneKey = lease.MachineId + "/" + lease.LaneId;
             var key = laneKey;
             if (!seen.Add(laneKey))
@@ -464,7 +468,7 @@ public static class FleetBoardComposer
                 var cardId = ChooseLaneCard(input, machine, lane.Name, matched);
                 var preview = FindPreview(input.Previews, machine.Key, lane.Name, cardId);
                 var running = LaneIsRunning(lane.State) || matched;
-                var engine = EngineFromLane(lane.Name);
+                var engine = ResolveEngine(lane.Name, machine, LeaseForLane(input, machine, lane.Name), heartbeatMatched: matched);
                 var status = string.IsNullOrWhiteSpace(lane.State) ? (running ? "Working" : "Idle") : lane.State;
                 if (running && cardId is int knownCard)
                     status = $"{engine} running · card #{knownCard}";
@@ -493,6 +497,7 @@ public static class FleetBoardComposer
                 if (!seen.Add(key)) continue;
                 var matched = heartbeatLane != null
                     && string.Equals(heartbeatLane, lane, StringComparison.OrdinalIgnoreCase);
+                engine = ResolveEngine(lane, machine, LeaseForLane(input, machine, lane), heartbeatMatched: matched);
                 var lanePreview = FindLanePreview(input.Previews, machine.Key, lane);
                 var cardId = ChooseLaneCard(input, machine, lane, matched);
                 var preview = FindPreview(input.Previews, machine.Key, lane, cardId);
@@ -522,7 +527,9 @@ public static class FleetBoardComposer
                 var tile = tiles.FirstOrDefault(t => t.TaskId == heartbeatCardId);
                 var preview = FindPreview(input.Previews, machine.Key, lane, heartbeatCardId);
                 var fresh = HasFreshHeartbeatSample(machine, input.UtcNow);
-                var heartbeatEngine = tile?.Engine ?? "Codex";
+                var heartbeatEngine = ResolveEngine(lane, machine, LeaseForLane(input, machine, lane), task, heartbeatMatched: true);
+                if (heartbeatEngine == "Bot" && tile?.Engine is string tileEngine && tileEngine != "Bot")
+                    heartbeatEngine = tileEngine;
                 var heartbeatPreview = ReadablePreviewText(
                     machine.EngineStatus, heartbeatCardId, heartbeatEngine, fresh,
                     machine.SampleAt?.UtcDateTime, input.UtcNow);
@@ -547,7 +554,7 @@ public static class FleetBoardComposer
             var matched = string.Equals(machine.WorktreeBranch, preview.LaneId, StringComparison.OrdinalIgnoreCase)
                 || string.Equals(MatchHeartbeatLane(machine, [], []), preview.LaneId, StringComparison.OrdinalIgnoreCase);
             var cardId = ChooseLaneCard(input, machine, preview.LaneId, matched);
-            var engine = EngineFromLane(preview.LaneId);
+            var engine = ResolveEngine(preview.LaneId, machine, LeaseForLane(input, machine, preview.LaneId), heartbeatMatched: matched);
             bots.Add(new(
                 key, machine.Key, machine.Name, preview.LaneId, engine, EngineColor(engine),
                 cardId is int known ? $"{engine} running · card #{known}" : $"{engine} running · card unknown",
@@ -570,11 +577,16 @@ public static class FleetBoardComposer
                     || StationLogic.Same(b.MachineName, machine.Name)).ToArray();
                 var working = machineBots.Count(b => IsRunningBot(b) && !b.Quiet);
                 var slots = Math.Max(machineBots.Length, (machine.ClaudeRuns ?? 0) + (machine.CodexRuns ?? 0));
+                var recent = HasFreshHeartbeatSample(machine, input.UtcNow);
+                var muted = !online || working == 0 || !recent;
+                var capacity = Math.Max(slots, working);
+                var activity = muted || capacity <= 0 ? 0 : Math.Clamp(100d * working / capacity, 0, 100);
                 return new FleetBoardPc(
                     machine.Key, machine.Name, online, Collapsed: !online,
                     machine.CpuPercent, RamUsed(machine), DiskUsed(machine),
                     working, Math.Max(slots, working),
-                    online ? machineBots : []);
+                    online ? machineBots : [],
+                    activity, muted);
             })
             .ToArray();
         return new(input.OwnerName, computers);
@@ -895,8 +907,8 @@ public static class FleetBoardComposer
             return heartbeatId;
 
         var probe = bot ?? (machine is null ? null : new FleetBoardBot(
-            machine.Key + "/" + laneId, machine.Key, machine.Name, laneId, EngineFromLane(laneId),
-            EngineColor(EngineFromLane(laneId)), "", machine.SampleAt?.UtcDateTime, false, true, true, null,
+            machine.Key + "/" + laneId, machine.Key, machine.Name, laneId, ResolveEngine(laneId, machine),
+            EngineColor(ResolveEngine(laneId, machine)), "", machine.SampleAt?.UtcDateTime, false, true, true, null,
             new FleetBoardPreview("terminal", null, null, null, laneId, input.UtcNow)));
         if (probe != null)
         {
@@ -913,11 +925,56 @@ public static class FleetBoardComposer
 
         var preview = FindLanePreview(input.Previews, machineId, laneId)
             ?? FindLanePreview(input.Previews, machine?.Name, laneId);
-        if (CardOnProject(input, preview?.TaskId) is not int previewCard || preview is null)
-            return null;
-        if (PreviewCardIsStale(input, machine, laneId, previewCard, preview.CapturedAt))
-            return null;
-        return previewCard;
+        if (CardOnProject(input, preview?.TaskId) is int previewCard && preview is not null
+            && !PreviewCardIsStale(input, machine, laneId, previewCard, preview.CapturedAt))
+            return previewCard;
+
+        return ParsedReportedCard(input, machine, laneId, heartbeatMatched, preview);
+    }
+
+    private static int? ParsedReportedCard(
+        FleetBoardInput input,
+        TeamMachine? machine,
+        string laneId,
+        bool heartbeatMatched,
+        FleetWorkPreviewView? preview)
+    {
+        int? heartbeatCard = null;
+        DateTime? heartbeatAt = null;
+        if (heartbeatMatched || HeartbeatActivity(machine, laneId, heartbeatMatched) != null)
+        {
+            heartbeatCard = CardOnProject(input, ParseCardNumber(machine?.EngineStatus));
+            heartbeatAt = machine?.SampleAt?.UtcDateTime;
+        }
+
+        int? previewCard = null;
+        DateTime? previewAt = null;
+        if (preview != null)
+        {
+            var parsedPreviewCard = ParseCardNumber(preview.TerminalTail)
+                ?? ParseCardNumber(preview.SummaryText)
+                ?? ParseCardNumber(preview.DiffSummary);
+            if (!PreviewCardIsStale(input, machine, laneId, parsedPreviewCard, preview.CapturedAt))
+            {
+                previewCard = CardOnProject(input, parsedPreviewCard);
+                previewAt = preview.CapturedAt;
+            }
+        }
+
+        if (heartbeatCard is int beat && previewCard is int shot)
+        {
+            if (previewAt is DateTime captured && heartbeatAt is DateTime sample && captured > sample)
+                return shot;
+            return beat;
+        }
+        return heartbeatCard ?? previewCard;
+    }
+
+    internal static int? ParseCardNumber(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        var match = CardNumber.Match(text);
+        return match.Success && int.TryParse(match.Groups[1].Value, out var id) ? id : null;
     }
 
     private static bool PreviewCardIsStale(
@@ -936,7 +993,13 @@ public static class FleetBoardComposer
             return false;
 
         DateTime? latest = null;
-        if (machine?.SampleAt is DateTimeOffset sample)
+        var ownsHeartbeat = machine != null
+            && string.Equals(machine.WorktreeBranch, laneId, StringComparison.OrdinalIgnoreCase);
+        if (ownsHeartbeat
+            && machine?.CurrentCardId is int heartbeatCard
+            && previewCard is int reported
+            && heartbeatCard != reported
+            && machine.SampleAt is DateTimeOffset sample)
             latest = sample.UtcDateTime;
         foreach (var task in input.Tasks)
         {
@@ -1350,18 +1413,61 @@ public static class FleetBoardComposer
         return $"{pc} · {eng} · {lane}";
     }
 
+    private static FleetTaskLeaseView? LeaseForLane(FleetBoardInput input, TeamMachine machine, string laneId) =>
+        input.Leases.FirstOrDefault(l =>
+            (StationLogic.Same(l.MachineId, machine.Key) || StationLogic.Same(l.MachineId, machine.Name))
+            && string.Equals(l.LaneId, laneId, StringComparison.OrdinalIgnoreCase)
+            && IsActiveLease(l, input.UtcNow));
+
+    private static string ResolveEngine(
+        string? laneId,
+        TeamMachine? machine,
+        FleetTaskLeaseView? lease = null,
+        TaskItem? task = null,
+        bool heartbeatMatched = false)
+    {
+        if (EngineFromLane(laneId) is string fromLane) return fromLane;
+        if (EngineFromText(lease?.Provider) is string fromLease) return fromLease;
+        if (EngineFromText(HeartbeatActivity(machine, laneId ?? "", heartbeatMatched)) is string fromBeat) return fromBeat;
+        if (EngineFromProcess(machine, laneId) is string fromProcess) return fromProcess;
+        if (EngineOf(task, null) is string fromTask) return fromTask;
+        return "Bot";
+    }
+
     private static string? EngineOf(TaskItem? task, FleetTaskLeaseView? lease)
     {
-        if (!string.IsNullOrWhiteSpace(lease?.Provider)) return lease!.Provider;
+        if (EngineFromText(lease?.Provider) is string provider) return provider;
         foreach (var value in new[] { task?.Assignee, task?.ClaimedBy, task?.PreferredCli })
         {
-            if (string.IsNullOrWhiteSpace(value)) continue;
-            if (value.Contains("Claude", StringComparison.OrdinalIgnoreCase)) return "Claude";
-            if (value.Contains("Codex", StringComparison.OrdinalIgnoreCase)) return "Codex";
-            if (value.Contains("Grok", StringComparison.OrdinalIgnoreCase)) return "Grok";
-            if (value.Contains("agy", StringComparison.OrdinalIgnoreCase)) return "agy";
+            if (EngineFromText(value) is string engine) return engine;
         }
-        return lease is null ? null : "Codex";
+        return null;
+    }
+
+    private static string? EngineFromProcess(TeamMachine? machine, string? laneId)
+    {
+        if (machine is null || string.IsNullOrWhiteSpace(laneId)) return null;
+        var claude = machine.ClaudeRuns ?? 0;
+        var codex = machine.CodexRuns ?? 0;
+        for (var i = 0; i < claude + codex; i++)
+        {
+            var engine = i < claude ? "Claude" : "Codex";
+            if (string.Equals($"{engine.ToLowerInvariant()}-{i + 1}", laneId, StringComparison.OrdinalIgnoreCase))
+                return engine;
+        }
+        if (claude > 0 && codex == 0) return "Claude";
+        if (codex > 0 && claude == 0) return "Codex";
+        return null;
+    }
+
+    private static string? EngineFromText(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        if (value.Contains("Claude", StringComparison.OrdinalIgnoreCase)) return "Claude";
+        if (value.Contains("Codex", StringComparison.OrdinalIgnoreCase)) return "Codex";
+        if (value.Contains("Grok", StringComparison.OrdinalIgnoreCase)) return "Grok";
+        if (value.Contains("agy", StringComparison.OrdinalIgnoreCase)) return "agy";
+        return null;
     }
 
     private static string EncodePreviewKey(string key) =>
@@ -1389,12 +1495,14 @@ public static class FleetBoardComposer
         return "";
     }
 
-    private static string EngineFromLane(string laneName)
+    private static string? EngineFromLane(string? laneName)
     {
+        if (string.IsNullOrWhiteSpace(laneName)) return null;
         if (laneName.Contains("claude", StringComparison.OrdinalIgnoreCase)) return "Claude";
         if (laneName.Contains("codex", StringComparison.OrdinalIgnoreCase)) return "Codex";
         if (laneName.Contains("grok", StringComparison.OrdinalIgnoreCase)) return "Grok";
-        return "Codex";
+        if (laneName.Contains("agy", StringComparison.OrdinalIgnoreCase)) return "agy";
+        return null;
     }
 
     private static string GoalOf(Project project)
