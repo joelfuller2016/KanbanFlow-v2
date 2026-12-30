@@ -308,7 +308,6 @@ using (var scope = app.Services.CreateScope())
     FleetWorkPreviewSchema.EnsureSchema(db);
     FleetWorkQueueSchema.EnsureSchema(db);
     FleetHandoffPipelineSchema.EnsureSchema(db);
-    FleetWorkQueueSchema.EnsureProjectDefaultRepository(db);
     IdeaWorkspaceSchema.EnsureTables(db);
     MailSchema.EnsureTables(db);
     MailDirectorySchema.EnsureTables(db);

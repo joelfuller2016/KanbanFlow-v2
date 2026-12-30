@@ -155,39 +155,104 @@ public sealed class FleetLeaseReleaseFixTests
     }
 
     [Fact]
-    public async Task ProjectDefaultResolvesFromRepositoryUrlAndSeedsProject2OnlyWhenUnresolved()
+    public async Task ProjectDefaultResolvesFromRepositoryUrlAndSettingsWriteIsAudited()
     {
         using var factory = new SqliteFileTestFactory();
+        int projectId;
         await using (var db = factory.CreateDbContext())
         {
+            FleetWorkQueueSchema.EnsureSchema(db);
             db.Projects.Add(new Project { Name = "Sample", ReadinessPolicy = ReadinessPolicy.Off });
-            db.Projects.Add(new Project
+            var project = new Project
             {
                 Name = "KanbanFlow-v2",
                 ReadinessPolicy = ReadinessPolicy.Off,
                 RepositoryUrl = "https://github.com/joelfuller2016/KanbanFlow-v2"
-            });
+            };
+            db.Projects.Add(project);
             await db.SaveChangesAsync();
-            Assert.Equal(2, db.Projects.OrderBy(p => p.Id).Last().Id);
-            Assert.Equal("joelfuller2016/KanbanFlow-v2", FleetRepoResolver.ResolveProjectDefault(db.Projects.Single(p => p.Id == 2)));
-            FleetWorkQueueSchema.EnsureProjectDefaultRepository(db);
-            var kept = await db.Projects.SingleAsync(p => p.Id == 2);
-            Assert.Equal("https://github.com/joelfuller2016/KanbanFlow-v2", kept.RepositoryUrl);
-            Assert.True(string.IsNullOrWhiteSpace(kept.RepositoryName));
+            projectId = project.Id;
+            Assert.Equal("joelfuller2016/KanbanFlow-v2", FleetRepoResolver.ResolveProjectDefault(project));
+            Assert.True(string.IsNullOrWhiteSpace(project.RepositoryName));
         }
 
         using var unresolved = new SqliteFileTestFactory();
         await using (var db = unresolved.CreateDbContext())
         {
             db.Projects.Add(new Project { Name = "Sample", ReadinessPolicy = ReadinessPolicy.Off });
-            db.Projects.Add(new Project { Name = "KanbanFlow-v2", ReadinessPolicy = ReadinessPolicy.Off });
+            db.Projects.Add(new Project { Name = "Other", ReadinessPolicy = ReadinessPolicy.Off });
             await db.SaveChangesAsync();
-            Assert.Null(FleetRepoResolver.ResolveProjectDefault(db.Projects.Single(p => p.Id == 2)));
-            FleetWorkQueueSchema.EnsureProjectDefaultRepository(db);
-            var seeded = await db.Projects.SingleAsync(p => p.Id == 2);
-            Assert.Equal("joelfuller2016/KanbanFlow-v2", seeded.RepositoryName);
-            Assert.Equal("https://github.com/joelfuller2016/KanbanFlow-v2", seeded.RepositoryUrl);
-            Assert.Equal("joelfuller2016/KanbanFlow-v2", FleetRepoResolver.ResolveProjectDefault(seeded));
+            var bare = await db.Projects.OrderBy(p => p.Id).LastAsync();
+            Assert.Null(FleetRepoResolver.ResolveProjectDefault(bare));
+            Assert.True(string.IsNullOrWhiteSpace(bare.RepositoryName));
+            Assert.True(string.IsNullOrWhiteSpace(bare.RepositoryUrl));
+        }
+
+        await using var app = await StartAsync(factory);
+        using var client = Client(app);
+        var saved = await client.PutAsJsonAsync($"/api/projects/{projectId}/fleet-queue/settings", new
+        {
+            repositoryName = "joelfuller2016/KanbanFlow-v2",
+            defaultBranch = "master",
+            actor = "owner"
+        });
+        Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+        var queue = await client.GetFromJsonAsync<JsonElement>($"/api/projects/{projectId}/fleet-queue");
+        Assert.Equal("joelfuller2016/KanbanFlow-v2", queue.GetProperty("defaultRepository").GetString());
+        Assert.Equal("master", queue.GetProperty("defaultBranch").GetString());
+
+        await using (var db = factory.CreateDbContext())
+        {
+            var project = await db.Projects.SingleAsync(p => p.Id == projectId);
+            Assert.Equal("joelfuller2016/KanbanFlow-v2", project.RepositoryName);
+            Assert.Contains(await db.ActivityEvents.AsNoTracking().Where(e => e.ProjectId == projectId).ToListAsync(),
+                e => e.EntityType == nameof(Project) && e.Actor == "owner");
+        }
+    }
+
+    [Fact]
+    public async Task FailedReleaseLeavesBuildAlreadyInReviewWithPacket()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (projectId, taskId) = await SeedAsync(factory);
+        await SeedMachineAsync(factory, projectId);
+        await using var app = await StartAsync(factory);
+        using var client = Client(app);
+        await QueueAndTakeAsync(client, projectId, taskId);
+        Assert.Equal(HttpStatusCode.Created, (await client.PostAsJsonAsync($"/api/fleet/cards/{taskId}/handoff", Packet(taskId))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.PatchAsJsonAsync(
+            $"/api/tasks/{taskId}/status", new { status = "Review", actor = "owner" })).StatusCode);
+
+        string beforeStatus;
+        string beforeStage;
+        await using (var db = factory.CreateDbContext())
+        {
+            var item = Assert.Single(await db.FleetWorkQueueItems.Where(i => i.TaskId == taskId && i.Status != FleetWorkQueueStatuses.Removed).ToListAsync());
+            beforeStatus = item.Status;
+            beforeStage = item.Stage;
+            Assert.Equal(FleetWorkQueueStatuses.Dispatched, beforeStatus);
+            Assert.Equal("build", beforeStage);
+        }
+
+        var released = await client.DeleteAsync($"/api/tasks/{taskId}/lease?machineId=pc:Dell&laneId=De-codex-1&reason=failed");
+        Assert.Equal(HttpStatusCode.NoContent, released.StatusCode);
+
+        var queue = await client.GetFromJsonAsync<JsonElement>($"/api/projects/{projectId}/fleet-queue");
+        var view = Assert.Single(queue.GetProperty("items").EnumerateArray());
+        Assert.Equal(beforeStatus, view.GetProperty("status").GetString());
+        Assert.Equal(beforeStage, view.GetProperty("stage").GetString());
+
+        await using (var db = factory.CreateDbContext())
+        {
+            var task = await db.Tasks.SingleAsync(t => t.Id == taskId);
+            Assert.Equal(WorkStatus.Review, task.Status);
+            var item = Assert.Single(await db.FleetWorkQueueItems.Where(i => i.TaskId == taskId).ToListAsync());
+            Assert.Equal(FleetWorkQueueStatuses.Dispatched, item.Status);
+            Assert.Equal("build", item.Stage);
+            Assert.DoesNotContain(await db.FleetWorkQueueItems.Where(i => i.TaskId == taskId).ToListAsync(),
+                i => i.Status == FleetWorkQueueStatuses.Done || i.Status == FleetWorkQueueStatuses.Queued);
+            var brief = await client.GetFromJsonAsync<JsonElement>($"/api/fleet/cards/{taskId}/brief");
+            Assert.Equal("build", brief.GetProperty("pipeline").GetProperty("stage").GetString());
         }
     }
 

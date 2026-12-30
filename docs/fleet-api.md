@@ -67,11 +67,21 @@ Rules:
 
 1. `machineId` and `laneId` must identify the current holder. A different holder returns HTTP 409 with the current holder. A missing or invalid id returns HTTP 422 JSON `{ "message": "..." }`.
 2. A release with a completed packet for the current stage advances when the later gates pass (Review move, recorded review, QA on TEST, owner deploy approval).
-3. A release without a completed packet, or with `reason` `failed`, `failure`, `rollback`, `rolled-back`, or `error`, does **not** mark the queue item Done. The item returns to `queued` at the top of the same stage.
+3. A release without a completed packet, or with `reason` `failed`, `failure`, `rollback`, `rolled-back`, or `error`, does **not** mark the queue item Done. The item returns to `queued` at the top of the same stage. If the card is already in Review and a completed packet exists, a failed release leaves the build or review queue item unchanged.
 4. Lease expiry and a rate-limited heartbeat do the same requeue. They do not mark the item Done.
-5. After that requeue, the card's board status is restored to the status it had when it was queued. A Todo card that became In Progress for the dispatch returns to Todo. The claim is cleared unless a newer holder already owns it.
+5. After that requeue, the card's board status is restored to the status it had when it was queued. A Todo card that became In Progress for the dispatch returns to Todo. The claim is cleared unless a newer holder already owns it. When a newer holder owns the claim, the board status stays as that holder left it.
 6. `POST /api/fleet/cards/{id}/advance` still requires a completed packet. Release validation failures return JSON 4xx. They do not return HTTP 405.
 
 ## Project default repository
 
-`GET /api/projects/{id}/fleet-queue` returns `defaultRepository` as `owner/name`. Resolution order is project `repositoryName` when it is already `owner/name`, then the GitHub repository URL, then GitHub sync organization and project. Project 2 is seeded with `joelfuller2016/KanbanFlow-v2` only when none of those sources resolve.
+`GET /api/projects/{id}/fleet-queue` returns `defaultRepository` as `owner/name`. Resolution order is project `repositoryName` when it is already `owner/name`, then the GitHub repository URL, then GitHub sync organization and project. Startup does not seed a repository by project id.
+
+Set the project default with the audited settings endpoint:
+
+`PUT /api/projects/{projectId}/fleet-queue/settings`
+
+```json
+{ "repositoryName": "owner/name", "defaultBranch": "master", "actor": "owner" }
+```
+
+`repositoryName` must be `owner/name`. An empty value clears it. The same write is recorded through the shared audit save. `PUT /api/projects/{id}` can also set `repositoryName` and `repositoryUrl`.

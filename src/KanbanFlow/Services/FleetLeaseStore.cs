@@ -160,7 +160,10 @@ public sealed class FleetLeaseStore(
             }
             else if (write.FailedRelease)
             {
-                await Queue.OnLeaseReleasedAsync(taskId, ct);
+                // A build that already posted a packet and moved to Review stays put.
+                // Requeue would treat Review as a finished build and drop the item.
+                if (!await Queue.ShouldLeaveReviewedItemAsync(taskId, ct))
+                    await Queue.OnLeaseReleasedAsync(taskId, ct);
             }
             else
             {

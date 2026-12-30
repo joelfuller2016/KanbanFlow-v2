@@ -1,6 +1,5 @@
 using System.Data;
 using System.Data.Common;
-using KanbanFlow.Services;
 using Microsoft.EntityFrameworkCore;
 
 namespace KanbanFlow.Data;
@@ -75,23 +74,6 @@ public static class FleetWorkQueueSchema
             AddColumn(connection, "Projects", "FleetDefaultBranch", "TEXT NULL");
             AddColumn(connection, "Tasks", "RepositoryOverride", "TEXT NULL");
             AddColumn(connection, "FleetWorkQueueItems", "PreviousStatus", "INTEGER NULL");
-    }
-
-    /// <summary>
-    /// Project 2 is KanbanFlow-v2 on the live board. Seed its repository only when
-    /// name, URL, and GitHub sync still cannot resolve an <c>owner/name</c>.
-    /// </summary>
-    public static void EnsureProjectDefaultRepository(AppDbContext db)
-    {
-        ArgumentNullException.ThrowIfNull(db);
-        var project = db.Projects.FirstOrDefault(p => p.Id == 2);
-        if (project is null) return;
-        if (FleetRepoResolver.ResolveProjectDefault(project) is not null) return;
-        project.RepositoryName = "joelfuller2016/KanbanFlow-v2";
-        if (string.IsNullOrWhiteSpace(project.RepositoryUrl))
-            project.RepositoryUrl = "https://github.com/joelfuller2016/KanbanFlow-v2";
-        project.UpdatedAt = DateTime.UtcNow;
-        db.SaveChanges();
     }
 
     private static void AddColumn(System.Data.Common.DbConnection connection, string table, string column, string definition)

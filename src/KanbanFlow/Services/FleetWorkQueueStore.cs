@@ -125,6 +125,25 @@ public sealed class FleetWorkQueueStore(
     public Task OnLeaseReleasedAsync(int taskId, CancellationToken ct = default) =>
         WithGate(() => RequeueTopOnceAsync(taskId, ct), ct);
 
+    /// <summary>
+    /// A failed release must not requeue or finish a build that is already in Review
+    /// with a packet, and it must not disturb a review-stage item for that card.
+    /// </summary>
+    public async Task<bool> ShouldLeaveReviewedItemAsync(int taskId, CancellationToken ct = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var task = await db.Tasks.AsNoTracking().FirstOrDefaultAsync(t => t.Id == taskId, ct);
+        if (task is not { Status: WorkStatus.Review }) return false;
+        var item = await db.FleetWorkQueueItems.AsNoTracking().FirstOrDefaultAsync(i =>
+            i.TaskId == taskId
+            && (i.Status == FleetWorkQueueStatuses.Queued || i.Status == FleetWorkQueueStatuses.Dispatched), ct);
+        if (item is null) return false;
+        if (!IsBuildStage(item.Stage)
+            && !string.Equals(item.Stage, FleetWorkQueueStages.Review, StringComparison.OrdinalIgnoreCase))
+            return false;
+        return await HasCompletedPacketAsync(db, taskId, ct);
+    }
+
     public Task OnClaimRolledBackAsync(int taskId, CancellationToken ct = default) =>
         WithGate(() => RestoreOriginalOnceAsync(taskId, ct), ct);
 
@@ -291,8 +310,20 @@ public sealed class FleetWorkQueueStore(
         foreach (var item in active)
         {
             tasks.TryGetValue(item.TaskId, out var task);
-            if (task is null || task.Status == WorkStatus.Done
-                || (task.Status == WorkStatus.Review && IsBuildStage(item.Stage)))
+            if (task is null || task.Status == WorkStatus.Done)
+            {
+                Mark(item, FleetWorkQueueStatuses.Done, now);
+                changed = true;
+                continue;
+            }
+
+            // A failed release leaves a Review card that already has a packet.
+            // Do not finish or requeue that build, and do not move a review-stage item.
+            if (task.Status == WorkStatus.Review
+                && await ShouldLeaveReleasedReviewItemAsync(db, item, leases, now, ct))
+                continue;
+
+            if (task.Status == WorkStatus.Review && IsBuildStage(item.Stage))
             {
                 Mark(item, FleetWorkQueueStatuses.Done, now);
                 changed = true;
@@ -805,6 +836,10 @@ public sealed class FleetWorkQueueStore(
             return;
         if (task.Status != WorkStatus.InProgress)
             return;
+        // A newer lane already claimed the card. Leave its In Progress status alone.
+        if (!string.IsNullOrWhiteSpace(task.ClaimedBy)
+            && !IsExpiredDispatchHolder(task.ClaimedBy, item.DispatchedMachineId, item.DispatchedLaneId))
+            return;
         task.Status = restore;
         task.UpdatedAt = DateTime.UtcNow;
     }
@@ -888,6 +923,33 @@ public sealed class FleetWorkQueueStore(
     private static bool IsBuildStage(string? stage) =>
         string.IsNullOrWhiteSpace(stage)
         || string.Equals(stage, FleetWorkQueueStages.Build, StringComparison.OrdinalIgnoreCase);
+
+    private static async Task<bool> HasCompletedPacketAsync(AppDbContext db, int taskId, CancellationToken ct)
+    {
+        var packet = await db.FleetTaskHandoffs.AsNoTracking()
+            .Where(h => h.TaskId == taskId && h.Packet)
+            .OrderByDescending(h => h.Id)
+            .FirstOrDefaultAsync(ct);
+        return packet is not null && !string.IsNullOrWhiteSpace(packet.PrUrl);
+    }
+
+    private static async Task<bool> ShouldLeaveReleasedReviewItemAsync(
+        AppDbContext db,
+        FleetWorkQueueItem item,
+        IReadOnlyDictionary<int, FleetTaskLease> leases,
+        DateTime now,
+        CancellationToken ct)
+    {
+        if (item.Status != FleetWorkQueueStatuses.Dispatched) return false;
+        if (!IsBuildStage(item.Stage)
+            && !string.Equals(item.Stage, FleetWorkQueueStages.Review, StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (!await HasCompletedPacketAsync(db, item.TaskId, ct)) return false;
+        if (leases.TryGetValue(item.TaskId, out var lease) && lease.ExpiresAt > now)
+            return false;
+        var history = await HistoryForDispatchAsync(db, item, ct);
+        return history is { EndReason: "released" };
+    }
 
     private static IEnumerable<FleetWorkQueueItem> PreferSameMachine(
         IReadOnlyList<FleetWorkQueueItem> candidates,
