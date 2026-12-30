@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using KanbanFlow.Data;
 using KanbanFlow.Services;
@@ -371,6 +372,9 @@ public static class FleetEndpoints
     private static async Task<FleetWorkPreviewView> ReadPreviewAsync(
         HttpRequest http, FleetWorkPreviewStore previews, CancellationToken ct, int? taskId = null)
     {
+        if (taskId is <= 0)
+            throw new ValidationException(FleetWorkPreviewStore.InvalidTaskIdMessage);
+
         if (http.HasFormContentType)
         {
             var form = await http.ReadFormAsync(ct);
@@ -389,9 +393,9 @@ public static class FleetEndpoints
             }
 
             return await previews.UpsertAsync(new(
-                form["machineId"], form["laneId"], taskId ?? ParseInt(form["taskId"]),
+                form["machineId"], form["laneId"], taskId ?? ReadPreviewTaskId(form),
                 form["kind"], form["summaryText"], form["terminalTail"], form["diffSummary"],
-                contentType, image, ParseTime(form["capturedAt"])), ct);
+                contentType, image, ParseTime(form["capturedAt"]), taskId is not null || form.ContainsKey("taskId")), ct);
         }
 
         JsonElement body;
@@ -409,31 +413,52 @@ public static class FleetEndpoints
 
         return await previews.UpsertAsync(new(
             ReadText(body, "machineId"), ReadText(body, "laneId"),
-            taskId ?? ReadInt(body, "taskId"),
+            taskId ?? ReadPreviewTaskId(body),
             ReadText(body, "kind"), ReadText(body, "summaryText"),
             ReadText(body, "terminalTail"), ReadText(body, "diffSummary"),
-            ReadText(body, "contentType"), decoded, ReadTime(body, "capturedAt")), ct);
+            ReadText(body, "contentType"), decoded, ReadTime(body, "capturedAt"), taskId is not null || HasProperty(body, "taskId")), ct);
     }
 
-    private static int? ParseInt(string? value) =>
-        int.TryParse(value, out var parsed) && parsed > 0 ? parsed : null;
+    /// <summary>Null when the field is absent or explicitly empty; any other non-positive or malformed value is rejected.</summary>
+    private static int? ReadPreviewTaskId(IFormCollection form)
+    {
+        if (!form.TryGetValue("taskId", out var values) || (values.Count == 1 && string.IsNullOrEmpty(values[0])))
+            return null;
+        var raw = values.Count == 1 ? values[0] : null;
+        if (raw is not null
+            && !raw.Any(char.IsControl)
+            && int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) && parsed > 0)
+            return parsed;
+        throw new ValidationException(FleetWorkPreviewStore.InvalidTaskIdMessage);
+    }
+
+    /// <summary>Null when the property is absent or JSON null; a repeated property (in any casing) or any other non-positive or malformed value is rejected.</summary>
+    private static int? ReadPreviewTaskId(JsonElement root)
+    {
+        if (root.ValueKind != JsonValueKind.Object) return null;
+        int? taskId = null;
+        var seen = false;
+        foreach (var property in root.EnumerateObject())
+        {
+            if (!string.Equals(property.Name, "taskId", StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (seen)
+                throw new ValidationException("taskId must be sent only once.");
+            seen = true;
+            if (property.Value.ValueKind == JsonValueKind.Null)
+                taskId = null;
+            else if (property.Value.ValueKind == JsonValueKind.Number
+                     && property.Value.TryGetInt32(out var number) && number > 0)
+                taskId = number;
+            else
+                throw new ValidationException(FleetWorkPreviewStore.InvalidTaskIdMessage);
+        }
+
+        return taskId;
+    }
 
     private static DateTimeOffset? ParseTime(string? value) =>
         DateTimeOffset.TryParse(value, out var parsed) ? parsed : null;
-
-    private static int? ReadInt(JsonElement root, string name)
-    {
-        if (root.ValueKind != JsonValueKind.Object) return null;
-        foreach (var property in root.EnumerateObject())
-        {
-            if (!string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase))
-                continue;
-            if (property.Value.ValueKind == JsonValueKind.Number && property.Value.TryGetInt32(out var number))
-                return number;
-        }
-
-        return null;
-    }
 
     private static DateTimeOffset? ReadTime(JsonElement root, string name)
     {
