@@ -107,6 +107,28 @@ public sealed class FleetOverviewAndBadgeTests
     }
 
     [Fact]
+    public async Task FleetOverviewDropsARunThatANewerHeartbeatReplaced()
+    {
+        using var factory = new SqliteFileTestFactory();
+        await using (var db = factory.CreateDbContext())
+        {
+            db.Add(new Feature { Name = "A", Project = new Project { Id = 42, Name = "Old" }, Tasks = [new TaskItem { Id = 111, Name = "Old card" }] });
+            db.Add(new Feature { Name = "B", Project = new Project { Id = 64, Name = "New" }, Tasks = [new TaskItem { Id = 222, Name = "New card" }] });
+            db.FleetWorkPreviews.Add(new FleetWorkPreview
+            {
+                MachineId = "pc:Birch", LaneId = "codex-1", Kind = "terminal", TaskId = 111, CapturedAt = DateTime.UtcNow.AddMinutes(-5),
+                TerminalTail = "alpha | codex | PR #123 | fix/alpha | card #111"
+            });
+            await db.SaveChangesAsync();
+        }
+        Assert.Contains("PR #123", await RenderOverviewAsync(factory));
+
+        var beats = new FleetHeartbeatStore(factory, TimeProvider.System, new FleetWorkerOptions());
+        await beats.RecordAsync(new("Birch", null, null, null, 0, 1, "codex-1", 222, "test", false, null, null), default);
+        Assert.DoesNotContain("PR #123", await RenderOverviewAsync(factory));
+    }
+
+    [Fact]
     public void UnreportedCapabilitiesUseOneAwaitingHeartbeatBadge()
     {
         var machine = Machine("pc:Birch", []);
@@ -228,6 +250,8 @@ public sealed class FleetOverviewAndBadgeTests
         await using var services = new ServiceCollection().AddLogging()
             .AddDbContextFactory<AppDbContext>(options => options.UseSqlite(factory.ConnectionString))
             .AddSingleton(TimeProvider.System)
+            .AddSingleton(new FleetWorkerOptions())
+            .AddSingleton<FleetHeartbeatStore>()
             .AddScoped<FleetAssignmentStore>()
             .AddScoped<FleetLeaseStore>()
             .AddScoped<FleetLiveService>()

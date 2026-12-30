@@ -75,7 +75,7 @@
                         <span class="badge" data-testid="fleet-pc-status-@machine.Key">Online · @(slots > 0 ? $"{workingHere} of {Math.Max(slots, workingHere)} working" : $"{workingHere} working")</span>
                     </header>
                     <div class="leds" data-testid="fleet-leds-@machine.Key" aria-label="@($"{machine.Name} lane lights")">
-                        @foreach (var led in LedStates(machine, machineCards))
+                        @foreach (var led in LedStates(machineCards))
                         {
                             <span class="led @led" title="@led"></span>
                         }
@@ -304,7 +304,7 @@
     private string? error;
     private WorkCard? drawer;
     private IReadOnlyList<FleetTaskLeaseView> leases = [];
-    private IReadOnlyList<FleetWorkPreviewView> previews = [];
+    private FleetBoardInput? scoped;
     private IReadOnlyList<FleetAssignment> assignments = [];
     private List<WorkCard> unplacedReserved = [];
     private Dictionary<int, List<LinkBadge>> links = [];
@@ -314,6 +314,8 @@
 
     private async Task ReloadAsync()
     {
+        // The page can render while this loads, and must not draw the previous project's lanes.
+        if (scoped?.Project.Id != Project.Id) scoped = null;
         try
         {
             leases = await Leases.ListActiveAsync(lifetime.Token);
@@ -321,11 +323,9 @@
             assignments = everyAssignment.Where(a => a.ProjectId == Project.Id).ToArray();
             var everyPreview = await Previews.ListAsync(lifetime.Token);
             var machines = Team?.Snapshot is { } current && current.ProjectId == Project.Id ? current.Machines : [];
-            var otherCards = machines.Select(m => m.CurrentCardId).OfType<int>().Concat(leases.Select(l => l.TaskId));
-            previews = FleetLaneReportSet.PreviewsFor(
-                Project.Id, everyPreview, leases, await Previews.CardProjectsAsync(everyPreview, otherCards, lifetime.Token),
-                FleetLaneReportSet.SingleProjectMachines(
-                    everyAssignment.Where(a => a.Enabled).Select(a => (a.MachineId, a.ProjectId))), DateTime.UtcNow, machines);
+            // The same ownership rules as the Fleet board: another project's lanes, cards and output stay off this rack.
+            scoped = FleetLaneReportSet.Apply(await Previews.BoardInputAsync(
+                Project, Tasks, machines, leases, everyPreview, everyAssignment, lifetime.Token));
             await using var db = await DbFactory.CreateDbContextAsync(lifetime.Token);
             var ids = Tasks.Select(t => t.Id).ToArray();
             var stored = await db.ExternalWorkItemLinks.AsNoTracking()
@@ -456,12 +456,17 @@
         .OrderByDescending(t => t.Priority).ThenBy(t => t.SortOrder).ThenBy(t => t.Id)
         .ToList();
 
+    /// <summary>Every lease on this project's cards. <see cref="leases"/> has all projects, which free-slot counts need.</summary>
+    private IEnumerable<FleetTaskLeaseView> ProjectLeases => leases.Where(l => l.ProjectId == Project.Id);
+
     private List<WorkCard> BuildCards(IReadOnlyList<TeamMachine> online, TeamSnapshot? snapshot)
     {
         var cards = new List<WorkCard>();
-        foreach (var machine in online)
+        foreach (var observed in online)
         {
-            var machineLeases = leases.Where(l => string.Equals(l.MachineId, machine.Key, StringComparison.OrdinalIgnoreCase)).ToArray();
+            var machine = scoped?.Machines.FirstOrDefault(m => StationLogic.Same(m.Key, observed.Key));
+            if (scoped is null || machine is null) continue;
+            var machineLeases = scoped.Leases.Where(l => string.Equals(l.MachineId, machine.Key, StringComparison.OrdinalIgnoreCase)).ToArray();
             foreach (var lease in machineLeases)
             {
                 var task = Tasks.FirstOrDefault(t => t.Id == lease.TaskId);
@@ -476,12 +481,20 @@
                     heartbeatAt: machine.SampleAt?.UtcDateTime));
             }
 
-            var bots = (machine.ClaudeRuns ?? 0) + (machine.CodexRuns ?? 0);
+            bool Drawn(string slot) => cards.Any(c => StationLogic.Same(c.MachineName, machine.Name)
+                && StationLogic.Same(scoped.LaneReports.SlotOf(machine.Key, c.LaneId), scoped.LaneReports.SlotOf(machine.Key, slot)));
+            foreach (var report in scoped.LaneReports.For(machine).Where(r => FleetLaneReportSet.IsFresh(r, scoped.UtcNow) && !Drawn(r.SlotId)))
+                cards.Add(MakeCard(machine, report.SlotId, report.Engine, Tasks.FirstOrDefault(t => t.Id == report.TaskId),
+                    report.StartedAt ?? report.CapturedAt, fallback: report.LaneName, heartbeatAt: report.CapturedAt));
+
+            // The PC counts the processes of every project, so the ones known to work elsewhere are left out.
             var existing = cards.Count(c => StationLogic.Same(c.MachineName, machine.Name));
-            for (var i = existing; i < bots; i++)
+            var guessed = FleetBoardComposer.ProcessLanes(machine).ToArray();
+            foreach (var (engine, lane) in guessed.Skip(existing).Concat(guessed.Take(existing))
+                         .Where(l => !scoped.LaneReports.BelongsElsewhere(machine, l.Lane) && !Drawn(l.Lane))
+                         .Take(Math.Max(0, guessed.Length - existing - scoped.LaneReports.WorkElsewhere(machine))).ToArray())
             {
-                var engine = i < (machine.ClaudeRuns ?? 0) ? "Claude" : "Codex";
-                cards.Add(MakeCard(machine, $"{engine.ToLowerInvariant()}-{i + 1}", engine, null, machine.SampleAt?.UtcDateTime,
+                cards.Add(MakeCard(machine, lane, engine, null, machine.SampleAt?.UtcDateTime,
                     fallback: $"{engine} running", heartbeatAt: machine.SampleAt?.UtcDateTime));
             }
 
@@ -562,6 +575,7 @@
     private WorkCard MakeCard(TeamMachine machine, string laneId, string? provider, TaskItem? task, DateTime? started,
         string? fallback = null, DateTime? heartbeatAt = null, DateTime? expiresAt = null)
     {
+        var previews = scoped?.Previews ?? [];
         var preview = previews.FirstOrDefault(p =>
             string.Equals(p.MachineId, machine.Key, StringComparison.OrdinalIgnoreCase)
             && string.Equals(p.LaneId, laneId, StringComparison.OrdinalIgnoreCase))
@@ -602,19 +616,16 @@
         _ => "grey"
     };
 
-    private IEnumerable<string> LedStates(TeamMachine machine, WorkCard[] machineCards)
+    private static IEnumerable<string> LedStates(WorkCard[] machineCards)
     {
-        if (machineCards.Length > 0)
-            return machineCards.Select(c => c.Led);
-        var bots = (machine.ClaudeRuns ?? 0) + (machine.CodexRuns ?? 0);
-        if (bots > 0) return Enumerable.Repeat("green", bots);
-        return ["grey"];
+        // Every lane of this project has a card, so processes without one work for another project.
+        return machineCards.Length > 0 ? machineCards.Select(c => c.Led) : ["grey"];
     }
 
     private List<string> BuildAttention(TeamSnapshot? snapshot, IReadOnlyList<TeamMachine> machines)
     {
         var items = new List<string>();
-        foreach (var lease in leases)
+        foreach (var lease in ProjectLeases)
         {
             if (lease.ExpiresAt <= DateTime.UtcNow.AddMinutes(1))
                 items.Add($"Lease on #{lease.TaskId} is stalling ({lease.MachineId}/{lease.LaneId}).");

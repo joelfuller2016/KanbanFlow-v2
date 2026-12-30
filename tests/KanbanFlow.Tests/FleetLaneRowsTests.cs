@@ -442,10 +442,15 @@ public sealed class FleetLaneRowsTests
         var model = Build([preview], owner == 10 ? [Card(501)] : [], machine, machineProject: shown ? null : 10,
             cardProjects: new Dictionary<int, int> { [501] = owner });
 
+        if (!shown)
+        {
+            // The worker is counted once, on the board that owns card 501.
+            AssertNoWork(model);
+            return;
+        }
         var bot = Assert.Single(model.LiveStrip);
-        Assert.Equal(shown ? 501 : null, bot.TaskId);
-        Assert.Equal(shown, bot.Preview.SummaryText?.Contains("payroll", StringComparison.Ordinal) == true
-            || bot.Preview.FallbackText?.Contains("payroll", StringComparison.Ordinal) == true);
+        Assert.Equal(501, bot.TaskId);
+        Assert.Contains("payroll", bot.Preview.FallbackText);
     }
 
     private static readonly Dictionary<int, int> TwoProjects = new() { [11] = 10, [22] = 51 };
@@ -674,6 +679,299 @@ public sealed class FleetLaneRowsTests
     {
         var report = FleetLaneReportSet.Parse(Preview("codex-1", "real", "codex", 42, null) with { TerminalTail = firstLine });
         Assert.Equal(("real", null, 42, null), (report!.LaneName, report.Engine, report.PullNumber, report.TaskId));
+    }
+
+    // Third review. Projects 10 and 51 share the PC unless a test says otherwise. Card 11 is project 10's, card 22 is 51's.
+
+    private static FleetBoardModel Shared(
+        int project, TeamMachine machine, FleetWorkPreviewView[] previews, FleetTaskLeaseView[]? leases = null,
+        FleetSlotAssignment[]? assigned = null, TaskItem? card = null) =>
+        FleetBoardComposer.Build(Input(previews, [card ?? Card(project == 10 ? 11 : 22)], machine, leases,
+            project: project, machineProject: null, cardProjects: TwoProjects) with { SlotAssignments = assigned ?? [] });
+
+    private static string AllText(FleetBoardModel model) => string.Join("\n",
+        model.LiveStrip.Select(b => b.Preview.FallbackText).Concat(Tiles(model).SelectMany(t =>
+            new[] { t.Title, t.Preview.FallbackText, t.PullRequest?.Label }.Concat((t.Previews ?? []).Select(p => p.FallbackText)))));
+
+    [Theory]
+    [InlineData(11, null, 0)] // the stored card survived from the slot's previous run
+    [InlineData(null, 11, -1)] // a heartbeat on the other project's card, older than the preview
+    [InlineData(null, 11, 0)]
+    public void APlainPreviewThatNamesACardShowsOnlyOnThatCardsProject(int? stored, int? beat, int beatMinutes)
+    {
+        var machine = Machine() with
+        {
+            Lanes = [new("codex-1", "working")], CurrentCardId = beat, WorktreeBranch = beat is null ? null : "codex-1",
+            SampleAt = new DateTimeOffset(Now.AddMinutes(beatMinutes))
+        };
+        FleetWorkPreviewView[] previews = [Plain("codex-1", stored, "card #22 marker") with { CapturedAt = beatMinutes == 0 && beat != null ? Now.AddMinutes(-1) : Now }];
+        var ten = Shared(10, machine, previews);
+        var gsd = Shared(51, machine, previews);
+        Assert.DoesNotContain("marker", AllText(ten));
+        Assert.Contains("marker", string.Concat(FleetLaneReportSet.Apply(Input(previews, [Card(22)], machine, project: 51,
+            machineProject: null, cardProjects: TwoProjects)).Previews.Select(p => p.TerminalTail)));
+        // One worker: on the board of the heartbeat card, or without one on the board of the named card.
+        Assert.Equal(beat is null ? (0, 1) : (1, 0), (ten.WorkingCount, gsd.WorkingCount));
+        if (beat is null) Assert.Contains("marker", AllText(gsd));
+    }
+
+    [Fact]
+    public void AStoredCardConfirmedByTheSlotsLeaseOutranksACardMentionedInTheText()
+    {
+        FleetWorkPreviewView[] previews = [Plain("codex-1", 11, "follow-up to card #22")];
+        FleetTaskLeaseView[] leases = [Lease(11, "codex-1", "Codex")];
+        Assert.Contains("follow-up", AllText(Shared(10, Machine(), previews, leases)));
+        AssertNoWork(Shared(51, Machine(), previews, leases), exceptCard: 22);
+    }
+
+    [Fact]
+    public async Task TheStoreDropsAPreviousCardWhenTheNewTextNamesAnother()
+    {
+        using var factory = new SqliteFileTestFactory();
+        await using (var db = factory.CreateDbContext())
+        {
+            db.Add(new Feature { Name = "A", Project = new Project { Id = 10, Name = "Ten" }, Tasks = [new TaskItem { Id = 11, Name = "Eleven" }] });
+            db.Add(new Feature { Name = "B", Project = new Project { Id = 51, Name = "GSD" }, Tasks = [new TaskItem { Id = 22, Name = "TwentyTwo" }] });
+            await db.SaveChangesAsync();
+        }
+        var store = new FleetWorkPreviewStore(factory, TimeProvider.System);
+        async Task<int?> Write(int? card, string text) =>
+            (await store.UpsertAsync(new("pc:T00FJLE", "codex-1", card, "terminal", null, text, null, null, null, null))).TaskId;
+        Assert.Equal(11, await Write(11, "output"));
+        Assert.Equal(11, await Write(null, "card #11 again"));
+        Assert.Equal(11, await Write(null, "card #999 does not exist"));
+        Assert.Null(await Write(null, "card #22 marker"));
+        // A card sent on purpose is kept.
+        Assert.Equal(11, await Write(11, "after card #22"));
+    }
+
+    [Theory]
+    [InlineData("codex-1")]
+    [InlineData(null)]
+    [InlineData("fix/x")]
+    public void AHeartbeatThatNamesItsCardOnlyInTextStaysOnThatCardsProject(string? branch)
+    {
+        var machine = Machine() with
+        {
+            Lanes = [new("codex-1", "working")], CodexRuns = 1, WorktreeBranch = branch, EngineStatus = "PR #777 card #22 private"
+        };
+        var ten = Shared(10, machine, []);
+        AssertNoWork(ten, exceptCard: 11);
+        Assert.DoesNotContain("777", AllText(ten));
+        var gsd = Shared(51, machine, []);
+        Assert.Equal(22, Assert.Single(gsd.LiveStrip).TaskId);
+        Assert.Equal([22], Building(gsd));
+    }
+
+    [Fact]
+    public void AnUnplacedHeartbeatIsNotGivenToTheOnlyLaneLeftOnTheBoard()
+    {
+        var machine = Machine() with { Lanes = [new("codex-1", "working"), new("codex-2", "working")], EngineStatus = "PR #777 private" };
+        var ten = Shared(10, machine, [], [Lease(11, "codex-1", "Codex"), Lease(22, "codex-2", "Codex", project: 51)]);
+        Assert.Equal(1, ten.WorkingCount);
+        Assert.DoesNotContain("777", AllText(ten));
+    }
+
+    [Fact]
+    public void TheNewestAssignmentTakesTheSlotFromAnotherProjectsOldPreview()
+    {
+        TaskItem Assigned(int id, int minutesAgo)
+        {
+            var card = Card(id);
+            card.Assignee = "T00FJLE · Codex · codex-1";
+            card.UpdatedAt = Now.AddMinutes(-minutesAgo);
+            return card;
+        }
+        var (mine, theirs) = (Assigned(11, 0), Assigned(22, 120));
+        FleetSlotAssignment[] all = [FleetSlotAssignment.From(mine, 10, Now)!, FleetSlotAssignment.From(theirs, 51, Now)!];
+        FleetWorkPreviewView[] old = [Plain("codex-1", 22, "old output") with { CapturedAt = Now.AddHours(-2) }];
+        foreach (var machine in new[]
+                 {
+                     Machine() with { Lanes = [new("codex-1", "working", "PR #17")] },
+                     Machine() with { Lanes = [new("codex-1", "working", "PR #17")], CodexRuns = 1 }
+                 })
+        {
+            var ten = Shared(10, machine, old, assigned: all, card: mine);
+            Assert.Equal((11, 17), (Assert.Single(Rows(ten)).TaskId!.Value, Rows(ten)[0].PullNumber!.Value));
+            Assert.Equal(1, ten.WorkingCount);
+            Assert.Equal([11], Building(ten));
+            AssertNoWork(Shared(51, machine, old, assigned: all, card: theirs), exceptCard: 22);
+        }
+
+        // A preview sent after the assignment is newer evidence.
+        var fresh = Plain("codex-1", 22, "new output") with { CapturedAt = Now };
+        mine.UpdatedAt = Now.AddMinutes(-5);
+        all[0] = FleetSlotAssignment.From(mine, 10, Now)!;
+        var pc = Machine() with { Lanes = [new("codex-1", "working")] };
+        AssertNoWork(Shared(10, pc, [fresh], assigned: all, card: mine), exceptCard: 11);
+        Assert.Equal(1, Shared(51, pc, [fresh], assigned: all, card: theirs).WorkingCount);
+    }
+
+    [Fact]
+    public async Task TheBoardInputCarriesAssignmentsAndHeartbeatCardsOfEveryProject()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var project = new Project { Id = 10, Name = "Ten" };
+        await using (var db = factory.CreateDbContext())
+        {
+            db.Add(new Feature { Name = "A", Project = project, Tasks = [new TaskItem { Id = 11, Name = "Eleven" }] });
+            db.Add(new Feature
+            {
+                Name = "B", Project = new Project { Id = 51, Name = "GSD" },
+                Tasks =
+                [
+                    new TaskItem { Id = 22, Name = "TwentyTwo", Status = WorkStatus.InProgress, Assignee = "T00FJLE · Codex · codex-1" },
+                    new TaskItem { Id = 33, Name = "Finished", Status = WorkStatus.Done, Assignee = "T00FJLE · Codex · codex-2" }
+                ]
+            });
+            await db.SaveChangesAsync();
+        }
+        var input = await new FleetWorkPreviewStore(factory, TimeProvider.System).BoardInputAsync(
+            project, [], [Machine() with { EngineStatus = "card #11" }], [], [Plain("codex-3", 33, "card #22")], []);
+        var assignment = Assert.Single(input.SlotAssignments);
+        Assert.Equal((22, 51, "T00FJLE", "codex-1"), (assignment.TaskId, assignment.ProjectId, assignment.MachineName, assignment.LaneId));
+        Assert.Equal([(11, 10), (22, 51), (33, 51)], input.CardProjects.Select(p => (p.Key, p.Value)).Order());
+    }
+
+    [Fact]
+    public void OfTwoProjectsLeasesOnOneSlotOnlyTheNewestShowsItsOutput()
+    {
+        var machine = Machine() with { CodexRuns = 1, WorktreeBranch = "codex-1", EngineStatus = "PR #93 marker" };
+        FleetTaskLeaseView[] leases = [Lease(11, "codex-1", "Codex", -5), Lease(22, "codex-1", "Codex", -1, 51)];
+        var ten = Shared(10, machine, [], leases);
+        AssertNoWork(ten, exceptCard: 11);
+        Assert.DoesNotContain("marker", AllText(ten));
+        var gsd = Shared(51, machine, [], leases);
+        Assert.Equal((22, 93), (Assert.Single(Rows(gsd)).TaskId!.Value, Rows(gsd)[0].PullNumber!.Value));
+        Assert.Equal(1, gsd.WorkingCount);
+    }
+
+    [Theory]
+    [InlineData("reportB")]
+    [InlineData("codex-2")]
+    public void ALaneNamedLikeAnotherSlotNeverBorrowsThatSlotsLease(string holder)
+    {
+        FleetWorkPreviewView[] previews =
+            [Preview("codex-1", "codex-2", "codex", 99, null), Preview("codex-2", holder, "codex", 88, 22, Now.AddMinutes(-1))];
+        FleetTaskLeaseView[] leases = [Lease(22, "codex-2", "Codex", project: 51)];
+        AssertNoWork(Shared(10, Machine(), previews, leases), exceptCard: 11);
+        var gsd = Shared(51, Machine(), previews, leases);
+        Assert.Equal(("codex-2", 88), (Assert.Single(Rows(gsd)).SlotId, Rows(gsd)[0].PullNumber!.Value));
+        Assert.Equal(1, gsd.WorkingCount);
+        var placed = FleetLaneReportSet.Place(previews, leases, TwoProjects, new Dictionary<string, int>(), Now);
+        Assert.Equal([(88, 51), (99, null)], placed.Select(p => (p.Report.PullNumber!.Value, p.ProjectId)).Order());
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(2)]
+    public void AHeartbeatBesideALeaseOnTheSameCardIsASecondWorker(int? processes)
+    {
+        var machine = Machine() with { CurrentCardId = 11, WorktreeBranch = "codex-2", EngineStatus = "PR #902", CodexRuns = processes };
+        var model = Build([], [Card(11)], machine, [Lease(11, "codex-1", "Codex")]);
+        Assert.Equal([("codex-1", 11, true), ("codex-2", 11, true)], Rows(model).Select(r => (r.LaneName, r.TaskId!.Value, r.SharedCard)));
+        Assert.Equal((2, 2), (model.WorkingCount, model.LiveStrip.Count));
+        Assert.Equal(["codex-1", "codex-2"], Assert.Single(Tiles(model)).Chips!.Select(c => c.Label).Order());
+
+        // The leased lane's own slot or branch is not a second worker.
+        foreach (var name in new[] { "codex-1", "fix/x", "hotfix" })
+            Assert.Equal(1, Build([], [Card(11)], machine with { WorktreeBranch = name, CodexRuns = 1 }, [Lease(11, "codex-1", "Codex")]).WorkingCount);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ACardNamedInPreviewTextOutranksThePcsOnlyProject(bool inventory)
+    {
+        var machine = Machine() with { CodexRuns = 1, Lanes = inventory ? [new("codex-1", "working")] : [] };
+        FleetWorkPreviewView[] previews = [Plain("codex-1", null, "card #22 output")];
+        FleetBoardModel Board(int project) => FleetBoardComposer.Build(Input(previews, [Card(project == 10 ? 11 : 22)], machine,
+            project: project, machineProject: 10, cardProjects: TwoProjects) with
+            { EnabledProjects = FleetLaneReportSet.ProjectsByMachine([("pc:T00FJLE", 10)]) });
+        AssertNoWork(Board(10), exceptCard: 11);
+        var gsd = Board(51);
+        Assert.Equal((22, 1), (Assert.Single(gsd.LiveStrip).TaskId!.Value, gsd.WorkingCount));
+        Assert.Equal([22], Building(gsd));
+    }
+
+    [Fact]
+    public void AProcessCountDoesNotRedrawAWorkerPlacedOnAnotherProject()
+    {
+        FleetWorkPreviewView[] previews = [Plain("codex-1", 22, "output")];
+        AssertNoWork(Shared(10, Machine() with { CodexRuns = 1 }, previews), exceptCard: 11);
+        Assert.Equal(22, Assert.Single(Shared(51, Machine() with { CodexRuns = 1 }, previews).LiveStrip).TaskId);
+        // A second process has no known project, so it stays visible, under an id that is not the other project's lane.
+        var second = Plain("codex-2", 22, "output");
+        Assert.Equal("codex-1", Assert.Single(Shared(10, Machine() with { CodexRuns = 2 }, [second]).LiveStrip).LaneId);
+    }
+
+    [Theory]
+    [InlineData(-5, 912)]
+    [InlineData(0, 123)]
+    public void ALateReportTakesThePullRequestOfItsCurrentInventoryLane(int reported, int expected)
+    {
+        FleetWorkPreviewView[] previews = [Preview("codex-1", "alpha", "codex", 123, 11, Now.AddMinutes(reported))];
+        foreach (var name in new[] { "codex-1", "alpha" })
+        {
+            var row = Assert.Single(Rows(Build(previews, [Card(11)], Machine() with { Lanes = [new(name, "working", "PR #912")] })));
+            Assert.Equal((expected, FleetLaneLight.Running), (row.PullNumber!.Value, row.Light));
+            Assert.Equal(expected == 123 ? "fix/lane-alpha" : null, row.Branch);
+        }
+        // An idle lane, or a sample older than the report, says nothing newer.
+        foreach (var machine in new[]
+                 {
+                     Machine() with { Lanes = [new("codex-1", "idle", "PR #912")] },
+                     Machine() with { Lanes = [new("codex-1", "working", "PR #912")], SampleAt = new DateTimeOffset(Now.AddMinutes(-9)) }
+                 })
+            Assert.Equal(123, Assert.Single(Rows(Build(previews, [Card(11)], machine))).PullNumber);
+    }
+
+    [Fact]
+    public void ThePullRequestAddressComesFromTheCurrentCardAndNotFromAnOldPreview()
+    {
+        FleetWorkPreviewView[] previews = [Plain("codex-2", null, "https://github.com/old/repo/pull/77") with { CapturedAt = Now.AddMinutes(-5) }];
+        var machine = Machine() with { CurrentCardId = 11, WorktreeBranch = "codex-2", Lanes = [new("codex-2", "working", "PR #77")] };
+        var links = new Dictionary<int, IReadOnlyList<FleetBoardLink>> { [11] = [new("https://github.com/new/repo/pull/77", "PR #77", "open", null)] };
+        var linked = Build(previews, [Card(11)], machine, links: links);
+        Assert.Equal("https://github.com/new/repo/pull/77", Assert.Single(Rows(linked)).PullUrl);
+        Assert.Equal("https://github.com/new/repo/pull/77", Assert.Single(Tiles(linked)).PullRequest!.Url);
+        // The inventory gives the number, and an older preview with the same number does not say which repository.
+        var row = Assert.Single(Rows(Build(previews, [Card(11)], machine)));
+        Assert.Equal((77, null), (row.PullNumber!.Value, row.PullUrl));
+    }
+
+    [Fact]
+    public void AReportFromTheFutureDoesNotReplaceTheCurrentOne()
+    {
+        FleetWorkPreviewView[] previews =
+            [Preview("codex-1", "alpha", "codex", 77, 11, Now.AddMinutes(-1)), Preview("codex-2", "alpha", "codex", 88, 11, Now.AddDays(1))];
+        var model = Build(previews, [Card(11)], leases: [Lease(11, "codex-1", "Codex")]);
+        Assert.Equal(("codex-1", 77), (Assert.Single(Rows(model)).SlotId, Rows(model)[0].PullNumber!.Value));
+        Assert.Equal((1, 1), (model.WorkingCount, model.LiveStrip.Count));
+        Assert.Empty(Rows(Build([previews[1]], [Card(11)])));
+    }
+
+    [Theory]
+    [InlineData("real | shell | PR # | x | card #11")]
+    [InlineData("real | project 10 | shell | PR # | x | card #11")]
+    public void AHeaderWithAnEmptyPullRequestDoesNotOverrideTheSummary(string firstLine)
+    {
+        var report = FleetLaneReportSet.Parse(Preview("codex-1", "real", "codex", 42, null) with { TerminalTail = firstLine });
+        Assert.Equal(("real", null, 42, null), (report!.LaneName, report.Engine, report.PullNumber, report.TaskId));
+    }
+
+    [Theory]
+    [InlineData("https://github.com/ex/repo/pull/123", "https://github.com/ex/repo/pull/123")]
+    [InlineData("see (https://github.com/ex/repo/pull/123/files) and https://github.com/ex/repo/pull/123.", "https://github.com/ex/repo/pull/123")]
+    [InlineData("https://github.com/ex/repo/pull/123 https://github.com/other/repo/pull/123", null)]
+    [InlineData("https://github.com/ex/repo/pull/1234", null)]
+    [InlineData("http://github.com/ex/repo/pull/123", null)]
+    public void ACardlessReportLinksThePullRequestItsOwnOutputNames(string output, string? expected)
+    {
+        var preview = Preview("codex-1", "alpha", "codex", 123, null);
+        var model = Build([preview with { TerminalTail = preview.TerminalTail + "\n" + output }], []);
+        Assert.Equal(expected, Assert.Single(Rows(model)).PullUrl);
+        Assert.Equal(expected ?? "", Assert.Single(Tiles(model)).PullRequest!.Url);
     }
 
     private static FleetWorkPreviewView Plain(string slot, int? card, string output) =>

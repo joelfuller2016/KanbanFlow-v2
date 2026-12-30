@@ -141,7 +141,8 @@
         var leases = live.Machines.SelectMany(m => m.ActiveLeases).ToArray();
         return FleetLaneReportSet.Place(
                 previews, leases,
-                await Previews.CardProjectsAsync(previews, leases.Select(l => l.TaskId)), single, DateTime.UtcNow)
+                await Previews.CardProjectsAsync(previews, FleetLaneReportSet.HeartbeatCards(live.Observed).Concat(leases.Select(l => l.TaskId))),
+                single, DateTime.UtcNow, live.Observed)
             .GroupBy(l => l.ProjectId)
             .OrderBy(g => g.Key is null).ThenBy(g => ProjectName(g.Key), StringComparer.OrdinalIgnoreCase)
             .ToArray();

@@ -544,6 +544,61 @@ public sealed class FleetDashboardTests
     }
 
     [Fact]
+    public async Task TheRackLeavesOutWorkOfAnotherProject()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var now = DateTime.UtcNow;
+        TaskItem Work(int id) => new() { Id = id, Name = "Work " + id, Status = WorkStatus.InProgress, UpdatedAt = now };
+        await using (var db = factory.CreateDbContext())
+        {
+            FleetTaskLease Lease(int card, string slot) => new()
+            {
+                TaskId = card, MachineId = "pc:Demo", LaneId = slot, Provider = "Codex", TtlSeconds = 600,
+                AcquiredAt = now.AddMinutes(-2), HeartbeatAt = now, ExpiresAt = now.AddSeconds(55)
+            };
+            db.Add(new Feature { Id = 1, Name = "A", Project = new Project { Id = 37, Name = "First" }, Tasks = [Work(311)] });
+            db.Add(new Feature { Id = 2, Name = "B", Project = new Project { Id = 84, Name = "Second" }, Tasks = [Work(333), Work(344)] });
+            db.AddRange(Lease(311, "codex-1"), Lease(333, "foreign-lane"));
+            db.FleetWorkPreviews.Add(new FleetWorkPreview
+            {
+                MachineId = "pc:Demo", LaneId = "codex-3", Kind = "terminal", TaskId = 344, CapturedAt = now,
+                TerminalTail = "gamma | codex | PR #9 | fix/x | card #344"
+            });
+            await db.SaveChangesAsync();
+        }
+        // Two leased lanes, one reporting lane and a heartbeat for it account for all three processes.
+        var snapshot = TeamSnapshot.Empty(37) with
+        {
+            Machines = [new("Demo", true) { SampleAt = DateTimeOffset.UtcNow, FromHeartbeat = true, CodexRuns = 3, CurrentCardId = 344, WorktreeBranch = "codex-3" }]
+        };
+
+        async Task<AngleSharp.Html.Dom.IHtmlDocument> Rack(int id, params int[] cards) => new HtmlParser().ParseDocument(
+            await RenderAsync<FleetDashboard>(new Project { Id = id, Name = "P" + id }, cards.Select(Work).ToArray(),
+                snapshot with { ProjectId = id }, layout: "rack", factory));
+        static string[] Cards(AngleSharp.Html.Dom.IHtmlDocument doc) =>
+            doc.QuerySelectorAll("[data-testid^='fleet-work-card-']").Select(e => e.GetAttribute("data-testid")!["fleet-work-card-".Length..]).Order().ToArray();
+
+        var first = await Rack(37, 311);
+        Assert.Equal(["311"], Cards(first));
+        Assert.Contains("Working 1", first.QuerySelector("[data-testid='fleet-count-working']")!.TextContent);
+        var attention = first.QuerySelector("[data-testid='fleet-attention']")!.TextContent;
+        Assert.Contains("Lease on #311 is stalling", attention);
+        Assert.DoesNotContain("333", first.Body!.TextContent);
+        Assert.DoesNotContain("foreign-lane", first.Body!.TextContent);
+        Assert.DoesNotContain("gamma", first.Body!.TextContent);
+
+        var second = await Rack(84, 333, 344);
+        Assert.Equal(["333", "344"], Cards(second));
+        Assert.Contains("Lease on #333 is stalling", second.QuerySelector("[data-testid='fleet-attention']")!.TextContent);
+        Assert.DoesNotContain("311", second.Body!.TextContent);
+
+        // A project with no work on this PC has no lit lanes either.
+        var idle = await Rack(99);
+        Assert.Empty(Cards(idle));
+        Assert.Empty(idle.QuerySelectorAll(".led.green"));
+    }
+
+    [Fact]
     public async Task SidebarMemoryKeepsFullNotesAndOffersShowAll()
     {
         using var factory = new SqliteFileTestFactory();

@@ -92,11 +92,16 @@ public sealed class FleetWorkPreviewStore(
             }
             else if (row.TaskId is int previous)
             {
-                // Callers that omit taskId keep the previous card only while no other card holds this slot.
+                // Callers that omit taskId keep the previous card only while no other card holds this slot
+                // and the new text names no other card.
                 var held = await db.FleetTaskLeases.AsNoTracking()
                     .Where(l => l.MachineId == machineId && l.LaneId == laneId && l.ExpiresAt > now)
                     .Select(l => l.TaskId).ToListAsync(ct);
-                if (held.Count > 0 && !held.Contains(previous)) row.TaskId = null;
+                // Text that names another card is about that card, so the previous one no longer describes it.
+                var named = FleetBoardComposer.CardInText(terminal, summary, diff);
+                if (held.Count > 0 && !held.Contains(previous)
+                    || named is int other && other != previous && await db.Tasks.AnyAsync(t => t.Id == other, ct))
+                    row.TaskId = null;
             }
             row.Kind = kind;
             row.SummaryText = summary;
@@ -141,13 +146,46 @@ public sealed class FleetWorkPreviewStore(
     public async Task<IReadOnlyDictionary<int, int>> CardProjectsAsync(
         IEnumerable<FleetWorkPreviewView> previews, IEnumerable<int> otherCardIds, CancellationToken ct = default)
     {
-        var ids = previews.SelectMany(p => new[] { p.TaskId, FleetLaneReportSet.CardOf(p, FleetLaneReportSet.Parse(p)) })
+        var ids = previews.SelectMany(p => new[] { p.TaskId, FleetLaneReportSet.Parse(p)?.TaskId, FleetBoardComposer.CardInText(p) })
             .OfType<int>().Concat(otherCardIds).Distinct().ToArray();
         if (ids.Length == 0) return new Dictionary<int, int>();
         await using var db = await factory.CreateDbContextAsync(ct);
         return await db.Tasks.AsNoTracking().Where(t => ids.Contains(t.Id))
             .Select(t => new { t.Id, t.Feature.ProjectId })
             .ToDictionaryAsync(t => t.Id, t => t.ProjectId, ct);
+    }
+
+    /// <summary>A board input with everything needed to tell which project each lane works for. Links and memory are left empty.</summary>
+    public async Task<FleetBoardInput> BoardInputAsync(
+        Project project, IReadOnlyList<TaskItem> tasks, IReadOnlyList<TeamMachine> machines,
+        IReadOnlyList<FleetTaskLeaseView> leases, IReadOnlyList<FleetWorkPreviewView> previews,
+        IReadOnlyList<FleetAssignment> everyAssignment, CancellationToken ct = default)
+    {
+        var now = clock.GetUtcNow().UtcDateTime;
+        var enabled = everyAssignment.Where(a => a.Enabled).Select(a => (a.MachineId, a.ProjectId)).ToArray();
+        return new(project, tasks, machines, leases, previews, new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), [], null, now)
+        {
+            CardProjects = await CardProjectsAsync(
+                previews, FleetLaneReportSet.HeartbeatCards(machines).Concat(leases.Select(l => l.TaskId)), ct),
+            SlotAssignments = await SlotAssignmentsAsync(now, ct),
+            MachineProjects = FleetLaneReportSet.SingleProjectMachines(enabled),
+            EnabledProjects = FleetLaneReportSet.ProjectsByMachine(enabled)
+        };
+    }
+
+    private async Task<IReadOnlyList<FleetSlotAssignment>> SlotAssignmentsAsync(DateTime now, CancellationToken ct)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var rows = await db.Tasks.AsNoTracking()
+            .Where(t => t.Status != WorkStatus.Done
+                && (t.Assignee != null && t.Assignee.Contains(" · ") || t.ClaimedBy != null && t.ClaimedBy.Contains(" · ")))
+            .Select(t => new { t.Id, t.Status, t.Assignee, t.ClaimedBy, t.ClaimedAt, t.CreatedAt, t.UpdatedAt, t.Feature.ProjectId })
+            .ToListAsync(ct);
+        return rows.Select(t => FleetSlotAssignment.From(new TaskItem
+        {
+            Id = t.Id, Name = "", Status = t.Status, Assignee = t.Assignee, ClaimedBy = t.ClaimedBy,
+            ClaimedAt = t.ClaimedAt, CreatedAt = t.CreatedAt, UpdatedAt = t.UpdatedAt
+        }, t.ProjectId, now)).OfType<FleetSlotAssignment>().ToArray();
     }
 
     public async Task<FleetWorkPreviewView?> FindForLaneAsync(string machineId, string laneId, CancellationToken ct = default)

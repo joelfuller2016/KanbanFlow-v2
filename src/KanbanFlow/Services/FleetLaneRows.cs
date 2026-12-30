@@ -86,7 +86,7 @@ public static class FleetLaneRows
                 $"No report for {FleetBoardComposer.CompactElapsed(report.CapturedAt, input.UtcNow)}")
             : (FleetLaneLight.Running, report.SlowNote is null ? "Running" : "Running longer than usual");
         return Row(input, machine.Key + "/" + report.SlotId, report.LaneName, report.SlotId, report.Engine,
-            report.PullNumber, null, report.Branch, report.TaskId, light, status, report.StartedAt)
+            report.PullNumber, report.PullUrl, report.Branch, report.TaskId, light, status, report.StartedAt)
             with { CardUnknown = !report.HasHeader && report.TaskId is null };
     }
 
@@ -105,7 +105,7 @@ public static class FleetLaneRows
     {
         var task = taskId is int id ? input.Tasks.FirstOrDefault(t => t.Id == id) : null;
         return new(key, laneName, slotId, engine, FleetBoardComposer.EngineColor(engine), Stage(task), pull,
-            HttpsUrl(pullUrl) ?? PullUrl(input, pull, taskId), branch, taskId, task?.Name, false, false, light, status, started);
+            PullUrl(input, pull, taskId) ?? HttpsUrl(pullUrl), branch, taskId, task?.Name, false, false, light, status, started);
     }
 
     /// <summary>A lane known only from a lease, the PC inventory or one PC heartbeat. Slots made up from process counts are not lanes.</summary>
@@ -122,7 +122,7 @@ public static class FleetLaneRows
         return string.IsNullOrWhiteSpace(provider) ? null : provider;
     }
 
-    /// <summary>Numbers repeat across repositories, so only the lane's own card can say which pull request this is.</summary>
+    /// <summary>Numbers repeat across repositories, so the lane's current card says which pull request this is, as on its tile.</summary>
     private static string? PullUrl(FleetBoardInput input, int? pull, int? taskId)
     {
         if (pull is not int number || taskId is not int id) return null;

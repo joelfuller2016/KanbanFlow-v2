@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using KanbanFlow.Data;
 using KanbanFlow.Models;
 using Microsoft.EntityFrameworkCore;
@@ -22,7 +23,12 @@ public sealed record FleetLiveMachine(
     IReadOnlyList<FleetCliCapability> Capabilities, IReadOnlyList<string> Roles, string? PreferredCli);
 
 public sealed record FleetLiveSnapshot(
-    DateTimeOffset GeneratedAt, bool InventoryOk, IReadOnlyList<FleetLiveMachine> Machines);
+    DateTimeOffset GeneratedAt, bool InventoryOk, IReadOnlyList<FleetLiveMachine> Machines)
+{
+    /// <summary>The inventory with heartbeats applied, for the Fleet UI. It is not part of the API response.</summary>
+    [JsonIgnore]
+    public IReadOnlyList<TeamMachine> Observed { get; init; } = [];
+}
 
 /// <summary>Aggregates inventory, claims, station configs and project assignments for GSD and the Fleet UI.</summary>
 public sealed class FleetLiveService(
@@ -86,7 +92,7 @@ public sealed class FleetLiveService(
         .ThenBy(m => m.Name, StringComparer.OrdinalIgnoreCase)
         .ToArray();
 
-        return new(inventory.At, inventory.Ok, machines);
+        return new(inventory.At, inventory.Ok, machines) { Observed = inventory.Machines };
     }
 
     private async Task<FleetInventory> OverlayHeartbeatsAsync(FleetInventory inventory, CancellationToken ct)

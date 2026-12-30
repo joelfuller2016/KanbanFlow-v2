@@ -583,17 +583,13 @@
             var snapshot = Team?.Snapshot is { } current && current.ProjectId == Project.Id ? current : null;
             if (snapshot is null)
                 return;
-            var cardProjects = await Previews.CardProjectsAsync(
-                previews, snapshot.Machines.Select(m => m.CurrentCardId).OfType<int>().Concat(leases.Select(l => l.TaskId)), lifetime.Token);
-            var enabled = everyAssignment.Where(a => a.Enabled).Select(a => (a.MachineId, a.ProjectId)).ToArray();
-            var next = FleetBoardComposer.Build(new FleetBoardInput(
-                Project, Tasks, snapshot.Machines, leases, previews,
-                links.ToDictionary(p => p.Key, p => (IReadOnlyList<FleetBoardLink>)p.Value),
-                memory, Readiness, DateTime.UtcNow)
+            var input = await Previews.BoardInputAsync(
+                Project, Tasks, snapshot.Machines, leases, previews, everyAssignment, lifetime.Token);
+            var next = FleetBoardComposer.Build(input with
             {
-                CardProjects = cardProjects,
-                MachineProjects = FleetLaneReportSet.SingleProjectMachines(enabled),
-                EnabledProjects = FleetLaneReportSet.ProjectsByMachine(enabled)
+                Links = links.ToDictionary(p => p.Key, p => (IReadOnlyList<FleetBoardLink>)p.Value),
+                Memory = memory,
+                Readiness = Readiness
             });
             TrackLeaving(next);
             model = next;
