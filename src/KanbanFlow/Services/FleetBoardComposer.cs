@@ -268,7 +268,7 @@ public static class FleetBoardComposer
     public static string ReadablePreviewText(string? heartbeatActivity, int? taskId, string engine, bool running, DateTime? startedAt, DateTime utcNow)
     {
         if (!string.IsNullOrWhiteSpace(heartbeatActivity))
-            return heartbeatActivity.Trim();
+            return FleetText.Repair(heartbeatActivity)!.Trim();
         if (!running)
             return "Idle";
         var age = CompactElapsed(startedAt, utcNow);
@@ -294,8 +294,8 @@ public static class FleetBoardComposer
             : title;
 
     private static string PreviewSummary(FleetWorkPreviewView? preview, string fallback) =>
-        !string.IsNullOrWhiteSpace(preview?.TerminalTail) ? preview!.TerminalTail!
-        : !string.IsNullOrWhiteSpace(preview?.SummaryText) ? preview!.SummaryText!
+        !string.IsNullOrWhiteSpace(preview?.TerminalTail) ? FleetText.Repair(preview!.TerminalTail)!
+        : !string.IsNullOrWhiteSpace(preview?.SummaryText) ? FleetText.Repair(preview!.SummaryText)!
         : fallback;
 
     public static FleetBoardColumn MapColumn(
@@ -1462,7 +1462,7 @@ public static class FleetBoardComposer
         if (string.Equals(branch, laneId, StringComparison.OrdinalIgnoreCase)) return null;
         if (machine!.Lanes.Any(l => string.Equals(l.Name, branch, StringComparison.OrdinalIgnoreCase)))
             return null;
-        return branch;
+        return FleetText.Repair(branch);
     }
 
     internal static bool TryPull(string text, out int number, out string? url)
