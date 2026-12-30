@@ -253,7 +253,8 @@
 .tile .title {
     display: flex; gap: 6px; align-items: baseline; min-width: 0;
 }
-.tile .id { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--dim); font-size: 11px; }
+.tile .id { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--dim); font-size: 11px; text-decoration: none; }
+.tile a.id:hover, .tile a.id:focus { color: var(--text); text-decoration: underline; }
 .tile .name { font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tile .status { color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
 .tile .meta {

@@ -1658,8 +1658,16 @@ public static class FleetBoardComposer
 
     private static string GoalOf(Project project)
     {
-        var text = FirstSentence(project.Description) ?? FirstSentence(project.Goals);
+        var text = FirstSentence(PlainGoal(project.Description)) ?? FirstSentence(PlainGoal(project.Goals));
         return string.IsNullOrWhiteSpace(text) ? "No project goal written yet." : text;
+    }
+
+    private static string? PlainGoal(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        var withoutComments = Regex.Replace(text, @"<!--[\s\S]*?(?:-->|$)", " ");
+        var plain = FleetBotText.ToPlain(withoutComments);
+        return string.IsNullOrWhiteSpace(plain) ? null : plain;
     }
 
     private static IReadOnlyList<FleetBoardMemoryNote> MemoryOf(IReadOnlyList<FleetMemoryNoteView> memory) =>
@@ -1714,7 +1722,7 @@ public static class FleetBoardComposer
     private static string? FirstSentence(string? text)
     {
         if (string.IsNullOrWhiteSpace(text)) return null;
-        var trimmed = text.Trim().Replace('\n', ' ');
+        var trimmed = text.Trim().Replace('\n', ' ').Replace('\r', ' ');
         var stop = trimmed.IndexOfAny(['.', '!', '?']);
         var sentence = stop >= 0 ? trimmed[..(stop + 1)] : trimmed;
         return sentence.Length > 180 ? sentence[..180].TrimEnd() + "…" : sentence;

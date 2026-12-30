@@ -10,10 +10,14 @@
         {
             <span data-testid="fleet-cap-estimate">Cap estimate: GitHub unavailable</span>
         }
+        @if (!string.IsNullOrWhiteSpace(dispatchReasonText))
+        {
+            <span data-testid="fleet-queue-reason">@dispatchReasonText</span>
+        }
         @if (buildCapped)
         {
             <span data-testid="fleet-build-capped">
-                Build paused: @inReviewCount in review (limit @maxInReview). Bots pick up review/QA first.
+                Bots pick up review/QA first.
             </span>
         }
     </div>
@@ -40,6 +44,8 @@
                     @ondrop="() => DropOn(item.TaskId)">
                     <div class="fleet-queue-row">
                         <span class="pos">#@item.Position</span>
+                        <a class="card-id" href="@($"/project/{ProjectId}?view=fleet&task={item.TaskId}")"
+                           data-testid="fleet-queue-card-@item.TaskId">#@item.TaskId</a>
                         <button type="button" class="title" data-testid="fleet-queue-open-@item.TaskId"
                                 @onclick="() => OnOpenTask.InvokeAsync(item.TaskId)">
                             @(item.TaskName ?? $"Card {item.TaskId}")
@@ -93,6 +99,7 @@
     private int inReviewCount;
     private bool buildCapped;
     private bool capEstimateGitHubUnavailable;
+    private string? dispatchReasonText;
     private int? dragTaskId;
     private string? error;
     private int loadedProjectId;
@@ -117,6 +124,7 @@
             inReviewCount = view.InReviewCount;
             buildCapped = view.BuildCapped;
             capEstimateGitHubUnavailable = view.CapEstimateGitHubUnavailable;
+            dispatchReasonText = view.DispatchReasonText;
             error = null;
         }
         catch (Exception ex)

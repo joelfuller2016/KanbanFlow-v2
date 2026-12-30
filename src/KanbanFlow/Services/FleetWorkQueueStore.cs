@@ -17,7 +17,10 @@ public sealed record FleetWorkQueueItemView(
 public sealed record FleetWorkQueueView(
     int ProjectId, bool QueueOnly, IReadOnlyList<FleetWorkQueueItemView> Items,
     int QueuedCount, int DispatchedCount,
-    int MaxInReview, int InReviewCount, bool BuildCapped, bool CapEstimateGitHubUnavailable = false);
+    int MaxInReview, int InReviewCount, bool BuildCapped,
+    bool CapEstimateGitHubUnavailable = false,
+    int AssignedMachineCount = 0, string? DispatchReason = null, string? DispatchReasonText = null,
+    string? DefaultRepository = null, string DefaultBranch = "master");
 
 public sealed record FleetWorkQueueTakeResult(FleetWorkQueueItem? Item, bool BuildCapped, bool DiskLow = false);
 
@@ -43,7 +46,8 @@ public sealed class FleetWorkQueueStore(
         var project = await RequireProjectAsync(db, projectId, ct);
         var items = await LoadActiveAsync(db, projectId, ct);
         var review = await CountInReviewAsync(db, project, ct);
-        return ToView(project, items, review.Count, review.Estimate);
+        var assigned = (await assignments.ListAsync(projectId, ct: ct)).Count(a => a.Enabled);
+        return ToView(project, items, review.Count, review.Estimate, assigned);
     }
 
     public async Task<IReadOnlyDictionary<int, FleetWorkQueueItemView>> ListActiveByTaskAsync(
@@ -88,18 +92,27 @@ public sealed class FleetWorkQueueStore(
         await SetSettingsAsync(projectId, queueOnly, null, actor, ct);
 
     public async Task<FleetWorkQueueView> SetSettingsAsync(
-        int projectId, bool? queueOnly, int? maxInReview, string? actor, CancellationToken ct = default)
+        int projectId, bool? queueOnly, int? maxInReview, string? actor, CancellationToken ct = default,
+        string? defaultBranch = null, string? repositoryName = null)
     {
-        if (queueOnly is null && maxInReview is null)
-            throw new ValidationException("queueOnly or maxInReview is required.");
+        if (queueOnly is null && maxInReview is null && defaultBranch is null && repositoryName is null)
+            throw new ValidationException("queueOnly, maxInReview, defaultBranch, or repositoryName is required.");
         if (maxInReview is int limit && limit < 0)
             throw new ValidationException("maxInReview must be 0 or greater.");
+        string? normalizedBranch = null;
+        if (defaultBranch is not null)
+            normalizedBranch = string.IsNullOrWhiteSpace(defaultBranch) ? null : FleetRepoResolver.NormalizeBranch(defaultBranch);
+        string? normalizedRepo = null;
+        if (repositoryName is not null)
+            normalizedRepo = string.IsNullOrWhiteSpace(repositoryName) ? null : FleetRepoResolver.NormalizeOwnerName(repositoryName);
 
         await using var db = await factory.CreateDbContextAsync(ct);
         var project = await db.Projects.FirstOrDefaultAsync(p => p.Id == projectId, ct)
             ?? throw new KeyNotFoundException($"Project {projectId} was not found.");
         if (queueOnly is bool only) project.FleetQueueOnly = only;
         if (maxInReview is int cap) project.FleetMaxInReview = cap;
+        if (defaultBranch is not null) project.FleetDefaultBranch = normalizedBranch;
+        if (repositoryName is not null) project.RepositoryName = normalizedRepo;
         project.UpdatedAt = clock.GetUtcNow().UtcDateTime;
         await db.SaveChangesWithAuditAsync(Actor(actor), ct);
         return await GetAsync(projectId, ct);
@@ -215,6 +228,49 @@ public sealed class FleetWorkQueueStore(
         }
 
         return new(taken, taken is null && buildCapped);
+    }
+
+    public async Task<string> ExplainMissAsync(
+        string machineId, string laneId, string engine, int? projectId, string? role = null,
+        string? stage = null, CancellationToken ct = default)
+    {
+        var assignedProjects = await AssignedProjectIdsAsync(machineId, projectId, ct);
+        if (assignedProjects.Length == 0)
+            return FleetQueueReasons.MachineNotAssigned;
+
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var queued = await db.FleetWorkQueueItems.AsNoTracking()
+            .Where(i => i.Status == FleetWorkQueueStatuses.Queued && assignedProjects.Contains(i.ProjectId))
+            .ToListAsync(ct);
+        if (queued.Count == 0)
+            return FleetQueueReasons.QueueEmpty;
+
+        var caps = await LoadBuildCapsAsync(db, assignedProjects, ct);
+        var wantedRole = string.IsNullOrWhiteSpace(role) ? FleetWorkQueueRoles.Dev : role;
+        var engineMatch = false;
+        var roleMatch = false;
+        var buildCapped = false;
+        foreach (var item in queued)
+        {
+            var engineOk = string.IsNullOrWhiteSpace(item.TargetEngine)
+                || string.Equals(item.TargetEngine, engine, StringComparison.OrdinalIgnoreCase);
+            var roleOk = string.Equals(item.Role, wantedRole, StringComparison.OrdinalIgnoreCase);
+            if (engineOk) engineMatch = true;
+            if (engineOk && roleOk) roleMatch = true;
+            if (engineOk && roleOk
+                && Matches(item, machineId, laneId, engine, role, stage)
+                && IsBuildStage(item.Stage)
+                && caps.GetValueOrDefault(item.ProjectId))
+                buildCapped = true;
+        }
+
+        if (buildCapped)
+            return FleetQueueReasons.BuildCapped;
+        if (!engineMatch)
+            return FleetQueueReasons.EngineMismatch;
+        if (!roleMatch)
+            return FleetQueueReasons.RoleMismatch;
+        return FleetQueueReasons.NoMatch;
     }
 
     public Task RevertDispatchAsync(int itemId, string machineId, string laneId, CancellationToken ct = default) =>
@@ -856,8 +912,8 @@ public sealed class FleetWorkQueueStore(
         if (!string.IsNullOrWhiteSpace(engine))
         {
             normalizedEngine = engine.Trim().ToLowerInvariant();
-            if (normalizedEngine is not ("claude" or "codex"))
-                throw new ValidationException("target engine must be claude or codex.");
+            if (normalizedEngine is not ("claude" or "codex" or "agy" or "gsd"))
+                throw new ValidationException("target engine must be claude, codex, agy, or gsd.");
         }
         string? normalizedLane = null;
         if (!string.IsNullOrWhiteSpace(lane))
@@ -981,11 +1037,21 @@ public sealed class FleetWorkQueueStore(
     }
 
     private static FleetWorkQueueView ToView(
-        Project project, IReadOnlyList<FleetWorkQueueItemView> items, int inReview, bool estimate) =>
-        new(project.Id, project.FleetQueueOnly, items,
-            items.Count(i => i.Status == FleetWorkQueueStatuses.Queued),
-            items.Count(i => i.Status == FleetWorkQueueStatuses.Dispatched),
-            project.FleetMaxInReview, inReview, inReview >= project.FleetMaxInReview, estimate);
+        Project project, IReadOnlyList<FleetWorkQueueItemView> items, int inReview, bool estimate, int assignedMachineCount)
+    {
+        var queued = items.Count(i => i.Status == FleetWorkQueueStatuses.Queued);
+        var dispatched = items.Count(i => i.Status == FleetWorkQueueStatuses.Dispatched);
+        var capped = inReview >= project.FleetMaxInReview;
+        string? reason = null;
+        if (assignedMachineCount <= 0) reason = FleetQueueReasons.MachineNotAssigned;
+        else if (capped) reason = FleetQueueReasons.BuildCapped;
+        else if (queued == 0) reason = FleetQueueReasons.QueueEmpty;
+        return new(project.Id, project.FleetQueueOnly, items, queued, dispatched,
+            project.FleetMaxInReview, inReview, capped, estimate, assignedMachineCount, reason,
+            FleetQueueReasons.ProjectText(assignedMachineCount, queued, dispatched, capped, inReview, project.FleetMaxInReview),
+            FleetRepoResolver.ResolveProjectDefault(project),
+            FleetRepoResolver.NormalizeBranch(project.FleetDefaultBranch));
+    }
 
     private static async Task<int> NextPositionAsync(AppDbContext db, int projectId, CancellationToken ct)
     {

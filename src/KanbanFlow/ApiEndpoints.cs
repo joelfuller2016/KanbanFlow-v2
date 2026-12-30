@@ -356,6 +356,7 @@ public static class ApiEndpoints
                     task.AssignedRole,
                     RequiredCapabilities = KanbanFlow.Services.FleetRouting.ParseRequiredCapabilities(task.RequiredCapabilities),
                     task.PreferredCli,
+                    task.RepositoryOverride,
                     task.CreatedAt,
                     task.UpdatedAt,
                     task.CompletedAt,
@@ -3434,6 +3435,7 @@ public static class ApiEndpoints
                 task.AssignedRole,
                 RequiredCapabilities = KanbanFlow.Services.FleetRouting.ParseRequiredCapabilities(task.RequiredCapabilities),
                 task.PreferredCli,
+                task.RepositoryOverride,
                 task.CreatedAt,
                 task.UpdatedAt,
                 task.CompletedAt,
@@ -3638,6 +3640,7 @@ public static class ApiEndpoints
                     task.AssignedRole,
                     RequiredCapabilities = KanbanFlow.Services.FleetRouting.ParseRequiredCapabilities(task.RequiredCapabilities),
                     task.PreferredCli,
+                    task.RepositoryOverride,
                     task.CreatedAt,
                     task.UpdatedAt,
                     task.CompletedAt,
@@ -3761,6 +3764,7 @@ public static class ApiEndpoints
                     task.AssignedRole,
                     RequiredCapabilities = KanbanFlow.Services.FleetRouting.ParseRequiredCapabilities(task.RequiredCapabilities),
                     task.PreferredCli,
+                    task.RepositoryOverride,
                     task.CreatedAt,
                     task.UpdatedAt,
                     task.CompletedAt
@@ -3872,6 +3876,7 @@ public static class ApiEndpoints
                     task.AssignedRole,
                     RequiredCapabilities = KanbanFlow.Services.FleetRouting.ParseRequiredCapabilities(task.RequiredCapabilities),
                     task.PreferredCli,
+                    task.RepositoryOverride,
                     task.CreatedAt,
                     task.UpdatedAt,
                     task.CompletedAt
@@ -4036,6 +4041,7 @@ public static class ApiEndpoints
                     task.AssignedRole,
                     RequiredCapabilities = KanbanFlow.Services.FleetRouting.ParseRequiredCapabilities(task.RequiredCapabilities),
                     task.PreferredCli,
+                    task.RepositoryOverride,
                     task.CreatedAt,
                     task.UpdatedAt,
                     task.CompletedAt

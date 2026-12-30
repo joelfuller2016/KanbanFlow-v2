@@ -234,6 +234,17 @@ public sealed class FleetBoardComposerTests
         };
         var model = FleetBoardComposer.Build(Input(project, [], [], new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), memory: memory));
         Assert.Equal("Ship the brewery board.", model.Goal);
+
+        project.Description = "<!-- kanbanflow-sync -->\nShip the brewery board without losing human decisions.";
+        var commented = FleetBoardComposer.Build(Input(project, [], [], new Dictionary<int, IReadOnlyList<FleetBoardLink>>()));
+        Assert.Equal("Ship the brewery board without losing human decisions.", commented.Goal);
+        Assert.DoesNotContain("<!", commented.Goal);
+
+        project.Description = "<!-- kanbanflow-sync -->";
+        project.Goals = "<p>Keep the <strong>board</strong> honest.</p>";
+        var markup = FleetBoardComposer.Build(Input(project, [], [], new Dictionary<int, IReadOnlyList<FleetBoardLink>>()));
+        Assert.Contains("Keep the board honest", markup.Goal);
+        Assert.DoesNotContain("<", markup.Goal);
         var note = Assert.Single(model.MemoryNotes);
         Assert.Equal(1, note.Id);
         Assert.Equal("Keep PRs small.", note.Title);

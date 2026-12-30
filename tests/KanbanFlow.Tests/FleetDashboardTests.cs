@@ -94,6 +94,11 @@ public sealed class FleetDashboardTests
         Assert.Equal("button", more!.TagName, ignoreCase: true);
         Assert.Contains("+2 more", more.TextContent);
         Assert.Equal("14", doc.QuerySelector("[data-testid='fleet-column-queued'] b")!.TextContent.Trim());
+        var cardLink = doc.QuerySelector("[data-testid='fleet-card-link-1']");
+        Assert.NotNull(cardLink);
+        Assert.Equal("#1", cardLink!.TextContent.Trim());
+        Assert.Equal("/project/10?view=fleet&task=1", cardLink.GetAttribute("href"));
+        Assert.Contains("Queued #1", doc.QuerySelector("[data-testid='fleet-tile-1']")!.TextContent);
     }
 
     [Fact]
@@ -292,6 +297,8 @@ public sealed class FleetDashboardTests
         };
 
         await RenderAsync<FleetDashboard>(project, cards, snapshot, layout: null, github: github);
+        for (var i = 0; i < 40 && github.RequestedUrls.Count == 0; i++)
+            await Task.Delay(25);
 
         Assert.Contains(github.RequestedUrls, url => url.Contains("/pulls/12", StringComparison.Ordinal));
         Assert.Contains(github.RequestedUrls, url => url.Contains("/pulls/13", StringComparison.Ordinal));

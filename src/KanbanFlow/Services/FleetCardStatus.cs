@@ -91,9 +91,11 @@ public sealed class FleetCardStatusService(
         int projectId, CancellationToken ct = default)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
-        var tasks = await db.Tasks.AsNoTracking()
+        var taskRows = await db.Tasks.AsNoTracking()
             .Where(t => t.Feature.ProjectId == projectId)
+            .Select(t => new { t.Id, t.Status })
             .ToListAsync(ct);
+        var tasks = taskRows.Select(t => new TaskItem { Id = t.Id, Name = "", Status = t.Status }).ToList();
         var pipeline = await queue.ListPipelineAsync(projectId, ct);
         var queueByTask = pipeline
             .GroupBy(i => i.TaskId)

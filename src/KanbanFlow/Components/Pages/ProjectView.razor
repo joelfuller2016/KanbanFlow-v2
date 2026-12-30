@@ -1597,6 +1597,7 @@ else
     private HashSet<int> expandedFeatures = [];
     private HashSet<int> expandedTasks = [];
     private bool outlineExpansionInitialized;
+    private bool outlineDeferredForFleet;
 
     // Add Item modal state
     private bool addModalOpen;
@@ -1701,6 +1702,7 @@ else
             expandedFeatures.Clear();
             expandedTasks.Clear();
             outlineExpansionInitialized = false;
+            outlineDeferredForFleet = false;
             outlineOpen = false;
             mobileHeaderMenuOpen = false;
             if (filter.IsActive || WorkflowRequestId.HasValue) headerMenuOpen = true;
@@ -2227,8 +2229,22 @@ else
             return;
         }
 
-        // Expand all features and tasks on initial page load only. Subsequent reloads
-        // refresh the data model without overwriting the user's collapse choices.
+        // Fleet opens on a large project without drawing every outline task. Expanding
+        // the outline there is what made Project 10 Fleet spend most of its load in HTML.
+        // Subsequent reloads refresh the data model without overwriting collapse choices.
+        if (activeView == "fleet")
+        {
+            outlineExpansionInitialized = true;
+            outlineDeferredForFleet = true;
+            return;
+        }
+
+        ExpandOutlineForBoard();
+    }
+
+    private void ExpandOutlineForBoard()
+    {
+        if (project is null) return;
         foreach (var f in project.Features)
         {
             expandedFeatures.Add(f.Id);
@@ -2286,6 +2302,11 @@ else
         {
             sortablesInitialized = false;
             outlineSortablesRefreshPending = true;
+            if (outlineDeferredForFleet)
+            {
+                ExpandOutlineForBoard();
+                outlineDeferredForFleet = false;
+            }
         }
 
         if (hasRenderedInteractively)

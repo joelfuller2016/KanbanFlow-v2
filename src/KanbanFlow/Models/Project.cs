@@ -78,10 +78,16 @@ public class Project
     /// </summary>
     public bool FleetQueueOnly { get; set; } = true;
     /// <summary>
-    /// Review-backlog cap. When the project's Review card count is at or above this
-    /// value, <c>POST /api/fleet/next</c> withholds build-stage queue items.
+    /// Review-backlog cap. When the project's pipeline review/QA queue count is at or
+    /// above this value, <c>POST /api/fleet/next</c> withholds build-stage queue items.
+    /// Board cards sitting in Review outside the Fleet pipeline do not count.
     /// </summary>
     public int FleetMaxInReview { get; set; } = 20;
+    /// <summary>
+    /// Default git branch Fleet runners should check out for this project's cards.
+    /// Null uses <c>master</c>.
+    /// </summary>
+    public string? FleetDefaultBranch { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 
