@@ -18,8 +18,9 @@ public sealed record FleetWorkQueueView(
     int ProjectId, bool QueueOnly, IReadOnlyList<FleetWorkQueueItemView> Items,
     int QueuedCount, int DispatchedCount,
     int MaxInReview, int InReviewCount, bool BuildCapped,
-    int AssignedMachineCount, string? DispatchReason, string? DispatchReasonText,
-    string? DefaultRepository, string DefaultBranch);
+    bool CapEstimateGitHubUnavailable = false,
+    int AssignedMachineCount = 0, string? DispatchReason = null, string? DispatchReasonText = null,
+    string? DefaultRepository = null, string DefaultBranch = "master");
 
 public sealed record FleetWorkQueueTakeResult(FleetWorkQueueItem? Item, bool BuildCapped, bool DiskLow = false);
 
@@ -33,7 +34,7 @@ public sealed record FleetWorkQueueAddRequest(
 /// </summary>
 public sealed class FleetWorkQueueStore(
     IDbContextFactory<AppDbContext> factory, TimeProvider clock, FleetAssignmentStore assignments,
-    FleetHeartbeatStore heartbeats, IServiceProvider? services = null)
+    FleetHeartbeatStore heartbeats, IServiceProvider services)
 {
     private static readonly SemaphoreSlim Gate = new(1, 1);
     private FleetCardEventStore? Events => services?.GetService<FleetCardEventStore>();
@@ -44,9 +45,9 @@ public sealed class FleetWorkQueueStore(
         await using var db = await factory.CreateDbContextAsync(ct);
         var project = await RequireProjectAsync(db, projectId, ct);
         var items = await LoadActiveAsync(db, projectId, ct);
-        var inReview = await CountInReviewAsync(db, projectId, ct);
+        var review = await CountInReviewAsync(db, project, ct);
         var assigned = (await assignments.ListAsync(projectId, ct: ct)).Count(a => a.Enabled);
-        return ToView(project, items, inReview, assigned);
+        return ToView(project, items, review.Count, review.Estimate, assigned);
     }
 
     public async Task<IReadOnlyDictionary<int, FleetWorkQueueItemView>> ListActiveByTaskAsync(
@@ -54,6 +55,29 @@ public sealed class FleetWorkQueueStore(
     {
         var view = await GetAsync(projectId, ct);
         return view.Items.ToDictionary(i => i.TaskId);
+    }
+
+    public async Task<IReadOnlyList<FleetWorkQueueItemView>> ListPipelineAsync(
+        int projectId, CancellationToken ct = default)
+    {
+        await ReconcileProjectAsync(projectId, ct).ConfigureAwait(false);
+        await using var db = await factory.CreateDbContextAsync(ct);
+        await RequireProjectAsync(db, projectId, ct);
+        var since = clock.GetUtcNow().UtcDateTime - FleetBoardComposer.DoneWindow;
+        var rows = await (
+            from item in db.FleetWorkQueueItems.AsNoTracking()
+            join task in db.Tasks.AsNoTracking() on item.TaskId equals task.Id
+            where item.ProjectId == projectId
+                && (item.Status == FleetWorkQueueStatuses.Queued
+                    || item.Status == FleetWorkQueueStatuses.Dispatched
+                    || (item.Status == FleetWorkQueueStatuses.Done && item.UpdatedAt >= since))
+            orderby item.Status == FleetWorkQueueStatuses.Queued ? 0 : 1, item.Position, item.Id
+            select new FleetWorkQueueItemView(
+                item.Id, item.ProjectId, item.TaskId, item.Position, item.QueuedBy, item.QueuedAt,
+                item.TargetMachineId, item.TargetEngine, item.TargetLaneId, item.Status,
+                item.DispatchedMachineId, item.DispatchedLaneId, item.DispatchedLeaseId, item.DispatchedAt,
+                task.Name, item.Stage, item.Role, item.HandoffId)).ToListAsync(ct);
+        return rows;
     }
 
     public async Task<bool> IsQueueOnlyAsync(int projectId, CancellationToken ct = default)
@@ -582,16 +606,26 @@ public sealed class FleetWorkQueueStore(
             .Where(i => i.ProjectId == projectId && i.Status == FleetWorkQueueStatuses.Queued)
             .ToListAsync(ct);
         var byTask = queued.ToDictionary(i => i.TaskId);
+        var ordered = queued.OrderBy(i => i.Position).ThenBy(i => i.Id).ToList();
+        var supplied = new List<FleetWorkQueueItem>();
         var seen = new HashSet<int>();
-        var position = 1;
-        var now = clock.GetUtcNow().UtcDateTime;
         foreach (var taskId in taskIds)
         {
             if (!byTask.TryGetValue(taskId, out var item) || !seen.Add(taskId)) continue;
-            item.Position = position++;
-            item.UpdatedAt = now;
+            supplied.Add(item);
         }
-        foreach (var item in queued.Where(i => !seen.Contains(i.TaskId)).OrderBy(i => i.Position).ThenBy(i => i.Id))
+        // A build-only reorder names a subset. Put that permutation back into the
+        // slots those cards already occupy so review, QA, and deploy items keep their place.
+        var slots = ordered
+            .Select((item, index) => (item, index))
+            .Where(pair => seen.Contains(pair.item.TaskId))
+            .Select(pair => pair.index)
+            .ToList();
+        for (var i = 0; i < slots.Count && i < supplied.Count; i++)
+            ordered[slots[i]] = supplied[i];
+        var now = clock.GetUtcNow().UtcDateTime;
+        var position = 1;
+        foreach (var item in ordered)
         {
             item.Position = position++;
             item.UpdatedAt = now;
@@ -693,8 +727,8 @@ public sealed class FleetWorkQueueStore(
         if (!string.Equals(item.DispatchedMachineId, machineId, StringComparison.OrdinalIgnoreCase)
             || !string.Equals(item.DispatchedLaneId, laneId, StringComparison.OrdinalIgnoreCase))
             return;
-        RestoreQueuedAtOriginalPosition(item, clock.GetUtcNow().UtcDateTime);
         await RestorePreviousStatusAsync(db, item, ct);
+        RestoreQueuedAtOriginalPosition(item, clock.GetUtcNow().UtcDateTime);
         await db.SaveChangesWithAuditAsync("fleet-queue-revert", ct);
     }
 
@@ -716,8 +750,8 @@ public sealed class FleetWorkQueueStore(
         var item = await db.FleetWorkQueueItems.FirstOrDefaultAsync(i =>
             i.TaskId == taskId && i.Status == FleetWorkQueueStatuses.Dispatched, ct);
         if (item is null) return;
-        RestoreQueuedAtOriginalPosition(item, clock.GetUtcNow().UtcDateTime);
         await RestorePreviousStatusAsync(db, item, ct);
+        RestoreQueuedAtOriginalPosition(item, clock.GetUtcNow().UtcDateTime);
         await db.SaveChangesWithAuditAsync("fleet-queue-rollback", ct);
     }
 
@@ -826,8 +860,11 @@ public sealed class FleetWorkQueueStore(
         var task = await db.Tasks.FirstOrDefaultAsync(t => t.Id == item.TaskId, ct);
         if (task is null || task.Status is WorkStatus.Done or WorkStatus.Review)
             return;
+        // In Progress recorded at queue time is the dispatch status, so a requeued
+        // card with no holder returns to Todo and the board matches the Queued chip.
         var restore = item.PreviousStatus is int previous
             && Enum.IsDefined(typeof(WorkStatus), previous)
+            && (WorkStatus)previous is not WorkStatus.InProgress
             ? (WorkStatus)previous
             : WorkStatus.Todo;
         if (restore is WorkStatus.Done or WorkStatus.Review)
@@ -875,25 +912,20 @@ public sealed class FleetWorkQueueStore(
         return rows;
     }
 
-    private static async Task<Dictionary<int, bool>> LoadBuildCapsAsync(
+    private async Task<Dictionary<int, bool>> LoadBuildCapsAsync(
         AppDbContext db, int[] projectIds, CancellationToken ct)
     {
         if (projectIds.Length == 0) return [];
-        var limits = await db.Projects.AsNoTracking()
+        var projects = await db.Projects.AsNoTracking()
             .Where(p => projectIds.Contains(p.Id))
-            .Select(p => new { p.Id, p.FleetMaxInReview })
             .ToListAsync(ct);
-        var reviewCounts = await db.FleetWorkQueueItems.AsNoTracking()
-            .Where(i => projectIds.Contains(i.ProjectId)
-                && (i.Status == FleetWorkQueueStatuses.Queued || i.Status == FleetWorkQueueStatuses.Dispatched)
-                && (i.Stage == FleetWorkQueueStages.Review || i.Stage == FleetWorkQueueStages.Qa))
-            .GroupBy(i => i.ProjectId)
-            .Select(g => new { ProjectId = g.Key, Count = g.Count() })
-            .ToListAsync(ct);
-        var counts = reviewCounts.ToDictionary(r => r.ProjectId, r => r.Count);
-        return limits.ToDictionary(
-            p => p.Id,
-            p => counts.GetValueOrDefault(p.Id) >= p.FleetMaxInReview);
+        var caps = new Dictionary<int, bool>();
+        foreach (var project in projects)
+        {
+            var review = await CountInReviewAsync(db, project, ct);
+            caps[project.Id] = review.Count >= project.FleetMaxInReview;
+        }
+        return caps;
     }
 
     private static bool IsInFlightDispatch(FleetWorkQueueItem item, DateTime now) =>
@@ -1063,14 +1095,94 @@ public sealed class FleetWorkQueueStore(
         return rows;
     }
 
-    private static async Task<int> CountInReviewAsync(AppDbContext db, int projectId, CancellationToken ct) =>
-        await db.FleetWorkQueueItems.AsNoTracking()
-            .CountAsync(i => i.ProjectId == projectId
+    private async Task<(int Count, bool Estimate)> CountInReviewAsync(
+        AppDbContext db, Project project, CancellationToken ct)
+    {
+        var pipeline = await db.FleetWorkQueueItems.AsNoTracking()
+            .Where(i => i.ProjectId == project.Id
                 && (i.Status == FleetWorkQueueStatuses.Queued || i.Status == FleetWorkQueueStatuses.Dispatched)
-                && (i.Stage == FleetWorkQueueStages.Review || i.Stage == FleetWorkQueueStages.Qa), ct);
+                && (i.Stage == FleetWorkQueueStages.Review || i.Stage == FleetWorkQueueStages.Qa))
+            .Select(i => i.TaskId)
+            .ToListAsync(ct);
+        var counted = pipeline.ToHashSet();
+
+        var now = clock.GetUtcNow().UtcDateTime;
+        var leased = await (
+            from lease in db.FleetTaskLeases.AsNoTracking()
+            join task in db.Tasks.AsNoTracking() on lease.TaskId equals task.Id
+            where task.Feature.ProjectId == project.Id && lease.ExpiresAt > now
+            select lease.TaskId
+        ).ToListAsync(ct);
+        var leasedLinks = await db.ExternalWorkItemLinks.AsNoTracking()
+            .Where(l => leased.Contains(l.TaskId) && l.State == ExternalLinkState.Active)
+            .Select(l => new { l.TaskId, l.Url })
+            .ToListAsync(ct);
+        var handoffLinks = await db.FleetTaskHandoffs.AsNoTracking()
+            .Where(h => leased.Contains(h.TaskId) && h.PrUrl != null && h.PrUrl != "")
+            .Select(h => new { h.TaskId, Url = h.PrUrl! })
+            .ToListAsync(ct);
+        var attachmentLinks = await db.TaskAttachments.AsNoTracking()
+            .Where(a => leased.Contains(a.TaskItemId) && a.SourceUrl != "")
+            .Select(a => new { TaskId = a.TaskItemId, Url = a.SourceUrl })
+            .ToListAsync(ct);
+
+        var cache = services.GetService<GitHubReadCache>();
+        var estimate = cache is null;
+        foreach (var taskId in leased.Distinct())
+        {
+            if (counted.Contains(taskId)) continue;
+            var urls = leasedLinks.Where(l => l.TaskId == taskId && !string.IsNullOrWhiteSpace(l.Url)).Select(l => l.Url!)
+                .Concat(handoffLinks.Where(h => h.TaskId == taskId).Select(h => h.Url))
+                .Concat(attachmentLinks.Where(a => a.TaskId == taskId && !string.IsNullOrWhiteSpace(a.Url)).Select(a => a.Url));
+            var open = false;
+            var sawPull = false;
+            foreach (var url in urls)
+            {
+                if (!TryPull(url, out var owner, out var repo, out var number)) continue;
+                sawPull = true;
+                if (cache is null)
+                {
+                    open = true;
+                    break;
+                }
+                if (cache.TryGetFreshPull(owner, repo, number, out var pull) && pull is not null)
+                {
+                    if (pull.State is "open" or "draft")
+                    {
+                        open = true;
+                        break;
+                    }
+                    continue;
+                }
+                // Cold or expired cache: count the leased PR so the cap stays conservative,
+                // and refresh GitHub after this read returns.
+                estimate = true;
+                open = true;
+                cache.RefreshPullInBackground(owner, repo, number);
+                break;
+            }
+            if (sawPull && open)
+                counted.Add(taskId);
+        }
+
+        return (counted.Count, estimate);
+    }
+
+    private static bool TryPull(string url, out string owner, out string repo, out int number)
+    {
+        owner = "";
+        repo = "";
+        number = 0;
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Host != "github.com") return false;
+        var parts = uri.AbsolutePath.Trim('/').Split('/');
+        if (parts.Length < 4 || parts[2] != "pull" || !int.TryParse(parts[3], out number)) return false;
+        owner = parts[0];
+        repo = parts[1];
+        return owner.Length > 0 && repo.Length > 0 && number > 0;
+    }
 
     private static FleetWorkQueueView ToView(
-        Project project, IReadOnlyList<FleetWorkQueueItemView> items, int inReview, int assignedMachineCount)
+        Project project, IReadOnlyList<FleetWorkQueueItemView> items, int inReview, bool estimate, int assignedMachineCount)
     {
         var queued = items.Count(i => i.Status == FleetWorkQueueStatuses.Queued);
         var dispatched = items.Count(i => i.Status == FleetWorkQueueStatuses.Dispatched);
@@ -1080,7 +1192,7 @@ public sealed class FleetWorkQueueStore(
         else if (capped) reason = FleetQueueReasons.BuildCapped;
         else if (queued == 0) reason = FleetQueueReasons.QueueEmpty;
         return new(project.Id, project.FleetQueueOnly, items, queued, dispatched,
-            project.FleetMaxInReview, inReview, capped, assignedMachineCount, reason,
+            project.FleetMaxInReview, inReview, capped, estimate, assignedMachineCount, reason,
             FleetQueueReasons.ProjectText(assignedMachineCount, queued, dispatched, capped, inReview, project.FleetMaxInReview),
             FleetRepoResolver.ResolveProjectDefault(project),
             FleetRepoResolver.NormalizeBranch(project.FleetDefaultBranch));

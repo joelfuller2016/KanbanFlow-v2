@@ -18,40 +18,53 @@ public sealed class FleetBoardComposerTests
             Task(3, "Checking card", WorkStatus.InProgress, "Dell · Claude · De-claude-1"),
             Task(4, "Failed checks", WorkStatus.Review, "Dell · Codex · De-codex-2"),
             Task(6, "In review", WorkStatus.Review, "Dell · Claude · De-claude-2"),
-            Task(5, "Done today", WorkStatus.Done)
+            Task(5, "Done today", WorkStatus.Done),
+            Task(7, "Queued card", WorkStatus.Todo)
         };
-        tasks[4].CompletedAt = Now.AddHours(-2);
+        tasks[5].CompletedAt = Now.AddHours(-2);
         var leases = new[]
         {
             Lease(2, "pc:Dell", "De-codex-1", "Codex"),
-            Lease(3, "pc:Dell", "De-claude-1", "Claude")
+            Lease(3, "pc:Dell", "De-claude-1", "Claude"),
+            Lease(4, "pc:Dell", "De-codex-2", "Codex"),
+            Lease(6, "pc:Dell", "De-claude-2", "Claude")
         };
         var links = new Dictionary<int, IReadOnlyList<FleetBoardLink>>
         {
             [3] = [new("https://github.com/brew/topia/pull/12", "PR #12", "open", "pending")],
             [4] = [new("https://github.com/brew/topia/pull/13", "PR #13", "open", "fail")]
         };
+        var queue = new[]
+        {
+            QueueItem(7, 1, "queued", "build"),
+            QueueItem(5, 0, "done", "build")
+        };
 
-        var model = FleetBoardComposer.Build(Input(project, tasks, leases, links));
-        Assert.Equal(FleetBoardColumn.Ready, ColumnOf(model, 1));
+        var model = FleetBoardComposer.Build(Input(project, tasks, leases, links) with { Dispatches = queue });
+        Assert.DoesNotContain(model.Columns.SelectMany(c => c.Tiles), t => t.TaskId == 1);
+        Assert.Equal(FleetBoardColumn.Queued, ColumnOf(model, 7));
         Assert.Equal(FleetBoardColumn.Building, ColumnOf(model, 2));
         Assert.Equal(FleetBoardColumn.Building, FleetBoardComposer.MapColumn(
             Task(2, "Building card", WorkStatus.Todo, "Dell · Codex · De-codex-1"),
             Lease(2, "pc:Dell", "De-codex-1", "Codex"), [], null, Now, null));
-        Assert.Equal(FleetBoardColumn.Building, ColumnOf(model, 3));
-        Assert.Equal(FleetBoardColumn.NeedsYou, ColumnOf(model, 4));
+        Assert.Equal(FleetBoardColumn.Review, ColumnOf(model, 3));
+        Assert.Equal(FleetBoardColumn.Review, ColumnOf(model, 4));
+        Assert.True(model.Columns.SelectMany(c => c.Tiles).Single(t => t.TaskId == 4).NeedsYou);
         Assert.Equal(FleetBoardColumn.Done, ColumnOf(model, 5));
-        Assert.Equal(FleetBoardColumn.Checking, ColumnOf(model, 6));
-        Assert.Equal(2, model.WorkingCount);
-        Assert.Equal("Needs you", model.Columns.Single(c => c.Column == FleetBoardColumn.NeedsYou).Title);
+        Assert.Equal(FleetBoardColumn.Review, ColumnOf(model, 6));
+        Assert.Equal(4, model.WorkingCount);
+        Assert.Equal("Queued", model.Columns.Single(c => c.Column == FleetBoardColumn.Queued).Title);
+        Assert.Equal(0, model.Columns.Single(c => c.Column == FleetBoardColumn.Qa).TotalCount);
+        Assert.Equal(0, model.Columns.Single(c => c.Column == FleetBoardColumn.Deploy).TotalCount);
     }
 
     [Fact]
     public void KeysEveryTileByTaskIdAndCapsReadyAtTwelve()
     {
         var tasks = Enumerable.Range(1, 14).Select(i => Task(i, "Ready " + i, WorkStatus.Todo)).ToArray();
-        var model = FleetBoardComposer.Build(Input(Project(), tasks, [], new Dictionary<int, IReadOnlyList<FleetBoardLink>>()));
-        var ready = model.Columns.Single(c => c.Column == FleetBoardColumn.Ready);
+        var queue = Enumerable.Range(1, 14).Select(i => QueueItem(i, i, "queued", "build")).ToArray();
+        var model = FleetBoardComposer.Build(Input(Project(), tasks, [], new Dictionary<int, IReadOnlyList<FleetBoardLink>>()) with { Dispatches = queue });
+        var ready = model.Columns.Single(c => c.Column == FleetBoardColumn.Queued);
         Assert.Equal(14, ready.Tiles.Count);
         Assert.Equal(2, ready.HiddenCount);
         Assert.All(ready.Tiles, tile => Assert.Equal(FleetBoardComposer.TileKey(tile.TaskId!.Value), tile.Key));
@@ -90,7 +103,8 @@ public sealed class FleetBoardComposerTests
         var tile = model.Columns.SelectMany(c => c.Tiles).Single(t => t.TaskId == 1816);
         Assert.Equal(FleetBoardColumn.Building, tile.Column);
         Assert.False(tile.Quiet);
-        Assert.Equal(1, model.WorkingCount);
+        Assert.Equal(0, model.WorkingCount);
+        Assert.Equal(1, model.IdleCount);
         Assert.Equal(0, model.NeedsYouCount);
         Assert.Contains(model.WorkingHere, row => row.Label.Contains("Dell", StringComparison.Ordinal));
         Assert.Contains(model.LiveStrip, bot => bot.TaskId == 1816 && bot.Active);
@@ -104,9 +118,7 @@ public sealed class FleetBoardComposerTests
             }
         };
         var stale = FleetBoardComposer.Build(Input(Project(), tasks, [], new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), staleMachines));
-        var staleTile = stale.Columns.SelectMany(c => c.Tiles).Single(t => t.TaskId == 1816);
-        Assert.Equal(FleetBoardColumn.NeedsYou, staleTile.Column);
-        Assert.True(staleTile.Quiet);
+        Assert.DoesNotContain(stale.Columns.SelectMany(c => c.Tiles), t => t.TaskId == 1816);
     }
 
     [Fact]
@@ -151,7 +163,8 @@ public sealed class FleetBoardComposerTests
         var tile = model.Columns.SelectMany(c => c.Tiles).Single(t => t.TaskId == 4);
         Assert.Equal("PR #12", tile.PullRequest?.Label);
         Assert.Equal("fail", tile.PullRequest?.Checks);
-        Assert.Equal(FleetBoardColumn.NeedsYou, tile.Column);
+        Assert.Equal(FleetBoardColumn.Review, tile.Column);
+        Assert.True(tile.NeedsYou);
     }
 
     [Fact]
@@ -191,9 +204,10 @@ public sealed class FleetBoardComposerTests
             new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), previews: [preview]));
         var row = Assert.Single(model.WorkingHere);
         Assert.True(row.Quiet);
-        Assert.Equal(FleetBoardColumn.NeedsYou, ColumnOf(model, 9));
+        Assert.Equal(FleetBoardColumn.Building, ColumnOf(model, 9));
         var quietTile = model.Columns.SelectMany(c => c.Tiles).Single(t => t.TaskId == 9);
         Assert.True(quietTile.Quiet);
+        Assert.True(quietTile.NeedsYou);
         Assert.Equal("Quiet — check this lane", quietTile.StatusLine);
         Assert.Equal("Dell · De-claude-1", row.Label);
         Assert.Equal("claude", row.EngineColor);
@@ -220,6 +234,17 @@ public sealed class FleetBoardComposerTests
         };
         var model = FleetBoardComposer.Build(Input(project, [], [], new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), memory: memory));
         Assert.Equal("Ship the brewery board.", model.Goal);
+
+        project.Description = "<!-- kanbanflow-sync -->\nShip the brewery board without losing human decisions.";
+        var commented = FleetBoardComposer.Build(Input(project, [], [], new Dictionary<int, IReadOnlyList<FleetBoardLink>>()));
+        Assert.Equal("Ship the brewery board without losing human decisions.", commented.Goal);
+        Assert.DoesNotContain("<!", commented.Goal);
+
+        project.Description = "<!-- kanbanflow-sync -->";
+        project.Goals = "<p>Keep the <strong>board</strong> honest.</p>";
+        var markup = FleetBoardComposer.Build(Input(project, [], [], new Dictionary<int, IReadOnlyList<FleetBoardLink>>()));
+        Assert.Contains("Keep the board honest", markup.Goal);
+        Assert.DoesNotContain("<", markup.Goal);
         var note = Assert.Single(model.MemoryNotes);
         Assert.Equal(1, note.Id);
         Assert.Equal("Keep PRs small.", note.Title);
@@ -319,7 +344,7 @@ public sealed class FleetBoardComposerTests
         Assert.DoesNotContain(dell.Bots, b => b.LaneId == "old-lane");
         Assert.DoesNotContain(model.LiveStrip, b => b.LaneId == "old-lane");
         Assert.Equal(0, model.WorkingCount);
-        Assert.NotEqual(FleetBoardColumn.Building, ColumnOf(model, 1816));
+        Assert.DoesNotContain(model.Columns.SelectMany(c => c.Tiles), t => t.TaskId == 1816);
     }
 
     [Fact]
@@ -356,6 +381,76 @@ public sealed class FleetBoardComposerTests
         Assert.Equal(42, identity.PullNumber);
         Assert.Equal("https://github.com/acme/app/pull/42", identity.PullUrl);
         Assert.DoesNotContain(")", identity.PullUrl);
+    }
+
+    [Fact]
+    public void PreviewCloseTagDoesNotBecomeTheTileTitle()
+    {
+        var bot = new FleetBoardBot(
+            "pc:Dell/codex-5", "pc:Dell", "Dell", "codex-5", "Codex", "#7fd1a0",
+            "Working", Now, false, true, true, null,
+            new FleetBoardPreview("terminal", null, null, null, "codex-5", Now));
+        var preview = new FleetWorkPreviewView(1, "pc:Dell", "codex-5", null, "terminal",
+            "</article>", "<article>still working</article>\n</article>", null, null, false, Now, "pc:Dell/codex-5");
+        var identity = FleetBoardComposer.IdentityOf(bot, null, preview, useHeartbeatBranch: false);
+        Assert.Null(identity.Branch);
+        Assert.Null(identity.Title);
+        Assert.DoesNotContain("</article>", identity.Title ?? "");
+    }
+
+    [Fact]
+    public void WorkingAndIdleCountsUseLeaseOrDispatchOnTheSameLanes()
+    {
+        var machines = new TeamMachine[]
+        {
+            new("Dell", true)
+            {
+                SampleAt = new DateTimeOffset(Now), FromHeartbeat = true, Reachable = true,
+                Lanes = [new("lane-a", "working"), new("lane-b", "idle")]
+            }
+        };
+        var leases = new[] { Lease(2, "pc:Dell", "lane-a", "Codex") };
+        var tasks = new[] { Task(2, "Leased card", WorkStatus.InProgress, "Dell · Codex · lane-a") };
+        var model = FleetBoardComposer.Build(Input(Project(), tasks, leases,
+            new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), machines));
+        Assert.Equal(1, model.WorkingCount);
+        Assert.Equal(1, model.AgentCount);
+        Assert.Equal(1, model.IdleCount);
+        Assert.Equal(model.WorkingCount + model.IdleCount,
+            model.Org.Computers.SelectMany(pc => pc.Bots).Count());
+    }
+
+    [Fact]
+    public void GitHubFetchTaskIdsSkipOldReviewCardsAndKeepPipelineAndRunningLanes()
+    {
+        var tasks = new[]
+        {
+            Task(1, "Queued card", WorkStatus.Todo),
+            Task(2, "Leased card", WorkStatus.InProgress, "Dell · Codex · lane-a"),
+            Task(3, "Heartbeat card", WorkStatus.InProgress),
+            Task(4, "Running lane card", WorkStatus.Review, "Dell · Claude · lane-b"),
+            Task(5, "Old review card", WorkStatus.Review),
+            Task(6, "Idle assigned card", WorkStatus.InProgress, "Dell · Codex · lane-c")
+        };
+        var machines = new TeamMachine[]
+        {
+            new("Dell", true)
+            {
+                SampleAt = new DateTimeOffset(Now), FromHeartbeat = true, Reachable = true,
+                CurrentCardId = 3,
+                Lanes = [new("lane-a", "working"), new("lane-b", "working"), new("lane-c", "idle")]
+            }
+        };
+        var ids = FleetBoardComposer.GitHubFetchTaskIds(
+            tasks,
+            [QueueItem(1, 1, "queued", "build")],
+            [Lease(2, "pc:Dell", "lane-a", "Codex")],
+            machines,
+            10,
+            Now);
+        Assert.Equal([1, 2, 3, 4], ids.OrderBy(id => id).ToArray());
+        Assert.DoesNotContain(5, ids);
+        Assert.DoesNotContain(6, ids);
     }
 
     [Fact]
@@ -409,4 +504,8 @@ public sealed class FleetBoardComposerTests
         IReadOnlyList<FleetMemoryNoteView>? memory = null) =>
         new(project, tasks, machines ?? [new TeamMachine("Dell", true) { FromHeartbeat = true, Reachable = true, SampleAt = new DateTimeOffset(Now) }],
             leases, previews ?? [], links, memory ?? [], null, Now);
+
+    private static FleetWorkQueueItemView QueueItem(int taskId, int position, string status, string stage) =>
+        new(taskId, 10, taskId, position, "owner", Now, null, null, null, status,
+            null, null, null, null, "Card " + taskId, stage, "dev", null);
 }

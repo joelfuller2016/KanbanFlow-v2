@@ -19,7 +19,7 @@ else if (layout != "guided")
 {
     <FleetBoardDashboard Project="Project" Tasks="Tasks" Readiness="Readiness" ClaimTtl="ClaimTtl"
                          OnOpenTask="OnOpenTask" OnAdd="OnAdd" OnRequests="OnRequests" OnBoard="OnBoard"
-                         OnTeam="OnTeam" OnRefresh="OnRefresh" />
+                         OnTeam="OnTeam" OnRefresh="OnRefresh" FocusCardId="FocusCardId" />
 }
 else
 {
@@ -239,6 +239,7 @@ else
     [Parameter] public EventCallback OnBoard { get; set; }
     [Parameter] public EventCallback OnTeam { get; set; }
     [Parameter] public EventCallback OnRefresh { get; set; }
+    [Parameter] public int? FocusCardId { get; set; }
     [CascadingParameter] public TeamMapState? Team { get; set; }
     [CascadingParameter] public StationSession? Session { get; set; }
 

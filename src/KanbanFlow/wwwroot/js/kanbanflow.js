@@ -1554,6 +1554,51 @@ window.KanbanFlow = {
         window._kfSysMapBridge = { handler: handler, dotNetRef: dotNetRef };
     },
 
+    placeBoardCardMenu: function (taskId) {
+        var menu = document.querySelector('[data-testid="board-card-menu-overlay"]');
+        var toggle = menu && menu.querySelector('[data-testid="board-card-' + taskId + '-remove-queue"]')
+            ? document.querySelector('[data-testid="board-card-' + taskId + '-queue-fleet-btn"]')
+            : document.querySelector('[data-testid="board-card-' + taskId + '-menu"]');
+        if (!toggle || !menu) return;
+        var rect = toggle.getBoundingClientRect();
+        menu.style.position = 'fixed';
+        menu.style.zIndex = '2000';
+        menu.style.display = 'block';
+        var width = menu.offsetWidth || 160;
+        var left = Math.min(window.innerWidth - width - 8, Math.max(8, rect.right - width));
+        var top = rect.bottom + 4;
+        if (top + menu.offsetHeight > window.innerHeight - 8)
+            top = Math.max(8, rect.top - menu.offsetHeight - 4);
+        menu.style.left = left + 'px';
+        menu.style.top = top + 'px';
+    },
+
+    bindBoardCardMenuDismiss: function (dotNetRef) {
+        if (window._kfBoardCardMenuDismiss) return;
+        var onKey = function (event) {
+            if (event.key === 'Escape')
+                dotNetRef.invokeMethodAsync('CloseBoardCardMenu').catch(function () { });
+        };
+        var onPointer = function (event) {
+            var menu = document.querySelector('[data-testid="board-card-menu-overlay"]');
+            if (!menu) return;
+            if (menu.contains(event.target)) return;
+            if (event.target.closest && (event.target.closest('.board-card-menu-toggle') || event.target.closest('.board-card-queue-btn'))) return;
+            dotNetRef.invokeMethodAsync('CloseBoardCardMenu').catch(function () { });
+        };
+        document.addEventListener('keydown', onKey);
+        document.addEventListener('mousedown', onPointer);
+        window._kfBoardCardMenuDismiss = { onKey: onKey, onPointer: onPointer };
+    },
+
+    unbindBoardCardMenuDismiss: function () {
+        var bound = window._kfBoardCardMenuDismiss;
+        if (!bound) return;
+        document.removeEventListener('keydown', bound.onKey);
+        document.removeEventListener('mousedown', bound.onPointer);
+        window._kfBoardCardMenuDismiss = null;
+    },
+
     unregisterSystemMapBridge: function () {
         const existing = window._kfSysMapBridge;
         if (!existing) return;

@@ -23,4 +23,12 @@ public sealed class FleetTextTests
         Assert.Equal("A–H", FleetText.DecodeUtf8(bytes));
         Assert.Equal(new byte[] { 0x41, 0xE2, 0x80, 0x93, 0x48 }, bytes);
     }
+
+    [Fact]
+    public void StripTagsRemovesMarkupFromPreviewTitles()
+    {
+        Assert.Equal("codex-5", FleetText.StripTags("<article>codex-5</article>"));
+        Assert.Equal("", FleetText.StripTags("</article>"));
+        Assert.Equal("fix/paylocity", FleetText.StripTags("fix/paylocity"));
+    }
 }

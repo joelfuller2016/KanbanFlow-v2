@@ -50,24 +50,13 @@
                           title="@QueueBadgeTitle"
                           data-testid="board-card-@Task.Id-queue-badge">@QueueBadge</span>
                 }
-                <div class="dropdown">
-                    <button type="button" class="btn btn-sm btn-link p-0 text-muted board-card-menu-toggle"
-                            data-testid="board-card-@Task.Id-menu"
-                            aria-label="Open card actions for @Task.Name"
-                            @onclick="ToggleMenu"
-                            @onclick:stopPropagation="true">⋮</button>
-                    @if (menuOpen)
-                    {
-                        <ul class="dropdown-menu show dropdown-menu-end" data-testid="board-card-@Task.Id-menu-list">
-                            <li>
-                                <button type="button" class="dropdown-item"
-                                        data-testid="board-card-@Task.Id-queue-fleet"
-                                        @onclick="QueueThisCard"
-                                        @onclick:stopPropagation="true">Queue for Fleet</button>
-                            </li>
-                        </ul>
-                    }
-                </div>
+                <button type="button" class="btn btn-sm btn-link p-0 text-muted board-card-menu-toggle"
+                        data-testid="board-card-@Task.Id-menu"
+                        aria-label="Open card actions for @Task.Name"
+                        aria-expanded="@(MenuOpen ? "true" : "false")"
+                        aria-haspopup="menu"
+                        @onclick="ToggleMenu"
+                        @onclick:stopPropagation="true">⋮</button>
                 @if (HasIncompleteBlockers)
                 {
                     <span class="badge rounded-pill board-card-blocked-badge flex-shrink-0"
@@ -181,6 +170,40 @@
             }
         </div>
         <TeamTicket Item="Task" Compact="true" ClaimTtl="ClaimTtl" Readiness="Readiness" />
+        <div class="board-card-fleet-row">
+            @if (FleetStatus is { } status)
+            {
+                <button type="button"
+                        class="board-card-fleet-chip board-card-fleet-@status.Kind"
+                        title="@status.Label"
+                        data-testid="board-card-@Task.Id-fleet-status"
+                        @onclick="OpenFleetStatus"
+                        @onclick:stopPropagation="true">@status.Label</button>
+            }
+            else
+            {
+                <span class="board-card-fleet-chip-spacer" aria-hidden="true"></span>
+            }
+            <button type="button"
+                    class="board-card-queue-btn @(IsQueued ? "is-queued" : null)"
+                    title="@(IsQueued ? $"Queued #{FleetStatus!.QueuePosition}" : "Queue for Fleet")"
+                    aria-label="@(IsQueued ? $"Queued #{FleetStatus!.QueuePosition}" : "Queue for Fleet")"
+                    data-testid="board-card-@Task.Id-queue-fleet-btn"
+                    @onclick="OnQueueButtonClick"
+                    @onclick:stopPropagation="true">
+                @if (IsQueued)
+                {
+                    <span>Queued #@FleetStatus!.QueuePosition</span>
+                }
+                else
+                {
+                    <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+                        <path d="M2 2.5A1.5 1.5 0 0 1 3.5 1h9A1.5 1.5 0 0 1 14 2.5v11a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 13.5v-11zM3.5 2a.5.5 0 0 0-.5.5V6h10V2.5a.5.5 0 0 0-.5-.5h-9zM13 7H3v6.5a.5.5 0 0 0 .5.5h9a.5.5 0 0 0 .5-.5V7z"/>
+                        <path d="M5.5 9.5a.5.5 0 0 1 .5-.5h4a.5.5 0 0 1 0 1H6a.5.5 0 0 1-.5-.5zm0 2a.5.5 0 0 1 .5-.5h4a.5.5 0 0 1 0 1H6a.5.5 0 0 1-.5-.5z"/>
+                    </svg>
+                }
+            </button>
+        </div>
     </div>
 </div>
 
@@ -200,24 +223,25 @@
     [Parameter] public EventCallback<(string? ViewSlug, string? NodeId)> OnOpenSystemMapNode { get; set; }
     [Parameter] public bool IsSelected { get; set; }
     [Parameter] public string? QueueBadge { get; set; }
+    [Parameter] public FleetCardStatusView? FleetStatus { get; set; }
     [Parameter] public string? QueueBadgeTitle { get; set; }
     [Parameter] public EventCallback<(TaskItem Task, bool ShiftKey)> OnSelectToggle { get; set; }
     [Parameter] public EventCallback<TaskItem> OnQueueForFleet { get; set; }
-
-    private bool menuOpen;
+    [Parameter] public EventCallback<TaskItem> OnOpenFleetStatus { get; set; }
+    [Parameter] public EventCallback<TaskItem> OnQueuedButton { get; set; }
+    [Parameter] public bool MenuOpen { get; set; }
+    [Parameter] public EventCallback<TaskItem> OnMenuToggle { get; set; }
+    private bool IsQueued => FleetStatus is { Kind: "queued" };
     private string ResolvedPhaseColor => string.IsNullOrWhiteSpace(PhaseColor) ? TaskVisuals.DefaultPhaseColor : PhaseColor;
     private bool IsDone => Task.Status == WorkStatus.Done;
 
     private async Task OnSelectClick(MouseEventArgs args) =>
         await OnSelectToggle.InvokeAsync((Task, args.ShiftKey));
 
-    private void ToggleMenu() => menuOpen = !menuOpen;
-
-    private async Task QueueThisCard()
-    {
-        menuOpen = false;
-        await OnQueueForFleet.InvokeAsync(Task);
-    }
+    private Task ToggleMenu() => OnMenuToggle.InvokeAsync(Task);
+    private Task OpenFleetStatus() => OnOpenFleetStatus.InvokeAsync(Task);
+    private Task OnQueueButtonClick() =>
+        IsQueued ? OnQueuedButton.InvokeAsync(Task) : OnQueueForFleet.InvokeAsync(Task);
     private bool IsClaimStale => !string.IsNullOrWhiteSpace(Task.ClaimedBy)
         && ClaimPolicy.IsStale(Task.ClaimedBy, Task.ClaimedAt, DateTime.UtcNow, ClaimTtl);
     private IReadOnlyList<TaskDependency> IncompleteBlockers => Task.Dependencies

@@ -11,6 +11,7 @@
 @inject IProjectSyncService ProjectSync
 @inject IConfiguration Configuration
 @inject FleetWorkQueueStore FleetQueue
+@inject FleetCardStatusService FleetCardStatus
 @inject FleetHandoffPipelineService FleetPipeline
 @implements IAsyncDisposable
 
@@ -965,9 +966,14 @@ else
                                 OnOpenSystemMapNode="OpenSystemMapAtNodeAsync"
                                 IsSelected="selectedCardIds.Contains(task.Id)"
                                 QueueBadge="@QueueBadgeFor(task.Id)"
+                                FleetStatus="@FleetStatusFor(task.Id)"
                                 QueueBadgeTitle="@QueueBadgeTitleFor(task.Id)"
                                 OnSelectToggle="ToggleCardSelection"
-                                OnQueueForFleet="QueueOneCardForFleetAsync" />
+                                OnQueueForFleet="QueueOneCardForFleetAsync"
+                                OnOpenFleetStatus="OpenFleetForCard"
+                                OnQueuedButton="OpenQueuedCardMenu"
+                                MenuOpen="@(openCardMenuTaskId == task.Id)"
+                                OnMenuToggle="ToggleCardMenu" />
                 </CardTemplate>
                 <ColumnHeaderActions Context="status">
                     <button class="btn btn-sm btn-outline-secondary py-0 px-2 ms-auto d-flex align-items-center gap-1" style="line-height: 1;"
@@ -1011,6 +1017,30 @@ else
                     }
                 </ColumnEmptyTemplate>
             </KanbanBoard>
+            @if (openCardMenuTaskId is int menuTaskId)
+            {
+                <ul class="dropdown-menu show board-card-menu-overlay"
+                    data-testid="board-card-menu-overlay"
+                    role="menu"
+                    @onclick:stopPropagation="true">
+                    <li>
+                        @if (fleetQueueByTask.TryGetValue(menuTaskId, out var menuQueue) && string.Equals(menuQueue.Status, FleetWorkQueueStatuses.Queued, StringComparison.OrdinalIgnoreCase))
+                        {
+                            <button type="button" class="dropdown-item"
+                                    data-testid="board-card-@menuTaskId-remove-queue"
+                                    @onclick="RemoveOpenMenuCardAsync"
+                                    @onclick:stopPropagation="true">Remove from queue</button>
+                        }
+                        else
+                        {
+                            <button type="button" class="dropdown-item"
+                                    data-testid="board-card-@menuTaskId-queue-fleet"
+                                    @onclick="QueueOpenMenuCardAsync"
+                                    @onclick:stopPropagation="true">Queue for Fleet</button>
+                        }
+                    </li>
+                </ul>
+            }
             @if (selectedCardIds.Count > 0)
             {
                 <div class="board-fleet-queue-bar" data-testid="board-fleet-queue-bar">
@@ -1052,7 +1082,8 @@ else
                 <FleetDashboard @key="Id" Project="project" Tasks="allTasks" Readiness="projectReadinessByTaskId"
                                 ClaimTtl="ClaimTtlSetting.Value" OnOpenTask="OpenTaskDetailById" OnAdd="AddFleetWork"
                                 OnBoard='() => SwitchViewAsync("board")' OnTeam='() => SwitchViewAsync("team-map")'
-                                OnRefresh="RefreshTeamBoardAsync" OnRequests="OpenFleetRequestsAsync" />
+                                OnRefresh="RefreshTeamBoardAsync" OnRequests="OpenFleetRequestsAsync"
+                                FocusCardId="FocusCardId" />
             }
             else if (activeView == "team-map")
             {
@@ -1229,6 +1260,10 @@ else
     [SupplyParameterFromQuery(Name = "task")]
     public int? DeepLinkTaskId { get; set; }
 
+    /// <summary><c>?view=fleet&amp;card={id}</c> highlights that card on the Fleet board.</summary>
+    [SupplyParameterFromQuery(Name = "card")]
+    public int? FocusCardId { get; set; }
+
     /// <summary>
     /// Applied once per task-query change. Reloads, closing the panel and filter changes must
     /// not re-open a dismissed task, but following another task link must open its panel.
@@ -1251,8 +1286,11 @@ else
     private Project? project;
     private List<TaskItem> allTasks = [];
     private readonly HashSet<int> selectedCardIds = [];
+    private int? openCardMenuTaskId;
+    private bool cardMenuDismissBound;
     private int? lastSelectedCardId;
     private Dictionary<int, FleetWorkQueueItemView> fleetQueueByTask = [];
+    private Dictionary<int, FleetCardStatusView> fleetCardStatusByTask = [];
     private Dictionary<int, string> fleetStatusByTask = [];
     private string queueTargetEngine = "";
     private string queueTargetMachine = "";
@@ -1559,6 +1597,7 @@ else
     private HashSet<int> expandedFeatures = [];
     private HashSet<int> expandedTasks = [];
     private bool outlineExpansionInitialized;
+    private bool outlineDeferredForFleet;
 
     // Add Item modal state
     private bool addModalOpen;
@@ -1644,7 +1683,33 @@ else
         filter = TaskFilterState.FromUri(Nav.Uri);
         if (filter.IsActive || WorkflowRequestId.HasValue) headerMenuOpen = true;
         loadedProjectId = Id;
+        // Resolve the view before the first load. Otherwise Fleet opens as the board,
+        // expands every outline task, and the later Fleet pass keeps that expansion.
+        var viewParam = CurrentViewParam();
+        activeView = ResolveView(viewParam, InitialDocId);
+        selectedDocId = InitialDocId;
+        observedViewParam = viewParam;
+        observedDocParam = InitialDocId;
+        observedMapViewParam = InitialMapView;
+        observedMapNodeParam = InitialMapNode;
         await LoadProject();
+    }
+
+    private string? CurrentViewParam() =>
+        InitialView ?? QueryValue(Nav.Uri, "view");
+
+    private static string? QueryValue(string uri, string name)
+    {
+        var queryStart = uri.IndexOf('?', StringComparison.Ordinal);
+        if (queryStart < 0 || queryStart == uri.Length - 1) return null;
+        foreach (var part in uri[(queryStart + 1)..].Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var eq = part.IndexOf('=', StringComparison.Ordinal);
+            var key = Uri.UnescapeDataString(eq < 0 ? part : part[..eq]);
+            if (!string.Equals(key, name, StringComparison.OrdinalIgnoreCase)) continue;
+            return eq < 0 ? "" : Uri.UnescapeDataString(part[(eq + 1)..]);
+        }
+        return null;
     }
 
     protected override async Task OnParametersSetAsync()
@@ -1663,6 +1728,7 @@ else
             expandedFeatures.Clear();
             expandedTasks.Clear();
             outlineExpansionInitialized = false;
+            outlineDeferredForFleet = false;
             outlineOpen = false;
             mobileHeaderMenuOpen = false;
             if (filter.IsActive || WorkflowRequestId.HasValue) headerMenuOpen = true;
@@ -1688,9 +1754,10 @@ else
             syncFeedback = null;
             syncFeedbackError = false;
             deepLinkApplied = false;
-            activeView = ResolveView(InitialView, InitialDocId);
+            var viewParam = CurrentViewParam();
+            activeView = ResolveView(viewParam, InitialDocId);
             selectedDocId = InitialDocId;
-            observedViewParam = InitialView;
+            observedViewParam = viewParam;
             observedDocParam = InitialDocId;
             activeMapView = InitialMapView;
             activeMapNode = InitialMapNode;
@@ -1702,16 +1769,17 @@ else
             await LoadProject();
         }
 
-        if (!string.Equals(observedViewParam, InitialView, StringComparison.Ordinal)
+        var currentViewParam = CurrentViewParam();
+        if (!string.Equals(observedViewParam, currentViewParam, StringComparison.Ordinal)
             || observedDocParam != InitialDocId
             || !string.Equals(observedMapViewParam, InitialMapView, StringComparison.Ordinal)
             || !string.Equals(observedMapNodeParam, InitialMapNode, StringComparison.Ordinal))
         {
-            observedViewParam = InitialView;
+            observedViewParam = currentViewParam;
             observedDocParam = InitialDocId;
             observedMapViewParam = InitialMapView;
             observedMapNodeParam = InitialMapNode;
-            activeView = ResolveView(InitialView, InitialDocId);
+            activeView = ResolveView(currentViewParam, InitialDocId);
             if (activeView == "docs")
                 selectedDocId = InitialDocId;
             // The board shares the subscription but avoids reloading during drag and drop.
@@ -1855,6 +1923,23 @@ else
             catch (OperationCanceledException) { }
             catch (JSDisconnectedException) { }
             catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
+        }
+
+        if (openCardMenuTaskId is int openMenuId)
+        {
+            try
+            {
+                if (dotNetRef is null)
+                    dotNetRef = DotNetObjectReference.Create(this);
+                if (!cardMenuDismissBound)
+                {
+                    await JS.InvokeVoidAsync("KanbanFlow.bindBoardCardMenuDismiss", dotNetRef);
+                    cardMenuDismissBound = true;
+                }
+                await JS.InvokeVoidAsync("KanbanFlow.placeBoardCardMenu", openMenuId);
+            }
+            catch (JSDisconnectedException) { }
             catch (InvalidOperationException) { }
         }
 
@@ -2172,8 +2257,22 @@ else
             return;
         }
 
-        // Expand all features and tasks on initial page load only. Subsequent reloads
-        // refresh the data model without overwriting the user's collapse choices.
+        // Fleet opens on a large project without drawing every outline task. Expanding
+        // the outline there is what made Project 10 Fleet spend most of its load in HTML.
+        // Subsequent reloads refresh the data model without overwriting collapse choices.
+        if (activeView == "fleet")
+        {
+            outlineExpansionInitialized = true;
+            outlineDeferredForFleet = true;
+            return;
+        }
+
+        ExpandOutlineForBoard();
+    }
+
+    private void ExpandOutlineForBoard()
+    {
+        if (project is null) return;
         foreach (var f in project.Features)
         {
             expandedFeatures.Add(f.Id);
@@ -2231,6 +2330,11 @@ else
         {
             sortablesInitialized = false;
             outlineSortablesRefreshPending = true;
+            if (outlineDeferredForFleet)
+            {
+                ExpandOutlineForBoard();
+                outlineDeferredForFleet = false;
+            }
         }
 
         if (hasRenderedInteractively)
@@ -2977,6 +3081,7 @@ else
                 await JS.InvokeVoidAsync("KanbanFlow.destroySortables", disposeCts.Token);
                 await JS.InvokeVoidAsync("KanbanFlow.destroyProjectOutlineAccessibility", disposeCts.Token);
                 await JS.InvokeVoidAsync("KanbanFlow.destroyBoardColumnLayout", disposeCts.Token);
+                await JS.InvokeVoidAsync("KanbanFlow.unbindBoardCardMenuDismiss", disposeCts.Token);
             }
         }
         catch (OperationCanceledException) { }
@@ -3015,11 +3120,14 @@ else
         if (project is null)
         {
             fleetQueueByTask = [];
+            fleetCardStatusByTask = [];
             fleetStatusByTask = [];
             return;
         }
         try { fleetQueueByTask = (await FleetQueue.ListActiveByTaskAsync(project.Id)).ToDictionary(p => p.Key, p => p.Value); }
         catch { fleetQueueByTask = []; }
+        try { fleetCardStatusByTask = (await FleetCardStatus.ListAsync(project.Id)).ToDictionary(p => p.Key, p => p.Value); }
+        catch { fleetCardStatusByTask = []; }
         try
         {
             var pipeline = await FleetPipeline.ListProjectPipelineAsync(project.Id);
@@ -3028,6 +3136,50 @@ else
                 .ToDictionary(c => c.TaskId, c => c.LastStatus!);
         }
         catch { fleetStatusByTask = []; }
+    }
+
+    private FleetCardStatusView? FleetStatusFor(int taskId) =>
+        fleetCardStatusByTask.TryGetValue(taskId, out var status) ? status : null;
+
+    private void OpenFleetForCard(TaskItem task) =>
+        Nav.NavigateTo($"/project/{Id}?view=fleet&card={task.Id}");
+
+    private void OpenQueuedCardMenu(TaskItem task) =>
+        openCardMenuTaskId = task.Id;
+
+    private void ToggleCardMenu(TaskItem task) =>
+        openCardMenuTaskId = openCardMenuTaskId == task.Id ? null : task.Id;
+
+    [JSInvokable]
+    public void CloseBoardCardMenu()
+    {
+        if (openCardMenuTaskId is null) return;
+        openCardMenuTaskId = null;
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    private async Task QueueOpenMenuCardAsync()
+    {
+        if (openCardMenuTaskId is not int taskId) return;
+        openCardMenuTaskId = null;
+        var task = allTasks.FirstOrDefault(t => t.Id == taskId);
+        if (task is not null)
+            await QueueOneCardForFleetAsync(task);
+    }
+
+    private async Task RemoveOpenMenuCardAsync()
+    {
+        if (openCardMenuTaskId is not int taskId || project is null) return;
+        openCardMenuTaskId = null;
+        try
+        {
+            await FleetQueue.RemoveAsync(project.Id, taskId, "owner");
+            await LoadFleetQueueAsync();
+        }
+        catch (Exception ex)
+        {
+            queueActionError = ex.Message;
+        }
     }
 
     private void ToggleCardSelection((TaskItem Task, bool ShiftKey) args)

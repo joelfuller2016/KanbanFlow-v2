@@ -239,9 +239,270 @@ public sealed class FleetWorkQueueTests
         var view = await client.GetFromJsonAsync<JsonElement>($"/api/projects/{projectId}/fleet-queue");
         Assert.True(view.GetProperty("buildCapped").GetBoolean());
         Assert.Equal(1, view.GetProperty("inReviewCount").GetInt32());
-        Assert.Contains(view.GetProperty("items").EnumerateArray(), i => i.GetProperty("taskId").GetInt32() == buildId
-            && i.GetProperty("status").GetString() == "queued");
+        Assert.Equal("queued", view.GetProperty("items")[0].GetProperty("status").GetString());
+        Assert.True(view.GetProperty("capEstimateGitHubUnavailable").GetBoolean());
         Assert.Equal("Build capped: 1 in review / cap 1", view.GetProperty("dispatchReasonText").GetString());
+    }
+
+    [Fact]
+    public async Task OldReviewCardsDoNotCapBuildWhenGitHubStatusIsUnavailable()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (projectId, buildId, reviewId) = await SeedProjectAsync(factory, "Estimate", 2);
+        await SeedMachineAsync(factory, projectId, "pc:Dell", 2);
+        await using (var db = factory.CreateDbContext())
+        {
+            var review = await db.Tasks.SingleAsync(t => t.Id == reviewId);
+            review.Status = WorkStatus.Review;
+            review.UpdatedAt = DateTime.UtcNow.AddDays(-30);
+            await db.SaveChangesAsync();
+        }
+        await using var app = await StartAsync(factory);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+        Assert.Equal(HttpStatusCode.OK, (await client.PutAsJsonAsync(
+            $"/api/projects/{projectId}/fleet-queue/settings", new { maxInReview = 1 })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync(
+            $"/api/projects/{projectId}/fleet-queue", new { taskId = buildId })).StatusCode);
+
+        var next = await client.PostAsJsonAsync("/api/fleet/next", new
+        {
+            machineId = "pc:Dell", laneId = "De-codex-1", engine = "codex"
+        });
+        Assert.Equal(HttpStatusCode.OK, next.StatusCode);
+
+        var view = await client.GetFromJsonAsync<JsonElement>($"/api/projects/{projectId}/fleet-queue");
+        Assert.False(view.GetProperty("buildCapped").GetBoolean());
+        Assert.Equal(0, view.GetProperty("inReviewCount").GetInt32());
+        Assert.True(view.GetProperty("capEstimateGitHubUnavailable").GetBoolean());
+    }
+
+    [Fact]
+    public async Task OldInReviewCardsDoNotCountTowardTheReviewCap()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (projectId, buildId, reviewId) = await SeedProjectAsync(factory, "Old reviews", 2);
+        await SeedMachineAsync(factory, projectId, "pc:Dell", 2);
+        await using (var db = factory.CreateDbContext())
+        {
+            var review = await db.Tasks.SingleAsync(t => t.Id == reviewId);
+            review.Status = WorkStatus.Review;
+            review.UpdatedAt = DateTime.UtcNow.AddDays(-40);
+            await db.SaveChangesAsync();
+        }
+        await using var app = await StartAsync(factory);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+        Assert.Equal(HttpStatusCode.OK, (await client.PutAsJsonAsync(
+            $"/api/projects/{projectId}/fleet-queue/settings", new { maxInReview = 1 })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync(
+            $"/api/projects/{projectId}/fleet-queue", new { taskId = buildId })).StatusCode);
+
+        var next = await client.PostAsJsonAsync("/api/fleet/next", new
+        {
+            machineId = "pc:Dell", laneId = "De-codex-1", engine = "codex"
+        });
+        Assert.Equal(HttpStatusCode.OK, next.StatusCode);
+
+        var view = await client.GetFromJsonAsync<JsonElement>($"/api/projects/{projectId}/fleet-queue");
+        Assert.False(view.GetProperty("buildCapped").GetBoolean());
+        Assert.Equal(0, view.GetProperty("inReviewCount").GetInt32());
+    }
+
+    [Fact]
+    public async Task LeasedCardWithAnOpenPullRequestCountsTowardTheReviewCap()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (projectId, buildId, reviewId) = await SeedProjectAsync(factory, "Leased PR", 2);
+        await SeedMachineAsync(factory, projectId, "pc:Dell", 2);
+        await using (var db = factory.CreateDbContext())
+        {
+            var review = await db.Tasks.SingleAsync(t => t.Id == reviewId);
+            review.Status = WorkStatus.Review;
+            db.FleetTaskLeases.Add(new FleetTaskLease
+            {
+                TaskId = reviewId,
+                MachineId = "pc:Dell",
+                LaneId = "De-codex-2",
+                Provider = "Codex",
+                TtlSeconds = 600,
+                AcquiredAt = DateTime.UtcNow,
+                HeartbeatAt = DateTime.UtcNow,
+                ExpiresAt = DateTime.UtcNow.AddMinutes(10)
+            });
+            db.ExternalWorkItemLinks.Add(new ExternalWorkItemLink
+            {
+                TaskId = reviewId,
+                Provider = ExternalProvider.GitHub,
+                RepositoryExternalId = "brew/topia",
+                RepositoryOwner = "brew",
+                RepositoryName = "topia",
+                ExternalNumber = 12,
+                Url = "https://github.com/brew/topia/pull/12"
+            });
+            await db.SaveChangesAsync();
+        }
+        await using var app = await StartAsync(factory);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+        Assert.Equal(HttpStatusCode.OK, (await client.PutAsJsonAsync(
+            $"/api/projects/{projectId}/fleet-queue/settings", new { maxInReview = 1 })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync(
+            $"/api/projects/{projectId}/fleet-queue", new { taskId = buildId })).StatusCode);
+
+        var capped = await client.PostAsJsonAsync("/api/fleet/next", new
+        {
+            machineId = "pc:Dell", laneId = "De-codex-1", engine = "codex"
+        });
+        Assert.Equal(HttpStatusCode.NoContent, capped.StatusCode);
+        Assert.Equal("build-capped", capped.Headers.GetValues("X-Fleet-Queue-Reason").Single());
+
+        var view = await client.GetFromJsonAsync<JsonElement>($"/api/projects/{projectId}/fleet-queue");
+        Assert.True(view.GetProperty("buildCapped").GetBoolean());
+        Assert.Equal(1, view.GetProperty("inReviewCount").GetInt32());
+    }
+
+    [Fact]
+    public async Task LeasedCardWithAnAttachedPullRequestCountsTowardTheReviewCap()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (projectId, buildId, reviewId) = await SeedProjectAsync(factory, "Attached PR", 2);
+        await SeedMachineAsync(factory, projectId, "pc:Dell", 2);
+        await using (var db = factory.CreateDbContext())
+        {
+            var review = await db.Tasks.SingleAsync(t => t.Id == reviewId);
+            review.Status = WorkStatus.Review;
+            db.FleetTaskLeases.Add(new FleetTaskLease
+            {
+                TaskId = reviewId,
+                MachineId = "pc:Dell",
+                LaneId = "De-codex-2",
+                Provider = "Codex",
+                TtlSeconds = 600,
+                AcquiredAt = DateTime.UtcNow,
+                HeartbeatAt = DateTime.UtcNow,
+                ExpiresAt = DateTime.UtcNow.AddMinutes(10)
+            });
+            db.TaskAttachments.Add(new TaskAttachment
+            {
+                TaskItemId = reviewId,
+                ExternalAttachmentId = "link-pr-12",
+                SourceUrl = "https://github.com/brew/topia/pull/12",
+                FileName = "PR 12",
+                ContentType = TaskResourceService.LinkContentType,
+                RelativePath = ""
+            });
+            await db.SaveChangesAsync();
+        }
+        await using var app = await StartAsync(factory);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+        Assert.Equal(HttpStatusCode.OK, (await client.PutAsJsonAsync(
+            $"/api/projects/{projectId}/fleet-queue/settings", new { maxInReview = 1 })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync(
+            $"/api/projects/{projectId}/fleet-queue", new { taskId = buildId })).StatusCode);
+
+        var capped = await client.PostAsJsonAsync("/api/fleet/next", new
+        {
+            machineId = "pc:Dell", laneId = "De-codex-1", engine = "codex"
+        });
+        Assert.Equal(HttpStatusCode.NoContent, capped.StatusCode);
+        Assert.Equal("build-capped", capped.Headers.GetValues("X-Fleet-Queue-Reason").Single());
+
+        var view = await client.GetFromJsonAsync<JsonElement>($"/api/projects/{projectId}/fleet-queue");
+        Assert.True(view.GetProperty("buildCapped").GetBoolean());
+        Assert.Equal(1, view.GetProperty("inReviewCount").GetInt32());
+    }
+
+    [Fact]
+    public async Task QueueReadDoesNotWaitForAColdGitHubPull()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (projectId, _, reviewId) = await SeedProjectAsync(factory, "Cold cache", 2);
+        await SeedMachineAsync(factory, projectId, "pc:Dell", 2);
+        await using (var db = factory.CreateDbContext())
+        {
+            db.FleetTaskLeases.Add(new FleetTaskLease
+            {
+                TaskId = reviewId,
+                MachineId = "pc:Dell",
+                LaneId = "De-codex-2",
+                Provider = "Codex",
+                TtlSeconds = 600,
+                AcquiredAt = DateTime.UtcNow,
+                HeartbeatAt = DateTime.UtcNow,
+                ExpiresAt = DateTime.UtcNow.AddMinutes(10)
+            });
+            db.ExternalWorkItemLinks.Add(new ExternalWorkItemLink
+            {
+                TaskId = reviewId,
+                Provider = ExternalProvider.GitHub,
+                RepositoryExternalId = "brew/topia",
+                RepositoryOwner = "brew",
+                RepositoryName = "topia",
+                ExternalNumber = 12,
+                Url = "https://github.com/brew/topia/pull/12"
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var app = await StartAsync(factory, new DelayGitHubClient(started, release));
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var view = await client.GetFromJsonAsync<JsonElement>($"/api/projects/{projectId}/fleet-queue");
+        sw.Stop();
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(2), $"Queue read waited {sw.Elapsed} on GitHub.");
+        Assert.True(view.GetProperty("capEstimateGitHubUnavailable").GetBoolean());
+        Assert.Equal(1, view.GetProperty("inReviewCount").GetInt32());
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        release.SetResult();
+    }
+
+    [Fact]
+    public async Task ReorderingBuildCardsKeepsQueuedReviewQaAndDeployInPlace()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (projectId, firstBuild, reviewId) = await SeedProjectAsync(factory, "Stage order", 2);
+        int qaId, deployId, secondBuild;
+        await using (var db = factory.CreateDbContext())
+        {
+            var featureId = (await db.Tasks.SingleAsync(t => t.Id == firstBuild)).FeatureId;
+            qaId = await AddTaskAsync(db, featureId, "QA card");
+            deployId = await AddTaskAsync(db, featureId, "Deploy card");
+            secondBuild = await AddTaskAsync(db, featureId, "Second build");
+            db.FleetCardBriefs.Add(new FleetCardBrief
+            {
+                TaskId = secondBuild, Goal = "Ship the card", FilesToTouch = "src/", TestPlan = "dotnet test",
+                DoneWhen = "Tests pass", UpdatedBy = "owner"
+            });
+            await db.SaveChangesAsync();
+        }
+        await using var app = await StartAsync(factory);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+        foreach (var (taskId, stage) in new[]
+        {
+            (firstBuild, "build"), (reviewId, "review"), (qaId, "qa"), (deployId, "deploy"), (secondBuild, "build")
+        })
+        {
+            Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync(
+                $"/api/projects/{projectId}/fleet-queue", new { taskId, stage })).StatusCode);
+        }
+
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync(
+            $"/api/projects/{projectId}/fleet-queue/reorder",
+            new { taskIds = new[] { secondBuild, firstBuild }, actor = "owner" })).StatusCode);
+
+        var view = await client.GetFromJsonAsync<JsonElement>($"/api/projects/{projectId}/fleet-queue");
+        var order = view.GetProperty("items").EnumerateArray()
+            .Where(i => i.GetProperty("status").GetString() == "queued")
+            .OrderBy(i => i.GetProperty("position").GetInt32())
+            .Select(i => i.GetProperty("taskId").GetInt32())
+            .ToArray();
+        Assert.Equal(new[] { secondBuild, reviewId, qaId, deployId, firstBuild }, order);
     }
 
     [Fact]
@@ -906,7 +1167,15 @@ public sealed class FleetWorkQueueTests
         await beats.RecordAsync(new(machineId[3..], 10, 8, 40, 1, 1, null, null, null, false, "ok", null), default);
     }
 
-    private static async Task<WebApplication> StartAsync(SqliteFileTestFactory factory)
+    private static async Task<int> AddTaskAsync(AppDbContext db, int featureId, string name)
+    {
+        var task = new TaskItem { Name = name, Status = WorkStatus.Todo, FeatureId = featureId };
+        db.Tasks.Add(task);
+        await db.SaveChangesAsync();
+        return task.Id;
+    }
+
+    private static async Task<WebApplication> StartAsync(SqliteFileTestFactory factory, IGitHubReadClient? github = null)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
         builder.WebHost.UseUrls("http://127.0.0.1:0");
@@ -920,6 +1189,12 @@ public sealed class FleetWorkQueueTests
         builder.Services.AddScoped<FleetAssignmentStore>();
         builder.Services.AddScoped<FleetLeaseStore>();
         builder.Services.AddScoped<FleetWorkQueueStore>();
+        if (github is not null)
+        {
+            builder.Services.AddSingleton(github);
+            builder.Services.AddSingleton<IGitHubRepoAllowlist>(GitHubRepoAllowlist.AllowAll);
+            builder.Services.AddSingleton<GitHubReadCache>();
+        }
         builder.Services.AddScoped<FleetWorkQueueService>();
         builder.Services.AddScoped<FleetHandoffStore>();
         builder.Services.AddScoped<FleetCardEventStore>();
@@ -963,4 +1238,18 @@ public sealed class FleetWorkQueueTests
         stage = "build",
         packet = true
     };
+
+    private sealed class DelayGitHubClient(TaskCompletionSource started, TaskCompletionSource release) : IGitHubReadClient
+    {
+        public Task<string?> ResolveCredentialAsync(CancellationToken ct) => Task.FromResult<string?>("token");
+
+        public async Task<string> GetAsync(string url, string? credential, CancellationToken ct)
+        {
+            started.TrySetResult();
+            await release.Task.WaitAsync(ct);
+            if (url.Contains("/pulls/", StringComparison.Ordinal))
+                return """{"number":12,"title":"Open","html_url":"https://github.com/brew/topia/pull/12","state":"open","draft":false,"head":{"ref":"card","sha":"abc"}}""";
+            return """{"total_count":0,"check_runs":[]}""";
+        }
+    }
 }

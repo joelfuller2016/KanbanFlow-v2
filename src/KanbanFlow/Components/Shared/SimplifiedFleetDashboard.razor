@@ -3,6 +3,7 @@
 @inject FleetWorkPreviewStore Previews
 @inject FleetAssignService Assign
 @inject FleetAssignmentStore Assignments
+@inject FleetWorkQueueStore Queue
 @inject IDbContextFactory<AppDbContext> DbFactory
 @inject NavigationManager Navigation
 @inject IServiceProvider Services
@@ -306,6 +307,7 @@
     private IReadOnlyList<FleetTaskLeaseView> leases = [];
     private IReadOnlyList<FleetWorkPreviewView> previews = [];
     private IReadOnlyList<FleetAssignment> assignments = [];
+    private IReadOnlyList<FleetWorkQueueItemView> pipelineItems = [];
     private List<WorkCard> unplacedReserved = [];
     private Dictionary<int, List<LinkBadge>> links = [];
     private readonly CancellationTokenSource lifetime = new();
@@ -319,8 +321,10 @@
             leases = await Leases.ListActiveAsync(lifetime.Token);
             previews = await Previews.ListAsync(lifetime.Token);
             assignments = await Assignments.ListAsync(Project.Id, ct: lifetime.Token);
+            try { pipelineItems = await Queue.ListPipelineAsync(Project.Id, lifetime.Token); }
+            catch (Exception) { pipelineItems = []; }
             await using var db = await DbFactory.CreateDbContextAsync(lifetime.Token);
-            var ids = Tasks.Select(t => t.Id).ToArray();
+            var ids = PipelineTaskIds();
             var stored = await db.ExternalWorkItemLinks.AsNoTracking()
                 .Where(l => ids.Contains(l.TaskId) && l.State == ExternalLinkState.Active)
                 .ToListAsync(lifetime.Token);
@@ -345,7 +349,7 @@
                 if (!string.IsNullOrWhiteSpace(handoff.IssueUrl))
                     AddLink(handoff.TaskId, handoff.IssueUrl);
             }
-            foreach (var task in Tasks)
+            foreach (var task in Tasks.Where(t => ids.Contains(t.Id)))
             {
                 foreach (var attachment in task.Attachments)
                     AddLink(task.Id, attachment.SourceUrl);
@@ -375,57 +379,40 @@
         list.Add(new(url, label, state, null));
     }
 
+    private int[] PipelineTaskIds()
+    {
+        var snapshot = Team?.Snapshot is { } current && current.ProjectId == Project.Id ? current : null;
+        return FleetBoardComposer.GitHubFetchTaskIds(
+            Tasks, pipelineItems, leases, snapshot?.Machines ?? [], Project.Id, DateTime.UtcNow);
+    }
+
     private async Task EnrichLinksAsync()
     {
         var cache = Services.GetService<GitHubReadCache>();
         if (cache is null) return;
-        var snapshots = new Dictionary<string, GitHubReadSnapshot>(StringComparer.OrdinalIgnoreCase);
         foreach (var pair in links.ToArray())
         {
             var updated = new List<LinkBadge>();
             foreach (var badge in pair.Value)
-            {
-                updated.Add(await EnrichBadgeAsync(cache, snapshots, badge));
-            }
+                updated.Add(await EnrichBadgeAsync(cache, badge));
             links[pair.Key] = updated;
         }
     }
 
-    private async Task<LinkBadge> EnrichBadgeAsync(
-        GitHubReadCache cache, Dictionary<string, GitHubReadSnapshot> snapshots, LinkBadge badge)
+    private async Task<LinkBadge> EnrichBadgeAsync(GitHubReadCache cache, LinkBadge badge)
     {
         if (!TryGitHubRepo(badge.Url, out var owner, out var repo)) return badge;
-        var key = owner + "/" + repo;
-        if (!snapshots.TryGetValue(key, out var snapshot))
-        {
-            try { snapshot = await cache.GetSnapshotAsync(owner, repo, lifetime.Token); }
-            catch (Exception) { return badge; }
-            snapshots[key] = snapshot;
-        }
-
         var pull = MirroredDescription.ItemNumberForUrl(badge.Url, "pull");
-        if (pull is not null && int.TryParse(pull, out var number))
+        if (pull is null || !int.TryParse(pull, out var number)) return badge;
+        try
         {
-            var match = snapshot.Pulls.FirstOrDefault(p => p.Number == number);
-            var complete = !snapshot.Cache.Stale && string.IsNullOrEmpty(snapshot.Cache.Error);
-            var state = match is null
-                ? (complete ? "closed" : "unknown")
-                : match.Draft ? "draft" : "open";
-            string? checks = null;
-            if (match?.HeadSha is string sha)
-            {
-                var runs = snapshot.Checks.Where(c => string.Equals(c.Sha, sha, StringComparison.OrdinalIgnoreCase)).ToArray();
-                if (runs.Any(c => c.Conclusion is "failure" or "cancelled" or "timed_out" or "action_required"))
-                    checks = "fail";
-                else if (runs.Length > 0 && runs.All(c => c.Conclusion is "success" or "neutral" or "skipped"))
-                    checks = "pass";
-                else if (runs.Length > 0)
-                    checks = "pending";
-            }
-            return badge with { State = state, Checks = checks };
+            var status = await cache.GetPullAsync(owner, repo, number, lifetime.Token);
+            return badge with { State = status.State, Checks = status.Checks };
         }
-
-        return badge;
+        catch (Exception)
+        {
+            return badge with { State = "unknown" };
+        }
     }
 
     private static bool TryGitHubRepo(string url, out string owner, out string repo)

@@ -36,7 +36,12 @@
             else
             {
                 <span data-testid="fleet-count-working"><strong>@model.WorkingCount</strong> working</span>
-                <span data-testid="fleet-count-needs"><strong>@model.NeedsYouCount</strong> need you</span>
+                <button type="button" class="needs-filter @(needsYouOnly ? "on" : null)"
+                        data-testid="fleet-needs-you-filter"
+                        aria-pressed="@(needsYouOnly ? "true" : "false")"
+                        @onclick="() => needsYouOnly = !needsYouOnly">
+                    <strong>@model.NeedsYouCount</strong> need you
+                </button>
             }
             <span class="avatar" title="Joel" aria-label="Joel">J</span>
         </div>
@@ -66,10 +71,14 @@
     </header>
 
     <div class="queue-banner" data-testid="fleet-queue-banner-top" role="status">
-        Bots only work queued cards. Queue empty → bots wait.
+        Bots only work queued cards
         · @(queueView?.QueuedCount ?? 0) queued
-        · @(queueView?.DispatchedCount ?? 0) dispatched
+        · @(model?.Columns.FirstOrDefault(c => c.Column == FleetBoardColumn.Building)?.TotalCount ?? 0) building
         · @IdleBotCount() idle bot@(IdleBotCount() == 1 ? "" : "s")
+        @if (queueView?.CapEstimateGitHubUnavailable == true)
+        {
+            <span data-testid="fleet-cap-estimate-top"> · Cap estimate: GitHub unavailable</span>
+        }
         @if (!string.IsNullOrWhiteSpace(queueView?.DispatchReasonText))
         {
             <span data-testid="fleet-queue-reason-top">· @queueView.DispatchReasonText</span>
@@ -145,7 +154,6 @@
                     @(memoryShowAll ? "Show fewer" : $"Show all ({notes.Count})")
                 </button>
             }
-            <FleetQueuePanel ProjectId="Project.Id" IdleHint="IdleBotCount()" OnOpenTask="OnOpenTask" OnChanged="ReloadAsync" />
             <h2>Working here</h2>
             <div data-testid="fleet-working-here">
                 @if (model is null)
@@ -174,7 +182,7 @@
             @if (model is null)
             {
                 <div class="columns" data-testid="fleet-board-skeleton">
-                    @foreach (var title in new[] { "Ready", "Building", "Checking", "Needs you", "Done" })
+                    @foreach (var title in new[] { "Queued", "Building", "Review", "QA", "Deploy", "Done" })
                     {
                         <section class="column">
                             <header><span>@title</span><b class="skeleton-line"></b></header>
@@ -190,22 +198,44 @@
                 <div class="columns" data-testid="fleet-board-columns">
                     @foreach (var column in VisibleColumns())
                     {
-                        <section class="column @(column.Column == FleetBoardColumn.NeedsYou ? "needs" : null)"
+                        <section class="column"
                                  data-testid="fleet-column-@ColumnId(column.Column)" @key="column.Column">
                             <header>
                                 <span>@column.Title</span>
                                 <b>@column.TotalCount</b>
                             </header>
+                            @if (column.Tiles.Count == 0 && column.Column is FleetBoardColumn.Qa or FleetBoardColumn.Deploy)
+                            {
+                                <p class="empty" data-testid="fleet-column-hint-@ColumnId(column.Column)">
+                                    @(column.Column == FleetBoardColumn.Qa ? FleetBoardComposer.QaHint : FleetBoardComposer.DeployHint)
+                                </p>
+                            }
                             @foreach (var tile in DisplayedTiles(column).Concat(LeavingIn(column.Column)))
                             {
-                                <div class="tile-wrap" @key="tile.Key">
-                                    <button type="button"
-                                            class="tile @(leaving.Contains(tile.Key) ? "leaving" : null) @(tile.Column == FleetBoardColumn.Building ? "building" : null) @(tile.Chips is { Count: > 1 } || tile.CanLink ? "tall" : null)"
+                                <div class="tile-wrap" @key="tile.Key"
+                                     draggable="@(tile.Column == FleetBoardColumn.Queued && tile.TaskId is not null ? "true" : "false")"
+                                     @ondragstart="() => dragQueueTaskId = tile.TaskId"
+                                     @ondragover:preventDefault="true"
+                                     @ondrop="() => DropQueued(tile.TaskId)">
+                                    <div role="button" tabindex="0"
+                                            class="tile @(leaving.Contains(tile.Key) ? "leaving" : null) @(tile.Column == FleetBoardColumn.Building ? "building" : null) @(tile.NeedsYou ? "needs-flag" : null) @(tile.Chips is { Count: > 1 } || tile.CanLink ? "tall" : null) @(FocusCardId is int focus && tile.TaskId == focus ? "fleet-focus" : null)"
                                             data-flip-id="@tile.Key"
                                             data-testid="@(tile.TaskId is int tileId ? $"fleet-tile-{tileId}" : $"fleet-tile-{tile.Key}")"
-                                            @onclick="() => OpenTile(tile)">
+                                            @onclick="() => OpenTile(tile)"
+                                            @onkeydown="e => OpenTileOnKey(e, tile)">
+                                        @if (tile.NeedsYou)
+                                        {
+                                            <span class="needs-flag-mark" data-testid="fleet-tile-needs-@tile.Key" title="@(tile.NeedsYouReason ?? "Needs you")">Needs you</span>
+                                        }
                                         <span class="title">
-                                            <span class="id">@(tile.TaskId is int shownId ? $"#{shownId}" : tile.CanLink ? "PR" : "Bot")</span>
+                                            @if (tile.TaskId is int shownId)
+                                            {
+                                                <a class="id" href="@CardHref(shownId)" data-testid="fleet-card-link-@shownId" @onclick:stopPropagation="true">#@shownId</a>
+                                            }
+                                            else
+                                            {
+                                                <span class="id">@(tile.CanLink ? "PR" : "Bot")</span>
+                                            }
                                             <span class="name">@tile.Title</span>
                                         </span>
                                         <span class="status">@tile.StatusLine</span>
@@ -214,7 +244,7 @@
                                             {
                                                 <span class="dot building" aria-hidden="true"></span>
                                             }
-                                            else if (tile.Quiet || tile.Column == FleetBoardColumn.NeedsYou)
+                                            else if (tile.Quiet || tile.NeedsYou)
                                             {
                                                 <span class="dot fail" aria-hidden="true"></span>
                                             }
@@ -237,7 +267,7 @@
                                                 <span class="pr">@pull.Label <span class="dot @(pull.State == "unknown" ? "pending" : pull.Checks ?? "pending")"></span></span>
                                             }
                                         </span>
-                                    </button>
+                                    </div>
                                     @if (TilePreviews(tile) is { Count: > 0 } shownPreviews && (tile.CanLink || shownPreviews.Count > 1))
                                     {
                                         var previewIndex = PreviewIndex(tile.Key, shownPreviews.Count);
@@ -272,7 +302,18 @@
                                     {
                                         <FleetHandoffPacketView TaskId="packetTaskId" Compact="true" />
                                     }
-                                    @if (tile.CanReassign && tile.TaskId is int taskId && !leaving.Contains(tile.Key))
+                                    @if (tile.QueueQueued && tile.TaskId is int queuedId && !leaving.Contains(tile.Key))
+                                    {
+                                        <div class="quick queue-actions">
+                                            @if (tile.Column == FleetBoardColumn.Queued)
+                                            {
+                                                <button type="button" data-testid="fleet-queue-up-@queuedId" @onclick="() => MoveQueued(queuedId, -1)" @onclick:stopPropagation="true">Up</button>
+                                                <button type="button" data-testid="fleet-queue-down-@queuedId" @onclick="() => MoveQueued(queuedId, 1)" @onclick:stopPropagation="true">Down</button>
+                                            }
+                                            <button type="button" data-testid="fleet-queue-remove-@queuedId" @onclick="() => RemoveQueued(queuedId)" @onclick:stopPropagation="true">Remove</button>
+                                        </div>
+                                    }
+                                    else if (tile.CanReassign && tile.TaskId is int taskId && !leaving.Contains(tile.Key))
                                     {
                                         <div class="quick">
                                             <button type="button" data-testid="fleet-reassign-@taskId" @onclick="() => OpenAssign(taskId, reassign: true)" @onclick:stopPropagation="true">Reassign</button>
@@ -295,13 +336,14 @@
             }
             else if (model is not null)
             {
-                <div class="org" data-testid="fleet-org-chart">
+                <div class="org-panel">
                     <div class="org-zoom" data-testid="fleet-org-zoom">
                         <button type="button" data-testid="fleet-org-zoom-out" aria-label="Zoom out" @onclick="() => NudgeOrgZoomAsync(-0.1)">−</button>
                         <button type="button" data-testid="fleet-org-fit" @onclick="FitOrgWidthAsync">Fit width</button>
                         <button type="button" data-testid="fleet-org-zoom-in" aria-label="Zoom in" @onclick="() => NudgeOrgZoomAsync(0.1)">+</button>
                         <span data-testid="fleet-org-zoom-label">@OrgZoomLabel</span>
                     </div>
+                <div class="org" data-testid="fleet-org-chart">
                     <div class="owner" data-testid="fleet-org-owner">@model.Org.OwnerName</div>
                     <div class="connector" aria-hidden="true"></div>
                     <div class="org-scale">
@@ -380,6 +422,7 @@
                     </div>
                     </div>
                 </div>
+                </div>
             }
 
             <footer class="strip" data-testid="fleet-live-strip">
@@ -434,8 +477,8 @@
                 {
                     <label>Card
                         <select data-testid="fleet-assign-picker" @bind="pickedTaskId">
-                            <option value="0">Choose a Ready card</option>
-                            @foreach (var tile in model?.Columns.FirstOrDefault(c => c.Column == FleetBoardColumn.Ready)?.Tiles ?? [])
+                            <option value="0">Choose a queued card</option>
+                            @foreach (var tile in model?.Columns.FirstOrDefault(c => c.Column == FleetBoardColumn.Queued)?.Tiles ?? [])
                             {
                                 <option value="@tile.TaskId">#@tile.TaskId · @tile.Title</option>
                             }
@@ -470,6 +513,7 @@
     [Parameter] public EventCallback OnBoard { get; set; }
     [Parameter] public EventCallback OnTeam { get; set; }
     [Parameter] public EventCallback OnRefresh { get; set; }
+    [Parameter] public int? FocusCardId { get; set; }
     [CascadingParameter] public TeamMapState? Team { get; set; }
 
     private ElementReference boardRoot;
@@ -492,6 +536,7 @@
     private IReadOnlyList<FleetAssignment> assignments = [];
     private IReadOnlyList<FleetMemoryNoteView> memory = [];
     private FleetWorkQueueView? queueView;
+    private IReadOnlyList<FleetWorkQueueItemView> pipelineItems = [];
     private Dictionary<int, List<FleetBoardLink>> links = [];
     private readonly Dictionary<string, string> shownImages = [];
     private readonly HashSet<FleetBoardColumn> expandedColumns = [];
@@ -506,11 +551,25 @@
     private double? orgZoom;
     private double orgFitScale = 1;
     private bool orgFitPending;
+    private bool needsYouOnly;
+    private int? dragQueueTaskId;
+    private int? focusedCard;
+    private int reloadGeneration;
+    private int enrichedGeneration;
+    private bool enrichingLinks;
 
-    protected override async Task OnParametersSetAsync() => await ReloadAsync();
+    protected override async Task OnParametersSetAsync()
+    {
+        await ReloadAsync();
+        // First paint uses local queue data. Pull status fills in afterwards so a
+        // slow GitHub read cannot hold the Goal line on Loading.
+        _ = InvokeAsync(EnrichLinksAfterPaintAsync);
+    }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        if (reloadGeneration != enrichedGeneration && !enrichingLinks)
+            await EnrichLinksAfterPaintAsync();
         try
         {
             module ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/fleet-board.js");
@@ -526,6 +585,13 @@
                 orgFitPending = false;
             }
             await SwapLoadedImagesAsync();
+            if (FocusCardId is int cardId && focusedCard != cardId)
+            {
+                ExpandColumnForFocusedCard();
+                var focused = await module.InvokeAsync<bool>("focusCard", boardRoot, cardId);
+                if (focused)
+                    focusedCard = cardId;
+            }
         }
         catch (JSException) { }
         catch (InvalidOperationException) { }
@@ -541,18 +607,15 @@
             assignments = await Assignments.ListAsync(Project.Id, ct: lifetime.Token);
             try { queueView = await Queue.GetAsync(Project.Id, lifetime.Token); }
             catch (Exception) { queueView = null; }
+            IReadOnlyList<FleetWorkQueueItemView> pipeline = queueView?.Items ?? [];
+            try { pipeline = await Queue.ListPipelineAsync(Project.Id, lifetime.Token); }
+            catch (Exception) { }
+            pipelineItems = pipeline;
             try { memory = await Memory.ListAsync(Project.Id, ct: lifetime.Token); }
             catch (Exception) { memory = []; }
             await LoadLinksAsync();
-            var snapshot = Team?.Snapshot is { } current && current.ProjectId == Project.Id ? current : null;
-            if (snapshot is null)
-                return;
-            var next = FleetBoardComposer.Build(new(
-                Project, Tasks, snapshot.Machines, leases, previews,
-                links.ToDictionary(p => p.Key, p => (IReadOnlyList<FleetBoardLink>)p.Value),
-                memory, Readiness, DateTime.UtcNow));
-            TrackLeaving(next);
-            model = next;
+            BuildModel();
+            reloadGeneration++;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -591,17 +654,26 @@
     private async Task LoadLinksAsync()
     {
         await using var db = await DbFactory.CreateDbContextAsync(lifetime.Token);
-        var ids = Tasks.Select(t => t.Id).ToArray();
-        var stored = await db.ExternalWorkItemLinks.AsNoTracking()
-            .Where(l => ids.Contains(l.TaskId) && l.State == ExternalLinkState.Active)
-            .ToListAsync(lifetime.Token);
-        var attachments = await db.TaskAttachments.AsNoTracking()
-            .Where(a => ids.Contains(a.TaskItemId) && a.SourceUrl != "")
-            .ToListAsync(lifetime.Token);
+        var ids = PipelineTaskIds();
+        links = [];
+        if (ids.Length == 0)
+            return;
+        var idSet = ids.ToHashSet();
+        // Load this project's links, then keep pipeline cards. The live board used to
+        // pass every project task id into Contains(), then wait on a full GitHub snapshot.
+        var stored = (await db.ExternalWorkItemLinks.AsNoTracking()
+            .Where(l => l.Task.Feature.ProjectId == Project.Id && l.State == ExternalLinkState.Active)
+            .ToListAsync(lifetime.Token))
+            .Where(l => idSet.Contains(l.TaskId))
+            .ToList();
+        var attachments = (await db.TaskAttachments.AsNoTracking()
+            .Where(a => a.TaskItem.Feature.ProjectId == Project.Id && a.SourceUrl != "")
+            .ToListAsync(lifetime.Token))
+            .Where(a => idSet.Contains(a.TaskItemId))
+            .ToList();
         var handoffs = await db.FleetTaskHandoffs.AsNoTracking()
             .Where(h => ids.Contains(h.TaskId))
             .ToListAsync(lifetime.Token);
-        links = [];
         foreach (var link in stored)
         {
             if (!string.IsNullOrWhiteSpace(link.Url))
@@ -614,7 +686,7 @@
             if (!string.IsNullOrWhiteSpace(handoff.PrUrl)) AddLink(handoff.TaskId, handoff.PrUrl);
             if (!string.IsNullOrWhiteSpace(handoff.IssueUrl)) AddLink(handoff.TaskId, handoff.IssueUrl);
         }
-        foreach (var task in Tasks)
+        foreach (var task in Tasks.Where(t => ids.Contains(t.Id)))
         {
             foreach (var attachment in task.Attachments)
                 AddLink(task.Id, attachment.SourceUrl);
@@ -623,7 +695,51 @@
             foreach (var pull in MirroredDescription.PullRequestUrls(task.Description))
                 AddLink(task.Id, pull);
         }
-        await EnrichLinksAsync();
+    }
+
+    private void BuildModel()
+    {
+        var snapshot = Team?.Snapshot is { } current && current.ProjectId == Project.Id ? current : null;
+        var next = FleetBoardComposer.Build(new(
+            Project, Tasks, snapshot?.Machines ?? [], leases, previews,
+            links.ToDictionary(p => p.Key, p => (IReadOnlyList<FleetBoardLink>)p.Value),
+            memory, Readiness, DateTime.UtcNow,
+            Dispatches: pipelineItems));
+        TrackLeaving(next);
+        model = next;
+        ExpandColumnForFocusedCard();
+    }
+
+    private async Task EnrichLinksAfterPaintAsync()
+    {
+        if (enrichingLinks || reloadGeneration == enrichedGeneration)
+            return;
+        enrichingLinks = true;
+        var generation = reloadGeneration;
+        try
+        {
+            await EnrichLinksAsync();
+            if (generation != reloadGeneration) return;
+            BuildModel();
+            enrichedGeneration = generation;
+            await InvokeAsync(StateHasChanged);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            error = ex.Message;
+            enrichedGeneration = generation;
+        }
+        finally
+        {
+            enrichingLinks = false;
+        }
+    }
+
+    private int[] PipelineTaskIds()
+    {
+        var snapshot = Team?.Snapshot is { } current && current.ProjectId == Project.Id ? current : null;
+        return FleetBoardComposer.GitHubFetchTaskIds(
+            Tasks, pipelineItems, leases, snapshot?.Machines ?? [], Project.Id, DateTime.UtcNow);
     }
 
     private void AddLink(int taskId, string? url)
@@ -648,14 +764,52 @@
             MarkPullsUnknown("GitHub read cache is not registered.");
             return;
         }
-        var snapshots = new Dictionary<string, GitHubReadSnapshot>(StringComparer.OrdinalIgnoreCase);
+        var pulls = new Dictionary<string, HashSet<int>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var badge in links.Values.SelectMany(v => v))
+        {
+            if (!TryGitHubRepo(badge.Url, out var owner, out var repo)) continue;
+            var pull = MirroredDescription.ItemNumberForUrl(badge.Url, "pull");
+            if (pull is null || !int.TryParse(pull, out var number)) continue;
+            var key = owner + "/" + repo;
+            if (!pulls.TryGetValue(key, out var numbers))
+                pulls[key] = numbers = [];
+            numbers.Add(number);
+        }
+
+        var statuses = new Dictionary<string, IReadOnlyDictionary<int, GitHubPullStatus>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var pair in pulls)
+        {
+            var parts = pair.Key.Split('/');
+            try
+            {
+                statuses[pair.Key] = await cache.GetPullStatusesAsync(parts[0], parts[1], pair.Value, lifetime.Token);
+            }
+            catch (Exception ex)
+            {
+                NoteGitHubReason(FleetBoardGitHubStatus.Reason(parts[0], parts[1], ex));
+            }
+        }
+
         foreach (var pair in links.ToArray())
         {
             var updated = new List<FleetBoardLink>();
             foreach (var badge in pair.Value)
-                updated.Add(await EnrichBadgeAsync(cache, snapshots, badge));
+                updated.Add(ApplyPullStatus(badge, statuses));
             links[pair.Key] = updated;
         }
+    }
+
+    private FleetBoardLink ApplyPullStatus(
+        FleetBoardLink badge, Dictionary<string, IReadOnlyDictionary<int, GitHubPullStatus>> statuses)
+    {
+        if (!TryGitHubRepo(badge.Url, out var owner, out var repo)) return badge;
+        var pull = MirroredDescription.ItemNumberForUrl(badge.Url, "pull");
+        if (pull is null || !int.TryParse(pull, out var number)) return badge;
+        if (statuses.TryGetValue(owner + "/" + repo, out var repoStatuses)
+            && repoStatuses.TryGetValue(number, out var status))
+            return badge with { State = status.State, Checks = status.Checks };
+        NoteGitHubReason($"{owner}/{repo}: GitHub pull status is unavailable.");
+        return FleetBoardGitHubStatus.MarkUnknown(badge);
     }
 
     private void MarkPullsUnknown(string reason)
@@ -670,46 +824,6 @@
     }
 
     private void NoteGitHubReason(string reason) => githubStatusReason ??= reason;
-
-    private async Task<FleetBoardLink> EnrichBadgeAsync(
-        GitHubReadCache cache, Dictionary<string, GitHubReadSnapshot> snapshots, FleetBoardLink badge)
-    {
-        if (!TryGitHubRepo(badge.Url, out var owner, out var repo)) return badge;
-        var key = owner + "/" + repo;
-        if (!snapshots.TryGetValue(key, out var snapshot))
-        {
-            try { snapshot = await cache.GetSnapshotAsync(owner, repo, lifetime.Token); }
-            catch (Exception ex)
-            {
-                NoteGitHubReason(FleetBoardGitHubStatus.Reason(owner, repo, ex));
-                return FleetBoardGitHubStatus.IsPull(badge) ? FleetBoardGitHubStatus.MarkUnknown(badge) : badge;
-            }
-            snapshots[key] = snapshot;
-        }
-
-        var pull = MirroredDescription.ItemNumberForUrl(badge.Url, "pull");
-        if (pull is not null && int.TryParse(pull, out var number))
-        {
-            var match = snapshot.Pulls.FirstOrDefault(p => p.Number == number);
-            var complete = !snapshot.Cache.Stale && string.IsNullOrEmpty(snapshot.Cache.Error);
-            if (!complete)
-                NoteGitHubReason(FleetBoardGitHubStatus.SnapshotReason(snapshot) ?? $"{owner}/{repo}: GitHub snapshot is unavailable.");
-            var state = match is null ? (complete ? "closed" : "unknown") : match.Draft ? "draft" : "open";
-            string? checks = null;
-            if (match?.HeadSha is string sha)
-            {
-                var runs = snapshot.Checks.Where(c => string.Equals(c.Sha, sha, StringComparison.OrdinalIgnoreCase)).ToArray();
-                if (runs.Any(c => c.Conclusion is "failure" or "cancelled" or "timed_out" or "action_required"))
-                    checks = "fail";
-                else if (runs.Length > 0 && runs.All(c => c.Conclusion is "success" or "neutral" or "skipped"))
-                    checks = "pass";
-                else if (runs.Length > 0)
-                    checks = "pending";
-            }
-            return badge with { State = state, Checks = checks };
-        }
-        return badge;
-    }
 
     private static bool TryGitHubRepo(string url, out string owner, out string repo)
     {
@@ -728,9 +842,18 @@
     private IEnumerable<FleetBoardColumnView> VisibleColumns()
     {
         if (model is null) return [];
-        if (string.IsNullOrWhiteSpace(search)) return model.Columns;
+        IEnumerable<FleetBoardColumnView> columns = model.Columns;
+        if (needsYouOnly)
+        {
+            columns = columns.Select(c =>
+            {
+                var tiles = c.Tiles.Where(t => t.NeedsYou).ToArray();
+                return c with { Tiles = tiles, HiddenCount = 0, TotalCount = tiles.Length };
+            });
+        }
+        if (string.IsNullOrWhiteSpace(search)) return columns;
         var q = search.Trim();
-        return model.Columns.Select(c =>
+        return columns.Select(c =>
         {
             var tiles = c.Tiles.Where(t => Matches(t, q)).ToArray();
             return c with { Tiles = tiles, HiddenCount = 0 };
@@ -750,12 +873,26 @@
 
     private void ExpandColumn(FleetBoardColumn column) => expandedColumns.Add(column);
 
+    private void ExpandColumnForFocusedCard()
+    {
+        if (FocusCardId is not int cardId || model is null)
+            return;
+        foreach (var column in model.Columns)
+        {
+            if (column.Tiles.Any(tile => tile.TaskId == cardId))
+            {
+                expandedColumns.Add(column.Column);
+                return;
+            }
+        }
+    }
+
     private void ShowStaleReservations()
     {
         moreOpen = false;
         orgView = false;
         orgFitPending = false;
-        expandedColumns.Add(FleetBoardColumn.Ready);
+        expandedColumns.Add(FleetBoardColumn.Queued);
     }
 
     private void ToggleIdle(string pcKey)
@@ -784,8 +921,63 @@
             await OnOpenTask.InvokeAsync(id);
     }
 
-    private int IdleBotCount() =>
-        model?.Org.Computers.SelectMany(pc => pc.Bots).Count(bot => !bot.Active) ?? 0;
+    private async Task OpenTileOnKey(KeyboardEventArgs e, FleetBoardTile tile)
+    {
+        if (e.Key is "Enter" or " ")
+            await OpenTile(tile);
+    }
+
+    private string CardHref(int taskId) => $"/project/{Project.Id}?view=fleet&task={taskId}";
+
+    private int IdleBotCount() => model?.IdleCount ?? 0;
+
+    private async Task MoveQueued(int taskId, int delta)
+    {
+        var queued = (model?.Columns.FirstOrDefault(c => c.Column == FleetBoardColumn.Queued)?.Tiles ?? [])
+            .Where(t => t.TaskId is int)
+            .Select(t => t.TaskId!.Value)
+            .ToList();
+        var index = queued.IndexOf(taskId);
+        var next = index + delta;
+        if (index < 0 || next < 0 || next >= queued.Count) return;
+        (queued[index], queued[next]) = (queued[next], queued[index]);
+        await SaveQueuedOrder(queued);
+    }
+
+    private async Task DropQueued(int? taskId)
+    {
+        if (dragQueueTaskId is not int from || taskId is not int to || from == to) return;
+        var queued = (model?.Columns.FirstOrDefault(c => c.Column == FleetBoardColumn.Queued)?.Tiles ?? [])
+            .Where(t => t.TaskId is int)
+            .Select(t => t.TaskId!.Value)
+            .ToList();
+        queued.Remove(from);
+        var index = queued.IndexOf(to);
+        if (index < 0) queued.Add(from);
+        else queued.Insert(index, from);
+        dragQueueTaskId = null;
+        await SaveQueuedOrder(queued);
+    }
+
+    private async Task SaveQueuedOrder(List<int> queued)
+    {
+        try
+        {
+            await Queue.ReorderAsync(Project.Id, queued, "Fleet UI");
+            await ReloadAsync();
+        }
+        catch (Exception ex) { error = ex.Message; }
+    }
+
+    private async Task RemoveQueued(int taskId)
+    {
+        try
+        {
+            await Queue.RemoveAsync(Project.Id, taskId, "Fleet UI");
+            await ReloadAsync();
+        }
+        catch (Exception ex) { error = ex.Message; }
+    }
 
     private void ToggleOrg()
     {
@@ -961,7 +1153,8 @@
         {
             builder.OpenElement(5, "pre");
             builder.AddAttribute(6, "hidden", !string.IsNullOrWhiteSpace(src));
-            builder.AddMarkupContent(7, PreviewHtml(preview.TerminalTail));
+            var seq = 7;
+            AddPreviewText(builder, ref seq, preview.TerminalTail);
             builder.CloseElement();
             return;
         }
@@ -969,13 +1162,15 @@
         {
             builder.OpenElement(8, "pre");
             builder.AddAttribute(9, "hidden", !string.IsNullOrWhiteSpace(src));
-            builder.AddMarkupContent(10, PreviewHtml(preview.DiffSummary));
+            var seq = 10;
+            AddPreviewText(builder, ref seq, preview.DiffSummary);
             builder.CloseElement();
             return;
         }
         builder.OpenElement(11, "pre");
         builder.AddAttribute(12, "hidden", !string.IsNullOrWhiteSpace(src));
-        builder.AddMarkupContent(13, PreviewHtml(fallback));
+        var fallbackSeq = 13;
+        AddPreviewText(builder, ref fallbackSeq, fallback);
         builder.CloseElement();
     };
 
@@ -1009,20 +1204,23 @@
         if (changed) StateHasChanged();
     }
 
-    private static string PreviewHtml(string? text)
+    private static void AddPreviewText(Microsoft.AspNetCore.Components.Rendering.RenderTreeBuilder builder, ref int seq, string? text)
     {
         var repaired = FleetText.Repair(text) ?? "";
         if (repaired.Length > 180) repaired = repaired[..180];
-        var html = new StringBuilder();
         var token = new StringBuilder();
+        var n = seq;
         void Flush()
         {
             if (token.Length == 0) return;
-            var encoded = System.Net.WebUtility.HtmlEncode(token.ToString());
             if (token.Length >= 18)
-                html.Append("<span class=\"long-token\">").Append(encoded).Append("</span>");
-            else
-                html.Append(encoded);
+            {
+                builder.OpenElement(n++, "span");
+                builder.AddAttribute(n++, "class", "long-token");
+                builder.AddContent(n++, token.ToString());
+                builder.CloseElement();
+            }
+            else builder.AddContent(n++, token.ToString());
             token.Clear();
         }
 
@@ -1031,21 +1229,22 @@
             if (char.IsWhiteSpace(ch))
             {
                 Flush();
-                html.Append(ch);
+                builder.AddContent(n++, ch.ToString());
             }
             else token.Append(ch);
         }
 
         Flush();
-        return html.ToString();
+        seq = n;
     }
 
     private static string ColumnId(FleetBoardColumn column) => column switch
     {
-        FleetBoardColumn.Ready => "ready",
+        FleetBoardColumn.Queued => "queued",
         FleetBoardColumn.Building => "building",
-        FleetBoardColumn.Checking => "checking",
-        FleetBoardColumn.NeedsYou => "needs-you",
+        FleetBoardColumn.Review => "review",
+        FleetBoardColumn.Qa => "qa",
+        FleetBoardColumn.Deploy => "deploy",
         FleetBoardColumn.Done => "done",
         _ => column.ToString().ToLowerInvariant()
     };

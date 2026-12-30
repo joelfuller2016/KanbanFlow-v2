@@ -1,5 +1,6 @@
 @implements IDisposable
 @using Microsoft.Extensions.DependencyInjection
+@using Microsoft.Extensions.Logging
 @inject IServiceProvider Services
 
 <CascadingValue Value="state">
@@ -57,9 +58,18 @@
                 if (poll++ % 2 == 0) await stations.RefreshAsync();
                 if (disposed || ct.IsCancellationRequested || source != polling) return;
                 var composer = Services.GetService<FleetLiveComposer>();
-                var current = composer is null
-                    ? await TeamMapFeed.ReadAsync(projectId, ct)
-                    : await composer.ComposeAsync(projectId, ct);
+                TeamSnapshot current;
+                if (composer is null)
+                {
+                    current = await TeamMapFeed.ReadAsync(projectId, ct);
+                    if (!current.BoardOk || current.PlanIssue == "GSD read failed")
+                    {
+                        var log = Services.GetService<ILoggerFactory>()?.CreateLogger("KanbanFlow.TeamMap");
+                        log?.LogWarning("GSD board read failed for project {ProjectId}: GET http://127.0.0.1:8787/api/gsd?project={ProjectId} ({Reason}).",
+                            projectId, projectId, current.PlanIssue ?? "no usable JSON");
+                    }
+                }
+                else current = await composer.ComposeAsync(projectId, ct);
                 if (disposed || ct.IsCancellationRequested || source != polling) return;
                 var previous = state?.Snapshot;
                 state = TeamMapState.Next(previous, current);
