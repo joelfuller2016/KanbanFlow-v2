@@ -197,6 +197,36 @@
     overflow: hidden; white-space: nowrap;
 }
 .tile.building .meta { padding-right: 10px; }
+.tile.tall {
+    height: auto;
+    min-height: 72px;
+    max-height: none;
+}
+.chips { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.tile-preview { margin: 4px 0 0; }
+.tile-preview .preview { height: 64px; }
+.preview-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin: 0 0 4px; }
+.preview-tabs button {
+    border: 1px solid var(--line);
+    background: var(--raised);
+    border-radius: 999px;
+    min-height: 22px;
+    padding: 0 8px;
+    font-size: 11px;
+    cursor: pointer;
+}
+.preview-tabs button[aria-selected="true"] { border-color: var(--accent); color: var(--accent); }
+.link-card {
+    display: inline-block;
+    margin: 2px 2px 0;
+    border: 0;
+    background: transparent;
+    color: var(--accent);
+    font-size: 11px;
+    padding: 0;
+    min-height: 0;
+    cursor: pointer;
+}
 .setup-hint {
     display: inline-block;
     margin: 2px 2px 0;
@@ -306,8 +336,9 @@
 .live-scroll { display: flex; align-items: stretch; gap: 6px; min-width: 0; }
 .live-row {
     display: flex; flex-wrap: wrap; gap: 10px;
-    overflow-x: auto; padding-bottom: 6px;
+    overflow: auto; padding-bottom: 6px;
     min-width: 0; flex: 1 1 auto;
+    max-height: 280px;
 }
 .strip-arrow {
     flex: 0 0 auto;

@@ -292,8 +292,14 @@ public sealed class FleetBoardComposerTests
         Assert.Null(laneA.TaskId);
         Assert.Equal(1816, laneB.TaskId);
         Assert.DoesNotContain("secret tail", laneA.Preview.FallbackText);
-        Assert.Equal("secret tail", laneB.Preview.FallbackText);
-        Assert.Single(dell.Bots, b => b.TaskId == 1816);
+        Assert.DoesNotContain("secret tail", laneB.Preview.FallbackText);
+        var other = Assert.Single(dell.Bots, b => b.LaneId == "other-lane");
+        Assert.Equal(1816, other.TaskId);
+        Assert.Equal("secret tail", other.Preview.FallbackText);
+        Assert.Equal(2, dell.Bots.Count(b => b.TaskId == 1816));
+        var shared = Assert.Single(model.Columns.SelectMany(c => c.Tiles), t => t.TaskId == 1816);
+        Assert.Equal(2, shared.Chips?.Count);
+        Assert.Equal(2, shared.Previews?.Count);
     }
 
     [Fact]
@@ -321,7 +327,7 @@ public sealed class FleetBoardComposerTests
         });
         var heartbeat = Assert.Single(dell.Bots, b => b.TaskId == 1816);
         Assert.Equal("heartbeat", heartbeat.LaneId);
-        Assert.Equal("secret tail", heartbeat.Preview.FallbackText);
+        Assert.DoesNotContain("secret tail", heartbeat.Preview.FallbackText);
     }
 
     private static FleetBoardColumn ColumnOf(FleetBoardModel model, int taskId) =>

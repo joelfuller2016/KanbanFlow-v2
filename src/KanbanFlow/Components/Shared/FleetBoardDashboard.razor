@@ -173,12 +173,12 @@
                             {
                                 <div class="tile-wrap" @key="tile.Key">
                                     <button type="button"
-                                            class="tile @(leaving.Contains(tile.Key) ? "leaving" : null) @(tile.Column == FleetBoardColumn.Building ? "building" : null)"
+                                            class="tile @(leaving.Contains(tile.Key) ? "leaving" : null) @(tile.Column == FleetBoardColumn.Building ? "building" : null) @(tile.Chips is { Count: > 1 } || tile.CanLink ? "tall" : null)"
                                             data-flip-id="@tile.Key"
                                             data-testid="@(tile.TaskId is int tileId ? $"fleet-tile-{tileId}" : $"fleet-tile-{tile.Key}")"
                                             @onclick="() => OpenTile(tile)">
                                         <span class="title">
-                                            <span class="id">@(tile.TaskId is int shownId ? $"#{shownId}" : "Bot")</span>
+                                            <span class="id">@(tile.TaskId is int shownId ? $"#{shownId}" : tile.CanLink ? "PR" : "Bot")</span>
                                             <span class="name">@tile.Title</span>
                                         </span>
                                         <span class="status">@tile.StatusLine</span>
@@ -191,7 +191,19 @@
                                             {
                                                 <span class="dot fail" aria-hidden="true"></span>
                                             }
-                                            <span class="chip"><span class="engine @tile.EngineColor"></span>@tile.ChipLabel</span>
+                                            @if (tile.Chips is { Count: > 1 } chips)
+                                            {
+                                                <span class="chips">
+                                                    @foreach (var chip in chips)
+                                                    {
+                                                        <span class="chip"><span class="engine @chip.EngineColor"></span>@chip.Label</span>
+                                                    }
+                                                </span>
+                                            }
+                                            else
+                                            {
+                                                <span class="chip"><span class="engine @tile.EngineColor"></span>@tile.ChipLabel</span>
+                                            }
                                             <span class="age">@Elapsed(tile.StartedAt)</span>
                                             @if (tile.PullRequest is { } pull)
                                             {
@@ -199,7 +211,32 @@
                                             }
                                         </span>
                                     </button>
-                                    @if (tile.TaskId is null)
+                                    @if (TilePreviews(tile) is { Count: > 0 } shownPreviews && (tile.CanLink || shownPreviews.Count > 1))
+                                    {
+                                        var previewIndex = PreviewIndex(tile.Key, shownPreviews.Count);
+                                        <div class="tile-preview" data-testid="fleet-tile-preview-@tile.Key">
+                                            @if (shownPreviews.Count > 1)
+                                            {
+                                                <div class="preview-tabs" role="tablist">
+                                                    @for (var i = 0; i < shownPreviews.Count; i++)
+                                                    {
+                                                        var tab = i;
+                                                        var label = tile.Chips is { Count: > 0 } named && tab < named.Count ? named[tab].Label : $"Preview {tab + 1}";
+                                                        <button type="button" role="tab" aria-selected="@(tab == previewIndex ? "true" : "false")"
+                                                                data-testid="fleet-preview-tab-@tile.Key-@tab"
+                                                                @onclick="() => ShowPreview(tile.Key, tab)" @onclick:stopPropagation="true">@label</button>
+                                                    }
+                                                </div>
+                                            }
+                                            <div class="preview">@PreviewMarkup(shownPreviews[previewIndex], tile.Key + "-preview-" + previewIndex)</div>
+                                        </div>
+                                    }
+                                    @if (tile.CanLink)
+                                    {
+                                        <button type="button" class="link-card" data-testid="fleet-link-card-@tile.Key"
+                                                @onclick="() => OpenLink(tile)" @onclick:stopPropagation="true">Link to card</button>
+                                    }
+                                    else if (tile.TaskId is null)
                                     {
                                         <a class="setup-hint" data-testid="fleet-unknown-setup-@tile.Key"
                                            href="@SetupHref()">Runner isn't reporting its card. See setup</a>
@@ -256,9 +293,7 @@
                                     <div class="bots">
                                         @foreach (var bot in active.Concat(showIdle ? idle : []))
                                         {
-                                            var work = bot.TaskId is int id
-                                                ? model.Columns.SelectMany(c => c.Tiles).FirstOrDefault(t => t.TaskId == id)
-                                                : null;
+                                            var work = FleetBoardComposer.TileForBot(model.Columns.SelectMany(c => c.Tiles), bot);
                                             <div @key="bot.Key">
                                                 <article class="bot @(bot.Active ? null : "idle")" data-flip-id="@bot.Key" data-testid="fleet-org-bot-@bot.Key" data-active="@(bot.Active ? "true" : "false")">
                                                     <div class="meta">
@@ -271,8 +306,8 @@
                                                 <div class="connector" aria-hidden="true"></div>
                                                 @if (work != null)
                                                 {
-                                                    <button type="button" class="work" data-flip-id="@work.Key" data-testid="fleet-org-work-@work.TaskId" @onclick="() => OpenTile(work)">
-                                                        <span class="id">#@work.TaskId</span> @work.Title
+                                                    <button type="button" class="work" data-flip-id="@(bot.Key)-work" data-testid="fleet-org-work-@(work.TaskId?.ToString() ?? work.Key)-@bot.Key" @onclick="() => OpenTile(work)">
+                                                        <span class="id">@(work.TaskId is int workId ? $"#{workId}" : "PR")</span> @work.Title
                                                         <span class="status">@work.StatusLine</span>
                                                     </button>
                                                 }
@@ -343,7 +378,11 @@
     {
         <div class="dialog" role="dialog" aria-modal="true" aria-label="Assign work" data-testid="fleet-assign-dialog">
             <div class="panel">
-                <h2>Assign work</h2>
+                <h2>@(linkTile is null ? "Assign work" : "Link to card")</h2>
+                @if (linkTile is { } linking)
+                {
+                    <p data-testid="fleet-link-lane">@linking.MachineName · @linking.LaneId · @linking.Title</p>
+                }
                 @if (assignTaskId is int selected)
                 {
                     var task = Tasks.FirstOrDefault(t => t.Id == selected);
@@ -400,6 +439,8 @@
     private int? assignTaskId;
     private int pickedTaskId;
     private string assignEngine = "codex";
+    private FleetBoardTile? linkTile;
+    private readonly Dictionary<string, int> previewTabs = new(StringComparer.Ordinal);
     private string search = "";
     private string? error;
     private string? githubStatusReason;
@@ -598,7 +639,7 @@
         {
             var match = snapshot.Pulls.FirstOrDefault(p => p.Number == number);
             var complete = !snapshot.Cache.Stale && string.IsNullOrEmpty(snapshot.Cache.Error);
-            if (!complete && match is null)
+            if (!complete)
                 NoteGitHubReason(FleetBoardGitHubStatus.SnapshotReason(snapshot) ?? $"{owner}/{repo}: GitHub snapshot is unavailable.");
             var state = match is null ? (complete ? "closed" : "unknown") : match.Draft ? "draft" : "open";
             string? checks = null;
@@ -704,6 +745,18 @@
         assignTaskId = taskId;
         pickedTaskId = taskId ?? 0;
         assignIsReassign = reassign;
+        linkTile = null;
+        assignOpen = true;
+        error = null;
+    }
+
+    private void OpenLink(FleetBoardTile tile)
+    {
+        assignTaskId = null;
+        pickedTaskId = 0;
+        assignIsReassign = false;
+        linkTile = tile;
+        assignEngine = string.IsNullOrWhiteSpace(tile.Engine) ? "codex" : tile.Engine.ToLowerInvariant();
         assignOpen = true;
         error = null;
     }
@@ -719,8 +772,13 @@
         try
         {
             var mode = assignIsReassign ? "reassign" : "claim";
-            await Assign.ExecuteAsync(new(taskId, machineId, engine, null, "Fleet UI", mode, null, null, assignIsReassign));
+            var laneId = linkTile?.LaneId;
+            var targetMachine = linkTile?.MachineId ?? machineId;
+            var targetEngine = linkTile is null ? engine : assignEngine;
+            var prUrl = string.IsNullOrWhiteSpace(linkTile?.PullRequest?.Url) ? null : linkTile!.PullRequest!.Url;
+            await Assign.ExecuteAsync(new(taskId, targetMachine, targetEngine, laneId, "Fleet UI", mode, prUrl, null, assignIsReassign));
             assignOpen = false;
+            linkTile = null;
             await ReloadAsync();
             await OnRefresh.InvokeAsync();
         }
@@ -729,6 +787,18 @@
             error = ex.Message;
         }
     }
+
+    private static IReadOnlyList<FleetBoardPreview> TilePreviews(FleetBoardTile tile) =>
+        tile.Previews is { Count: > 0 } previews ? previews : [tile.Preview];
+
+    private int PreviewIndex(string key, int count)
+    {
+        if (count <= 0) return 0;
+        var index = previewTabs.GetValueOrDefault(key);
+        return index < 0 || index >= count ? 0 : index;
+    }
+
+    private void ShowPreview(string key, int index) => previewTabs[key] = index;
 
     private async Task Unassign(FleetBoardTile tile)
     {
