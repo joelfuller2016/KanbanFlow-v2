@@ -70,7 +70,8 @@ Rules:
 3. A release without a completed packet, or with `reason` `failed`, `failure`, `rollback`, `rolled-back`, or `error`, does **not** mark the queue item Done. The item returns to `queued` at the top of the same stage. If the card is already in Review and a completed packet exists, a failed release leaves the build or review queue item unchanged.
 4. Lease expiry and a rate-limited heartbeat do the same requeue. They do not mark the item Done.
 5. After that requeue, the card's board status is restored to the status it had when it was queued. A Todo card that became In Progress for the dispatch returns to Todo. If the card was already In Progress when it was queued, it returns to Todo so the board and the fleet chip both show it as queued. The claim is cleared unless a newer holder already owns it. When a newer holder owns the claim, the board status stays as that holder left it.
-6. `POST /api/fleet/cards/{id}/advance` still requires a completed packet. Release validation failures return JSON 4xx. They do not return HTTP 405.
+6. A lease release with `rollback=true` (claim compensation) restores the board status the card had before the claim. A queued card also returns to `queued` at its original position. An unqueued card that moved from Todo or Backlog to In Progress returns to that earlier status.
+7. `POST /api/fleet/cards/{id}/advance` still requires a completed packet. Release validation failures return JSON 4xx. They do not return HTTP 405.
 
 ## Project default repository
 

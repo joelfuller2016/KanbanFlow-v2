@@ -1008,8 +1008,16 @@ public sealed class FleetWorkQueueStore(
 
         var assignment = (await assignments.ListAsync(item.ProjectId, preferredMachineId, ct)).FirstOrDefault();
         if (assignment is null || !assignment.Enabled) return false;
-        var activeLeases = await db.FleetTaskLeases.AsNoTracking()
+        var machineLeases = await db.FleetTaskLeases.AsNoTracking()
             .CountAsync(l => l.MachineId == preferredMachineId && l.ExpiresAt > now.UtcDateTime, ct);
+        if (machineLeases >= FleetAssignmentStore.MaxLaneCap) return false;
+        var activeLeases = await (
+            from lease in db.FleetTaskLeases.AsNoTracking()
+            join taskRow in db.Tasks.AsNoTracking() on lease.TaskId equals taskRow.Id
+            where lease.MachineId == preferredMachineId
+                && lease.ExpiresAt > now.UtcDateTime
+                && taskRow.Feature.ProjectId == item.ProjectId
+            select lease.Id).CountAsync(ct);
         if (activeLeases >= assignment.MaxLanes) return false;
 
         var task = await db.Tasks.AsNoTracking().Include(t => t.Feature)
