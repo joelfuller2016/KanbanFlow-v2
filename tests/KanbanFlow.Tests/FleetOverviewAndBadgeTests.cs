@@ -80,9 +80,23 @@ public sealed class FleetOverviewAndBadgeTests
         var store = new FleetAssignmentStore(factory);
         await store.HeartbeatAsync(new("pc:Birch", "Birch"));
         await store.UpsertAsync(new("pc:Birch", projectId, 1, 0, ["Claude", "Codex"], true));
+        await using (var db = factory.CreateDbContext())
+        {
+            FleetWorkPreview Lane(string machine, string lane) => new()
+            {
+                MachineId = machine, LaneId = "claude-1", Kind = "terminal", CapturedAt = DateTime.UtcNow,
+                TerminalTail = $"{lane} | claude | PR #5 | fix/x | no linked card"
+            };
+            db.FleetWorkPreviews.AddRange(Lane("pc:Birch", "placed"), Lane("pc:Unassigned", "unplaced"));
+            await db.SaveChangesAsync();
+        }
 
         var html = await RenderOverviewAsync(factory);
         var doc = new HtmlParser().ParseDocument(html);
+        var placed = doc.QuerySelector($"[data-testid='fleet-overview-lanes-{projectId}']")!.TextContent;
+        Assert.Contains("placed · Birch · Claude · PR #5 · No card", placed);
+        Assert.DoesNotContain("unplaced", placed);
+        Assert.Contains("unplaced · Unassigned", doc.QuerySelector("[data-testid='fleet-overview-lanes-none']")!.TextContent);
         Assert.NotNull(doc.QuerySelector("[data-testid='fleet-overview']"));
         Assert.Contains("Birch", html);
         Assert.NotNull(doc.QuerySelector("[data-testid='fleet-overview-online']"));
@@ -217,6 +231,7 @@ public sealed class FleetOverviewAndBadgeTests
             .AddScoped<FleetAssignmentStore>()
             .AddScoped<FleetLeaseStore>()
             .AddScoped<FleetLiveService>()
+            .AddScoped<FleetWorkPreviewStore>()
             .BuildServiceProvider();
         await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
         return await renderer.Dispatcher.InvokeAsync(async () =>

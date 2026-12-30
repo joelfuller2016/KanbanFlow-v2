@@ -193,7 +193,7 @@
                                             <td class="lane-card">
                                                 @if (row.TaskId is not int cardId)
                                                 {
-                                                    <span class="no-card">No card</span>
+                                                    <span class="no-card">@(row.CardUnknown ? "Card unknown" : "No card")</span>
                                                 }
                                                 else if (row.TaskTitle is string cardTitle)
                                                 {
@@ -578,17 +578,25 @@
         {
             leases = await Leases.ListActiveAsync(lifetime.Token);
             previews = await Previews.ListAsync(lifetime.Token);
-            assignments = await Assignments.ListAsync(Project.Id, ct: lifetime.Token);
+            var everyAssignment = await Assignments.ListAsync(ct: lifetime.Token);
+            assignments = everyAssignment.Where(a => a.ProjectId == Project.Id).ToArray();
             try { memory = await Memory.ListAsync(Project.Id, ct: lifetime.Token); }
             catch (Exception) { memory = []; }
             await LoadLinksAsync();
             var snapshot = Team?.Snapshot is { } current && current.ProjectId == Project.Id ? current : null;
             if (snapshot is null)
                 return;
-            var next = FleetBoardComposer.Build(new(
+            var cardProjects = await Previews.CardProjectsAsync(
+                previews, snapshot.Machines.Select(m => m.CurrentCardId).OfType<int>(), lifetime.Token);
+            var next = FleetBoardComposer.Build(new FleetBoardInput(
                 Project, Tasks, snapshot.Machines, leases, previews,
                 links.ToDictionary(p => p.Key, p => (IReadOnlyList<FleetBoardLink>)p.Value),
-                memory, Readiness, DateTime.UtcNow));
+                memory, Readiness, DateTime.UtcNow)
+            {
+                CardProjects = cardProjects,
+                MachineProjects = FleetLaneReportSet.SingleProjectMachines(
+                    everyAssignment.Where(a => a.Enabled).Select(a => (a.MachineId, a.ProjectId)))
+            });
             TrackLeaving(next);
             model = next;
         }

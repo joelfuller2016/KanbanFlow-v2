@@ -337,7 +337,7 @@ public sealed class FleetBoardComposerTests
         var preview = new FleetWorkPreviewView(1, "pc:Dell", "ghost-lane", null, "terminal",
             "PR #42", "ghost tail", null, null, false, Now, "pc:Dell/ghost-lane");
         var model = FleetBoardComposer.Build(Input(Project(), [], [],
-            new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), machines, previews: [preview]));
+            new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), machines, previews: [preview]) with { MachineProjects = new Dictionary<string, int> { ["Dell"] = 10 } });
         var ghost = Assert.Single(model.LiveStrip, b => b.LaneId == "ghost-lane");
         Assert.True(ghost.Active);
         Assert.Equal("ghost tail", ghost.Preview.FallbackText);

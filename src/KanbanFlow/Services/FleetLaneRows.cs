@@ -21,6 +21,7 @@ public sealed record FleetLaneRow(
     string? Branch,
     int? TaskId,
     string? TaskTitle,
+    bool CardUnknown,
     bool SharedCard,
     FleetLaneLight Light,
     string Status,
@@ -36,7 +37,7 @@ public sealed record FleetLanePc(
 /// <summary>Builds one tile per PC with one row per lane. A shared card never merges rows.</summary>
 public static class FleetLaneRows
 {
-    public static IReadOnlyList<FleetLanePc> Build(FleetBoardInput input, IReadOnlyList<FleetBoardBot> bots)
+    public static IReadOnlyList<FleetLanePc> Build(FleetBoardInput input, IReadOnlyList<FleetBoardBot> bots, IReadOnlyList<FleetBoardTile> tiles)
     {
         var pcs = input.Machines.Where(m => !m.IsVm)
             .OrderByDescending(StationLogic.Ready)
@@ -47,7 +48,10 @@ public static class FleetLaneRows
                 var rows = input.LaneReports.For(machine)
                     .Select(report => FromReport(input, machine, report, online))
                     .Concat(bots.Where(bot => IsOlderSenderLane(input, machine, bot))
-                        .Select(bot => FromBot(input, bot)))
+                        // One slot runs one lane, so of two leases on it the newest is the row.
+                        .GroupBy(bot => input.LaneReports.SlotOf(bot.MachineId, bot.LaneId), StringComparer.OrdinalIgnoreCase)
+                        .Select(slot => slot.OrderByDescending(bot => bot.StartedAt).ThenByDescending(bot => bot.TaskId).First())
+                        .Select(bot => FromBot(input, bot, bots, tiles)))
                     .OrderBy(row => row.LaneName, StringComparer.OrdinalIgnoreCase)
                     .ToArray();
                 var processes = (machine.ClaudeRuns ?? 0) + (machine.CodexRuns ?? 0);
@@ -56,7 +60,7 @@ public static class FleetLaneRows
             })
             .ToArray();
 
-        // Late rows may already have finished, so they do not make another lane's card "shared".
+        // Late rows may already have finished, so only running lanes share a card, and each of them says so.
         var live = pcs.SelectMany(pc => pc.Rows)
             .Where(row => row.TaskId is not null && row.Light == FleetLaneLight.Running)
             .ToArray();
@@ -64,7 +68,7 @@ public static class FleetLaneRows
         {
             Rows = pc.Rows.Select(row => row with
             {
-                SharedCard = row.TaskId is int id && live.Any(other => other.TaskId == id && other.Key != row.Key)
+                SharedCard = row.Light == FleetLaneLight.Running && row.TaskId is int id && live.Any(other => other.TaskId == id && other.Key != row.Key)
             }).ToArray()
         }).ToArray();
     }
@@ -73,21 +77,20 @@ public static class FleetLaneRows
         FleetBoardInput input, TeamMachine machine, FleetLaneReport report, bool online)
     {
         var fresh = FleetLaneReportSet.IsFresh(report, input.UtcNow);
-        var engine = report.Engine ?? LeaseEngine(input, report.MachineId, report.SlotId);
         var (light, status) = !online ? (FleetLaneLight.Offline, "PC offline")
             : !fresh ? (FleetLaneLight.Late,
                 $"No report for {FleetBoardComposer.CompactElapsed(report.CapturedAt, input.UtcNow)}")
             : (FleetLaneLight.Running, report.SlowNote is null ? "Running" : "Running longer than usual");
-        return Row(input, machine.Key + "/" + report.SlotId, report.LaneName, report.SlotId, engine,
-            report.PullNumber, null, report.Branch, report.TaskId, light, status, report.StartedAt);
+        return Row(input, machine.Key + "/" + report.SlotId, report.LaneName, report.SlotId, report.Engine,
+            report.PullNumber, null, report.Branch, report.TaskId, light, status, report.StartedAt)
+            with { CardUnknown = !report.HasHeader && report.TaskId is null };
     }
 
-    private static FleetLaneRow FromBot(FleetBoardInput input, FleetBoardBot bot)
+    private static FleetLaneRow FromBot(
+        FleetBoardInput input, FleetBoardBot bot, IReadOnlyList<FleetBoardBot> bots, IReadOnlyList<FleetBoardTile> tiles)
     {
-        var preview = input.Previews.FirstOrDefault(p =>
-            StationLogic.Same(p.MachineId, bot.MachineId) && StationLogic.Same(p.LaneId, bot.LaneId));
-        var work = FleetBoardComposer.IdentityOf(bot, null, preview, useHeartbeatBranch: false);
-        return Row(input, bot.Key, bot.LaneId, bot.LaneId, LeaseEngine(input, bot.MachineId, bot.LaneId),
+        var work = FleetBoardComposer.LaneIdentity(input, bot, bots, tiles);
+        return Row(input, bot.Key, bot.LaneId, bot.LaneId, LeaseEngine(input, bot),
             work.PullNumber, work.PullUrl, work.Branch, bot.TaskId,
             bot.Quiet ? FleetLaneLight.Late : FleetLaneLight.Running, bot.Quiet ? "Quiet" : "Running", bot.StartedAt);
     }
@@ -98,7 +101,7 @@ public static class FleetLaneRows
     {
         var task = taskId is int id ? input.Tasks.FirstOrDefault(t => t.Id == id) : null;
         return new(key, laneName, slotId, engine, FleetBoardComposer.EngineColor(engine), Stage(task), pull,
-            HttpsUrl(pullUrl) ?? PullUrl(input, pull, taskId), branch, taskId, task?.Name, false, light, status, started);
+            HttpsUrl(pullUrl) ?? PullUrl(input, pull, taskId), branch, taskId, task?.Name, false, false, light, status, started);
     }
 
     /// <summary>A lane known only from a lease, the PC inventory or one PC heartbeat. Slots made up from process counts are not lanes.</summary>
@@ -106,25 +109,22 @@ public static class FleetLaneRows
         FleetBoardComposer.IsRunningBot(bot)
         && (StationLogic.Same(bot.MachineId, machine.Key) || StationLogic.Same(bot.MachineName, machine.Name))
         && (!bot.FromProcessCount || bot.TaskId is int id && machine.CurrentCardId == id)
-        && input.LaneReports.Find(bot.MachineId, bot.LaneId) is null
-        && !input.LaneReports.Replaced(bot.MachineId, bot.LaneId);
+        && input.LaneReports.Find(bot.MachineId, bot.LaneId) is null;
 
-    private static string? LeaseEngine(FleetBoardInput input, string machineId, string slotId)
+    private static string? LeaseEngine(FleetBoardInput input, FleetBoardBot bot)
     {
-        var provider = input.Leases.FirstOrDefault(l =>
-            StationLogic.Same(l.MachineId, machineId) && StationLogic.Same(l.LaneId, slotId))?.Provider;
+        var provider = input.Leases.FirstOrDefault(l => l.TaskId == bot.TaskId
+            && StationLogic.Same(l.MachineId, bot.MachineId) && StationLogic.Same(l.LaneId, bot.LaneId))?.Provider;
         return string.IsNullOrWhiteSpace(provider) ? null : provider;
     }
 
+    /// <summary>Numbers repeat across repositories, so only the lane's own card can say which pull request this is.</summary>
     private static string? PullUrl(FleetBoardInput input, int? pull, int? taskId)
     {
-        if (pull is not int number) return null;
-        string[] Urls(IEnumerable<FleetBoardLink> links) => links
+        if (pull is not int number || taskId is not int id) return null;
+        var urls = (input.Links.GetValueOrDefault(id) ?? [])
             .Where(l => MirroredDescription.ItemNumberForUrl(l.Url, "pull") == number.ToString())
             .Select(l => l.Url).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        var own = taskId is int id ? Urls(input.Links.GetValueOrDefault(id) ?? []) : [];
-        // Numbers repeat across repositories, so an ambiguous number stays unlinked.
-        var urls = own.Length > 0 ? own : Urls(input.Links.Values.SelectMany(l => l));
         return urls.Length == 1 ? HttpsUrl(urls[0]) : null;
     }
 

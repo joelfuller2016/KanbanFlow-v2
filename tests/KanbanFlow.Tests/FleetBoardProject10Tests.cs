@@ -424,9 +424,12 @@ public sealed class FleetBoardProject10Tests
         var preview = new FleetWorkPreviewView(1, "pc:T00FJLE", "T00-claude-1", null, "terminal",
             "PR #7473 · cursor/paylocity-7473", "working on payroll export", null, null, false, Now,
             "pc:T00FJLE/T00-claude-1");
-        var model = FleetBoardComposer.Build(new(
+        var model = FleetBoardComposer.Build(new FleetBoardInput(
             Project(), [], machines, [], [preview],
-            new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), [], null, Now));
+            new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), [], null, Now)
+        {
+            MachineProjects = new Dictionary<string, int> { ["T00FJLE"] = 10 }
+        });
 
         Assert.Equal(1, model.WorkingCount);
         var tile = Assert.Single(Column(model, FleetBoardColumn.Building).Tiles);

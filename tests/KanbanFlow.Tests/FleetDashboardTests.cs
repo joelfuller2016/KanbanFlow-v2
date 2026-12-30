@@ -489,9 +489,19 @@ public sealed class FleetDashboardTests
             db.FleetWorkPreviews.AddRange(
                 Lane("codex-5", "nightfix7439d", "claude", 7439, 3449),
                 Lane("codex-7", "nightrev7443d", "codex", 7443, 3449),
-                Lane("claude-1", "nightfix7473c", "claude", 7473, null));
+                Lane("claude-1", "nightfix7473c", "claude", 7473, null),
+                new FleetWorkPreview
+                {
+                    MachineId = "pc:T00FJLE", LaneId = "claude-9", Kind = "terminal", SummaryText = "p51 gsdfix PR #12",
+                    TerminalTail = "gsdfix | project 51 | claude | PR #12 | fix/gsd | no linked card", CapturedAt = DateTime.UtcNow
+                });
+            db.Projects.Add(new Project { Id = 51, Name = "GSD" });
             await db.SaveChangesAsync();
         }
+        // T00FJLE serves only project 10, which places its lane that names no card and no project.
+        var assignments = new FleetAssignmentStore(factory);
+        await assignments.RegisterMachinesAsync([("pc:T00FJLE", "T00FJLE")]);
+        await assignments.UpsertAsync(new("pc:T00FJLE", 10));
 
         var project = new Project { Id = 10, Name = "BrewTopia", Features = [new() { Id = 1, ProjectId = 10, Name = "Ops" }] };
         var snapshot = TeamSnapshot.Empty(10) with
@@ -517,6 +527,20 @@ public sealed class FleetDashboardTests
         Assert.Contains("No card", Row("claude-1"));
         Assert.DoesNotContain("shared card", Row("claude-1"));
         Assert.Contains("Acer (offline)", doc.QuerySelector("[data-testid='fleet-lanes-idle']")!.TextContent);
+        Assert.DoesNotContain("gsdfix", doc.Body!.TextContent);
+
+        var gsd = new Project { Id = 51, Name = "GSD" };
+        var other = new HtmlParser().ParseDocument(await RenderAsync<FleetDashboard>(
+            gsd, [], snapshot with { ProjectId = 51 }, layout: null, factory));
+        Assert.Contains("gsdfix", other.QuerySelector("[data-testid='fleet-lane-row-pc:T00FJLE/claude-9']")!.TextContent);
+        Assert.Single(other.QuerySelectorAll("[data-testid^='fleet-lane-row-']"));
+        Assert.DoesNotContain("7439", other.Body!.TextContent);
+        Assert.DoesNotContain("7473", other.Body!.TextContent);
+
+        // The rack draws claude-1 and codex-n from process counts, so it must not attach project 10 output to them.
+        var rack = await RenderAsync<FleetDashboard>(gsd, [], snapshot with { ProjectId = 51 }, layout: "rack", factory);
+        Assert.DoesNotContain("nightfix7473c", rack);
+        Assert.Contains("nightfix7473c", await RenderAsync<FleetDashboard>(project, cards, snapshot, layout: "rack", factory));
     }
 
     [Fact]

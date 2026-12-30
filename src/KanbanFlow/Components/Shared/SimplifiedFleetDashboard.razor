@@ -317,8 +317,13 @@
         try
         {
             leases = await Leases.ListActiveAsync(lifetime.Token);
-            previews = await Previews.ListAsync(lifetime.Token);
-            assignments = await Assignments.ListAsync(Project.Id, ct: lifetime.Token);
+            var everyAssignment = await Assignments.ListAsync(ct: lifetime.Token);
+            assignments = everyAssignment.Where(a => a.ProjectId == Project.Id).ToArray();
+            var everyPreview = await Previews.ListAsync(lifetime.Token);
+            previews = FleetLaneReportSet.PreviewsFor(
+                Project.Id, everyPreview, leases, await Previews.CardProjectsAsync(everyPreview, [], lifetime.Token),
+                FleetLaneReportSet.SingleProjectMachines(
+                    everyAssignment.Where(a => a.Enabled).Select(a => (a.MachineId, a.ProjectId))), DateTime.UtcNow);
             await using var db = await DbFactory.CreateDbContextAsync(lifetime.Token);
             var ids = Tasks.Select(t => t.Id).ToArray();
             var stored = await db.ExternalWorkItemLinks.AsNoTracking()

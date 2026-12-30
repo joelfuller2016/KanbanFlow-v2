@@ -118,6 +118,19 @@ public sealed class FleetWorkPreviewStore(
         return rows.Select(ToView).ToArray();
     }
 
+    /// <summary>The project of every card named by these previews or ids. Cards that no longer exist are left out.</summary>
+    public async Task<IReadOnlyDictionary<int, int>> CardProjectsAsync(
+        IEnumerable<FleetWorkPreviewView> previews, IEnumerable<int> otherCardIds, CancellationToken ct = default)
+    {
+        var ids = previews.SelectMany(p => new[] { p.TaskId, FleetLaneReportSet.Parse(p)?.TaskId })
+            .OfType<int>().Concat(otherCardIds).Distinct().ToArray();
+        if (ids.Length == 0) return new Dictionary<int, int>();
+        await using var db = await factory.CreateDbContextAsync(ct);
+        return await db.Tasks.AsNoTracking().Where(t => ids.Contains(t.Id))
+            .Select(t => new { t.Id, t.Feature.ProjectId })
+            .ToDictionaryAsync(t => t.Id, t => t.ProjectId, ct);
+    }
+
     public async Task<FleetWorkPreviewView?> FindForLaneAsync(string machineId, string laneId, CancellationToken ct = default)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
