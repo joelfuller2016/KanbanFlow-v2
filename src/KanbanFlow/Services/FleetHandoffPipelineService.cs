@@ -237,6 +237,20 @@ public sealed class FleetHandoffPipelineService(
         return saved;
     }
 
+    public async Task<bool> HasCompletedPacketAsync(int taskId, CancellationToken ct = default)
+    {
+        if (!await IsPipelineCardAsync(taskId, ct)) return false;
+        try
+        {
+            await EnsureReleaseAllowedAsync(taskId, ct);
+            return true;
+        }
+        catch (ValidationException)
+        {
+            return false;
+        }
+    }
+
     public async Task EnsureReleaseAllowedAsync(int taskId, CancellationToken ct = default)
     {
         if (!await IsPipelineCardAsync(taskId, ct)) return;
@@ -246,7 +260,7 @@ public sealed class FleetHandoffPipelineService(
             return;
         var packet = await LatestPacketAsync(db, taskId, ct);
         if (packet is null || string.IsNullOrWhiteSpace(packet.PrUrl))
-            throw new ValidationException("A handoff packet with a PR link is required before this lane can release the card.");
+            throw new ValidationException("A handoff packet with a PR link is required before this stage can advance.");
         if (!string.IsNullOrWhiteSpace(packet.Stage)
             && !string.Equals(packet.Stage, pipeline.Stage, StringComparison.OrdinalIgnoreCase))
             throw new ValidationException($"The latest handoff packet is for stage {packet.Stage}, not {pipeline.Stage}.");
@@ -431,6 +445,7 @@ public sealed class FleetHandoffPipelineService(
         {
             // Packet is present, but a later gate is not yet satisfied. Requeue the same stage.
             await RequeueCurrentStageAsync(taskId, ct);
+            await queue.RestoreStatusAfterIncompleteReleaseAsync(taskId, ct);
         }
     }
 
@@ -600,6 +615,7 @@ public sealed class FleetHandoffPipelineService(
         await queue.EnqueueAtTopAsync(
             pipeline.ProjectId, taskId, pipeline.Stage, FleetPipelineStages.RoleFor(pipeline.Stage),
             pipeline.LastHandoffId, pipeline.PreferredMachineId, "fleet-pipeline", ct);
+        await queue.RestoreStatusAfterIncompleteReleaseAsync(taskId, ct);
     }
 
     private static async Task<bool> HasCompleteBriefAsync(AppDbContext db, int taskId, CancellationToken ct)

@@ -102,7 +102,17 @@ public sealed class FleetHandoffPipelineTests
         {
             taskId, machineId = "pc:Dell", engine = "codex", laneId = "De-codex-1", actor = "runner", mode = "release"
         });
-        Assert.Equal(HttpStatusCode.UnprocessableEntity, release.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, release.StatusCode);
+        var queueAfterRelease = await client.GetFromJsonAsync<JsonElement>($"/api/projects/{projectId}/fleet-queue");
+        var releasedItem = Assert.Single(queueAfterRelease.GetProperty("items").EnumerateArray());
+        Assert.Equal("queued", releasedItem.GetProperty("status").GetString());
+        Assert.Equal("build", releasedItem.GetProperty("stage").GetString());
+        await using (var db = factory.CreateDbContext())
+            Assert.Equal(WorkStatus.Todo, (await db.Tasks.SingleAsync(t => t.Id == taskId)).Status);
+
+        await QueueAndTakeAsync(client, projectId, taskId);
+        var blockedAdvance = await client.PostAsJsonAsync($"/api/fleet/cards/{taskId}/advance", new { actor = "runner" });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, blockedAdvance.StatusCode);
 
         Assert.Equal(HttpStatusCode.Created, (await client.PostAsJsonAsync($"/api/fleet/cards/{taskId}/handoff", Packet(taskId))).StatusCode);
         var advanced = await client.PostAsJsonAsync($"/api/fleet/cards/{taskId}/advance", new { actor = "runner" });

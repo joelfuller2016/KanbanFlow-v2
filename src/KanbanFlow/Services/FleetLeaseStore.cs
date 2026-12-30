@@ -138,8 +138,6 @@ public sealed class FleetLeaseStore(
         if (existing == null) return;
         if (!SameHolder(existing, machineId, laneId))
             throw new FleetLeaseConflictException(ToView(existing, projectId));
-        if (!write.Rollback && !write.Transfer && !write.Advance && Pipeline != null)
-            await Pipeline.EnsureReleaseAllowedAsync(taskId, ct);
         Archive(db, existing, clock.GetUtcNow().UtcDateTime, write.Transfer ? "transferred" : "released");
         db.FleetTaskLeases.Remove(existing);
         await db.SaveChangesWithAuditAsync($"{machineId}/{laneId}", ct);
@@ -160,10 +158,22 @@ public sealed class FleetLeaseStore(
             {
                 await Queue.OnCardFinishedAsync(taskId, ct);
             }
+            else if (write.FailedRelease)
+            {
+                // A build that already posted a packet and moved to Review stays put.
+                // Requeue would treat Review as a finished build and drop the item.
+                if (!await Queue.ShouldLeaveReviewedItemAsync(taskId, ct))
+                    await Queue.OnLeaseReleasedAsync(taskId, ct);
+            }
             else
             {
                 if (Pipeline != null && await Pipeline.IsPipelineCardAsync(taskId, ct))
-                    await Pipeline.OnReleasedAsync(taskId, ct);
+                {
+                    if (await Pipeline.HasCompletedPacketAsync(taskId, ct))
+                        await Pipeline.OnReleasedAsync(taskId, ct);
+                    else
+                        await Queue.OnLeaseReleasedAsync(taskId, ct);
+                }
                 else
                 {
                     var task = await db.Tasks.AsNoTracking().FirstOrDefaultAsync(t => t.Id == taskId, ct);

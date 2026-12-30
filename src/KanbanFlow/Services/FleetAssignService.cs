@@ -16,7 +16,8 @@ public sealed record FleetAssignRequest(
     string? IssueUrl,
     bool Transfer = false,
     bool OwnerAssigned = false,
-    bool FromQueue = false);
+    bool FromQueue = false,
+    string? Reason = null);
 
 public sealed record FleetAssignResult(
     int TaskId, int? LeaseId, string? MachineId, string? Engine, string? LaneId,
@@ -205,9 +206,6 @@ public sealed class FleetAssignService(
     private async Task<FleetAssignResult> ReleaseAsync(
         TaskItem task, FleetAssignRequest request, string actor, CancellationToken ct)
     {
-        if (Pipeline != null)
-            await Pipeline.EnsureReleaseAllowedAsync(task.Id, ct);
-
         var existing = await leases.GetAsync(task.Id, ct);
         if (existing != null)
         {
@@ -215,7 +213,7 @@ public sealed class FleetAssignService(
                 ? existing.MachineId
                 : FleetAssignmentStore.NormalizeMachineId(request.MachineId);
             var laneId = string.IsNullOrWhiteSpace(request.LaneId) ? existing.LaneId : request.LaneId;
-            await leases.ReleaseAsync(task.Id, new(machineId, laneId), ct);
+            await leases.ReleaseAsync(task.Id, new(machineId, laneId, Reason: request.Reason), ct);
         }
 
         if (!string.IsNullOrWhiteSpace(task.ClaimedBy))
@@ -227,7 +225,13 @@ public sealed class FleetAssignService(
         var cleared = await tasks.AssignAsync(task.Id, null, actor, claim: false, startWork: false, ct);
         if (existing == null)
         {
-            if (Pipeline != null && await Pipeline.IsPipelineCardAsync(task.Id, ct))
+            if (FleetLeaseReleaseReasons.IsFailed(request.Reason))
+            {
+                if (Queue != null)
+                    await Queue.OnLeaseReleasedAsync(task.Id, ct);
+            }
+            else if (Pipeline != null && await Pipeline.IsPipelineCardAsync(task.Id, ct)
+                && await Pipeline.HasCompletedPacketAsync(task.Id, ct))
                 await Pipeline.OnReleasedAsync(task.Id, ct);
             else if (Queue != null)
                 await Queue.OnLeaseReleasedAsync(task.Id, ct);

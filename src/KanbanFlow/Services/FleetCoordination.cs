@@ -29,7 +29,10 @@ public sealed record FleetHandoffWrite(
 
 public sealed record FleetLeaseWrite(
     string MachineId, string LaneId, string? Provider = null, int? TtlSeconds = null, bool RateLimited = false,
-    bool Rollback = false, bool Transfer = false, bool Advance = false);
+    bool Rollback = false, bool Transfer = false, bool Advance = false, string? Reason = null)
+{
+    public bool FailedRelease => FleetLeaseReleaseReasons.IsFailed(Reason) || Rollback;
+}
 
 /// <summary>Shared helpers for fleet memory, handoff and lease writes.</summary>
 public static class FleetCoordination
@@ -153,5 +156,16 @@ public static class FleetCoordination
     {
         if (!await db.Projects.AsNoTracking().AnyAsync(p => p.Id == projectId, ct))
             throw new ValidationException($"Project {projectId} was not found.");
+    }
+}
+
+/// <summary>Release reasons that return a dispatched card to the queue instead of completing it.</summary>
+public static class FleetLeaseReleaseReasons
+{
+    public static bool IsFailed(string? reason)
+    {
+        if (string.IsNullOrWhiteSpace(reason)) return false;
+        var value = reason.Trim().ToLowerInvariant();
+        return value is "failed" or "failure" or "rollback" or "rolled-back" or "error";
     }
 }

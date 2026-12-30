@@ -123,13 +123,35 @@ public sealed class FleetWorkQueueStore(
         WithGate(() => MarkDispatchedOnceAsync(taskId, machineId, laneId, leaseId, ct), ct);
 
     public Task OnLeaseReleasedAsync(int taskId, CancellationToken ct = default) =>
-        WithGate(() => FinishAsync(taskId, FleetWorkQueueStatuses.Done, ct), ct);
+        WithGate(() => RequeueTopOnceAsync(taskId, ct), ct);
+
+    /// <summary>
+    /// A failed release must not requeue or finish a build that is already in Review
+    /// with a packet, and it must not disturb a review-stage item for that card.
+    /// </summary>
+    public async Task<bool> ShouldLeaveReviewedItemAsync(int taskId, CancellationToken ct = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var task = await db.Tasks.AsNoTracking().FirstOrDefaultAsync(t => t.Id == taskId, ct);
+        if (task is not { Status: WorkStatus.Review }) return false;
+        var item = await db.FleetWorkQueueItems.AsNoTracking().FirstOrDefaultAsync(i =>
+            i.TaskId == taskId
+            && (i.Status == FleetWorkQueueStatuses.Queued || i.Status == FleetWorkQueueStatuses.Dispatched), ct);
+        if (item is null) return false;
+        if (!IsBuildStage(item.Stage)
+            && !string.Equals(item.Stage, FleetWorkQueueStages.Review, StringComparison.OrdinalIgnoreCase))
+            return false;
+        return await HasCompletedPacketAsync(db, taskId, ct);
+    }
 
     public Task OnClaimRolledBackAsync(int taskId, CancellationToken ct = default) =>
         WithGate(() => RestoreOriginalOnceAsync(taskId, ct), ct);
 
     public Task OnLeaseExpiredAsync(int taskId, CancellationToken ct = default) =>
         WithGate(() => RequeueTopOnceAsync(taskId, ct), ct);
+
+    public Task RestoreStatusAfterIncompleteReleaseAsync(int taskId, CancellationToken ct = default) =>
+        WithGate(() => RestoreStatusAfterIncompleteReleaseOnceAsync(taskId, ct), ct);
 
     public Task OnCardFinishedAsync(int taskId, CancellationToken ct = default) =>
         WithGate(() => FinishAsync(taskId, FleetWorkQueueStatuses.Done, ct), ct);
@@ -192,6 +214,7 @@ public sealed class FleetWorkQueueStore(
                 item.DispatchedMachineId = machineId;
                 item.DispatchedLaneId = laneId;
                 item.DispatchedAt = clock.GetUtcNow().UtcDateTime;
+                item.PreviousStatus ??= (int)task.Status;
                 item.UpdatedAt = item.DispatchedAt.Value;
                 await db.SaveChangesWithAuditAsync($"{machineId}/{laneId}", ct);
                 taken = item;
@@ -287,8 +310,20 @@ public sealed class FleetWorkQueueStore(
         foreach (var item in active)
         {
             tasks.TryGetValue(item.TaskId, out var task);
-            if (task is null || task.Status == WorkStatus.Done
-                || (task.Status == WorkStatus.Review && IsBuildStage(item.Stage)))
+            if (task is null || task.Status == WorkStatus.Done)
+            {
+                Mark(item, FleetWorkQueueStatuses.Done, now);
+                changed = true;
+                continue;
+            }
+
+            // A failed release leaves a Review card that already has a packet.
+            // Do not finish or requeue that build, and do not move a review-stage item.
+            if (task.Status == WorkStatus.Review
+                && await ShouldLeaveReleasedReviewItemAsync(db, item, leases, now, ct))
+                continue;
+
+            if (task.Status == WorkStatus.Review && IsBuildStage(item.Stage))
             {
                 Mark(item, FleetWorkQueueStatuses.Done, now);
                 changed = true;
@@ -316,7 +351,8 @@ public sealed class FleetWorkQueueStore(
             var history = await HistoryForDispatchAsync(db, item, ct);
             if (history is { EndReason: "released" })
             {
-                Mark(item, FleetWorkQueueStatuses.Done, now);
+                // A release without a completed stage handoff is a retry, not Done.
+                await RequeueTopTrackedAsync(db, item, now, ct);
                 changed = true;
             }
             else if (history is { EndReason: "transferred" })
@@ -400,6 +436,7 @@ public sealed class FleetWorkQueueStore(
         {
             if (!skip.Add(taskId)) continue;
             added.Add(taskId);
+            var queuedTask = tasks.First(t => t.Id == taskId);
             db.FleetWorkQueueItems.Add(new FleetWorkQueueItem
             {
                 ProjectId = projectId,
@@ -414,6 +451,7 @@ public sealed class FleetWorkQueueStore(
                 Role = role,
                 HandoffId = request.HandoffId,
                 Status = FleetWorkQueueStatuses.Queued,
+                PreviousStatus = (int)queuedTask.Status,
                 UpdatedAt = now
             });
             var pipeline = await db.FleetCardPipelines.FirstOrDefaultAsync(p => p.TaskId == taskId, ct);
@@ -475,6 +513,10 @@ public sealed class FleetWorkQueueStore(
         var pipeline = await db.FleetCardPipelines.FirstOrDefaultAsync(p => p.TaskId == taskId, ct);
         if (pipeline != null && !string.IsNullOrWhiteSpace(preferredMachineId))
             pipeline.PreferredMachineId = preferredMachineId;
+        var currentStatus = await db.Tasks.AsNoTracking()
+            .Where(t => t.Id == taskId)
+            .Select(t => (int?)t.Status)
+            .FirstOrDefaultAsync(ct);
         if (existing != null)
         {
             existing.Status = FleetWorkQueueStatuses.Queued;
@@ -486,6 +528,10 @@ public sealed class FleetWorkQueueStore(
             existing.DispatchedLaneId = null;
             existing.DispatchedLeaseId = null;
             existing.DispatchedAt = null;
+            if (currentStatus is int value && value != (int)WorkStatus.InProgress)
+                existing.PreviousStatus = value;
+            else
+                existing.PreviousStatus ??= currentStatus;
             existing.UpdatedAt = now;
         }
         else
@@ -502,6 +548,7 @@ public sealed class FleetWorkQueueStore(
                 Role = normalizedRole,
                 HandoffId = handoffId,
                 Status = FleetWorkQueueStatuses.Queued,
+                PreviousStatus = currentStatus == (int)WorkStatus.InProgress ? (int)WorkStatus.Todo : currentStatus,
                 UpdatedAt = now
             });
         }
@@ -582,6 +629,17 @@ public sealed class FleetWorkQueueStore(
         item.DispatchedLaneId = laneId;
         item.DispatchedLeaseId = leaseId;
         item.DispatchedAt ??= now;
+        if (item.PreviousStatus is null)
+        {
+            var status = await db.Tasks.AsNoTracking()
+                .Where(t => t.Id == taskId)
+                .Select(t => (int?)t.Status)
+                .FirstOrDefaultAsync(ct);
+            // Claim may already have moved the card to In Progress. Prefer the
+            // status recorded when the card was queued.
+            if (status is int value && value != (int)WorkStatus.InProgress)
+                item.PreviousStatus = value;
+        }
         item.UpdatedAt = now;
         await db.SaveChangesWithAuditAsync($"{machineId}/{laneId}", ct);
         if (claimed && Events != null)
@@ -636,7 +694,20 @@ public sealed class FleetWorkQueueStore(
             || !string.Equals(item.DispatchedLaneId, laneId, StringComparison.OrdinalIgnoreCase))
             return;
         RestoreQueuedAtOriginalPosition(item, clock.GetUtcNow().UtcDateTime);
+        await RestorePreviousStatusAsync(db, item, ct);
         await db.SaveChangesWithAuditAsync("fleet-queue-revert", ct);
+    }
+
+    private async Task RestoreStatusAfterIncompleteReleaseOnceAsync(int taskId, CancellationToken ct)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var item = await db.FleetWorkQueueItems
+            .Where(i => i.TaskId == taskId)
+            .OrderByDescending(i => i.UpdatedAt).ThenByDescending(i => i.Id)
+            .FirstOrDefaultAsync(ct);
+        if (item is null) return;
+        await RestorePreviousStatusAsync(db, item, ct);
+        await db.SaveChangesWithAuditAsync("fleet-queue-requeue", ct);
     }
 
     private async Task RestoreOriginalOnceAsync(int taskId, CancellationToken ct)
@@ -646,6 +717,7 @@ public sealed class FleetWorkQueueStore(
             i.TaskId == taskId && i.Status == FleetWorkQueueStatuses.Dispatched, ct);
         if (item is null) return;
         RestoreQueuedAtOriginalPosition(item, clock.GetUtcNow().UtcDateTime);
+        await RestorePreviousStatusAsync(db, item, ct);
         await db.SaveChangesWithAuditAsync("fleet-queue-rollback", ct);
     }
 
@@ -716,6 +788,7 @@ public sealed class FleetWorkQueueStore(
     private static async Task RequeueTopTrackedAsync(AppDbContext db, FleetWorkQueueItem item, DateTime now, CancellationToken ct)
     {
         await ReleaseExpiredHolderClaimAsync(db, item, now, ct);
+        await RestorePreviousStatusAsync(db, item, ct);
         var queued = await db.FleetWorkQueueItems
             .Where(i => i.ProjectId == item.ProjectId && i.Status == FleetWorkQueueStatuses.Queued && i.Id != item.Id)
             .OrderBy(i => i.Position).ThenBy(i => i.Id)
@@ -745,6 +818,30 @@ public sealed class FleetWorkQueueStore(
         task.ClaimedBy = null;
         task.ClaimedAt = null;
         task.UpdatedAt = now;
+    }
+
+    private static async Task RestorePreviousStatusAsync(
+        AppDbContext db, FleetWorkQueueItem item, CancellationToken ct)
+    {
+        var task = await db.Tasks.FirstOrDefaultAsync(t => t.Id == item.TaskId, ct);
+        if (task is null || task.Status is WorkStatus.Done or WorkStatus.Review)
+            return;
+        var restore = item.PreviousStatus is int previous
+            && Enum.IsDefined(typeof(WorkStatus), previous)
+            ? (WorkStatus)previous
+            : WorkStatus.Todo;
+        if (restore is WorkStatus.Done or WorkStatus.Review)
+            return;
+        if (task.Status == restore)
+            return;
+        if (task.Status != WorkStatus.InProgress)
+            return;
+        // A newer lane already claimed the card. Leave its In Progress status alone.
+        if (!string.IsNullOrWhiteSpace(task.ClaimedBy)
+            && !IsExpiredDispatchHolder(task.ClaimedBy, item.DispatchedMachineId, item.DispatchedLaneId))
+            return;
+        task.Status = restore;
+        task.UpdatedAt = DateTime.UtcNow;
     }
 
     private static bool IsExpiredDispatchHolder(string? claimedBy, string? machineId, string? laneId)
@@ -826,6 +923,33 @@ public sealed class FleetWorkQueueStore(
     private static bool IsBuildStage(string? stage) =>
         string.IsNullOrWhiteSpace(stage)
         || string.Equals(stage, FleetWorkQueueStages.Build, StringComparison.OrdinalIgnoreCase);
+
+    private static async Task<bool> HasCompletedPacketAsync(AppDbContext db, int taskId, CancellationToken ct)
+    {
+        var packet = await db.FleetTaskHandoffs.AsNoTracking()
+            .Where(h => h.TaskId == taskId && h.Packet)
+            .OrderByDescending(h => h.Id)
+            .FirstOrDefaultAsync(ct);
+        return packet is not null && !string.IsNullOrWhiteSpace(packet.PrUrl);
+    }
+
+    private static async Task<bool> ShouldLeaveReleasedReviewItemAsync(
+        AppDbContext db,
+        FleetWorkQueueItem item,
+        IReadOnlyDictionary<int, FleetTaskLease> leases,
+        DateTime now,
+        CancellationToken ct)
+    {
+        if (item.Status != FleetWorkQueueStatuses.Dispatched) return false;
+        if (!IsBuildStage(item.Stage)
+            && !string.Equals(item.Stage, FleetWorkQueueStages.Review, StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (!await HasCompletedPacketAsync(db, item.TaskId, ct)) return false;
+        if (leases.TryGetValue(item.TaskId, out var lease) && lease.ExpiresAt > now)
+            return false;
+        var history = await HistoryForDispatchAsync(db, item, ct);
+        return history is { EndReason: "released" };
+    }
 
     private static IEnumerable<FleetWorkQueueItem> PreferSameMachine(
         IReadOnlyList<FleetWorkQueueItem> candidates,
