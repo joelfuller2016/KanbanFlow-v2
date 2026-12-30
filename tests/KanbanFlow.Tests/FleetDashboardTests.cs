@@ -9,11 +9,50 @@ using Microsoft.AspNetCore.Components.Web;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.JSInterop;
 
 namespace KanbanFlow.Tests;
 
 public sealed class FleetDashboardTests
 {
+    [Fact]
+    public async Task BoardFleetIsTheDefaultDashboard()
+    {
+        var project = new Project { Id = 10, Name = "BrewTopia", Features = [new() { Id = 1, ProjectId = 10, Name = "Ops" }] };
+        var snapshot = TeamSnapshot.Empty(10) with
+        {
+            Machines =
+            [
+                new("Dell", true)
+                {
+                    SampleAt = DateTimeOffset.UtcNow, FromHeartbeat = true, Reachable = true,
+                    ClaudeRuns = 1, CodexRuns = 1, CurrentCardId = 1816
+                }
+            ]
+        };
+        var cards = new[]
+        {
+            new TaskItem { Id = 1816, Name = "Live heartbeat card", Status = WorkStatus.InProgress, FeatureId = 1, Assignee = "Dell · Codex · GP-codex-2" },
+            new TaskItem { Id = 1817, Name = "Ready card", Status = WorkStatus.Todo, FeatureId = 1, Priority = TaskPriority.High }
+        };
+        var html = await RenderAsync<FleetDashboard>(project, cards, snapshot, layout: null);
+        var doc = new HtmlParser().ParseDocument(html);
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-dashboard'][data-layout='board']"));
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-assign-work']"));
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-org-toggle']"));
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-column-ready']"));
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-column-needs-you']"));
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-tile-1817']"));
+        Assert.Equal("task-1817", doc.QuerySelector("[data-testid='fleet-tile-1817']")!.GetAttribute("data-flip-id"));
+        Assert.Null(doc.QuerySelector("[data-testid='fleet-pc-tiles']"));
+        Assert.Null(doc.QuerySelector("[data-testid='fleet-leds-pc:Dell']"));
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-sidebar']"));
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-goal']"));
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-working-here']"));
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-live-strip']"));
+        Assert.Contains("BrewTopia · Factory", doc.QuerySelector("[data-testid='fleet-board-title']")!.TextContent);
+    }
+
     [Fact]
     public async Task SimplifiedFleetIsTheDefaultDashboard()
     {
@@ -44,7 +83,7 @@ public sealed class FleetDashboardTests
             },
             new TaskItem { Id = 1817, Name = "Ready card", Status = WorkStatus.Todo, FeatureId = 1, Priority = TaskPriority.High }
         };
-        var html = await RenderAsync<FleetDashboard>(project, cards, snapshot, layout: null);
+        var html = await RenderAsync<FleetDashboard>(project, cards, snapshot, layout: "rack");
         var doc = new HtmlParser().ParseDocument(html);
         Assert.NotNull(doc.QuerySelector("[data-testid='fleet-dashboard'][data-layout='simple']"));
         Assert.NotNull(doc.QuerySelector("[data-testid='fleet-assign-work']"));
@@ -126,7 +165,7 @@ public sealed class FleetDashboardTests
         {
             new TaskItem { Id = 1816, Name = "Long run", Status = WorkStatus.InProgress, FeatureId = 1, Assignee = "Dell · Codex · De-codex-1" }
         };
-        var html = await RenderAsync<FleetDashboard>(projectView, cards, snapshot, layout: null, factory);
+        var html = await RenderAsync<FleetDashboard>(projectView, cards, snapshot, layout: "rack", factory);
         var doc = new HtmlParser().ParseDocument(html);
         var card = doc.QuerySelector("[data-testid='fleet-work-card-1816']");
         Assert.NotNull(card);
@@ -159,13 +198,13 @@ public sealed class FleetDashboardTests
             }
         };
 
-        var failed = await RenderAsync<FleetDashboard>(project, cards, snapshot, layout: null,
+        var failed = await RenderAsync<FleetDashboard>(project, cards, snapshot, layout: "rack",
             github: new FakeGitHubClient { Fail = true });
         var failedDoc = new HtmlParser().ParseDocument(failed);
         Assert.Contains("unknown", failedDoc.QuerySelector("[data-testid='fleet-work-card-1816']")!.TextContent);
         Assert.DoesNotContain("closed", failedDoc.QuerySelector("[data-testid='fleet-work-card-1816']")!.TextContent);
 
-        var complete = await RenderAsync<FleetDashboard>(project, cards, snapshot, layout: null,
+        var complete = await RenderAsync<FleetDashboard>(project, cards, snapshot, layout: "rack",
             github: new FakeGitHubClient { PullsJson = "[]" });
         var completeDoc = new HtmlParser().ParseDocument(complete);
         Assert.Contains("closed", completeDoc.QuerySelector("[data-testid='fleet-work-card-1816']")!.TextContent);
@@ -226,7 +265,7 @@ public sealed class FleetDashboardTests
         {
             new TaskItem { Id = 1816, Name = "Preview card", Status = WorkStatus.InProgress, FeatureId = 1, Assignee = "Dell · Codex · De-codex-1" }
         };
-        var html = await RenderAsync<FleetDashboard>(projectView, cards, snapshot, layout: null, factory);
+        var html = await RenderAsync<FleetDashboard>(projectView, cards, snapshot, layout: "rack", factory);
         var doc = new HtmlParser().ParseDocument(html);
         var image = doc.QuerySelector("[data-testid='fleet-work-card-1816'] img");
         Assert.NotNull(image);
@@ -287,7 +326,7 @@ public sealed class FleetDashboardTests
                 ClaimedAt = DateTime.UtcNow.AddMinutes(-5)
             }
         };
-        var html = await RenderAsync<FleetDashboard>(projectView, cards, snapshot, layout: null, factory);
+        var html = await RenderAsync<FleetDashboard>(projectView, cards, snapshot, layout: "rack", factory);
         var doc = new HtmlParser().ParseDocument(html);
         var card = doc.QuerySelector("[data-testid='fleet-work-card-1816']");
         Assert.NotNull(card);
@@ -348,7 +387,7 @@ public sealed class FleetDashboardTests
                 WorkerBlocked = true, Assignee = "Dell · Codex · De-codex-1"
             }
         };
-        var html = await RenderAsync<FleetDashboard>(projectView, cards, snapshot, layout: null, factory);
+        var html = await RenderAsync<FleetDashboard>(projectView, cards, snapshot, layout: "rack", factory);
         var doc = new HtmlParser().ParseDocument(html);
         Assert.Equal("Blocked 1", doc.QuerySelector("[data-testid='fleet-count-blocked']")!.TextContent.Trim());
         Assert.Contains("Blocked", doc.QuerySelector("[data-testid='fleet-work-card-1816']")!.TextContent);
@@ -394,6 +433,8 @@ public sealed class FleetDashboardTests
         {
             "compact" => "http://localhost/project/10?view=fleet&fleetLayout=compact",
             "guided" => "http://localhost/project/10?view=fleet&fleetLayout=guided",
+            "rack" => "http://localhost/project/10?view=fleet&fleetLayout=rack",
+            "simple" => "http://localhost/project/10?view=fleet&fleetLayout=simple",
             _ => "http://localhost/project/10?view=fleet"
         };
         var nav = new TestNavigationManager(uri);
@@ -415,7 +456,9 @@ public sealed class FleetDashboardTests
             .AddScoped<ITaskService, TaskService>()
             .AddSingleton(new TaskAttachmentStorage(attachments))
             .AddScoped<ITaskResourceService, TaskResourceService>()
-            .AddScoped<FleetAssignService>();
+            .AddScoped<FleetAssignService>()
+            .AddScoped<FleetProjectMemoryStore>()
+            .AddSingleton<IJSRuntime, NullJsRuntime>();
         if (github != null)
         {
             services.AddSingleton<IGitHubReadClient>(github);
@@ -447,6 +490,12 @@ public sealed class FleetDashboardTests
     {
         public TestNavigationManager(string uri) => Initialize("http://localhost/", uri);
         protected override void NavigateToCore(string uri, bool forceLoad) { }
+    }
+
+    internal sealed class NullJsRuntime : IJSRuntime
+    {
+        public ValueTask<TValue> InvokeAsync<TValue>(string identifier, object?[]? args) => default;
+        public ValueTask<TValue> InvokeAsync<TValue>(string identifier, CancellationToken cancellationToken, object?[]? args) => default;
     }
 
     private sealed class FakeGitHubClient : IGitHubReadClient
