@@ -391,7 +391,7 @@ public static class FleetEndpoints
             return await previews.UpsertAsync(new(
                 form["machineId"], form["laneId"], taskId ?? ParseInt(form["taskId"]),
                 form["kind"], form["summaryText"], form["terminalTail"], form["diffSummary"],
-                contentType, image, ParseTime(form["capturedAt"])), ct);
+                contentType, image, ParseTime(form["capturedAt"]), taskId is not null || form.ContainsKey("taskId")), ct);
         }
 
         JsonElement body;
@@ -412,7 +412,7 @@ public static class FleetEndpoints
             taskId ?? ReadInt(body, "taskId"),
             ReadText(body, "kind"), ReadText(body, "summaryText"),
             ReadText(body, "terminalTail"), ReadText(body, "diffSummary"),
-            ReadText(body, "contentType"), decoded, ReadTime(body, "capturedAt")), ct);
+            ReadText(body, "contentType"), decoded, ReadTime(body, "capturedAt"), taskId is not null || HasProperty(body, "taskId")), ct);
     }
 
     private static int? ParseInt(string? value) =>

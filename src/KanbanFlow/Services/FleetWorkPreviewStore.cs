@@ -14,7 +14,8 @@ public sealed record FleetWorkPreviewWrite(
     string? DiffSummary,
     string? ContentType,
     byte[]? ImageBytes,
-    DateTimeOffset? CapturedAt);
+    DateTimeOffset? CapturedAt,
+    bool TaskIdProvided = false);
 
 public sealed record FleetWorkPreviewView(
     int Id, string MachineId, string LaneId, int? TaskId, string Kind,
@@ -78,7 +79,9 @@ public sealed class FleetWorkPreviewStore(
                 db.FleetWorkPreviews.Add(row);
             }
 
-            row.TaskId = taskId ?? row.TaskId;
+            // A caller that sends taskId (even null) replaces the stored card, so a lane with no card
+            // stops showing the card of the lane that used this slot before. Callers that omit taskId keep it.
+            row.TaskId = (taskId is not null || write.TaskIdProvided) ? taskId : row.TaskId;
             row.Kind = kind;
             row.SummaryText = summary;
             row.TerminalTail = terminal;

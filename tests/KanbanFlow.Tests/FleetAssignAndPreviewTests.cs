@@ -541,6 +541,42 @@ public sealed class FleetAssignAndPreviewTests
         Assert.Contains("Working on issue #4214", await meta.Content.ReadAsStringAsync());
     }
 
+    [Fact]
+    public async Task WorkPreviewClearsTheCardWhenTheLaneSendsNoCard()
+    {
+        using var factory = new SqliteFileTestFactory();
+        await using var app = await StartAsync(factory);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        await using (var db = factory.CreateDbContext())
+        {
+            var task = new TaskItem { Name = "Older lane card", Feature = new Feature { Name = "Feature", Project = new Project { Name = "Preview test" } } };
+            db.Tasks.Add(task);
+            await db.SaveChangesAsync();
+            db.FleetWorkPreviews.Add(new FleetWorkPreview
+            {
+                MachineId = "pc:T00FJLE", LaneId = "claude-4", TaskId = task.Id, Kind = "terminal",
+                TerminalTail = "older lane", CapturedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow
+            });
+            await db.SaveChangesAsync();
+        }
+
+        // taskId omitted: the stored card stays.
+        var omitted = await client.PostAsJsonAsync("/api/fleet/work-preview", new
+        {
+            machineId = "pc:T00FJLE", laneId = "claude-4", kind = "terminal", terminalTail = "same lane"
+        });
+        Assert.Equal(HttpStatusCode.OK, omitted.StatusCode);
+        await using (var db = factory.CreateDbContext())
+            Assert.NotNull(Assert.Single(await db.FleetWorkPreviews.ToListAsync()).TaskId);
+
+        // taskId sent as null: the lane has no card, so the old card is cleared.
+        var cleared = await client.PostAsync("/api/fleet/work-preview", new StringContent(
+            "{\"machineId\":\"pc:T00FJLE\",\"laneId\":\"claude-4\",\"taskId\":null,\"kind\":\"terminal\",\"terminalTail\":\"nightfix7473c | no linked card\"}",
+            Encoding.UTF8, "application/json"));
+        Assert.Equal(HttpStatusCode.OK, cleared.StatusCode);
+        await using (var db = factory.CreateDbContext())
+            Assert.Null(Assert.Single(await db.FleetWorkPreviews.ToListAsync()).TaskId);
+    }
     private static async Task<WebApplication> StartAsync(SqliteFileTestFactory factory)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
