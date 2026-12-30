@@ -297,6 +297,45 @@ public sealed class ProjectOutlineCancellationTests
     }
 
     [Fact]
+    public async Task FleetViewLeavesOutlineTasksCollapsedOnFirstLoad()
+    {
+        using var factory = new SqliteTestFactory();
+        int projectId;
+        await using (var db = await factory.CreateDbContextAsync())
+        {
+            var project = new Project { Name = "Fleet outline" };
+            var feature = new Feature { Name = "Ops", Project = project };
+            db.AddRange(project, feature,
+                new TaskItem { Name = "Hidden outline card", Feature = feature, Status = WorkStatus.Todo });
+            await db.SaveChangesAsync();
+            projectId = project.Id;
+        }
+
+        await using var fleetServices = CreateProjectViewServices(factory, factory, navUri: $"http://localhost/project/{projectId}?view=fleet");
+        await using var fleetRenderer = new ProjectViewRenderer(fleetServices);
+        await fleetRenderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var fleet = fleetRenderer.BeginRenderingComponent(typeof(ProjectView),
+                ParameterView.FromDictionary(new Dictionary<string, object?> { [nameof(ProjectView.Id)] = projectId }));
+            await fleet.QuiescenceTask;
+            var fleetHtml = fleet.ToHtmlString();
+            Assert.Contains("data-testid=\"fleet-dashboard\"", fleetHtml);
+            Assert.DoesNotContain("Open task details for Hidden outline card", fleetHtml);
+            Assert.DoesNotContain("Hidden outline card", fleetHtml);
+        });
+
+        await using var boardServices = CreateProjectViewServices(factory, factory);
+        await using var boardRenderer = new ProjectViewRenderer(boardServices);
+        await boardRenderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var board = boardRenderer.BeginRenderingComponent(typeof(ProjectView),
+                ParameterView.FromDictionary(new Dictionary<string, object?> { [nameof(ProjectView.Id)] = projectId }));
+            await board.QuiescenceTask;
+            Assert.Contains("Open task details for Hidden outline card", board.ToHtmlString());
+        });
+    }
+
+    [Fact]
     public async Task DetailSaveAndDrag_RefreshColumnHeadingsAndOpenWorkPanel()
     {
         using var factory = new SqliteTestFactory();
@@ -487,7 +526,8 @@ public sealed class ProjectOutlineCancellationTests
     private static ServiceProvider CreateProjectViewServices(
         SqliteTestFactory sqlFactory,
         IDbContextFactory<AppDbContext> deferredFactory,
-        IJSRuntime? jsRuntime = null) =>
+        IJSRuntime? jsRuntime = null,
+        string? navUri = null) =>
         new ServiceCollection()
             .AddLogging()
             .AddSingleton<IDbContextFactory<AppDbContext>>(deferredFactory)
@@ -495,7 +535,7 @@ public sealed class ProjectOutlineCancellationTests
             .AddSingleton(new WorkflowOptions())
             .AddScoped<WorkspaceService>()
             .AddScoped<IWorkspaceService>(sp => sp.GetRequiredService<WorkspaceService>())
-            .AddSingleton<NavigationManager>(new TestNavigationManager())
+            .AddSingleton<NavigationManager>(new TestNavigationManager(navUri))
             .AddSingleton<IJSRuntime>(jsRuntime ?? new NoopJsRuntime())
             .AddSingleton(new ClaimTtlSetting(ClaimPolicy.DefaultTtl))
             .AddSingleton<ITaskService>(_ => new TaskService(sqlFactory))
@@ -508,6 +548,8 @@ public sealed class ProjectOutlineCancellationTests
             .AddSingleton<FleetProjectMemoryStore>()
             .AddSingleton<FleetHandoffStore>()
             .AddSingleton<FleetLeaseStore>()
+            .AddSingleton<FleetWorkPreviewStore>()
+            .AddSingleton<FleetAssignService>()
             .AddSingleton<FleetHeartbeatStore>()
             .AddSingleton<FleetWorkQueueStore>()
             .AddSingleton<FleetWorkQueueService>()
@@ -585,7 +627,7 @@ public sealed class ProjectOutlineCancellationTests
 
     private sealed class TestNavigationManager : NavigationManager
     {
-        public TestNavigationManager() => Initialize("http://localhost/", "http://localhost/project/1");
+        public TestNavigationManager(string? uri = null) => Initialize("http://localhost/", uri ?? "http://localhost/project/1");
         protected override void NavigateToCore(string uri, bool forceLoad) { }
     }
 

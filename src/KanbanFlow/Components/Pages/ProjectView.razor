@@ -1683,7 +1683,33 @@ else
         filter = TaskFilterState.FromUri(Nav.Uri);
         if (filter.IsActive || WorkflowRequestId.HasValue) headerMenuOpen = true;
         loadedProjectId = Id;
+        // Resolve the view before the first load. Otherwise Fleet opens as the board,
+        // expands every outline task, and the later Fleet pass keeps that expansion.
+        var viewParam = CurrentViewParam();
+        activeView = ResolveView(viewParam, InitialDocId);
+        selectedDocId = InitialDocId;
+        observedViewParam = viewParam;
+        observedDocParam = InitialDocId;
+        observedMapViewParam = InitialMapView;
+        observedMapNodeParam = InitialMapNode;
         await LoadProject();
+    }
+
+    private string? CurrentViewParam() =>
+        InitialView ?? QueryValue(Nav.Uri, "view");
+
+    private static string? QueryValue(string uri, string name)
+    {
+        var queryStart = uri.IndexOf('?', StringComparison.Ordinal);
+        if (queryStart < 0 || queryStart == uri.Length - 1) return null;
+        foreach (var part in uri[(queryStart + 1)..].Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var eq = part.IndexOf('=', StringComparison.Ordinal);
+            var key = Uri.UnescapeDataString(eq < 0 ? part : part[..eq]);
+            if (!string.Equals(key, name, StringComparison.OrdinalIgnoreCase)) continue;
+            return eq < 0 ? "" : Uri.UnescapeDataString(part[(eq + 1)..]);
+        }
+        return null;
     }
 
     protected override async Task OnParametersSetAsync()
@@ -1728,9 +1754,10 @@ else
             syncFeedback = null;
             syncFeedbackError = false;
             deepLinkApplied = false;
-            activeView = ResolveView(InitialView, InitialDocId);
+            var viewParam = CurrentViewParam();
+            activeView = ResolveView(viewParam, InitialDocId);
             selectedDocId = InitialDocId;
-            observedViewParam = InitialView;
+            observedViewParam = viewParam;
             observedDocParam = InitialDocId;
             activeMapView = InitialMapView;
             activeMapNode = InitialMapNode;
@@ -1742,16 +1769,17 @@ else
             await LoadProject();
         }
 
-        if (!string.Equals(observedViewParam, InitialView, StringComparison.Ordinal)
+        var currentViewParam = CurrentViewParam();
+        if (!string.Equals(observedViewParam, currentViewParam, StringComparison.Ordinal)
             || observedDocParam != InitialDocId
             || !string.Equals(observedMapViewParam, InitialMapView, StringComparison.Ordinal)
             || !string.Equals(observedMapNodeParam, InitialMapNode, StringComparison.Ordinal))
         {
-            observedViewParam = InitialView;
+            observedViewParam = currentViewParam;
             observedDocParam = InitialDocId;
             observedMapViewParam = InitialMapView;
             observedMapNodeParam = InitialMapNode;
-            activeView = ResolveView(InitialView, InitialDocId);
+            activeView = ResolveView(currentViewParam, InitialDocId);
             if (activeView == "docs")
                 selectedDocId = InitialDocId;
             // The board shares the subscription but avoids reloading during drag and drop.
