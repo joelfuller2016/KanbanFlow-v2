@@ -289,9 +289,9 @@
     display: flex; gap: 18px; align-items: flex-start; justify-content: center;
     flex-wrap: wrap; width: 100%; padding-bottom: 8px;
 }
-.pc-col { display: grid; justify-items: center; gap: 10px; min-width: 220px; max-width: 560px; flex: 1 1 240px; }
-.pc-col.offline { min-width: 150px; flex: 0 0 150px; }
-.pc { width: min(240px, 100%); }
+.pc-col { display: grid; justify-items: stretch; gap: 10px; min-width: 280px; max-width: 640px; flex: 1 1 520px; }
+.pc-col.offline { min-width: 150px; max-width: 150px; flex: 0 0 150px; justify-items: center; }
+.pc { width: min(240px, 100%); justify-self: center; }
 .pc.offline { width: 150px; opacity: .45; padding: 8px 10px; }
 .idle-pill {
     width: 220px; border: 1px dashed var(--line); background: #1a1a21; color: var(--dim);
