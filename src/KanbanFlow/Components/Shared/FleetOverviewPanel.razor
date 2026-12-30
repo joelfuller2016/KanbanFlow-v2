@@ -86,7 +86,7 @@
                     <h3 class="h6">@ProjectName(group.Key)</h3>
                     @if (group.Key is null)
                     {
-                        <p class="text-muted small mb-1">These lanes name no card or project, so no project board shows them.</p>
+                        <p class="text-muted small mb-1">Nothing ties these lanes to a project, so no project board shows them. Report a card or project, or enable the PC for one project.</p>
                     }
                     <ul class="list-unstyled small mb-0">
                         @foreach (var lane in group.OrderBy(l => l.Report.MachineId).ThenBy(l => l.Report.LaneName))

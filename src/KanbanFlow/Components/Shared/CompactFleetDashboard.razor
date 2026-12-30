@@ -6,9 +6,10 @@
     var machines = Team?.Snapshot is { } current && current.ProjectId == Project.Id
         ? current.Machines : [];
     var online = machines.Count(StationLogic.Ready);
-    var working = Math.Max(board?.WorkingCount ?? 0, Tasks.Count(t =>
-        Team?.Snapshot.Tickets.GetValueOrDefault(t.Id) is { Recent: true } turn
-        && machines.Any(m => StationLogic.Same(turn.Pc, m.Name))));
+    // A ticket and a lane on one PC can be the same worker, but not on different PCs.
+    var turns = Tasks.Select(t => Team?.Snapshot.Tickets.GetValueOrDefault(t.Id)).Where(turn => turn is { Recent: true })
+        .Select(turn => machines.FirstOrDefault(m => StationLogic.Same(turn!.Pc, m.Name))?.Key).ToArray();
+    var working = machines.Sum(m => Math.Max(WorkingLanes(m), turns.Count(key => key == m.Key)));
     var attention = Team?.Snapshot.Attention ?? [];
     if (attention.Count == 0 && Team?.Snapshot.VmReadFailed == true)
         attention = [Team.Snapshot.VmWarning ?? "VM inventory incomplete"];
@@ -148,6 +149,9 @@
         return Tasks.Any(t => t.Id == reported) ? reported
             : board?.LiveStrip.FirstOrDefault(b => StationLogic.Same(b.MachineId, machine.Key) && b.TaskId is not null)?.TaskId;
     }
+
+    private int WorkingLanes(TeamMachine machine) => board?.LiveStrip.Where(b => StationLogic.Same(b.MachineId, machine.Key))
+        .Select(b => scoped?.LaneReports.SlotOf(b.MachineId, b.LaneId) ?? b.LaneId).Distinct(StringComparer.OrdinalIgnoreCase).Count() ?? 0;
 
     public void Dispose()
     {

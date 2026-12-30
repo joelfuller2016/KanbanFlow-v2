@@ -308,6 +308,7 @@ public class AppDbContext : DbContext
             e.Property(p => p.Kind).HasMaxLength(20);
             e.Property(p => p.SummaryText).HasMaxLength(500);
             e.Property(p => p.ContentType).HasMaxLength(40);
+            e.Property(p => p.TaskIdSent).HasDefaultValue(false);
             e.HasOne<TaskItem>().WithMany().HasForeignKey(p => p.TaskId).OnDelete(DeleteBehavior.SetNull);
         });
     }

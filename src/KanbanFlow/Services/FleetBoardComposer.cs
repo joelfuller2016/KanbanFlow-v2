@@ -592,6 +592,8 @@ public static class FleetBoardComposer
             }
 
             if (machine.CurrentCardId is int heartbeatCardId
+                // A card that is on no board adds nothing to a lane that is drawn already.
+                && (CardOnProject(input, heartbeatCardId) is not null || heartbeatLane is null || !seen.Contains(machine.Key + "/" + heartbeatLane))
                 && bots.All(b => b.TaskId != heartbeatCardId && separateLane is null
                     || separateLane is not null && !StationLogic.Same(b.LaneId, separateLane)
                     || !StationLogic.Same(b.MachineId, machine.Key)))
@@ -887,8 +889,9 @@ public static class FleetBoardComposer
         if (HeartbeatNamesAnotherLane(machine, laneId)) return null;
         if (matched == false)
         {
-            var running = machine.Lanes.Count(l => LaneIsRunning(l.State));
-            return running <= 1 ? machine.EngineStatus : null;
+            // The status is about work in progress, so an idle lane never takes it.
+            var idle = machine.Lanes.Any(l => StationLogic.Same(l.Name, laneId) && !LaneIsRunning(l.State));
+            return !idle && machine.Lanes.Count(l => LaneIsRunning(l.State)) <= 1 ? machine.EngineStatus : null;
         }
         var heartbeatLane = MatchHeartbeatLane(machine, [], []);
         if (heartbeatLane != null && string.Equals(heartbeatLane, laneId, StringComparison.OrdinalIgnoreCase))
@@ -1075,6 +1078,8 @@ public static class FleetBoardComposer
 
         var preview = FindLanePreview(input.Previews, machineId, laneId)
             ?? FindLanePreview(input.Previews, machine?.Name, laneId);
+        // Past the reporting window the preview shows an earlier run, so it does not say what the lane does now.
+        if (preview is not null && !FleetLaneReportSet.InWindow(preview.CapturedAt, input.UtcNow)) preview = null;
         if (CardOnProject(input, preview?.TaskId) is int previewCard && preview is not null
             && !PreviewCardIsStale(input, machine, laneId, previewCard, preview.CapturedAt))
             return previewCard;
@@ -1709,7 +1714,8 @@ public static class FleetBoardComposer
             if (engineLane != null) return engineLane.Name;
         }
 
-        return null;
+        // A heartbeat that names no lane is about the only one there is.
+        return bots.Any(b => StationLogic.Same(b.MachineId, machine.Key)) ? null : FleetLaneReportSet.BeatLane(machine);
     }
 
     private static bool LaneMatchesEngine(string laneName, string engine)

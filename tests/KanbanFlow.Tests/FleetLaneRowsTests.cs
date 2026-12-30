@@ -1296,6 +1296,332 @@ public sealed class FleetLaneRowsTests
         Assert.Equal(1, Assert.Single(OnPcOf(10, 10, machine with { CodexRuns = 2, WorktreeBranch = "codex-9" }, [Preview("codex-9", "theirs", "codex", 5, 22)]).LanePcs).UnmatchedProcesses);
     }
 
+    // Fifth review.
+
+    private static DateTimeOffset At(int seconds) => new(Now.AddSeconds(seconds));
+
+    private static FleetSlotAssignment Claim(int card, string slot, int seconds) =>
+        new(card, TwoProjects[card], "T00FJLE", slot, Now.AddSeconds(seconds));
+
+    private static TaskItem Claimed(int card, string slot, int seconds)
+    {
+        var task = Card(card);
+        task.Assignee = "T00FJLE · Codex · " + slot;
+        task.ClaimedAt = Now.AddSeconds(seconds);
+        return task;
+    }
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("runner PR #967", true)]
+    [InlineData(null, false)]
+    [InlineData("runner PR #967", false)]
+    public void APreviewCapturedAfterTheHeartbeatStaysWithItsOwnCard(string? summary, bool sent)
+    {
+        var machine = Machine() with
+        {
+            CodexRuns = 1, CurrentCardId = 22, WorktreeBranch = "codex-1", EngineStatus = "card #22", SampleAt = At(-20), Lanes = [new("codex-1", "working")]
+        };
+        // An unsent card also survives in the store only when no older heartbeat gave the slot another one.
+        FleetWorkPreviewView[] previews = [Plain("codex-1", 11, "marker PR #967") with { SummaryText = summary, TaskIdSent = sent }];
+        foreach (var pc in new[] { machine, machine with { CurrentCardId = null } })
+        {
+            AssertNoWork(Shared(51, pc, previews), exceptCard: 22);
+            var ten = Shared(10, pc, previews);
+            Assert.Equal((967, 1), (Assert.Single(Rows(ten)).PullNumber!.Value, ten.WorkingCount));
+            Assert.Contains("marker", AllText(ten));
+            if (sent || summary is null) Assert.Equal(11, Rows(ten)[0].TaskId);
+        }
+        // The slot's name comes only from the heartbeat, and its worker still shows.
+        var custom = machine with { CodexRuns = 0, Lanes = [], WorktreeBranch = "customslot" };
+        Assert.Equal(1, Shared(10, custom, [Plain("customslot", 11, "marker") with { TaskIdSent = true }]).WorkingCount);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AHeartbeatSentAfterAPreviewTakesTheWorkerButNotTheText(bool sent)
+    {
+        var machine = Machine() with { CurrentCardId = 22, WorktreeBranch = "codex-1", SampleAt = At(-20), Lanes = [new("codex-1", "working")] };
+        FleetWorkPreviewView[] previews = [Plain("codex-1", 11, "marker PR #917") with { TaskIdSent = sent, CapturedAt = Now.AddSeconds(-60) }];
+        var gsd = Shared(51, machine, previews);
+        Assert.Equal((22, null, 1), (Assert.Single(Rows(gsd)).TaskId!.Value, Rows(gsd)[0].PullNumber, gsd.WorkingCount));
+        Assert.DoesNotContain("marker", AllText(gsd));
+        AssertNoWork(Shared(10, machine, previews), exceptCard: 11);
+
+        // A report without a card keeps the project its slot was assigned to when it was captured.
+        FleetWorkPreviewView[] reports = [Preview("codex-1", "alpha", "codex", 917, null, Now.AddSeconds(-60))];
+        FleetSlotAssignment[] assigned = [Claim(11, "codex-1", -600)];
+        Assert.Empty(Rows(Shared(51, machine, reports, assigned: assigned)));
+        Assert.Equal(917, Assert.Single(Rows(Shared(10, machine, reports, assigned: assigned, card: Claimed(11, "codex-1", -600)))).PullNumber);
+    }
+
+    private sealed class FixedClock(DateTimeOffset now) : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = now;
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    private static async Task<(FleetWorkPreviewStore Store, FixedClock Clock, Func<string, int?, string?, Task> Beat)> StoreAsync(SqliteFileTestFactory factory)
+    {
+        await using (var db = factory.CreateDbContext())
+        {
+            db.Add(new Feature { Name = "A", Project = new Project { Id = 10, Name = "Ten" }, Tasks = [new TaskItem { Id = 11, Name = "Eleven" }] });
+            db.Add(new Feature { Name = "B", Project = new Project { Id = 51, Name = "GSD" }, Tasks = [new TaskItem { Id = 22, Name = "TwentyTwo" }] });
+            await db.SaveChangesAsync();
+        }
+        var clock = new FixedClock(At(0));
+        var beats = new FleetHeartbeatStore(factory, clock, new FleetWorkerOptions());
+        return (new(factory, clock), clock,
+            (lane, card, status) => beats.RecordAsync(new("T00FJLE", null, null, null, 0, 1, lane, card, "test", false, status, null), default));
+    }
+
+    private static Task<FleetWorkPreviewView> WriteAsync(
+        FleetWorkPreviewStore store, int? card, int seconds, bool sent = false, string machine = "pc:T00FJLE", string text = "output") =>
+        store.UpsertAsync(new(machine, "codex-1", card, "terminal", null, text, null, null, null, At(seconds), sent));
+
+    [Theory]
+    [InlineData(22, null)]
+    [InlineData(null, "card #22")]
+    [InlineData(999, "card #22")]
+    public async Task TheStoreComparesTheHeartbeatWithTheCaptureTime(int? beatCard, string? status)
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (store, clock, beat) = await StoreAsync(factory);
+        Assert.True((await WriteAsync(store, 11, -90, sent: true)).TaskIdSent);
+        clock.Now = At(-20);
+        await beat("codex-1", beatCard, status);
+        clock.Now = At(0);
+        // This sample was captured before the heartbeat and only arrives now.
+        var delayed = await WriteAsync(store, null, -60);
+        Assert.Equal((11, false), (delayed.TaskId, delayed.TaskIdSent));
+        Assert.Null((await WriteAsync(store, null, 0)).TaskId);
+    }
+
+    [Fact]
+    public async Task TheStoreKeepsACardThatAnUnknownHeartbeatCardContradicts()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (store, _, beat) = await StoreAsync(factory);
+        await WriteAsync(store, 11, 0, sent: true);
+        await beat("codex-1", 999, "working");
+        Assert.Equal(11, (await WriteAsync(store, null, 0)).TaskId);
+    }
+
+    [Fact]
+    public async Task APcHeartbeatDoesNotClearTheCardOfAVmWithTheSameName()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (store, _, beat) = await StoreAsync(factory);
+        await WriteAsync(store, 11, 0, sent: true, machine: "vm:T00FJLE");
+        await WriteAsync(store, 11, 0, sent: true);
+        await beat("codex-1", 22, null);
+        Assert.Equal(11, (await WriteAsync(store, null, 0, machine: "vm:T00FJLE")).TaskId);
+        Assert.Null((await WriteAsync(store, null, 0)).TaskId);
+    }
+
+    [Fact]
+    public async Task AWriteFromTheFutureIsRejectedAndKeepsTheLastPreview()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (store, _, _) = await StoreAsync(factory);
+        await WriteAsync(store, 11, 0, sent: true, text: "good");
+        await Assert.ThrowsAsync<ValidationException>(() => WriteAsync(store, null, 86_400, sent: true, text: "future"));
+        await Assert.ThrowsAsync<ValidationException>(() => WriteAsync(store, null, 301, text: "future"));
+        var kept = Assert.Single(await store.ListAsync());
+        Assert.Equal((11, "good"), (kept.TaskId, kept.TerminalTail));
+        // A clock that is only a little ahead is still accepted.
+        Assert.Equal("ahead", (await WriteAsync(store, null, 240, text: "ahead")).TerminalTail);
+    }
+
+    [Theory]
+    [InlineData("runner", null)]
+    [InlineData("codex-1", null)]
+    [InlineData("runner", 10)]
+    [InlineData("codex-1", 10)]
+    public void AHeartbeatNamingAReportingLaneOrItsSlotPlacesTheSameWorker(string name, int? pcProject)
+    {
+        FleetWorkPreviewView[] previews = [Preview("codex-1", "runner", "codex", 71, null)];
+        var machine = Machine() with { CurrentCardId = 22, WorktreeBranch = name, Lanes = [new("runner", "working", "PR #84")] };
+        FleetBoardModel Board(int project) => pcProject is int only ? OnPcOf(only, project, machine, previews) : Shared(project, machine, previews);
+        AssertNoWork(Board(10), exceptCard: 11);
+        var gsd = Board(51);
+        Assert.Equal((71, 1), (Assert.Single(Rows(gsd)).PullNumber!.Value, gsd.WorkingCount));
+        var single = pcProject is null ? new Dictionary<string, int>() : new Dictionary<string, int> { ["T00FJLE"] = 10 };
+        Assert.Equal(51, Assert.Single(FleetLaneReportSet.Place(previews, [], TwoProjects, single, Now, [machine])).ProjectId);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ALeaseOnASharedLaneNameBelongsToTheSlotWithItsCard(bool reversed)
+    {
+        FleetWorkPreviewView[] Order(params FleetWorkPreviewView[] previews) => reversed ? [.. previews.Reverse()] : previews;
+        FleetTaskLeaseView[] both = [Lease(11, "codex-1", "Codex", -6), Lease(22, "runner", "Codex", -7, 51)];
+        var stated = Order(Preview("codex-1", "runner", "codex", 111, 11, Now.AddMinutes(-5)), Preview("codex-2", "runner", "codex", 222, 22, Now.AddMinutes(-5)));
+        var cardless = Order(Preview("codex-1", "runner", "codex", 111, null, Now.AddMinutes(-1)), Preview("codex-2", "runner", "codex", 222, null, Now.AddMinutes(-1)));
+        FleetSlotAssignment[] assigned = [Claim(11, "codex-1", -240), Claim(22, "codex-2", -120)];
+        foreach (var (previews, leases, slots) in new (FleetWorkPreviewView[], FleetTaskLeaseView[], FleetSlotAssignment[])[]
+                 {
+                     (stated, both, []), (cardless, [Lease(22, "runner", "Codex", -9, 51)], assigned),
+                     // Without assignments, the slot that has a lease of its own cannot be the one the name means.
+                     (cardless, both, [])
+                 })
+        {
+            var ten = Shared(10, Machine(), previews, leases, slots, slots.Length > 0 ? Claimed(11, "codex-1", -240) : null);
+            Assert.Equal(("codex-1", 111), (Assert.Single(Rows(ten)).SlotId, Rows(ten)[0].PullNumber!.Value));
+            Assert.DoesNotContain("#222", AllText(ten));
+            var gsd = Shared(51, Machine(), previews, leases, slots, slots.Length > 0 ? Claimed(22, "codex-2", -120) : null);
+            Assert.Equal(("codex-2", 222, 22), (Assert.Single(Rows(gsd)).SlotId, Rows(gsd)[0].PullNumber!.Value, Rows(gsd)[0].TaskId!.Value));
+            Assert.DoesNotContain("#111", AllText(gsd));
+            Assert.Equal((1, 1), (ten.WorkingCount, gsd.WorkingCount));
+        }
+    }
+
+    [Theory]
+    [InlineData(-2880)]
+    [InlineData(-11)]
+    public void AnOldPreviewDoesNotGiveTodaysInventoryToItsProject(int minutes)
+    {
+        FleetWorkPreviewView[] old = [Plain("codex-1", 11, "ancient output card #11") with { CapturedAt = Now.AddMinutes(minutes), TaskIdSent = true }];
+        var machine = Machine() with { WorktreeBranch = "codex-1", EngineStatus = "current PR #917", Lanes = [new("codex-1", "working", "PR #917")] };
+        foreach (var project in new[] { 10, 51 })
+        {
+            AssertNoWork(Shared(project, machine, old), exceptCard: project == 10 ? 11 : 22);
+            Assert.DoesNotContain("917", AllText(Shared(project, machine, old)));
+        }
+        // On a PC of one project the lane is that project's, but the old card is not its current one.
+        Assert.Equal((917, null), (Assert.Single(Rows(OnPcOf(10, 10, machine, old))).PullNumber!.Value, Rows(OnPcOf(10, 10, machine, old))[0].TaskId));
+        Assert.Equal((null, 917), Assert.Single(FleetLaneReportSet.Place(old, [], TwoProjects, new Dictionary<string, int>(), Now, [machine])
+            .Select(p => (p.ProjectId, p.Report.PullNumber!.Value))));
+    }
+
+    [Theory]
+    [InlineData(null, 0)]
+    [InlineData("work/topic", 0)]
+    [InlineData("codex-1", 1)]
+    [InlineData(null, 1)]
+    public void AHeartbeatCardThatDoesNotExistPlacesNothing(string? branch, int processes)
+    {
+        var machine = Machine() with
+        {
+            CurrentCardId = 9989, WorktreeBranch = branch, CodexRuns = processes, EngineStatus = "marker PR #897", Lanes = [new("spare", "idle")]
+        };
+        foreach (var project in new[] { 10, 51 })
+        {
+            var model = Shared(project, machine, []);
+            AssertNoWork(model, exceptCard: project == 10 ? 11 : 22);
+            Assert.DoesNotContain(Assert.Single(model.Org.Computers).Bots, b => b.Preview.FallbackText.Contains("marker"));
+        }
+        // It is still listed fleet-wide, and a PC of one project keeps the worker, once.
+        var listed = Assert.Single(FleetLaneReportSet.Place([], [], TwoProjects, new Dictionary<string, int>(), Now, [machine]));
+        Assert.Equal((null, 897, 9989), (listed.ProjectId, listed.Report.PullNumber!.Value, listed.Report.TaskId!.Value));
+        Assert.Equal(1, OnPcOf(10, 10, machine, []).WorkingCount);
+        // A real card in the text still places it.
+        var text = machine with { EngineStatus = "card #22 marker PR #897" };
+        AssertNoWork(Shared(10, text, []), exceptCard: 11);
+        Assert.Equal(22, Assert.Single(Rows(Shared(51, text, []))).TaskId);
+    }
+
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("work/topic", false)]
+    [InlineData("customslot", true)]
+    [InlineData("codex-1", true)]
+    public void ACardNamedInHeartbeatTextCountsLikeASentOne(string? branch, bool olderClaim)
+    {
+        var machine = Machine() with { CodexRuns = 1, WorktreeBranch = branch, EngineStatus = "card #22 marker PR #897" };
+        FleetSlotAssignment[] assigned = olderClaim ? [Claim(11, branch!, -3600)] : [];
+        foreach (var pc in new[] { machine, machine with { CurrentCardId = 22 } })
+        {
+            AssertNoWork(Shared(10, pc, [], assigned: assigned, card: olderClaim ? Claimed(11, branch!, -3600) : null), exceptCard: 11);
+            var gsd = Shared(51, pc, [], assigned: assigned);
+            Assert.Equal((22, 897, 1), (Assert.Single(Rows(gsd)).TaskId!.Value, Rows(gsd)[0].PullNumber!.Value, gsd.WorkingCount));
+            Assert.Contains("marker", AllText(gsd));
+            Assert.Equal([22], Building(gsd));
+        }
+        // A claim made after the heartbeat takes the slot from either format.
+        if (!olderClaim) return;
+        FleetSlotAssignment[] later = [Claim(11, branch!, -10)];
+        foreach (var pc in new[] { machine, machine with { CurrentCardId = 22 } })
+            Assert.DoesNotContain("marker", AllText(Shared(51, pc with { SampleAt = At(-20) }, [], assigned: later)));
+    }
+
+    [Fact]
+    public void ALaterClaimTakesTheWorkerWithoutThePreviousPullRequest()
+    {
+        const string previous = "https://github.com/previous/repo/pull/191";
+        FleetSlotAssignment[] assigned = [Claim(11, "codex-1", -240), Claim(22, "codex-1", -10)];
+        var machine = Machine() with { SampleAt = At(-60), Lanes = [new("codex-1", "working", previous)], CodexRuns = 1 };
+        foreach (var pc in new[]
+                 {
+                     machine with { CurrentCardId = 11, WorktreeBranch = "codex-1", EngineStatus = "PR #191" },
+                     machine with { WorktreeBranch = "codex-1", EngineStatus = "PR #191" }, machine
+                 })
+        {
+            var gsd = Shared(51, pc, [], assigned: assigned, card: Claimed(22, "codex-1", -10));
+            Assert.Equal((22, null, 1), (Assert.Single(Rows(gsd)).TaskId!.Value, Rows(gsd)[0].PullNumber, gsd.WorkingCount));
+            Assert.DoesNotContain("191", AllText(gsd));
+            AssertNoWork(Shared(10, pc, [], assigned: assigned, card: Claimed(11, "codex-1", -240)), exceptCard: 11);
+        }
+        // An inventory taken after the claim is the new run's, and so is one whose heartbeat already had the claimed card.
+        foreach (var pc in new[] { machine with { SampleAt = At(0) }, machine with { CurrentCardId = 22, WorktreeBranch = "codex-1" } })
+            Assert.Equal(191, Assert.Single(Rows(Shared(51, pc, [], assigned: assigned, card: Claimed(22, "codex-1", -10)))).PullNumber);
+    }
+
+    [Theory]
+    [InlineData(11)]
+    [InlineData(null)]
+    public void ALaterClaimReplacesAnEarlierReport(int? reported)
+    {
+        FleetSlotAssignment[] assigned = [Claim(11, "codex-1", -240), Claim(22, "codex-1", -10)];
+        FleetWorkPreviewView[] previews = [Preview("codex-1", "runner", "codex", 711, reported, Now.AddMinutes(-1))];
+        var machine = Machine() with { CodexRuns = 1, Lanes = [new("codex-1", "working", "PR #98")] };
+        AssertNoWork(Shared(10, machine, previews, assigned: assigned, card: Claimed(11, "codex-1", -240)), exceptCard: 11);
+        var gsd = Shared(51, machine, previews, assigned: assigned, card: Claimed(22, "codex-1", -10));
+        Assert.Equal((22, 98, 1), (Assert.Single(Rows(gsd)).TaskId!.Value, Rows(gsd)[0].PullNumber!.Value, gsd.WorkingCount));
+        Assert.DoesNotContain("711", AllText(gsd));
+        // An assignment without a claim time may only have been edited, so a fresh report outranks it.
+        FleetSlotAssignment[] edited = [assigned[0], assigned[1] with { StartKnown = false }];
+        Assert.Equal(1, Shared(10, machine, previews, assigned: edited, card: Claimed(11, "codex-1", -240)).WorkingCount);
+    }
+
+    [Fact]
+    public void AClippedReportKeepsTheCardSentWithIt()
+    {
+        var clipped = Preview("codex-1", "runner", "codex", 901, null) with { TaskId = 22, TerminalTail = "clipped-output" };
+        FleetWorkPreviewView[] sent = [clipped with { TaskIdSent = true }];
+        AssertNoWork(OnPcOf(10, 10, Machine(), sent), exceptCard: 11);
+        var gsd = OnPcOf(10, 51, Machine(), sent);
+        var row = Assert.Single(Rows(gsd));
+        Assert.Equal((901, 22, false), (row.PullNumber!.Value, row.TaskId, row.CardUnknown));
+        Assert.Equal(22, Assert.Single(gsd.LiveStrip).TaskId);
+        Assert.Equal([22], Building(gsd));
+        Assert.DoesNotContain(Tiles(gsd), t => t.CanLink);
+        var placed = Assert.Single(FleetLaneReportSet.Place(sent, [], TwoProjects, new Dictionary<string, int> { ["T00FJLE"] = 10 }, Now, [Machine()]));
+        Assert.Equal((51, 22), (placed.ProjectId, placed.Report.TaskId));
+        // A card kept from an earlier update still only gives the project.
+        Assert.Null(Assert.Single(Rows(OnPcOf(10, 51, Machine(), [clipped]))).TaskId);
+    }
+
+    [Fact]
+    public void ObservedWorkWithoutAnOwnerIsListedOnceFleetWide()
+    {
+        var machine = Machine() with
+        {
+            CodexRuns = 4, WorktreeBranch = "runner", EngineStatus = "terminal PR #897",
+            Lanes = [new("runner", "working"), new("other", "working", "PR #898"), new("mine", "working", "PR #899"), new("spare", "idle", "PR #900")]
+        };
+        IEnumerable<(string, int?, int?)> Listed(TeamMachine pc, Dictionary<string, int>? single = null) => FleetLaneReportSet.Place(
+                [Plain("runner", null, "text"), Plain("texter", null, "PR #901")], [Lease(11, "mine", "Codex")], TwoProjects, single ?? [], Now, [pc])
+            .Select(p => (p.Report.LaneName, p.Report.PullNumber, p.ProjectId)).Order();
+        Assert.Equal([("other", 898, null), ("runner", 897, null), ("texter", 901, null)], Listed(machine));
+        // Its project's board shows this work, and an offline PC or a bare process count shows no lane.
+        Assert.Empty(Listed(machine, new() { ["T00FJLE"] = 10 }));
+        Assert.Empty(FleetLaneReportSet.Place([], [], TwoProjects, new Dictionary<string, int>(), Now, [machine with { Reachable = false }]));
+        Assert.Empty(FleetLaneReportSet.Place([], [], TwoProjects, new Dictionary<string, int>(), Now, [Machine() with { CodexRuns = 3 }]));
+    }
+
     private static FleetWorkPreviewView Plain(string slot, int? card, string output) =>
         new(1, "pc:T00FJLE", slot, card, "terminal", null, output, null, null, false, Now, "pc%3AT00FJLE/" + slot);
 

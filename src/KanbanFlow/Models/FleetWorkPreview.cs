@@ -7,6 +7,9 @@ public sealed class FleetWorkPreview
     public required string MachineId { get; set; }
     public required string LaneId { get; set; }
     public int? TaskId { get; set; }
+
+    /// <summary>True when the latest write sent <see cref="TaskId"/> itself, false when an earlier write's card was kept.</summary>
+    public bool TaskIdSent { get; set; }
     public required string Kind { get; set; }
     public string? SummaryText { get; set; }
     public string? TerminalTail { get; set; }

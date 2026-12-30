@@ -24,6 +24,7 @@ public static class FleetWorkPreviewSchema
                     MachineId TEXT NOT NULL,
                     LaneId TEXT NOT NULL,
                     TaskId INTEGER NULL,
+                    TaskIdSent INTEGER NOT NULL DEFAULT 0,
                     Kind TEXT NOT NULL,
                     SummaryText TEXT NULL,
                     TerminalTail TEXT NULL,
@@ -36,6 +37,13 @@ public static class FleetWorkPreviewSchema
                 )
                 """;
             command.ExecuteNonQuery();
+            // Rows from before this column keep 0: nothing says whether their card was sent or kept.
+            command.CommandText = "SELECT COUNT(*) FROM pragma_table_info('FleetWorkPreviews') WHERE name = 'TaskIdSent'";
+            if (Convert.ToInt64(command.ExecuteScalar()) == 0)
+            {
+                command.CommandText = "ALTER TABLE FleetWorkPreviews ADD COLUMN TaskIdSent INTEGER NOT NULL DEFAULT 0";
+                command.ExecuteNonQuery();
+            }
             command.CommandText = """
                 CREATE UNIQUE INDEX IF NOT EXISTS IX_FleetWorkPreviews_MachineId_LaneId
                 ON FleetWorkPreviews (MachineId, LaneId)

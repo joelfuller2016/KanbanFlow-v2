@@ -242,6 +242,19 @@ public sealed class FleetOverviewAndBadgeTests
         Assert.Equal(WorkStatus.Review, (await verify.Tasks.SingleAsync(t => t.Id == taskId)).Status);
     }
 
+    [Fact]
+    public async Task OverviewListsInventoryLanesThatNoProjectOwns()
+    {
+        using var factory = new SqliteFileTestFactory();
+        await new FleetHeartbeatStore(factory, TimeProvider.System, new FleetWorkerOptions())
+            .RecordAsync(new("Demo", null, null, null, 0, 1, "runner", null, null, false, "working on PR #897", null), default);
+        var html = await RenderOverviewAsync(factory);
+        var unplaced = new HtmlParser().ParseDocument(html).QuerySelector("[data-testid='fleet-overview-lanes-none']");
+        Assert.NotNull(unplaced);
+        Assert.Contains("No known project", unplaced.TextContent);
+        Assert.Contains("runner · Demo · Unknown · PR #897 · Card unknown", unplaced.TextContent);
+    }
+
     private static FleetLiveMachine Machine(string id, IReadOnlyList<FleetCliCapability> capabilities) =>
         new(id, id[3..], "pc", "online", true, DateTimeOffset.UtcNow, [], [], [], [], [], capabilities, ["any"], null);
 

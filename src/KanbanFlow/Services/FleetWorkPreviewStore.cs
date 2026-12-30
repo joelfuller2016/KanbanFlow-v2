@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using KanbanFlow.Data;
 using KanbanFlow.Models;
 using Microsoft.EntityFrameworkCore;
@@ -20,7 +21,15 @@ public sealed record FleetWorkPreviewWrite(
 public sealed record FleetWorkPreviewView(
     int Id, string MachineId, string LaneId, int? TaskId, string Kind,
     string? SummaryText, string? TerminalTail, string? DiffSummary,
-    string? ContentType, bool HasImage, DateTime CapturedAt, string Key);
+    string? ContentType, bool HasImage, DateTime CapturedAt, string Key)
+{
+    /// <summary>
+    /// True when the sender gave <see cref="TaskId"/> with this very preview. Otherwise the card was kept from an
+    /// earlier update and may belong to the slot's previous lane. Used for placement only, so the API does not return it.
+    /// </summary>
+    [JsonIgnore]
+    public bool TaskIdSent { get; init; }
+}
 
 public sealed class FleetWorkPreviewStore(
     IDbContextFactory<AppDbContext> factory, TimeProvider clock)
@@ -35,6 +44,9 @@ public sealed class FleetWorkPreviewStore(
 
     public const string InvalidTaskIdMessage =
         "taskId must be a positive integer. Send null (or an empty form field) to clear the card, or omit it to keep the stored card.";
+
+    public const string FutureCaptureMessage =
+        "capturedAt is more than 5 minutes in the future. Check the sender's clock, or omit it to use the server time.";
 
     public async Task<FleetWorkPreviewView> UpsertAsync(FleetWorkPreviewWrite write, CancellationToken ct = default)
     {
@@ -68,6 +80,9 @@ public sealed class FleetWorkPreviewStore(
 
         var captured = (write.CapturedAt ?? clock.GetUtcNow()).UtcDateTime;
         var now = clock.GetUtcNow().UtcDateTime;
+        // Readers ignore a preview from the future, so storing it would only destroy the lane's last good one.
+        if (captured - now > FleetLaneReportSet.ClockSkew)
+            throw new ValidationException(FutureCaptureMessage);
         var taskId = write.TaskId;
 
         return await SqliteConcurrency.ExecuteWithRetryAsync(async () =>
@@ -84,7 +99,8 @@ public sealed class FleetWorkPreviewStore(
                 db.FleetWorkPreviews.Add(row);
             }
 
-            if (taskId is not null || write.TaskIdProvided)
+            row.TaskIdSent = taskId is not null || write.TaskIdProvided;
+            if (row.TaskIdSent)
             {
                 // A caller that sends taskId (even null) replaces the stored card, so a lane with no card
                 // stops showing the card of the lane that used this slot before.
@@ -92,21 +108,15 @@ public sealed class FleetWorkPreviewStore(
             }
             else if (row.TaskId is int previous)
             {
-                // Callers that omit taskId keep the previous card only while no other card holds this slot
-                // and the new text names no other card.
+                // Callers that omit taskId keep the previous card only while no other card held this slot when the
+                // preview was captured and the new text names no other card. A delayed sample can predate the change.
                 var held = await db.FleetTaskLeases.AsNoTracking()
-                    .Where(l => l.MachineId == machineId && l.LaneId == laneId && l.ExpiresAt > now)
+                    .Where(l => l.MachineId == machineId && l.LaneId == laneId && l.ExpiresAt > now && l.AcquiredAt <= captured)
                     .Select(l => l.TaskId).ToListAsync(ct);
-                // A fresh heartbeat for this slot shows the same thing for senders that take no lease.
-                var pc = machineId[3..].ToLowerInvariant();
-                var cutoff = now - FleetBoardComposer.QuietAfter;
-                var beats = await db.FleetPcHeartbeats.AsNoTracking()
-                    .Where(h => h.MachineName.ToLower() == pc && h.ReceivedAt >= cutoff && h.CardId != null && h.CardId != previous)
-                    .Select(h => h.WorktreeBranch).ToListAsync(ct);
                 // Text that names another card is about that card, so the previous one no longer describes it.
                 var named = FleetBoardComposer.CardInText(terminal, summary, diff);
                 if (held.Count > 0 && !held.Contains(previous)
-                    || held.Count == 0 && beats.Any(branch => StationLogic.Same(branch, laneId))
+                    || held.Count == 0 && await HeartbeatCardAsync(db, machineId, laneId, captured, now, ct) is int beat && beat != previous
                     || named is int other && other != previous && await db.Tasks.AnyAsync(t => t.Id == other, ct))
                     row.TaskId = null;
             }
@@ -121,6 +131,26 @@ public sealed class FleetWorkPreviewStore(
             await db.SaveChangesWithAuditAsync("fleet-preview", ct);
             return ToView(row);
         }, ct);
+    }
+
+    /// <summary>
+    /// The card a fresh heartbeat gave this slot before the preview was captured, for senders that take no lease.
+    /// Only PCs send heartbeats, so a VM of the same name is never meant.
+    /// </summary>
+    private static async Task<int?> HeartbeatCardAsync(
+        AppDbContext db, string machineId, string laneId, DateTime captured, DateTime now, CancellationToken ct)
+    {
+        if (!machineId.StartsWith("pc:", StringComparison.OrdinalIgnoreCase)) return null;
+        var pc = machineId[3..].ToLowerInvariant();
+        var cutoff = now - FleetBoardComposer.QuietAfter;
+        var beats = await db.FleetPcHeartbeats.AsNoTracking()
+            .Where(h => h.MachineName.ToLower() == pc && h.ReceivedAt >= cutoff && h.ReceivedAt <= captured)
+            .OrderByDescending(h => h.ReceivedAt)
+            .Select(h => new { h.WorktreeBranch, h.CardId, h.EngineStatus }).ToListAsync(ct);
+        if (beats.FirstOrDefault(h => StationLogic.Same(h.WorktreeBranch, laneId)) is not { } beat) return null;
+        foreach (var card in new[] { beat.CardId, FleetBoardComposer.ParseCardNumber(beat.EngineStatus) })
+            if (card is int id && await db.Tasks.AnyAsync(t => t.Id == id, ct)) return id;
+        return null;
     }
 
     public async Task<FleetWorkPreviewView?> GetAsync(string key, CancellationToken ct = default)
@@ -284,5 +314,5 @@ public sealed class FleetWorkPreviewStore(
     private static FleetWorkPreviewView ToView(FleetWorkPreview row) =>
         new(row.Id, row.MachineId, row.LaneId, row.TaskId, row.Kind, row.SummaryText, row.TerminalTail,
             row.DiffSummary, row.ContentType, row.ImageBytes is { Length: > 0 }, row.CapturedAt,
-            MakeKey(row.MachineId, row.LaneId));
+            MakeKey(row.MachineId, row.LaneId)) { TaskIdSent = row.TaskIdSent };
 }

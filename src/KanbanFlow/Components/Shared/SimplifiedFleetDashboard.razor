@@ -575,10 +575,15 @@
         string? fallback = null, DateTime? heartbeatAt = null, DateTime? expiresAt = null)
     {
         var previews = scoped?.Previews ?? [];
-        var preview = previews.FirstOrDefault(p =>
-            string.Equals(p.MachineId, machine.Key, StringComparison.OrdinalIgnoreCase)
-            && string.Equals(p.LaneId, laneId, StringComparison.OrdinalIgnoreCase))
-            ?? (task != null ? previews.FirstOrDefault(p => p.TaskId == task.Id) : null);
+        string Slot(string machineId, string lane) => scoped?.LaneReports.SlotOf(machineId, lane) ?? machineId + "/" + lane;
+        var slot = Slot(machine.Key, laneId);
+        var bot = board?.LiveStrip.FirstOrDefault(b => StationLogic.Same(Slot(b.MachineId, b.LaneId), slot));
+        // A preview of the card from another slot stands in only while no worker of that slot shows it as its own.
+        var preview = previews.FirstOrDefault(p => StationLogic.Same(Slot(p.MachineId, p.LaneId), slot))
+            ?? (task != null ? previews.FirstOrDefault(p => p.TaskId == task.Id
+                && board?.LiveStrip.Any(b => StationLogic.Same(Slot(b.MachineId, b.LaneId), Slot(p.MachineId, p.LaneId))) != true) : null)
+            ?? (bot is null ? null : new FleetWorkPreviewView(0, machine.Key, laneId, task?.Id, "text", bot.Preview.FallbackText,
+                null, null, null, false, machine.SampleAt?.UtcDateTime ?? DateTime.UtcNow, ""));
         var status = StatusOf(task, machine, heartbeatAt ?? started, expiresAt);
         return new WorkCard(
             machine.Name, machine.Key, laneId,

@@ -740,6 +740,47 @@ public sealed class FleetDashboardTests
     }
 
     [Fact]
+    public async Task TheRackShowsEachSlotsOwnTextOnASharedCard()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var render = await TwoProjectPcAsync(factory,
+            Demo() with { CodexRuns = 2, CurrentCardId = 311, WorktreeBranch = "codex-2", EngineStatus = "second-slot-status" }, [37, 84],
+            DemoLease(311, "codex-1", 5), new FleetWorkPreview
+            {
+                MachineId = "pc:Demo", LaneId = "codex-1", TaskId = 311, Kind = "terminal", CapturedAt = DateTime.UtcNow, TerminalTail = "first-slot-terminal"
+            });
+        var cards = (await render(37, "rack")).QuerySelectorAll("[data-testid='fleet-work-card-311'] .preview").Select(e => e.TextContent).ToArray();
+        Assert.Equal(2, cards.Length);
+        Assert.Single(cards, text => text.Contains("first-slot-terminal"));
+        Assert.Single(cards, text => text.Contains("second-slot-status"));
+    }
+
+    [Fact]
+    public async Task TheCompactHeaderCountsWorkersOfEveryPc()
+    {
+        using var factory = new SqliteFileTestFactory();
+        TaskItem[] cards = [.. new[] { 311, 344 }.Select(id => new TaskItem { Id = id, Name = "Work " + id, Status = WorkStatus.InProgress, UpdatedAt = DateTime.UtcNow })];
+        await using (var db = factory.CreateDbContext())
+        {
+            db.Add(new Feature
+            {
+                Name = "A", Project = new Project { Id = 37, Name = "First" },
+                Tasks = [.. cards.Select(c => new TaskItem { Id = c.Id, Name = c.Name, Status = c.Status })]
+            });
+            await db.SaveChangesAsync();
+        }
+        async Task<string> Header(string ticketPc) => new HtmlParser().ParseDocument(await RenderAsync<FleetDashboard>(
+            new Project { Id = 37, Name = "First" }, cards, TeamSnapshot.Empty(37) with
+            {
+                Machines = [Demo() with { CodexRuns = 1, CurrentCardId = 311, WorktreeBranch = "codex-1" }, new("Desk", true) { SampleAt = DateTimeOffset.UtcNow }],
+                Tickets = new Dictionary<int, TeamTicketInfo> { [344] = new(344, Pc: ticketPc, Recent: true) }
+            }, "compact", factory)).QuerySelector(".sub")!.TextContent;
+        Assert.Contains("2 working", await Header("Desk"));
+        // On the same PC the ticket can be the lane's own.
+        Assert.Contains("1 working", await Header("Demo"));
+    }
+
+    [Fact]
     public async Task CompactFleetIsAvailableWhenTheLayoutFlagIsSet()
     {
         var project = new Project { Id = 10, Name = "BrewTopia", Features = [new() { Id = 1, ProjectId = 10, Name = "Ops" }] };

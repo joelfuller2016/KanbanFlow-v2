@@ -659,6 +659,43 @@ public sealed class FleetAssignAndPreviewTests
         await AssertStoredPreviewAsync(factory, null, "new content");
     }
 
+    [Fact]
+    public async Task WorkPreviewRejectsAFutureCaptureTimeAndKeepsTheStoredPreview()
+    {
+        using var factory = new SqliteFileTestFactory();
+        await using var app = await StartAsync(factory);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        var (seededId, _) = await SeedLinkedPreviewAsync(factory);
+
+        var response = await client.PostAsJsonAsync("/api/fleet/work-preview", new
+        {
+            machineId = "pc:T00FJLE", laneId = "claude-4", taskId = (int?)null, kind = "terminal", terminalTail = "new content",
+            capturedAt = DateTimeOffset.UtcNow.AddDays(1)
+        });
+
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
+        Assert.Contains("capturedAt", await response.Content.ReadAsStringAsync());
+        await AssertStoredPreviewAsync(factory, seededId, "older lane");
+    }
+
+    [Fact]
+    public async Task ThePreviewTablePatchKeepsOldRowsAndRunsTwice()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (seededId, _) = await SeedLinkedPreviewAsync(factory);
+        await using (var db = factory.CreateDbContext())
+        {
+            await db.Database.ExecuteSqlRawAsync("ALTER TABLE FleetWorkPreviews DROP COLUMN TaskIdSent");
+            FleetWorkPreviewSchema.EnsureSchema(db);
+            FleetWorkPreviewSchema.EnsureSchema(db);
+            var row = await db.FleetWorkPreviews.AsNoTracking().SingleAsync();
+            Assert.Equal((seededId, false), (row.TaskId, row.TaskIdSent));
+        }
+        var saved = await new FleetWorkPreviewStore(factory, TimeProvider.System).UpsertAsync(
+            new("pc:T00FJLE", "claude-4", seededId, "terminal", null, "again", null, null, null, null));
+        Assert.True(saved.TaskIdSent);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
