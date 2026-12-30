@@ -11,7 +11,8 @@
     }
 }
 else if (Team is { } team && Item.Id > 0 && Item.Feature is { ProjectId: > 0 } feature &&
-     team.Snapshot.ProjectId == feature.ProjectId)
+     team.Snapshot.ProjectId == feature.ProjectId &&
+     !(Compact && team.Snapshot.PlanIssue == "GSD read failed"))
 {
     var snapshot = team.Snapshot;
     var connected = snapshot.BoardOk && snapshot.RunOk;

@@ -1,6 +1,7 @@
 using KanbanFlow.Data;
 using KanbanFlow.Models;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace KanbanFlow.Services;
 
@@ -16,7 +17,7 @@ public sealed record FleetWorkQueueItemView(
 public sealed record FleetWorkQueueView(
     int ProjectId, bool QueueOnly, IReadOnlyList<FleetWorkQueueItemView> Items,
     int QueuedCount, int DispatchedCount,
-    int MaxInReview, int InReviewCount, bool BuildCapped);
+    int MaxInReview, int InReviewCount, bool BuildCapped, bool CapEstimateGitHubUnavailable = false);
 
 public sealed record FleetWorkQueueTakeResult(FleetWorkQueueItem? Item, bool BuildCapped);
 
@@ -29,7 +30,8 @@ public sealed record FleetWorkQueueAddRequest(
 /// Persists each project's ordered Fleet work queue. Active rows are unique per card.
 /// </summary>
 public sealed class FleetWorkQueueStore(
-    IDbContextFactory<AppDbContext> factory, TimeProvider clock, FleetAssignmentStore assignments)
+    IDbContextFactory<AppDbContext> factory, TimeProvider clock, FleetAssignmentStore assignments,
+    IServiceProvider services)
 {
     private static readonly SemaphoreSlim Gate = new(1, 1);
 
@@ -39,8 +41,8 @@ public sealed class FleetWorkQueueStore(
         await using var db = await factory.CreateDbContextAsync(ct);
         var project = await RequireProjectAsync(db, projectId, ct);
         var items = await LoadActiveAsync(db, projectId, ct);
-        var inReview = await CountInReviewAsync(db, projectId, ct);
-        return ToView(project, items, inReview);
+        var review = await CountInReviewAsync(db, project, ct);
+        return ToView(project, items, review.Count, review.Estimate);
     }
 
     public async Task<IReadOnlyDictionary<int, FleetWorkQueueItemView>> ListActiveByTaskAsync(
@@ -48,6 +50,29 @@ public sealed class FleetWorkQueueStore(
     {
         var view = await GetAsync(projectId, ct);
         return view.Items.ToDictionary(i => i.TaskId);
+    }
+
+    public async Task<IReadOnlyList<FleetWorkQueueItemView>> ListPipelineAsync(
+        int projectId, CancellationToken ct = default)
+    {
+        await ReconcileProjectAsync(projectId, ct).ConfigureAwait(false);
+        await using var db = await factory.CreateDbContextAsync(ct);
+        await RequireProjectAsync(db, projectId, ct);
+        var since = clock.GetUtcNow().UtcDateTime - FleetBoardComposer.DoneWindow;
+        var rows = await (
+            from item in db.FleetWorkQueueItems.AsNoTracking()
+            join task in db.Tasks.AsNoTracking() on item.TaskId equals task.Id
+            where item.ProjectId == projectId
+                && (item.Status == FleetWorkQueueStatuses.Queued
+                    || item.Status == FleetWorkQueueStatuses.Dispatched
+                    || (item.Status == FleetWorkQueueStatuses.Done && item.UpdatedAt >= since))
+            orderby item.Status == FleetWorkQueueStatuses.Queued ? 0 : 1, item.Position, item.Id
+            select new FleetWorkQueueItemView(
+                item.Id, item.ProjectId, item.TaskId, item.Position, item.QueuedBy, item.QueuedAt,
+                item.TargetMachineId, item.TargetEngine, item.TargetLaneId, item.Status,
+                item.DispatchedMachineId, item.DispatchedLaneId, item.DispatchedLeaseId, item.DispatchedAt,
+                task.Name, item.Stage, item.Role, item.HandoffId)).ToListAsync(ct);
+        return rows;
     }
 
     public async Task<bool> IsQueueOnlyAsync(int projectId, CancellationToken ct = default)
@@ -577,23 +602,20 @@ public sealed class FleetWorkQueueStore(
         return rows;
     }
 
-    private static async Task<Dictionary<int, bool>> LoadBuildCapsAsync(
+    private async Task<Dictionary<int, bool>> LoadBuildCapsAsync(
         AppDbContext db, int[] projectIds, CancellationToken ct)
     {
         if (projectIds.Length == 0) return [];
-        var limits = await db.Projects.AsNoTracking()
+        var projects = await db.Projects.AsNoTracking()
             .Where(p => projectIds.Contains(p.Id))
-            .Select(p => new { p.Id, p.FleetMaxInReview })
             .ToListAsync(ct);
-        var reviewCounts = await db.Tasks.AsNoTracking()
-            .Where(t => projectIds.Contains(t.Feature.ProjectId) && t.Status == WorkStatus.Review)
-            .GroupBy(t => t.Feature.ProjectId)
-            .Select(g => new { ProjectId = g.Key, Count = g.Count() })
-            .ToListAsync(ct);
-        var counts = reviewCounts.ToDictionary(r => r.ProjectId, r => r.Count);
-        return limits.ToDictionary(
-            p => p.Id,
-            p => counts.GetValueOrDefault(p.Id) >= p.FleetMaxInReview);
+        var caps = new Dictionary<int, bool>();
+        foreach (var project in projects)
+        {
+            var review = await CountInReviewAsync(db, project, ct);
+            caps[project.Id] = review.Count >= project.FleetMaxInReview;
+        }
+        return caps;
     }
 
     private static bool IsInFlightDispatch(FleetWorkQueueItem item, DateTime now) =>
@@ -674,15 +696,93 @@ public sealed class FleetWorkQueueStore(
         return rows;
     }
 
-    private static async Task<int> CountInReviewAsync(AppDbContext db, int projectId, CancellationToken ct) =>
-        await db.Tasks.AsNoTracking()
-            .CountAsync(t => t.Feature.ProjectId == projectId && t.Status == WorkStatus.Review, ct);
+    private async Task<(int Count, bool Estimate)> CountInReviewAsync(
+        AppDbContext db, Project project, CancellationToken ct)
+    {
+        var pipeline = await db.FleetWorkQueueItems.AsNoTracking()
+            .Where(i => i.ProjectId == project.Id
+                && (i.Status == FleetWorkQueueStatuses.Queued || i.Status == FleetWorkQueueStatuses.Dispatched)
+                && (i.Stage == FleetWorkQueueStages.Review || i.Stage == FleetWorkQueueStages.Qa))
+            .Select(i => i.TaskId)
+            .ToListAsync(ct);
+        var counted = pipeline.ToHashSet();
 
-    private static FleetWorkQueueView ToView(Project project, IReadOnlyList<FleetWorkQueueItemView> items, int inReview) =>
+        var now = clock.GetUtcNow().UtcDateTime;
+        var leased = await (
+            from lease in db.FleetTaskLeases.AsNoTracking()
+            join task in db.Tasks.AsNoTracking() on lease.TaskId equals task.Id
+            where task.Feature.ProjectId == project.Id && lease.ExpiresAt > now
+            select lease.TaskId
+        ).ToListAsync(ct);
+        var leasedLinks = await db.ExternalWorkItemLinks.AsNoTracking()
+            .Where(l => leased.Contains(l.TaskId) && l.State == ExternalLinkState.Active)
+            .Select(l => new { l.TaskId, l.Url })
+            .ToListAsync(ct);
+        var handoffLinks = await db.FleetTaskHandoffs.AsNoTracking()
+            .Where(h => leased.Contains(h.TaskId) && h.PrUrl != null && h.PrUrl != "")
+            .Select(h => new { h.TaskId, Url = h.PrUrl! })
+            .ToListAsync(ct);
+
+        var cache = services.GetService<GitHubReadCache>();
+        var estimate = cache is null;
+        foreach (var taskId in leased.Distinct())
+        {
+            if (counted.Contains(taskId)) continue;
+            var urls = leasedLinks.Where(l => l.TaskId == taskId && !string.IsNullOrWhiteSpace(l.Url)).Select(l => l.Url!)
+                .Concat(handoffLinks.Where(h => h.TaskId == taskId).Select(h => h.Url));
+            var open = false;
+            var sawPull = false;
+            foreach (var url in urls)
+            {
+                if (!TryPull(url, out var owner, out var repo, out var number)) continue;
+                sawPull = true;
+                if (cache is null)
+                {
+                    open = true;
+                    break;
+                }
+                try
+                {
+                    var pull = await cache.GetPullAsync(owner, repo, number, ct).ConfigureAwait(false);
+                    if (pull.State is "open" or "draft")
+                    {
+                        open = true;
+                        break;
+                    }
+                }
+                catch (Exception)
+                {
+                    estimate = true;
+                    open = true;
+                    break;
+                }
+            }
+            if (sawPull && open)
+                counted.Add(taskId);
+        }
+
+        return (counted.Count, estimate);
+    }
+
+    private static bool TryPull(string url, out string owner, out string repo, out int number)
+    {
+        owner = "";
+        repo = "";
+        number = 0;
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Host != "github.com") return false;
+        var parts = uri.AbsolutePath.Trim('/').Split('/');
+        if (parts.Length < 4 || parts[2] != "pull" || !int.TryParse(parts[3], out number)) return false;
+        owner = parts[0];
+        repo = parts[1];
+        return owner.Length > 0 && repo.Length > 0 && number > 0;
+    }
+
+    private static FleetWorkQueueView ToView(
+        Project project, IReadOnlyList<FleetWorkQueueItemView> items, int inReview, bool estimate) =>
         new(project.Id, project.FleetQueueOnly, items,
             items.Count(i => i.Status == FleetWorkQueueStatuses.Queued),
             items.Count(i => i.Status == FleetWorkQueueStatuses.Dispatched),
-            project.FleetMaxInReview, inReview, inReview >= project.FleetMaxInReview);
+            project.FleetMaxInReview, inReview, inReview >= project.FleetMaxInReview, estimate);
 
     private static async Task<int> NextPositionAsync(AppDbContext db, int projectId, CancellationToken ct)
     {

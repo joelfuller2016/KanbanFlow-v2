@@ -116,7 +116,8 @@ export function fitOrg(root, requested, preserveScroll) {
     const savedScroll = org.scrollLeft;
     tree.style.zoom = "1";
     tree.style.transform = "";
-    const available = Math.max(160, org.clientWidth - 8);
+    const panel = org.closest(".org-panel") ?? org;
+    const available = Math.max(160, (panel.clientWidth || org.clientWidth) - 8);
     const needed = Math.max(tree.scrollWidth, 1);
     const fit = needed > available ? Math.max(0.2, available / needed) : 1;
     const scale = typeof requested === "number" && Number.isFinite(requested)
@@ -158,4 +159,18 @@ export function preload(src) {
 
 export function prefersReducedMotion() {
     return reducedMotion();
+}
+
+export function focusCard(root, cardId) {
+    if (!root || !cardId) return false;
+    const tile = root.querySelector(`[data-testid="fleet-tile-${cardId}"]`);
+    const queued = root.querySelector(`[data-testid="fleet-queue-item-${cardId}"]`);
+    const el = tile || queued;
+    if (!el) return false;
+    root.querySelectorAll(".fleet-focus").forEach(node => node.classList.remove("fleet-focus"));
+    el.classList.add("fleet-focus");
+    el.scrollIntoView({ block: "center", inline: "nearest" });
+    if (!el.hasAttribute("tabindex")) el.setAttribute("tabindex", "-1");
+    el.focus({ preventScroll: true });
+    return true;
 }

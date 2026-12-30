@@ -32,6 +32,13 @@ a, .btn-link {
     --kf-prio-high: #ffc107;                  /* = Bootstrap $warning,  matches .bg-warning   */
     --kf-prio-critical: #dc3545;              /* = Bootstrap $danger,   matches .bg-danger    */
     --kf-prio-none: var(--bs-border-color);   /* no priority set: the slot stays, the meaning goes */
+    --kf-fleet-queued: #0d6efd;
+    --kf-fleet-dispatched: #6f42c1;
+    --kf-fleet-building: #fd7e14;
+    --kf-fleet-review: #0dcaf0;
+    --kf-fleet-qa: #6c757d;
+    --kf-fleet-deploy: #ffc107;
+    --kf-fleet-done: #198754;
 
     /* -- Board geometry (#322 phase 3) ---------------------------------------------------------
        The smallest region that still reads -- and behaves -- as a droppable column. Not a guess:
@@ -209,10 +216,78 @@ h1:focus {
     outline: 2px solid #0d6efd;
     outline-offset: 1px;
 }
+.board-card .form-check-input {
+    opacity: 1;
+    width: 1rem;
+    height: 1rem;
+    border: 1.5px solid #6c757d;
+    background-color: #fff;
+}
+.board-card-menu-overlay {
+    position: fixed;
+    z-index: 2000;
+    display: block;
+    min-width: 10.5rem;
+}
 .board-card-queue-badge {
     background: #e7f1ff;
     color: #084298;
     border: 1px solid #b6d4fe;
+}
+.board-card { position: relative; }
+.board-card .card-body { padding-bottom: 2rem; }
+.board-card-fleet-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.4rem;
+    margin-top: 0.45rem;
+    min-height: 1.6rem;
+}
+.board-card-fleet-chip {
+    border: 1px solid transparent;
+    border-radius: 999px;
+    padding: 0.1rem 0.45rem;
+    font-size: 0.72rem;
+    line-height: 1.2;
+    max-width: calc(100% - 5.5rem);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+}
+.board-card-fleet-queued { background: color-mix(in srgb, var(--kf-fleet-queued) 16%, white); color: var(--kf-fleet-queued); border-color: var(--kf-fleet-queued); }
+.board-card-fleet-dispatched { background: color-mix(in srgb, var(--kf-fleet-dispatched) 16%, white); color: var(--kf-fleet-dispatched); border-color: var(--kf-fleet-dispatched); }
+.board-card-fleet-building { background: color-mix(in srgb, var(--kf-fleet-building) 16%, white); color: #7a3e00; border-color: var(--kf-fleet-building); }
+.board-card-fleet-review { background: color-mix(in srgb, var(--kf-fleet-review) 18%, white); color: #055160; border-color: var(--kf-fleet-review); }
+.board-card-fleet-qa { background: color-mix(in srgb, var(--kf-fleet-qa) 16%, white); color: var(--kf-fleet-qa); border-color: var(--kf-fleet-qa); }
+.board-card-fleet-deploy { background: color-mix(in srgb, var(--kf-fleet-deploy) 22%, white); color: #664d03; border-color: var(--kf-fleet-deploy); }
+.board-card-fleet-done { background: color-mix(in srgb, var(--kf-fleet-done) 16%, white); color: var(--kf-fleet-done); border-color: var(--kf-fleet-done); }
+.board-card-queue-btn {
+    margin-left: auto;
+    min-width: 1.7rem;
+    min-height: 1.7rem;
+    border: 1px solid #6c757d;
+    border-radius: 0.4rem;
+    background: #fff;
+    color: #343a40;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0.15rem 0.35rem;
+    cursor: pointer;
+    flex-shrink: 0;
+}
+.board-card-queue-btn.is-queued {
+    font-size: 0.7rem;
+    font-weight: 650;
+    background: #e7f1ff;
+    border-color: #b6d4fe;
+    color: #084298;
+}
+@media (max-width: 576px) {
+    .board-card-queue-btn { min-width: 2rem; min-height: 2rem; }
+    .board-card-fleet-chip { max-width: calc(100% - 6.2rem); }
 }
 .board-fleet-queue-bar {
     position: sticky;
@@ -2256,7 +2331,8 @@ body.kanban-resizing-columns * {
    and the menu rides along inside it. `:has()` keeps the lift scoped to the one card with a menu
    actually open, so no card is ever gratuitously stacked above its neighbours.
 
-   Inert on /project/{id}: KanbanCard has no ⋮ menu, so this can never match there. */
+   The project board card menu is rendered in a fixed overlay above the cards, so this
+   lift is only a fallback for any in-card dropdown that remains. */
 .board-card:has(.dropdown-menu.show) {
     z-index: 3;
 }

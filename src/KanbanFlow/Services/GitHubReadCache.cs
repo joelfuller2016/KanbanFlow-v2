@@ -21,7 +21,10 @@ public sealed record GitHubPullSummary(
     string? HeadSha,
     string HtmlUrl,
     bool Draft,
-    string? User);
+    string? User,
+    string State = "open");
+
+public sealed record GitHubPullStatus(GitHubPullSummary Pull, string? Checks, string State);
 
 public sealed record GitHubCheckSummary(
     string Name,
@@ -43,10 +46,16 @@ public sealed record GitHubReadSnapshot(
     IReadOnlyList<GitHubCheckSummary> Checks,
     IReadOnlyList<GitHubPathLock> PathLocks);
 
+public readonly record struct GitHubReadResponse(string Body, string? ETag, bool NotModified);
+
 public interface IGitHubReadClient
 {
     Task<string?> ResolveCredentialAsync(CancellationToken ct);
     Task<string> GetAsync(string url, string? credential, CancellationToken ct);
+
+    async Task<GitHubReadResponse> GetConditionalAsync(
+        string url, string? credential, string? etag, CancellationToken ct) =>
+        new(await GetAsync(url, credential, ct).ConfigureAwait(false), null, false);
 }
 
 public sealed class GitHubHttpReadClient(IHttpClientFactory httpClientFactory) : IGitHubReadClient
@@ -78,11 +87,28 @@ public sealed class GitHubHttpReadClient(IHttpClientFactory httpClientFactory) :
         client.DefaultRequestHeaders.UserAgent.ParseAdd("KanbanFlow/2.0");
         client.DefaultRequestHeaders.Accept.Clear();
         client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
+        var result = await GetConditionalAsync(url, credential, null, ct).ConfigureAwait(false);
+        return result.Body;
+    }
+
+    public async Task<GitHubReadResponse> GetConditionalAsync(
+        string url, string? credential, string? etag, CancellationToken ct)
+    {
+        using var client = httpClientFactory.CreateClient(nameof(GitHubHttpReadClient));
+        client.DefaultRequestHeaders.UserAgent.Clear();
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("KanbanFlow/2.0");
+        client.DefaultRequestHeaders.Accept.Clear();
+        client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
         if (!string.IsNullOrWhiteSpace(credential))
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", credential);
+        if (!string.IsNullOrWhiteSpace(etag))
+            request.Headers.TryAddWithoutValidation("If-None-Match", etag);
 
         using var response = await client.SendAsync(request, ct).ConfigureAwait(false);
+        var responseEtag = response.Headers.ETag?.Tag;
+        if (response.StatusCode == HttpStatusCode.NotModified)
+            return new("", responseEtag ?? etag, true);
         var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
         if (response.StatusCode == HttpStatusCode.Forbidden || response.StatusCode == (HttpStatusCode)429)
         {
@@ -95,7 +121,7 @@ public sealed class GitHubHttpReadClient(IHttpClientFactory httpClientFactory) :
         }
         if (!response.IsSuccessStatusCode)
             throw new GitHubReadException($"GitHub API returned {(int)response.StatusCode}.", (int)response.StatusCode, ReadRetryAfter(response));
-        return body;
+        return new(body, responseEtag, false);
     }
 
     internal static readonly TimeSpan FallbackRateLimitCooldown = TimeSpan.FromSeconds(60);
@@ -179,6 +205,8 @@ public sealed class GitHubReadCache(
 {
     private static readonly Regex OwnerRepo = new(@"\A[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\z", RegexOptions.CultureInvariant);
     private readonly ConcurrentDictionary<string, CacheEntry> cache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, UrlCacheEntry> urlCache = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, PullCacheEntry> pullCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, GateSlot> refreshGates = new(StringComparer.OrdinalIgnoreCase);
     private readonly object gateLock = new();
     private readonly SemaphoreSlim refreshConcurrency = new(
@@ -332,7 +360,7 @@ public sealed class GitHubReadCache(
                 return (all, true, true);
 
             var url = page == 1 ? firstPageUrl : firstPageUrl + "&page=" + page;
-            var json = await client.GetAsync(url, credential, ct).ConfigureAwait(false);
+            var json = await GetCachedAsync(url, credential, ct).ConfigureAwait(false);
             var parsed = parse(json);
             all.AddRange(parsed.Items);
             // A filtered item must not look like the last page. GitHub's page size is the raw array length.
@@ -452,6 +480,85 @@ public sealed class GitHubReadCache(
         return new FetchResult(new CacheEntry(snapshot, default, default, Negative: false), complete, partialError);
     }
 
+    public Task<GitHubPullStatus> GetPullAsync(string owner, string repo, int number, CancellationToken ct) =>
+        GetPullAsync(owner, repo, number, new RefreshBudget(Math.Max(1, options.GitHubMaxRequestsPerRefresh)), ct);
+
+    public async Task<IReadOnlyDictionary<int, GitHubPullStatus>> GetPullStatusesAsync(
+        string owner, string repo, IEnumerable<int> numbers, CancellationToken ct)
+    {
+        var result = new Dictionary<int, GitHubPullStatus>();
+        var budget = new RefreshBudget(Math.Max(1, options.GitHubMaxRequestsPerRefresh));
+        foreach (var number in numbers.Where(n => n > 0).Distinct())
+        {
+            try
+            {
+                result[number] = await GetPullAsync(owner, repo, number, budget, ct).ConfigureAwait(false);
+            }
+            catch (GitHubReadException ex) when (ex.Message == RequestBudgetError)
+            {
+                break;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogWarning("GitHub pull {Owner}/{Repo}#{Number} was skipped: {Error}", owner, repo, number, PublicError(ex));
+            }
+        }
+        return result;
+    }
+
+    private async Task<GitHubPullStatus> GetPullAsync(
+        string owner, string repo, int number, RefreshBudget budget, CancellationToken ct)
+    {
+        await allowlist.EnsureApprovedAsync(owner, repo, ct).ConfigureAwait(false);
+        var key = Normalize(owner, repo) + "#" + number;
+        var now = clock.GetUtcNow();
+        if (pullCache.TryGetValue(key, out var hit) && hit.ExpiresAt > now)
+            return hit.Status;
+
+        var credential = await client.ResolveCredentialAsync(ct).ConfigureAwait(false);
+        if (!budget.TryTake())
+            throw new GitHubReadException(RequestBudgetError, 429);
+        var pullUrl = $"https://api.github.com/repos/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(repo)}/pulls/{number}";
+        var json = await GetCachedAsync(pullUrl, credential, ct).ConfigureAwait(false);
+        var pull = ParsePull(json);
+        string? checks = null;
+        if (!string.IsNullOrWhiteSpace(pull.HeadSha) && budget.TryTake())
+        {
+            var checksUrl = $"https://api.github.com/repos/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(repo)}/commits/{Uri.EscapeDataString(pull.HeadSha)}/check-runs?per_page={ChecksPerPage}";
+            var checksJson = await GetCachedAsync(checksUrl, credential, ct).ConfigureAwait(false);
+            var runs = ParseChecks(checksJson, pull.HeadSha).Items;
+            if (runs.Any(c => c.Conclusion is "failure" or "cancelled" or "timed_out" or "action_required"))
+                checks = "fail";
+            else if (runs.Count > 0 && runs.All(c => c.Conclusion is "success" or "neutral" or "skipped"))
+                checks = "pass";
+            else if (runs.Count > 0)
+                checks = "pending";
+        }
+
+        var state = string.Equals(pull.State, "closed", StringComparison.OrdinalIgnoreCase)
+            ? "closed"
+            : pull.Draft ? "draft" : "open";
+        var status = new GitHubPullStatus(pull, checks, state);
+        pullCache[key] = new PullCacheEntry(status, now + options.GitHubCacheTtl);
+        return status;
+    }
+
+    private async Task<string> GetCachedAsync(string url, string? credential, CancellationToken ct)
+    {
+        urlCache.TryGetValue(url, out var cached);
+        var response = await client.GetConditionalAsync(url, credential, cached?.ETag, ct).ConfigureAwait(false);
+        if (response.NotModified && cached is not null)
+            return cached.Body;
+        if (response.NotModified)
+        {
+            response = await client.GetConditionalAsync(url, credential, null, ct).ConfigureAwait(false);
+            if (response.NotModified)
+                throw new GitHubReadException("GitHub returned 304 without a cached body.", 304);
+        }
+        urlCache[url] = new UrlCacheEntry(response.Body, response.ETag ?? cached?.ETag);
+        return response.Body;
+    }
+
     private CacheEntry StampComplete(GitHubReadSnapshot snapshot, DateTimeOffset now)
     {
         var expires = now + options.GitHubCacheTtl;
@@ -565,6 +672,7 @@ public sealed class GitHubReadCache(
             var title = item.TryGetProperty("title", out var titleEl) ? titleEl.GetString() ?? "" : "";
             var url = item.TryGetProperty("html_url", out var urlEl) ? urlEl.GetString() ?? "" : "";
             var draft = item.TryGetProperty("draft", out var draftEl) && draftEl.ValueKind == JsonValueKind.True;
+            var state = item.TryGetProperty("state", out var stateEl) ? stateEl.GetString() ?? "open" : "open";
             string? headRef = null, sha = null, user = null;
             if (item.TryGetProperty("head", out var head) && head.ValueKind == JsonValueKind.Object)
             {
@@ -573,9 +681,29 @@ public sealed class GitHubReadCache(
             }
             if (item.TryGetProperty("user", out var userEl) && userEl.ValueKind == JsonValueKind.Object)
                 user = userEl.TryGetProperty("login", out var loginEl) ? loginEl.GetString() : null;
-            list.Add(new GitHubPullSummary(number, title, headRef, sha, url, draft, user));
+            list.Add(new GitHubPullSummary(number, title, headRef, sha, url, draft, user, state));
         }
         return new(list, doc.RootElement.GetArrayLength());
+    }
+
+    internal static GitHubPullSummary ParsePull(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        var item = doc.RootElement;
+        var number = item.TryGetProperty("number", out var numberEl) && numberEl.TryGetInt32(out var parsed) ? parsed : 0;
+        var title = item.TryGetProperty("title", out var titleEl) ? titleEl.GetString() ?? "" : "";
+        var url = item.TryGetProperty("html_url", out var urlEl) ? urlEl.GetString() ?? "" : "";
+        var draft = item.TryGetProperty("draft", out var draftEl) && draftEl.ValueKind == JsonValueKind.True;
+        var state = item.TryGetProperty("state", out var stateEl) ? stateEl.GetString() ?? "open" : "open";
+        string? headRef = null, sha = null, user = null;
+        if (item.TryGetProperty("head", out var head) && head.ValueKind == JsonValueKind.Object)
+        {
+            headRef = head.TryGetProperty("ref", out var refEl) ? refEl.GetString() : null;
+            sha = head.TryGetProperty("sha", out var shaEl) ? shaEl.GetString() : null;
+        }
+        if (item.TryGetProperty("user", out var userEl) && userEl.ValueKind == JsonValueKind.Object)
+            user = userEl.TryGetProperty("login", out var loginEl) ? loginEl.GetString() : null;
+        return new GitHubPullSummary(number, title, headRef, sha, url, draft, user, state);
     }
 
     internal static ParsedPage<GitHubCheckSummary> ParseChecks(string json, string sha)
@@ -627,6 +755,8 @@ public sealed class GitHubReadCache(
     };
 
     private sealed record CacheEntry(GitHubReadSnapshot Snapshot, DateTimeOffset CachedAt, DateTimeOffset ExpiresAt, bool Negative);
+    private sealed record UrlCacheEntry(string Body, string? ETag);
+    private sealed record PullCacheEntry(GitHubPullStatus Status, DateTimeOffset ExpiresAt);
 
     private sealed record FetchResult(CacheEntry Entry, bool Complete, string? Error);
 

@@ -6,6 +6,10 @@
         <span data-testid="fleet-queue-counts">
             @queuedCount queued · @dispatchedCount dispatched · @idleCount idle bot@(idleCount == 1 ? "" : "s")
         </span>
+        @if (capEstimateGitHubUnavailable)
+        {
+            <span data-testid="fleet-cap-estimate">Cap estimate: GitHub unavailable</span>
+        }
         @if (buildCapped)
         {
             <span data-testid="fleet-build-capped">
@@ -88,6 +92,7 @@
     private int maxInReview = 20;
     private int inReviewCount;
     private bool buildCapped;
+    private bool capEstimateGitHubUnavailable;
     private int? dragTaskId;
     private string? error;
     private int loadedProjectId;
@@ -111,6 +116,7 @@
             maxInReview = view.MaxInReview;
             inReviewCount = view.InReviewCount;
             buildCapped = view.BuildCapped;
+            capEstimateGitHubUnavailable = view.CapEstimateGitHubUnavailable;
             error = null;
         }
         catch (Exception ex)

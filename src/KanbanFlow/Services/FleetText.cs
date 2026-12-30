@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace KanbanFlow.Services;
 
@@ -43,5 +44,15 @@ public static class FleetText
         foreach (var (broken, repaired) in Mojibake)
             text = text.Replace(broken, repaired, StringComparison.Ordinal);
         return text;
+    }
+
+    private static readonly Regex Tags = new("<[^>]*>", RegexOptions.CultureInvariant);
+    private static readonly Regex ExtraSpace = new(@"\s+", RegexOptions.CultureInvariant);
+
+    /// <summary>Removes HTML tags from preview or heartbeat text before it is used as a title.</summary>
+    public static string StripTags(string? value)
+    {
+        if (string.IsNullOrEmpty(value)) return value ?? "";
+        return ExtraSpace.Replace(Tags.Replace(value, " "), " ").Trim();
     }
 }
