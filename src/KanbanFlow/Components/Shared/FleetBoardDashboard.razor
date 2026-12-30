@@ -4,6 +4,7 @@
 @inject FleetAssignService Assign
 @inject FleetAssignmentStore Assignments
 @inject FleetProjectMemoryStore Memory
+@inject FleetWorkQueueStore Queue
 @inject IDbContextFactory<AppDbContext> DbFactory
 @inject NavigationManager Navigation
 @inject IServiceProvider Services
@@ -64,6 +65,19 @@
         </div>
     </header>
 
+    <div class="queue-banner" data-testid="fleet-queue-banner-top" role="status">
+        Bots only work queued cards. Queue empty → bots wait.
+        · @(queueView?.QueuedCount ?? 0) queued
+        · @(queueView?.DispatchedCount ?? 0) dispatched
+        · @IdleBotCount() idle bot@(IdleBotCount() == 1 ? "" : "s")
+        @if (queueView?.BuildCapped == true)
+        {
+            <span data-testid="fleet-build-capped-top">
+                · Build paused: @queueView.InReviewCount in review (limit @queueView.MaxInReview). Bots pick up review/QA first.
+            </span>
+        }
+    </div>
+
     @if (!string.IsNullOrWhiteSpace(error))
     {
         <p class="error" role="status" data-testid="fleet-assign-error">@error</p>
@@ -121,6 +135,7 @@
                     @(memoryShowAll ? "Show fewer" : $"Show all ({notes.Count})")
                 </button>
             }
+            <FleetQueuePanel ProjectId="Project.Id" IdleHint="IdleBotCount()" OnOpenTask="OnOpenTask" OnChanged="ReloadAsync" />
             <h2>Working here</h2>
             <div data-testid="fleet-working-here">
                 @if (model is null)
@@ -130,7 +145,7 @@
                 }
                 else if (model.WorkingHere.Count == 0)
                 {
-                    <p class="empty">No bots running.</p>
+                    <p class="empty" data-testid="fleet-waiting-for-queue">Waiting for queue</p>
                 }
                 @foreach (var row in model?.WorkingHere ?? [])
                 {
@@ -306,7 +321,7 @@
                                                         <span class="engine @bot.EngineColor"></span>
                                                         <strong>@bot.LaneId</strong>
                                                     </div>
-                                                    <div class="status">@(bot.Active ? bot.StatusLine : "Idle")</div>
+                                                    <div class="status">@(bot.Active ? bot.StatusLine : "Waiting for queue")</div>
                                                     <div class="preview">@PreviewMarkup(bot.Preview, bot.Key)</div>
                                                 </article>
                                                 <div class="connector" aria-hidden="true"></div>
@@ -326,7 +341,7 @@
                                                 }
                                                 else
                                                 {
-                                                    <div class="work idle" data-testid="fleet-org-idle-@bot.Key">Idle</div>
+                                                    <div class="work idle" data-testid="fleet-org-idle-@bot.Key">Waiting for queue</div>
                                                 }
                                             </div>
                                         }
@@ -456,6 +471,7 @@
     private IReadOnlyList<FleetWorkPreviewView> previews = [];
     private IReadOnlyList<FleetAssignment> assignments = [];
     private IReadOnlyList<FleetMemoryNoteView> memory = [];
+    private FleetWorkQueueView? queueView;
     private Dictionary<int, List<FleetBoardLink>> links = [];
     private readonly Dictionary<string, string> shownImages = [];
     private readonly HashSet<FleetBoardColumn> expandedColumns = [];
@@ -503,6 +519,8 @@
             leases = await Leases.ListActiveAsync(lifetime.Token);
             previews = await Previews.ListAsync(lifetime.Token);
             assignments = await Assignments.ListAsync(Project.Id, ct: lifetime.Token);
+            try { queueView = await Queue.GetAsync(Project.Id, lifetime.Token); }
+            catch (Exception) { queueView = null; }
             try { memory = await Memory.ListAsync(Project.Id, ct: lifetime.Token); }
             catch (Exception) { memory = []; }
             await LoadLinksAsync();
@@ -746,6 +764,9 @@
             await OnOpenTask.InvokeAsync(id);
     }
 
+    private int IdleBotCount() =>
+        model?.Org.Computers.SelectMany(pc => pc.Bots).Count(bot => !bot.Active) ?? 0;
+
     private void ToggleOrg()
     {
         orgView = !orgView;
@@ -861,7 +882,7 @@
             var targetMachine = linkTile?.MachineId ?? machineId;
             var targetEngine = linkTile is null ? engine : assignEngine;
             var prUrl = string.IsNullOrWhiteSpace(linkTile?.PullRequest?.Url) ? null : linkTile!.PullRequest!.Url;
-            await Assign.ExecuteAsync(new(taskId, targetMachine, targetEngine, laneId, "Fleet UI", mode, prUrl, null, assignIsReassign));
+            await Assign.ExecuteAsync(new(taskId, targetMachine, targetEngine, laneId, "Fleet UI", mode, prUrl, null, assignIsReassign, OwnerAssigned: true));
             assignOpen = false;
             linkTile = null;
             await ReloadAsync();

@@ -1,12 +1,16 @@
 using KanbanFlow.Data;
 using KanbanFlow.Models;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace KanbanFlow.Services;
 
 public sealed class FleetLeaseStore(
-    IDbContextFactory<AppDbContext> factory, TimeProvider clock, FleetAssignmentStore assignments)
+    IDbContextFactory<AppDbContext> factory, TimeProvider clock, FleetAssignmentStore assignments,
+    IServiceProvider? services = null)
 {
+    private FleetWorkQueueStore? Queue => services?.GetService<FleetWorkQueueStore>();
+
     public async Task<FleetTaskLeaseView?> GetAsync(int taskId, CancellationToken ct = default)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
@@ -97,6 +101,8 @@ public sealed class FleetLeaseStore(
             Archive(db, existing, now, "rateLimited");
             db.FleetTaskLeases.Remove(existing);
             await db.SaveChangesWithAuditAsync($"{machineId}/{laneId}", ct);
+            if (Queue != null)
+                await Queue.OnLeaseExpiredAsync(taskId, ct);
             return new(null, true, $"Lease released because {machineId}/{laneId} reported a provider rate limit.");
         }
 
@@ -126,9 +132,29 @@ public sealed class FleetLeaseStore(
         if (existing == null) return;
         if (!SameHolder(existing, machineId, laneId))
             throw new FleetLeaseConflictException(ToView(existing, projectId));
-        Archive(db, existing, clock.GetUtcNow().UtcDateTime, "released");
+        Archive(db, existing, clock.GetUtcNow().UtcDateTime, write.Transfer ? "transferred" : "released");
         db.FleetTaskLeases.Remove(existing);
         await db.SaveChangesWithAuditAsync($"{machineId}/{laneId}", ct);
+        if (Queue != null)
+        {
+            // Compensation after a failed claim is not a successful completion. Keep the
+            // owner-queued card queued at its original position.
+            if (write.Rollback)
+                await Queue.OnClaimRolledBackAsync(taskId, ct);
+            else if (write.Transfer)
+            {
+                // The owner is moving this card to another lane. Keep the queue item
+                // dispatched; the replacement assign updates the lane and lease.
+            }
+            else
+            {
+                var task = await db.Tasks.AsNoTracking().FirstOrDefaultAsync(t => t.Id == taskId, ct);
+                if (task is { Status: WorkStatus.Done or WorkStatus.Review })
+                    await Queue.OnCardFinishedAsync(taskId, ct);
+                else
+                    await Queue.OnLeaseReleasedAsync(taskId, ct);
+            }
+        }
     }
 
     public async Task<IReadOnlyList<FleetTaskLeaseHistoryView>> ListHistoryAsync(int taskId, CancellationToken ct = default)
@@ -168,6 +194,11 @@ public sealed class FleetLeaseStore(
         try
         {
             await db.SaveChangesWithAuditAsync("fleet-lease-expiry", ct);
+            if (Queue != null)
+            {
+                foreach (var lease in stillStale)
+                    await Queue.OnLeaseExpiredAsync(lease.TaskId, ct);
+            }
         }
         catch (DbUpdateConcurrencyException)
         {
@@ -232,7 +263,8 @@ public sealed class FleetLeaseStore(
             HeartbeatAt = lease.HeartbeatAt,
             ExpiresAt = lease.ExpiresAt,
             EndedAt = endedAt,
-            EndReason = reason
+            EndReason = reason,
+            LeaseId = lease.Id
         });
     }
 }

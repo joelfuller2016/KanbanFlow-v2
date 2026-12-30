@@ -10,6 +10,7 @@
 @inject ClaimTtlSetting ClaimTtlSetting
 @inject IProjectSyncService ProjectSync
 @inject IConfiguration Configuration
+@inject FleetWorkQueueStore FleetQueue
 @implements IAsyncDisposable
 
 <PageTitle>@(project?.Name ?? "Project") - KanbanFlow</PageTitle>
@@ -960,7 +961,11 @@ else
                                 ClaimTtl="ClaimTtlSetting.Value"
                                 OnToggleTaskDone="ToggleTaskDone"
                                 OnOpenTaskDetail="OpenTaskDetail"
-                                OnOpenSystemMapNode="OpenSystemMapAtNodeAsync" />
+                                OnOpenSystemMapNode="OpenSystemMapAtNodeAsync"
+                                IsSelected="selectedCardIds.Contains(task.Id)"
+                                QueueBadge="@QueueBadgeFor(task.Id)"
+                                OnSelectToggle="ToggleCardSelection"
+                                OnQueueForFleet="QueueOneCardForFleetAsync" />
                 </CardTemplate>
                 <ColumnHeaderActions Context="status">
                     <button class="btn btn-sm btn-outline-secondary py-0 px-2 ms-auto d-flex align-items-center gap-1" style="line-height: 1;"
@@ -1004,6 +1009,30 @@ else
                     }
                 </ColumnEmptyTemplate>
             </KanbanBoard>
+            @if (selectedCardIds.Count > 0)
+            {
+                <div class="board-fleet-queue-bar" data-testid="board-fleet-queue-bar">
+                    <strong>@selectedCardIds.Count selected</strong>
+                    <button type="button" class="btn btn-sm btn-primary" data-testid="board-queue-n-for-fleet"
+                            @onclick="QueueSelectedForFleetAsync">Queue @selectedCardIds.Count for Fleet</button>
+                    <select class="form-select form-select-sm" style="width: auto;" data-testid="board-queue-target-engine"
+                            @bind="queueTargetEngine" aria-label="Optional Fleet engine target">
+                        <option value="">Any engine</option>
+                        <option value="claude">Claude</option>
+                        <option value="codex">Codex</option>
+                    </select>
+                    <input class="form-control form-control-sm" style="width: 9rem;" data-testid="board-queue-target-machine"
+                           placeholder="Machine (optional)" @bind="queueTargetMachine" />
+                    <input class="form-control form-control-sm" style="width: 9rem;" data-testid="board-queue-target-lane"
+                           placeholder="Lane (optional)" @bind="queueTargetLane" />
+                    <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="board-queue-clear"
+                            @onclick="ClearCardSelection">Clear</button>
+                    @if (!string.IsNullOrWhiteSpace(queueActionError))
+                    {
+                        <span class="text-danger small" data-testid="board-queue-error">@queueActionError</span>
+                    }
+                </div>
+            }
             }
             else if (activeView == "fleet")
             {
@@ -1208,6 +1237,13 @@ else
 
     private Project? project;
     private List<TaskItem> allTasks = [];
+    private readonly HashSet<int> selectedCardIds = [];
+    private int? lastSelectedCardId;
+    private Dictionary<int, FleetWorkQueueItemView> fleetQueueByTask = [];
+    private string queueTargetEngine = "";
+    private string queueTargetMachine = "";
+    private string queueTargetLane = "";
+    private string? queueActionError;
 
     // ── Board filter (#112) ──
     //
@@ -1615,6 +1651,9 @@ else
             if (filter.IsActive || WorkflowRequestId.HasValue) headerMenuOpen = true;
             detailPanelOpen = editModalOpen = addModalOpen = false;
             selectedTask = null;
+            selectedCardIds.Clear();
+            lastSelectedCardId = null;
+            queueActionError = null;
             pendingDetailFocusReturnTaskId = detailPanelAddSubtaskParentId = null;
             project = null;
             allTasks = [];
@@ -2070,6 +2109,7 @@ else
             // Re-narrow after EVERY reload. A drag, a done-toggle, an edit and a delete all end in
             // LoadProject, and each of them can change whether a task still matches the filter.
             ApplyFilter();
+            await LoadFleetQueueAsync();
             if (selectedTask is not null)
             {
                 selectedTask = allTasks.FirstOrDefault(t => t.Id == selectedTask.Id);
@@ -2939,6 +2979,95 @@ else
     // "Todo column renders its cards in SortOrder sequence" E2E guard exists for exactly that.
     // TaskOrdering expands normal cross-feature integral ties by Id while preserving the former
     // SortOrder/Id order, then fractional drag ranks can sit between those stable identities (#307).
+    private string? QueueBadgeFor(int taskId)
+    {
+        if (!fleetQueueByTask.TryGetValue(taskId, out var item)) return null;
+        if (item.Status == FleetWorkQueueStatuses.Dispatched)
+        {
+            var bot = string.IsNullOrWhiteSpace(item.DispatchedLaneId) ? "bot" : item.DispatchedLaneId;
+            return $"Dispatched · {bot}";
+        }
+        return $"Queued #{item.Position}";
+    }
+
+    private async Task LoadFleetQueueAsync()
+    {
+        if (project is null)
+        {
+            fleetQueueByTask = [];
+            return;
+        }
+        try { fleetQueueByTask = (await FleetQueue.ListActiveByTaskAsync(project.Id)).ToDictionary(p => p.Key, p => p.Value); }
+        catch { fleetQueueByTask = []; }
+    }
+
+    private void ToggleCardSelection((TaskItem Task, bool ShiftKey) args)
+    {
+        queueActionError = null;
+        if (args.ShiftKey && lastSelectedCardId is int anchor)
+        {
+            var order = VisibleBoardCardIds();
+            var start = order.IndexOf(anchor);
+            var end = order.IndexOf(args.Task.Id);
+            if (start >= 0 && end >= 0)
+            {
+                if (start > end) (start, end) = (end, start);
+                for (var i = start; i <= end; i++)
+                    selectedCardIds.Add(order[i]);
+                lastSelectedCardId = args.Task.Id;
+                return;
+            }
+        }
+
+        if (!selectedCardIds.Add(args.Task.Id))
+            selectedCardIds.Remove(args.Task.Id);
+        lastSelectedCardId = args.Task.Id;
+    }
+
+    private List<int> VisibleBoardCardIds()
+    {
+        var ids = new List<int>();
+        foreach (var status in Enum.GetValues<WorkStatus>())
+        {
+            foreach (var task in OrderTasksInColumn(filteredTasks.Where(t => t.Status == status)))
+                ids.Add(task.Id);
+        }
+        return ids;
+    }
+
+    private void ClearCardSelection()
+    {
+        selectedCardIds.Clear();
+        lastSelectedCardId = null;
+        queueActionError = null;
+    }
+
+    private Task QueueOneCardForFleetAsync(TaskItem task) =>
+        QueueCardsForFleetAsync([task.Id]);
+
+    private Task QueueSelectedForFleetAsync() =>
+        QueueCardsForFleetAsync(selectedCardIds.ToArray());
+
+    private async Task QueueCardsForFleetAsync(IReadOnlyList<int> taskIds)
+    {
+        if (project is null || taskIds.Count == 0) return;
+        try
+        {
+            await FleetQueue.AddAsync(project.Id, new(
+                taskIds, null, "owner",
+                new(string.IsNullOrWhiteSpace(queueTargetMachine) ? null : queueTargetMachine,
+                    string.IsNullOrWhiteSpace(queueTargetEngine) ? null : queueTargetEngine,
+                    string.IsNullOrWhiteSpace(queueTargetLane) ? null : queueTargetLane),
+                null, null, null));
+            ClearCardSelection();
+            await LoadFleetQueueAsync();
+        }
+        catch (Exception ex)
+        {
+            queueActionError = ex.Message;
+        }
+    }
+
     private IEnumerable<TaskItem> OrderTasksInColumn(IEnumerable<TaskItem> tasks) =>
         boardOrderMode == "completion"
             ? TaskCompletionOrdering.OrderTasks(tasks, projectCompletionRanks)

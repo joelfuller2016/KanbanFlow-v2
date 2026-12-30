@@ -1,6 +1,7 @@
 using KanbanFlow.Data;
 using KanbanFlow.Models;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace KanbanFlow.Services;
 
@@ -13,7 +14,9 @@ public sealed record FleetAssignRequest(
     string? Mode,
     string? PrUrl,
     string? IssueUrl,
-    bool Transfer = false);
+    bool Transfer = false,
+    bool OwnerAssigned = false,
+    bool FromQueue = false);
 
 public sealed record FleetAssignResult(
     int TaskId, int? LeaseId, string? MachineId, string? Engine, string? LaneId,
@@ -26,8 +29,10 @@ public sealed class FleetAssignService(
     FleetLeaseStore leases,
     FleetAssignmentStore assignments,
     FleetHeartbeatStore heartbeats,
-    TimeProvider clock)
+    TimeProvider clock,
+    IServiceProvider? services = null)
 {
+    private FleetWorkQueueStore? Queue => services?.GetService<FleetWorkQueueStore>();
     private static readonly SemaphoreSlim Gate = new(1, 1);
 
     public async Task<FleetAssignResult> ExecuteAsync(FleetAssignRequest request, CancellationToken ct = default)
@@ -67,6 +72,16 @@ public sealed class FleetAssignService(
         if (mode == "release")
             return await ReleaseAsync(task, request, actor, ct);
 
+        if (mode == "claim" && Queue != null)
+        {
+            var existingLease = await leases.GetAsync(task.Id, ct);
+            var reclaim = existingLease != null
+                && (string.IsNullOrWhiteSpace(request.LaneId)
+                    || string.Equals(existingLease.LaneId, request.LaneId, StringComparison.OrdinalIgnoreCase));
+            if (!reclaim)
+                await Queue.EnsureClaimAllowedAsync(task.Id, task.Feature.ProjectId, request.OwnerAssigned, request.FromQueue, ct);
+        }
+
         var engine = NormalizeEngine(request.Engine);
         var machineId = await ResolveMachineAsync(request.MachineId, task, engine, ct);
         var transfer = request.Transfer || mode is "reassign" or "transfer";
@@ -88,7 +103,7 @@ public sealed class FleetAssignService(
         FleetTaskLeaseView? released = null;
         if (transfer && existing != null && !SameHolder(existing, machineId, laneId))
         {
-            await leases.ReleaseAsync(task.Id, new(existing.MachineId, existing.LaneId), ct);
+            await leases.ReleaseAsync(task.Id, new(existing.MachineId, existing.LaneId, Transfer: true), ct);
             released = existing;
             if (!string.IsNullOrWhiteSpace(task.ClaimedBy))
             {
@@ -105,6 +120,9 @@ public sealed class FleetAssignService(
             var updated = await tasks.AssignAsync(task.Id, assignee, actor, claim: true, startWork, ct);
             await LinkAsync(task.Id, prUrl, "Pull request", actor, createdLinks, ct);
             await LinkAsync(task.Id, issueUrl, "Issue", actor, createdLinks, ct);
+
+            if (Queue != null)
+                await Queue.MarkDispatchedAsync(task.Id, machineId, laneId, lease.Id, ct);
 
             return new(updated.Id, lease.Id, machineId, engine, laneId, updated.Assignee,
                 updated.Status.ToString(), lease.ExpiresAt);
@@ -135,7 +153,7 @@ public sealed class FleetAssignService(
 
         if (lease != null)
         {
-            try { await leases.ReleaseAsync(taskId, new(machineId, laneId), ct); }
+            try { await leases.ReleaseAsync(taskId, new(machineId, laneId, Rollback: true), ct); }
             catch (Exception) { }
         }
 
@@ -203,6 +221,8 @@ public sealed class FleetAssignService(
         }
 
         var cleared = await tasks.AssignAsync(task.Id, null, actor, claim: false, startWork: false, ct);
+        if (Queue != null)
+            await Queue.OnLeaseReleasedAsync(task.Id, ct);
         return new(cleared.Id, null, existing?.MachineId, request.Engine, existing?.LaneId,
             cleared.Assignee, cleared.Status.ToString(), null);
     }

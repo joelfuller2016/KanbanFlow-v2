@@ -72,6 +72,7 @@ public class AppDbContext : DbContext
     public DbSet<FleetTaskLease> FleetTaskLeases => Set<FleetTaskLease>();
     public DbSet<FleetTaskLeaseHistory> FleetTaskLeaseHistories => Set<FleetTaskLeaseHistory>();
     public DbSet<FleetWorkPreview> FleetWorkPreviews => Set<FleetWorkPreview>();
+    public DbSet<FleetWorkQueueItem> FleetWorkQueueItems => Set<FleetWorkQueueItem>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -94,6 +95,8 @@ public class AppDbContext : DbContext
             e.Property(p => p.WorkdayStartTime).HasDefaultValueSql("'08:00'").ValueGeneratedNever();
             e.Property(p => p.ExcludeUsHolidaysInForecast).HasDefaultValueSql("1").ValueGeneratedNever();
             e.Property(p => p.ReadinessPolicy).HasDefaultValue(ReadinessPolicy.Off).ValueGeneratedNever();
+            e.Property(p => p.FleetQueueOnly).HasDefaultValue(true).ValueGeneratedNever();
+            e.Property(p => p.FleetMaxInReview).HasDefaultValue(20).ValueGeneratedNever();
             // KF-44: deleting an organization leaves its projects in place, unassigned. The
             // OrganizationSchema patcher adds the same column, reference and index to older databases.
             e.HasOne(p => p.Organization).WithMany(o => o.Projects).HasForeignKey(p => p.OrganizationId).OnDelete(DeleteBehavior.SetNull);
@@ -309,6 +312,27 @@ public class AppDbContext : DbContext
             e.Property(p => p.SummaryText).HasMaxLength(500);
             e.Property(p => p.ContentType).HasMaxLength(40);
             e.HasOne<TaskItem>().WithMany().HasForeignKey(p => p.TaskId).OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<FleetWorkQueueItem>(e =>
+        {
+            e.ToTable("FleetWorkQueueItems");
+            e.HasIndex(i => new { i.ProjectId, i.Status, i.Position, i.Id })
+                .HasDatabaseName("IX_FleetWorkQueueItems_ProjectId_Status_Position");
+            e.HasIndex(i => new { i.ProjectId, i.TaskId });
+            e.HasIndex(i => new { i.ProjectId, i.TaskId })
+                .IsUnique()
+                .HasDatabaseName("IX_FleetWorkQueueItems_ProjectId_TaskId_Active")
+                .HasFilter("Status IN ('queued', 'dispatched')");
+            e.Property(i => i.QueuedBy).HasMaxLength(200);
+            e.Property(i => i.Status).HasMaxLength(20);
+            e.Property(i => i.TargetMachineId).HasMaxLength(80);
+            e.Property(i => i.TargetEngine).HasMaxLength(20);
+            e.Property(i => i.TargetLaneId).HasMaxLength(64);
+            e.Property(i => i.Stage).HasMaxLength(20).HasDefaultValue(FleetWorkQueueStages.Build);
+            e.Property(i => i.Role).HasMaxLength(20).HasDefaultValue(FleetWorkQueueRoles.Dev);
+            e.HasOne<Project>().WithMany().HasForeignKey(i => i.ProjectId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne<TaskItem>().WithMany().HasForeignKey(i => i.TaskId).OnDelete(DeleteBehavior.Cascade);
         });
     }
 }

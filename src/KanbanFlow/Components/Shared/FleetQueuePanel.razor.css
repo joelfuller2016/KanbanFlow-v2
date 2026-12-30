@@ -1,0 +1,53 @@
+.fleet-queue { margin: 0 0 16px; }
+.fleet-queue-banner {
+    margin: 0 0 10px;
+    padding: 8px 10px;
+    border: 1px solid #5a3d52;
+    border-radius: 10px;
+    background: #2c2430;
+    color: #ececf1;
+    font-size: 12px;
+    line-height: 1.4;
+}
+.fleet-queue-banner span { display: block; margin-top: 4px; color: #f2c063; }
+.fleet-queue h2 {
+    margin: 0 0 6px;
+    font-size: 11px;
+    letter-spacing: .08em;
+    text-transform: uppercase;
+    color: #9292a0;
+}
+.fleet-queue .empty { margin: 0 0 12px; color: #9292a0; }
+.fleet-queue-error { color: #f27260; }
+.fleet-queue-list { list-style: none; margin: 0 0 12px; padding: 0; }
+.fleet-queue-item {
+    border-top: 1px solid #2a2a33;
+    padding: 7px 0;
+}
+.fleet-queue-row { display: flex; gap: 6px; align-items: baseline; }
+.fleet-queue-row .pos { color: #f078be; font-weight: 650; }
+.fleet-queue-row .title {
+    background: transparent;
+    border: 0;
+    color: #ececf1;
+    padding: 0;
+    text-align: left;
+    cursor: pointer;
+}
+.chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.chip {
+    border: 1px solid #3a3a46;
+    border-radius: 999px;
+    padding: 0 6px;
+    color: #9292a0;
+    font-size: 11px;
+}
+.fleet-queue-actions { display: flex; gap: 4px; margin-top: 4px; }
+.fleet-queue-actions button {
+    border: 1px solid #3a3a46;
+    background: #23232b;
+    color: #ececf1;
+    border-radius: 8px;
+    padding: 2px 6px;
+    cursor: pointer;
+}
