@@ -23,6 +23,8 @@ public sealed class FleetWorkQueueItem
     public string? DispatchedLaneId { get; set; }
     public int? DispatchedLeaseId { get; set; }
     public DateTime? DispatchedAt { get; set; }
+    /// <summary>Board status before this dispatch started work. Restored when the lease ends without completing the stage.</summary>
+    public int? PreviousStatus { get; set; }
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 }
 

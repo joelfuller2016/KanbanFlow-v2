@@ -73,6 +73,7 @@ public static class FleetWorkQueueSchema
             AddColumn(connection, "Projects", "FleetMaxInReview", "INTEGER NOT NULL DEFAULT 20");
             AddColumn(connection, "Projects", "FleetDefaultBranch", "TEXT NULL");
             AddColumn(connection, "Tasks", "RepositoryOverride", "TEXT NULL");
+            AddColumn(connection, "FleetWorkQueueItems", "PreviousStatus", "INTEGER NULL");
     }
 
     private static void AddColumn(System.Data.Common.DbConnection connection, string table, string column, string definition)

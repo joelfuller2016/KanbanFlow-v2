@@ -701,6 +701,7 @@ public sealed class FleetWorkQueueTests
             var held = await db.Tasks.SingleAsync(t => t.Id == taskId);
             Assert.Equal("Dell · Codex · De-codex-2", held.ClaimedBy);
             Assert.NotNull(held.ClaimedAt);
+            Assert.Equal(WorkStatus.InProgress, held.Status);
             held.ClaimedBy = null;
             held.ClaimedAt = null;
             await db.SaveChangesAsync();
