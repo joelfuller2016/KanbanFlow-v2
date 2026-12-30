@@ -405,6 +405,9 @@ public sealed class FleetHandoffPipelineService(
                 throw new ValidationException("Deploy requires the owner's Approve deploy action.");
             if (IsBotActor(actor) && string.Equals(actor, pipeline.DeployApprovedBy, StringComparison.OrdinalIgnoreCase))
                 throw new ValidationException("Bots can never self-approve deploy.");
+            // Check Done gates before releasing the lease. Release with Advance marks the
+            // queue item Done, so a later rejection would leave the deploy dispatch gone.
+            await EnsureAdvanceToDoneAllowedAsync(db, taskId, ct);
             await ReleaseCurrentLeaseAsync(taskId, ct);
             await tasks.ChangeStatusAsync(taskId, WorkStatus.Done, actor, ct);
             await CompleteAsync(taskId, actor, ct);
@@ -424,7 +427,7 @@ public sealed class FleetHandoffPipelineService(
         {
             await AdvanceAsync(taskId, new("fleet-release"), ct);
         }
-        catch (ValidationException)
+        catch (Exception ex) when (ex is ValidationException or DefinitionOfDoneNotMetException)
         {
             // Packet is present, but a later gate is not yet satisfied. Requeue the same stage.
             await RequeueCurrentStageAsync(taskId, ct);
@@ -558,6 +561,18 @@ public sealed class FleetHandoffPipelineService(
             pipeline.ProjectId, taskId, FleetWorkQueueStages.Build, FleetWorkQueueRoles.Dev,
             pipeline.LastHandoffId, pipeline.PreferredMachineId, actor, ct);
         await events.TryRecordAsync(taskId, FleetCardEventKinds.Requeued, actor, $"Requeued for build: {notes}", pipeline.PreferredMachineId, null, null, ct);
+    }
+
+    private static async Task EnsureAdvanceToDoneAllowedAsync(AppDbContext db, int taskId, CancellationToken ct)
+    {
+        await FleetHandoffPipelineGates.EnsureDoneAllowedAsync(db, taskId, ct);
+        var unmet = await db.AcceptanceCriteria
+            .Where(c => c.TaskItemId == taskId && !c.Completed)
+            .OrderBy(c => c.SortOrder).ThenBy(c => c.Id)
+            .Select(c => c.Text)
+            .ToListAsync(ct);
+        if (unmet.Count > 0)
+            throw new DefinitionOfDoneNotMetException(taskId, unmet);
     }
 
     private async Task ReleaseCurrentLeaseAsync(int taskId, CancellationToken ct)

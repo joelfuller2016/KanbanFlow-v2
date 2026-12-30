@@ -443,6 +443,103 @@ public sealed class FleetHandoffPipelineTests
     }
 
     [Fact]
+    public async Task PutTaskStatusReviewRequiresPacketAndPr()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (projectId, taskId) = await SeedAsync(factory);
+        await SeedMachineAsync(factory, projectId);
+        await using var app = await StartAsync(factory);
+        using var client = Client(app);
+        await QueueAndTakeAsync(client, projectId, taskId);
+
+        var blocked = await client.PutAsJsonAsync($"/api/tasks/{taskId}", new
+        {
+            name = "Card", status = "Review", actor = "owner"
+        });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, blocked.StatusCode);
+        using var blockedDoc = JsonDocument.Parse(await blocked.Content.ReadAsStringAsync());
+        Assert.Contains("packet", blockedDoc.RootElement.GetProperty("message").GetString(), StringComparison.OrdinalIgnoreCase);
+
+        await using (var db = factory.CreateDbContext())
+        {
+            Assert.NotEqual(WorkStatus.Review, (await db.Tasks.SingleAsync(t => t.Id == taskId)).Status);
+            var queue = Assert.Single(db.FleetWorkQueueItems.Where(q => q.TaskId == taskId));
+            Assert.Equal(FleetWorkQueueStatuses.Dispatched, queue.Status);
+            Assert.Equal(FleetWorkQueueStages.Build, queue.Stage);
+        }
+
+        var bundle = await client.GetFromJsonAsync<JsonElement>($"/api/fleet/cards/{taskId}/brief");
+        Assert.Equal("build", bundle.GetProperty("pipeline").GetProperty("stage").GetString());
+
+        Assert.Equal(HttpStatusCode.Created, (await client.PostAsJsonAsync($"/api/fleet/cards/{taskId}/handoff", Packet(taskId))).StatusCode);
+        var moved = await client.PutAsJsonAsync($"/api/tasks/{taskId}", new
+        {
+            name = "Card", status = "Review", actor = "owner"
+        });
+        Assert.Equal(HttpStatusCode.OK, moved.StatusCode);
+        await using (var db = factory.CreateDbContext())
+            Assert.Equal(WorkStatus.Review, (await db.Tasks.SingleAsync(t => t.Id == taskId)).Status);
+    }
+
+    [Fact]
+    public async Task AdvanceDoneRejectionKeepsDeployLeaseAndQueueDispatch()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (projectId, taskId) = await SeedAsync(factory);
+        await SeedMachineAsync(factory, projectId);
+        await using var app = await StartAsync(factory);
+        using var client = Client(app);
+        await AdvanceToAsync(client, projectId, taskId, "deploy");
+
+        var taken = await client.PostAsJsonAsync("/api/fleet/next", new
+        {
+            machineId = "pc:Dell", laneId = "De-codex-1", engine = "codex", role = "deployer"
+        });
+        Assert.Equal(HttpStatusCode.OK, taken.StatusCode);
+        Assert.Equal(HttpStatusCode.Created, (await client.PostAsJsonAsync($"/api/fleet/cards/{taskId}/handoff", Packet(taskId, "deploy"))).StatusCode);
+
+        await using (var db = factory.CreateDbContext())
+        {
+            db.AcceptanceCriteria.Add(new AcceptanceCriterion
+            {
+                TaskItemId = taskId, Text = "Ship the card", Completed = false, SortOrder = 0
+            });
+            await db.SaveChangesAsync();
+        }
+
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync($"/api/fleet/cards/{taskId}/approve-deploy", new
+        {
+            actor = "owner", ownerApproved = true
+        })).StatusCode);
+
+        var blocked = await client.PostAsJsonAsync($"/api/fleet/cards/{taskId}/advance", new { actor = "owner" });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, blocked.StatusCode);
+        using var blockedDoc = JsonDocument.Parse(await blocked.Content.ReadAsStringAsync());
+        Assert.Contains("acceptance", blockedDoc.RootElement.GetProperty("message").GetString(), StringComparison.OrdinalIgnoreCase);
+
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync($"/api/tasks/{taskId}/lease")).StatusCode);
+        await using (var db = factory.CreateDbContext())
+        {
+            Assert.NotEqual(WorkStatus.Done, (await db.Tasks.SingleAsync(t => t.Id == taskId)).Status);
+            var queue = Assert.Single(db.FleetWorkQueueItems.Where(q => q.TaskId == taskId && q.Stage == FleetWorkQueueStages.Deploy));
+            Assert.Equal(FleetWorkQueueStatuses.Dispatched, queue.Status);
+            Assert.Equal("deploy", (await db.FleetCardPipelines.SingleAsync(p => p.TaskId == taskId)).Stage);
+        }
+
+        await using (var db = factory.CreateDbContext())
+        {
+            var criterion = await db.AcceptanceCriteria.SingleAsync(c => c.TaskItemId == taskId);
+            criterion.Completed = true;
+            await db.SaveChangesAsync();
+        }
+
+        var advanced = await client.PostAsJsonAsync($"/api/fleet/cards/{taskId}/advance", new { actor = "owner" });
+        Assert.Equal(HttpStatusCode.OK, advanced.StatusCode);
+        using var doneDoc = JsonDocument.Parse(await advanced.Content.ReadAsStringAsync());
+        Assert.Equal("done", doneDoc.RootElement.GetProperty("stage").GetString());
+    }
+
+    [Fact]
     public async Task DeleteLeaseClearsOutgoingClaimBeforeAdvancingStage()
     {
         using var factory = new SqliteFileTestFactory();

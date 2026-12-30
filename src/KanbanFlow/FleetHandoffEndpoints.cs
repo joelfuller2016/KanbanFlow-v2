@@ -46,6 +46,16 @@ public static class FleetHandoffEndpoints
             try { return Results.Ok(await pipeline.AdvanceAsync(id, request, ct)); }
             catch (TaskNotFoundException ex) { return Results.NotFound(new { message = ex.Message }); }
             catch (ValidationException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
+            catch (DefinitionOfDoneNotMetException ex)
+            {
+                return Results.UnprocessableEntity(new
+                {
+                    message = ex.Message,
+                    taskId = ex.TaskId,
+                    unmetCount = ex.UnmetCount,
+                    unmet = ex.Unmet
+                });
+            }
         });
 
         app.MapPost("/api/fleet/cards/{id:int}/review", async (

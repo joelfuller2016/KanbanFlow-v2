@@ -1858,6 +1858,8 @@ public sealed partial class TaskService(
             await GateDoneTransitionAsync(db, taskId, oldStatus, newStatus, overrideReason: null, ct);
             (startReadiness, wasStartOverridden) = await GateStartTransitionAsync(
                 db, task, task.Feature.ProjectId, oldStatus, newStatus, dto.OverrideReason, ct);
+            if (newStatus == WorkStatus.Review)
+                await FleetHandoffPipelineGates.EnsureReviewMoveAllowedAsync(db, taskId, ct);
             if (newStatus == WorkStatus.Done && oldStatus != WorkStatus.Done)
                 await FleetHandoffPipelineGates.EnsureDoneAllowedAsync(db, taskId, ct);
 
