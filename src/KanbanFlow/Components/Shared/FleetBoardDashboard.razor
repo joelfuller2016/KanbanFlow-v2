@@ -268,9 +268,9 @@
             {
                 <div class="org" data-testid="fleet-org-chart">
                     <div class="org-zoom" data-testid="fleet-org-zoom">
-                        <button type="button" data-testid="fleet-org-zoom-out" aria-label="Zoom out" @onclick="() => NudgeOrgZoom(-0.1)">−</button>
-                        <button type="button" data-testid="fleet-org-fit" @onclick="FitOrgWidth">Fit width</button>
-                        <button type="button" data-testid="fleet-org-zoom-in" aria-label="Zoom in" @onclick="() => NudgeOrgZoom(0.1)">+</button>
+                        <button type="button" data-testid="fleet-org-zoom-out" aria-label="Zoom out" @onclick="() => NudgeOrgZoomAsync(-0.1)">−</button>
+                        <button type="button" data-testid="fleet-org-fit" @onclick="FitOrgWidthAsync">Fit width</button>
+                        <button type="button" data-testid="fleet-org-zoom-in" aria-label="Zoom in" @onclick="() => NudgeOrgZoomAsync(0.1)">+</button>
                         <span data-testid="fleet-org-zoom-label">@OrgZoomLabel</span>
                     </div>
                     <div class="owner" data-testid="fleet-org-owner">@model.Org.OwnerName</div>
@@ -469,6 +469,7 @@
     private bool captured;
     private double? orgZoom;
     private double orgFitScale = 1;
+    private bool orgFitPending;
 
     protected override async Task OnParametersSetAsync() => await ReloadAsync();
 
@@ -483,8 +484,11 @@
             await module.InvokeVoidAsync("capture", boardRoot);
             captured = true;
             await module.InvokeVoidAsync("bindPreviewFallbacks", boardRoot);
-            if (orgView)
+            if (orgView && orgFitPending)
+            {
                 orgFitScale = await module.InvokeAsync<double>("fitOrg", boardRoot, orgZoom);
+                orgFitPending = false;
+            }
             await SwapLoadedImagesAsync();
         }
         catch (JSException) { }
@@ -712,6 +716,7 @@
     {
         moreOpen = false;
         orgView = false;
+        orgFitPending = false;
         expandedColumns.Add(FleetBoardColumn.Ready);
     }
 
@@ -744,19 +749,43 @@
     private void ToggleOrg()
     {
         orgView = !orgView;
-        if (orgView) orgZoom = null;
+        if (orgView)
+        {
+            orgZoom = null;
+            orgFitPending = true;
+        }
+        else
+            orgFitPending = false;
     }
 
     private string OrgZoomLabel => orgZoom is double zoom
         ? $"{Math.Round(zoom * 100)}%"
         : "Fit";
 
-    private void FitOrgWidth() => orgZoom = null;
+    private async Task FitOrgWidthAsync()
+    {
+        orgZoom = null;
+        await ApplyOrgZoomAsync();
+    }
 
-    private void NudgeOrgZoom(double delta)
+    private async Task NudgeOrgZoomAsync(double delta)
     {
         var current = orgZoom ?? orgFitScale;
         orgZoom = Math.Clamp(Math.Round((current + delta) * 10) / 10, 0.2, 1.6);
+        await ApplyOrgZoomAsync();
+    }
+
+    private async Task ApplyOrgZoomAsync()
+    {
+        orgFitPending = true;
+        if (module is null) return;
+        try
+        {
+            orgFitScale = await module.InvokeAsync<double>("fitOrg", boardRoot, orgZoom);
+            orgFitPending = false;
+        }
+        catch (JSException) { }
+        catch (JSDisconnectedException) { }
     }
 
     private static RenderFragment OrgWorkMarkup(FleetBoardTile work) => builder =>

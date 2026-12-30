@@ -412,6 +412,11 @@ public sealed class FleetBoardProject10Tests
         Assert.Contains("repeat(auto-fill, minmax(200px, 1fr))", css, StringComparison.Ordinal);
         Assert.Contains("flex: 0 0 200px", css, StringComparison.Ordinal);
         Assert.Contains("fitOrg", js, StringComparison.Ordinal);
+        Assert.Contains("fitOrg(root, null, true)", js, StringComparison.Ordinal);
+        Assert.Contains("orgView && orgFitPending", razor, StringComparison.Ordinal);
+        Assert.Contains("orgFitPending = true", razor, StringComparison.Ordinal);
+        Assert.Contains("FitOrgWidthAsync", razor, StringComparison.Ordinal);
+        Assert.Contains("NudgeOrgZoomAsync", razor, StringComparison.Ordinal);
         Assert.Contains("fleet-org-fit", razor, StringComparison.Ordinal);
         Assert.Contains("OrgWorkMarkup(work)", razor, StringComparison.Ordinal);
         Assert.Contains("Card unknown", razor, StringComparison.Ordinal);
