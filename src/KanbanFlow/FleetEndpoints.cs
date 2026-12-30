@@ -398,9 +398,9 @@ public static class FleetEndpoints
             }
 
             return await previews.UpsertAsync(new(
-                FleetText.Repair(form["machineId"]), FleetText.Repair(form["laneId"]), taskId ?? ReadPreviewTaskId(form),
-                form["kind"], FleetText.Repair(form["summaryText"]), FleetText.Repair(form["terminalTail"]),
-                FleetText.Repair(form["diffSummary"]),
+                form["machineId"], form["laneId"], taskId ?? ReadPreviewTaskId(form),
+                form["kind"], form["summaryText"], form["terminalTail"],
+                form["diffSummary"],
                 contentType, image, ParseTime(form["capturedAt"]), taskId is not null || form.ContainsKey("taskId")), ct);
         }
 
@@ -419,10 +419,10 @@ public static class FleetEndpoints
         }
 
         return await previews.UpsertAsync(new(
-            FleetText.Repair(ReadText(body, "machineId")), FleetText.Repair(ReadText(body, "laneId")),
+            ReadText(body, "machineId"), ReadText(body, "laneId"),
             taskId ?? ReadPreviewTaskId(body),
-            ReadText(body, "kind"), FleetText.Repair(ReadText(body, "summaryText")),
-            FleetText.Repair(ReadText(body, "terminalTail")), FleetText.Repair(ReadText(body, "diffSummary")),
+            ReadText(body, "kind"), ReadText(body, "summaryText"),
+            ReadText(body, "terminalTail"), ReadText(body, "diffSummary"),
             ReadText(body, "contentType"), decoded, ReadTime(body, "capturedAt"), taskId is not null || HasProperty(body, "taskId")), ct);
     }
 
@@ -578,13 +578,6 @@ public static class FleetEndpoints
             ?? throw new ValidationException("PC heartbeat store is not available.");
         var dto = body.Deserialize<FleetHeartbeatRequest>(HeartbeatJson)
             ?? throw new ValidationException("Heartbeat body is required.");
-        dto = dto with
-        {
-            WorktreeBranch = FleetText.Repair(dto.WorktreeBranch),
-            Actor = FleetText.Repair(dto.Actor),
-            EngineStatus = FleetText.Repair(dto.EngineStatus),
-            LogLines = dto.LogLines?.Select(line => FleetText.Repair(line) ?? line).ToArray()
-        };
         var row = await store.RecordAsync(dto, ct);
         WorkerLeaseState? lease = null;
         var leases = http.RequestServices.GetService<WorkerLeaseService>();

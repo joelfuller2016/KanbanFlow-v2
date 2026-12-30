@@ -308,7 +308,10 @@
     background: var(--raised); border-radius: 8px; cursor: pointer;
 }
 .org-zoom span { color: var(--dim); font-size: 12px; min-width: 3.5em; text-align: center; }
-.org-scale { width: 100%; display: flex; justify-content: center; }
+.org-scale {
+    align-self: stretch; width: max-content; min-width: 100%;
+    display: flex; justify-content: center;
+}
 .owner { align-self: center; }
 .owner, .pc, .bot, .work {
     background: var(--raised);

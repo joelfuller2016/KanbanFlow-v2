@@ -44,9 +44,9 @@ public sealed class FleetWorkPreviewStore(
         var machineId = FleetAssignmentStore.NormalizeMachineId(write.MachineId ?? "");
         var laneId = FleetCoordination.NormalizeLaneId(write.LaneId);
         var kind = NormalizeKind(write.Kind);
-        var summary = FleetCoordination.OptionalText(FleetText.Repair(write.SummaryText), "summaryText", 500);
-        var terminal = BoundText(FleetText.Repair(write.TerminalTail), "terminalTail");
-        var diff = BoundText(FleetText.Repair(write.DiffSummary), "diffSummary");
+        var summary = FleetCoordination.OptionalText(write.SummaryText, "summaryText", 500);
+        var terminal = BoundText(write.TerminalTail, "terminalTail");
+        var diff = BoundText(write.DiffSummary, "diffSummary");
         var image = write.ImageBytes;
         string? contentType = null;
         if (image is { Length: > 0 })
@@ -210,7 +210,7 @@ public sealed class FleetWorkPreviewStore(
 
     private static FleetWorkPreviewView ToView(FleetWorkPreview row) =>
         new(row.Id, row.MachineId, row.LaneId, row.TaskId, row.Kind,
-            FleetText.Repair(row.SummaryText), FleetText.Repair(row.TerminalTail),
-            FleetText.Repair(row.DiffSummary), row.ContentType, row.ImageBytes is { Length: > 0 }, row.CapturedAt,
+            row.SummaryText, row.TerminalTail,
+            row.DiffSummary, row.ContentType, row.ImageBytes is { Length: > 0 }, row.CapturedAt,
             MakeKey(row.MachineId, row.LaneId));
 }

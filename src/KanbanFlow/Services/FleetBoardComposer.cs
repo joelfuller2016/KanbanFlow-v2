@@ -1299,7 +1299,7 @@ public static class FleetBoardComposer
         if (string.Equals(branch, laneId, StringComparison.OrdinalIgnoreCase)) return null;
         if (machine!.Lanes.Any(l => string.Equals(l.Name, branch, StringComparison.OrdinalIgnoreCase)))
             return null;
-        return branch;
+        return FleetText.Repair(branch);
     }
 
     private static bool TryPull(string text, out int number, out string? url)

@@ -561,15 +561,52 @@ public sealed class FleetAssignAndPreviewTests
             Encoding.UTF8, "application/json"));
         Assert.Equal(HttpStatusCode.OK, broken.StatusCode);
         var brokenMeta = await client.GetFromJsonAsync<JsonElement>("/api/fleet/work-preview/" + Uri.EscapeDataString("pc:Dell") + "/lane-b");
-        Assert.Equal("A–H", brokenMeta.GetProperty("summaryText").GetString());
-        Assert.Equal("it’s – done", brokenMeta.GetProperty("terminalTail").GetString());
+        Assert.Equal("AΓÇôH", brokenMeta.GetProperty("summaryText").GetString());
+        Assert.Equal("itΓÇÖs â€“ done", brokenMeta.GetProperty("terminalTail").GetString());
+        Assert.Equal("A–H", FleetText.Repair(brokenMeta.GetProperty("summaryText").GetString()));
+        Assert.Equal("it’s – done", FleetText.Repair(brokenMeta.GetProperty("terminalTail").GetString()));
 
         var heartbeat = await client.PostAsync("/api/fleet/heartbeat", new StringContent(
             """{"machineName":"Dell","engineStatus":"AΓÇôH","worktreeBranch":"cursor/paylocity"}""",
             Encoding.UTF8, "application/json"));
         Assert.Equal(HttpStatusCode.OK, heartbeat.StatusCode);
         var reported = await heartbeat.Content.ReadFromJsonAsync<JsonElement>();
-        Assert.Equal("A–H", reported.GetProperty("engineStatus").GetString());
+        Assert.Equal("AΓÇôH", reported.GetProperty("engineStatus").GetString());
+        Assert.Equal("A–H", FleetText.Repair(reported.GetProperty("engineStatus").GetString()));
+    }
+
+    [Fact]
+    public async Task HeartbeatKeepsTheLeaseActorWhenItContainsAMojibakeSequence()
+    {
+        using var factory = new SqliteFileTestFactory();
+        await using var app = await StartAsync(factory);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        int taskId;
+        await using (var db = factory.CreateDbContext())
+        {
+            var project = new Project { Name = "Actor lease", ReadinessPolicy = ReadinessPolicy.Off };
+            var feature = new Feature { Name = "Work", Project = project };
+            var task = new TaskItem { Name = "Held", Status = WorkStatus.Todo, Feature = feature };
+            db.AddRange(project, feature, task);
+            await db.SaveChangesAsync();
+            taskId = task.Id;
+        }
+
+        const string actor = "runnerâ€“1";
+        var acquired = await client.PostAsJsonAsync($"/api/tasks/{taskId}/lease", new { actor });
+        Assert.Equal(HttpStatusCode.OK, acquired.StatusCode);
+
+        var heartbeat = await client.PostAsync("/api/fleet/heartbeat", new StringContent(
+            "{\"machineName\":\"Dell\",\"cardId\":" + taskId + ",\"actor\":\"runnerâ€“1\",\"engineStatus\":\"AΓÇôH\"}",
+            Encoding.UTF8, "application/json"));
+        Assert.Equal(HttpStatusCode.OK, heartbeat.StatusCode);
+        var reported = await heartbeat.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(actor, reported.GetProperty("actor").GetString());
+        Assert.Equal(JsonValueKind.Object, reported.GetProperty("lease").ValueKind);
+        Assert.Equal(actor, reported.GetProperty("lease").GetProperty("claimedBy").GetString());
+
+        var renewed = await client.PostAsJsonAsync($"/api/tasks/{taskId}/lease/heartbeat", new { actor });
+        Assert.Equal(HttpStatusCode.OK, renewed.StatusCode);
     }
 
     [Fact]

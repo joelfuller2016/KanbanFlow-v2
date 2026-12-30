@@ -406,6 +406,9 @@ public sealed class FleetBoardProject10Tests
         Assert.Contains("overflow-wrap: anywhere", css, StringComparison.Ordinal);
         Assert.Contains("word-break: normal", css, StringComparison.Ordinal);
         Assert.Contains("justify-content: center", css, StringComparison.Ordinal);
+        Assert.Contains("align-self: stretch", css, StringComparison.Ordinal);
+        Assert.Contains("min-width: 100%", css, StringComparison.Ordinal);
+        Assert.Contains("org.scrollWidth > org.clientWidth + 1", js, StringComparison.Ordinal);
         Assert.Contains("repeat(auto-fill, minmax(200px, 1fr))", css, StringComparison.Ordinal);
         Assert.Contains("flex: 0 0 200px", css, StringComparison.Ordinal);
         Assert.Contains("fitOrg", js, StringComparison.Ordinal);

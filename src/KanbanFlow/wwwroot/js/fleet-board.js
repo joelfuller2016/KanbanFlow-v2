@@ -124,7 +124,9 @@ export function fitOrg(root, requested) {
     tree.style.zoom = String(scale);
     org.dataset.scale = String(scale);
     org.dataset.zoomMode = typeof requested === "number" ? "manual" : "fit";
-    org.scrollLeft = Math.max(0, (org.scrollWidth - org.clientWidth) / 2);
+    org.scrollLeft = org.scrollWidth > org.clientWidth + 1
+        ? 0
+        : Math.max(0, (org.scrollWidth - org.clientWidth) / 2);
 
     if (!orgObservers.has(org) && typeof ResizeObserver === "function") {
         const observer = new ResizeObserver(() => {
