@@ -25,7 +25,7 @@ public sealed record FleetBoardPreview(
         !string.IsNullOrWhiteSpace(TerminalTail) ? TerminalTail! :
         !string.IsNullOrWhiteSpace(DiffSummary) ? DiffSummary! :
         !string.IsNullOrWhiteSpace(SummaryText) ? SummaryText! :
-        "No live preview yet";
+        "No terminal output or heartbeat status yet";
 }
 
 public sealed record FleetBoardTile(
@@ -184,8 +184,7 @@ public static class FleetBoardComposer
     {
         if (preview is null)
         {
-            return new("text", null, null, null,
-                taskId is int missingId ? $"Working · card #{missingId}" : title, null);
+            return new("text", null, null, null, ReadablePreviewText(title, taskId), null);
         }
 
         string? image = null;
@@ -207,10 +206,44 @@ public static class FleetBoardComposer
                 kind = "text";
         }
 
-        return new(kind, image, preview.TerminalTail, preview.DiffSummary,
-            preview.SummaryText ?? (taskId is int previewTaskId ? $"Working · card #{previewTaskId}" : title),
-            preview.CapturedAt);
+        var summary = !string.IsNullOrWhiteSpace(preview.TerminalTail) ? preview.TerminalTail
+            : !string.IsNullOrWhiteSpace(preview.SummaryText) ? preview.SummaryText
+            : ReadablePreviewText(title, taskId);
+        return new(kind, image, preview.TerminalTail, preview.DiffSummary, summary, preview.CapturedAt);
     }
+
+    public static string ReadablePreviewText(string? heartbeatActivity, int? taskId, string engine, bool running, DateTime? startedAt, DateTime utcNow)
+    {
+        if (!string.IsNullOrWhiteSpace(heartbeatActivity))
+            return heartbeatActivity.Trim();
+        if (!running)
+            return "Idle";
+        var age = CompactElapsed(startedAt, utcNow);
+        return taskId is int id
+            ? $"{engine} running · card #{id} · {age}"
+            : $"{engine} running · no card reported · {age}";
+    }
+
+    public static string CompactElapsed(DateTime? started, DateTime utcNow)
+    {
+        if (started is not DateTime at) return "now";
+        var span = utcNow - DateTime.SpecifyKind(at, DateTimeKind.Utc);
+        if (span.TotalSeconds < 0) span = TimeSpan.Zero;
+        if (span.TotalMinutes < 1) return $"{Math.Max(0, (int)span.TotalSeconds)}s";
+        if (span.TotalHours < 1) return $"{(int)span.TotalMinutes}m";
+        if (span.TotalDays < 1) return $"{(int)span.TotalHours}h {span.Minutes}m";
+        return span.Hours == 0 ? $"{(int)span.TotalDays}d" : $"{(int)span.TotalDays}d {span.Hours}h";
+    }
+
+    private static string ReadablePreviewText(string title, int? taskId) =>
+        string.IsNullOrWhiteSpace(title)
+            ? (taskId is int id ? $"Working · card #{id}" : "No terminal output or heartbeat status yet")
+            : title;
+
+    private static string PreviewSummary(FleetWorkPreviewView? preview, string fallback) =>
+        !string.IsNullOrWhiteSpace(preview?.TerminalTail) ? preview!.TerminalTail!
+        : !string.IsNullOrWhiteSpace(preview?.SummaryText) ? preview!.SummaryText!
+        : fallback;
 
     public static FleetBoardColumn MapColumn(
         TaskItem task,
@@ -224,8 +257,9 @@ public static class FleetBoardComposer
             return FleetBoardColumn.Done;
 
         var pull = PullOf(links);
-        var openPr = IsOpenPull(pull);
-        var closedPr = IsClosedPull(pull);
+        var statusUnavailable = pull is { State: "unknown" };
+        var openPr = !statusUnavailable && IsOpenPull(pull);
+        var closedPr = !statusUnavailable && IsClosedPull(pull);
         var failed = openPr && pull?.Checks == "fail";
         var passed = openPr && pull?.Checks == "pass";
         var recent = IsRecent(task, utcNow, CheckingWindow);
@@ -291,7 +325,8 @@ public static class FleetBoardComposer
             if (column == FleetBoardColumn.Done && task.Status == WorkStatus.Done && !IsRecentDone(task, input.UtcNow))
                 continue;
             if (column == FleetBoardColumn.Ready && !IsNextUp(task, lease)
-                && !IsStaleReservation(task, lease, machine, input.UtcNow))
+                && !IsStaleReservation(task, lease, machine, input.UtcNow)
+                && task.Status != WorkStatus.Review)
                 continue;
 
             var engine = EngineOf(task, lease);
@@ -399,12 +434,13 @@ public static class FleetBoardComposer
             var preview = FindPreview(input.Previews, lease.MachineId, lease.LaneId, lease.TaskId);
             var online = machine != null && StationLogic.Ready(machine);
             var quiet = tile?.Quiet == true || IsQuiet(task, lease, machine, input.UtcNow);
+            var leasePreview = ReadablePreviewText(machine?.EngineStatus, lease.TaskId, engine, true, lease.AcquiredAt, input.UtcNow);
             bots.Add(new(
                 key, lease.MachineId, machine?.Name ?? MachineNameFrom(lease.MachineId) ?? lease.MachineId,
                 lease.LaneId, engine, EngineColor(engine),
                 tile?.StatusLine ?? (task != null ? $"Working on #{task.Id}" : "Working"),
                 lease.AcquiredAt, quiet, online, true, lease.TaskId,
-                PreviewFallback(preview, lease.TaskId, task?.Name ?? lease.LaneId)));
+                PreviewFallback(preview, lease.TaskId, leasePreview)));
         }
 
         foreach (var machine in input.Machines.Where(m => !m.IsVm && StationLogic.Ready(m)))
@@ -425,13 +461,15 @@ public static class FleetBoardComposer
                     status = $"{engine} running · card #{knownCard}";
                 else if (running)
                     status = $"{engine} running · card unknown";
+                var lanePreview = ReadablePreviewText(
+                    machine.EngineStatus, cardId, engine, running, machine.SampleAt?.UtcDateTime, input.UtcNow);
                 bots.Add(new(
                     key, machine.Key, machine.Name, lane.Name, engine, EngineColor(engine),
                     status, machine.SampleAt?.UtcDateTime, lane.State == "stale", true, running,
                     cardId,
-                    PreviewFallback(preview, cardId, running ? status : lane.Name) with
+                    PreviewFallback(preview, cardId, lanePreview) with
                     {
-                        SummaryText = running ? status : "Idle"
+                        SummaryText = PreviewSummary(preview, lanePreview)
                     }));
             }
 
@@ -448,11 +486,13 @@ public static class FleetBoardComposer
                     && string.Equals(heartbeatLane, lane, StringComparison.OrdinalIgnoreCase);
                 var cardId = matched ? machine.CurrentCardId : null;
                 var preview = FindPreview(input.Previews, machine.Key, lane, cardId);
+                var runPreview = ReadablePreviewText(
+                    machine.EngineStatus, cardId, engine, true, machine.SampleAt?.UtcDateTime, input.UtcNow);
                 bots.Add(new(
                     key, machine.Key, machine.Name, lane, engine, EngineColor(engine),
                     $"{engine} running", machine.SampleAt?.UtcDateTime, false, true, true,
                     cardId,
-                    PreviewFallback(preview, cardId, lane)));
+                    PreviewFallback(preview, cardId, runPreview)));
             }
 
             if (machine.CurrentCardId is int heartbeatCardId
@@ -472,12 +512,16 @@ public static class FleetBoardComposer
                 var tile = tiles.FirstOrDefault(t => t.TaskId == heartbeatCardId);
                 var preview = FindPreview(input.Previews, machine.Key, lane, heartbeatCardId);
                 var fresh = HasFreshHeartbeatSample(machine, input.UtcNow);
+                var heartbeatEngine = tile?.Engine ?? "Codex";
+                var heartbeatPreview = ReadablePreviewText(
+                    machine.EngineStatus, heartbeatCardId, heartbeatEngine, fresh,
+                    machine.SampleAt?.UtcDateTime, input.UtcNow);
                 bots.Add(new(
-                    key, machine.Key, machine.Name, lane, tile?.Engine ?? "Codex",
-                    EngineColor(tile?.Engine ?? "Codex"),
+                    key, machine.Key, machine.Name, lane, heartbeatEngine,
+                    EngineColor(heartbeatEngine),
                     tile?.StatusLine ?? (task != null ? $"Working on #{task.Id}" : "Working"),
                     machine.SampleAt?.UtcDateTime, !fresh, true, fresh, heartbeatCardId,
-                    PreviewFallback(preview, heartbeatCardId, task?.Name ?? lane)));
+                    PreviewFallback(preview, heartbeatCardId, heartbeatPreview)));
             }
         }
 
@@ -592,7 +636,7 @@ public static class FleetBoardComposer
                 false,
                 bot.Preview with
                 {
-                    SummaryText = $"{bot.Engine} running · card unknown",
+                    SummaryText = PreviewSummary(null, bot.Preview.FallbackText),
                     Kind = string.IsNullOrWhiteSpace(bot.Preview.ImageSrc) ? "text" : bot.Preview.Kind
                 }));
         }
@@ -721,7 +765,7 @@ public static class FleetBoardComposer
                 TaskId = id,
                 StatusLine = $"#{id} · {tile.Title}",
                 Preview = tile.Preview.ImageSrc is null && string.IsNullOrWhiteSpace(tile.Preview.TerminalTail)
-                    ? tile.Preview with { SummaryText = $"{bot.Engine} running · card #{id}" }
+                    ? bot.Preview
                     : tile.Preview
             };
         }).ToList();
@@ -884,12 +928,13 @@ public static class FleetBoardComposer
     {
         if (task.WorkerBlocked) return "Blocked — needs you";
         if (IsOpenPull(pull) && pull?.Checks == "fail") return "Checks failed";
-        if (pull is { State: "unknown" }) return "PR status unavailable";
         if (quiet && column == FleetBoardColumn.NeedsYou) return "Quiet — check this lane";
         if (column == FleetBoardColumn.NeedsYou && task.Status == WorkStatus.Review)
             return pull is null ? "Waiting for review" : $"{pull.Label} needs you";
         if (column == FleetBoardColumn.Checking)
-            return pull is null ? "In review" : pull.Checks == "pending" ? $"{pull.Label} · CI running" : $"{pull.Label} · {pull.State}";
+            return pull is null || pull.State == "unknown"
+                ? "In review"
+                : pull.Checks == "pending" ? $"{pull.Label} · CI running" : $"{pull.Label} · {pull.State}";
         if (column == FleetBoardColumn.Building)
             return lease is null ? "Building" : $"Building on {lease.LaneId}";
         if (column == FleetBoardColumn.Done) return "Merged or closed";

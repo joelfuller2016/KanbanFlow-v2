@@ -29,7 +29,8 @@ public sealed class FleetBoardProject10Tests
         Assert.Contains(checking.Tiles, t => t.TaskId == 2001);
         Assert.Contains(checking.Tiles, t => t.TaskId == 2002);
         Assert.Contains(checking.Tiles, t => t.TaskId == 2003);
-        Assert.Contains(checking.Tiles, t => t.TaskId == 2004 && t.StatusLine == "PR status unavailable");
+        Assert.Contains(checking.Tiles, t => t.TaskId == 2004 && t.StatusLine == "In review");
+        Assert.DoesNotContain(checking.Tiles, t => t.StatusLine == "PR status unavailable");
         Assert.DoesNotContain(checking.Tiles, t => t.TaskId is >= 3000 and < 4200);
 
         var needs = Column(model, FleetBoardColumn.NeedsYou);
@@ -42,7 +43,8 @@ public sealed class FleetBoardProject10Tests
         Assert.DoesNotContain(needs.Tiles, t => t.StatusLine == "Quiet — check this lane" && t.TaskId >= 5000);
 
         var ready = Column(model, FleetBoardColumn.Ready);
-        Assert.Equal(5 + 1390, ready.TotalCount);
+        Assert.Equal(5 + 1390 + 643, ready.TotalCount);
+        Assert.Contains(ready.Tiles, t => t.TaskId == 3000);
         Assert.Equal(12, FleetBoardComposer.DisplayTiles(ready, expanded: false, searching: false).Count);
         Assert.Equal(ready.TotalCount - 12, ready.HiddenCount);
         Assert.Equal(1390, model.StaleReservationCount);
@@ -265,8 +267,118 @@ public sealed class FleetBoardProject10Tests
         var model = FleetBoardComposer.Build(Input(tasks, links));
         Assert.Equal(FleetBoardColumn.Ready, ColumnOf(model, 8));
         var tile = model.Columns.SelectMany(c => c.Tiles).Single(t => t.TaskId == 8);
-        Assert.Equal("PR status unavailable", tile.StatusLine);
+        Assert.Equal("Next up", tile.StatusLine);
         Assert.Equal(0, Column(model, FleetBoardColumn.Checking).TotalCount);
+    }
+
+    [Fact]
+    public void UnavailablePullRequestsLeaveOldReviewsAndOpenWorkOutOfChecking()
+    {
+        var tasks = new[]
+        {
+            Task(81, "Old unknown review", WorkStatus.Review, updated: Now.AddDays(-20)),
+            Task(82, "Unknown PR in progress", WorkStatus.InProgress, updated: Now.AddHours(-2)),
+            Task(83, "Recent review", WorkStatus.Review, updated: Now.AddDays(-1))
+        };
+        var links = new Dictionary<int, IReadOnlyList<FleetBoardLink>>
+        {
+            [81] = [new("https://github.com/joelfuller2016/brewtopia-paylocity-genius-integration/pull/81", "PR #81", "unknown", null)],
+            [82] = [new("https://github.com/joelfuller2016/brewtopia-paylocity-genius-integration/pull/82", "PR #82", "unknown", null)]
+        };
+        var model = FleetBoardComposer.Build(Input(tasks, links));
+        Assert.Equal(FleetBoardColumn.Ready, ColumnOf(model, 81));
+        Assert.Contains(Column(model, FleetBoardColumn.Ready).Tiles, t => t.TaskId == 81);
+        Assert.Equal(FleetBoardColumn.NeedsYou, ColumnOf(model, 82));
+        Assert.Equal(FleetBoardColumn.Checking, ColumnOf(model, 83));
+        Assert.Equal(1, Column(model, FleetBoardColumn.Checking).TotalCount);
+        Assert.DoesNotContain(model.Columns.SelectMany(c => c.Tiles), t => t.StatusLine == "PR status unavailable");
+    }
+
+    [Fact]
+    public void GitHubReadFailureNamesTheAllowlistAndMarksThePullUnknown()
+    {
+        var badge = new FleetBoardLink(
+            "https://github.com/joelfuller2016/brewtopia-paylocity-genius-integration/pull/9",
+            "PR #9", "open", null);
+        var reason = FleetBoardGitHubStatus.Reason(
+            "joelfuller2016",
+            "brewtopia-paylocity-genius-integration",
+            new GitHubRepoNotApprovedException("joelfuller2016", "brewtopia-paylocity-genius-integration"));
+        Assert.Equal(
+            "joelfuller2016/brewtopia-paylocity-genius-integration: GitHub reads are limited to repositories on the server allowlist.",
+            reason);
+        var unknown = FleetBoardGitHubStatus.MarkUnknown(badge);
+        Assert.Equal("unknown", unknown.State);
+        Assert.True(FleetBoardGitHubStatus.IsPull(unknown));
+
+        var snapshot = new GitHubReadSnapshot(
+            "joelfuller2016",
+            "brewtopia-paylocity-genius-integration",
+            new GitHubCacheMeta(DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, true, 0, "GitHub API returned 404."),
+            [], [], []);
+        Assert.Equal(
+            "joelfuller2016/brewtopia-paylocity-genius-integration: GitHub API returned 404.",
+            FleetBoardGitHubStatus.SnapshotReason(snapshot));
+    }
+
+    [Fact]
+    public void MissingPreviewUsesTerminalTailThenHeartbeatStatusThenRunningLine()
+    {
+        var terminal = FleetBoardComposer.PreviewFallback(
+            new FleetWorkPreviewView(1, "pc:T00FJLE", "T00-claude-1", 1901, "terminal",
+                null, "building page\nwaiting on tests", null, null, false, Now, "pc:T00FJLE/T00-claude-1"),
+            1901, "Claude running · card #1901 · 4s");
+        Assert.Equal("building page\nwaiting on tests", terminal.FallbackText);
+
+        var heartbeat = FleetBoardComposer.ReadablePreviewText("ok", null, "Claude", true, Now.AddSeconds(-4), Now);
+        Assert.Equal("ok", heartbeat);
+        Assert.Equal(
+            "Claude running · no card reported · 4s",
+            FleetBoardComposer.ReadablePreviewText(null, null, "Claude", true, Now.AddSeconds(-4), Now));
+
+        var machines = new TeamMachine[]
+        {
+            new("T00FJLE", true)
+            {
+                SampleAt = new DateTimeOffset(Now.AddSeconds(-4)), FromHeartbeat = true, Reachable = true,
+                EngineStatus = "editing checkout",
+                Lanes = [new("T00-claude-1", "working")]
+            }
+        };
+        var model = FleetBoardComposer.Build(new(
+            Project(), [], machines, [], [],
+            new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), [], null, Now));
+        var bot = Assert.Single(model.LiveStrip);
+        Assert.Null(bot.Preview.ImageSrc);
+        Assert.Equal("editing checkout", bot.Preview.FallbackText);
+        Assert.Contains("Working · card unknown", Column(model, FleetBoardColumn.Building).Tiles.Select(t => t.Title));
+
+        var assigned = Task(1901, "Live lane", WorkStatus.InProgress, "T00FJLE · Claude · T00-claude-1", Now);
+        var linked = FleetBoardComposer.Build(new(
+            Project(), [assigned], machines, [], [],
+            new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), [], null, Now));
+        Assert.Equal("editing checkout", Assert.Single(linked.LiveStrip).Preview.FallbackText);
+    }
+
+    [Fact]
+    public void BoardMarkupKeepsOneGitHubReasonAndReachableStripTiles()
+    {
+        var razor = RepositorySource.Read("src/KanbanFlow/Components/Shared/FleetBoardDashboard.razor");
+        var css = RepositorySource.Read("src/KanbanFlow/Components/Shared/FleetBoardDashboard.razor.css");
+        var js = RepositorySource.Read("src/KanbanFlow/wwwroot/js/fleet-board.js");
+        var guide = RepositorySource.Read("docs/USER-GUIDE.md");
+        Assert.Contains("GitHub status unavailable:", razor, StringComparison.Ordinal);
+        Assert.Contains("Runner isn't reporting its card. See setup", razor, StringComparison.Ordinal);
+        Assert.DoesNotContain("PR status unavailable", razor, StringComparison.Ordinal);
+        Assert.Contains(".age + .pr", css, StringComparison.Ordinal);
+        Assert.Contains(".tile.building .meta", css, StringComparison.Ordinal);
+        Assert.Contains("flex-wrap: wrap", css, StringComparison.Ordinal);
+        Assert.Contains("scrollStrip", js, StringComparison.Ordinal);
+        Assert.Contains("cardId", guide, StringComparison.Ordinal);
+        Assert.Contains("worktreeBranch", guide, StringComparison.Ordinal);
+        Assert.Contains("POST /api/fleet/assign", guide, StringComparison.Ordinal);
+        Assert.Contains("mode` `claim", guide, StringComparison.Ordinal);
+        Assert.Contains("POST /api/fleet/work-preview", guide, StringComparison.Ordinal);
     }
 
     [Fact]

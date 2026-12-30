@@ -126,6 +126,7 @@ public sealed class FleetLiveService(
                 CodexRuns = beat.CodexProcesses,
                 CurrentCardId = beat.CardId,
                 WorktreeBranch = beat.WorktreeBranch,
+                EngineStatus = beat.EngineStatus,
                 FromHeartbeat = true,
                 RateLimited = beat.RateLimited
             };

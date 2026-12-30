@@ -25,6 +25,7 @@ public sealed record TeamMachine(string Name, bool? Reachable)
     public double? CpuPercent { get; init; }
     public int? CurrentCardId { get; init; }
     public string? WorktreeBranch { get; init; }
+    public string? EngineStatus { get; init; }
     public bool FromHeartbeat { get; init; }
     public bool RateLimited { get; init; }
 }

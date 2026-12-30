@@ -67,6 +67,10 @@
     {
         <p class="error" role="status" data-testid="fleet-assign-error">@error</p>
     }
+    @if (!string.IsNullOrWhiteSpace(githubStatusReason))
+    {
+        <p class="github-status" role="status" data-testid="fleet-github-status">GitHub status unavailable: @githubStatusReason</p>
+    }
 
     <div class="shell">
         <aside class="side" data-testid="fleet-sidebar">
@@ -191,10 +195,15 @@
                                             <span class="age">@Elapsed(tile.StartedAt)</span>
                                             @if (tile.PullRequest is { } pull)
                                             {
-                                                <span class="pr">@(pull.State == "unknown" ? "PR status unavailable" : pull.Label) <span class="dot @(pull.State == "unknown" ? "pending" : pull.Checks ?? "pending")"></span></span>
+                                                <span class="pr">@pull.Label <span class="dot @(pull.State == "unknown" ? "pending" : pull.Checks ?? "pending")"></span></span>
                                             }
                                         </span>
                                     </button>
+                                    @if (tile.TaskId is null)
+                                    {
+                                        <a class="setup-hint" data-testid="fleet-unknown-setup-@tile.Key"
+                                           href="@SetupHref()">Runner isn't reporting its card. See setup</a>
+                                    }
                                     @if (tile.CanReassign && tile.TaskId is int taskId && !leaving.Contains(tile.Key))
                                     {
                                         <div class="quick">
@@ -269,7 +278,10 @@
                                                 }
                                                 else if (bot.Active)
                                                 {
-                                                    <div class="work" data-testid="fleet-org-work-unknown-@bot.Key">Working · card unknown</div>
+                                                    <div class="work" data-testid="fleet-org-work-unknown-@bot.Key">
+                                                        Working · card unknown
+                                                        <a class="setup-hint" href="@SetupHref()">Runner isn't reporting its card. See setup</a>
+                                                    </div>
                                                 }
                                                 else
                                                 {
@@ -294,7 +306,9 @@
             }
 
             <footer class="strip" data-testid="fleet-live-strip">
-                <div class="live-row">
+                <div class="live-scroll">
+                    <button type="button" class="strip-arrow" data-testid="fleet-strip-prev" aria-label="Previous live tiles" @onclick="() => ScrollStrip(-1)">‹</button>
+                    <div class="live-row" data-testid="fleet-live-row">
                     @if (model is null)
                     {
                         <article class="live skeleton-tile" data-testid="fleet-live-skeleton"></article>
@@ -308,6 +322,8 @@
                             <div class="caption">@bot.MachineName · @bot.LaneId<span>@bot.StatusLine · @Elapsed(bot.StartedAt)</span></div>
                         </article>
                     }
+                    </div>
+                    <button type="button" class="strip-arrow" data-testid="fleet-strip-next" aria-label="Next live tiles" @onclick="() => ScrollStrip(1)">›</button>
                 </div>
                 <div class="footer" data-testid="fleet-footer-counts">
                     @if (model is null)
@@ -386,6 +402,7 @@
     private string assignEngine = "codex";
     private string search = "";
     private string? error;
+    private string? githubStatusReason;
     private FleetBoardModel? model;
     private IReadOnlyList<FleetTaskLeaseView> leases = [];
     private IReadOnlyList<FleetWorkPreviewView> previews = [];
@@ -530,8 +547,13 @@
 
     private async Task EnrichLinksAsync()
     {
+        githubStatusReason = null;
         var cache = Services.GetService<GitHubReadCache>();
-        if (cache is null) return;
+        if (cache is null)
+        {
+            MarkPullsUnknown("GitHub read cache is not registered.");
+            return;
+        }
         var snapshots = new Dictionary<string, GitHubReadSnapshot>(StringComparer.OrdinalIgnoreCase);
         foreach (var pair in links.ToArray())
         {
@@ -542,6 +564,19 @@
         }
     }
 
+    private void MarkPullsUnknown(string reason)
+    {
+        githubStatusReason ??= reason;
+        foreach (var pair in links.ToArray())
+        {
+            links[pair.Key] = pair.Value
+                .Select(badge => FleetBoardGitHubStatus.IsPull(badge) ? FleetBoardGitHubStatus.MarkUnknown(badge) : badge)
+                .ToList();
+        }
+    }
+
+    private void NoteGitHubReason(string reason) => githubStatusReason ??= reason;
+
     private async Task<FleetBoardLink> EnrichBadgeAsync(
         GitHubReadCache cache, Dictionary<string, GitHubReadSnapshot> snapshots, FleetBoardLink badge)
     {
@@ -550,7 +585,11 @@
         if (!snapshots.TryGetValue(key, out var snapshot))
         {
             try { snapshot = await cache.GetSnapshotAsync(owner, repo, lifetime.Token); }
-            catch (Exception) { return badge; }
+            catch (Exception ex)
+            {
+                NoteGitHubReason(FleetBoardGitHubStatus.Reason(owner, repo, ex));
+                return FleetBoardGitHubStatus.IsPull(badge) ? FleetBoardGitHubStatus.MarkUnknown(badge) : badge;
+            }
             snapshots[key] = snapshot;
         }
 
@@ -559,6 +598,8 @@
         {
             var match = snapshot.Pulls.FirstOrDefault(p => p.Number == number);
             var complete = !snapshot.Cache.Stale && string.IsNullOrEmpty(snapshot.Cache.Error);
+            if (!complete && match is null)
+                NoteGitHubReason(FleetBoardGitHubStatus.SnapshotReason(snapshot) ?? $"{owner}/{repo}: GitHub snapshot is unavailable.");
             var state = match is null ? (complete ? "closed" : "unknown") : match.Draft ? "draft" : "open";
             string? checks = null;
             if (match?.HeadSha is string sha)
@@ -708,7 +749,9 @@
     {
         FleetBoardComposer.ClearShownPreviewIfNoImage(shownImages, key, preview.ImageSrc);
         var src = shownImages.GetValueOrDefault(key) ?? preview.ImageSrc;
-        var fallback = string.IsNullOrWhiteSpace(preview.FallbackText) ? "No live preview yet" : preview.FallbackText;
+        var fallback = string.IsNullOrWhiteSpace(preview.FallbackText)
+            ? "No terminal output or heartbeat status yet"
+            : preview.FallbackText;
         if (!string.IsNullOrWhiteSpace(src))
         {
             builder.OpenElement(0, "img");
@@ -718,7 +761,7 @@
             builder.AddAttribute(4, "data-preview-fallback", fallback);
             builder.CloseElement();
         }
-        if (preview.Kind == "terminal" && !string.IsNullOrWhiteSpace(preview.TerminalTail))
+        if (!string.IsNullOrWhiteSpace(preview.TerminalTail))
         {
             builder.OpenElement(5, "pre");
             builder.AddAttribute(6, "hidden", !string.IsNullOrWhiteSpace(src));
@@ -734,7 +777,7 @@
             builder.CloseElement();
             return;
         }
-        builder.OpenElement(11, "p");
+        builder.OpenElement(11, "pre");
         builder.AddAttribute(12, "hidden", !string.IsNullOrWhiteSpace(src));
         builder.AddContent(13, fallback);
         builder.CloseElement();
@@ -793,6 +836,20 @@
         if (span.TotalHours < 1) return $"{(int)span.TotalMinutes}m";
         if (span.TotalDays < 1) return $"{(int)span.TotalHours}h {span.Minutes}m";
         return span.Hours == 0 ? $"{(int)span.TotalDays}d" : $"{(int)span.TotalDays}d {span.Hours}h";
+    }
+
+    private string SetupHref()
+    {
+        var uri = Navigation.ToAbsoluteUri(Navigation.Uri);
+        return uri.GetLeftPart(UriPartial.Path) + "?view=fleet&fleetLayout=guided";
+    }
+
+    private async Task ScrollStrip(int direction)
+    {
+        if (module is null) return;
+        try { await module.InvokeVoidAsync("scrollStrip", boardRoot, direction); }
+        catch (JSException) { }
+        catch (JSDisconnectedException) { }
     }
 
     private void OpenGuided() => Navigate("guided");

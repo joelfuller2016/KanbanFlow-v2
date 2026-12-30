@@ -90,13 +90,20 @@ export function bindPreviewFallbacks(root) {
             if (!host) return;
             for (const node of host.querySelectorAll("pre, p")) node.hidden = false;
             if (!host.querySelector("pre, p")) {
-                const fallback = document.createElement("p");
-                fallback.textContent = img.getAttribute("data-preview-fallback") || "No live preview yet";
+                const fallback = document.createElement("pre");
+                fallback.textContent = img.getAttribute("data-preview-fallback") || "No terminal output or heartbeat status yet";
                 host.appendChild(fallback);
             }
         };
         if (img.complete && img.naturalWidth > 0) img.onload();
     }
+}
+
+export function scrollStrip(root, direction) {
+    const row = root?.querySelector("[data-testid='fleet-live-row']");
+    if (!row) return;
+    const delta = Math.max(180, Math.floor(row.clientWidth * 0.8)) * (direction < 0 ? -1 : 1);
+    row.scrollBy({ left: delta, behavior: reducedMotion() ? "auto" : "smooth" });
 }
 
 export function preload(src) {
