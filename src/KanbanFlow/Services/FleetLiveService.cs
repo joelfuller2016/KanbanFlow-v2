@@ -100,6 +100,7 @@ public sealed class FleetLiveService(
         if (heartbeats is null) return inventory;
         var now = (clock ?? TimeProvider.System).GetUtcNow();
         var beats = await heartbeats.ListAsync(ct).ConfigureAwait(false);
+        var slotBeats = await heartbeats.SlotBeatsAsync(ct).ConfigureAwait(false);
         var machines = inventory.Machines.ToDictionary(m => m.Key, StringComparer.OrdinalIgnoreCase);
         foreach (var beat in beats)
         {
@@ -121,21 +122,7 @@ public sealed class FleetLiveService(
             }
 
             var machine = existing ?? new TeamMachine(beat.MachineName, true);
-            machines[key] = machine with
-            {
-                Reachable = true,
-                SampleAt = new DateTimeOffset(DateTime.SpecifyKind(beat.ReceivedAt, DateTimeKind.Utc)),
-                CpuPercent = beat.CpuPercent ?? machine.CpuPercent,
-                FreeGb = beat.FreeRamGiB ?? machine.FreeGb,
-                DiskGb = beat.FreeDiskGiB ?? machine.DiskGb,
-                ClaudeRuns = beat.ClaudeProcesses,
-                CodexRuns = beat.CodexProcesses,
-                CurrentCardId = beat.CardId,
-                WorktreeBranch = beat.WorktreeBranch,
-                EngineStatus = beat.EngineStatus,
-                FromHeartbeat = true,
-                RateLimited = beat.RateLimited
-            };
+            machines[key] = FleetHeartbeatStore.Overlay(machine, beat, slotBeats[beat.MachineName]);
         }
 
         return inventory with

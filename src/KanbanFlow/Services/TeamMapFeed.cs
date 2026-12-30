@@ -1,10 +1,14 @@
 using System.Net;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
 namespace KanbanFlow.Services;
 
 public sealed record FleetLane(string Name, string State, string? Reference = null);
+/// <summary>The card one lane had when it last sent a heartbeat under this name.</summary>
+public sealed record FleetSlotBeat(string LaneName, int CardId, DateTime At);
+
 public sealed record TeamMachine(string Name, bool? Reachable)
 {
     public bool IsVm { get; init; }
@@ -20,6 +24,14 @@ public sealed record TeamMachine(string Name, bool? Reachable)
     public int? ClaudeRuns { get; init; }
     public int? Roster { get; init; }
     public DateTimeOffset? SampleAt { get; init; }
+
+    /// <summary>When <see cref="Lanes"/> were observed. A later heartbeat moves <see cref="SampleAt"/> but not this.</summary>
+    [JsonIgnore]
+    public DateTimeOffset? InventoryAt { get => field ?? SampleAt; init; }
+
+    /// <summary>The last heartbeat of each lane on this PC. Its other heartbeat fields hold only the newest of these.</summary>
+    [JsonIgnore]
+    public IReadOnlyList<FleetSlotBeat> SlotBeats { get; init; } = [];
     public IReadOnlyList<FleetLane> Lanes { get; init; } = [];
     public IReadOnlyList<FleetLane> Scheduled { get; init; } = [];
     public double? CpuPercent { get; init; }

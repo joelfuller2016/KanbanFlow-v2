@@ -96,7 +96,9 @@ public static class FleetLaneRows
         var work = FleetBoardComposer.LaneIdentity(input, bot, bots, tiles);
         return Row(input, bot.Key, bot.LaneId, bot.LaneId, LeaseEngine(input, bot),
             work.PullNumber, work.PullUrl, work.Branch, bot.TaskId,
-            bot.Quiet ? FleetLaneLight.Late : FleetLaneLight.Running, bot.Quiet ? "Quiet" : "Running", bot.StartedAt);
+            bot.Quiet ? FleetLaneLight.Late : FleetLaneLight.Running, bot.Quiet ? "Quiet" : "Running", bot.StartedAt)
+            // Only the lane itself can say that it has no card. Without that the card is not known.
+            with { CardUnknown = bot.TaskId is null && !FleetBoardComposer.SaysNoCard(input, bot.MachineId, bot.LaneId) };
     }
 
     private static FleetLaneRow Row(
@@ -108,18 +110,18 @@ public static class FleetLaneRows
             PullUrl(input, pull, taskId) ?? HttpsUrl(pullUrl), FleetText.Repair(branch), taskId, task?.Name, false, false, light, status, started);
     }
 
-    /// <summary>A lane known only from a lease, the PC inventory or one PC heartbeat. Slots made up from process counts are not lanes.</summary>
+    /// <summary>A lane known only from a lease, the PC inventory or one PC heartbeat. A slot made up from a process count is a lane only when a card was assigned to it.</summary>
     private static bool IsOlderSenderLane(FleetBoardInput input, TeamMachine machine, FleetBoardBot bot) =>
         FleetBoardComposer.IsRunningBot(bot)
-        && (StationLogic.Same(bot.MachineId, machine.Key) || StationLogic.Same(bot.MachineName, machine.Name))
-        && (!bot.FromProcessCount || bot.TaskId is int id && machine.CurrentCardId == id)
+        && FleetSlotId.SameMachine(bot.MachineId, machine.Key)
+        && (!bot.FromProcessCount || bot.TaskId is not null)
         && input.LaneReports.Find(bot.MachineId, bot.LaneId) is null
         && !input.LaneReports.IsAmbiguous(bot.MachineId, bot.LaneId);
 
     private static string? LeaseEngine(FleetBoardInput input, FleetBoardBot bot)
     {
         var provider = input.Leases.FirstOrDefault(l => l.TaskId == bot.TaskId
-            && StationLogic.Same(l.MachineId, bot.MachineId) && StationLogic.Same(l.LaneId, bot.LaneId))?.Provider;
+            && FleetSlotId.Same(l.MachineId, l.LaneId, bot.MachineId, bot.LaneId))?.Provider;
         return string.IsNullOrWhiteSpace(provider) ? null : provider;
     }
 

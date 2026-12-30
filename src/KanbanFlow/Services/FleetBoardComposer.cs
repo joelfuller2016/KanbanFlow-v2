@@ -29,7 +29,8 @@ public sealed record FleetBoardPreview(
         "No terminal output or heartbeat status yet";
 }
 
-public sealed record FleetBoardChip(string Label, string EngineColor);
+/// <param name="Slot">The physical slot, which tells apart chips of one label on two machines.</param>
+public sealed record FleetBoardChip(string Label, string EngineColor, string? Slot = null, string? MachineName = null, string? LaneId = null);
 
 public sealed record FleetBoardTile(
     string Key,
@@ -157,12 +158,31 @@ public sealed record FleetSlotAssignment(int TaskId, int ProjectId, string Machi
     /// <summary>False when the card has no claim time, so <see cref="AssignedAt"/> is only its last edit.</summary>
     public bool StartKnown { get; init; } = true;
 
+    /// <summary>True when this is the last heartbeat of the lane rather than a claim. A heartbeat does not say when the work began.</summary>
+    public bool FromHeartbeat { get; init; }
+
+    /// <summary>The lane as the claim named it, once <see cref="LaneId"/> is the slot that this means.</summary>
+    public string? StatedLane { get; init; }
+
+    /// <summary>
+    /// The machine and lane that a card was assigned to in the form "machine · engine · lane". Both come from one value,
+    /// since the assignee and the claimant can be different workers.
+    /// </summary>
+    public static (string Machine, string Lane)? SlotFrom(TaskItem task)
+    {
+        foreach (var value in new[] { task.Assignee, task.ClaimedBy })
+        {
+            var parts = (value ?? "").Split(" · ", StringSplitOptions.TrimEntries);
+            if (parts.Length > 1 && parts[0].Length > 0 && parts[^1].Length > 0) return (parts[0], parts[^1]);
+        }
+        return null;
+    }
+
     /// <summary>The assignment of a card, or null when it names no slot, is done, or is too old to be current.</summary>
     public static FleetSlotAssignment? From(TaskItem task, int projectId, DateTime utcNow)
     {
-        var lane = FleetBoardComposer.LaneFrom(task);
-        var machine = FleetBoardComposer.MachineNameFrom(task.Assignee) ?? FleetBoardComposer.MachineNameFrom(task.ClaimedBy);
-        var at = DateTime.SpecifyKind(task.ClaimedAt ?? (task.UpdatedAt == default ? task.CreatedAt : task.UpdatedAt), DateTimeKind.Utc);
+        var (machine, lane) = SlotFrom(task) ?? (null, "")!;
+        var at = FleetBoardComposer.AssignedAt(task);
         return task.Status == WorkStatus.Done || lane.Length == 0 || machine is null || utcNow - at > FleetBoardComposer.ReservationWindow
             ? null : new(task.Id, projectId, machine, lane, at) { StartKnown = task.ClaimedAt is not null };
     }
@@ -240,13 +260,7 @@ public static class FleetBoardComposer
             return new("text", null, null, null, ReadablePreviewText(title, taskId), null);
         }
 
-        string? image = null;
-        if (preview.HasImage)
-        {
-            var captured = DateTime.SpecifyKind(preview.CapturedAt, DateTimeKind.Utc);
-            image = "/api/fleet/work-preview/" + EncodePreviewKey(preview.Key) + "?v=" +
-                    new DateTimeOffset(captured).ToUnixTimeMilliseconds();
-        }
+        var image = preview.HasImage ? preview.ImageSrc : null;
 
         var kind = preview.Kind;
         if (image is null)
@@ -372,7 +386,7 @@ public static class FleetBoardComposer
         {
             leaseByTask.TryGetValue(task.Id, out var lease);
             var links = input.Links.GetValueOrDefault(task.Id) ?? [];
-            var machine = HeartbeatMachineFor(task, lease, machines) ?? MachineFor(task, lease, machines);
+            var machine = HeartbeatMachineFor(task, lease, machines) ?? MachineFor(input, task, lease, machines);
             var column = MapColumn(task, lease, links, machine, input.UtcNow, input.Readiness);
             var pull = PullOf(links);
             if (column == FleetBoardColumn.Done && task.Status == WorkStatus.Done && !IsRecentDone(task, input.UtcNow))
@@ -384,8 +398,8 @@ public static class FleetBoardComposer
 
             var lane = lease?.LaneId ?? input.LaneReports.ClaimedSlot(task);
             var engine = EngineForLane(input, lease?.MachineId ?? machine?.Key, lane, machine, lease, task);
-            var machineName = machine?.Name ?? MachineNameFrom(task.Assignee) ?? MachineNameFrom(task.ClaimedBy);
-            var preview = FindPreview(input.Previews, lease?.MachineId ?? machine?.Key, lane, task.Id);
+            var machineName = machine?.Name ?? MachineNameFrom(lease?.MachineId) ?? ClaimedMachine(input, task);
+            var preview = FindPreview(input, lease?.MachineId ?? machine?.Key ?? ClaimedMachine(input, task), lane, task.Id);
             var quiet = IsQuiet(task, lease, machine, input.UtcNow);
             tiles.Add(TileFrom(task, column, lease, machine, machineName, lane, engine, pull, quiet, preview));
         }
@@ -475,8 +489,7 @@ public static class FleetBoardComposer
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var lease in input.Leases)
         {
-            var machine = input.Machines.FirstOrDefault(m =>
-                StationLogic.Same(m.Key, lease.MachineId) || StationLogic.Same(m.Name, MachineNameFrom(lease.MachineId)));
+            var machine = MachineOf(input.Machines, lease.MachineId);
             var task = input.Tasks.FirstOrDefault(t => t.Id == lease.TaskId);
             var tile = tiles.FirstOrDefault(t => t.TaskId == lease.TaskId);
             var report = input.LaneReports.Find(lease.MachineId, lease.LaneId);
@@ -492,7 +505,7 @@ public static class FleetBoardComposer
                 seen.Add(machine.Key + "/" + lease.LaneId);
                 seen.Add(machine.Key + "/" + input.LaneReports.SlotIdOf(lease.MachineId, lease.LaneId));
             }
-            var preview = FindPreview(input.Previews, lease.MachineId, report?.SlotId ?? lease.LaneId, lease.TaskId);
+            var preview = FindPreview(input, lease.MachineId, report?.SlotId ?? lease.LaneId, lease.TaskId);
             var online = machine != null && StationLogic.Ready(machine);
             var quiet = tile?.Quiet == true || IsQuiet(task, lease, machine, input.UtcNow);
             var leasePreview = ReadablePreviewText(
@@ -512,7 +525,7 @@ public static class FleetBoardComposer
                 var key = machine.Key + "/" + report.SlotId;
                 if (!seen.Add(key)) continue;
                 var cardId = ChooseLaneCard(input, machine, report.SlotId, false);
-                var engine = report.Engine ?? UnknownEngine;
+                var engine = EngineForLane(input, machine.Key, report.SlotId, machine, null);
                 var preview = FindLanePreview(input.Previews, report.MachineId, report.SlotId);
                 bots.Add(new(
                     key, machine.Key, machine.Name, report.SlotId, engine, EngineColor(engine),
@@ -533,7 +546,7 @@ public static class FleetBoardComposer
                 var matched = heartbeatLane != null
                     && string.Equals(heartbeatLane, lane.Name, StringComparison.OrdinalIgnoreCase);
                 var cardId = ChooseLaneCard(input, machine, slot, matched);
-                var preview = FindPreview(input.Previews, machine.Key, slot, cardId);
+                var preview = FindPreview(input, machine.Key, slot, cardId);
                 var running = LaneIsRunning(lane.State) || matched;
                 var engine = EngineForLane(input, machine.Key, lane.Name, machine, LeaseForLane(input, machine, lane.Name), matched: matched);
                 var status = string.IsNullOrWhiteSpace(lane.State) ? (running ? "Working" : "Idle") : lane.State;
@@ -555,7 +568,7 @@ public static class FleetBoardComposer
 
             var claude = machine.ClaudeRuns ?? 0;
             var codex = machine.CodexRuns ?? 0;
-            var existing = bots.Count(b => StationLogic.Same(b.MachineId, machine.Key) && b.Active)
+            var existing = bots.Count(b => FleetSlotId.SameMachine(b.MachineId, machine.Key) && b.Active)
                 + input.LaneReports.WorkElsewhere(machine);
             // Lanes that report for themselves replace the slots guessed from process counts.
             var guessed = ProcessLanes(machine).ToArray();
@@ -580,7 +593,7 @@ public static class FleetBoardComposer
                     && string.Equals(heartbeatLane, lane, StringComparison.OrdinalIgnoreCase);
                 engine = EngineForLane(input, machine.Key, lane, machine, LeaseForLane(input, machine, lane), matched: matched);
                 var cardId = ChooseLaneCard(input, machine, lane, matched);
-                var preview = FindPreview(input.Previews, machine.Key, lane, cardId);
+                var preview = FindPreview(input, machine.Key, lane, cardId);
                 var runPreview = ReadablePreviewText(
                     HeartbeatActivity(machine, lane, matched), cardId, engine, true, machine.SampleAt?.UtcDateTime, input.UtcNow);
                 bots.Add(new(
@@ -596,7 +609,7 @@ public static class FleetBoardComposer
                 && (CardOnProject(input, heartbeatCardId) is not null || heartbeatLane is null || !seen.Contains(machine.Key + "/" + heartbeatLane))
                 && bots.All(b => b.TaskId != heartbeatCardId && separateLane is null
                     || separateLane is not null && !StationLogic.Same(b.LaneId, separateLane)
-                    || !StationLogic.Same(b.MachineId, machine.Key)))
+                    || !FleetSlotId.SameMachine(b.MachineId, machine.Key)))
             {
                 var lane = !string.IsNullOrWhiteSpace(heartbeatLane)
                     ? heartbeatLane!
@@ -610,7 +623,7 @@ public static class FleetBoardComposer
                 }
                 var task = input.Tasks.FirstOrDefault(t => t.Id == heartbeatCardId);
                 var tile = tiles.FirstOrDefault(t => t.TaskId == heartbeatCardId);
-                var preview = FindPreview(input.Previews, machine.Key, lane, heartbeatCardId);
+                var preview = FindPreview(input, machine.Key, lane, heartbeatCardId);
                 var fresh = HasFreshHeartbeatSample(machine, input.UtcNow);
                 var heartbeatEngine = ResolveEngine(lane, machine, LeaseForLane(input, machine, lane), task, heartbeatMatched: true);
                 if (heartbeatEngine == "Bot" && tile?.Engine is string tileEngine && tileEngine != "Bot")
@@ -630,12 +643,12 @@ public static class FleetBoardComposer
         foreach (var preview in input.Previews)
         {
             // A lane report was handled above while fresh. An old one belongs to a finished lane.
-            if (FleetLaneReportSet.Parse(preview) is not null) continue;
+            if (FleetLaneReportSet.Parse(preview) is not null || input.LaneReports.Find(preview.MachineId, preview.LaneId) is not null) continue;
             var machine = input.Machines.FirstOrDefault(m =>
                 !m.IsVm && StationLogic.Ready(m)
-                && (StationLogic.Same(m.Key, preview.MachineId) || StationLogic.Same(m.Name, preview.MachineId)));
+                && FleetSlotId.SameMachine(m.Key, preview.MachineId));
             if (machine is null || string.IsNullOrWhiteSpace(preview.LaneId)) continue;
-            if (!PreviewLaneIsCurrent(machine, preview.LaneId, input.UtcNow)
+            if (!PreviewLaneIsCurrent(machine, preview, input.UtcNow)
                 || input.LaneReports.BelongsElsewhere(machine, preview.LaneId)) continue;
             var key = machine.Key + "/" + preview.LaneId;
             if (!seen.Add(key)) continue;
@@ -661,8 +674,7 @@ public static class FleetBoardComposer
             .Select(machine =>
             {
                 var online = StationLogic.Ready(machine);
-                var machineBots = bots.Where(b => StationLogic.Same(b.MachineId, machine.Key)
-                    || StationLogic.Same(b.MachineName, machine.Name)).ToArray();
+                var machineBots = bots.Where(b => FleetSlotId.SameMachine(b.MachineId, machine.Key)).ToArray();
                 var working = CountLanes(input, machineBots.Where(b => IsRunningBot(b) && !b.Quiet));
                 var slots = Math.Max(machineBots.Length,
                     (machine.ClaudeRuns ?? 0) + (machine.CodexRuns ?? 0) - input.LaneReports.WorkElsewhere(machine));
@@ -697,12 +709,12 @@ public static class FleetBoardComposer
             var index = tiles.FindIndex(t => t.TaskId == id);
             var lease = input.Leases.FirstOrDefault(l => l.TaskId == id);
             var links = input.Links.GetValueOrDefault(id) ?? [];
-            var preview = FindPreview(input.Previews, bot.MachineId, bot.LaneId, id);
+            var preview = FindPreview(input, bot.MachineId, bot.LaneId, id);
             if (index < 0)
             {
                 if (KeepsHumanAttention(input, task, lease, links, quiet: false))
                 {
-                    var machine = HeartbeatMachineFor(task, lease, input.Machines) ?? MachineFor(task, lease, input.Machines);
+                    var machine = HeartbeatMachineFor(task, lease, input.Machines) ?? MachineFor(input, task, lease, input.Machines);
                     var column = MapColumn(task, lease, links, machine, input.UtcNow, input.Readiness);
                     var quiet = IsQuiet(task, lease, machine, input.UtcNow);
                     tiles.Add(WithLane(TileFrom(task, column, lease, machine, bot.MachineName, bot.LaneId,
@@ -829,27 +841,26 @@ public static class FleetBoardComposer
     {
         var preview = FindLanePreview(input.Previews, bot.MachineId, bot.LaneId);
         var latePreview = false;
-        var machine = input.Machines.FirstOrDefault(m =>
-            StationLogic.Same(m.Key, bot.MachineId) || StationLogic.Same(m.Name, bot.MachineName));
+        var machine = MachineOf(input.Machines, bot.MachineId);
         if (preview is not null && input.UtcNow - DateTime.SpecifyKind(preview.CapturedAt, DateTimeKind.Utc) is var age)
         {
             // Past the reporting window only a lease held since then shows that this is still the same run.
-            var holds = input.Leases.Where(l => l.TaskId == bot.TaskId && StationLogic.Same(l.LaneId, bot.LaneId)
-                && StationLogic.Same(l.MachineId, bot.MachineId) && IsActiveLease(l, input.UtcNow)).ToArray();
+            var holds = input.Leases.Where(l => l.TaskId == bot.TaskId
+                && FleetSlotId.Same(l.MachineId, l.LaneId, bot.MachineId, bot.LaneId) && IsActiveLease(l, input.UtcNow)).ToArray();
             if (holds.Length == 0 ? age > FleetLaneReportSet.KeepFor : holds.All(l => l.AcquiredAt > preview.CapturedAt)) preview = null;
             else latePreview = age > QuietAfter;
         }
-        // A sample taken before the lane got this card describes the slot's earlier work.
-        if (machine is null || input.Leases.Any(l => l.TaskId == bot.TaskId
-                && string.Equals(l.LaneId, bot.LaneId, StringComparison.OrdinalIgnoreCase)
-                && DateTime.SpecifyKind(l.AcquiredAt, DateTimeKind.Utc) > machine.SampleAt?.UtcDateTime))
-            return IdentityOf(bot, null, preview, useHeartbeatBranch: false);
+        if (machine is null) return IdentityOf(bot, null, preview, useHeartbeatBranch: false);
+        // A heartbeat from before the lane got this card describes the slot's earlier work. FleetLaneReportSet has already
+        // taken such references out of the inventory.
+        var oldHeartbeat = input.Leases.Any(l => l.TaskId == bot.TaskId
+            && FleetSlotId.Same(l.MachineId, l.LaneId, bot.MachineId, bot.LaneId)
+            && DateTime.SpecifyKind(l.AcquiredAt, DateTimeKind.Utc) > machine.SampleAt?.UtcDateTime);
 
-        var others = bots.Where(b => b.Key != bot.Key
-            && (StationLogic.Same(b.MachineId, machine.Key) || StationLogic.Same(b.MachineName, machine.Name))).ToArray();
+        var others = bots.Where(b => b.Key != bot.Key && FleetSlotId.SameMachine(b.MachineId, machine.Key)).ToArray();
         var heartbeatLane = MatchHeartbeatLane(machine, tiles, others);
         var otherCard = bot.TaskId is int card && machine.CurrentCardId is int beat && beat != card;
-        var ownsHeartbeat = !otherCard && !HeartbeatNamesAnotherLane(machine, bot.LaneId)
+        var ownsHeartbeat = !oldHeartbeat && !otherCard && !HeartbeatNamesAnotherLane(machine, bot.LaneId)
             && (StationLogic.Same(machine.WorktreeBranch, bot.LaneId)
                 || StationLogic.Same(heartbeatLane, bot.LaneId)
                 || !input.LaneReports.Reports(machine) && !others.Any(IsRunningBot));
@@ -872,7 +883,7 @@ public static class FleetBoardComposer
     private static string EngineForLane(
         FleetBoardInput input, string? machineId, string? laneId, TeamMachine? machine,
         FleetTaskLeaseView? lease, TaskItem? task = null, bool matched = false) =>
-        input.LaneReports.Find(machineId, laneId) is { } report
+        input.LaneReports.Find(machineId, laneId) is { IsPlain: false } report
             ? report.Engine ?? (string.IsNullOrWhiteSpace(lease?.Provider) ? UnknownEngine : lease.Provider)
             : ResolveEngine(laneId, machine, lease, task, matched);
 
@@ -909,20 +920,16 @@ public static class FleetBoardComposer
     private static int? CardOnProject(FleetBoardInput input, int? cardId) =>
         cardId is int id && input.Tasks.Any(t => t.Id == id) ? id : null;
 
-    private static bool LaneOnTile(FleetBoardTile tile, FleetBoardBot bot)
-    {
-        if (!TileHasMachine(tile, bot)) return false;
-        if (string.Equals(tile.LaneId, bot.LaneId, StringComparison.OrdinalIgnoreCase)) return true;
-        return tile.Chips?.Any(c => string.Equals(c.Label, bot.LaneId, StringComparison.OrdinalIgnoreCase)) == true;
-    }
+    /// <summary>True when this tile already shows this physical slot. Two machines can have lanes of one name.</summary>
+    private static bool LaneOnTile(FleetBoardTile tile, FleetBoardBot bot) => tile.Chips is { Count: > 0 } chips
+        ? chips.Any(c => c.Slot == FleetSlotId.Of(bot.MachineId, bot.LaneId))
+        : TileHasMachine(tile, bot) && StationLogic.Same(tile.LaneId, bot.LaneId);
 
     private static bool TileHasMachine(FleetBoardTile tile, FleetBoardBot bot)
     {
-        if (tile.MachineIds is { Count: > 0 } ids
-            && ids.Any(id => StationLogic.Same(id, bot.MachineId) || StationLogic.Same(id, bot.MachineName)))
-            return true;
-        return string.Equals(tile.MachineId, bot.MachineId, StringComparison.OrdinalIgnoreCase)
-            || string.Equals(tile.MachineName, bot.MachineName, StringComparison.OrdinalIgnoreCase);
+        var typed = (tile.MachineIds ?? []).Append(tile.MachineId).Where(FleetSlotId.IsTyped).ToArray();
+        return typed.Length > 0 ? typed.Any(id => FleetSlotId.SameMachine(id, bot.MachineId))
+            : StationLogic.Same(tile.MachineId ?? tile.MachineName, bot.MachineId) || StationLogic.Same(tile.MachineName, bot.MachineName);
     }
 
     private static IReadOnlyList<string> MachineIdSet(params object?[] values)
@@ -950,10 +957,13 @@ public static class FleetBoardComposer
     private static FleetBoardTile WithLane(FleetBoardTile tile, FleetBoardBot bot) =>
         tile with
         {
-            Chips = [new FleetBoardChip(bot.LaneId, bot.EngineColor)],
+            Chips = [ChipOf(bot)],
             Previews = [bot.Preview],
             MachineIds = MachineIdSet(tile.MachineId, tile.MachineName, bot.MachineId, bot.MachineName, tile.MachineIds)
         };
+
+    private static FleetBoardChip ChipOf(FleetBoardBot bot) =>
+        new(bot.LaneId, bot.EngineColor, FleetSlotId.Of(bot.MachineId, bot.LaneId), bot.MachineName, bot.LaneId);
 
     private static FleetBoardTile MergeLane(FleetBoardTile tile, FleetBoardBot bot)
     {
@@ -962,13 +972,14 @@ public static class FleetBoardComposer
         var chips = tile.Chips is { Count: > 0 }
             ? tile.Chips.ToList()
             : [];
-        if (!chips.Any(c => string.Equals(c.Label, bot.LaneId, StringComparison.OrdinalIgnoreCase)))
-            chips.Add(new FleetBoardChip(bot.LaneId, bot.EngineColor));
-        var previews = tile.Previews is { Count: > 0 }
-            ? tile.Previews.ToList()
-            : [];
-        if (tile.Chips is not { Count: > 0 } || !LaneOnTile(tile, bot))
-            previews.Add(bot.Preview);
+        chips.Add(ChipOf(bot));
+        // A lane name that two machines use says which machine it is on.
+        chips = chips.Select(c => c with
+        {
+            Label = chips.Count(o => StationLogic.Same(o.LaneId, c.LaneId)) > 1 ? $"{c.MachineName} · {c.LaneId}" : c.LaneId ?? c.Label
+        }).ToList();
+        // Each chip and its preview are added together, so they stay in step.
+        List<FleetBoardPreview> previews = [.. tile.Chips is { Count: > 0 } ? tile.Previews ?? [] : [], bot.Preview];
         var labels = string.Join(" + ", chips.Select(c => c.Label));
         var machineIds = MachineIdSet(tile.MachineId, tile.MachineName, bot.MachineId, bot.MachineName, tile.MachineIds);
         var machineNames = MachineIdSet(tile.MachineName, bot.MachineName);
@@ -1007,12 +1018,10 @@ public static class FleetBoardComposer
     private static int? CardForBot(
         FleetBoardInput input, FleetBoardBot bot, IReadOnlyList<FleetBoardTile> tiles)
     {
-        var machine = input.Machines.FirstOrDefault(m =>
-            StationLogic.Same(m.Key, bot.MachineId) || StationLogic.Same(m.Name, bot.MachineName));
+        var machine = MachineOf(input.Machines, bot.MachineId);
         if (bot.TaskId is int leased
             && input.Leases.Any(l => l.TaskId == leased
-                && StationLogic.Same(l.MachineId, bot.MachineId)
-                && string.Equals(l.LaneId, bot.LaneId, StringComparison.OrdinalIgnoreCase)
+                && FleetSlotId.Same(l.MachineId, l.LaneId, bot.MachineId, bot.LaneId)
                 && IsActiveLease(l, input.UtcNow)))
             return leased;
         var matched = machine != null
@@ -1021,7 +1030,7 @@ public static class FleetBoardComposer
                 || bot.TaskId is int knownHeartbeat && machine.CurrentCardId == knownHeartbeat);
         if (ChooseLaneCard(input, machine, bot.LaneId, matched, bot) is int chosen)
             return chosen;
-        if (input.LaneReports.Find(bot.MachineId, bot.LaneId) is not null)
+        if (input.LaneReports.Find(bot.MachineId, bot.LaneId) is not null || SaysNoCard(input, bot.MachineId, bot.LaneId))
             return null;
 
         if (CardOnProject(input, bot.TaskId) is int known
@@ -1033,7 +1042,7 @@ public static class FleetBoardComposer
                 && LaneOnTile(t, bot)
                 && input.Tasks.FirstOrDefault(task => task.Id == id) is TaskItem task
                 && IsCurrentLaneAssignment(input, task, bot))
-            .OrderByDescending(t => input.Tasks.First(task => task.Id == t.TaskId).UpdatedAt)
+            .OrderByDescending(t => AssignedAt(input.Tasks.First(task => task.Id == t.TaskId))).ThenByDescending(t => t.TaskId)
             .Select(t => t.TaskId)
             .FirstOrDefault();
     }
@@ -1050,12 +1059,9 @@ public static class FleetBoardComposer
         if (input.LaneReports.Find(machineId, laneId) is { } report)
             return CardOnProject(input, report.TaskId);
 
-        var lease = input.Leases.FirstOrDefault(l =>
-            (machineId is null || StationLogic.Same(l.MachineId, machineId) || StationLogic.Same(l.MachineId, machine?.Name))
-            && string.Equals(l.LaneId, laneId, StringComparison.OrdinalIgnoreCase)
-            && IsActiveLease(l, input.UtcNow));
-        if (lease != null && CardOnProject(input, lease.TaskId) is int leaseCard)
+        if (HolderOf(input, machineId, laneId) is { } lease && CardOnProject(input, lease.TaskId) is int leaseCard)
             return leaseCard;
+        if (SaysNoCard(input, machineId, laneId)) return null;
 
         if (heartbeatMatched
             && machine?.CurrentCardId is int heartbeatId
@@ -1068,62 +1074,59 @@ public static class FleetBoardComposer
             new FleetBoardPreview("terminal", null, null, null, laneId, input.UtcNow)));
         if (probe != null)
         {
-            TaskItem? best = null;
-            foreach (var task in input.Tasks)
-            {
-                if (!IsCurrentLaneAssignment(input, task, probe)) continue;
-                if (best is null || AssignmentUpdatedAt(task) > AssignmentUpdatedAt(best)
-                    || (AssignmentUpdatedAt(task) == AssignmentUpdatedAt(best) && task.Id > best.Id))
-                    best = task;
-            }
-            if (best != null) return best.Id;
+            var best = input.Tasks.Where(t => IsCurrentLaneAssignment(input, t, probe))
+                .Select(t => (t.Id, At: AssignedAt(t)))
+                .Concat(input.LaneReports.ClaimsOn(probe.MachineId, laneId).Where(c => c.FromHeartbeat && CardOnProject(input, c.TaskId) is not null)
+                    .Select(c => (Id: c.TaskId, At: c.AssignedAt)))
+                .OrderByDescending(c => c.At).ThenByDescending(c => c.Id).ToArray();
+            if (best.Length > 0 && !(SentCard(input, machineId, laneId) is { } sent && sent.TaskIdAt > best[0].At
+                    && CardOnProject(input, sent.TaskId) is not null)) return best[0].Id;
         }
 
-        var preview = FindLanePreview(input.Previews, machineId, laneId)
-            ?? FindLanePreview(input.Previews, machine?.Name, laneId);
-        // Past the reporting window the preview shows an earlier run, so it does not say what the lane does now.
-        if (preview is not null && !FleetLaneReportSet.InWindow(preview.CapturedAt, input.UtcNow)) preview = null;
+        var preview = CurrentPreview(input, machineId, laneId);
         if (CardOnProject(input, preview?.TaskId) is int previewCard && preview is not null
             && !PreviewCardIsStale(input, machine, laneId, previewCard, preview.CapturedAt))
             return previewCard;
 
-        return ParsedReportedCard(input, machine, laneId, heartbeatMatched, preview);
+        // The text of the preview was read when its card was settled, so only the heartbeat's is left.
+        return heartbeatMatched || HeartbeatActivity(machine, laneId, heartbeatMatched) != null
+            ? CardOnProject(input, ParseCardNumber(machine?.EngineStatus)) : null;
     }
 
-    private static int? ParsedReportedCard(
-        FleetBoardInput input,
-        TeamMachine? machine,
-        string laneId,
-        bool heartbeatMatched,
-        FleetWorkPreviewView? preview)
+    /// <summary>The newest lease on this slot that is still renewed.</summary>
+    private static FleetTaskLeaseView? HolderOf(FleetBoardInput input, string? machineId, string? laneId) => input.Leases
+        .Where(l => FleetSlotId.Same(l.MachineId, l.LaneId, machineId, laneId) && IsActiveLease(l, input.UtcNow))
+        .OrderByDescending(l => l.AcquiredAt).ThenByDescending(l => l.TaskId).FirstOrDefault();
+
+    /// <summary>The slot's preview. Past the reporting window it shows an earlier run, so it does not say what the lane does now.</summary>
+    private static FleetWorkPreviewView? CurrentPreview(FleetBoardInput input, string? machineId, string? laneId) =>
+        FindLanePreview(input.Previews, machineId, laneId) is { } preview && FleetLaneReportSet.InWindow(preview.CapturedAt, input.UtcNow) ? preview : null;
+
+    /// <summary>The slot's preview, with the time its card or the lack of one was sent, when the sender said that at all.</summary>
+    private static FleetWorkPreviewView? SentCard(FleetBoardInput input, string? machineId, string? laneId) =>
+        CurrentPreview(input, machineId, laneId) is { CardFromText: false } preview && (preview.TaskIdSent || preview.TaskIdAt is not null)
+            ? preview with { TaskIdAt = DateTime.SpecifyKind(preview.TaskIdAt ?? preview.CapturedAt, DateTimeKind.Utc) } : null;
+
+    /// <summary>True when the lane said that it has no card and no claim is newer, so nothing older may give it one.</summary>
+    internal static bool SaysNoCard(FleetBoardInput input, string? machineId, string laneId) =>
+        machineId is not null && SentCard(input, machineId, laneId) is { CardCleared: true } sent
+        && !input.LaneReports.ClaimsOn(machineId, laneId).Any(c => c.AssignedAt > sent.TaskIdAt);
+
+    /// <summary>The observed machine with this id. An id without a kind is a PC.</summary>
+    internal static TeamMachine? MachineOf(IEnumerable<TeamMachine> machines, string? machineId) =>
+        machines.FirstOrDefault(m => FleetSlotId.SameMachine(m.Key, machineId));
+
+    /// <summary>
+    /// The machine a card was assigned to, as a typed id where that is known. A bare name that both a PC and a VM have does
+    /// not tell which is meant, so it gives neither.
+    /// </summary>
+    internal static string? ClaimedMachine(FleetBoardInput input, TaskItem task)
     {
-        int? heartbeatCard = null;
-        DateTime? heartbeatAt = null;
-        if (heartbeatMatched || HeartbeatActivity(machine, laneId, heartbeatMatched) != null)
-        {
-            heartbeatCard = CardOnProject(input, ParseCardNumber(machine?.EngineStatus));
-            heartbeatAt = machine?.SampleAt?.UtcDateTime;
-        }
-
-        int? previewCard = null;
-        DateTime? previewAt = null;
-        if (preview != null)
-        {
-            var parsedPreviewCard = CardInText(preview);
-            if (!PreviewCardIsStale(input, machine, laneId, parsedPreviewCard, preview.CapturedAt))
-            {
-                previewCard = CardOnProject(input, parsedPreviewCard);
-                previewAt = preview.CapturedAt;
-            }
-        }
-
-        if (heartbeatCard is int beat && previewCard is int shot)
-        {
-            if (previewAt is DateTime captured && heartbeatAt is DateTime sample && captured > sample)
-                return shot;
-            return beat;
-        }
-        return heartbeatCard ?? previewCard;
+        if (input.LaneReports.ClaimOf(task.Id) is { } claim) return claim.MachineName;
+        var name = FleetSlotAssignment.SlotFrom(task)?.Machine ?? MachineNameFrom(task.Assignee) ?? MachineNameFrom(task.ClaimedBy);
+        if (name is null || FleetSlotId.IsTyped(name)) return name;
+        var named = input.Machines.Where(m => StationLogic.Same(m.Name, name)).Select(m => m.Key).ToArray();
+        return named.Length switch { 0 => name, 1 => named[0], _ => null };
     }
 
     /// <summary>The card a preview mentions in its text, for senders that do not set the card id.</summary>
@@ -1148,7 +1151,7 @@ public static class FleetBoardComposer
         DateTime? capturedAt = null)
     {
         var preview = capturedAt is null
-            ? FindLanePreview(input.Previews, machine?.Key, laneId) ?? FindLanePreview(input.Previews, machine?.Name, laneId)
+            ? FindLanePreview(input.Previews, machine?.Key, laneId)
             : null;
         var at = capturedAt ?? preview?.CapturedAt;
         if (at is null) return false;
@@ -1167,12 +1170,8 @@ public static class FleetBoardComposer
         foreach (var task in input.Tasks)
         {
             if (!string.Equals(input.LaneReports.ClaimedSlot(task), laneId, StringComparison.OrdinalIgnoreCase)) continue;
-            var machineName = MachineNameFrom(task.Assignee) ?? MachineNameFrom(task.ClaimedBy);
-            if (machine != null && machineName != null
-                && !StationLogic.Same(machineName, machine.Name)
-                && !StationLogic.Same(machineName, machine.Key))
-                continue;
-            var updated = AssignmentUpdatedAt(task);
+            if (machine != null && !FleetSlotId.SameMachine(ClaimedMachine(input, task), machine.Key)) continue;
+            var updated = AssignedAt(task);
             if (latest is null || updated > latest) latest = updated;
         }
         return latest is DateTime stamp && at < stamp;
@@ -1203,17 +1202,12 @@ public static class FleetBoardComposer
     {
         if (task.Status == WorkStatus.Done) return false;
         var lane = input.LaneReports.ClaimedSlot(task);
-        var machineName = MachineNameFrom(task.Assignee) ?? MachineNameFrom(task.ClaimedBy);
-        if (!string.Equals(lane, bot.LaneId, StringComparison.OrdinalIgnoreCase)) return false;
-        if (machineName != null
-            && !StationLogic.Same(machineName, bot.MachineName)
-            && !StationLogic.Same(machineName, bot.MachineId))
-            return false;
+        if (!FleetSlotId.Same(ClaimedMachine(input, task), lane, bot.MachineId, bot.LaneId)) return false;
 
         var lease = input.Leases.FirstOrDefault(l => l.TaskId == task.Id);
         var links = input.Links.GetValueOrDefault(task.Id) ?? [];
         var machines = input.Machines.Where(m => !m.IsVm).ToArray();
-        var machine = HeartbeatMachineFor(task, lease, machines) ?? MachineFor(task, lease, machines);
+        var machine = HeartbeatMachineFor(task, lease, machines) ?? MachineFor(input, task, lease, machines);
         if (IsStaleReservation(task, lease, machine, input.UtcNow)) return false;
 
         var column = MapColumn(task, lease, links, machine, input.UtcNow, input.Readiness);
@@ -1234,19 +1228,21 @@ public static class FleetBoardComposer
         return true;
     }
 
-    private static DateTime AssignmentUpdatedAt(TaskItem task) =>
-        DateTime.SpecifyKind(task.UpdatedAt == default ? task.CreatedAt : task.UpdatedAt, DateTimeKind.Utc);
+    /// <summary>When a card was assigned. An edit does not assign it again, so its time counts only for a card without a claim time.</summary>
+    internal static DateTime AssignedAt(TaskItem task) =>
+        DateTime.SpecifyKind(task.ClaimedAt ?? (task.UpdatedAt == default ? task.CreatedAt : task.UpdatedAt), DateTimeKind.Utc);
 
     private static List<FleetBoardBot> AttachBotCards(
         FleetBoardInput input, IReadOnlyList<FleetBoardBot> bots, IReadOnlyList<FleetBoardTile> tiles)
     {
         return bots.Select(bot =>
         {
-            var reported = input.LaneReports.Find(bot.MachineId, bot.LaneId) is not null;
+            var reported = input.LaneReports.Find(bot.MachineId, bot.LaneId) is not null || SaysNoCard(input, bot.MachineId, bot.LaneId);
             var tile = TileForBot(tiles, bot)
                 ?? tiles.FirstOrDefault(t => !reported && t.TaskId is int
                     && string.Equals(t.LaneId, bot.LaneId, StringComparison.OrdinalIgnoreCase)
                     && TileHasMachine(t, bot)
+                    && input.Tasks.Any(task => task.Id == t.TaskId && IsCurrentLaneAssignment(input, task, bot))
                     && t.Column is FleetBoardColumn.Building or FleetBoardColumn.NeedsYou);
             if (tile is null) return bot;
             if (tile.TaskId is not int id)
@@ -1335,8 +1331,18 @@ public static class FleetBoardComposer
         machine.SampleAt is DateTimeOffset at
         && utcNow - at.UtcDateTime <= QuietAfter;
 
-    internal static bool PreviewLaneIsCurrent(TeamMachine machine, string laneId, DateTime utcNow)
+    /// <summary>
+    /// True when a lane without a report still runs: the PC shows it, or it just sent this preview and no inventory taken
+    /// since leaves it out. A lane that the inventory leaves out and whose card the PC shows in a listed lane is that lane.
+    /// </summary>
+    internal static bool PreviewLaneIsCurrent(TeamMachine machine, FleetWorkPreviewView preview, DateTime utcNow)
     {
+        var laneId = preview.LaneId;
+        var captured = DateTime.SpecifyKind(preview.CapturedAt, DateTimeKind.Utc);
+        var shownElsewhere = preview.TaskId is int card && card == machine.CurrentCardId
+            && !StationLogic.Same(machine.WorktreeBranch, laneId) && machine.Lanes.Any(l => StationLogic.Same(l.Name, machine.WorktreeBranch));
+        if (utcNow - captured <= QuietAfter && !shownElsewhere && (machine.Lanes.Count == 0 || captured >= machine.InventoryAt?.UtcDateTime))
+            return true;
         if (machine.Lanes.Any(l => string.Equals(l.Name, laneId, StringComparison.OrdinalIgnoreCase)))
             return true;
         if (ProcessReportHasLane(machine, laneId))
@@ -1384,47 +1390,35 @@ public static class FleetBoardComposer
         return machines.FirstOrDefault(m => m.CurrentCardId == task.Id);
     }
 
-    private static TeamMachine? MachineFor(TaskItem task, FleetTaskLeaseView? lease, IReadOnlyList<TeamMachine> machines)
-    {
-        if (lease != null)
-        {
-            var byLease = machines.FirstOrDefault(m =>
-                StationLogic.Same(m.Key, lease.MachineId) || StationLogic.Same(m.Name, MachineNameFrom(lease.MachineId)));
-            if (byLease != null) return byLease;
-        }
-        var name = MachineNameFrom(task.Assignee) ?? MachineNameFrom(task.ClaimedBy);
-        return name is null ? null : machines.FirstOrDefault(m => StationLogic.Same(m.Name, name) || StationLogic.Same(m.Key, name));
-    }
+    private static TeamMachine? MachineFor(FleetBoardInput input, TaskItem task, FleetTaskLeaseView? lease, IReadOnlyList<TeamMachine> machines) =>
+        MachineOf(machines, lease?.MachineId ?? ClaimedMachine(input, task));
 
-    private static FleetWorkPreviewView? FindPreview(
-        IReadOnlyList<FleetWorkPreviewView> previews, string? machineId, string? laneId, int? taskId)
+    /// <summary>
+    /// The preview that shows this card's work in this slot. The slot's preview can belong to its next card, and then the
+    /// card has none. A preview without a known card belongs to the card that holds the slot.
+    /// </summary>
+    internal static FleetWorkPreviewView? FindPreview(FleetBoardInput input, string? machineId, string? laneId, int? taskId)
     {
         if (!string.IsNullOrWhiteSpace(machineId) && !string.IsNullOrWhiteSpace(laneId))
         {
-            var match = previews.FirstOrDefault(p =>
-                string.Equals(p.MachineId, machineId, StringComparison.OrdinalIgnoreCase)
-                && string.Equals(p.LaneId, laneId, StringComparison.OrdinalIgnoreCase));
-            if (match != null) return match;
+            var match = FindLanePreview(input.Previews, machineId, laneId)
+                ?? FindLanePreview(input.Previews, machineId, input.LaneReports.SlotIdOf(machineId, laneId));
+            return match is null || taskId is not int card || (match.TaskId ?? HoldingCard(match)) == card ? match : null;
+
+            int? HoldingCard(FleetWorkPreviewView shown) => shown.CardCleared ? null
+                : HolderOf(input, machineId, laneId)?.TaskId ?? input.LaneReports.ClaimsOn(machineId, laneId).FirstOrDefault()?.TaskId ?? taskId;
         }
         if (taskId is not int id) return null;
         // Slot ids repeat on every PC, so a worker only gets a preview from its own machine.
-        bool SameMachine(FleetWorkPreviewView p) => string.IsNullOrWhiteSpace(machineId)
-            || StationLogic.Same(MachineNameFrom(p.MachineId), MachineNameFrom(machineId));
-        var ofCard = previews.Where(p => p.TaskId == id).ToArray();
+        var ofCard = input.Previews.Where(p => p.TaskId == id).ToArray();
         return string.IsNullOrWhiteSpace(laneId)
-            ? ofCard.FirstOrDefault(SameMachine) ?? ofCard.FirstOrDefault()
-            : ofCard.FirstOrDefault(p => SameMachine(p) && StationLogic.Same(p.LaneId, laneId));
+            ? ofCard.FirstOrDefault(p => string.IsNullOrWhiteSpace(machineId) || FleetSlotId.SameMachine(p.MachineId, machineId)) ?? ofCard.FirstOrDefault()
+            : ofCard.FirstOrDefault(p => StationLogic.Same(p.LaneId, laneId));
     }
 
     private static FleetWorkPreviewView? FindLanePreview(
-        IReadOnlyList<FleetWorkPreviewView> previews, string? machineId, string? laneId)
-    {
-        if (string.IsNullOrWhiteSpace(machineId) || string.IsNullOrWhiteSpace(laneId))
-            return null;
-        return previews.FirstOrDefault(p =>
-            string.Equals(p.MachineId, machineId, StringComparison.OrdinalIgnoreCase)
-            && string.Equals(p.LaneId, laneId, StringComparison.OrdinalIgnoreCase));
-    }
+        IReadOnlyList<FleetWorkPreviewView> previews, string? machineId, string? laneId) =>
+        previews.FirstOrDefault(p => FleetSlotId.Same(p.MachineId, p.LaneId, machineId, laneId));
 
     public static FleetBoardWorkIdentity IdentityOf(
         FleetBoardBot bot, TeamMachine? machine, FleetWorkPreviewView? preview, bool useHeartbeatBranch = true,
@@ -1585,9 +1579,7 @@ public static class FleetBoardComposer
 
     private static FleetTaskLeaseView? LeaseForLane(FleetBoardInput input, TeamMachine machine, string laneId) =>
         input.Leases.FirstOrDefault(l =>
-            (StationLogic.Same(l.MachineId, machine.Key) || StationLogic.Same(l.MachineId, machine.Name))
-            && string.Equals(l.LaneId, laneId, StringComparison.OrdinalIgnoreCase)
-            && IsActiveLease(l, input.UtcNow));
+            FleetSlotId.Same(l.MachineId, l.LaneId, machine.Key, laneId) && IsActiveLease(l, input.UtcNow));
 
     private static string ResolveEngine(
         string? laneId,
@@ -1640,30 +1632,16 @@ public static class FleetBoardComposer
         return null;
     }
 
-    private static string EncodePreviewKey(string key) =>
-        string.Join("/", key.Split('/').Select(Uri.EscapeDataString));
-
     public static string? MachineNameFrom(string? value)
     {
         if (string.IsNullOrWhiteSpace(value)) return null;
         var text = value.Trim();
-        if (text.StartsWith("pc:", StringComparison.OrdinalIgnoreCase) && text.Length > 3)
-            return text[3..];
         var separator = text.IndexOf(" · ", StringComparison.Ordinal);
-        return separator > 0 ? text[..separator] : text;
+        if (separator > 0) text = text[..separator].Trim();
+        return text.StartsWith("pc:", StringComparison.OrdinalIgnoreCase) && text.Length > 3 ? text[3..] : text;
     }
 
-    internal static string LaneFrom(TaskItem task)
-    {
-        foreach (var value in new[] { task.Assignee, task.ClaimedBy })
-        {
-            if (string.IsNullOrWhiteSpace(value)) continue;
-            var separator = value.LastIndexOf(" · ", StringComparison.Ordinal);
-            if (separator >= 0 && separator + 3 < value.Length)
-                return value[(separator + 3)..];
-        }
-        return "";
-    }
+    internal static string LaneFrom(TaskItem task) => FleetSlotAssignment.SlotFrom(task)?.Lane ?? "";
 
     private static string? EngineFromLane(string? laneName)
     {
@@ -1694,7 +1672,7 @@ public static class FleetBoardComposer
         TeamMachine machine, IReadOnlyList<FleetBoardTile> tiles, IReadOnlyList<FleetBoardBot> bots)
     {
         if (machine.CurrentCardId is not int cardId) return null;
-        if (bots.Any(b => b.TaskId == cardId && StationLogic.Same(b.MachineId, machine.Key)))
+        if (bots.Any(b => b.TaskId == cardId && FleetSlotId.SameMachine(b.MachineId, machine.Key)))
             return null;
 
         if (!string.IsNullOrWhiteSpace(machine.WorktreeBranch))
@@ -1722,7 +1700,7 @@ public static class FleetBoardComposer
         }
 
         // A heartbeat that names no lane is about the only one there is.
-        return bots.Any(b => StationLogic.Same(b.MachineId, machine.Key)) ? null : FleetLaneReportSet.BeatLane(machine);
+        return bots.Any(b => FleetSlotId.SameMachine(b.MachineId, machine.Key)) ? null : FleetLaneReportSet.BeatLane(machine);
     }
 
     private static bool LaneMatchesEngine(string laneName, string engine)

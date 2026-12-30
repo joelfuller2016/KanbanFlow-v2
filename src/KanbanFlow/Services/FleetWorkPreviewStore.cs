@@ -37,6 +37,37 @@ public sealed record FleetWorkPreviewView(
     /// <summary>True when the sender said that the lane has no card, and nothing has replaced that since.</summary>
     [JsonIgnore]
     public bool CardCleared => TaskId is null && (TaskIdSent || TaskIdAt is not null);
+
+    /// <summary>The card that a lease, claim, heartbeat or earlier header had given the slot when this was captured.</summary>
+    [JsonIgnore]
+    public int? HolderId { get; init; }
+
+    [JsonIgnore]
+    public DateTime? HolderAt { get; init; }
+
+    /// <summary>When the slot changed to this card, so older facts about the slot are about earlier work. Null when not known.</summary>
+    [JsonIgnore]
+    public DateTime? CardSince { get; init; }
+
+    /// <summary>True when only the text names the card. That places the output, but does not outrank a heartbeat about the slot.</summary>
+    [JsonIgnore]
+    public bool CardFromText { get; init; }
+
+    /// <summary>The name the lane in this slot last gave itself, which this preview may leave out.</summary>
+    [JsonIgnore]
+    public string? LaneName { get; init; }
+
+    [JsonIgnore]
+    public DateTime? LaneNameSince { get; init; }
+
+    /// <summary>Changes with the stored output and with its card. An image address carries it, so it never shows a later owner's image.</summary>
+    [JsonIgnore]
+    public string? Revision { get; init; }
+
+    /// <summary>The address of the image, bound to this output and its card.</summary>
+    [JsonIgnore]
+    public string ImageSrc => "/api/fleet/work-preview/" + string.Join("/", Key.Split('/').Select(Uri.EscapeDataString)) + "?v="
+        + (Revision ?? new DateTimeOffset(DateTime.SpecifyKind(CapturedAt, DateTimeKind.Utc)).ToUnixTimeMilliseconds().ToString());
 }
 
 public sealed class FleetWorkPreviewStore(
@@ -101,134 +132,47 @@ public sealed class FleetWorkPreviewStore(
             if (taskId is int id)
                 await FleetCoordination.RequireTaskAsync(db, id, ct);
 
-            var row = await db.FleetWorkPreviews
-                .FirstOrDefaultAsync(p => p.MachineId == machineId && p.LaneId == laneId, ct);
+            var stated = FleetLaneReportSet.StatedBy(summary, terminal);
+            var sample = new FleetSlotEvent
+            {
+                Kind = FleetSlotEventKinds.Preview, MachineId = machineId, LaneId = laneId, ReportedAt = captured, ReceivedAt = now,
+                // A caller that sends taskId, even as null, says which card the lane has from this capture on.
+                TaskIdSent = taskId is not null || write.TaskIdProvided, TaskId = taskId,
+                HeaderSent = stated.HeaderSent, HeaderTaskId = stated.TaskId,
+                TextTaskId = FleetBoardComposer.CardInText(terminal, summary, diff), LaneName = stated.LaneName
+            };
+            // A delayed sample does not change the newer output, but what it says about the slot still counts from its own time.
+            var ledger = await FleetSlotLedger.LoadAsync(db, machineId, sample, now, ct);
+            var row = ledger.RowOf(laneId);
             if (row is null)
             {
                 row = new FleetWorkPreview { MachineId = machineId, LaneId = laneId, Kind = kind };
                 db.FleetWorkPreviews.Add(row);
+                ledger.Add(row);
+                Replace(row);
             }
-            else if (IsOlder(captured, row, now))
+            else if (!FleetSlotLedger.IsOlder(sample, row))
             {
-                // The slot has shown something newer since. A delayed sample changes neither its output nor its card.
-                return ToView(row);
+                Replace(row);
             }
-
-            var sent = taskId is not null || write.TaskIdProvided;
-            if (sent)
-            {
-                // A caller that sends taskId (even null) replaces the stored card, so a lane with no card
-                // stops showing the card of the lane that used this slot before.
-                (row.TaskId, row.TaskIdAt) = (taskId, captured);
-            }
-            else if (row.TaskId is int previous)
-            {
-                // Text that names another card is about that card, so the previous one no longer describes it.
-                var named = FleetBoardComposer.CardInText(terminal, summary, diff);
-                if (named is int other && other != previous && await db.Tasks.AnyAsync(t => t.Id == other, ct)
-                    || await SlotGotOtherCardAsync(db, row, previous, summary, terminal, captured, now, ct))
-                    (row.TaskId, row.TaskIdAt) = (null, null);
-            }
-            row.TaskIdSent = sent;
-            row.Kind = kind;
-            row.SummaryText = summary;
-            row.TerminalTail = terminal;
-            row.DiffSummary = diff;
-            row.ContentType = contentType;
-            row.ImageBytes = image;
-            row.CapturedAt = captured;
-            row.UpdatedAt = now;
+            ledger.Settle();
             await db.SaveChangesWithAuditAsync("fleet-preview", ct);
             await transaction.CommitAsync(ct);
             return ToView(row);
+
+            void Replace(FleetWorkPreview target)
+            {
+                target.Kind = kind;
+                target.SummaryText = summary;
+                target.TerminalTail = terminal;
+                target.DiffSummary = diff;
+                target.ContentType = contentType;
+                target.ImageBytes = image;
+                target.CapturedAt = sample.At;
+                target.ReportedAt = sample.ReportedAt;
+                target.UpdatedAt = now;
+            }
         }, ct);
-    }
-
-    /// <summary>
-    /// A row from a clock that runs ahead is no newer than its arrival. Otherwise correcting that clock would block the
-    /// slot until the time of the row had passed.
-    /// </summary>
-    private static bool IsOlder(DateTime captured, FleetWorkPreview row, DateTime now) =>
-        captured < (captured <= now && row.UpdatedAt < row.CapturedAt ? row.UpdatedAt : row.CapturedAt);
-
-    /// <summary>
-    /// True when a lease or heartbeat gave the slot another card after the stored one was sent and before this preview
-    /// was captured. It may name the slot, or the lane that reports from it.
-    /// </summary>
-    private async Task<bool> SlotGotOtherCardAsync(
-        AppDbContext db, FleetWorkPreview row, int previous, string? summary, string? terminal,
-        DateTime captured, DateTime now, CancellationToken ct)
-    {
-        var (machineId, laneId) = (row.MachineId, row.LaneId);
-        // Rows from before TaskIdAt do not say when their card was sent, so any evidence counts.
-        var since = row.TaskIdAt ?? (row.TaskIdSent ? row.CapturedAt : DateTime.MinValue);
-        var leases = (await (
-            from lease in db.FleetTaskLeases.AsNoTracking()
-            join task in db.Tasks.AsNoTracking() on lease.TaskId equals task.Id
-            where lease.MachineId == machineId && lease.ExpiresAt > now && lease.AcquiredAt <= captured
-            select new { lease, task.Feature.ProjectId }).ToListAsync(ct))
-            .Select(l => FleetLeaseStore.ToView(l.lease, l.ProjectId)).ToArray();
-        var beats = (await HeartbeatsAsync(db, machineId, captured, now, ct)).Where(b => b.At >= since).ToArray();
-        if (!leases.Any(l => l.TaskId != previous) && !beats.Any(b => b.Card != previous)) return false;
-
-        Func<string, int, bool>? names = null;
-        async Task<bool> MeansSlot(string? name, int card)
-        {
-            if (string.IsNullOrWhiteSpace(name)) return false;
-            if (StationLogic.Same(name, laneId)) return true;
-            if (names is null)
-            {
-                var stored = (await db.FleetWorkPreviews.AsNoTracking().Where(p => p.MachineId == machineId)
-                    .Select(p => new FleetWorkPreview
-                    {
-                        MachineId = p.MachineId, LaneId = p.LaneId, TaskId = p.TaskId, TaskIdSent = p.TaskIdSent, TaskIdAt = p.TaskIdAt,
-                        Kind = p.Kind, SummaryText = p.SummaryText, TerminalTail = p.TerminalTail, CapturedAt = p.CapturedAt
-                    }).ToListAsync(ct)).Select(ToView).ToArray();
-                var incoming = ToView(new() { MachineId = machineId, LaneId = laneId, Kind = "terminal", SummaryText = summary, TerminalTail = terminal, CapturedAt = captured });
-                var assignments = await SlotAssignmentsAsync(db, now, ct);
-                var ids = stored.SelectMany(CardsOf).Append(card).Concat(beats.Select(b => b.Card)).Distinct().ToArray();
-                var owners = await db.Tasks.AsNoTracking().Where(t => ids.Contains(t.Id))
-                    .Select(t => new { t.Id, t.Feature.ProjectId }).ToDictionaryAsync(t => t.Id, t => t.ProjectId, ct);
-                names = FleetLaneReportSet.NamesOfSlot(incoming, stored, leases, assignments, owners, now);
-            }
-            return names(name, card);
-        }
-
-        var held = new List<FleetTaskLeaseView>();
-        foreach (var lease in leases)
-            if (await MeansSlot(lease.LaneId, lease.TaskId)) held.Add(lease);
-        if (held.Any(l => l.TaskId == previous)) return false;
-        if (held.Any(l => l.AcquiredAt >= since)) return true;
-        foreach (var beat in beats)
-            if (await MeansSlot(beat.Lane, beat.Card)) return beat.Card != previous;
-        return false;
-    }
-
-    /// <summary>
-    /// The lanes and existing cards of the fresh heartbeats received before the preview was captured, newest first, for
-    /// senders that take no lease. Only PCs send heartbeats, so a VM of the same name is never meant.
-    /// </summary>
-    private static async Task<IReadOnlyList<(string? Lane, int Card, DateTime At)>> HeartbeatsAsync(
-        AppDbContext db, string machineId, DateTime captured, DateTime now, CancellationToken ct)
-    {
-        if (!machineId.StartsWith("pc:", StringComparison.OrdinalIgnoreCase)) return [];
-        var pc = machineId[3..].ToLowerInvariant();
-        var cutoff = now - FleetBoardComposer.QuietAfter;
-        var beats = await db.FleetPcHeartbeats.AsNoTracking()
-            .Where(h => h.MachineName.ToLower() == pc && h.ReceivedAt >= cutoff && h.ReceivedAt <= captured)
-            .OrderByDescending(h => h.ReceivedAt)
-            .Select(h => new { h.WorktreeBranch, h.CardId, h.EngineStatus, h.ReceivedAt }).ToListAsync(ct);
-        var found = new List<(string?, int, DateTime)>();
-        foreach (var beat in beats)
-        {
-            foreach (var card in new[] { beat.CardId, FleetBoardComposer.ParseCardNumber(beat.EngineStatus) })
-            {
-                if (card is not int id || !await db.Tasks.AnyAsync(t => t.Id == id, ct)) continue;
-                found.Add((beat.WorktreeBranch, id, beat.ReceivedAt));
-                break;
-            }
-        }
-        return found;
     }
 
     public async Task<FleetWorkPreviewView?> GetAsync(string key, CancellationToken ct = default)
@@ -240,12 +184,15 @@ public sealed class FleetWorkPreviewStore(
     }
 
     public async Task<(FleetWorkPreviewView View, byte[] Bytes, string ContentType)?> GetImageAsync(
-        string key, CancellationToken ct = default)
+        string key, string? revision = null, CancellationToken ct = default)
     {
         var parsed = ParseKey(key);
         await using var db = await factory.CreateDbContextAsync(ct);
         var row = await FindAsync(db, parsed, ct);
         if (row?.ImageBytes is not { Length: > 0 } bytes)
+            return null;
+        // Only the latest output is stored, so an older address has nothing left to show.
+        if (!string.IsNullOrEmpty(revision) && RevisionOf(row) != revision)
             return null;
         return (ToView(row), bytes, row.ContentType ?? "image/png");
     }
@@ -254,6 +201,13 @@ public sealed class FleetWorkPreviewStore(
     {
         await using var db = await factory.CreateDbContextAsync(ct);
         var rows = await db.FleetWorkPreviews.AsNoTracking().ToListAsync(ct);
+        foreach (var row in rows.Where(r => r.TaskId is null && r.TaskIdAt is not null))
+        {
+            // Deleting the card also leaves the id empty. That does not say that the lane has none.
+            if (await db.FleetSlotEvents.AnyAsync(v => v.Kind == FleetSlotEventKinds.Preview && v.TaskIdSent && v.TaskId != null && v.At == row.TaskIdAt
+                    && EF.Functions.Collate(v.MachineId, "NOCASE") == row.MachineId && EF.Functions.Collate(v.LaneId, "NOCASE") == row.LaneId, ct))
+                (row.TaskIdSent, row.TaskIdAt) = (false, null);
+        }
         return rows.Select(ToView).ToArray();
     }
 
@@ -270,7 +224,7 @@ public sealed class FleetWorkPreviewStore(
     }
 
     private static IEnumerable<int> CardsOf(FleetWorkPreviewView preview) =>
-        new[] { preview.TaskId, FleetLaneReportSet.Parse(preview)?.TaskId, FleetBoardComposer.CardInText(preview) }.OfType<int>();
+        new[] { preview.TaskId, preview.HolderId, FleetLaneReportSet.Parse(preview)?.TaskId, FleetBoardComposer.CardInText(preview) }.OfType<int>();
 
     /// <summary>A board input with everything needed to tell which project each lane works for. Links and memory are left empty.</summary>
     public async Task<FleetBoardInput> BoardInputAsync(
@@ -290,35 +244,58 @@ public sealed class FleetWorkPreviewStore(
         };
     }
 
-    /// <summary>The current card assignments of every project, so a slot shows only its newest.</summary>
-    public Task<IReadOnlyList<FleetSlotAssignment>> SlotAssignmentsAsync(CancellationToken ct = default) =>
-        SlotAssignmentsAsync(clock.GetUtcNow().UtcDateTime, ct);
+    /// <summary>Every current lane of the whole fleet with its project, from the same evidence as <see cref="BoardInputAsync"/>.</summary>
+    public async Task<IReadOnlyList<FleetPlacedLane>> PlacedLanesAsync(
+        IReadOnlyList<TeamMachine> machines, IReadOnlyList<FleetTaskLeaseView> leases,
+        IEnumerable<(string MachineId, int ProjectId)> enabledAssignments, CancellationToken ct = default)
+    {
+        var now = clock.GetUtcNow().UtcDateTime;
+        var previews = await ListAsync(ct);
+        return FleetLaneReportSet.Place(previews, leases,
+            await CardProjectsAsync(previews, FleetLaneReportSet.HeartbeatCards(machines).Concat(leases.Select(l => l.TaskId)), ct),
+            FleetLaneReportSet.SingleProjectMachines(enabledAssignments), now, machines, await SlotAssignmentsAsync(now, ct));
+    }
 
+    /// <summary>The current card assignments of every project, so a slot shows only its newest.</summary>
     private async Task<IReadOnlyList<FleetSlotAssignment>> SlotAssignmentsAsync(DateTime now, CancellationToken ct)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
         return await SlotAssignmentsAsync(db, now, ct);
     }
 
-    private static async Task<IReadOnlyList<FleetSlotAssignment>> SlotAssignmentsAsync(AppDbContext db, DateTime now, CancellationToken ct)
+    internal static async Task<IReadOnlyList<FleetSlotAssignment>> SlotAssignmentsAsync(AppDbContext db, DateTime now, CancellationToken ct)
     {
         var rows = await db.Tasks.AsNoTracking()
             .Where(t => t.Status != WorkStatus.Done
                 && (t.Assignee != null && t.Assignee.Contains(" · ") || t.ClaimedBy != null && t.ClaimedBy.Contains(" · ")))
             .Select(t => new { t.Id, t.Status, t.Assignee, t.ClaimedBy, t.ClaimedAt, t.CreatedAt, t.UpdatedAt, t.Feature.ProjectId })
             .ToListAsync(ct);
-        return rows.Select(t => FleetSlotAssignment.From(new TaskItem
+        var found = rows.Select(t => FleetSlotAssignment.From(new TaskItem
         {
             Id = t.Id, Name = "", Status = t.Status, Assignee = t.Assignee, ClaimedBy = t.ClaimedBy,
             ClaimedAt = t.ClaimedAt, CreatedAt = t.CreatedAt, UpdatedAt = t.UpdatedAt
         }, t.ProjectId, now)).OfType<FleetSlotAssignment>().ToArray();
+        if (found.All(a => FleetSlotId.IsTyped(a.MachineName))) return found;
+
+        // The text of a claim may leave out whether it means a PC or a VM. The claim event or lease of the same card knows.
+        var ids = found.Select(a => a.TaskId).ToArray();
+        var typed = (await db.FleetSlotEvents.AsNoTracking()
+                .Where(v => v.Kind == FleetSlotEventKinds.Claim && v.TaskId != null && ids.Contains(v.TaskId.Value))
+                .Select(v => new { TaskId = v.TaskId!.Value, v.MachineId, v.LaneId, v.At }).ToListAsync(ct))
+            .Concat(await db.FleetTaskLeases.AsNoTracking().Where(l => ids.Contains(l.TaskId))
+                .Select(l => new { l.TaskId, l.MachineId, l.LaneId, At = l.AcquiredAt }).ToListAsync(ct))
+            .OrderByDescending(v => v.At).ToArray();
+        return found.Select(a => FleetSlotId.IsTyped(a.MachineName) ? a : typed.FirstOrDefault(v => v.TaskId == a.TaskId
+                && StationLogic.Same(v.LaneId, a.LaneId) && StationLogic.Same(FleetSlotId.Name(v.MachineId), a.MachineName)) is { } known
+            ? a with { MachineName = known.MachineId } : a).ToArray();
     }
 
     public async Task<FleetWorkPreviewView?> FindForLaneAsync(string machineId, string laneId, CancellationToken ct = default)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
         var row = await db.FleetWorkPreviews.AsNoTracking()
-            .FirstOrDefaultAsync(p => p.MachineId == machineId && p.LaneId == laneId, ct);
+            .FirstOrDefaultAsync(p => EF.Functions.Collate(p.MachineId, "NOCASE") == machineId
+                && EF.Functions.Collate(p.LaneId, "NOCASE") == laneId, ct);
         return row is null ? null : ToView(row);
     }
 
@@ -331,13 +308,14 @@ public sealed class FleetWorkPreviewStore(
         if (parsed.TaskId is int taskId)
         {
             return await db.FleetWorkPreviews.AsNoTracking()
-                .Where(p => p.TaskId == taskId)
+                .Where(p => p.TaskId == taskId || p.TaskId == null && p.HolderTaskId == taskId)
                 .OrderByDescending(p => p.CapturedAt)
                 .FirstOrDefaultAsync(ct);
         }
 
         return await db.FleetWorkPreviews.AsNoTracking()
-            .FirstOrDefaultAsync(p => p.MachineId == parsed.MachineId && p.LaneId == parsed.LaneId, ct);
+            .FirstOrDefaultAsync(p => EF.Functions.Collate(p.MachineId, "NOCASE") == parsed.MachineId
+                && EF.Functions.Collate(p.LaneId, "NOCASE") == parsed.LaneId, ct);
     }
 
     private static (string? MachineId, string? LaneId, int? TaskId) ParseKey(string key)
@@ -400,5 +378,12 @@ public sealed class FleetWorkPreviewStore(
         new(row.Id, row.MachineId, row.LaneId, row.TaskId, row.Kind,
             row.SummaryText, row.TerminalTail,
             row.DiffSummary, row.ContentType, row.ImageBytes is { Length: > 0 }, row.CapturedAt,
-            MakeKey(row.MachineId, row.LaneId)) { TaskIdSent = row.TaskIdSent, TaskIdAt = row.TaskIdAt };
+            MakeKey(row.MachineId, row.LaneId))
+        {
+            TaskIdSent = row.TaskIdSent, TaskIdAt = row.TaskIdAt, HolderId = row.HolderTaskId, HolderAt = row.HolderAt,
+            LaneName = row.LaneName, LaneNameSince = row.LaneNameSince, CardSince = row.CardSince, Revision = RevisionOf(row)
+        };
+
+    private static string RevisionOf(FleetWorkPreview row) =>
+        FormattableString.Invariant($"{new DateTimeOffset(DateTime.SpecifyKind(row.CapturedAt, DateTimeKind.Utc)).ToUnixTimeMilliseconds()}-{row.UpdatedAt.Ticks:x}-{row.TaskId ?? row.HolderTaskId ?? 0}");
 }

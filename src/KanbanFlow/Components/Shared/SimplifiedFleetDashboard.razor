@@ -475,9 +475,9 @@
         var cards = new List<WorkCard>();
         foreach (var observed in online)
         {
-            var machine = scoped?.Machines.FirstOrDefault(m => StationLogic.Same(m.Key, observed.Key));
+            var machine = scoped is null ? null : FleetBoardComposer.MachineOf(scoped.Machines, observed.Key);
             if (scoped is null || machine is null) continue;
-            var machineLeases = scoped.Leases.Where(l => string.Equals(l.MachineId, machine.Key, StringComparison.OrdinalIgnoreCase)).ToArray();
+            var machineLeases = scoped.Leases.Where(l => FleetSlotId.SameMachine(l.MachineId, machine.Key)).ToArray();
             foreach (var lease in machineLeases)
             {
                 var task = Tasks.FirstOrDefault(t => t.Id == lease.TaskId);
@@ -486,7 +486,7 @@
             }
 
             // Every other worker comes from the Fleet board, so both layouts show and count the same ones.
-            bool Drawn(string slot) => cards.Any(c => StationLogic.Same(c.MachineName, machine.Name)
+            bool Drawn(string slot) => cards.Any(c => FleetSlotId.SameMachine(c.MachineId, machine.Key)
                 && StationLogic.Same(scoped.LaneReports.SlotOf(machine.Key, c.LaneId), scoped.LaneReports.SlotOf(machine.Key, slot)));
             foreach (var bot in board?.Org.Computers.FirstOrDefault(pc => StationLogic.Same(pc.Key, machine.Key))?.Bots ?? [])
             {
@@ -521,42 +521,18 @@
         && (!string.IsNullOrWhiteSpace(task.ClaimedBy) || !string.IsNullOrWhiteSpace(task.Assignee))
         && leases.All(l => l.TaskId != task.Id);
 
-    private static bool AssignedToMachine(TaskItem task, TeamMachine machine)
-    {
-        var assigned = MachineNameFrom(task.Assignee) ?? MachineNameFrom(task.ClaimedBy);
-        return assigned != null
-            && (StationLogic.Same(assigned, machine.Name) || StationLogic.Same(assigned, machine.Key));
-    }
-
-    private static string? MachineNameFrom(string? value)
-    {
-        if (string.IsNullOrWhiteSpace(value)) return null;
-        var text = value.Trim();
-        if (text.StartsWith("pc:", StringComparison.OrdinalIgnoreCase) && text.Length > 3)
-            return text[3..];
-        var separator = text.IndexOf(" · ", StringComparison.Ordinal);
-        return separator > 0 ? text[..separator] : text;
-    }
-
-    private static string LaneFrom(TaskItem task)
-    {
-        foreach (var value in new[] { task.Assignee, task.ClaimedBy })
-        {
-            if (string.IsNullOrWhiteSpace(value)) continue;
-            var separator = value.LastIndexOf(" · ", StringComparison.Ordinal);
-            if (separator >= 0 && separator + 3 < value.Length)
-                return value[(separator + 3)..];
-        }
-        return "reserved";
-    }
+    // A name that a PC and a VM share does not tell which is meant, so the card then stays with the unplaced ones.
+    private bool AssignedToMachine(TaskItem task, TeamMachine machine) =>
+        scoped is not null && FleetSlotId.SameMachine(FleetBoardComposer.ClaimedMachine(scoped, task), machine.Key);
 
     private WorkCard MakeReservedCard(TeamMachine machine, TaskItem task) =>
-        MakeCard(machine, LaneFrom(task), null, task, task.ClaimedAt ?? task.UpdatedAt,
+        MakeCard(machine, FleetSlotAssignment.SlotFrom(task)?.Lane ?? "reserved", null, task, task.ClaimedAt ?? task.UpdatedAt,
             heartbeatAt: null, expiresAt: DateTime.UnixEpoch);
 
     private WorkCard MakeUnplacedReservedCard(TaskItem task)
     {
-        var machineName = MachineNameFrom(task.Assignee) ?? MachineNameFrom(task.ClaimedBy) ?? "Unassigned";
+        var machineName = FleetSlotAssignment.SlotFrom(task)?.Machine ?? FleetBoardComposer.MachineNameFrom(task.Assignee)
+            ?? FleetBoardComposer.MachineNameFrom(task.ClaimedBy) ?? "Unassigned";
         var machine = new TeamMachine(machineName, false);
         return MakeReservedCard(machine, task);
     }
@@ -578,11 +554,11 @@
         var previews = scoped?.Previews ?? [];
         string Slot(string machineId, string lane) => scoped?.LaneReports.SlotOf(machineId, lane) ?? machineId + "/" + lane;
         var slot = Slot(machine.Key, laneId);
-        var bot = board?.LiveStrip.FirstOrDefault(b => StationLogic.Same(Slot(b.MachineId, b.LaneId), slot));
+        var bot = board?.LiveStrip.FirstOrDefault(b => StationLogic.Same(Slot(b.MachineId, b.LaneId), slot) && b.TaskId == task?.Id);
         // A preview of the card from another slot of this machine stands in only while no worker of that slot shows it as its own.
-        var preview = previews.FirstOrDefault(p => StationLogic.Same(Slot(p.MachineId, p.LaneId), slot))
+        var preview = (scoped is null ? null : FleetBoardComposer.FindPreview(scoped, machine.Key, laneId, task?.Id))
             ?? (task != null ? previews.FirstOrDefault(p => p.TaskId == task.Id
-                && StationLogic.Same(MachineNameFrom(p.MachineId), MachineNameFrom(machine.Key))
+                && FleetSlotId.SameMachine(p.MachineId, machine.Key)
                 && board?.LiveStrip.Any(b => StationLogic.Same(Slot(b.MachineId, b.LaneId), Slot(p.MachineId, p.LaneId))) != true) : null)
             ?? (bot is null ? null : new FleetWorkPreviewView(0, machine.Key, laneId, task?.Id, "text", bot.Preview.FallbackText,
                 null, null, null, false, machine.SampleAt?.UtcDateTime ?? DateTime.UtcNow, ""));
@@ -725,7 +701,7 @@
         if (preview is { HasImage: true, Kind: "screenshot" })
         {
             builder.OpenElement(0, "img");
-            builder.AddAttribute(1, "src", PreviewSrc(preview));
+            builder.AddAttribute(1, "src", preview.ImageSrc);
             builder.AddAttribute(2, "alt", preview.SummaryText ?? "Live work preview");
             builder.CloseElement();
             return;
@@ -733,7 +709,7 @@
         if (preview is { HasImage: true, Kind: "terminal" })
         {
             builder.OpenElement(12, "img");
-            builder.AddAttribute(13, "src", PreviewSrc(preview));
+            builder.AddAttribute(13, "src", preview.ImageSrc);
             builder.AddAttribute(14, "alt", preview.SummaryText ?? "Terminal preview");
             builder.CloseElement();
             return;
@@ -749,7 +725,7 @@
         if (preview is { HasImage: true, Kind: "diff" })
         {
             builder.OpenElement(15, "img");
-            builder.AddAttribute(16, "src", PreviewSrc(preview));
+            builder.AddAttribute(16, "src", preview.ImageSrc);
             builder.AddAttribute(17, "alt", preview.SummaryText ?? "Diff preview");
             builder.CloseElement();
             return;
@@ -767,13 +743,6 @@
         builder.AddContent(11, preview?.SummaryText ?? (card.TaskId is int id ? $"Working on #{id}" : card.Title));
         builder.CloseElement();
     };
-
-    private static string PreviewSrc(FleetWorkPreviewView preview)
-    {
-        var captured = DateTime.SpecifyKind(preview.CapturedAt, DateTimeKind.Utc);
-        var revision = new DateTimeOffset(captured).ToUnixTimeMilliseconds();
-        return "/api/fleet/work-preview/" + preview.Key + "?v=" + revision;
-    }
 
     private static string Age(DateTime? captured)
     {

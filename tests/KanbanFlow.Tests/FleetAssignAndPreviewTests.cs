@@ -152,6 +152,10 @@ public sealed class FleetAssignAndPreviewTests
             var task = await db.Tasks.Include(t => t.Attachments).SingleAsync(t => t.Id == taskId);
             Assert.Equal(WorkStatus.InProgress, task.Status);
             Assert.Equal("GamingPC · Codex · GP-codex-2", task.Assignee);
+            // The slot's evidence keeps the typed machine, which the text of the assignee leaves out.
+            Assert.All(await db.FleetSlotEvents.Where(e => e.Kind == "claim").ToListAsync(),
+                e => Assert.Equal(("pc:GamingPC", "GP-codex-2", (int?)taskId), (e.MachineId, e.LaneId, e.TaskId)));
+            Assert.NotEmpty(await db.FleetSlotEvents.Where(e => e.Kind == "claim").ToListAsync());
             Assert.Contains(task.Attachments, a => a.SourceUrl != null && a.SourceUrl.Contains("/pull/12"));
             Assert.Contains(task.Attachments, a => a.SourceUrl != null && a.SourceUrl.Contains("/issues/9"));
         }
@@ -524,7 +528,10 @@ public sealed class FleetAssignAndPreviewTests
             Assert.Equal("terminal", row.Kind);
         }
 
-        var image = await client.GetAsync("/api/fleet/work-preview/" + Uri.EscapeDataString("pc:GamingPC") + "/GP-codex-2?v=1");
+        // An address with another revision was drawn for other output, so it shows nothing instead of this.
+        Assert.Equal(HttpStatusCode.NotFound,
+            (await client.GetAsync("/api/fleet/work-preview/" + Uri.EscapeDataString("pc:GamingPC") + "/GP-codex-2?v=1")).StatusCode);
+        var image = await client.GetAsync("/api/fleet/work-preview/" + Uri.EscapeDataString("pc:GamingPC") + "/GP-codex-2");
         Assert.Equal(HttpStatusCode.OK, image.StatusCode);
         Assert.Equal("image/png", image.Content.Headers.ContentType?.MediaType);
         Assert.Equal(png, await image.Content.ReadAsByteArrayAsync());

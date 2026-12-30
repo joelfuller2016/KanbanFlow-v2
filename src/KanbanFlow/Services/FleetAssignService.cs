@@ -118,6 +118,8 @@ public sealed class FleetAssignService(
             lease = await leases.AcquireAsync(task.Id, new(machineId, laneId, provider), ct);
             var startWork = mode == "claim";
             var updated = await tasks.AssignAsync(task.Id, assignee, actor, claim: true, startWork, ct);
+            await FleetSlotLedger.RememberClaimAsync(db, machineId, laneId, task.Id,
+                updated.ClaimedAt ?? lease.AcquiredAt, clock.GetUtcNow().UtcDateTime, ct);
             await LinkAsync(task.Id, prUrl, "Pull request", actor, createdLinks, ct);
             await LinkAsync(task.Id, issueUrl, "Issue", actor, createdLinks, ct);
 
@@ -370,7 +372,8 @@ public sealed class FleetAssignService(
 
     public static string FormatAssignee(string machineId, string engine, string laneId)
     {
-        var name = machineId.Length > 3 ? machineId[3..] : machineId;
+        // A VM can have the name of a PC, so it keeps its kind.
+        var name = FleetSlotId.IsVm(machineId) || machineId.Length <= 3 ? machineId : machineId[3..];
         var label = engine switch
         {
             "claude" => "Claude",

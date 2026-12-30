@@ -135,14 +135,8 @@
 
     private async Task<IReadOnlyList<IGrouping<int?, FleetPlacedLane>>> LoadLanesAsync(FleetLiveSnapshot live)
     {
-        var previews = await Previews.ListAsync();
-        var single = FleetLaneReportSet.SingleProjectMachines(live.Machines
-            .SelectMany(m => m.Assignments.Where(a => a.Enabled).Select(a => (m.MachineId, a.ProjectId))));
-        var leases = live.Machines.SelectMany(m => m.ActiveLeases).ToArray();
-        return FleetLaneReportSet.Place(
-                previews, leases,
-                await Previews.CardProjectsAsync(previews, FleetLaneReportSet.HeartbeatCards(live.Observed).Concat(leases.Select(l => l.TaskId))),
-                single, DateTime.UtcNow, live.Observed, await Previews.SlotAssignmentsAsync())
+        return (await Previews.PlacedLanesAsync(live.Observed, live.Machines.SelectMany(m => m.ActiveLeases).ToArray(),
+                live.Machines.SelectMany(m => m.Assignments.Where(a => a.Enabled).Select(a => (m.MachineId, a.ProjectId)))))
             .GroupBy(l => l.ProjectId)
             .OrderBy(g => g.Key is null).ThenBy(g => ProjectName(g.Key), StringComparer.OrdinalIgnoreCase)
             .ToArray();

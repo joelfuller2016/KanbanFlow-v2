@@ -823,6 +823,51 @@ public sealed class FleetDashboardTests
     }
 
     [Fact]
+    public async Task ATicketOnANameThatAPcAndAVmShareCountsForNeither()
+    {
+        TaskItem[] cards = [new() { Id = 344, Name = "Work 344", Status = WorkStatus.InProgress, UpdatedAt = DateTime.UtcNow }];
+        async Task<AngleSharp.Html.Dom.IHtmlDocument> Compact(params TeamMachine[] machines) => new HtmlParser().ParseDocument(await RenderAsync<FleetDashboard>(
+            new Project { Id = 37, Name = "First" }, cards, TeamSnapshot.Empty(37) with
+            {
+                Machines = machines, Tickets = new Dictionary<int, TeamTicketInfo> { [344] = new(344, Pc: "Desk", Recent: true) }
+            }, "compact"));
+        var pc = new TeamMachine("Desk", true) { SampleAt = DateTimeOffset.UtcNow };
+        var alone = await Compact(pc);
+        Assert.Contains("1 working", alone.QuerySelector(".sub")!.TextContent);
+        Assert.Single(alone.QuerySelectorAll("[data-testid='fleet-current-card-344']"));
+        var shared = await Compact(pc, new TeamMachine("Desk", null) { IsVm = true, Power = "running" });
+        Assert.Contains("0 working", shared.QuerySelector(".sub")!.TextContent);
+        Assert.Empty(shared.QuerySelectorAll("[data-testid='fleet-current-card-344']"));
+    }
+
+    [Fact]
+    public async Task ARackReservationShowsNoneOfTheOutputOfTheNextCardInItsSlot()
+    {
+        using var factory = new SqliteFileTestFactory();
+        TaskItem Work(int id, int claimedMinutesAgo) => new()
+        {
+            Id = id, Name = "Work " + id, Status = WorkStatus.InProgress, Assignee = "Demo · Codex · codex-1",
+            ClaimedAt = DateTime.UtcNow.AddMinutes(-claimedMinutesAgo), UpdatedAt = DateTime.UtcNow
+        };
+        TaskItem[] Cards() => [Work(311, 2), Work(344, 5)];
+        await using (var db = factory.CreateDbContext())
+        {
+            db.Add(new Feature { Name = "A", Project = new Project { Id = 37, Name = "First" }, Tasks = [.. Cards()] });
+            db.Add(new FleetWorkPreview
+            {
+                MachineId = "pc:Demo", LaneId = "codex-1", TaskId = 311, Kind = "terminal", CapturedAt = DateTime.UtcNow,
+                TerminalTail = "alpha | codex | PR #5 | fix/a | card #311\nsuccessor-output"
+            });
+            await db.SaveChangesAsync();
+        }
+        var rack = new HtmlParser().ParseDocument(await RenderAsync<FleetDashboard>(new Project { Id = 37, Name = "First" }, Cards(),
+            TeamSnapshot.Empty(37) with { Machines = [Demo() with { Lanes = [new("codex-1", "working")] }] }, "rack", factory));
+        Assert.Contains("successor-output", Assert.Single(rack.QuerySelectorAll("[data-testid='fleet-work-card-311']")).TextContent);
+        Assert.All(rack.QuerySelectorAll("[data-testid='fleet-work-card-344']"), e => Assert.DoesNotContain("successor-output", e.TextContent));
+        Assert.NotEmpty(rack.QuerySelectorAll("[data-testid='fleet-work-card-344']"));
+    }
+
+    [Fact]
     public async Task CompactFleetIsAvailableWhenTheLayoutFlagIsSet()
     {
         var project = new Project { Id = 10, Name = "BrewTopia", Features = [new() { Id = 1, ProjectId = 10, Name = "Ops" }] };

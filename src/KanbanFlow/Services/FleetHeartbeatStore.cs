@@ -72,6 +72,9 @@ public sealed class FleetHeartbeatStore(
                     || string.Equals(engine, "rate-limited", StringComparison.OrdinalIgnoreCase);
                 row.EngineStatus = engine;
                 row.ReceivedAt = now;
+                // The next lane on this PC overwrites the row, so what it says about this one is kept.
+                if (branch is not null)
+                    await FleetSlotLedger.RememberHeartbeatAsync(db, "pc:" + name, branch, cardId, engine, now, ct);
                 await db.SaveChangesAsync(ct);
                 return row;
             }
@@ -92,6 +95,37 @@ public sealed class FleetHeartbeatStore(
             .OrderBy(h => h.MachineName, StringComparer.OrdinalIgnoreCase)
             .ToArray();
     }
+
+    /// <summary>The last heartbeat of every lane that sent one within the lane reporting window, by PC name.</summary>
+    public async Task<ILookup<string, FleetSlotBeat>> SlotBeatsAsync(CancellationToken ct)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var cutoff = clock.GetUtcNow().UtcDateTime - FleetLaneReportSet.KeepFor;
+        var events = await db.FleetSlotEvents.AsNoTracking()
+            .Where(v => v.Kind == FleetSlotEventKinds.Heartbeat && v.TaskId != null && v.At >= cutoff).ToListAsync(ct);
+        return events.GroupBy(v => FleetSlotId.Of(v.MachineId, v.LaneId)).Select(lane => lane.MaxBy(v => v.At)!)
+            .ToLookup(v => FleetSlotId.Name(v.MachineId), v => new FleetSlotBeat(v.LaneId, v.TaskId!.Value, v.At), StringComparer.OrdinalIgnoreCase);
+    }
+
+    /// <summary>The observed PC with a fresh heartbeat laid over it. The inventory keeps the time it was taken.</summary>
+    public static TeamMachine Overlay(TeamMachine machine, FleetPcHeartbeat beat, IEnumerable<FleetSlotBeat> slotBeats) =>
+        machine with
+        {
+            Reachable = true,
+            InventoryAt = machine.InventoryAt,
+            SampleAt = new DateTimeOffset(DateTime.SpecifyKind(beat.ReceivedAt, DateTimeKind.Utc)),
+            CpuPercent = beat.CpuPercent ?? machine.CpuPercent,
+            FreeGb = beat.FreeRamGiB ?? machine.FreeGb,
+            DiskGb = beat.FreeDiskGiB ?? machine.DiskGb,
+            ClaudeRuns = beat.ClaudeProcesses,
+            CodexRuns = beat.CodexProcesses,
+            CurrentCardId = beat.CardId,
+            WorktreeBranch = beat.WorktreeBranch,
+            EngineStatus = beat.EngineStatus,
+            FromHeartbeat = true,
+            RateLimited = beat.RateLimited,
+            SlotBeats = [.. slotBeats]
+        };
 
     private static async Task<FleetPcHeartbeat?> FindCanonicalAsync(AppDbContext db, string name, CancellationToken ct)
     {
