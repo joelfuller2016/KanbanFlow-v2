@@ -484,6 +484,172 @@ public sealed class FleetWorkQueueTests
         Assert.Equal(1, item.GetProperty("position").GetInt32());
     }
 
+    [Fact]
+    public async Task ExpiredDispatchRequeueClearsTheTaskClaim()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (projectId, taskId, _) = await SeedProjectAsync(factory, "Expired claim", 1);
+        await SeedMachineAsync(factory, projectId, "pc:Dell", 2);
+        await using var app = await StartAsync(factory);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync(
+            $"/api/projects/{projectId}/fleet-queue", new { taskId })).StatusCode);
+        var first = await client.PostAsJsonAsync("/api/fleet/next", new
+        {
+            machineId = "pc:Dell", laneId = "De-codex-1", engine = "codex"
+        });
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+
+        await using (var db = factory.CreateDbContext())
+        {
+            var claimed = await db.Tasks.SingleAsync(t => t.Id == taskId);
+            Assert.False(string.IsNullOrWhiteSpace(claimed.ClaimedBy));
+            Assert.NotNull(claimed.ClaimedAt);
+            // A newer lane already holds the card. Expiry of the old dispatch must not clear it.
+            claimed.ClaimedBy = "Dell · Codex · De-codex-2";
+            claimed.ClaimedAt = DateTime.UtcNow;
+            var lease = await db.FleetTaskLeases.SingleAsync(l => l.TaskId == taskId);
+            lease.ExpiresAt = DateTime.UtcNow.AddMinutes(-1);
+            await db.SaveChangesAsync();
+        }
+
+        var heldView = await client.GetFromJsonAsync<JsonElement>($"/api/projects/{projectId}/fleet-queue");
+        Assert.Equal("queued", Assert.Single(heldView.GetProperty("items").EnumerateArray()).GetProperty("status").GetString());
+        await using (var db = factory.CreateDbContext())
+        {
+            var held = await db.Tasks.SingleAsync(t => t.Id == taskId);
+            Assert.Equal("Dell · Codex · De-codex-2", held.ClaimedBy);
+            Assert.NotNull(held.ClaimedAt);
+            held.ClaimedBy = null;
+            held.ClaimedAt = null;
+            await db.SaveChangesAsync();
+        }
+
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync("/api/fleet/next", new
+        {
+            machineId = "pc:Dell", laneId = "De-codex-1", engine = "codex"
+        })).StatusCode);
+        await using (var db = factory.CreateDbContext())
+        {
+            var claimed = await db.Tasks.SingleAsync(t => t.Id == taskId);
+            Assert.Contains("De-codex-1", claimed.ClaimedBy);
+            var lease = await db.FleetTaskLeases.SingleAsync(l => l.TaskId == taskId);
+            lease.ExpiresAt = DateTime.UtcNow.AddMinutes(-1);
+            await db.SaveChangesAsync();
+        }
+
+        var view = await client.GetFromJsonAsync<JsonElement>($"/api/projects/{projectId}/fleet-queue");
+        var item = Assert.Single(view.GetProperty("items").EnumerateArray());
+        Assert.Equal("queued", item.GetProperty("status").GetString());
+
+        await using (var db = factory.CreateDbContext())
+        {
+            var released = await db.Tasks.SingleAsync(t => t.Id == taskId);
+            Assert.Null(released.ClaimedBy);
+            Assert.Null(released.ClaimedAt);
+        }
+
+        var second = await client.PostAsJsonAsync("/api/fleet/next", new
+        {
+            machineId = "pc:Dell", laneId = "De-codex-2", engine = "codex"
+        });
+        Assert.Equal(HttpStatusCode.OK, second.StatusCode);
+        using var doc = JsonDocument.Parse(await second.Content.ReadAsStringAsync());
+        Assert.Equal(taskId, doc.RootElement.GetProperty("taskId").GetInt32());
+        Assert.Equal("De-codex-2", doc.RootElement.GetProperty("laneId").GetString());
+    }
+
+    [Fact]
+    public async Task OwnerLaneTransferKeepsTheQueueItemDispatched()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (projectId, taskId, _) = await SeedProjectAsync(factory, "Lane transfer", 1);
+        await SeedMachineAsync(factory, projectId, "pc:Dell", 2);
+        await using var app = await StartAsync(factory);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync(
+            $"/api/projects/{projectId}/fleet-queue", new { taskId })).StatusCode);
+        var first = await client.PostAsJsonAsync("/api/fleet/next", new
+        {
+            machineId = "pc:Dell", laneId = "De-codex-1", engine = "codex"
+        });
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        using var firstDoc = JsonDocument.Parse(await first.Content.ReadAsStringAsync());
+        var firstLeaseId = firstDoc.RootElement.GetProperty("leaseId").GetInt32();
+
+        var moved = await client.PostAsJsonAsync("/api/fleet/assign", new
+        {
+            taskId,
+            machineId = "pc:Dell",
+            engine = "codex",
+            laneId = "De-codex-2",
+            actor = "owner",
+            mode = "reassign"
+        });
+        Assert.Equal(HttpStatusCode.OK, moved.StatusCode);
+        using var movedDoc = JsonDocument.Parse(await moved.Content.ReadAsStringAsync());
+        var movedLeaseId = movedDoc.RootElement.GetProperty("leaseId").GetInt32();
+        Assert.NotEqual(firstLeaseId, movedLeaseId);
+
+        var view = await client.GetFromJsonAsync<JsonElement>($"/api/projects/{projectId}/fleet-queue");
+        var item = Assert.Single(view.GetProperty("items").EnumerateArray());
+        Assert.Equal("dispatched", item.GetProperty("status").GetString());
+        Assert.Equal("De-codex-2", item.GetProperty("dispatchedLaneId").GetString());
+        Assert.Equal(movedLeaseId, item.GetProperty("dispatchedLeaseId").GetInt32());
+
+        await using (var db = factory.CreateDbContext())
+        {
+            var lease = await db.FleetTaskLeases.SingleAsync(l => l.TaskId == taskId);
+            Assert.Equal(movedLeaseId, lease.Id);
+            lease.ExpiresAt = DateTime.UtcNow.AddMinutes(-1);
+            await db.SaveChangesAsync();
+        }
+
+        var afterExpiry = await client.GetFromJsonAsync<JsonElement>($"/api/projects/{projectId}/fleet-queue");
+        var requeued = Assert.Single(afterExpiry.GetProperty("items").EnumerateArray());
+        Assert.Equal("queued", requeued.GetProperty("status").GetString());
+        Assert.Equal(1, requeued.GetProperty("position").GetInt32());
+    }
+
+    [Fact]
+    public async Task ReconcileRetiresQueuedCardsAlreadyInReviewOrDone()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (projectId, reviewId, doneId) = await SeedProjectAsync(factory, "Queued finish", 2);
+        await using var app = await StartAsync(factory);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync($"/api/projects/{projectId}/fleet-queue", new
+        {
+            taskIds = new[] { reviewId, doneId }
+        })).StatusCode);
+
+        await using (var db = factory.CreateDbContext())
+        {
+            (await db.Tasks.SingleAsync(t => t.Id == reviewId)).Status = WorkStatus.Review;
+            (await db.Tasks.SingleAsync(t => t.Id == doneId)).Status = WorkStatus.Done;
+            await db.SaveChangesAsync();
+        }
+
+        var view = await client.GetFromJsonAsync<JsonElement>($"/api/projects/{projectId}/fleet-queue");
+        Assert.Empty(view.GetProperty("items").EnumerateArray());
+        Assert.Equal(0, view.GetProperty("queuedCount").GetInt32());
+
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync($"/api/projects/{projectId}/fleet-queue", new
+        {
+            taskId = reviewId,
+            stage = "review",
+            role = "reviewer"
+        })).StatusCode);
+        var reviewQueue = await client.GetFromJsonAsync<JsonElement>($"/api/projects/{projectId}/fleet-queue");
+        var reviewItem = Assert.Single(reviewQueue.GetProperty("items").EnumerateArray());
+        Assert.Equal(reviewId, reviewItem.GetProperty("taskId").GetInt32());
+        Assert.Equal("queued", reviewItem.GetProperty("status").GetString());
+        Assert.Equal("review", reviewItem.GetProperty("stage").GetString());
+    }
+
     private static async Task<(int ProjectId, int FirstId, int SecondId)> SeedProjectAsync(
         SqliteFileTestFactory factory, string name, int cards)
     {

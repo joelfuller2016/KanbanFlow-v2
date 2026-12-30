@@ -103,7 +103,7 @@ public sealed class FleetAssignService(
         FleetTaskLeaseView? released = null;
         if (transfer && existing != null && !SameHolder(existing, machineId, laneId))
         {
-            await leases.ReleaseAsync(task.Id, new(existing.MachineId, existing.LaneId), ct);
+            await leases.ReleaseAsync(task.Id, new(existing.MachineId, existing.LaneId, Transfer: true), ct);
             released = existing;
             if (!string.IsNullOrWhiteSpace(task.ClaimedBy))
             {

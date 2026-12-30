@@ -23,7 +23,7 @@ public sealed record FleetHandoffWrite(
 
 public sealed record FleetLeaseWrite(
     string MachineId, string LaneId, string? Provider = null, int? TtlSeconds = null, bool RateLimited = false,
-    bool Rollback = false);
+    bool Rollback = false, bool Transfer = false);
 
 /// <summary>Shared helpers for fleet memory, handoff and lease writes.</summary>
 public static class FleetCoordination

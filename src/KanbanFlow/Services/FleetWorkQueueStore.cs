@@ -187,7 +187,7 @@ public sealed class FleetWorkQueueStore(
     {
         await using var db = await factory.CreateDbContextAsync(ct);
         var projectIds = await db.FleetWorkQueueItems.AsNoTracking()
-            .Where(i => i.Status == FleetWorkQueueStatuses.Dispatched)
+            .Where(i => i.Status == FleetWorkQueueStatuses.Dispatched || i.Status == FleetWorkQueueStatuses.Queued)
             .Select(i => i.ProjectId)
             .Distinct()
             .ToListAsync(ct);
@@ -197,18 +197,19 @@ public sealed class FleetWorkQueueStore(
 
     private async Task ReconcileAsync(AppDbContext db, int projectId, CancellationToken ct)
     {
-        var dispatched = await db.FleetWorkQueueItems
-            .Where(i => i.ProjectId == projectId && i.Status == FleetWorkQueueStatuses.Dispatched)
+        var active = await db.FleetWorkQueueItems
+            .Where(i => i.ProjectId == projectId
+                && (i.Status == FleetWorkQueueStatuses.Dispatched || i.Status == FleetWorkQueueStatuses.Queued))
             .ToListAsync(ct);
-        if (dispatched.Count == 0) return;
+        if (active.Count == 0) return;
 
-        var taskIds = dispatched.Select(i => i.TaskId).ToArray();
+        var taskIds = active.Select(i => i.TaskId).ToArray();
         var tasks = await db.Tasks.AsNoTracking().Where(t => taskIds.Contains(t.Id)).ToDictionaryAsync(t => t.Id, ct);
         var leases = await db.FleetTaskLeases.AsNoTracking().Where(l => taskIds.Contains(l.TaskId)).ToDictionaryAsync(l => l.TaskId, ct);
         var now = clock.GetUtcNow().UtcDateTime;
         var changed = false;
 
-        foreach (var item in dispatched)
+        foreach (var item in active)
         {
             tasks.TryGetValue(item.TaskId, out var task);
             if (task is null || task.Status == WorkStatus.Done
@@ -218,6 +219,8 @@ public sealed class FleetWorkQueueStore(
                 changed = true;
                 continue;
             }
+
+            if (item.Status != FleetWorkQueueStatuses.Dispatched) continue;
 
             leases.TryGetValue(item.TaskId, out var lease);
             if (lease != null && lease.ExpiresAt > now) continue;
@@ -239,6 +242,14 @@ public sealed class FleetWorkQueueStore(
             if (history is { EndReason: "released" })
             {
                 Mark(item, FleetWorkQueueStatuses.Done, now);
+                changed = true;
+            }
+            else if (history is { EndReason: "transferred" })
+            {
+                // The previous holder was released so the owner could move the card.
+                // Keep the item dispatched until the replacement lease is recorded.
+                if (history.EndedAt > now.AddSeconds(-30)) continue;
+                await RequeueTopTrackedAsync(db, item, now, ct);
                 changed = true;
             }
             else
@@ -503,6 +514,7 @@ public sealed class FleetWorkQueueStore(
 
     private static async Task RequeueTopTrackedAsync(AppDbContext db, FleetWorkQueueItem item, DateTime now, CancellationToken ct)
     {
+        await ReleaseExpiredHolderClaimAsync(db, item, now, ct);
         var queued = await db.FleetWorkQueueItems
             .Where(i => i.ProjectId == item.ProjectId && i.Status == FleetWorkQueueStatuses.Queued && i.Id != item.Id)
             .OrderBy(i => i.Position).ThenBy(i => i.Id)
@@ -520,6 +532,26 @@ public sealed class FleetWorkQueueStore(
             row.Position = position++;
             row.UpdatedAt = now;
         }
+    }
+
+    private static async Task ReleaseExpiredHolderClaimAsync(
+        AppDbContext db, FleetWorkQueueItem item, DateTime now, CancellationToken ct)
+    {
+        var task = await db.Tasks.FirstOrDefaultAsync(t => t.Id == item.TaskId, ct);
+        if (task is null) return;
+        if (!IsExpiredDispatchHolder(task.ClaimedBy, item.DispatchedMachineId, item.DispatchedLaneId))
+            return;
+        task.ClaimedBy = null;
+        task.ClaimedAt = null;
+        task.UpdatedAt = now;
+    }
+
+    private static bool IsExpiredDispatchHolder(string? claimedBy, string? machineId, string? laneId)
+    {
+        if (string.IsNullOrWhiteSpace(claimedBy) || string.IsNullOrWhiteSpace(laneId)) return false;
+        if (claimedBy.EndsWith(" · " + laneId, StringComparison.OrdinalIgnoreCase)) return true;
+        return !string.IsNullOrWhiteSpace(machineId)
+            && string.Equals(claimedBy, $"{machineId}/{laneId}", StringComparison.OrdinalIgnoreCase);
     }
 
     private static async Task CompactQueuedAsync(AppDbContext db, int projectId, CancellationToken ct)

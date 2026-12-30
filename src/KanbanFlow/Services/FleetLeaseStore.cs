@@ -132,7 +132,7 @@ public sealed class FleetLeaseStore(
         if (existing == null) return;
         if (!SameHolder(existing, machineId, laneId))
             throw new FleetLeaseConflictException(ToView(existing, projectId));
-        Archive(db, existing, clock.GetUtcNow().UtcDateTime, "released");
+        Archive(db, existing, clock.GetUtcNow().UtcDateTime, write.Transfer ? "transferred" : "released");
         db.FleetTaskLeases.Remove(existing);
         await db.SaveChangesWithAuditAsync($"{machineId}/{laneId}", ct);
         if (Queue != null)
@@ -141,6 +141,11 @@ public sealed class FleetLeaseStore(
             // owner-queued card queued at its original position.
             if (write.Rollback)
                 await Queue.OnClaimRolledBackAsync(taskId, ct);
+            else if (write.Transfer)
+            {
+                // The owner is moving this card to another lane. Keep the queue item
+                // dispatched; the replacement assign updates the lane and lease.
+            }
             else
             {
                 var task = await db.Tasks.AsNoTracking().FirstOrDefaultAsync(t => t.Id == taskId, ct);
