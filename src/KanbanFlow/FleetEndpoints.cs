@@ -318,16 +318,18 @@ public static class FleetEndpoints
             await DispatchLeaseWriteAsync(taskId, http, services, heartbeat: true, ct));
 
         app.MapDelete("/api/tasks/{taskId:int}/lease", async (
-            int taskId, string? machineId, string? laneId, [FromServices] FleetLeaseStore leases, CancellationToken ct) =>
+            int taskId, string? machineId, string? laneId, string? reason, [FromServices] FleetLeaseStore leases, CancellationToken ct) =>
         {
             try
             {
-                await leases.ReleaseAsync(taskId, new(machineId ?? "", laneId ?? ""), ct);
+                await leases.ReleaseAsync(taskId, new(machineId ?? "", laneId ?? "", Reason: reason), ct);
                 return Results.NoContent();
             }
             catch (TaskNotFoundException ex) { return Results.NotFound(new { message = ex.Message }); }
             catch (FleetLeaseConflictException ex) { return Conflict(ex); }
             catch (ValidationException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
+            catch (DefinitionOfDoneNotMetException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
+            catch (DefinitionOfReadyNotMetException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
         });
 
         app.MapPost("/api/fleet/assign", async (

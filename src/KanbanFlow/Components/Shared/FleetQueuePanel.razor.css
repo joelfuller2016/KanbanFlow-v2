@@ -26,6 +26,13 @@
 }
 .fleet-queue-row { display: flex; gap: 6px; align-items: baseline; }
 .fleet-queue-row .pos { color: #f078be; font-weight: 650; }
+.fleet-queue-row .card-id {
+    color: #c8c8d4;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px;
+    text-decoration: none;
+}
+.fleet-queue-row .card-id:hover, .fleet-queue-row .card-id:focus { text-decoration: underline; color: #ececf1; }
 .fleet-queue-row .title {
     background: transparent;
     border: 0;

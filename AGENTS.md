@@ -11,6 +11,7 @@ KanbanFlow v2 is an AI-first project board: Blazor UI, REST, and MCP over one SQ
 - `tests/KanbanFlow.Tests/` — xUnit
 - `scripts/verify.ps1` — local gate (restore, build, tests, AGENTS.md sections)
 - `docs/USER-GUIDE.md` — product and runner contract
+- `docs/fleet-api.md` — Fleet update, handoff packet, and lease release contracts
 - `JOURNAL.md` — running work record; newest entry first
 
 ## Conventions

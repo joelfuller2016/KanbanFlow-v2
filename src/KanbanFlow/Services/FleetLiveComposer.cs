@@ -1,4 +1,5 @@
 using KanbanFlow.Models;
+using Microsoft.Extensions.Logging;
 
 namespace KanbanFlow.Services;
 
@@ -31,11 +32,16 @@ public static class FleetCapacity
 public sealed class FleetLiveComposer(
     FleetHeartbeatStore heartbeats,
     AzureVmDiscovery azure,
-    TimeProvider clock)
+    TimeProvider clock,
+    ILogger<FleetLiveComposer>? logger = null)
 {
     public async Task<TeamSnapshot> ComposeAsync(int projectId, CancellationToken ct)
     {
         var feed = await TeamMapFeed.ReadAsync(projectId, ct).ConfigureAwait(false);
+        if (!feed.BoardOk)
+            logger?.LogWarning("GSD board read failed for project {ProjectId}: GET http://127.0.0.1:8787/api/gsd?project={ProjectId} returned no usable JSON.", projectId, projectId);
+        else if (feed.PlanIssue == "GSD read failed")
+            logger?.LogWarning("GSD feed reported status failed for project {ProjectId}.", projectId);
         return await OverlayAsync(feed, ct).ConfigureAwait(false);
     }
 

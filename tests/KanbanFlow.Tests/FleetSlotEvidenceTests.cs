@@ -39,7 +39,7 @@ public partial class FleetSlotEvidenceTests
             var row = Assert.Single(Rows(project));
             Assert.Equal((card, pull), (row.TaskId, row.PullNumber));
             Assert.Equal(card, Assert.Single(Boards[project].LiveStrip).TaskId);
-            Assert.Equal(1, Boards[project].WorkingCount);
+            Assert.Equal(1, Boards[project].RunningLanes());
             var lane = Assert.Single(Lanes);
             Assert.Equal((project, card, pull), (lane.ProjectId, lane.Report.TaskId, lane.Report.PullNumber));
             if (marker is not null) Assert.Contains(marker, Text(project));
@@ -530,7 +530,7 @@ public partial class FleetSlotEvidenceTests
         await world.Preview(-30, first, $"runner | codex | PR #{firstPull} | feat/a | card #{first}", $"runner PR #{firstPull}");
         await world.Preview(-20, second, $"runner | codex | PR #{secondPull} | feat/b | card #{second}", $"runner PR #{secondPull}", slot: "codex-2");
         var view = await world.See();
-        Assert.Equal((2, 2, 2), (view.Rows(29).Length, view.Boards[29].WorkingCount, view.Listed(29).Length));
+        Assert.Equal((2, 2, 2), (view.Rows(29).Length, view.Boards[29].RunningLanes(), view.Listed(29).Length));
         // An inventory from before the second one started shows a move.
         world.Machines[0] = World.Pc("Desk", -40, new("codex-1", "working"), new("codex-2", "idle"));
         view = await world.See();
@@ -576,7 +576,7 @@ public partial class FleetSlotEvidenceTests
         if (!olderFirst) await world.Lease(-100, 333);
         await world.Preview(-10, 322, "marker PR #922");
         var view = await world.See();
-        Assert.Equal(1, view.Boards[29].WorkingCount);
+        Assert.Equal(1, view.Boards[29].RunningLanes());
         Assert.Equal((322, 922), (Assert.Single(view.Rows(29)).TaskId, view.Rows(29)[0].PullNumber));
         Assert.Equal((322, 922), (Assert.Single(view.Lanes).Report.TaskId, view.Lanes[0].Report.PullNumber));
         Assert.Equal([322], view.Boards[29].LiveStrip.Where(b => b.Preview.TerminalTail?.Contains("marker") == true).Select(b => b.TaskId!.Value));
@@ -591,6 +591,12 @@ public partial class FleetSlotEvidenceTests
         (await world.See()).HasOneWorker(29, 322, null);
     }
 
+    private static FleetBoardModel WithQueued(FleetBoardInput input, params int[] cards) => FleetBoardComposer.Build(input with
+    {
+        Dispatches = [.. cards.Select(card => new FleetWorkQueueItemView(card, input.Project.Id, card, 1, "owner", Now, null, null, null, FleetWorkQueueStatuses.Queued,
+            null, null, null, null, "Card " + card, FleetWorkQueueStages.Build, "dev", null))]
+    });
+
     [Fact]
     public async Task M6_ACardWhoseSlotMovedOnShowsNoneOfItsSuccessorsOutput()
     {
@@ -599,7 +605,9 @@ public partial class FleetSlotEvidenceTests
         await world.Claim(-60, 322);
         await world.Preview(-10, 322, "runner | codex | PR #922 | feat/a | card #322\nmarker", "runner PR #922");
         var view = await world.See();
-        var old = Assert.Single(view.Boards[29].Columns.SelectMany(c => c.Tiles), t => t.TaskId == 333);
+        // The claim alone keeps a card off the pipeline board, so it is queued too.
+        Assert.DoesNotContain(view.Boards[29].Columns.SelectMany(c => c.Tiles), t => t.TaskId == 333);
+        var old = Assert.Single(WithQueued(view.Scoped[29], 333).Columns.SelectMany(c => c.Tiles), t => t.TaskId == 333);
         Assert.DoesNotContain("marker", old.Preview.TerminalTail ?? "");
         Assert.Null(FleetBoardComposer.FindPreview(view.Scoped[29], "pc:Desk", "codex-1", 333));
         Assert.Contains("marker", FleetBoardComposer.FindPreview(view.Scoped[29], "pc:Desk", "codex-1", 322)!.TerminalTail);
@@ -650,7 +658,7 @@ public partial class FleetSlotEvidenceTests
         foreach (var (machine, slot) in new[] { ("Demo", "a"), ("Demo", "b"), ("Desk", "c"), ("Desk", "b") })
             await world.Preview(-5, 311, $"marker-{machine}-{slot}", machine: "pc:" + machine, slot: slot);
         var view = await world.See();
-        Assert.Equal((4, 4), (view.Rows(17).Length, view.Boards[17].WorkingCount));
+        Assert.Equal((4, 4), (view.Rows(17).Length, view.Boards[17].RunningLanes()));
         var tile = Assert.Single(view.Boards[17].Columns.SelectMany(c => c.Tiles), t => t.TaskId == 311);
         Assert.Equal(["Demo · b", "Desk · b", "a", "c"], tile.Chips!.Select(c => c.Label).Order(StringComparer.Ordinal));
         // Every chip stands beside its own preview.

@@ -124,12 +124,12 @@ public static class FleetMcpTools
     [McpServerTool(Name = "release_task_lease")]
     [Description("Release a card lease held by the same machine and lane so another agent can pick the card up.")]
     public static async Task<object> ReleaseTaskLease(
-        FleetLeaseStore leases, int taskId, string machineId, string laneId,
+        FleetLeaseStore leases, int taskId, string machineId, string laneId, string? reason = null,
         CancellationToken cancellationToken = default)
     {
         try
         {
-            await leases.ReleaseAsync(taskId, new(machineId, laneId), cancellationToken);
+            await leases.ReleaseAsync(taskId, new(machineId, laneId, Reason: reason), cancellationToken);
             return new { released = true, taskId, machineId, laneId };
         }
         catch (TaskNotFoundException ex) { throw new McpException(ex.Message); }

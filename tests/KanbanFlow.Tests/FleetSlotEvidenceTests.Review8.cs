@@ -34,7 +34,7 @@ public partial class FleetSlotEvidenceTests
     private sealed record View37(FleetBoardModel Board, IReadOnlyList<FleetPlacedLane> Lanes)
     {
         public FleetLaneRow[] Rows => [.. Board.LanePcs.SelectMany(p => p.Rows)];
-        public int?[] Building => [.. Board.Columns.Single(c => c.Column == FleetBoardColumn.Building).Tiles.Select(t => t.TaskId)];
+        public int?[] Building => [.. Board.Columns.Single(c => c.Column == FleetBoardColumn.Building).Tiles.Where(t => !t.NeedsYou).Select(t => t.TaskId)];
 
         /// <summary>Every view shows exactly these workers: slot, card and pull request.</summary>
         public void Shows(params (string Slot, int? Card, int? Pull)[] workers)
@@ -47,7 +47,7 @@ public partial class FleetSlotEvidenceTests
         public void Runs(params (string Slot, int? Card)[] workers)
         {
             Assert.Equal(workers.Order(), Board.LiveStrip.Select(b => (b.LaneId, b.TaskId)).Order());
-            Assert.Equal((workers.Length, workers.Length), (Board.WorkingCount, Board.AgentCount));
+            Assert.Equal((workers.Length, workers.Length), (Board.RunningLanes(), Board.LiveStrip.Count));
             Assert.Equal(workers.Select(w => w.Card).Order(), Building.Order());
         }
     }
@@ -55,13 +55,13 @@ public partial class FleetSlotEvidenceTests
     /// <summary>Both views of one PC of project 37, without the store.</summary>
     private static View37 See37(
         TeamMachine machine, FleetWorkPreviewView[] previews, FleetTaskLeaseView[]? leases = null,
-        Dictionary<int, IReadOnlyList<FleetBoardLink>>? links = null, TaskItem[]? cards = null)
+        Dictionary<int, IReadOnlyList<FleetBoardLink>>? links = null, TaskItem[]? cards = null, params int[] queued)
     {
         cards ??= [Card37(311), Card37(322)];
         var owners = cards.ToDictionary(c => c.Id, _ => 37);
         var projects = new Dictionary<string, int> { ["Desk"] = 37 };
-        var board = FleetBoardComposer.Build(new FleetBoardInput(
-            new Project { Id = 37, Name = "P37" }, cards, [machine], leases ?? [], previews, links ?? [], [], null, Now) { CardProjects = owners, MachineProjects = projects });
+        var board = WithQueued(new FleetBoardInput(
+            new Project { Id = 37, Name = "P37" }, cards, [machine], leases ?? [], previews, links ?? [], [], null, Now) { CardProjects = owners, MachineProjects = projects }, queued);
         return new(board, FleetLaneReportSet.Place(previews, leases ?? [], owners, projects, Now, [machine],
             cards.Select(c => FleetSlotAssignment.From(c, 37, Now)).OfType<FleetSlotAssignment>().ToArray()));
     }
@@ -468,7 +468,7 @@ public partial class FleetSlotEvidenceTests
         await world.Beat(-10, 322, "beta", codex: 0);
         var view = await world.See();
         Assert.Equal(("beta", 322), (Assert.Single(view.Rows(29)).SlotId, view.Rows(29)[0].TaskId));
-        Assert.Equal((1, 322), (view.Boards[29].WorkingCount, Assert.Single(view.Boards[29].LiveStrip).TaskId));
+        Assert.Equal((1, 322), (view.Boards[29].RunningLanes(), Assert.Single(view.Boards[29].LiveStrip).TaskId));
         Assert.Contains(view.Boards[29].Columns.Single(c => c.Column == FleetBoardColumn.Building).Tiles, t => t.TaskId == 322);
         Assert.Equal(("alpha", 311, 917), (Assert.Single(view.Rows(17)).SlotId, view.Rows(17)[0].TaskId, view.Rows(17)[0].PullNumber));
         Agree(view);
@@ -501,7 +501,7 @@ public partial class FleetSlotEvidenceTests
         await world.Beat(-10, 322, "beta", codex: 0);
         var view = await world.See();
         Assert.Equal([("alpha", 17, 311), ("beta", 29, 322)], view.Lanes.Select(l => (l.Report.SlotId, l.ProjectId!.Value, l.Report.TaskId!.Value)).Order());
-        Assert.Equal((1, 1), (view.Boards[17].WorkingCount, view.Boards[29].WorkingCount));
+        Assert.Equal((1, 1), (view.Boards[17].RunningLanes(), view.Boards[29].RunningLanes()));
         Agree(view);
     }
 
@@ -564,6 +564,17 @@ public partial class FleetSlotEvidenceTests
         view.Runs(("slot-A", 311), ("slot-B", 322));
     }
 
+    [Fact]
+    public void ACardThatOnlyAReportNamesIsAmongTheLaneCards()
+    {
+        // The dashboards load links for these cards as well as for the pipeline, so the row can still link its pull request.
+        var input = new FleetBoardInput(new Project { Id = 37, Name = "P37" }, [Card37(311), Card37(322)], [Pc37], [],
+            [Report37("slot-A", "w", 322, 922, -2)], new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), [], null, Now)
+            { CardProjects = new Dictionary<int, int> { [311] = 37, [322] = 37 }, MachineProjects = new Dictionary<string, int> { ["Desk"] = 37 } };
+        Assert.Empty(FleetBoardComposer.GitHubFetchTaskIds(input.Tasks, [], [], input.Machines, 37, Now));
+        Assert.Equal([322], FleetBoardComposer.LaneCardIds(input));
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -576,7 +587,7 @@ public partial class FleetSlotEvidenceTests
         view.Runs(("slot-A", 322));
         // The older card keeps its reservation, and none of the other card's text.
         var reserved = Assert.Single(view.Board.Columns.SelectMany(c => c.Tiles), t => t.TaskId == 311);
-        Assert.NotEqual(FleetBoardColumn.Building, reserved.Column);
+        Assert.Equal((true, "Reserved — slot-A runs other work"), (reserved.NeedsYou, reserved.StatusLine));
         Assert.Equal(("pc:Desk", "slot-A", true), (reserved.MachineId, reserved.LaneId, reserved.CanReassign));
         Assert.DoesNotContain("322", reserved.Preview.FallbackText);
     }
@@ -628,7 +639,9 @@ public partial class FleetSlotEvidenceTests
     public void F20_OutputWithoutACardNeedsEvidenceToJoinOne(double claimed, bool joins)
     {
         var output = Report37("slot-A", "alpha", null, 917, -2) with { SummaryText = null, TerminalTail = "anonymous PR #917" };
-        var view = See37(Pc37 with { Lanes = [new("slot-A", "working")] }, [output], cards: [Card37(311, claimed)]);
+        var view = See37(Pc37 with { Lanes = [new("slot-A", "working")] }, [output], cards: [Card37(311, claimed)],
+            // An old claim alone keeps a card off the pipeline board.
+            queued: joins ? [] : [311]);
         var tile = Assert.Single(view.Board.Columns.SelectMany(c => c.Tiles), t => t.TaskId == 311);
         Assert.Equal(joins, tile.Preview.FallbackText.Contains("anonymous"));
         Assert.Equal(joins ? 0 : 1, view.Board.Columns.SelectMany(c => c.Tiles).Count(t => t.TaskId is null && t.Preview.FallbackText.Contains("anonymous")));

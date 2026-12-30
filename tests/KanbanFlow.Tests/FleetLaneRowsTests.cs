@@ -40,7 +40,7 @@ public sealed class FleetLaneRowsTests
         Assert.Equal([3449, 3552, 3449], rows.Select(r => r.TaskId!.Value));
         Assert.Equal([7439, 7444, 7443], rows.Select(r => r.PullNumber!.Value));
         Assert.Equal([true, false, true], rows.Select(r => r.SharedCard));
-        Assert.Equal(3, model.WorkingCount);
+        Assert.Equal(3, model.RunningLanes());
     }
 
     [Fact]
@@ -185,12 +185,12 @@ public sealed class FleetLaneRowsTests
 
         var ten = Build(previews, [Card(11)], machine, machineProject: null, cardProjects: cardProjects);
         Assert.Equal("byCard", Assert.Single(Rows(ten)).LaneName);
-        Assert.Equal(1, ten.WorkingCount);
+        Assert.Equal(1, ten.RunningLanes());
 
         var gsd = Build(previews, [], machine, project: 51, machineProject: null, cardProjects: cardProjects);
         var row = Assert.Single(Rows(gsd));
         Assert.Equal(("byHeader", 8), (row.LaneName, row.PullNumber!.Value));
-        Assert.Equal(1, gsd.WorkingCount);
+        Assert.Equal(1, gsd.RunningLanes());
         Assert.Equal("codex-2", Assert.Single(gsd.LiveStrip).LaneId);
         Assert.Equal("PR #8 · fix/y", Assert.Single(Tiles(gsd)).Title);
 
@@ -224,14 +224,14 @@ public sealed class FleetLaneRowsTests
         {
             var model = Build(previews, cards, machine);
             Assert.Equal([("alpha", 11), ("codex-2", 22)], Rows(model).Select(r => (r.LaneName, r.TaskId!.Value)));
-            Assert.Equal(2, model.WorkingCount);
+            Assert.Equal(2, model.RunningLanes());
             Assert.Equal([11, 22], Building(model));
         }
 
         // The reporting lane's own heartbeat names its branch, which identifies no other lane.
         var own = Build(previews, cards, heartbeat with { WorktreeBranch = "fix/lane-alpha" });
         Assert.Equal(11, Assert.Single(Rows(own)).TaskId);
-        Assert.Equal(1, own.WorkingCount);
+        Assert.Equal(1, own.RunningLanes());
     }
 
     [Theory]
@@ -244,7 +244,7 @@ public sealed class FleetLaneRowsTests
         var row = Assert.Single(Rows(model));
         Assert.Equal(("alpha", "codex-5", "Claude", 11, 7),
             (row.LaneName, row.SlotId, row.Engine, row.TaskId!.Value, row.PullNumber!.Value));
-        Assert.Equal(1, model.WorkingCount);
+        Assert.Equal(1, model.RunningLanes());
         Assert.Equal(("Claude", 11), (Assert.Single(model.LiveStrip).Engine, model.LiveStrip[0].TaskId!.Value));
         Assert.Equal([11], Building(model));
     }
@@ -255,7 +255,7 @@ public sealed class FleetLaneRowsTests
         var model = Build([Preview("codex-5", "alpha", "claude", 7, 11)], [Card(11)], leases: [Lease(11, "alpha", "Claude")]);
         Assert.Single(Rows(model));
         Assert.Single(model.LiveStrip);
-        Assert.Equal(1, model.WorkingCount);
+        Assert.Equal(1, model.RunningLanes());
     }
 
     [Fact]
@@ -264,7 +264,7 @@ public sealed class FleetLaneRowsTests
         var model = Build([], [Card(11), Card(22)],
             leases: [Lease(11, "codex-1", "Codex", -6), Lease(22, "codex-1", "Codex", -1)]);
         Assert.Equal(22, Assert.Single(Rows(model)).TaskId);
-        Assert.Equal(1, model.WorkingCount);
+        Assert.Equal(1, model.RunningLanes());
     }
 
     [Theory]
@@ -306,19 +306,19 @@ public sealed class FleetLaneRowsTests
         var moved = Build(Moved(-2, 0), cards, leases: [Lease(11, "codex-1", "Codex")]);
         Assert.Equal("codex-2", Assert.Single(Rows(moved)).SlotId);
         Assert.Equal("codex-2", Assert.Single(moved.LiveStrip).LaneId);
-        Assert.Equal(1, moved.WorkingCount);
+        Assert.Equal(1, moved.RunningLanes());
         Assert.Equal([22], Building(moved));
 
         var reused = Build(Moved(-2, 0), cards, leases: [Lease(33, "codex-1", "Claude", -1)]);
         Assert.Equal([22, 33], Rows(reused).Select(r => r.TaskId!.Value).Order());
-        Assert.Equal(2, reused.WorkingCount);
+        Assert.Equal(2, reused.RunningLanes());
         Assert.Equal([22, 33], Building(reused));
 
         foreach (var card in new[] { 11, 33 })
         {
             var expired = Build(Moved(-30, -20), cards, leases: [Lease(card, "codex-1", "Codex", -1)]);
             Assert.Equal(card, Assert.Single(Rows(expired)).TaskId);
-            Assert.Equal(1, expired.WorkingCount);
+            Assert.Equal(1, expired.RunningLanes());
         }
     }
 
@@ -556,7 +556,7 @@ public sealed class FleetLaneRowsTests
         var machine = Machine() with { CodexRuns = 2, Lanes = [new("codex-1", "working"), new("codex-2", "working")] };
         var model = Build([], [Card(11)], machine, [Lease(11, "codex-1", "Codex")], machineProject: 51);
         Assert.Equal(11, Assert.Single(Rows(model)).TaskId);
-        Assert.Equal(1, model.WorkingCount);
+        Assert.Equal(1, model.RunningLanes());
     }
 
     [Fact]
@@ -568,10 +568,10 @@ public sealed class FleetLaneRowsTests
         {
             var ten = Build(previews, [Card(11)], leases: leases, machineProject: null, cardProjects: TwoProjects);
             Assert.Equal(("codex-1", 11), (Assert.Single(Rows(ten)).SlotId, Rows(ten)[0].TaskId!.Value));
-            Assert.Equal(1, ten.WorkingCount);
+            Assert.Equal(1, ten.RunningLanes());
             var gsd = Build(previews, [Card(22)], leases: leases, project: 51, machineProject: null, cardProjects: TwoProjects);
             Assert.Equal(22, Assert.Single(Rows(gsd)).TaskId);
-            Assert.Equal(1, gsd.WorkingCount);
+            Assert.Equal(1, gsd.RunningLanes());
         }
     }
 
@@ -590,7 +590,7 @@ public sealed class FleetLaneRowsTests
         var row = Assert.Single(Rows(model));
         Assert.Equal(("codex-2", false), (row.SlotId, row.SharedCard));
         Assert.Single(model.LiveStrip);
-        Assert.Equal(1, model.WorkingCount);
+        Assert.Equal(1, model.RunningLanes());
     }
 
     [Fact]
@@ -601,13 +601,13 @@ public sealed class FleetLaneRowsTests
         {
             var model = Build([Preview("codex-1", "alpha", "codex", 7, 11)], [Card(11)], pc);
             Assert.Equal([("alpha", 11, true), ("codex-2", 11, true)], Rows(model).Select(r => (r.LaneName, r.TaskId!.Value, r.SharedCard)));
-            Assert.Equal(2, model.WorkingCount);
+            Assert.Equal(2, model.RunningLanes());
             Assert.Equal(["codex-1", "codex-2"], Assert.Single(Tiles(model)).Chips!.Select(c => c.Label).Order());
         }
 
         // The same slot, lane name or branch is the reporting lane itself.
         foreach (var name in new[] { "codex-1", "alpha", "fix/lane-alpha", "fix/other" })
-            Assert.Equal(1, Build([Preview("codex-1", "alpha", "codex", 7, 11)], [Card(11)], machine with { WorktreeBranch = name }).WorkingCount);
+            Assert.Equal(1, Build([Preview("codex-1", "alpha", "codex", 7, 11)], [Card(11)], machine with { WorktreeBranch = name }).RunningLanes());
     }
 
     [Fact]
@@ -617,7 +617,7 @@ public sealed class FleetLaneRowsTests
         var machine = Machine() with { CurrentCardId = 22, WorktreeBranch = "codex-2" };
         var model = Build([clipped], [Card(22)], machine);
         Assert.Equal([("alpha", null), ("codex-2", 22)], Rows(model).Select(r => (r.LaneName, r.TaskId)));
-        Assert.Equal(2, model.WorkingCount);
+        Assert.Equal(2, model.RunningLanes());
         // This may be the clipped lane's own branch.
         Assert.Single(Rows(Build([clipped], [Card(22)], machine with { WorktreeBranch = "hotfix" })));
     }
@@ -671,7 +671,7 @@ public sealed class FleetLaneRowsTests
             [Card(11)], leases: [Lease(11, "codex-1", "Codex", -6)]);
         Assert.Equal([true, true], Rows(model).Select(r => r.SharedCard));
         Assert.All(Rows(model), r => Assert.Equal(FleetLaneLight.Running, r.Light));
-        Assert.Equal(2, model.WorkingCount);
+        Assert.Equal(2, model.RunningLanes());
     }
 
     [Theory]
@@ -715,7 +715,7 @@ public sealed class FleetLaneRowsTests
         Assert.Contains("marker", string.Concat(FleetLaneReportSet.Apply(Input(previews, [Card(22)], machine, project: 51,
             machineProject: null, cardProjects: TwoProjects)).Previews.Select(p => p.TerminalTail)));
         // One worker: on the board of the heartbeat card, or without one on the board of the named card.
-        Assert.Equal(beat is null ? (0, 1) : (1, 0), (ten.WorkingCount, gsd.WorkingCount));
+        Assert.Equal(beat is null ? (0, 1) : (1, 0), (ten.RunningLanes(), gsd.RunningLanes()));
         if (beat is null) Assert.Contains("marker", AllText(gsd));
     }
 
@@ -772,7 +772,7 @@ public sealed class FleetLaneRowsTests
     {
         var machine = Machine() with { Lanes = [new("codex-1", "working"), new("codex-2", "working")], EngineStatus = "PR #777 private" };
         var ten = Shared(10, machine, [], [Lease(11, "codex-1", "Codex"), Lease(22, "codex-2", "Codex", project: 51)]);
-        Assert.Equal(1, ten.WorkingCount);
+        Assert.Equal(1, ten.RunningLanes());
         Assert.DoesNotContain("777", AllText(ten));
     }
 
@@ -797,7 +797,7 @@ public sealed class FleetLaneRowsTests
         {
             var ten = Shared(10, machine, old, assigned: all, card: mine);
             Assert.Equal((11, 17), (Assert.Single(Rows(ten)).TaskId!.Value, Rows(ten)[0].PullNumber!.Value));
-            Assert.Equal(1, ten.WorkingCount);
+            Assert.Equal(1, ten.RunningLanes());
             Assert.Equal([11], Building(ten));
             AssertNoWork(Shared(51, machine, old, assigned: all, card: theirs), exceptCard: 22);
         }
@@ -808,7 +808,7 @@ public sealed class FleetLaneRowsTests
         all[0] = FleetSlotAssignment.From(mine, 10, Now)!;
         var pc = Machine() with { Lanes = [new("codex-1", "working")] };
         AssertNoWork(Shared(10, pc, [fresh], assigned: all, card: mine), exceptCard: 11);
-        Assert.Equal(1, Shared(51, pc, [fresh], assigned: all, card: theirs).WorkingCount);
+        Assert.Equal(1, Shared(51, pc, [fresh], assigned: all, card: theirs).RunningLanes());
     }
 
     [Fact]
@@ -847,7 +847,7 @@ public sealed class FleetLaneRowsTests
         Assert.DoesNotContain("marker", AllText(ten));
         var gsd = Shared(51, machine, [], leases);
         Assert.Equal((22, 93), (Assert.Single(Rows(gsd)).TaskId!.Value, Rows(gsd)[0].PullNumber!.Value));
-        Assert.Equal(1, gsd.WorkingCount);
+        Assert.Equal(1, gsd.RunningLanes());
     }
 
     [Theory]
@@ -861,7 +861,7 @@ public sealed class FleetLaneRowsTests
         AssertNoWork(Shared(10, Machine(), previews, leases), exceptCard: 11);
         var gsd = Shared(51, Machine(), previews, leases);
         Assert.Equal(("codex-2", 88), (Assert.Single(Rows(gsd)).SlotId, Rows(gsd)[0].PullNumber!.Value));
-        Assert.Equal(1, gsd.WorkingCount);
+        Assert.Equal(1, gsd.RunningLanes());
         var placed = FleetLaneReportSet.Place(previews, leases, TwoProjects, new Dictionary<string, int>(), Now);
         Assert.Equal([(88, 51), (99, null)], placed.Select(p => (p.Report.PullNumber!.Value, p.ProjectId)).Order());
     }
@@ -874,12 +874,12 @@ public sealed class FleetLaneRowsTests
         var machine = Machine() with { CurrentCardId = 11, WorktreeBranch = "codex-2", EngineStatus = "PR #902", CodexRuns = processes };
         var model = Build([], [Card(11)], machine, [Lease(11, "codex-1", "Codex")]);
         Assert.Equal([("codex-1", 11, true), ("codex-2", 11, true)], Rows(model).Select(r => (r.LaneName, r.TaskId!.Value, r.SharedCard)));
-        Assert.Equal((2, 2), (model.WorkingCount, model.LiveStrip.Count));
+        Assert.Equal((2, 2), (model.RunningLanes(), model.LiveStrip.Count));
         Assert.Equal(["codex-1", "codex-2"], Assert.Single(Tiles(model)).Chips!.Select(c => c.Label).Order());
 
         // The leased lane's own slot or branch is not a second worker.
         foreach (var name in new[] { "codex-1", "fix/x", "hotfix" })
-            Assert.Equal(1, Build([], [Card(11)], machine with { WorktreeBranch = name, CodexRuns = 1 }, [Lease(11, "codex-1", "Codex")]).WorkingCount);
+            Assert.Equal(1, Build([], [Card(11)], machine with { WorktreeBranch = name, CodexRuns = 1 }, [Lease(11, "codex-1", "Codex")]).RunningLanes());
     }
 
     [Theory]
@@ -894,7 +894,7 @@ public sealed class FleetLaneRowsTests
             { EnabledProjects = FleetLaneReportSet.ProjectsByMachine([("pc:T00FJLE", 10)]) });
         AssertNoWork(Board(10), exceptCard: 11);
         var gsd = Board(51);
-        Assert.Equal((22, 1), (Assert.Single(gsd.LiveStrip).TaskId!.Value, gsd.WorkingCount));
+        Assert.Equal((22, 1), (Assert.Single(gsd.LiveStrip).TaskId!.Value, gsd.RunningLanes()));
         Assert.Equal([22], Building(gsd));
     }
 
@@ -953,7 +953,7 @@ public sealed class FleetLaneRowsTests
             [Preview("codex-1", "alpha", "codex", 77, 11, Now.AddMinutes(-1)), Preview("codex-2", "alpha", "codex", 88, 11, Now.AddDays(1))];
         var model = Build(previews, [Card(11)], leases: [Lease(11, "codex-1", "Codex")]);
         Assert.Equal(("codex-1", 77), (Assert.Single(Rows(model)).SlotId, Rows(model)[0].PullNumber!.Value));
-        Assert.Equal((1, 1), (model.WorkingCount, model.LiveStrip.Count));
+        Assert.Equal((1, 1), (model.RunningLanes(), model.LiveStrip.Count));
         Assert.Empty(Rows(Build([previews[1]], [Card(11)])));
     }
 
@@ -1001,7 +1001,7 @@ public sealed class FleetLaneRowsTests
             [Plain("codex-1", 11, "alpha-prior-output PR #978") with { CapturedAt = Now.AddMinutes(captured) }];
         var machine = Machine() with { CodexRuns = 1, CurrentCardId = 22, WorktreeBranch = "codex-1", Lanes = [new("codex-1", "working")] };
         var gsd = Shared(51, machine, previews);
-        Assert.Equal((22, 1), (Assert.Single(gsd.LiveStrip).TaskId!.Value, gsd.WorkingCount));
+        Assert.Equal((22, 1), (Assert.Single(gsd.LiveStrip).TaskId!.Value, gsd.RunningLanes()));
         Assert.DoesNotContain("alpha", AllText(gsd));
         Assert.Null(Assert.Single(Rows(gsd)).PullNumber);
         AssertNoWork(Shared(10, machine, previews), exceptCard: 11);
@@ -1059,7 +1059,7 @@ public sealed class FleetLaneRowsTests
         Assert.Equal((901, beatLane is null ? null : 22), (row.PullNumber!.Value, row.TaskId));
         if (captured == 0)
         {
-            Assert.Equal(1, gsd.WorkingCount);
+            Assert.Equal(1, gsd.RunningLanes());
             Assert.Contains("clipped", AllText(gsd));
         }
         var placed = FleetLaneReportSet.Place(previews, [], TwoProjects, new Dictionary<string, int> { ["T00FJLE"] = 10 }, Now, [machine]);
@@ -1090,7 +1090,7 @@ public sealed class FleetLaneRowsTests
         }
 
         var gsd = Board(51, 0);
-        Assert.Equal((22, 98, 1), (Assert.Single(Rows(gsd)).TaskId!.Value, Rows(gsd)[0].PullNumber!.Value, gsd.WorkingCount));
+        Assert.Equal((22, 98, 1), (Assert.Single(Rows(gsd)).TaskId!.Value, Rows(gsd)[0].PullNumber!.Value, gsd.RunningLanes()));
         Assert.Equal([22], Building(gsd));
         Assert.Contains("marker", AllText(gsd));
         var ten = Board(10, 0);
@@ -1098,7 +1098,7 @@ public sealed class FleetLaneRowsTests
         Assert.DoesNotContain("marker", AllText(ten));
 
         // Taken before the new assignment, the preview still belongs to the older one, but the worker does not.
-        Assert.Equal(1, Board(51, -2).WorkingCount);
+        Assert.Equal(1, Board(51, -2).RunningLanes());
         Assert.DoesNotContain("marker", AllText(Board(51, -2)));
         Assert.Empty(Board(10, -2).LiveStrip);
     }
@@ -1117,12 +1117,12 @@ public sealed class FleetLaneRowsTests
         };
         AssertNoWork(Shared(10, machine, [], assigned: all), exceptCard: 11);
         var gsd = Shared(51, machine, [], assigned: all, card: next);
-        Assert.Equal((22, 1), (Assert.Single(Rows(gsd)).TaskId!.Value, gsd.WorkingCount));
+        Assert.Equal((22, 1), (Assert.Single(Rows(gsd)).TaskId!.Value, gsd.RunningLanes()));
         Assert.DoesNotContain("marker", AllText(gsd));
         // A heartbeat sent after the claim is newer evidence.
         var later = machine with { SampleAt = new DateTimeOffset(Now) };
-        Assert.Equal(1, Shared(10, later, [], assigned: all).WorkingCount);
-        Assert.Equal(0, Shared(51, later, [], assigned: all, card: next).WorkingCount);
+        Assert.Equal(1, Shared(10, later, [], assigned: all).RunningLanes());
+        Assert.Equal(0, Shared(51, later, [], assigned: all, card: next).RunningLanes());
     }
 
     [Fact]
@@ -1152,7 +1152,7 @@ public sealed class FleetLaneRowsTests
         FleetWorkPreviewView[] previews = [Plain("codex-1", 11, "marker") with { CapturedAt = Now.AddSeconds(leaseSeconds - 20) }];
         AssertNoWork(Shared(10, machine, previews, leases), exceptCard: 11);
         var gsd = Shared(51, machine, previews, leases);
-        Assert.Equal((22, 1), (Assert.Single(Rows(gsd)).TaskId!.Value, gsd.WorkingCount));
+        Assert.Equal((22, 1), (Assert.Single(Rows(gsd)).TaskId!.Value, gsd.RunningLanes()));
         Assert.DoesNotContain("marker", AllText(gsd));
     }
 
@@ -1170,17 +1170,17 @@ public sealed class FleetLaneRowsTests
             var known = machine with { CurrentCardId = 22, WorktreeBranch = name };
             var gsd = Shared(51, known, previews);
             Assert.Equal((902, FleetLaneLight.Running), (Assert.Single(Rows(gsd)).PullNumber!.Value, Rows(gsd)[0].Light));
-            Assert.Equal(1, gsd.WorkingCount);
+            Assert.Equal(1, gsd.RunningLanes());
             var ten = Shared(10, known, previews);
             Assert.Equal((111, FleetLaneLight.Late), (Assert.Single(Rows(ten)).PullNumber!.Value, Rows(ten)[0].Light));
-            Assert.Equal(0, ten.WorkingCount);
+            Assert.Equal(0, ten.RunningLanes());
         }
         // Without the heartbeat nothing says which of the two is meant.
         foreach (var project in new[] { 10, 51 })
         {
             var model = Shared(project, machine, previews);
             Assert.Equal((project == 10 ? 111 : 222, FleetLaneLight.Late), (Assert.Single(Rows(model)).PullNumber!.Value, Rows(model)[0].Light));
-            Assert.Equal(0, model.WorkingCount);
+            Assert.Equal(0, model.RunningLanes());
         }
     }
 
@@ -1206,7 +1206,7 @@ public sealed class FleetLaneRowsTests
             Assert.Equal(inventory ? ["codex-2"] : [], Assert.Single(model.Org.Computers).Bots.Select(b => b.LaneId));
         }
         // A PC that serves one project is evidence enough.
-        Assert.Equal(1, OnPcOf(10, 10, machine, []).WorkingCount);
+        Assert.Equal(1, OnPcOf(10, 10, machine, []).RunningLanes());
         AssertNoWork(OnPcOf(10, 51, machine, []), exceptCard: 22);
     }
 
@@ -1228,7 +1228,7 @@ public sealed class FleetLaneRowsTests
         {
             AssertNoWork(Board(10, pc), exceptCard: 11);
             var gsd = Board(51, pc);
-            Assert.Equal(1 + leases, gsd.WorkingCount);
+            Assert.Equal(1 + leases, gsd.RunningLanes());
             var row = Assert.Single(Rows(gsd), r => r.LaneName == machine.WorktreeBranch);
             Assert.Equal((22, 939), (row.TaskId!.Value, row.PullNumber!.Value));
         }
@@ -1272,7 +1272,7 @@ public sealed class FleetLaneRowsTests
         {
             var model = Build([future], [Card(11)], machine);
             Assert.Equal((911, null), (Assert.Single(Rows(model)).PullNumber!.Value, Rows(model)[0].TaskId));
-            Assert.Equal(1, model.WorkingCount);
+            Assert.Equal(1, model.RunningLanes());
             Assert.DoesNotContain("621", AllText(model));
             Assert.DoesNotContain("future", AllText(model));
         }
@@ -1329,13 +1329,13 @@ public sealed class FleetLaneRowsTests
         {
             AssertNoWork(Shared(51, pc, previews), exceptCard: 22);
             var ten = Shared(10, pc, previews);
-            Assert.Equal((967, 1), (Assert.Single(Rows(ten)).PullNumber!.Value, ten.WorkingCount));
+            Assert.Equal((967, 1), (Assert.Single(Rows(ten)).PullNumber!.Value, ten.RunningLanes()));
             Assert.Contains("marker", AllText(ten));
             if (sent || summary is null) Assert.Equal(11, Rows(ten)[0].TaskId);
         }
         // The slot's name comes only from the heartbeat, and its worker still shows.
         var custom = machine with { CodexRuns = 0, Lanes = [], WorktreeBranch = "customslot" };
-        Assert.Equal(1, Shared(10, custom, [Plain("customslot", 11, "marker") with { TaskIdSent = true }]).WorkingCount);
+        Assert.Equal(1, Shared(10, custom, [Plain("customslot", 11, "marker") with { TaskIdSent = true }]).RunningLanes());
     }
 
     [Theory]
@@ -1346,7 +1346,7 @@ public sealed class FleetLaneRowsTests
         var machine = Machine() with { CurrentCardId = 22, WorktreeBranch = "codex-1", SampleAt = At(-20), Lanes = [new("codex-1", "working")] };
         FleetWorkPreviewView[] previews = [Plain("codex-1", 11, "marker PR #917") with { TaskIdSent = sent, CapturedAt = Now.AddSeconds(-60) }];
         var gsd = Shared(51, machine, previews);
-        Assert.Equal((22, null, 1), (Assert.Single(Rows(gsd)).TaskId!.Value, Rows(gsd)[0].PullNumber, gsd.WorkingCount));
+        Assert.Equal((22, null, 1), (Assert.Single(Rows(gsd)).TaskId!.Value, Rows(gsd)[0].PullNumber, gsd.RunningLanes()));
         Assert.DoesNotContain("marker", AllText(gsd));
         AssertNoWork(Shared(10, machine, previews), exceptCard: 11);
 
@@ -1452,7 +1452,7 @@ public sealed class FleetLaneRowsTests
         FleetBoardModel Board(int project) => pcProject is int only ? OnPcOf(only, project, machine, previews) : Shared(project, machine, previews);
         AssertNoWork(Board(10), exceptCard: 11);
         var gsd = Board(51);
-        Assert.Equal((71, 1), (Assert.Single(Rows(gsd)).PullNumber!.Value, gsd.WorkingCount));
+        Assert.Equal((71, 1), (Assert.Single(Rows(gsd)).PullNumber!.Value, gsd.RunningLanes()));
         var single = pcProject is null ? new Dictionary<string, int>() : new Dictionary<string, int> { ["T00FJLE"] = 10 };
         Assert.Equal(51, Assert.Single(FleetLaneReportSet.Place(previews, [], TwoProjects, single, Now, [machine])).ProjectId);
     }
@@ -1482,7 +1482,7 @@ public sealed class FleetLaneRowsTests
             Assert.Equal(("codex-2", 222, ReferenceEquals(previews, stated) ? 22 : null),
                 (Assert.Single(Rows(gsd)).SlotId, Rows(gsd)[0].PullNumber!.Value, Rows(gsd)[0].TaskId));
             Assert.DoesNotContain("#111", AllText(gsd));
-            Assert.Equal((1, 1), (ten.WorkingCount, gsd.WorkingCount));
+            Assert.Equal((1, 1), (ten.RunningLanes(), gsd.RunningLanes()));
         }
     }
 
@@ -1524,7 +1524,7 @@ public sealed class FleetLaneRowsTests
         // It is still listed fleet-wide, and a PC of one project keeps the worker, once.
         var listed = Assert.Single(FleetLaneReportSet.Place([], [], TwoProjects, new Dictionary<string, int>(), Now, [machine]));
         Assert.Equal((null, 897, 9989), (listed.ProjectId, listed.Report.PullNumber!.Value, listed.Report.TaskId!.Value));
-        Assert.Equal(1, OnPcOf(10, 10, machine, []).WorkingCount);
+        Assert.Equal(1, OnPcOf(10, 10, machine, []).RunningLanes());
         // A real card in the text still places it.
         var text = machine with { EngineStatus = "card #22 marker PR #897" };
         AssertNoWork(Shared(10, text, []), exceptCard: 11);
@@ -1544,7 +1544,7 @@ public sealed class FleetLaneRowsTests
         {
             AssertNoWork(Shared(10, pc, [], assigned: assigned, card: olderClaim ? Claimed(11, branch!, -3600) : null), exceptCard: 11);
             var gsd = Shared(51, pc, [], assigned: assigned);
-            Assert.Equal((22, 897, 1), (Assert.Single(Rows(gsd)).TaskId!.Value, Rows(gsd)[0].PullNumber!.Value, gsd.WorkingCount));
+            Assert.Equal((22, 897, 1), (Assert.Single(Rows(gsd)).TaskId!.Value, Rows(gsd)[0].PullNumber!.Value, gsd.RunningLanes()));
             Assert.Contains("marker", AllText(gsd));
             Assert.Equal([22], Building(gsd));
         }
@@ -1568,7 +1568,7 @@ public sealed class FleetLaneRowsTests
                  })
         {
             var gsd = Shared(51, pc, [], assigned: assigned, card: Claimed(22, "codex-1", -10));
-            Assert.Equal((22, null, 1), (Assert.Single(Rows(gsd)).TaskId!.Value, Rows(gsd)[0].PullNumber, gsd.WorkingCount));
+            Assert.Equal((22, null, 1), (Assert.Single(Rows(gsd)).TaskId!.Value, Rows(gsd)[0].PullNumber, gsd.RunningLanes()));
             Assert.DoesNotContain("191", AllText(gsd));
             AssertNoWork(Shared(10, pc, [], assigned: assigned, card: Claimed(11, "codex-1", -240)), exceptCard: 11);
         }
@@ -1587,11 +1587,11 @@ public sealed class FleetLaneRowsTests
         var machine = Machine() with { CodexRuns = 1, Lanes = [new("codex-1", "working", "PR #98")] };
         AssertNoWork(Shared(10, machine, previews, assigned: assigned, card: Claimed(11, "codex-1", -240)), exceptCard: 11);
         var gsd = Shared(51, machine, previews, assigned: assigned, card: Claimed(22, "codex-1", -10));
-        Assert.Equal((22, 98, 1), (Assert.Single(Rows(gsd)).TaskId!.Value, Rows(gsd)[0].PullNumber!.Value, gsd.WorkingCount));
+        Assert.Equal((22, 98, 1), (Assert.Single(Rows(gsd)).TaskId!.Value, Rows(gsd)[0].PullNumber!.Value, gsd.RunningLanes()));
         Assert.DoesNotContain("711", AllText(gsd));
         // An assignment without a claim time may only have been edited, so a fresh report outranks it.
         FleetSlotAssignment[] edited = [assigned[0], assigned[1] with { StartKnown = false }];
-        Assert.Equal(1, Shared(10, machine, previews, assigned: edited, card: Claimed(11, "codex-1", -240)).WorkingCount);
+        Assert.Equal(1, Shared(10, machine, previews, assigned: edited, card: Claimed(11, "codex-1", -240)).RunningLanes());
     }
 
     [Fact]
@@ -1711,7 +1711,7 @@ public sealed class FleetLaneRowsTests
         Assert.Equal(!kept, AllText(gsd).Contains("marker"));
         var ten = Shared(10, machine, [stored], leases);
         if (!kept) AssertNoWork(ten, exceptCard: 11);
-        else if (source == "heartbeat") Assert.Equal((11, 917, 1), (Assert.Single(Rows(ten)).TaskId!.Value, Rows(ten)[0].PullNumber!.Value, ten.WorkingCount));
+        else if (source == "heartbeat") Assert.Equal((11, 917, 1), (Assert.Single(Rows(ten)).TaskId!.Value, Rows(ten)[0].PullNumber!.Value, ten.RunningLanes()));
     }
 
     [Theory]
@@ -1739,7 +1739,7 @@ public sealed class FleetLaneRowsTests
         else machine = machine with { SampleAt = At(-20), CurrentCardId = 22, WorktreeBranch = name };
         AssertNoWork(Shared(10, machine, [stored], leases), exceptCard: 11);
         var gsd = Shared(51, machine, [stored], leases);
-        Assert.Equal((22, 1), (Assert.Single(Rows(gsd)).TaskId!.Value, gsd.WorkingCount));
+        Assert.Equal((22, 1), (Assert.Single(Rows(gsd)).TaskId!.Value, gsd.RunningLanes()));
         if (summary is null) return;
         Assert.Equal(222, Rows(gsd)[0].PullNumber);
         Assert.Contains("current-marker", AllText(gsd));
@@ -1777,7 +1777,7 @@ public sealed class FleetLaneRowsTests
         AssertNoWork(Shared(10, machine, previews, leases), exceptCard: 11);
         var gsd = Shared(51, machine, previews, leases);
         var row = Assert.Single(Rows(gsd));
-        Assert.Equal(("runner", 22, null, 1), (row.SlotId, row.TaskId!.Value, row.PullNumber, gsd.WorkingCount));
+        Assert.Equal(("runner", 22, null, 1), (row.SlotId, row.TaskId!.Value, row.PullNumber, gsd.RunningLanes()));
         Assert.DoesNotContain("11", AllText(gsd));
         Assert.DoesNotContain("#222", AllText(gsd));
         Assert.Equal([(null, 111, null), (null, 222, null)], FleetLaneReportSet.Place(previews, leases, TwoProjects, new Dictionary<string, int>(), Now, [machine])
@@ -1786,7 +1786,7 @@ public sealed class FleetLaneRowsTests
         // On the project's own PC both lanes show, neither has the card, and the lease is not a third worker.
         var own = OnPcOf(51, 51, machine, previews, leases);
         Assert.Equal([("codex-1", 111, null), ("codex-2", 222, null)], Rows(own).Select(r => (r.SlotId, r.PullNumber!.Value, r.TaskId)).Order());
-        Assert.Equal((2, 2), (own.WorkingCount, Assert.Single(own.Org.Computers).Working));
+        Assert.Equal((2, 2), (own.RunningLanes(), Assert.Single(own.Org.Computers).Working));
         Assert.DoesNotContain("PR #", Assert.Single(own.LiveStrip, b => b.TaskId == 22).Preview.FallbackText);
 
         // An assignment of the card tells which slot is meant. The lane is then this project's, but it still says it has no card.
@@ -1811,7 +1811,7 @@ public sealed class FleetLaneRowsTests
         FleetTaskLeaseView[] leases = source == "lease" ? [Lease(22, name, "Codex", project: 51) with { AcquiredAt = Now.AddSeconds(-10) }] : [];
         AssertNoWork(Shared(10, machine, previews, leases, assigned, Claimed(11, "codex-1", -300)), exceptCard: 11);
         var gsd = Shared(51, machine, previews, leases, assigned, source == "claim" ? Claimed(22, name, -10) : null);
-        Assert.Equal((22, 912, 1), (Assert.Single(Rows(gsd)).TaskId!.Value, Rows(gsd)[0].PullNumber!.Value, gsd.WorkingCount));
+        Assert.Equal((22, 912, 1), (Assert.Single(Rows(gsd)).TaskId!.Value, Rows(gsd)[0].PullNumber!.Value, gsd.RunningLanes()));
         Assert.Equal([22], Building(gsd));
         Assert.DoesNotContain("811", AllText(gsd));
         var placed = Assert.Single(FleetLaneReportSet.Place(previews, leases, TwoProjects, new Dictionary<string, int>(), Now, [machine], assigned));
@@ -1834,7 +1834,7 @@ public sealed class FleetLaneRowsTests
         var row = Assert.Single(Rows(gsd), r => r.SlotId == "codex-1");
         Assert.Equal((22, null), (row.TaskId!.Value, row.PullNumber));
         Assert.DoesNotContain("191", AllText(gsd));
-        Assert.Equal(beatCard == 22 ? 2 : 1, gsd.WorkingCount);
+        Assert.Equal(beatCard == 22 ? 2 : 1, gsd.RunningLanes());
         if (beatCard == 22) Assert.Equal(292, Rows(gsd).Single(r => r.SlotId == "codex-2").PullNumber);
         Assert.DoesNotContain(FleetLaneReportSet.Place([], [], TwoProjects, new Dictionary<string, int>(), Now, [machine], assigned), p => p.Report.PullNumber == 191);
     }
@@ -1893,7 +1893,7 @@ public sealed class FleetLaneRowsTests
             Assert.Equal((null, true), (stored.TaskId, stored.CardCleared));
             AssertNoWork(Shared(10, machine, [stored]), exceptCard: 11);
             var gsd = Shared(51, machine, [stored]);
-            Assert.Equal((null, 889, 1), (Assert.Single(Rows(gsd)).TaskId, Rows(gsd)[0].PullNumber!.Value, gsd.WorkingCount));
+            Assert.Equal((null, 889, 1), (Assert.Single(Rows(gsd)).TaskId, Rows(gsd)[0].PullNumber!.Value, gsd.RunningLanes()));
             Assert.Null(Assert.Single(gsd.LiveStrip).TaskId);
             if (summary is not null) Assert.False(Rows(gsd)[0].CardUnknown);
         }
@@ -1975,7 +1975,7 @@ public sealed class FleetLaneRowsTests
         Assert.Empty(Rows(model));
         Assert.Empty(model.LiveStrip);
         Assert.DoesNotContain(Tiles(model), t => t.TaskId is null || t.TaskId != exceptCard);
-        Assert.Equal(0, model.WorkingCount);
+        Assert.Equal(0, model.RunningLanes());
     }
 
     private static IEnumerable<int> Building(FleetBoardModel model) =>

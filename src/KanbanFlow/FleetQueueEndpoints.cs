@@ -15,6 +15,13 @@ public static class FleetQueueEndpoints
 {
     public static WebApplication MapFleetQueueEndpoints(this WebApplication app)
     {
+        app.MapGet("/api/projects/{projectId:int}/fleet-card-status", async (
+            int projectId, [FromServices] FleetCardStatusService status, CancellationToken ct) =>
+        {
+            try { return Results.Ok(await status.ListAsync(projectId, ct)); }
+            catch (KeyNotFoundException ex) { return Results.NotFound(new { message = ex.Message }); }
+        });
+
         app.MapGet("/api/projects/{projectId:int}/fleet-queue", async (
             int projectId, [FromServices] FleetWorkQueueStore queue, CancellationToken ct) =>
         {

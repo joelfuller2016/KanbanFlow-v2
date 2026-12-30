@@ -187,7 +187,7 @@ public sealed partial class FleetLaneReportSet
             var keepsHeartbeat = !foreignBeat && !foreignLane && (local.Length == 0
                 || NamesAnotherLane(machine, local) && !set.Replaced(machine.Name, pc.BeatLane ?? machine.WorktreeBranch ?? ""));
             if (!keepsHeartbeat) return machine with { Lanes = lanes, HeartbeatSlot = null, CurrentCardId = null, WorktreeBranch = null, EngineStatus = null };
-            var foreignText = FleetBoardComposer.ParseCardNumber(machine.EngineStatus) is int named
+            var foreignText = FleetBoardComposer.LastCard(machine.EngineStatus, id => CardProject(id) is not null) is int named
                 && CardProject(named) is int textOwner && textOwner != projectId;
             return machine with { Lanes = lanes, EngineStatus = foreignText ? null : machine.EngineStatus };
 
@@ -366,7 +366,7 @@ public sealed partial class FleetLaneReportSet
 
         private bool ShowsOtherWork(FleetWorkPreviewView preview, int? project, int card)
         {
-            var text = FleetBoardComposer.CardInText(preview) is int named && cardProject(named) is not null ? named : (int?)null;
+            var text = FleetBoardComposer.CardInText(preview, id => cardProject(id) is not null);
             if (preview.CardCleared)
                 return text is null && Parse(preview) is null && Utc(preview.TaskIdAt ?? preview.CapturedAt) > Machine.SampleAt?.UtcDateTime;
             if (preview.TaskId is int stored && !preview.CardFromText && project is not null && project == cardProject(stored) && project != cardProject(card)) return true;
@@ -496,7 +496,7 @@ public sealed partial class FleetLaneReportSet
     /// <summary>The card of a PC heartbeat, when it exists. Its status text counts when no existing card id was sent.</summary>
     private static int? BeatCard(TeamMachine machine, Func<int, int?> cardProject) =>
         machine.CurrentCardId is int sent && cardProject(sent) is not null ? sent
-        : FleetBoardComposer.ParseCardNumber(machine.EngineStatus) is int named && cardProject(named) is not null ? named : null;
+        : FleetBoardComposer.LastCard(machine.EngineStatus, id => cardProject(id) is not null);
 
     /// <summary>The lane a PC heartbeat describes: the one it names, else the only one running, else the only process.</summary>
     internal static string? BeatLane(TeamMachine machine)
@@ -512,7 +512,7 @@ public sealed partial class FleetLaneReportSet
     /// <summary>Every card a PC heartbeat names, so the caller can look up their projects.</summary>
     public static IEnumerable<int> HeartbeatCards(IEnumerable<TeamMachine> machines) =>
         machines.SelectMany(m => m.SlotBeats.SelectMany(b => b.Earlier.Append(b)).Select(b => (int?)b.CardId)
-            .Append(m.CurrentCardId).Append(FleetBoardComposer.ParseCardNumber(m.EngineStatus))).OfType<int>();
+            .Append(m.CurrentCardId).Concat(FleetBoardComposer.CardNumbers(m.EngineStatus).Select(id => (int?)id))).OfType<int>();
 
     /// <summary>
     /// A PC keeps one heartbeat, so lanes overwrite each other's. Beside lane reports it is used only when it
@@ -759,7 +759,9 @@ public sealed partial class FleetLaneReportSet
                 && new[] { older, newer }.All(r => m.Lanes.Any(l =>
                     StationLogic.Same(l.Name, r.SlotId) && FleetBoardComposer.LaneIsRunning(l.State))));
 
-        var parsed = previews.Select(p => (Preview: p, Report: Parse(p))).ToArray();
+        // A first line can name a card that does not exist, while the text below it names the lane's own.
+        var parsed = previews.Select(p => (Preview: p, Report: Parse(p) is { TaskId: int stated } report
+            && CardProject(stated) is null && TextCard(p) is int text ? report with { TaskId = text } : Parse(p))).ToArray();
         LaneNames EveryName()
         {
             var recent = parsed.Where(p => InWindow(p.Preview.CapturedAt, utcNow)).ToArray();
@@ -1009,7 +1011,7 @@ public sealed partial class FleetLaneReportSet
                 || preview.TaskId is int stored && stored == slotCard ? preview.TaskId : text;
 
         int? TextCard(FleetWorkPreviewView preview) => preview.CardCleared ? null :
-            FleetBoardComposer.CardInText(preview) is int text && CardProject(text) is not null ? text : null;
+            FleetBoardComposer.CardInText(preview, id => CardProject(id) is not null);
 
         // True when the slot was given to different work after this preview was captured.
         bool StartedLater(Entry entry, bool moved)

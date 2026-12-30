@@ -40,10 +40,13 @@ public sealed class FleetDashboardTests
         Assert.NotNull(doc.QuerySelector("[data-testid='fleet-dashboard'][data-layout='board']"));
         Assert.NotNull(doc.QuerySelector("[data-testid='fleet-assign-work']"));
         Assert.NotNull(doc.QuerySelector("[data-testid='fleet-org-toggle']"));
-        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-column-ready']"));
-        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-column-needs-you']"));
-        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-tile-1817']"));
-        Assert.Equal("task-1817", doc.QuerySelector("[data-testid='fleet-tile-1817']")!.GetAttribute("data-flip-id"));
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-column-queued']"));
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-column-review']"));
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-column-qa']"));
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-column-deploy']"));
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-needs-you-filter']"));
+        Assert.Null(doc.QuerySelector("[data-testid='fleet-queue-panel']"));
+        Assert.Null(doc.QuerySelector("[data-testid='fleet-tile-1817']"));
         Assert.Null(doc.QuerySelector("[data-testid='fleet-pc-tiles']"));
         Assert.Null(doc.QuerySelector("[data-testid='fleet-leds-pc:Dell']"));
         Assert.NotNull(doc.QuerySelector("[data-testid='fleet-sidebar']"));
@@ -58,20 +61,113 @@ public sealed class FleetDashboardTests
     [Fact]
     public async Task ReadyColumnKeepsOverflowCardsReachableFromTheBoard()
     {
+        using var factory = new SqliteFileTestFactory();
+        await using (var db = factory.CreateDbContext())
+        {
+            FleetWorkQueueSchema.EnsureSchema(db);
+            var projectRow = new Project { Id = 10, Name = "BrewTopia", ReadinessPolicy = ReadinessPolicy.Off };
+            var feature = new Feature { Id = 1, ProjectId = 10, Name = "Ops" };
+            db.AddRange(projectRow, feature);
+            for (var i = 1; i <= 14; i++)
+            {
+                db.Tasks.Add(new TaskItem { Id = i, Name = "Ready " + i, Status = WorkStatus.Todo, FeatureId = 1 });
+                db.FleetWorkQueueItems.Add(new FleetWorkQueueItem
+                {
+                    ProjectId = 10, TaskId = i, Position = i, QueuedBy = "owner",
+                    Status = FleetWorkQueueStatuses.Queued, Stage = FleetWorkQueueStages.Build, Role = FleetWorkQueueRoles.Dev
+                });
+            }
+            await db.SaveChangesAsync();
+        }
+
         var project = new Project { Id = 10, Name = "BrewTopia", Features = [new() { Id = 1, ProjectId = 10, Name = "Ops" }] };
         var cards = Enumerable.Range(1, 14)
             .Select(i => new TaskItem { Id = i, Name = "Ready " + i, Status = WorkStatus.Todo, FeatureId = 1 })
             .ToArray();
-        var html = await RenderAsync<FleetDashboard>(project, cards, TeamSnapshot.Empty(10), layout: null);
+        var html = await RenderAsync<FleetDashboard>(project, cards, TeamSnapshot.Empty(10), layout: null, factory);
         var doc = new HtmlParser().ParseDocument(html);
         Assert.NotNull(doc.QuerySelector("[data-testid='fleet-tile-1']"));
         Assert.NotNull(doc.QuerySelector("[data-testid='fleet-tile-12']"));
         Assert.Null(doc.QuerySelector("[data-testid='fleet-tile-13']"));
-        var more = doc.QuerySelector("[data-testid='fleet-column-more-ready']");
+        var more = doc.QuerySelector("[data-testid='fleet-column-more-queued']");
         Assert.NotNull(more);
         Assert.Equal("button", more!.TagName, ignoreCase: true);
         Assert.Contains("+2 more", more.TextContent);
-        Assert.Equal("14", doc.QuerySelector("[data-testid='fleet-column-ready'] b")!.TextContent.Trim());
+        Assert.Equal("14", doc.QuerySelector("[data-testid='fleet-column-queued'] b")!.TextContent.Trim());
+        var cardLink = doc.QuerySelector("[data-testid='fleet-card-link-1']");
+        Assert.NotNull(cardLink);
+        Assert.Equal("#1", cardLink!.TextContent.Trim());
+        Assert.Equal("/project/10?view=fleet&task=1", cardLink.GetAttribute("href"));
+        Assert.Contains("Queued #1", doc.QuerySelector("[data-testid='fleet-tile-1']")!.TextContent);
+    }
+
+    [Fact]
+    public async Task QueuedReviewQaAndDeployTilesKeepRemove()
+    {
+        using var factory = new SqliteFileTestFactory();
+        await using (var db = factory.CreateDbContext())
+        {
+            FleetWorkQueueSchema.EnsureSchema(db);
+            var projectRow = new Project { Id = 10, Name = "BrewTopia", ReadinessPolicy = ReadinessPolicy.Off };
+            var feature = new Feature { Id = 1, ProjectId = 10, Name = "Ops" };
+            db.AddRange(projectRow, feature);
+            db.Tasks.AddRange(
+                new TaskItem { Id = 21, Name = "Waiting review", Status = WorkStatus.Review, FeatureId = 1 },
+                new TaskItem { Id = 22, Name = "Waiting QA", Status = WorkStatus.Review, FeatureId = 1 },
+                new TaskItem { Id = 23, Name = "Waiting deploy", Status = WorkStatus.Review, FeatureId = 1 });
+            db.FleetWorkQueueItems.AddRange(
+                new FleetWorkQueueItem { ProjectId = 10, TaskId = 21, Position = 1, QueuedBy = "owner", Status = FleetWorkQueueStatuses.Queued, Stage = FleetWorkQueueStages.Review, Role = FleetWorkQueueRoles.Reviewer },
+                new FleetWorkQueueItem { ProjectId = 10, TaskId = 22, Position = 2, QueuedBy = "owner", Status = FleetWorkQueueStatuses.Queued, Stage = FleetWorkQueueStages.Qa, Role = FleetWorkQueueRoles.Qa },
+                new FleetWorkQueueItem { ProjectId = 10, TaskId = 23, Position = 3, QueuedBy = "owner", Status = FleetWorkQueueStatuses.Queued, Stage = FleetWorkQueueStages.Deploy, Role = FleetWorkQueueRoles.Deployer });
+            await db.SaveChangesAsync();
+        }
+
+        var project = new Project { Id = 10, Name = "BrewTopia", Features = [new() { Id = 1, ProjectId = 10, Name = "Ops" }] };
+        var cards = new[]
+        {
+            new TaskItem { Id = 21, Name = "Waiting review", Status = WorkStatus.Review, FeatureId = 1 },
+            new TaskItem { Id = 22, Name = "Waiting QA", Status = WorkStatus.Review, FeatureId = 1 },
+            new TaskItem { Id = 23, Name = "Waiting deploy", Status = WorkStatus.Review, FeatureId = 1 }
+        };
+        var html = await RenderAsync<FleetDashboard>(project, cards, TeamSnapshot.Empty(10), layout: null, factory);
+        var doc = new HtmlParser().ParseDocument(html);
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-queue-remove-21']"));
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-queue-remove-22']"));
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-queue-remove-23']"));
+        Assert.Null(doc.QuerySelector("[data-testid='fleet-queue-up-21']"));
+    }
+
+    [Fact]
+    public async Task StatusChipFocusExpandsAColumnPastTheFirstTwelveTiles()
+    {
+        using var factory = new SqliteFileTestFactory();
+        await using (var db = factory.CreateDbContext())
+        {
+            FleetWorkQueueSchema.EnsureSchema(db);
+            var projectRow = new Project { Id = 10, Name = "BrewTopia", ReadinessPolicy = ReadinessPolicy.Off };
+            var feature = new Feature { Id = 1, ProjectId = 10, Name = "Ops" };
+            db.AddRange(projectRow, feature);
+            for (var i = 1; i <= 14; i++)
+            {
+                db.Tasks.Add(new TaskItem { Id = i, Name = "Ready " + i, Status = WorkStatus.Todo, FeatureId = 1 });
+                db.FleetWorkQueueItems.Add(new FleetWorkQueueItem
+                {
+                    ProjectId = 10, TaskId = i, Position = i, QueuedBy = "owner",
+                    Status = FleetWorkQueueStatuses.Queued, Stage = FleetWorkQueueStages.Build, Role = FleetWorkQueueRoles.Dev
+                });
+            }
+            await db.SaveChangesAsync();
+        }
+
+        var project = new Project { Id = 10, Name = "BrewTopia", Features = [new() { Id = 1, ProjectId = 10, Name = "Ops" }] };
+        var cards = Enumerable.Range(1, 14)
+            .Select(i => new TaskItem { Id = i, Name = "Ready " + i, Status = WorkStatus.Todo, FeatureId = 1 })
+            .ToArray();
+        var html = await RenderAsync<FleetDashboard>(project, cards, TeamSnapshot.Empty(10), layout: null, factory, focusCardId: 13);
+        var doc = new HtmlParser().ParseDocument(html);
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-tile-13']"));
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-tile-14']"));
+        Assert.Null(doc.QuerySelector("[data-testid='fleet-column-more-queued']"));
     }
 
     [Fact]
@@ -196,6 +292,57 @@ public sealed class FleetDashboardTests
     }
 
     [Fact]
+    public async Task BoardFetchesPullStatusOnlyForPipelineCardsAndRunningLanes()
+    {
+        var project = new Project { Id = 10, Name = "BrewTopia", Features = [new() { Id = 1, ProjectId = 10, Name = "Ops" }] };
+        var snapshot = TeamSnapshot.Empty(10) with
+        {
+            Machines =
+            [
+                new("Dell", true)
+                {
+                    SampleAt = DateTimeOffset.UtcNow, FromHeartbeat = true, Reachable = true,
+                    ClaudeRuns = 1, CodexRuns = 1, CurrentCardId = 1816,
+                    Lanes = [new("De-codex-1", "working"), new("De-claude-1", "working")]
+                }
+            ]
+        };
+        var cards = new[]
+        {
+            new TaskItem
+            {
+                Id = 1816, Name = "Live heartbeat card", Status = WorkStatus.InProgress, FeatureId = 1,
+                Attachments = [new() { SourceUrl = "https://github.com/brew/topia/pull/12", FileName = "PR" }]
+            },
+            new TaskItem
+            {
+                Id = 1817, Name = "Running lane card", Status = WorkStatus.Review, FeatureId = 1,
+                Assignee = "Dell · Claude · De-claude-1", UpdatedAt = DateTime.UtcNow,
+                Attachments = [new() { SourceUrl = "https://github.com/brew/topia/pull/13", FileName = "PR" }]
+            },
+            new TaskItem
+            {
+                Id = 1818, Name = "Old review card", Status = WorkStatus.Review, FeatureId = 1,
+                UpdatedAt = DateTime.UtcNow.AddDays(-40),
+                Attachments = [new() { SourceUrl = "https://github.com/brew/topia/pull/99", FileName = "PR" }]
+            }
+        };
+        var github = new FakeGitHubClient
+        {
+            PullJson = """{"number":12,"title":"PR","html_url":"https://github.com/brew/topia/pull/12","draft":false,"state":"open","head":{"ref":"feat/12","sha":"abc123"},"user":{"login":"joel"}}"""
+        };
+
+        await RenderAsync<FleetDashboard>(project, cards, snapshot, layout: null, github: github);
+        for (var i = 0; i < 40 && github.RequestedUrls.Count == 0; i++)
+            await Task.Delay(25);
+
+        Assert.Contains(github.RequestedUrls, url => url.Contains("/pulls/12", StringComparison.Ordinal));
+        Assert.Contains(github.RequestedUrls, url => url.Contains("/pulls/13", StringComparison.Ordinal));
+        Assert.DoesNotContain(github.RequestedUrls, url => url.Contains("/pulls/99", StringComparison.Ordinal));
+        Assert.DoesNotContain(github.RequestedUrls, url => url.Contains("/pulls?", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task IncompleteGitHubCacheDoesNotMarkAnAbsentPullRequestClosed()
     {
         var project = new Project { Id = 10, Name = "BrewTopia", Features = [new() { Id = 1, ProjectId = 10, Name = "Ops" }] };
@@ -226,7 +373,10 @@ public sealed class FleetDashboardTests
         Assert.DoesNotContain("closed", failedDoc.QuerySelector("[data-testid='fleet-work-card-1816']")!.TextContent);
 
         var complete = await RenderAsync<FleetDashboard>(project, cards, snapshot, layout: "rack",
-            github: new FakeGitHubClient { PullsJson = "[]" });
+            github: new FakeGitHubClient
+            {
+                PullJson = """{"number":12,"title":"PR 12","html_url":"https://github.com/brew/topia/pull/12","draft":false,"state":"closed","head":{"ref":"feat/12","sha":"abc123"},"user":{"login":"joel"}}"""
+            });
         var completeDoc = new HtmlParser().ParseDocument(complete);
         Assert.Contains("closed", completeDoc.QuerySelector("[data-testid='fleet-work-card-1816']")!.TextContent);
     }
@@ -903,7 +1053,7 @@ public sealed class FleetDashboardTests
 
     private static async Task<string> RenderAsync<T>(
         Project project, TaskItem[] cards, TeamSnapshot snapshot, string? layout,
-        SqliteFileTestFactory? existingFactory = null, IGitHubReadClient? github = null) where T : IComponent
+        SqliteFileTestFactory? existingFactory = null, IGitHubReadClient? github = null, int? focusCardId = null) where T : IComponent
     {
         var uri = layout switch
         {
@@ -953,6 +1103,8 @@ public sealed class FleetDashboardTests
             b.OpenComponent<T>(0);
             b.AddAttribute(1, "Project", project);
             b.AddAttribute(2, "Tasks", cards);
+            if (focusCardId is int focus)
+                b.AddAttribute(3, "FocusCardId", focus);
             b.CloseComponent();
         };
         return await renderer.Dispatcher.InvokeAsync(async () =>
@@ -983,13 +1135,20 @@ public sealed class FleetDashboardTests
     {
         public bool Fail { get; set; }
         public string PullsJson { get; set; } = "[]";
+        public string? PullJson { get; set; }
+        public List<string> RequestedUrls { get; } = [];
 
         public Task<string?> ResolveCredentialAsync(CancellationToken ct) => Task.FromResult<string?>(null);
 
         public Task<string> GetAsync(string url, string? credential, CancellationToken ct)
         {
+            RequestedUrls.Add(url);
             if (Fail) throw new HttpRequestException("GitHub is unavailable.");
             if (url.Contains("/pulls?", StringComparison.Ordinal)) return Task.FromResult(PullsJson);
+            if (PullJson is not null && url.Contains("/pulls/", StringComparison.Ordinal) && !url.Contains("/files", StringComparison.Ordinal))
+                return Task.FromResult(PullJson);
+            if (url.Contains("/check-runs", StringComparison.Ordinal))
+                return Task.FromResult("""{"check_runs":[]}""");
             return Task.FromResult("[]");
         }
     }

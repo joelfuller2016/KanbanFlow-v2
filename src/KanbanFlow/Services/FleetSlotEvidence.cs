@@ -148,8 +148,8 @@ internal sealed class FleetSlotLedger
         var events = await db.FleetSlotEvents.Where(v => EF.Functions.Collate(v.MachineId, "NOCASE") == machineId).ToListAsync(ct);
 
         // A row stored before there were events becomes the first ones of its slot.
-        foreach (var row in rows.Where(r => !events.Any(v => IsPreview(v, r.LaneId))))
-            events.AddRange(FromRow(row));
+        foreach (var row in rows.Where(r => !events.Any(v => IsPreview(v, r.LaneId))).ToArray())
+            events.AddRange(FromRow(row, await ExistingCards(db, row.SummaryText, row.TerminalTail, row.DiffSummary).ToHashSetAsync(ct)));
 
         var outside = new List<Given>();
         var active = new List<FleetTaskLeaseView>();
@@ -400,17 +400,25 @@ internal sealed class FleetSlotLedger
     }
 
     /// <summary>Reads what a preview's text says about its lane. New previews and rows from older versions both go through here.</summary>
-    internal static void State(FleetSlotEvent item, string? summary, string? terminal, string? diff)
+    /// <param name="existing">See <see cref="ExistingCards"/>.</param>
+    internal static void State(FleetSlotEvent item, string? summary, string? terminal, string? diff, IReadOnlySet<int> existing)
     {
         var stated = FleetLaneReportSet.StatedBy(summary, terminal, item.ReportedAt);
         (item.HeaderSent, item.HeaderTaskId, item.LaneName) = (stated.HeaderSent, stated.TaskId, stated.LaneName);
-        item.TextTaskId = FleetBoardComposer.CardInText(terminal, summary, diff);
+        item.TextTaskId = FleetBoardComposer.CardInText(terminal, summary, diff, existing.Contains);
+    }
+
+    /// <summary>The cards named in these texts that exist.</summary>
+    internal static IQueryable<int> ExistingCards(AppDbContext db, params string?[] texts)
+    {
+        var named = texts.SelectMany(FleetBoardComposer.CardNumbers).Distinct().ToArray();
+        return db.Tasks.AsNoTracking().Where(t => named.Contains(t.Id)).Select(t => t.Id);
     }
 
     private static bool IsPreview(FleetSlotEvent item, string laneId) =>
         item.Kind == FleetSlotEventKinds.Preview && StationLogic.Same(item.LaneId, laneId);
 
-    private static IEnumerable<FleetSlotEvent> FromRow(FleetWorkPreview row)
+    private static IEnumerable<FleetSlotEvent> FromRow(FleetWorkPreview row, IReadOnlySet<int> existing)
     {
         FleetSlotEvent Event(DateTime at) => new()
         {
@@ -419,7 +427,7 @@ internal sealed class FleetSlotLedger
         DateTime Known(DateTime at) => at <= row.UpdatedAt ? at : row.UpdatedAt;
         var shown = Event(Known(row.CapturedAt));
         shown.ReportedAt = row.ReportedAt ?? row.CapturedAt;
-        State(shown, row.SummaryText, row.TerminalTail, row.DiffSummary);
+        State(shown, row.SummaryText, row.TerminalTail, row.DiffSummary, existing);
         shown.LaneName ??= row.LaneName;
         if (row.HolderTaskId is int held && row.HolderAt is DateTime since)
         {
@@ -501,7 +509,8 @@ internal sealed class FleetSlotLedger
             var spellings = slot.OrderByDescending(r => r.CapturedAt).ThenByDescending(r => r.UpdatedAt).ThenByDescending(r => r.Id).ToArray();
             var keep = spellings[0];
             var old = spellings.Select(FleetSlotAssociation.Of).ToArray();
-            var events = spellings.Reverse().SelectMany(FromRow).OrderBy(v => v.At).ThenBy(v => v.ReportedAt).ToList();
+            var events = spellings.Reverse()
+                .SelectMany(r => FromRow(r, ExistingCards(db, r.SummaryText, r.TerminalTail, r.DiffSummary).ToHashSet())).OrderBy(v => v.At).ThenBy(v => v.ReportedAt).ToList();
             var ids = events.SelectMany(v => new[] { v.TaskId, v.HeaderTaskId, v.TextTaskId }).OfType<int>().Distinct().ToArray();
             var owners = db.Tasks.AsNoTracking().Where(t => ids.Contains(t.Id)).Select(t => new { t.Id, t.Feature.ProjectId })
                 .ToDictionary(t => t.Id, t => t.ProjectId);
@@ -529,9 +538,9 @@ internal sealed class FleetSlotLedger
     /// <summary>The card of a heartbeat, when it exists. Its status text counts when no existing card id was sent.</summary>
     internal static async Task<int?> CardOfAsync(AppDbContext db, int? cardId, string? engineStatus, CancellationToken ct)
     {
-        foreach (var card in new[] { cardId, FleetBoardComposer.ParseCardNumber(engineStatus) })
-            if (card is int id && await db.Tasks.AnyAsync(t => t.Id == id, ct)) return id;
-        return null;
+        if (cardId is int id && await db.Tasks.AnyAsync(t => t.Id == id, ct)) return id;
+        var existing = await ExistingCards(db, engineStatus).ToHashSetAsync(ct);
+        return FleetBoardComposer.LastCard(engineStatus, existing.Contains);
     }
 }
 

@@ -172,7 +172,7 @@ public sealed class FleetOverviewAndBadgeTests
         await store.HeartbeatAsync(new("pc:Birch", "Birch",
             [new("claude", "2.1", "ok", true), new("codex", Status: "missing", Available: false)]));
         var reported = await RenderRegistryAsync(factory, 10);
-        Assert.DoesNotContain("CLIs: awaiting heartbeat", reported);
+        Assert.DoesNotContain("data-testid=\"fleet-cli-awaiting-pc:Birch\"", reported);
         Assert.Contains("data-testid=\"fleet-cli-pc:Birch-claude\"", reported);
         Assert.Contains("data-testid=\"fleet-cli-pc:Birch-codex\"", reported);
         Assert.Contains("data-testid=\"fleet-cli-pc:Birch-agy\"", reported);

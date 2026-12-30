@@ -1,3 +1,4 @@
+using System.Text.Json;
 using KanbanFlow.Data;
 using KanbanFlow.Models;
 using Microsoft.EntityFrameworkCore;
@@ -141,20 +142,27 @@ public sealed class FleetLeaseStore(
         if (existing == null) return;
         if (!SameHolder(existing, machineId, laneId))
             throw new FleetLeaseConflictException(ToView(existing, projectId));
-        if (!write.Rollback && !write.Transfer && !write.Advance && Pipeline != null)
-            await Pipeline.EnsureReleaseAllowedAsync(taskId, ct);
+        // A release without a finished packet requeues the same stage below, so EnsureReleaseAllowedAsync only decides
+        // there, through HasCompletedPacketAsync, whether the stage advances. It never refuses the release.
         Archive(db, existing, clock.GetUtcNow().UtcDateTime, write.Rollback ? RolledBack : write.Transfer ? "transferred" : "released");
         db.FleetTaskLeases.Remove(existing);
         await db.SaveChangesWithAuditAsync($"{machineId}/{laneId}", ct);
         if (!write.Transfer)
             await ClearOutgoingClaimAsync(db, taskId, machineId, laneId, ct);
-        if (Queue != null)
+        if (write.Rollback)
         {
             // Compensation after a failed claim is not a successful completion. Keep the
-            // owner-queued card queued at its original position.
-            if (write.Rollback)
+            // owner-queued card queued at its original position, and put the board
+            // status back even when the card was never queued.
+            if (Queue != null)
                 await Queue.OnClaimRolledBackAsync(taskId, ct);
-            else if (write.Transfer)
+            await RestoreRolledBackCardAsync(taskId, machineId, laneId, ct);
+            return;
+        }
+
+        if (Queue != null)
+        {
+            if (write.Transfer)
             {
                 // The owner is moving this card to another lane. Keep the queue item
                 // dispatched; the replacement assign updates the lane and lease.
@@ -163,10 +171,22 @@ public sealed class FleetLeaseStore(
             {
                 await Queue.OnCardFinishedAsync(taskId, ct);
             }
+            else if (write.FailedRelease)
+            {
+                // A build that already posted a packet and moved to Review stays put.
+                // Requeue would treat Review as a finished build and drop the item.
+                if (!await Queue.ShouldLeaveReviewedItemAsync(taskId, ct))
+                    await Queue.OnLeaseReleasedAsync(taskId, ct);
+            }
             else
             {
                 if (Pipeline != null && await Pipeline.IsPipelineCardAsync(taskId, ct))
-                    await Pipeline.OnReleasedAsync(taskId, ct);
+                {
+                    if (await Pipeline.HasCompletedPacketAsync(taskId, ct))
+                        await Pipeline.OnReleasedAsync(taskId, ct);
+                    else
+                        await Queue.OnLeaseReleasedAsync(taskId, ct);
+                }
                 else
                 {
                     var task = await db.Tasks.AsNoTracking().FirstOrDefaultAsync(t => t.Id == taskId, ct);
@@ -176,6 +196,96 @@ public sealed class FleetLeaseStore(
                         await Queue.OnLeaseReleasedAsync(taskId, ct);
                 }
             }
+        }
+    }
+
+    private async Task RestoreRolledBackCardAsync(int taskId, string machineId, string laneId, CancellationToken ct)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var now = clock.GetUtcNow().UtcDateTime;
+        if (await db.FleetTaskLeases.AnyAsync(l => l.TaskId == taskId && l.ExpiresAt > now, ct))
+            return;
+
+        var task = await db.Tasks.FirstOrDefaultAsync(t => t.Id == taskId, ct);
+        if (task is null) return;
+
+        var changed = false;
+        if (task.Status == WorkStatus.InProgress)
+        {
+            var restore = await PreviousStatusForRollbackAsync(db, taskId, ct);
+            if (restore is not (WorkStatus.Done or WorkStatus.Review) && restore != task.Status)
+            {
+                task.Status = restore;
+                changed = true;
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(task.ClaimedBy))
+        {
+            task.ClaimedBy = null;
+            task.ClaimedAt = null;
+            changed = true;
+        }
+
+        if (!changed) return;
+        task.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesWithAuditAsync($"{machineId}/{laneId}", ct);
+    }
+
+    private async Task<WorkStatus> PreviousStatusForRollbackAsync(AppDbContext db, int taskId, CancellationToken ct)
+    {
+        var queued = await db.FleetWorkQueueItems.AsNoTracking()
+            .Where(i => i.TaskId == taskId && i.PreviousStatus != null)
+            .OrderByDescending(i => i.UpdatedAt).ThenByDescending(i => i.Id)
+            .Select(i => i.PreviousStatus)
+            .FirstOrDefaultAsync(ct);
+        if (queued is int previous
+            && Enum.IsDefined(typeof(WorkStatus), previous)
+            && (WorkStatus)previous is not (WorkStatus.Done or WorkStatus.Review or WorkStatus.InProgress))
+            return (WorkStatus)previous;
+
+        var acquiredAt = await db.FleetTaskLeaseHistories.AsNoTracking()
+            .Where(h => h.TaskId == taskId)
+            .OrderByDescending(h => h.EndedAt).ThenByDescending(h => h.Id)
+            .Select(h => (DateTime?)h.AcquiredAt)
+            .FirstOrDefaultAsync(ct);
+        var change = await db.ActivityEvents.AsNoTracking()
+            .Where(e => e.EntityType == "Task" && e.EntityId == taskId && e.EventType == "TaskStatusChanged")
+            .OrderByDescending(e => e.Id)
+            .Select(e => new { e.CreatedAt, e.BeforeJson, e.AfterJson })
+            .FirstOrDefaultAsync(ct);
+        if (change != null
+            && acquiredAt is DateTime acquired
+            && change.CreatedAt >= acquired.AddSeconds(-2)
+            && TryReadStatus(change.AfterJson, out var after)
+            && after == WorkStatus.InProgress
+            && TryReadStatus(change.BeforeJson, out var before)
+            && before is WorkStatus.Backlog or WorkStatus.Todo)
+            return before;
+
+        // The claim started work from Todo, or no earlier board status was recorded.
+        return change != null
+            && acquiredAt is DateTime started
+            && change.CreatedAt >= started.AddSeconds(-2)
+            ? WorkStatus.Todo
+            : WorkStatus.InProgress;
+    }
+
+    private static bool TryReadStatus(string? json, out WorkStatus status)
+    {
+        status = default;
+        if (string.IsNullOrWhiteSpace(json)) return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (!doc.RootElement.TryGetProperty("Status", out var value)
+                && !doc.RootElement.TryGetProperty("status", out value))
+                return false;
+            return Enum.TryParse(value.GetString(), ignoreCase: true, out status);
+        }
+        catch (JsonException)
+        {
+            return false;
         }
     }
 

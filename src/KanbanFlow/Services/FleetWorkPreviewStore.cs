@@ -152,7 +152,8 @@ public sealed class FleetWorkPreviewStore(
                 // A caller that sends taskId, even as null, says which card the lane has from this capture on.
                 TaskIdSent = taskId is not null || write.TaskIdProvided, TaskId = taskId
             };
-            FleetSlotLedger.State(sample, summary, terminal, diff);
+            FleetSlotLedger.State(sample, summary, terminal, diff,
+                await FleetSlotLedger.ExistingCards(db, summary, terminal, diff).ToHashSetAsync(ct));
             // A delayed sample does not change the newer output, but what it says about the slot still counts from its own time.
             var ledger = await FleetSlotLedger.LoadAsync(db, machineId, sample, now, ct);
             var row = ledger.RowOf(laneId);
@@ -230,7 +231,8 @@ public sealed class FleetWorkPreviewStore(
     }
 
     private static IEnumerable<int> CardsOf(FleetWorkPreviewView preview) =>
-        new[] { preview.TaskId, preview.HolderId, FleetLaneReportSet.Parse(preview)?.TaskId, FleetBoardComposer.CardInText(preview) }.OfType<int>();
+        new[] { preview.TaskId, preview.HolderId, FleetLaneReportSet.Parse(preview)?.TaskId }.OfType<int>()
+            .Concat(new[] { preview.TerminalTail, preview.SummaryText, preview.DiffSummary }.SelectMany(FleetBoardComposer.CardNumbers));
 
     /// <summary>A board input with everything needed to tell which project each lane works for. Links and memory are left empty.</summary>
     public async Task<FleetBoardInput> BoardInputAsync(

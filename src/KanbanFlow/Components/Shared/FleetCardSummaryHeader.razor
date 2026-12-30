@@ -1,15 +1,23 @@
 @inject FleetCardEventStore Events
 
-@if (board is not null && (!string.IsNullOrWhiteSpace(board.Stage) || board.ChecklistCount > 0 || board.Events.Count > 0))
+@if (board is not null)
 {
+    var empty = string.IsNullOrWhiteSpace(board.Stage) && board.ChecklistCount == 0 && board.Events.Count == 0;
     <section class="fleet-card-summary border rounded p-2 mb-2" data-testid="fleet-card-summary">
         <div class="small">
-            <strong data-testid="fleet-card-summary-stage">@(string.IsNullOrWhiteSpace(board.Stage) ? "Fleet" : board.Stage)</strong>
-            @if (!string.IsNullOrWhiteSpace(board.Status))
+            @if (empty)
             {
-                <span data-testid="fleet-card-summary-status"> · @board.Status</span>
+                <span data-testid="fleet-card-summary-completed">No bot updates yet · 0 of 0 done</span>
             }
-            <span data-testid="fleet-card-summary-completed"> · Completed: @board.CompletedCount of @board.ChecklistCount</span>
+            else
+            {
+                <strong data-testid="fleet-card-summary-stage">@(string.IsNullOrWhiteSpace(board.Stage) ? "Fleet" : board.Stage)</strong>
+                @if (!string.IsNullOrWhiteSpace(board.Status))
+                {
+                    <span data-testid="fleet-card-summary-status"> · @board.Status</span>
+                }
+                <span data-testid="fleet-card-summary-completed"> · Completed: @board.CompletedCount of @board.ChecklistCount</span>
+            }
         </div>
         @if (!string.IsNullOrWhiteSpace(board.LastStatus))
         {
