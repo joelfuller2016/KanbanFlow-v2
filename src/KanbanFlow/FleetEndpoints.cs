@@ -425,6 +425,7 @@ public static class FleetEndpoints
         if (!form.TryGetValue("taskId", out var values) || (values.Count == 1 && string.IsNullOrEmpty(values[0])))
             return null;
         if (values.Count == 1
+            && !values[0].Any(char.IsControl)
             && int.TryParse(values[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) && parsed > 0)
             return parsed;
         throw new ValidationException(FleetWorkPreviewStore.InvalidTaskIdMessage);

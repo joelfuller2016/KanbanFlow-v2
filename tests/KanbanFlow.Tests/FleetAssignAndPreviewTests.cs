@@ -622,6 +622,7 @@ public sealed class FleetAssignAndPreviewTests
     [InlineData("0")]
     [InlineData("-1")]
     [InlineData(" ")]
+    [InlineData("2\0")]
     public async Task WorkPreviewRejectsAMalformedMultipartTaskIdAndKeepsTheStoredPreview(string taskId)
     {
         using var factory = new SqliteFileTestFactory();
