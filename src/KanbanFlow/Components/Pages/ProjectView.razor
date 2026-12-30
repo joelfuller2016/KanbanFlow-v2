@@ -1024,7 +1024,7 @@ else
                     role="menu"
                     @onclick:stopPropagation="true">
                     <li>
-                        @if (FleetStatusFor(menuTaskId) is { Kind: "queued" })
+                        @if (fleetQueueByTask.TryGetValue(menuTaskId, out var menuQueue) && string.Equals(menuQueue.Status, FleetWorkQueueStatuses.Queued, StringComparison.OrdinalIgnoreCase))
                         {
                             <button type="button" class="dropdown-item"
                                     data-testid="board-card-@menuTaskId-remove-queue"

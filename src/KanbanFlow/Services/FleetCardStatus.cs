@@ -26,6 +26,9 @@ public static class FleetCardStatusComposer
         var stage = string.IsNullOrWhiteSpace(queue?.Stage) ? FleetWorkQueueStages.Build : queue!.Stage;
         var lane = lease?.LaneId ?? queue?.DispatchedLaneId ?? heartbeatLane;
 
+        if (task.Status == WorkStatus.Done)
+            return new(task.Id, "Done", "done", queue?.Position, lane, true);
+
         if (queued && string.Equals(stage, FleetWorkQueueStages.Build, StringComparison.OrdinalIgnoreCase))
             return new(task.Id, $"Queued #{queue!.Position}", "queued", queue.Position, null, false);
 

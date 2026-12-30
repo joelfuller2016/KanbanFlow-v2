@@ -488,6 +488,34 @@ public sealed class GitHubReadCache(
     public Task<GitHubPullStatus> GetPullAsync(string owner, string repo, int number, CancellationToken ct) =>
         GetPullAsync(owner, repo, number, new RefreshBudget(Math.Max(1, options.GitHubMaxRequestsPerRefresh)), ct);
 
+    /// <summary>Returns a still-fresh cached pull status. Never contacts GitHub.</summary>
+    public bool TryGetFreshPull(string owner, string repo, int number, out GitHubPullStatus? status)
+    {
+        status = null;
+        var key = Normalize(owner, repo) + "#" + number;
+        if (!pullCache.TryGetValue(key, out var hit) || hit.ExpiresAt <= clock.GetUtcNow())
+            return false;
+        status = hit.Status;
+        return true;
+    }
+
+    /// <summary>Refreshes one pull in the background. Failures stay in the cache path.</summary>
+    public void RefreshPullInBackground(string owner, string repo, int number)
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await GetPullAsync(owner, repo, number, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogDebug("Background GitHub pull refresh for {Owner}/{Repo}#{Number} did not finish: {Error}",
+                    owner, repo, number, PublicError(ex));
+            }
+        });
+    }
+
     public async Task<IReadOnlyDictionary<int, GitHubPullStatus>> GetPullStatusesAsync(
         string owner, string repo, IEnumerable<int> numbers, CancellationToken ct)
     {

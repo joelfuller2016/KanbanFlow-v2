@@ -302,11 +302,14 @@
                                     {
                                         <FleetHandoffPacketView TaskId="packetTaskId" Compact="true" />
                                     }
-                                    @if (tile.Column == FleetBoardColumn.Queued && tile.TaskId is int queuedId && !leaving.Contains(tile.Key))
+                                    @if (tile.QueueQueued && tile.TaskId is int queuedId && !leaving.Contains(tile.Key))
                                     {
                                         <div class="quick queue-actions">
-                                            <button type="button" data-testid="fleet-queue-up-@queuedId" @onclick="() => MoveQueued(queuedId, -1)" @onclick:stopPropagation="true">Up</button>
-                                            <button type="button" data-testid="fleet-queue-down-@queuedId" @onclick="() => MoveQueued(queuedId, 1)" @onclick:stopPropagation="true">Down</button>
+                                            @if (tile.Column == FleetBoardColumn.Queued)
+                                            {
+                                                <button type="button" data-testid="fleet-queue-up-@queuedId" @onclick="() => MoveQueued(queuedId, -1)" @onclick:stopPropagation="true">Up</button>
+                                                <button type="button" data-testid="fleet-queue-down-@queuedId" @onclick="() => MoveQueued(queuedId, 1)" @onclick:stopPropagation="true">Down</button>
+                                            }
                                             <button type="button" data-testid="fleet-queue-remove-@queuedId" @onclick="() => RemoveQueued(queuedId)" @onclick:stopPropagation="true">Remove</button>
                                         </div>
                                     }

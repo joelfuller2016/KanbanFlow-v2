@@ -102,6 +102,42 @@ public sealed class FleetDashboardTests
     }
 
     [Fact]
+    public async Task QueuedReviewQaAndDeployTilesKeepRemove()
+    {
+        using var factory = new SqliteFileTestFactory();
+        await using (var db = factory.CreateDbContext())
+        {
+            FleetWorkQueueSchema.EnsureSchema(db);
+            var projectRow = new Project { Id = 10, Name = "BrewTopia", ReadinessPolicy = ReadinessPolicy.Off };
+            var feature = new Feature { Id = 1, ProjectId = 10, Name = "Ops" };
+            db.AddRange(projectRow, feature);
+            db.Tasks.AddRange(
+                new TaskItem { Id = 21, Name = "Waiting review", Status = WorkStatus.Review, FeatureId = 1 },
+                new TaskItem { Id = 22, Name = "Waiting QA", Status = WorkStatus.Review, FeatureId = 1 },
+                new TaskItem { Id = 23, Name = "Waiting deploy", Status = WorkStatus.Review, FeatureId = 1 });
+            db.FleetWorkQueueItems.AddRange(
+                new FleetWorkQueueItem { ProjectId = 10, TaskId = 21, Position = 1, QueuedBy = "owner", Status = FleetWorkQueueStatuses.Queued, Stage = FleetWorkQueueStages.Review, Role = FleetWorkQueueRoles.Reviewer },
+                new FleetWorkQueueItem { ProjectId = 10, TaskId = 22, Position = 2, QueuedBy = "owner", Status = FleetWorkQueueStatuses.Queued, Stage = FleetWorkQueueStages.Qa, Role = FleetWorkQueueRoles.Qa },
+                new FleetWorkQueueItem { ProjectId = 10, TaskId = 23, Position = 3, QueuedBy = "owner", Status = FleetWorkQueueStatuses.Queued, Stage = FleetWorkQueueStages.Deploy, Role = FleetWorkQueueRoles.Deployer });
+            await db.SaveChangesAsync();
+        }
+
+        var project = new Project { Id = 10, Name = "BrewTopia", Features = [new() { Id = 1, ProjectId = 10, Name = "Ops" }] };
+        var cards = new[]
+        {
+            new TaskItem { Id = 21, Name = "Waiting review", Status = WorkStatus.Review, FeatureId = 1 },
+            new TaskItem { Id = 22, Name = "Waiting QA", Status = WorkStatus.Review, FeatureId = 1 },
+            new TaskItem { Id = 23, Name = "Waiting deploy", Status = WorkStatus.Review, FeatureId = 1 }
+        };
+        var html = await RenderAsync<FleetDashboard>(project, cards, TeamSnapshot.Empty(10), layout: null, factory);
+        var doc = new HtmlParser().ParseDocument(html);
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-queue-remove-21']"));
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-queue-remove-22']"));
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-queue-remove-23']"));
+        Assert.Null(doc.QuerySelector("[data-testid='fleet-queue-up-21']"));
+    }
+
+    [Fact]
     public async Task StatusChipFocusExpandsAColumnPastTheFirstTwelveTiles()
     {
         using var factory = new SqliteFileTestFactory();

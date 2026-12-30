@@ -62,6 +62,14 @@ public sealed class FleetCardStatusTests
             null, null);
         Assert.Equal("Done", done?.Label);
 
+        var staleHeartbeat = FleetCardStatusComposer.Map(
+            Task(10, WorkStatus.Done),
+            Queue(10, 1, "dispatched", "build") with { DispatchedLaneId = "De-codex-1" },
+            Lease(10, "De-codex-1"),
+            "De-codex-1");
+        Assert.Equal("Done", staleHeartbeat?.Label);
+        Assert.Equal("done", staleHeartbeat?.Kind);
+
         Assert.Null(FleetCardStatusComposer.Map(Task(7, WorkStatus.Todo), null, null, null));
     }
 

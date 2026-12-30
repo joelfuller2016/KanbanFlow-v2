@@ -606,16 +606,26 @@ public sealed class FleetWorkQueueStore(
             .Where(i => i.ProjectId == projectId && i.Status == FleetWorkQueueStatuses.Queued)
             .ToListAsync(ct);
         var byTask = queued.ToDictionary(i => i.TaskId);
+        var ordered = queued.OrderBy(i => i.Position).ThenBy(i => i.Id).ToList();
+        var supplied = new List<FleetWorkQueueItem>();
         var seen = new HashSet<int>();
-        var position = 1;
-        var now = clock.GetUtcNow().UtcDateTime;
         foreach (var taskId in taskIds)
         {
             if (!byTask.TryGetValue(taskId, out var item) || !seen.Add(taskId)) continue;
-            item.Position = position++;
-            item.UpdatedAt = now;
+            supplied.Add(item);
         }
-        foreach (var item in queued.Where(i => !seen.Contains(i.TaskId)).OrderBy(i => i.Position).ThenBy(i => i.Id))
+        // A build-only reorder names a subset. Put that permutation back into the
+        // slots those cards already occupy so review, QA, and deploy items keep their place.
+        var slots = ordered
+            .Select((item, index) => (item, index))
+            .Where(pair => seen.Contains(pair.item.TaskId))
+            .Select(pair => pair.index)
+            .ToList();
+        for (var i = 0; i < slots.Count && i < supplied.Count; i++)
+            ordered[slots[i]] = supplied[i];
+        var now = clock.GetUtcNow().UtcDateTime;
+        var position = 1;
+        foreach (var item in ordered)
         {
             item.Position = position++;
             item.UpdatedAt = now;
@@ -1124,21 +1134,21 @@ public sealed class FleetWorkQueueStore(
                     open = true;
                     break;
                 }
-                try
+                if (cache.TryGetFreshPull(owner, repo, number, out var pull) && pull is not null)
                 {
-                    var pull = await cache.GetPullAsync(owner, repo, number, ct).ConfigureAwait(false);
                     if (pull.State is "open" or "draft")
                     {
                         open = true;
                         break;
                     }
+                    continue;
                 }
-                catch (Exception)
-                {
-                    estimate = true;
-                    open = true;
-                    break;
-                }
+                // Cold or expired cache: count the leased PR so the cap stays conservative,
+                // and refresh GitHub after this read returns.
+                estimate = true;
+                open = true;
+                cache.RefreshPullInBackground(owner, repo, number);
+                break;
             }
             if (sawPull && open)
                 counted.Add(taskId);

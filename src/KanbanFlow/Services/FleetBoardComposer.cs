@@ -56,7 +56,8 @@ public sealed record FleetBoardTile(
     bool NeedsYou = false,
     string? NeedsYouReason = null,
     int? QueuePosition = null,
-    string? QueueStage = null);
+    string? QueueStage = null,
+    bool QueueQueued = false);
 
 public sealed record FleetBoardColumnView(
     FleetBoardColumn Column,
@@ -455,7 +456,8 @@ public static class FleetBoardComposer
             NeedsYou: attention.NeedsYou,
             NeedsYouReason: attention.Reason,
             QueuePosition: queue?.Position,
-            QueueStage: queue?.Stage);
+            QueueStage: queue?.Stage,
+            QueueQueued: string.Equals(queue?.Status, FleetWorkQueueStatuses.Queued, StringComparison.OrdinalIgnoreCase));
     }
 
     private static IReadOnlyList<FleetBoardColumnView> BuildColumns(IReadOnlyList<FleetBoardTile> tiles)
