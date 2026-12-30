@@ -193,7 +193,7 @@ public sealed class FleetWorkPreviewStore(
         var parsed = ParseKey(key);
         await using var db = await factory.CreateDbContextAsync(ct);
         var row = await FindAsync(db, parsed, ct);
-        return row is null ? null : ToView(row);
+        return row is null ? null : (await ToViewsAsync(db, [row], ct))[0];
     }
 
     public async Task<(FleetWorkPreviewView View, byte[] Bytes, string ContentType)?> GetImageAsync(
@@ -207,14 +207,30 @@ public sealed class FleetWorkPreviewStore(
         // Only the latest output is stored, so an older address has nothing left to show.
         if (!string.IsNullOrEmpty(revision) && RevisionOf(row) != revision)
             return null;
-        return (ToView(row), bytes, row.ContentType ?? "image/png");
+        return ((await ToViewsAsync(db, [row], ct))[0], bytes, row.ContentType ?? "image/png");
     }
 
     public async Task<IReadOnlyList<FleetWorkPreviewView>> ListAsync(CancellationToken ct = default)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
-        var rows = await db.FleetWorkPreviews.AsNoTracking().ToListAsync(ct);
-        return rows.Select(ToView).ToArray();
+        return await ToViewsAsync(db, await db.FleetWorkPreviews.AsNoTracking().ToListAsync(ct), ct);
+    }
+
+    /// <summary>
+    /// The rows as readers see them. Only <see cref="FleetWorkPreview.TaskId"/> has a foreign key, so the cards that other
+    /// evidence gave the slot are checked here. One that is gone leaves the lane's card unknown.
+    /// </summary>
+    private static async Task<IReadOnlyList<FleetWorkPreviewView>> ToViewsAsync(
+        AppDbContext db, IReadOnlyList<FleetWorkPreview> rows, CancellationToken ct)
+    {
+        var ids = rows.SelectMany(r => new[] { r.HolderTaskId, r.StatedTaskId }).OfType<int>().Distinct().ToArray();
+        var known = ids.Length == 0 ? [] : (await db.Tasks.AsNoTracking().Where(t => ids.Contains(t.Id)).Select(t => t.Id).ToListAsync(ct)).ToHashSet();
+        return rows.Select(row =>
+        {
+            var view = ToView(row);
+            if (view.HolderId is int holder && !known.Contains(holder)) view = view with { HolderId = null, HolderAt = null, CardSince = null };
+            return view.StatedTaskId is int stated && !known.Contains(stated) ? view with { StatedTaskId = null, StatedAt = null } : view;
+        }).ToArray();
     }
 
     /// <summary>The project of every card named by these previews or ids. Cards that no longer exist are left out.</summary>
@@ -230,7 +246,7 @@ public sealed class FleetWorkPreviewStore(
     }
 
     private static IEnumerable<int> CardsOf(FleetWorkPreviewView preview) =>
-        new[] { preview.TaskId, preview.HolderId, FleetLaneReportSet.Parse(preview)?.TaskId, FleetBoardComposer.CardInText(preview) }.OfType<int>();
+        new[] { preview.TaskId, preview.HolderId, preview.StatedTaskId, FleetLaneReportSet.Parse(preview)?.TaskId, FleetBoardComposer.CardInText(preview) }.OfType<int>();
 
     /// <summary>A board input with everything needed to tell which project each lane works for. Links and memory are left empty.</summary>
     public async Task<FleetBoardInput> BoardInputAsync(
@@ -271,30 +287,55 @@ public sealed class FleetWorkPreviewStore(
 
     internal static async Task<IReadOnlyList<FleetSlotAssignment>> SlotAssignmentsAsync(AppDbContext db, DateTime now, CancellationToken ct)
     {
-        var rows = await db.Tasks.AsNoTracking()
-            .Where(t => t.Status != WorkStatus.Done
-                && (t.Assignee != null && t.Assignee.Contains(" · ") || t.ClaimedBy != null && t.ClaimedBy.Contains(" · ")))
-            .Select(t => new { t.Id, t.Status, t.Assignee, t.ClaimedBy, t.ClaimedAt, t.CreatedAt, t.UpdatedAt, t.Feature.ProjectId })
-            .ToListAsync(ct);
-        var found = rows.Select(t => FleetSlotAssignment.From(new TaskItem
+        var found = Assigned(await ClaimQuery(db).ToListAsync(ct), now);
+        if (found.All(a => FleetSlotId.IsTyped(a.MachineName))) return found;
+        var ids = found.Select(a => a.TaskId).ToArray();
+        return WithMachine(found, await TypedClaimQuery(db, ids).ToListAsync(ct), await TypedLeaseQuery(db, ids, now).ToListAsync(ct));
+    }
+
+    /// <summary>The same for the startup patcher, which does not run asynchronously.</summary>
+    internal static IReadOnlyList<FleetSlotAssignment> SlotAssignments(AppDbContext db, DateTime now)
+    {
+        var found = Assigned([.. ClaimQuery(db)], now);
+        var ids = found.Select(a => a.TaskId).ToArray();
+        return WithMachine(found, [.. TypedClaimQuery(db, ids)], [.. TypedLeaseQuery(db, ids, now)]);
+    }
+
+    private sealed record ClaimRow(
+        int Id, WorkStatus Status, string? Assignee, string? ClaimedBy, DateTime? ClaimedAt, DateTime CreatedAt, DateTime UpdatedAt, int ProjectId);
+
+    /// <summary>A claim or lease that says which machine it means.</summary>
+    private sealed record TypedSlot(int TaskId, string MachineId, string LaneId, DateTime At);
+
+    private static IQueryable<ClaimRow> ClaimQuery(AppDbContext db) => db.Tasks.AsNoTracking()
+        .Where(t => t.Status != WorkStatus.Done
+            && (t.Assignee != null && t.Assignee.Contains(" · ") || t.ClaimedBy != null && t.ClaimedBy.Contains(" · ")))
+        .Select(t => new ClaimRow(t.Id, t.Status, t.Assignee, t.ClaimedBy, t.ClaimedAt, t.CreatedAt, t.UpdatedAt, t.Feature.ProjectId));
+
+    private static IQueryable<TypedSlot> TypedClaimQuery(AppDbContext db, int[] ids) => db.FleetSlotEvents.AsNoTracking()
+        .Where(v => v.Kind == FleetSlotEventKinds.Claim && !v.MachineInferred && v.TaskId != null && ids.Contains(v.TaskId.Value))
+        .Select(v => new TypedSlot(v.TaskId!.Value, v.MachineId, v.LaneId, v.At));
+
+    private static IQueryable<TypedSlot> TypedLeaseQuery(AppDbContext db, int[] ids, DateTime now) => db.FleetTaskLeases.AsNoTracking()
+        .Where(l => ids.Contains(l.TaskId) && l.ExpiresAt > now).Select(l => new TypedSlot(l.TaskId, l.MachineId, l.LaneId, l.AcquiredAt));
+
+    private static FleetSlotAssignment[] Assigned(IEnumerable<ClaimRow> rows, DateTime now) =>
+        rows.Select(t => FleetSlotAssignment.From(new TaskItem
         {
             Id = t.Id, Name = "", Status = t.Status, Assignee = t.Assignee, ClaimedBy = t.ClaimedBy,
             ClaimedAt = t.ClaimedAt, CreatedAt = t.CreatedAt, UpdatedAt = t.UpdatedAt
         }, t.ProjectId, now)).OfType<FleetSlotAssignment>().ToArray();
-        if (found.All(a => FleetSlotId.IsTyped(a.MachineName))) return found;
 
-        // The text of a claim may leave out whether it means a PC or a VM. The claim event or lease of the same card knows.
-        var ids = found.Select(a => a.TaskId).ToArray();
-        var typed = (await db.FleetSlotEvents.AsNoTracking()
-                .Where(v => v.Kind == FleetSlotEventKinds.Claim && !v.MachineInferred && v.TaskId != null && ids.Contains(v.TaskId.Value))
-                .Select(v => new { TaskId = v.TaskId!.Value, v.MachineId, v.LaneId, v.At }).ToListAsync(ct))
-            .Concat(await db.FleetTaskLeases.AsNoTracking().Where(l => ids.Contains(l.TaskId))
-                .Select(l => new { l.TaskId, l.MachineId, l.LaneId, At = l.AcquiredAt }).ToListAsync(ct))
-            .OrderByDescending(v => v.At).ToArray();
-        return found.Select(a => FleetSlotId.IsTyped(a.MachineName) ? a : typed.FirstOrDefault(v => v.TaskId == a.TaskId
+    /// <summary>
+    /// The text of a claim may leave out whether it means a PC or a VM. The event of that same claim knows, and so does a lease
+    /// that holds the card there now. An earlier claim of the card can have meant the other machine.
+    /// </summary>
+    private static IReadOnlyList<FleetSlotAssignment> WithMachine(
+        IReadOnlyList<FleetSlotAssignment> found, IReadOnlyList<TypedSlot> claims, IReadOnlyList<TypedSlot> leases) =>
+        found.Select(a => FleetSlotId.IsTyped(a.MachineName) ? a
+            : claims.Where(v => a.StartKnown && v.At == a.AssignedAt).Concat(leases).FirstOrDefault(v => v.TaskId == a.TaskId
                 && StationLogic.Same(v.LaneId, a.LaneId) && StationLogic.Same(FleetSlotId.Name(v.MachineId), a.MachineName)) is { } known
             ? a with { MachineName = known.MachineId } : a).ToArray();
-    }
 
     public async Task<FleetWorkPreviewView?> FindForLaneAsync(string machineId, string laneId, CancellationToken ct = default)
     {
@@ -302,7 +343,7 @@ public sealed class FleetWorkPreviewStore(
         var row = await db.FleetWorkPreviews.AsNoTracking()
             .FirstOrDefaultAsync(p => EF.Functions.Collate(p.MachineId, "NOCASE") == machineId
                 && EF.Functions.Collate(p.LaneId, "NOCASE") == laneId, ct);
-        return row is null ? null : ToView(row);
+        return row is null ? null : (await ToViewsAsync(db, [row], ct))[0];
     }
 
     public static string MakeKey(string machineId, string laneId) =>
@@ -313,9 +354,10 @@ public sealed class FleetWorkPreviewStore(
     {
         if (parsed.TaskId is int taskId)
         {
-            // A claim that may mean another machine does not make this slot's output the card's.
+            // A claim that may mean another machine does not make this slot's output the card's. Neither has a deleted card any.
             return await db.FleetWorkPreviews.AsNoTracking()
-                .Where(p => p.TaskId == taskId || p.TaskId == null && p.HolderTaskId == taskId && !p.HolderInferred)
+                .Where(p => p.TaskId == taskId || p.TaskId == null && p.HolderTaskId == taskId && !p.HolderInferred
+                    && db.Tasks.Any(t => t.Id == taskId))
                 .OrderByDescending(p => p.CapturedAt)
                 .FirstOrDefaultAsync(ct);
         }

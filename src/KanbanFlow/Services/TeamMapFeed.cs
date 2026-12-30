@@ -11,6 +11,10 @@ public sealed record FleetSlotBeat(string LaneName, int CardId, DateTime At)
 {
     /// <summary>The lane's heartbeats before this one, oldest first. They show that a card came back after other work.</summary>
     public IReadOnlyList<FleetSlotBeat> Earlier { get; init; } = [];
+
+    /// <summary>When the lane said afterwards that it stopped. It still had this card at its time, but it is no worker now.</summary>
+    public DateTime? StoppedAt { get; init; }
+    public bool Stopped => StoppedAt is not null;
 }
 
 public sealed record TeamMachine(string Name, bool? Reachable)
@@ -36,6 +40,10 @@ public sealed record TeamMachine(string Name, bool? Reachable)
     /// <summary>The last heartbeat of each lane on this PC. Its other heartbeat fields hold only the newest of these.</summary>
     [JsonIgnore]
     public IReadOnlyList<FleetSlotBeat> SlotBeats { get; init; } = [];
+
+    /// <summary>True when the PC has gone quiet. <see cref="SlotBeats"/> then only tell what its slots worked on, and show no worker.</summary>
+    [JsonIgnore]
+    public bool SlotBeatsExpired { get; init; }
 
     /// <summary>The slot that the heartbeat fields are about, as settled from all of the PC's lanes. Set only on a board's input.</summary>
     [JsonIgnore]

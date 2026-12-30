@@ -842,6 +842,46 @@ public sealed class FleetDashboardTests
         Assert.Empty(shared.QuerySelectorAll("[data-testid='fleet-current-card-344']"));
     }
 
+    [Theory]
+    [InlineData("slot-archived", -86400, false)]
+    [InlineData("slot-archived", -20, false)]
+    [InlineData("slot-A", -20, true)]
+    public async Task R17_TheRackShowsNoOutputOfAnotherSlot(string slot, int seconds, bool shown)
+    {
+        using var factory = new SqliteFileTestFactory();
+        var render = await TwoProjectPcAsync(factory, Demo(), [37], DemoLease(311, "slot-A", 1), new FleetWorkPreview
+        {
+            MachineId = "pc:Demo", LaneId = slot, TaskId = 311, TaskIdSent = true, Kind = "terminal", CapturedAt = DateTime.UtcNow.AddSeconds(seconds),
+            TaskIdAt = DateTime.UtcNow.AddSeconds(seconds), TerminalTail = "output-marker"
+        });
+        var tile = (await render(37, "rack")).QuerySelectorAll("[data-testid='fleet-work-card-311']").First(e => e.TextContent.Contains("slot-A"));
+        Assert.Equal(shown, tile.TextContent.Contains("output-marker"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task R21_TheRackKeepsTheReservationOfAnOlderLease(bool overtaken)
+    {
+        using var factory = new SqliteFileTestFactory();
+        TaskItem Work(int id) => new() { Id = id, Name = "Work " + id, Status = WorkStatus.InProgress, UpdatedAt = DateTime.UtcNow };
+        await using (var db = factory.CreateDbContext())
+        {
+            db.Add(new Feature { Name = "A", Project = new Project { Id = 37, Name = "First" }, Tasks = [Work(311), Work(322)] });
+            db.Add(DemoLease(311, "codex-1", 4));
+            if (overtaken) db.Add(DemoLease(322, "codex-1", 1));
+            await db.SaveChangesAsync();
+        }
+        var rack = new HtmlParser().ParseDocument(await RenderAsync<FleetDashboard>(new Project { Id = 37, Name = "First" }, [Work(311), Work(322)],
+            TeamSnapshot.Empty(37) with { Machines = [Demo() with { CodexRuns = 1, CurrentCardId = overtaken ? 322 : 311, WorktreeBranch = "codex-1", EngineStatus = "live-marker" }] }, "rack", factory));
+        Assert.Equal("Working 1", TextOf(rack, "fleet-count-working"));
+        var older = Assert.Single(rack.QuerySelectorAll("[data-testid='fleet-work-card-311']"));
+        Assert.NotNull(older.QuerySelector("[data-testid='fleet-reassign-311']"));
+        Assert.Equal(!overtaken, older.TextContent.Contains("live-marker"));
+        Assert.Equal(overtaken, older.TextContent.Contains("Reserved"));
+        Assert.Equal(overtaken ? 1 : 0, rack.QuerySelectorAll("[data-testid='fleet-work-card-322']").Length);
+    }
+
     [Fact]
     public async Task ARackReservationShowsNoneOfTheOutputOfTheNextCardInItsSlot()
     {

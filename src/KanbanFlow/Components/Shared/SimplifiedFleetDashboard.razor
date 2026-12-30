@@ -498,6 +498,19 @@
                     heartbeatAt: report is not null && FleetLaneReportSet.IsFresh(report, scoped.UtcNow) ? report.CapturedAt : machine.SampleAt?.UtcDateTime));
             }
 
+            // A card whose slot a newer lease took still holds its lease, so it can be moved. It does not run.
+            foreach (var lease in scoped.Reservations.Where(l => FleetSlotId.SameMachine(l.MachineId, machine.Key)))
+            {
+                if (Tasks.FirstOrDefault(t => t.Id == lease.TaskId && t.Status is not WorkStatus.Done) is not { } reserved
+                    || cards.Any(c => c.TaskId == reserved.Id)) continue;
+                var card = MakeCard(machine, lease.LaneId, lease.Provider, reserved, lease.AcquiredAt, expiresAt: DateTime.UnixEpoch);
+                cards.Add(card with
+                {
+                    Preview = card.Preview ?? new FleetWorkPreviewView(0, machine.Key, lease.LaneId, reserved.Id, "text",
+                        $"Reserved — {lease.LaneId} runs other work", null, null, null, false, lease.AcquiredAt, "")
+                });
+            }
+
             foreach (var task in Tasks.Where(IsReservedWithoutLease))
             {
                 if (cards.Any(c => c.TaskId == task.Id) || !AssignedToMachine(task, machine))
@@ -551,15 +564,11 @@
     private WorkCard MakeCard(TeamMachine machine, string laneId, string? provider, TaskItem? task, DateTime? started,
         string? fallback = null, DateTime? heartbeatAt = null, DateTime? expiresAt = null)
     {
-        var previews = scoped?.Previews ?? [];
         string Slot(string machineId, string lane) => scoped?.LaneReports.SlotOf(machineId, lane) ?? machineId + "/" + lane;
         var slot = Slot(machine.Key, laneId);
         var bot = board?.LiveStrip.FirstOrDefault(b => StationLogic.Same(Slot(b.MachineId, b.LaneId), slot) && b.TaskId == task?.Id);
-        // A preview of the card from another slot of this machine stands in only while no worker of that slot shows it as its own.
+        // The Fleet board decides which output is this slot's own. Another slot's output for the same card is another run's.
         var preview = (scoped is null ? null : FleetBoardComposer.FindPreview(scoped, machine.Key, laneId, task?.Id))
-            ?? (task != null ? previews.FirstOrDefault(p => p.TaskId == task.Id
-                && FleetSlotId.SameMachine(p.MachineId, machine.Key)
-                && board?.LiveStrip.Any(b => StationLogic.Same(Slot(b.MachineId, b.LaneId), Slot(p.MachineId, p.LaneId))) != true) : null)
             ?? (bot is null ? null : new FleetWorkPreviewView(0, machine.Key, laneId, task?.Id, "text", bot.Preview.FallbackText,
                 null, null, null, false, machine.SampleAt?.UtcDateTime ?? DateTime.UtcNow, ""));
         var status = StatusOf(task, machine, heartbeatAt ?? started, expiresAt);

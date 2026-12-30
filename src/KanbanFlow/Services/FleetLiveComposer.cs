@@ -63,15 +63,7 @@ public sealed class FleetLiveComposer(
             if (!fresh)
             {
                 // Expired heartbeats must not overwrite live inventory or keep a PC counted as busy.
-                if (existing is null)
-                {
-                    machines[key] = new TeamMachine(beat.MachineName, false)
-                    {
-                        FromHeartbeat = true,
-                        ClaudeRuns = 0,
-                        CodexRuns = 0
-                    };
-                }
+                machines[key] = FleetHeartbeatStore.Expired(existing, beat, slotBeats[beat.MachineName]);
                 continue;
             }
 
