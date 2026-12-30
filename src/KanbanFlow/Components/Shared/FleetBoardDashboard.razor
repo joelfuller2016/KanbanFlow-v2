@@ -60,12 +60,48 @@
             <h2>Goal</h2>
             <p class="goal" data-testid="fleet-goal">@(model?.Goal ?? "Loading…")</p>
             <h2>Memory</h2>
-            <ul data-testid="fleet-memory">
-                @foreach (var line in model?.MemoryLines ?? [])
+            @{
+                var notes = model?.MemoryNotes ?? [];
+                var visibleNotes = memoryShowAll
+                    ? notes
+                    : notes.Take(FleetBoardComposer.MemoryPreviewCap).ToArray();
+            }
+            <ul class="memory" data-testid="fleet-memory">
+                @if (notes.Count == 0)
                 {
-                    <li>@line</li>
+                    <li class="empty">No shared memory notes yet.</li>
+                }
+                @foreach (var note in visibleNotes)
+                {
+                    var expanded = expandedMemory.Contains(note.Id);
+                    <li @key="note.Id" data-testid="fleet-memory-note-@note.Id">
+                        <button type="button" class="memory-note"
+                                data-testid="fleet-memory-toggle-@note.Id"
+                                aria-expanded="@(expanded ? "true" : "false")"
+                                @onclick="() => ToggleMemory(note.Id)">
+                            @(expanded && !string.IsNullOrWhiteSpace(note.Title) ? note.Title : note.Summary)
+                        </button>
+                        @if (expanded)
+                        {
+                            <div class="memory-body" data-testid="fleet-memory-body-@note.Id">
+                                @if (!string.IsNullOrWhiteSpace(note.Title))
+                                {
+                                    <strong>@note.Title</strong>
+                                }
+                                <p>@note.Content</p>
+                            </div>
+                        }
+                    </li>
                 }
             </ul>
+            @if (notes.Count > FleetBoardComposer.MemoryPreviewCap)
+            {
+                <button type="button" class="more-count" data-testid="fleet-memory-more"
+                        aria-expanded="@(memoryShowAll ? "true" : "false")"
+                        @onclick="ToggleMemoryShowAll">
+                    @(memoryShowAll ? "Show fewer" : $"Show all ({notes.Count})")
+                </button>
+            }
             <h2>Working here</h2>
             <div data-testid="fleet-working-here">
                 @if (model is null || model.WorkingHere.Count == 0)
@@ -288,6 +324,8 @@
     private Dictionary<int, List<FleetBoardLink>> links = [];
     private readonly Dictionary<string, string> shownImages = [];
     private readonly HashSet<FleetBoardColumn> expandedColumns = [];
+    private readonly HashSet<int> expandedMemory = [];
+    private bool memoryShowAll;
     private readonly HashSet<string> leaving = [];
     private readonly Dictionary<string, FleetBoardTile> leavingTiles = [];
     private Dictionary<string, FleetBoardTile> previousTiles = [];
@@ -502,6 +540,14 @@
     }
 
     private void ExpandColumn(FleetBoardColumn column) => expandedColumns.Add(column);
+
+    private void ToggleMemory(int noteId)
+    {
+        if (!expandedMemory.Add(noteId))
+            expandedMemory.Remove(noteId);
+    }
+
+    private void ToggleMemoryShowAll() => memoryShowAll = !memoryShowAll;
 
     private IEnumerable<FleetBoardTile> VisibleTiles() =>
         VisibleColumns().SelectMany(c => c.Tiles);

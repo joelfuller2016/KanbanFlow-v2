@@ -92,10 +92,16 @@ public sealed record FleetBoardSidebarRow(
     DateTime? StartedAt,
     bool Quiet);
 
+public sealed record FleetBoardMemoryNote(
+    int Id,
+    string Title,
+    string Content,
+    string Summary);
+
 public sealed record FleetBoardModel(
     string Title,
     string Goal,
-    IReadOnlyList<string> MemoryLines,
+    IReadOnlyList<FleetBoardMemoryNote> MemoryNotes,
     IReadOnlyList<FleetBoardColumnView> Columns,
     FleetBoardOrg Org,
     IReadOnlyList<FleetBoardSidebarRow> WorkingHere,
@@ -121,6 +127,7 @@ public static class FleetBoardComposer
 {
     public const int ReadyCap = 12;
     public const int DoneCap = 12;
+    public const int MemoryPreviewCap = 4;
     public static readonly TimeSpan QuietAfter = TimeSpan.FromMinutes(3);
     public static readonly TimeSpan DoneWindow = TimeSpan.FromHours(24);
 
@@ -351,7 +358,10 @@ public static class FleetBoardComposer
             var task = input.Tasks.FirstOrDefault(t => t.Id == lease.TaskId);
             var tile = tiles.FirstOrDefault(t => t.TaskId == lease.TaskId);
             var engine = lease.Provider ?? EngineOf(task, lease) ?? "Codex";
-            var key = lease.MachineId + "/" + lease.LaneId;
+            var laneKey = lease.MachineId + "/" + lease.LaneId;
+            var key = laneKey;
+            if (!seen.Add(laneKey))
+                key = laneKey + "/" + lease.TaskId;
             seen.Add(key);
             var preview = FindPreview(input.Previews, lease.MachineId, lease.LaneId, lease.TaskId);
             var online = machine != null && StationLogic.Ready(machine);
@@ -366,18 +376,22 @@ public static class FleetBoardComposer
 
         foreach (var machine in input.Machines.Where(m => !m.IsVm && StationLogic.Ready(m)))
         {
+            var heartbeatLane = MatchHeartbeatLane(machine, tiles, bots);
             foreach (var lane in machine.Lanes)
             {
                 var key = machine.Key + "/" + lane.Name;
                 if (!seen.Add(key)) continue;
-                var preview = FindPreview(input.Previews, machine.Key, lane.Name, machine.CurrentCardId);
-                var running = LaneIsRunning(lane.State);
+                var matched = heartbeatLane != null
+                    && string.Equals(heartbeatLane, lane.Name, StringComparison.OrdinalIgnoreCase);
+                var cardId = matched ? machine.CurrentCardId : null;
+                var preview = FindPreview(input.Previews, machine.Key, lane.Name, cardId);
+                var running = LaneIsRunning(lane.State) || matched;
                 var status = string.IsNullOrWhiteSpace(lane.State) ? (running ? "Working" : "Idle") : lane.State;
                 bots.Add(new(
                     key, machine.Key, machine.Name, lane.Name, "Codex", "codex",
                     status, machine.SampleAt?.UtcDateTime, lane.State == "stale", true, running,
-                    running ? machine.CurrentCardId : null,
-                    PreviewFallback(preview, running ? machine.CurrentCardId : null, lane.Name)));
+                    cardId,
+                    PreviewFallback(preview, cardId, lane.Name)));
             }
 
             var claude = machine.ClaudeRuns ?? 0;
@@ -389,32 +403,40 @@ public static class FleetBoardComposer
                 var lane = $"{engine.ToLowerInvariant()}-{i + 1}";
                 var key = machine.Key + "/" + lane;
                 if (!seen.Add(key)) continue;
-                var preview = FindPreview(input.Previews, machine.Key, lane, machine.CurrentCardId);
+                var matched = heartbeatLane != null
+                    && string.Equals(heartbeatLane, lane, StringComparison.OrdinalIgnoreCase);
+                var cardId = matched ? machine.CurrentCardId : null;
+                var preview = FindPreview(input.Previews, machine.Key, lane, cardId);
                 bots.Add(new(
                     key, machine.Key, machine.Name, lane, engine, EngineColor(engine),
                     $"{engine} running", machine.SampleAt?.UtcDateTime, false, true, true,
-                    machine.CurrentCardId,
-                    PreviewFallback(preview, machine.CurrentCardId, lane)));
+                    cardId,
+                    PreviewFallback(preview, cardId, lane)));
             }
 
-            if (machine.CurrentCardId is int cardId
-                && bots.All(b => b.TaskId != cardId || !StationLogic.Same(b.MachineId, machine.Key)))
+            if (machine.CurrentCardId is int heartbeatCardId
+                && bots.All(b => b.TaskId != heartbeatCardId || !StationLogic.Same(b.MachineId, machine.Key)))
             {
-                var lane = string.IsNullOrWhiteSpace(machine.WorktreeBranch) ? "heartbeat" : machine.WorktreeBranch;
+                var lane = !string.IsNullOrWhiteSpace(heartbeatLane)
+                    ? heartbeatLane!
+                    : (string.IsNullOrWhiteSpace(machine.WorktreeBranch) ? "heartbeat" : machine.WorktreeBranch);
                 var key = machine.Key + "/" + lane;
-                if (seen.Add(key))
+                if (!seen.Add(key))
                 {
-                    var task = input.Tasks.FirstOrDefault(t => t.Id == cardId);
-                    var tile = tiles.FirstOrDefault(t => t.TaskId == cardId);
-                    var preview = FindPreview(input.Previews, machine.Key, lane, cardId);
-                    var fresh = HasFreshHeartbeatSample(machine, input.UtcNow);
-                    bots.Add(new(
-                        key, machine.Key, machine.Name, lane, tile?.Engine ?? "Codex",
-                        EngineColor(tile?.Engine ?? "Codex"),
-                        tile?.StatusLine ?? (task != null ? $"Working on #{task.Id}" : "Working"),
-                        machine.SampleAt?.UtcDateTime, !fresh, true, fresh, cardId,
-                        PreviewFallback(preview, cardId, task?.Name ?? lane)));
+                    lane = "heartbeat";
+                    key = machine.Key + "/heartbeat/" + heartbeatCardId;
+                    seen.Add(key);
                 }
+                var task = input.Tasks.FirstOrDefault(t => t.Id == heartbeatCardId);
+                var tile = tiles.FirstOrDefault(t => t.TaskId == heartbeatCardId);
+                var preview = FindPreview(input.Previews, machine.Key, lane, heartbeatCardId);
+                var fresh = HasFreshHeartbeatSample(machine, input.UtcNow);
+                bots.Add(new(
+                    key, machine.Key, machine.Name, lane, tile?.Engine ?? "Codex",
+                    EngineColor(tile?.Engine ?? "Codex"),
+                    tile?.StatusLine ?? (task != null ? $"Working on #{task.Id}" : "Working"),
+                    machine.SampleAt?.UtcDateTime, !fresh, true, fresh, heartbeatCardId,
+                    PreviewFallback(preview, heartbeatCardId, task?.Name ?? lane)));
             }
         }
 
@@ -623,15 +645,52 @@ public static class FleetBoardComposer
         return string.IsNullOrWhiteSpace(text) ? "No project goal written yet." : text;
     }
 
-    private static IReadOnlyList<string> MemoryOf(IReadOnlyList<FleetMemoryNoteView> memory)
-    {
-        var lines = memory
-            .Select(n => FirstSentence(n.Title) ?? FirstSentence(n.Content))
-            .Where(s => !string.IsNullOrWhiteSpace(s))
-            .Take(4)
-            .Cast<string>()
+    private static IReadOnlyList<FleetBoardMemoryNote> MemoryOf(IReadOnlyList<FleetMemoryNoteView> memory) =>
+        memory
+            .Select(n => new FleetBoardMemoryNote(
+                n.Id,
+                n.Title ?? "",
+                n.Content ?? "",
+                FirstSentence(n.Title) ?? FirstSentence(n.Content) ?? "Memory note"))
             .ToArray();
-        return lines.Length == 0 ? ["No shared memory notes yet."] : lines;
+
+    private static string? MatchHeartbeatLane(
+        TeamMachine machine, IReadOnlyList<FleetBoardTile> tiles, IReadOnlyList<FleetBoardBot> bots)
+    {
+        if (machine.CurrentCardId is not int cardId) return null;
+        if (bots.Any(b => b.TaskId == cardId && StationLogic.Same(b.MachineId, machine.Key)))
+            return null;
+
+        if (!string.IsNullOrWhiteSpace(machine.WorktreeBranch))
+        {
+            var branch = machine.WorktreeBranch;
+            if (machine.Lanes.Any(l => string.Equals(l.Name, branch, StringComparison.OrdinalIgnoreCase)))
+                return machine.Lanes.First(l => string.Equals(l.Name, branch, StringComparison.OrdinalIgnoreCase)).Name;
+            return branch;
+        }
+
+        var tile = tiles.FirstOrDefault(t => t.TaskId == cardId);
+        if (!string.IsNullOrWhiteSpace(tile?.LaneId)
+            && machine.Lanes.Any(l => string.Equals(l.Name, tile!.LaneId, StringComparison.OrdinalIgnoreCase)))
+            return machine.Lanes.First(l => string.Equals(l.Name, tile!.LaneId, StringComparison.OrdinalIgnoreCase)).Name;
+
+        if (!string.IsNullOrWhiteSpace(tile?.Engine))
+        {
+            var engineLanes = machine.Lanes
+                .Where(l => LaneMatchesEngine(l.Name, tile!.Engine!))
+                .ToArray();
+            var engineLane = engineLanes.FirstOrDefault(l => LaneIsRunning(l.State))
+                ?? engineLanes.FirstOrDefault();
+            if (engineLane != null) return engineLane.Name;
+        }
+
+        return null;
+    }
+
+    private static bool LaneMatchesEngine(string laneName, string engine)
+    {
+        if (string.Equals(laneName, engine, StringComparison.OrdinalIgnoreCase)) return true;
+        return laneName.Contains(engine, StringComparison.OrdinalIgnoreCase);
     }
 
     private static string? FirstSentence(string? text)

@@ -415,6 +415,101 @@ public sealed class FleetDashboardTests
     }
 
     [Fact]
+    public async Task TwoLeasesOnTheSameLaneRenderWithoutDuplicateKeyErrors()
+    {
+        using var factory = new SqliteFileTestFactory();
+        await using (var db = factory.CreateDbContext())
+        {
+            var project = new Project { Id = 10, Name = "BrewTopia", ReadinessPolicy = ReadinessPolicy.Off };
+            var feature = new Feature { Id = 1, Name = "Ops", Project = project };
+            var first = new TaskItem { Id = 11, Name = "First lane card", Status = WorkStatus.InProgress, Feature = feature, Assignee = "Dell · Codex · De-codex-1" };
+            var second = new TaskItem { Id = 12, Name = "Second lane card", Status = WorkStatus.InProgress, Feature = feature, Assignee = "Dell · Codex · De-codex-1" };
+            db.AddRange(project, feature, first, second);
+            await db.SaveChangesAsync();
+            var now = DateTime.UtcNow;
+            db.FleetTaskLeases.AddRange(
+                new FleetTaskLease
+                {
+                    TaskId = 11, MachineId = "pc:Dell", LaneId = "De-codex-1", Provider = "Codex",
+                    TtlSeconds = 600, AcquiredAt = now, HeartbeatAt = now, ExpiresAt = now.AddMinutes(8)
+                },
+                new FleetTaskLease
+                {
+                    TaskId = 12, MachineId = "pc:Dell", LaneId = "De-codex-1", Provider = "Codex",
+                    TtlSeconds = 600, AcquiredAt = now, HeartbeatAt = now, ExpiresAt = now.AddMinutes(8)
+                });
+            await db.SaveChangesAsync();
+        }
+
+        var projectView = new Project { Id = 10, Name = "BrewTopia", Features = [new() { Id = 1, ProjectId = 10, Name = "Ops" }] };
+        var snapshot = TeamSnapshot.Empty(10) with
+        {
+            Machines =
+            [
+                new("Dell", true)
+                {
+                    SampleAt = DateTimeOffset.UtcNow, FromHeartbeat = true, Reachable = true,
+                    ClaudeRuns = 0, CodexRuns = 1
+                }
+            ]
+        };
+        var cards = new[]
+        {
+            new TaskItem { Id = 11, Name = "First lane card", Status = WorkStatus.InProgress, FeatureId = 1, Assignee = "Dell · Codex · De-codex-1" },
+            new TaskItem { Id = 12, Name = "Second lane card", Status = WorkStatus.InProgress, FeatureId = 1, Assignee = "Dell · Codex · De-codex-1" }
+        };
+        var html = await RenderAsync<FleetDashboard>(projectView, cards, snapshot, layout: null, factory);
+        var doc = new HtmlParser().ParseDocument(html);
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-dashboard'][data-layout='board']"));
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-sidebar-bot-pc:Dell/De-codex-1']"));
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-sidebar-bot-pc:Dell/De-codex-1/12']"));
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-live-pc:Dell/De-codex-1']"));
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-live-pc:Dell/De-codex-1/12']"));
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-tile-11']"));
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-tile-12']"));
+    }
+
+    [Fact]
+    public async Task SidebarMemoryKeepsFullNotesAndOffersShowAll()
+    {
+        using var factory = new SqliteFileTestFactory();
+        await using (var db = factory.CreateDbContext())
+        {
+            var project = new Project { Id = 10, Name = "BrewTopia", ReadinessPolicy = ReadinessPolicy.Off };
+            db.Add(project);
+            await db.SaveChangesAsync();
+            var now = DateTime.UtcNow;
+            for (var i = 1; i <= 5; i++)
+            {
+                db.FleetProjectMemoryNotes.Add(new FleetProjectMemoryNote
+                {
+                    ProjectId = 10,
+                    Title = $"Note {i} title. Extra title sentence.",
+                    Content = $"Full body {i}. Second sentence stays available.",
+                    Author = "Joel",
+                    CreatedAt = now.AddMinutes(i),
+                    UpdatedAt = now.AddMinutes(i)
+                });
+            }
+            await db.SaveChangesAsync();
+        }
+
+        var projectView = new Project { Id = 10, Name = "BrewTopia", Features = [new() { Id = 1, ProjectId = 10, Name = "Ops" }] };
+        var html = await RenderAsync<FleetDashboard>(projectView, [], TeamSnapshot.Empty(10), layout: null, factory);
+        var doc = new HtmlParser().ParseDocument(html);
+        var memory = doc.QuerySelector("[data-testid='fleet-memory']");
+        Assert.NotNull(memory);
+        Assert.Equal(4, memory!.QuerySelectorAll("[data-testid^='fleet-memory-note-']").Length);
+        Assert.Contains("Note 5 title.", memory.TextContent);
+        Assert.DoesNotContain("Note 1 title.", memory.TextContent);
+        Assert.DoesNotContain("Second sentence stays available.", memory.TextContent);
+        var more = doc.QuerySelector("[data-testid='fleet-memory-more']");
+        Assert.NotNull(more);
+        Assert.Contains("Show all (5)", more!.TextContent);
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-memory-toggle-5']"));
+    }
+
+    [Fact]
     public async Task CompactFleetIsAvailableWhenTheLayoutFlagIsSet()
     {
         var project = new Project { Id = 10, Name = "BrewTopia", Features = [new() { Id = 1, ProjectId = 10, Name = "Ops" }] };

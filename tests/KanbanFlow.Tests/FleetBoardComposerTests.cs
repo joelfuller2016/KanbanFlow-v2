@@ -215,7 +215,108 @@ public sealed class FleetBoardComposerTests
         };
         var model = FleetBoardComposer.Build(Input(project, [], [], new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), memory: memory));
         Assert.Equal("Ship the brewery board.", model.Goal);
-        Assert.Equal("Keep PRs small.", Assert.Single(model.MemoryLines));
+        var note = Assert.Single(model.MemoryNotes);
+        Assert.Equal(1, note.Id);
+        Assert.Equal("Keep PRs small.", note.Title);
+        Assert.Equal("Longer note", note.Content);
+        Assert.Equal("Keep PRs small.", note.Summary);
+    }
+
+    [Fact]
+    public void TwoLeasesOnTheSameLaneGetUniqueRenderKeys()
+    {
+        var tasks = new[]
+        {
+            Task(11, "First lane card", WorkStatus.InProgress, "Dell · Codex · De-codex-1"),
+            Task(12, "Second lane card", WorkStatus.InProgress, "Dell · Codex · De-codex-1")
+        };
+        var leases = new[]
+        {
+            Lease(11, "pc:Dell", "De-codex-1", "Codex"),
+            Lease(12, "pc:Dell", "De-codex-1", "Codex")
+        };
+        var model = FleetBoardComposer.Build(Input(Project(), tasks, leases, new Dictionary<int, IReadOnlyList<FleetBoardLink>>()));
+        var dell = Assert.Single(model.Org.Computers, p => p.Name == "Dell");
+        Assert.Equal(2, dell.Bots.Count);
+        Assert.Equal(2, dell.Bots.Select(b => b.Key).Distinct(StringComparer.OrdinalIgnoreCase).Count());
+        Assert.Contains(dell.Bots, b => b.Key == "pc:Dell/De-codex-1" && b.TaskId == 11);
+        Assert.Contains(dell.Bots, b => b.Key == "pc:Dell/De-codex-1/12" && b.TaskId == 12);
+        Assert.Equal(2, model.WorkingHere.Select(r => r.Key).Distinct(StringComparer.OrdinalIgnoreCase).Count());
+        Assert.Equal(2, model.LiveStrip.Select(b => b.Key).Distinct(StringComparer.OrdinalIgnoreCase).Count());
+    }
+
+    [Fact]
+    public void MemoryKeepsEveryNoteIdAndFullContent()
+    {
+        var memory = Enumerable.Range(1, 5).Select(i => new FleetMemoryNoteView(
+            i, 10, $"Note {i} title. Extra title sentence.",
+            $"Full body {i}. Second sentence stays available.\nKeep this line.",
+            "Joel", null, null, Now, Now, null)).ToArray();
+        var model = FleetBoardComposer.Build(Input(Project(), [], [], new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), memory: memory));
+        Assert.Equal(5, model.MemoryNotes.Count);
+        Assert.Equal(new[] { 1, 2, 3, 4, 5 }, model.MemoryNotes.Select(n => n.Id));
+        Assert.All(model.MemoryNotes, note =>
+        {
+            Assert.Contains("Second sentence stays available.", note.Content);
+            Assert.Contains("Keep this line.", note.Content);
+            Assert.Equal($"Note {note.Id} title.", note.Summary);
+        });
+        Assert.Equal(4, FleetBoardComposer.MemoryPreviewCap);
+    }
+
+    [Fact]
+    public void HeartbeatCurrentCardAttachesOnlyToTheMatchingLane()
+    {
+        var tasks = new[] { Task(1816, "Live heartbeat card", WorkStatus.InProgress, "Dell · Codex · lane-b") };
+        var machines = new TeamMachine[]
+        {
+            new("Dell", true)
+            {
+                SampleAt = new DateTimeOffset(Now), FromHeartbeat = true, Reachable = true,
+                CurrentCardId = 1816, WorktreeBranch = "lane-b",
+                Lanes = [new("lane-a", "working"), new("lane-b", "working")]
+            }
+        };
+        var preview = new FleetWorkPreviewView(1, "pc:Dell", "other-lane", 1816, "terminal",
+            "card preview", "secret tail", null, null, false, Now, "pc:Dell/other-lane");
+        var model = FleetBoardComposer.Build(Input(Project(), tasks, [],
+            new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), machines, previews: [preview]));
+        var dell = Assert.Single(model.Org.Computers);
+        var laneA = Assert.Single(dell.Bots, b => b.LaneId == "lane-a");
+        var laneB = Assert.Single(dell.Bots, b => b.LaneId == "lane-b");
+        Assert.Null(laneA.TaskId);
+        Assert.Equal(1816, laneB.TaskId);
+        Assert.DoesNotContain("secret tail", laneA.Preview.FallbackText);
+        Assert.Equal("secret tail", laneB.Preview.FallbackText);
+        Assert.Single(dell.Bots, b => b.TaskId == 1816);
+    }
+
+    [Fact]
+    public void UnmatchedHeartbeatCardStaysOnASingleHeartbeatNode()
+    {
+        var tasks = new[] { Task(1816, "Live heartbeat card", WorkStatus.InProgress) };
+        var machines = new TeamMachine[]
+        {
+            new("Dell", true)
+            {
+                SampleAt = new DateTimeOffset(Now), FromHeartbeat = true, Reachable = true,
+                CurrentCardId = 1816,
+                Lanes = [new("lane-a", "working"), new("lane-b", "working")]
+            }
+        };
+        var preview = new FleetWorkPreviewView(1, "pc:Other", "lane-x", 1816, "terminal",
+            "card preview", "secret tail", null, null, false, Now, "pc:Other/lane-x");
+        var model = FleetBoardComposer.Build(Input(Project(), tasks, [],
+            new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), machines, previews: [preview]));
+        var dell = Assert.Single(model.Org.Computers);
+        Assert.All(dell.Bots.Where(b => b.LaneId is "lane-a" or "lane-b"), bot =>
+        {
+            Assert.Null(bot.TaskId);
+            Assert.DoesNotContain("secret tail", bot.Preview.FallbackText);
+        });
+        var heartbeat = Assert.Single(dell.Bots, b => b.TaskId == 1816);
+        Assert.Equal("heartbeat", heartbeat.LaneId);
+        Assert.Equal("secret tail", heartbeat.Preview.FallbackText);
     }
 
     private static FleetBoardColumn ColumnOf(FleetBoardModel model, int taskId) =>
