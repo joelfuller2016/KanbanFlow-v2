@@ -150,6 +150,9 @@ public sealed record FleetBoardInput(
     /// <summary>Cards of every project that are assigned to a PC slot, so a slot shows only its newest assignment.</summary>
     public IReadOnlyList<FleetSlotAssignment> SlotAssignments { get; init; } = [];
 
+    /// <summary>Leases on a slot that a newer lease holds. Their cards stay reserved there, but only the newest one runs.</summary>
+    public IReadOnlyList<FleetTaskLeaseView> Reservations { get; init; } = [];
+
     /// <summary>Set by <see cref="FleetBoardComposer.Build"/> from the previews.</summary>
     public FleetLaneReportSet LaneReports { get; init; } = FleetLaneReportSet.Empty;
 }
@@ -398,6 +401,12 @@ public static class FleetBoardComposer
                 && task.Status != WorkStatus.Review)
                 continue;
 
+            if (lease is null && input.Reservations.FirstOrDefault(l => l.TaskId == task.Id) is { } reserved)
+            {
+                tiles.Add(ReservedTile(input, task, reserved, column, pull));
+                continue;
+            }
+
             var lane = lease?.LaneId ?? input.LaneReports.ClaimedSlot(task);
             var engine = EngineForLane(input, lease?.MachineId ?? machine?.Key, lane, machine, lease, task);
             var machineName = machine?.Name ?? MachineNameFrom(lease?.MachineId) ?? ClaimedMachine(input, task);
@@ -407,6 +416,22 @@ public static class FleetBoardComposer
         }
 
         return tiles;
+    }
+
+    /// <summary>A card whose lease a newer one on the same slot replaced. It can be moved, and shows nothing of the other work.</summary>
+    private static FleetBoardTile ReservedTile(
+        FleetBoardInput input, TaskItem task, FleetTaskLeaseView lease, FleetBoardColumn column, FleetBoardLink? pull)
+    {
+        var name = MachineOf(input.Machines, lease.MachineId)?.Name ?? MachineNameFrom(lease.MachineId);
+        var engine = ResolveEngine(lease.LaneId, null, lease, task);
+        if (column == FleetBoardColumn.Building) column = FleetBoardColumn.NeedsYou;
+        return TileFrom(task, column, null, null, name, lease.LaneId, engine, pull, false,
+            FindPreview(input, lease.MachineId, lease.LaneId, task.Id)) with
+        {
+            MachineId = lease.MachineId, CanReassign = true, StartedAt = lease.AcquiredAt, MachineIds = MachineIdSet(lease.MachineId, name),
+            StatusLine = column == FleetBoardColumn.NeedsYou && !task.WorkerBlocked
+                ? $"Reserved — {lease.LaneId} runs other work" : StatusLine(task, column, null, pull, false)
+        };
     }
 
     private static FleetBoardTile TileFrom(
@@ -568,8 +593,20 @@ public static class FleetBoardComposer
                     }));
             }
 
-            var claude = machine.ClaudeRuns ?? 0;
-            var codex = machine.CodexRuns ?? 0;
+            // Lanes whose heartbeat a sibling's has replaced, and beside reports the processes with a card of their own.
+            foreach (var (engine, lane, at, process) in input.LaneReports.BeatLanes(machine)
+                         .Select(b => (ResolveEngine(b.LaneId, machine), b.LaneId, (DateTime?)b.AssignedAt, false))
+                         .Concat(input.LaneReports.AssignedProcesses(machine).Select(l => (l.Engine, l.Lane, machine.SampleAt?.UtcDateTime, true))))
+            {
+                var key = machine.Key + "/" + lane;
+                if (!seen.Add(key)) continue;
+                var cardId = ChooseLaneCard(input, machine, lane, false);
+                var preview = FindPreview(input, machine.Key, lane, cardId);
+                bots.Add(new(
+                    key, machine.Key, machine.Name, lane, engine, EngineColor(engine), RunningText(engine), at, false, true, true, cardId,
+                    PreviewFallback(preview, cardId, ReadablePreviewText(null, cardId, engine, true, at, input.UtcNow)), FromProcessCount: process));
+            }
+
             var existing = bots.Count(b => FleetSlotId.SameMachine(b.MachineId, machine.Key) && b.Active)
                 + input.LaneReports.WorkElsewhere(machine);
             // Lanes that report for themselves replace the slots guessed from process counts.
@@ -788,9 +825,9 @@ public static class FleetBoardComposer
                     "lane-" + current.Key,
                     null,
                     identity.Title!,
-                    report is null || report.CardKnown && report.TaskId is null
+                    (report is null ? SaysNoCard(input, current.MachineId, current.LaneId) : report.CardKnown && report.TaskId is null)
                         ? $"{RunningText(current.Engine)} · no card linked"
-                        : $"{RunningText(current.Engine)} · {ReportedCard(report)}",
+                        : $"{RunningText(current.Engine)} · {(report is null ? "card unknown" : ReportedCard(report))}",
                     FleetBoardColumn.Building,
                     current.MachineName,
                     current.MachineId,
@@ -863,7 +900,7 @@ public static class FleetBoardComposer
         var heartbeatLane = MatchHeartbeatLane(machine, tiles, others);
         var otherCard = bot.TaskId is int card && machine.CurrentCardId is int beat && beat != card;
         var ownsHeartbeat = !oldHeartbeat && !otherCard && !HeartbeatNamesAnotherLane(machine, bot.LaneId)
-            && (StationLogic.Same(machine.WorktreeBranch, bot.LaneId)
+            && (StationLogic.Same(machine.WorktreeBranch, bot.LaneId) || StationLogic.Same(machine.HeartbeatSlot, bot.LaneId)
                 || StationLogic.Same(heartbeatLane, bot.LaneId)
                 || !input.LaneReports.Reports(machine) && !others.Any(IsRunningBot));
         var slot = input.LaneReports.SlotOf(machine.Key, bot.LaneId);
@@ -878,7 +915,7 @@ public static class FleetBoardComposer
         var branch = FleetText.Repair(report.Branch);
         var title = pull is null ? branch ?? FleetText.Repair(report.LaneName)
             : branch is null ? pull : $"{pull} · {branch}";
-        return new(report.PullNumber, report.PullUrl, branch, title);
+        return new(report.PullNumber, report.PullUrl, branch, title) { PullUrls = report.PullUrls };
     }
 
     /// <summary>A lane that reports for itself is never named after its slot. Other lanes use the best evidence there is.</summary>
@@ -1408,7 +1445,8 @@ public static class FleetBoardComposer
             return match is null || taskId is not int card || (match.TaskId ?? HoldingCard(match)) == card ? match : null;
 
             int? HoldingCard(FleetWorkPreviewView shown) => shown.CardCleared ? null
-                : HolderOf(input, machineId, laneId)?.TaskId ?? input.LaneReports.ClaimsOn(machineId, laneId).FirstOrDefault()?.TaskId ?? taskId;
+                : HolderOf(input, machineId, laneId)?.TaskId ?? input.LaneReports.ClaimsOn(machineId, laneId).FirstOrDefault()?.TaskId
+                    ?? (MachineOf(input.Machines, machineId) is { } pc && StationLogic.Same(pc.HeartbeatSlot, match.LaneId) ? pc.CurrentCardId : null);
         }
         if (taskId is not int id) return null;
         // Slot ids repeat on every PC, so a worker only gets a preview from its own machine.
@@ -1451,11 +1489,14 @@ public static class FleetBoardComposer
             branch ??= BranchFrom(text, bot.LaneId);
         }
         branch = FleetText.Repair(branch);
+        // Several addresses in the source that gave the number do not tell which repository it is in.
+        var urls = FleetLaneReportSet.PullUrlsIn(texts.Where(t => t.Source == pullSource).Select(t => t.Text), pull);
+        if (urls.Length > 1) url = null;
 
         var title = pull is int pr && !string.IsNullOrWhiteSpace(branch) ? $"PR #{pr} · {branch}"
             : pull is int onlyPr ? $"PR #{onlyPr}"
             : branch;
-        return new(pull, url, branch, title);
+        return new(pull, url, branch, title) { PullUrls = urls };
     }
 
     private static string? BranchHint(TeamMachine? machine, string laneId)
@@ -1736,4 +1777,8 @@ public static class FleetBoardComposer
     }
 }
 
-public sealed record FleetBoardWorkIdentity(int? PullNumber, string? PullUrl, string? Branch, string? Title);
+public sealed record FleetBoardWorkIdentity(int? PullNumber, string? PullUrl, string? Branch, string? Title)
+{
+    /// <summary>Every address given for the number. Several leave <see cref="PullUrl"/> empty.</summary>
+    public IReadOnlyList<string> PullUrls { get; init; } = [];
+}

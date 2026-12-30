@@ -1038,13 +1038,17 @@
     private RenderFragment PreviewMarkup(FleetBoardPreview preview, string key) => builder =>
     {
         FleetBoardComposer.ClearShownPreviewIfNoImage(shownImages, key, preview.ImageSrc);
-        var src = shownImages.GetValueOrDefault(key) ?? preview.ImageSrc;
+        // The loaded image stays while the next one of the same run loads. Another run never shows it.
+        var run = FleetWorkPreviewStore.RunOf(preview.ImageSrc);
+        var src = shownImages.GetValueOrDefault(key) is { } loaded && FleetWorkPreviewStore.RunOf(loaded) == run ? loaded : preview.ImageSrc;
         var fallback = string.IsNullOrWhiteSpace(preview.FallbackText)
             ? "No terminal output or heartbeat status yet"
             : FleetText.Repair(preview.FallbackText)!;
         if (!string.IsNullOrWhiteSpace(src))
         {
             builder.OpenElement(0, "img");
+            // A browser keeps the pixels of a reused element until the next image has loaded.
+            builder.SetKey(run);
             builder.AddAttribute(1, "src", src);
             builder.AddAttribute(2, "alt", preview.SummaryText ?? "Live work preview");
             builder.AddAttribute(3, "data-preview-next", preview.ImageSrc);

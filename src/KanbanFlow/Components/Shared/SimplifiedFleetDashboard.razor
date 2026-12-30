@@ -701,6 +701,8 @@
         if (preview is { HasImage: true, Kind: "screenshot" })
         {
             builder.OpenElement(0, "img");
+            // Another run gets an element of its own, since a reused one keeps its pixels until the next image has loaded.
+            builder.SetKey(FleetWorkPreviewStore.RunOf(preview.ImageSrc));
             builder.AddAttribute(1, "src", preview.ImageSrc);
             builder.AddAttribute(2, "alt", preview.SummaryText ?? "Live work preview");
             builder.CloseElement();
@@ -709,6 +711,7 @@
         if (preview is { HasImage: true, Kind: "terminal" })
         {
             builder.OpenElement(12, "img");
+            builder.SetKey(FleetWorkPreviewStore.RunOf(preview.ImageSrc));
             builder.AddAttribute(13, "src", preview.ImageSrc);
             builder.AddAttribute(14, "alt", preview.SummaryText ?? "Terminal preview");
             builder.CloseElement();
@@ -725,6 +728,7 @@
         if (preview is { HasImage: true, Kind: "diff" })
         {
             builder.OpenElement(15, "img");
+            builder.SetKey(FleetWorkPreviewStore.RunOf(preview.ImageSrc));
             builder.AddAttribute(16, "src", preview.ImageSrc);
             builder.AddAttribute(17, "alt", preview.SummaryText ?? "Diff preview");
             builder.CloseElement();

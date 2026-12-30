@@ -11,7 +11,7 @@ namespace KanbanFlow.Tests;
 /// Cases where a card, its slot, its lane name and the inventory change at different times. Every test goes through the
 /// stored evidence and then compares what the boards and the fleet-wide list say. Times are seconds from <see cref="Now"/>.
 /// </summary>
-public class FleetSlotEvidenceTests
+public partial class FleetSlotEvidenceTests
 {
     private static readonly DateTime Now = new(2026, 12, 30, 13, 22, 0, DateTimeKind.Utc);
     private static readonly int[] Projects = [17, 29];

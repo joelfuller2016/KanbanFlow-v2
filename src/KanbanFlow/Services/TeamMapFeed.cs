@@ -7,7 +7,11 @@ namespace KanbanFlow.Services;
 
 public sealed record FleetLane(string Name, string State, string? Reference = null);
 /// <summary>The card one lane had when it last sent a heartbeat under this name.</summary>
-public sealed record FleetSlotBeat(string LaneName, int CardId, DateTime At);
+public sealed record FleetSlotBeat(string LaneName, int CardId, DateTime At)
+{
+    /// <summary>The lane's heartbeats before this one, oldest first. They show that a card came back after other work.</summary>
+    public IReadOnlyList<FleetSlotBeat> Earlier { get; init; } = [];
+}
 
 public sealed record TeamMachine(string Name, bool? Reachable)
 {
@@ -32,6 +36,10 @@ public sealed record TeamMachine(string Name, bool? Reachable)
     /// <summary>The last heartbeat of each lane on this PC. Its other heartbeat fields hold only the newest of these.</summary>
     [JsonIgnore]
     public IReadOnlyList<FleetSlotBeat> SlotBeats { get; init; } = [];
+
+    /// <summary>The slot that the heartbeat fields are about, as settled from all of the PC's lanes. Set only on a board's input.</summary>
+    [JsonIgnore]
+    public string? HeartbeatSlot { get; init; }
     public IReadOnlyList<FleetLane> Lanes { get; init; } = [];
     public IReadOnlyList<FleetLane> Scheduled { get; init; } = [];
     public double? CpuPercent { get; init; }

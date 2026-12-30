@@ -16,6 +16,9 @@ public sealed class FleetSlotEvent
     /// <summary>The slot id, or for a heartbeat or claim whatever name it used for the lane.</summary>
     public required string LaneId { get; set; }
 
+    /// <summary>True for a claim whose text gave only a machine name, so it may mean the VM of that name instead.</summary>
+    public bool MachineInferred { get; set; }
+
     /// <summary>The time the evidence describes, never later than <see cref="ReceivedAt"/>.</summary>
     public DateTime At { get; set; }
 

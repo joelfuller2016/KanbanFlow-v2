@@ -330,6 +330,9 @@ public class AppDbContext : DbContext
             e.Property(p => p.SummaryText).HasMaxLength(500);
             e.Property(p => p.ContentType).HasMaxLength(40);
             e.Property(p => p.TaskIdSent).HasDefaultValue(false);
+            e.Property(p => p.TaskIdCleared).HasDefaultValue(false);
+            e.Property(p => p.HolderInferred).HasDefaultValue(false);
+            e.Property(p => p.WriteCount).HasDefaultValue(0);
             e.HasOne<TaskItem>().WithMany().HasForeignKey(p => p.TaskId).OnDelete(DeleteBehavior.SetNull);
         });
 
@@ -341,6 +344,7 @@ public class AppDbContext : DbContext
             e.Property(v => v.MachineId).HasMaxLength(80).UseCollation("NOCASE");
             e.Property(v => v.LaneId).HasMaxLength(200).UseCollation("NOCASE");
             e.Property(v => v.LaneName).HasMaxLength(128);
+            e.Property(v => v.MachineInferred).HasDefaultValue(false);
         });
 
         modelBuilder.Entity<FleetWorkQueueItem>(e =>

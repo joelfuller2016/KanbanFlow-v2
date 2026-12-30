@@ -251,7 +251,8 @@ public sealed class FleetDashboardTests
                 LaneId = "De-codex-1",
                 Provider = "Codex",
                 TtlSeconds = 600,
-                AcquiredAt = now,
+                // Output from before the lease would be an earlier run's.
+                AcquiredAt = captured.AddMinutes(-1),
                 HeartbeatAt = now,
                 ExpiresAt = now.AddMinutes(8)
             });
@@ -292,7 +293,7 @@ public sealed class FleetDashboardTests
         Assert.NotNull(image);
         var src = image!.GetAttribute("src");
         Assert.Contains("/api/fleet/work-preview/", src);
-        Assert.Contains("?v=" + new DateTimeOffset(captured).ToUnixTimeMilliseconds(), src);
+        Assert.Contains("?v=1816-", src);
     }
 
     [Fact]
@@ -462,9 +463,10 @@ public sealed class FleetDashboardTests
         var doc = new HtmlParser().ParseDocument(html);
         Assert.NotNull(doc.QuerySelector("[data-testid='fleet-dashboard'][data-layout='board']"));
         Assert.NotNull(doc.QuerySelector("[data-testid='fleet-sidebar-bot-pc:Dell/De-codex-1']"));
-        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-sidebar-bot-pc:Dell/De-codex-1/12']"));
+        // Only the newest lease on the slot runs. The other card keeps its tile.
+        Assert.Null(doc.QuerySelector("[data-testid='fleet-sidebar-bot-pc:Dell/De-codex-1/12']"));
         Assert.NotNull(doc.QuerySelector("[data-testid='fleet-live-pc:Dell/De-codex-1']"));
-        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-live-pc:Dell/De-codex-1/12']"));
+        Assert.Null(doc.QuerySelector("[data-testid='fleet-live-pc:Dell/De-codex-1/12']"));
         Assert.NotNull(doc.QuerySelector("[data-testid='fleet-tile-11']"));
         Assert.NotNull(doc.QuerySelector("[data-testid='fleet-tile-12']"));
     }

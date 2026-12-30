@@ -1,6 +1,8 @@
 using System.Data;
 using System.Data.Common;
+using KanbanFlow.Services;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace KanbanFlow.Data;
 
@@ -27,8 +29,12 @@ public static class FleetWorkPreviewSchema
                     TaskId INTEGER NULL,
                     TaskIdSent INTEGER NOT NULL DEFAULT 0,
                     TaskIdAt TEXT NULL,
+                    TaskIdCleared INTEGER NOT NULL DEFAULT 0,
                     HolderTaskId INTEGER NULL,
                     HolderAt TEXT NULL,
+                    HolderInferred INTEGER NOT NULL DEFAULT 0,
+                    StatedTaskId INTEGER NULL,
+                    StatedAt TEXT NULL,
                     CardSince TEXT NULL,
                     LaneName TEXT NULL,
                     LaneNameSince TEXT NULL,
@@ -41,36 +47,17 @@ public static class FleetWorkPreviewSchema
                     ImageBytes BLOB NULL,
                     CapturedAt TEXT NOT NULL,
                     UpdatedAt TEXT NOT NULL,
+                    WriteCount INTEGER NOT NULL DEFAULT 0,
                     CONSTRAINT FK_FleetWorkPreviews_Tasks_TaskId FOREIGN KEY (TaskId) REFERENCES Tasks (Id) ON DELETE SET NULL
                 )
                 """);
-            // Rows from before these columns keep the defaults: nothing says whether or when their card was sent.
-            foreach (var (name, type) in new[]
-                     {
-                         ("TaskIdSent", "INTEGER NOT NULL DEFAULT 0"), ("TaskIdAt", "TEXT NULL"), ("HolderTaskId", "INTEGER NULL"),
-                         ("HolderAt", "TEXT NULL"), ("CardSince", "TEXT NULL"), ("LaneName", "TEXT NULL"), ("LaneNameSince", "TEXT NULL"), ("ReportedAt", "TEXT NULL")
-                     })
-            {
-                if (Count(connection, $"SELECT COUNT(*) FROM pragma_table_info('FleetWorkPreviews') WHERE name = '{name}'") == 0)
-                    Execute(connection, $"ALTER TABLE FleetWorkPreviews ADD COLUMN {name} {type}");
-            }
-            Execute(connection, """
-                CREATE UNIQUE INDEX IF NOT EXISTS IX_FleetWorkPreviews_MachineId_LaneId
-                ON FleetWorkPreviews (MachineId, LaneId)
-                """);
-            Execute(connection, """
-                CREATE INDEX IF NOT EXISTS IX_FleetWorkPreviews_TaskId
-                ON FleetWorkPreviews (TaskId)
-                """);
-            if (Count(connection, "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'IX_FleetWorkPreviews_Slot'") == 0)
-                MakeSlotsUnique(connection);
-
             Execute(connection, """
                 CREATE TABLE IF NOT EXISTS FleetSlotEvents (
                     Id INTEGER NOT NULL CONSTRAINT PK_FleetSlotEvents PRIMARY KEY AUTOINCREMENT,
                     Kind TEXT NOT NULL,
                     MachineId TEXT COLLATE NOCASE NOT NULL,
                     LaneId TEXT COLLATE NOCASE NOT NULL,
+                    MachineInferred INTEGER NOT NULL DEFAULT 0,
                     At TEXT NOT NULL,
                     ReportedAt TEXT NOT NULL,
                     ReceivedAt TEXT NOT NULL,
@@ -86,6 +73,36 @@ public static class FleetWorkPreviewSchema
                 CREATE INDEX IF NOT EXISTS IX_FleetSlotEvents_MachineId_At
                 ON FleetSlotEvents (MachineId, At)
                 """);
+            AddColumn(connection, "FleetSlotEvents", "MachineInferred", "INTEGER NOT NULL DEFAULT 0");
+            // Rows from before these columns keep the defaults: nothing says whether or when their card was sent.
+            foreach (var (name, type) in new[]
+                     {
+                         ("TaskIdSent", "INTEGER NOT NULL DEFAULT 0"), ("TaskIdAt", "TEXT NULL"), ("HolderTaskId", "INTEGER NULL"),
+                         ("HolderAt", "TEXT NULL"), ("HolderInferred", "INTEGER NOT NULL DEFAULT 0"), ("StatedTaskId", "INTEGER NULL"),
+                         ("StatedAt", "TEXT NULL"), ("CardSince", "TEXT NULL"), ("LaneName", "TEXT NULL"), ("LaneNameSince", "TEXT NULL"),
+                         ("ReportedAt", "TEXT NULL"), ("WriteCount", "INTEGER NOT NULL DEFAULT 0")
+                     })
+                AddColumn(connection, "FleetWorkPreviews", name, type);
+            // An empty card id is a clear, unless the evidence shows that a card was sent then and has been deleted since.
+            if (AddColumn(connection, "FleetWorkPreviews", "TaskIdCleared", "INTEGER NOT NULL DEFAULT 0"))
+                Execute(connection, """
+                    UPDATE FleetWorkPreviews AS p SET TaskIdCleared = 1
+                    WHERE p.TaskId IS NULL AND (p.TaskIdSent = 1 OR p.TaskIdAt IS NOT NULL) AND (
+                        SELECT v.TaskId FROM FleetSlotEvents AS v
+                        WHERE v.Kind = 'preview' AND v.TaskIdSent = 1 AND v.At = coalesce(p.TaskIdAt, p.CapturedAt)
+                            AND v.MachineId = p.MachineId COLLATE NOCASE AND v.LaneId = p.LaneId COLLATE NOCASE
+                        ORDER BY v.ReportedAt DESC, v.Id DESC LIMIT 1) IS NULL
+                    """);
+            Execute(connection, """
+                CREATE UNIQUE INDEX IF NOT EXISTS IX_FleetWorkPreviews_MachineId_LaneId
+                ON FleetWorkPreviews (MachineId, LaneId)
+                """);
+            Execute(connection, """
+                CREATE INDEX IF NOT EXISTS IX_FleetWorkPreviews_TaskId
+                ON FleetWorkPreviews (TaskId)
+                """);
+            if (Count(connection, "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'IX_FleetWorkPreviews_Slot'") == 0)
+                MakeSlotsUnique(db, connection);
         }
         finally
         {
@@ -94,42 +111,30 @@ public static class FleetWorkPreviewSchema
         }
     }
 
-    /// <summary>
-    /// Older databases compared slot ids by case, so one slot could have several rows. The newest capture is the slot's
-    /// output, and its card is the one sent last at or before that capture, whichever row had it.
-    /// </summary>
-    private static void MakeSlotsUnique(DbConnection connection)
+    /// <summary>Older databases compared slot ids by case, so one slot could have several rows. See <see cref="FleetSlotLedger.MergeSpellings"/>.</summary>
+    private static void MakeSlotsUnique(AppDbContext db, DbConnection connection)
     {
-        using var transaction = connection.BeginTransaction();
+        using var owned = db.Database.BeginTransaction();
+        var transaction = owned.GetDbTransaction();
         // A capture time later than the arrival came from a clock that ran ahead.
         Execute(connection, "UPDATE FleetWorkPreviews SET TaskIdAt = UpdatedAt WHERE TaskIdAt > UpdatedAt", transaction);
         Execute(connection, """
             UPDATE FleetWorkPreviews SET ReportedAt = CapturedAt, CapturedAt = UpdatedAt WHERE CapturedAt > UpdatedAt
             """, transaction);
-        Execute(connection, """
-            CREATE TEMP TABLE FleetSlotKeep AS
-            SELECT Id, Slot FROM (
-                SELECT Id, lower(MachineId) || '/' || lower(LaneId) AS Slot,
-                    row_number() OVER (PARTITION BY lower(MachineId), lower(LaneId) ORDER BY CapturedAt DESC, UpdatedAt DESC, Id DESC) AS Place
-                FROM FleetWorkPreviews)
-            WHERE Place = 1
-            """, transaction);
-        // A row without a dated card may have lost it to newer work, so it takes none from an older spelling.
-        Execute(connection, """
-            UPDATE FleetWorkPreviews AS k SET (TaskId, TaskIdAt) = (
-                SELECT o.TaskId, o.TaskIdAt FROM FleetWorkPreviews AS o
-                WHERE lower(o.MachineId) = lower(k.MachineId) AND lower(o.LaneId) = lower(k.LaneId)
-                    AND o.TaskIdAt IS NOT NULL AND o.TaskIdAt <= k.CapturedAt
-                ORDER BY o.TaskIdAt DESC, o.Id = k.Id DESC LIMIT 1)
-            WHERE k.Id IN (SELECT Id FROM FleetSlotKeep) AND k.TaskIdSent = 0 AND k.TaskIdAt IS NOT NULL
-            """, transaction);
-        Execute(connection, "DELETE FROM FleetWorkPreviews WHERE Id NOT IN (SELECT Id FROM FleetSlotKeep)", transaction);
-        Execute(connection, "DROP TABLE FleetSlotKeep", transaction);
+        FleetSlotLedger.MergeSpellings(db, DateTime.UtcNow);
         Execute(connection, """
             CREATE UNIQUE INDEX IX_FleetWorkPreviews_Slot
             ON FleetWorkPreviews (MachineId COLLATE NOCASE, LaneId COLLATE NOCASE)
             """, transaction);
-        transaction.Commit();
+        owned.Commit();
+    }
+
+    /// <summary>True when the column was missing.</summary>
+    private static bool AddColumn(DbConnection connection, string table, string name, string type)
+    {
+        if (Count(connection, $"SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = '{name}'") > 0) return false;
+        Execute(connection, $"ALTER TABLE {table} ADD COLUMN {name} {type}");
+        return true;
     }
 
     private static long Count(DbConnection connection, string sql)

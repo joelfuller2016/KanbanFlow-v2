@@ -487,7 +487,8 @@ public sealed class FleetLaneRowsTests
         foreach (var provider in new[] { "Claude", "GSD" })
         {
             var same = Assert.Single(Rows(Build([Preview("codex-1", "a", "claude", 7, null)], [Card(11)], leases: [Lease(11, "codex-1", provider)])));
-            Assert.Equal(("Claude", 11), (same.Engine, same.TaskId!.Value));
+            // The older lease may tell the engine, but not a card that the lane says it does not have.
+            Assert.Equal(("Claude", null), (same.Engine, same.TaskId));
         }
     }
 
@@ -1349,11 +1350,16 @@ public sealed class FleetLaneRowsTests
         Assert.DoesNotContain("marker", AllText(gsd));
         AssertNoWork(Shared(10, machine, previews), exceptCard: 11);
 
-        // A report without a card keeps the project its slot was assigned to when it was captured.
+        // A report without a card keeps the project its slot was assigned to when it was captured, until a newer heartbeat
+        // shows that the slot has started on a card.
         FleetWorkPreviewView[] reports = [Preview("codex-1", "alpha", "codex", 917, null, Now.AddSeconds(-60))];
         FleetSlotAssignment[] assigned = [Claim(11, "codex-1", -600)];
-        Assert.Empty(Rows(Shared(51, machine, reports, assigned: assigned)));
-        Assert.Equal(917, Assert.Single(Rows(Shared(10, machine, reports, assigned: assigned, card: Claimed(11, "codex-1", -600)))).PullNumber);
+        var next = Assert.Single(Rows(Shared(51, machine, reports, assigned: assigned)));
+        Assert.Equal((22, null), (next.TaskId!.Value, next.PullNumber));
+        Assert.Empty(Rows(Shared(10, machine, reports, assigned: assigned, card: Claimed(11, "codex-1", -600))));
+        var before = machine with { CurrentCardId = null, WorktreeBranch = null };
+        Assert.Empty(Rows(Shared(51, before, reports, assigned: assigned)));
+        Assert.Equal(917, Assert.Single(Rows(Shared(10, before, reports, assigned: assigned, card: Claimed(11, "codex-1", -600)))).PullNumber);
     }
 
     private sealed class FixedClock(DateTimeOffset now) : TimeProvider
@@ -1472,7 +1478,9 @@ public sealed class FleetLaneRowsTests
             Assert.Equal(("codex-1", 111), (Assert.Single(Rows(ten)).SlotId, Rows(ten)[0].PullNumber!.Value));
             Assert.DoesNotContain("#222", AllText(ten));
             var gsd = Shared(51, Machine(), previews, leases, slots, slots.Length > 0 ? Claimed(22, "codex-2", -120) : null);
-            Assert.Equal(("codex-2", 222, 22), (Assert.Single(Rows(gsd)).SlotId, Rows(gsd)[0].PullNumber!.Value, Rows(gsd)[0].TaskId!.Value));
+            // The lease places a lane that says it has no card, but gives it none.
+            Assert.Equal(("codex-2", 222, ReferenceEquals(previews, stated) ? 22 : null),
+                (Assert.Single(Rows(gsd)).SlotId, Rows(gsd)[0].PullNumber!.Value, Rows(gsd)[0].TaskId));
             Assert.DoesNotContain("#111", AllText(gsd));
             Assert.Equal((1, 1), (ten.WorkingCount, gsd.WorkingCount));
         }
@@ -1564,9 +1572,9 @@ public sealed class FleetLaneRowsTests
             Assert.DoesNotContain("191", AllText(gsd));
             AssertNoWork(Shared(10, pc, [], assigned: assigned, card: Claimed(11, "codex-1", -240)), exceptCard: 11);
         }
-        // An inventory taken after the claim is the new run's, and so is one whose heartbeat already had the claimed card.
-        foreach (var pc in new[] { machine with { SampleAt = At(0) }, machine with { CurrentCardId = 22, WorktreeBranch = "codex-1" } })
-            Assert.Equal(191, Assert.Single(Rows(Shared(51, pc, [], assigned: assigned, card: Claimed(22, "codex-1", -10)))).PullNumber);
+        // An inventory taken after the claim is the new run's. One from before it is not, even when its heartbeat had the card.
+        foreach (var (pc, pull) in new[] { (machine with { SampleAt = At(0) }, (int?)191), (machine with { CurrentCardId = 22, WorktreeBranch = "codex-1" }, null) })
+            Assert.Equal(pull, Assert.Single(Rows(Shared(51, pc, [], assigned: assigned, card: Claimed(22, "codex-1", -10)))).PullNumber);
     }
 
     [Theory]
@@ -1781,9 +1789,9 @@ public sealed class FleetLaneRowsTests
         Assert.Equal((2, 2), (own.WorkingCount, Assert.Single(own.Org.Computers).Working));
         Assert.DoesNotContain("PR #", Assert.Single(own.LiveStrip, b => b.TaskId == 22).Preview.FallbackText);
 
-        // An assignment of the card tells which slot is meant.
+        // An assignment of the card tells which slot is meant. The lane is then this project's, but it still says it has no card.
         var assigned = Shared(51, machine, previews, leases, [Claim(22, "codex-2", -240)], Claimed(22, "codex-2", -240));
-        Assert.Equal(("codex-2", 222, 22), (Assert.Single(Rows(assigned)).SlotId, Rows(assigned)[0].PullNumber!.Value, Rows(assigned)[0].TaskId!.Value));
+        Assert.Equal(("codex-2", 222, null), (Assert.Single(Rows(assigned)).SlotId, Rows(assigned)[0].PullNumber!.Value, Rows(assigned)[0].TaskId));
     }
 
     [Theory]

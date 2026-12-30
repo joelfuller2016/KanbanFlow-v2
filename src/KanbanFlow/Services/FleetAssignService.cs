@@ -119,20 +119,32 @@ public sealed class FleetAssignService(
             lease = await leases.AcquireAsync(task.Id, new(machineId, laneId, provider), ct);
             var startWork = mode == "claim";
             var updated = await tasks.AssignAsync(task.Id, assignee, actor, claim: true, startWork, ct);
-            await FleetSlotLedger.RememberClaimAsync(db, machineId, laneId, task.Id,
-                updated.ClaimedAt ?? lease.AcquiredAt, clock.GetUtcNow().UtcDateTime, ct);
             await LinkAsync(task.Id, prUrl, "Pull request", actor, createdLinks, ct);
             await LinkAsync(task.Id, issueUrl, "Issue", actor, createdLinks, ct);
 
             if (Queue != null)
                 await Queue.MarkDispatchedAsync(task.Id, machineId, laneId, lease.Id, ct);
 
+            // Last, since only an assignment that went through says anything about the slot.
+            await FleetSlotLedger.RememberClaimAsync(db, machineId, laneId, task.Id,
+                updated.ClaimedAt ?? lease.AcquiredAt, clock.GetUtcNow().UtcDateTime, ct);
             return new(updated.Id, lease.Id, machineId, engine, laneId, updated.Assignee,
                 updated.Status.ToString(), lease.ExpiresAt);
         }
         catch
         {
-            await CompensateAsync(task.Id, previous, actor, lease, machineId, laneId, released, createdLinks, ct);
+            // A caller that went away must not stop the undo.
+            await CompensateAsync(task.Id, previous, actor, lease, machineId, laneId, released, createdLinks, CancellationToken.None);
+            // A preview that arrived meanwhile can have been given the card, and can have kept the claim as evidence.
+            if (lease is not null)
+            {
+                try
+                {
+                    await using var undo = await factory.CreateDbContextAsync(CancellationToken.None);
+                    await FleetSlotLedger.ForgetClaimAsync(undo, machineId, laneId, task.Id, lease.AcquiredAt, clock.GetUtcNow().UtcDateTime, CancellationToken.None);
+                }
+                catch (Exception) { }
+            }
             throw;
         }
     }

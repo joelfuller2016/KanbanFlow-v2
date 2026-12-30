@@ -242,12 +242,16 @@ public sealed class FleetBoardComposerTests
         };
         var model = FleetBoardComposer.Build(Input(Project(), tasks, leases, new Dictionary<int, IReadOnlyList<FleetBoardLink>>()));
         var dell = Assert.Single(model.Org.Computers, p => p.Name == "Dell");
-        Assert.Equal(2, dell.Bots.Count);
-        Assert.Equal(2, dell.Bots.Select(b => b.Key).Distinct(StringComparer.OrdinalIgnoreCase).Count());
-        Assert.Contains(dell.Bots, b => b.Key == "pc:Dell/De-codex-1" && b.TaskId == 11);
-        Assert.Contains(dell.Bots, b => b.Key == "pc:Dell/De-codex-1/12" && b.TaskId == 12);
-        Assert.Equal(2, model.WorkingHere.Select(r => r.Key).Distinct(StringComparer.OrdinalIgnoreCase).Count());
-        Assert.Equal(2, model.LiveStrip.Select(b => b.Key).Distinct(StringComparer.OrdinalIgnoreCase).Count());
+        // One slot runs one lane, so only the newest lease is a worker. The other card stays reserved there.
+        var bot = Assert.Single(dell.Bots);
+        Assert.Equal(("pc:Dell/De-codex-1", 12), (bot.Key, bot.TaskId!.Value));
+        Assert.Equal(bot.Key, Assert.Single(model.WorkingHere).Key);
+        Assert.Equal(bot.Key, Assert.Single(model.LiveStrip).Key);
+        var tiles = model.Columns.SelectMany(c => c.Tiles).ToArray();
+        Assert.Equal(tiles.Length, tiles.Select(t => t.Key).Distinct(StringComparer.OrdinalIgnoreCase).Count());
+        Assert.Equal(FleetBoardColumn.Building, Assert.Single(tiles, t => t.TaskId == 12).Column);
+        var reserved = Assert.Single(tiles, t => t.TaskId == 11);
+        Assert.Equal((FleetBoardColumn.NeedsYou, "De-codex-1", true), (reserved.Column, reserved.LaneId, reserved.CanReassign));
     }
 
     [Fact]

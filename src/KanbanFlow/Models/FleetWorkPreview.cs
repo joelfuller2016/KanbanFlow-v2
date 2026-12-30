@@ -17,11 +17,21 @@ public sealed class FleetWorkPreview
     /// </summary>
     public DateTime? TaskIdAt { get; set; }
 
+    /// <summary>True when the lane said that it has no card. Deleting the card empties <see cref="TaskId"/> too, but not this.</summary>
+    public bool TaskIdCleared { get; set; }
+
     /// <summary>The card that newer evidence than any sent card had given the slot when this preview was captured.</summary>
     public int? HolderTaskId { get; set; }
     public DateTime? HolderAt { get; set; }
 
-    /// <summary>When the slot changed to its present card, or to none. Null when nothing else is known of the slot.</summary>
+    /// <summary>True when only a claim that may mean another machine of this name led to the present card.</summary>
+    public bool HolderInferred { get; set; }
+
+    /// <summary>The card, or with only a time the lack of one, that is known without that claim.</summary>
+    public int? StatedTaskId { get; set; }
+    public DateTime? StatedAt { get; set; }
+
+    /// <summary>When the slot's present run began or was first seen. Null while its card is not known.</summary>
     public DateTime? CardSince { get; set; }
 
     /// <summary>The name the lane in this slot last gave itself, kept while later previews leave it out.</summary>
@@ -43,4 +53,7 @@ public sealed class FleetWorkPreview
     /// <summary>When the preview was captured, never later than its arrival.</summary>
     public DateTime CapturedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
+
+    /// <summary>How often the output was replaced. Two writes can have the same times, so image addresses use this.</summary>
+    public int WriteCount { get; set; }
 }

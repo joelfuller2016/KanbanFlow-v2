@@ -45,6 +45,20 @@ public sealed record FleetWorkPreviewView(
     [JsonIgnore]
     public DateTime? HolderAt { get; init; }
 
+    /// <summary>
+    /// True when this card comes from a claim that does not say whether it means the PC or a VM of its name. Where both
+    /// exist it tells nothing, and <see cref="StatedTaskId"/> is what is known without it.
+    /// </summary>
+    [JsonIgnore]
+    public bool HolderInferred { get; init; }
+
+    [JsonIgnore]
+    public int? StatedTaskId { get; init; }
+
+    /// <summary>With no <see cref="StatedTaskId"/> this is when the lane said that it has none.</summary>
+    [JsonIgnore]
+    public DateTime? StatedAt { get; init; }
+
     /// <summary>When the slot changed to this card, so older facts about the slot are about earlier work. Null when not known.</summary>
     [JsonIgnore]
     public DateTime? CardSince { get; init; }
@@ -132,15 +146,13 @@ public sealed class FleetWorkPreviewStore(
             if (taskId is int id)
                 await FleetCoordination.RequireTaskAsync(db, id, ct);
 
-            var stated = FleetLaneReportSet.StatedBy(summary, terminal);
             var sample = new FleetSlotEvent
             {
                 Kind = FleetSlotEventKinds.Preview, MachineId = machineId, LaneId = laneId, ReportedAt = captured, ReceivedAt = now,
                 // A caller that sends taskId, even as null, says which card the lane has from this capture on.
-                TaskIdSent = taskId is not null || write.TaskIdProvided, TaskId = taskId,
-                HeaderSent = stated.HeaderSent, HeaderTaskId = stated.TaskId,
-                TextTaskId = FleetBoardComposer.CardInText(terminal, summary, diff), LaneName = stated.LaneName
+                TaskIdSent = taskId is not null || write.TaskIdProvided, TaskId = taskId
             };
+            FleetSlotLedger.State(sample, summary, terminal, diff);
             // A delayed sample does not change the newer output, but what it says about the slot still counts from its own time.
             var ledger = await FleetSlotLedger.LoadAsync(db, machineId, sample, now, ct);
             var row = ledger.RowOf(laneId);
@@ -171,6 +183,7 @@ public sealed class FleetWorkPreviewStore(
                 target.CapturedAt = sample.At;
                 target.ReportedAt = sample.ReportedAt;
                 target.UpdatedAt = now;
+                target.WriteCount++;
             }
         }, ct);
     }
@@ -201,13 +214,6 @@ public sealed class FleetWorkPreviewStore(
     {
         await using var db = await factory.CreateDbContextAsync(ct);
         var rows = await db.FleetWorkPreviews.AsNoTracking().ToListAsync(ct);
-        foreach (var row in rows.Where(r => r.TaskId is null && r.TaskIdAt is not null))
-        {
-            // Deleting the card also leaves the id empty. That does not say that the lane has none.
-            if (await db.FleetSlotEvents.AnyAsync(v => v.Kind == FleetSlotEventKinds.Preview && v.TaskIdSent && v.TaskId != null && v.At == row.TaskIdAt
-                    && EF.Functions.Collate(v.MachineId, "NOCASE") == row.MachineId && EF.Functions.Collate(v.LaneId, "NOCASE") == row.LaneId, ct))
-                (row.TaskIdSent, row.TaskIdAt) = (false, null);
-        }
         return rows.Select(ToView).ToArray();
     }
 
@@ -280,7 +286,7 @@ public sealed class FleetWorkPreviewStore(
         // The text of a claim may leave out whether it means a PC or a VM. The claim event or lease of the same card knows.
         var ids = found.Select(a => a.TaskId).ToArray();
         var typed = (await db.FleetSlotEvents.AsNoTracking()
-                .Where(v => v.Kind == FleetSlotEventKinds.Claim && v.TaskId != null && ids.Contains(v.TaskId.Value))
+                .Where(v => v.Kind == FleetSlotEventKinds.Claim && !v.MachineInferred && v.TaskId != null && ids.Contains(v.TaskId.Value))
                 .Select(v => new { TaskId = v.TaskId!.Value, v.MachineId, v.LaneId, v.At }).ToListAsync(ct))
             .Concat(await db.FleetTaskLeases.AsNoTracking().Where(l => ids.Contains(l.TaskId))
                 .Select(l => new { l.TaskId, l.MachineId, l.LaneId, At = l.AcquiredAt }).ToListAsync(ct))
@@ -307,8 +313,9 @@ public sealed class FleetWorkPreviewStore(
     {
         if (parsed.TaskId is int taskId)
         {
+            // A claim that may mean another machine does not make this slot's output the card's.
             return await db.FleetWorkPreviews.AsNoTracking()
-                .Where(p => p.TaskId == taskId || p.TaskId == null && p.HolderTaskId == taskId)
+                .Where(p => p.TaskId == taskId || p.TaskId == null && p.HolderTaskId == taskId && !p.HolderInferred)
                 .OrderByDescending(p => p.CapturedAt)
                 .FirstOrDefaultAsync(ct);
         }
@@ -374,16 +381,29 @@ public sealed class FleetWorkPreviewStore(
         return value;
     }
 
-    private static FleetWorkPreviewView ToView(FleetWorkPreview row) =>
-        new(row.Id, row.MachineId, row.LaneId, row.TaskId, row.Kind,
+    private static FleetWorkPreviewView ToView(FleetWorkPreview row)
+    {
+        // Deleting the card also leaves the id empty. That does not say that the lane has none.
+        var known = row.TaskId is not null || row.TaskIdCleared;
+        return new(row.Id, row.MachineId, row.LaneId, row.TaskId, row.Kind,
             row.SummaryText, row.TerminalTail,
             row.DiffSummary, row.ContentType, row.ImageBytes is { Length: > 0 }, row.CapturedAt,
             MakeKey(row.MachineId, row.LaneId))
         {
-            TaskIdSent = row.TaskIdSent, TaskIdAt = row.TaskIdAt, HolderId = row.HolderTaskId, HolderAt = row.HolderAt,
+            TaskIdSent = known && row.TaskIdSent, TaskIdAt = known ? row.TaskIdAt : null, HolderId = row.HolderTaskId, HolderAt = row.HolderAt,
+            HolderInferred = row.HolderInferred, StatedTaskId = row.StatedTaskId, StatedAt = row.StatedAt,
             LaneName = row.LaneName, LaneNameSince = row.LaneNameSince, CardSince = row.CardSince, Revision = RevisionOf(row)
         };
+    }
 
-    private static string RevisionOf(FleetWorkPreview row) =>
-        FormattableString.Invariant($"{new DateTimeOffset(DateTime.SpecifyKind(row.CapturedAt, DateTimeKind.Utc)).ToUnixTimeMilliseconds()}-{row.UpdatedAt.Ticks:x}-{row.TaskId ?? row.HolderTaskId ?? 0}");
+    /// <summary>
+    /// The run before the dot, so a page knows when the slot changed hands, and the write after it. Times can repeat, so the
+    /// write is counted. The row id keeps a slot that was stored anew apart.
+    /// </summary>
+    private static string RevisionOf(FleetWorkPreview row) => FormattableString.Invariant(
+        $"{row.TaskId ?? row.HolderTaskId ?? 0}-{row.CardSince?.Ticks ?? 0:x}.{row.Id}-{row.WriteCount}");
+
+    /// <summary>The run that an image address belongs to. Images of one run may stand in for each other while the next one loads.</summary>
+    public static string RunOf(string? imageSrc) =>
+        imageSrc?.IndexOf("?v=", StringComparison.Ordinal) is int at and >= 0 ? imageSrc[..at] + "|" + imageSrc[(at + 3)..].Split('.')[0] : imageSrc ?? "";
 }

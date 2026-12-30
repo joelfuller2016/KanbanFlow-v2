@@ -86,7 +86,7 @@ public static class FleetLaneRows
                 $"No report for {FleetBoardComposer.CompactElapsed(report.CapturedAt, input.UtcNow)}")
             : (FleetLaneLight.Running, report.SlowNote is null ? "Running" : "Running longer than usual");
         return Row(input, machine.Key + "/" + report.SlotId, report.LaneName, report.SlotId, report.Engine,
-            report.PullNumber, report.PullUrl, report.Branch, report.TaskId, light, status, report.StartedAt)
+            report.PullNumber, report.PullUrl, report.PullUrls, report.Branch, report.TaskId, light, status, report.StartedAt)
             with { CardUnknown = !report.CardKnown };
     }
 
@@ -95,7 +95,7 @@ public static class FleetLaneRows
     {
         var work = FleetBoardComposer.LaneIdentity(input, bot, bots, tiles);
         return Row(input, bot.Key, bot.LaneId, bot.LaneId, LeaseEngine(input, bot),
-            work.PullNumber, work.PullUrl, work.Branch, bot.TaskId,
+            work.PullNumber, work.PullUrl, work.PullUrls, work.Branch, bot.TaskId,
             bot.Quiet ? FleetLaneLight.Late : FleetLaneLight.Running, bot.Quiet ? "Quiet" : "Running", bot.StartedAt)
             // Only the lane itself can say that it has no card. Without that the card is not known.
             with { CardUnknown = bot.TaskId is null && !FleetBoardComposer.SaysNoCard(input, bot.MachineId, bot.LaneId) };
@@ -103,11 +103,11 @@ public static class FleetLaneRows
 
     private static FleetLaneRow Row(
         FleetBoardInput input, string key, string laneName, string slotId, string? engine,
-        int? pull, string? pullUrl, string? branch, int? taskId, FleetLaneLight light, string status, DateTime? started)
+        int? pull, string? pullUrl, IReadOnlyList<string> pullUrls, string? branch, int? taskId, FleetLaneLight light, string status, DateTime? started)
     {
         var task = taskId is int id ? input.Tasks.FirstOrDefault(t => t.Id == id) : null;
         return new(key, FleetText.Repair(laneName)!, slotId, engine, FleetBoardComposer.EngineColor(engine), Stage(task), pull,
-            PullUrl(input, pull, taskId) ?? HttpsUrl(pullUrl), FleetText.Repair(branch), taskId, task?.Name, false, false, light, status, started);
+            PullUrl(input, pull, taskId, HttpsUrl(pullUrl), pullUrls), FleetText.Repair(branch), taskId, task?.Name, false, false, light, status, started);
     }
 
     /// <summary>A lane known only from a lease, the PC inventory or one PC heartbeat. A slot made up from a process count is a lane only when a card was assigned to it.</summary>
@@ -125,13 +125,18 @@ public static class FleetLaneRows
         return string.IsNullOrWhiteSpace(provider) ? null : provider;
     }
 
-    /// <summary>Numbers repeat across repositories, so the lane's current card says which pull request this is, as on its tile.</summary>
-    private static string? PullUrl(FleetBoardInput input, int? pull, int? taskId)
+    /// <summary>
+    /// The address of the lane's pull request. Numbers repeat across repositories, so a link of the card only counts when
+    /// the lane itself gives no address, or gives several and this is one of them.
+    /// </summary>
+    private static string? PullUrl(FleetBoardInput input, int? pull, int? taskId, string? own, IReadOnlyList<string> stated)
     {
-        if (pull is not int number || taskId is not int id) return null;
-        var urls = (input.Links.GetValueOrDefault(id) ?? [])
+        if (pull is not int number) return null;
+        if (own is not null && stated.Count < 2) return own;
+        var urls = (taskId is int id ? input.Links.GetValueOrDefault(id) ?? [] : [])
             .Where(l => MirroredDescription.ItemNumberForUrl(l.Url, "pull") == number.ToString())
-            .Select(l => l.Url).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            .Select(l => l.Url).Distinct(StringComparer.OrdinalIgnoreCase)
+            .Where(url => stated.Count == 0 || stated.Any(s => url.StartsWith(s, StringComparison.OrdinalIgnoreCase))).ToArray();
         return urls.Length == 1 ? HttpsUrl(urls[0]) : null;
     }
 

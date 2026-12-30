@@ -105,8 +105,11 @@ public sealed class FleetHeartbeatStore(
         var cutoff = clock.GetUtcNow().UtcDateTime - FleetLaneReportSet.KeepFor;
         var events = await db.FleetSlotEvents.AsNoTracking()
             .Where(v => v.Kind == FleetSlotEventKinds.Heartbeat && v.TaskId != null && v.At >= cutoff).ToListAsync(ct);
-        return events.GroupBy(v => FleetSlotId.Of(v.MachineId, v.LaneId)).Select(lane => lane.MaxBy(v => v.At)!)
-            .ToLookup(v => FleetSlotId.Name(v.MachineId), v => new FleetSlotBeat(v.LaneId, v.TaskId!.Value, v.At), StringComparer.OrdinalIgnoreCase);
+        return events.GroupBy(v => FleetSlotId.Of(v.MachineId, v.LaneId)).Select(lane => lane.OrderBy(v => v.At).ThenBy(v => v.Id).ToArray())
+            .ToLookup(lane => FleetSlotId.Name(lane[^1].MachineId), lane => new FleetSlotBeat(lane[^1].LaneId, lane[^1].TaskId!.Value, lane[^1].At)
+            {
+                Earlier = [.. lane.SkipLast(1).Select(v => new FleetSlotBeat(v.LaneId, v.TaskId!.Value, v.At))]
+            }, StringComparer.OrdinalIgnoreCase);
     }
 
     /// <summary>The observed PC with a fresh heartbeat laid over it. The inventory keeps the time it was taken.</summary>

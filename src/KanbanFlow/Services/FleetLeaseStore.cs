@@ -9,6 +9,9 @@ public sealed class FleetLeaseStore(
     IDbContextFactory<AppDbContext> factory, TimeProvider clock, FleetAssignmentStore assignments,
     IServiceProvider? services = null)
 {
+    /// <summary>The end reason of a lease whose assignment failed. Its work never began, so it says nothing about the slot.</summary>
+    public const string RolledBack = "rolledBack";
+
     private FleetWorkQueueStore? Queue => services?.GetService<FleetWorkQueueStore>();
     private FleetHandoffPipelineService? Pipeline => services?.GetService<FleetHandoffPipelineService>();
     private FleetCardEventStore? Events => services?.GetService<FleetCardEventStore>();
@@ -140,7 +143,7 @@ public sealed class FleetLeaseStore(
             throw new FleetLeaseConflictException(ToView(existing, projectId));
         if (!write.Rollback && !write.Transfer && !write.Advance && Pipeline != null)
             await Pipeline.EnsureReleaseAllowedAsync(taskId, ct);
-        Archive(db, existing, clock.GetUtcNow().UtcDateTime, write.Transfer ? "transferred" : "released");
+        Archive(db, existing, clock.GetUtcNow().UtcDateTime, write.Rollback ? RolledBack : write.Transfer ? "transferred" : "released");
         db.FleetTaskLeases.Remove(existing);
         await db.SaveChangesWithAuditAsync($"{machineId}/{laneId}", ct);
         if (!write.Transfer)
