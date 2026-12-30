@@ -207,6 +207,11 @@ public sealed class GitHubReadCache(
     private readonly ConcurrentDictionary<string, CacheEntry> cache = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, UrlCacheEntry> urlCache = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, PullCacheEntry> pullCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object pullCooldownLock = new();
+    private DateTimeOffset pullCooldownUntil;
+    private string? pullCooldownError;
+    private int pullCooldownStatus = 429;
+    private TimeSpan? pullCooldownRetryAfter;
     private readonly Dictionary<string, GateSlot> refreshGates = new(StringComparer.OrdinalIgnoreCase);
     private readonly object gateLock = new();
     private readonly SemaphoreSlim refreshConcurrency = new(
@@ -498,6 +503,12 @@ public sealed class GitHubReadCache(
             {
                 break;
             }
+            catch (GitHubReadException ex) when (IsGitHubCooldown(ex))
+            {
+                logger.LogWarning("GitHub pull reads paused for {Owner}/{Repo} after a rate-limit response: {Error}",
+                    owner, repo, PublicError(ex));
+                break;
+            }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 logger.LogWarning("GitHub pull {Owner}/{Repo}#{Number} was skipped: {Error}", owner, repo, number, PublicError(ex));
@@ -514,33 +525,71 @@ public sealed class GitHubReadCache(
         var now = clock.GetUtcNow();
         if (pullCache.TryGetValue(key, out var hit) && hit.ExpiresAt > now)
             return hit.Status;
+        ThrowIfPullCooldown(now);
 
-        var credential = await client.ResolveCredentialAsync(ct).ConfigureAwait(false);
-        if (!budget.TryTake())
-            throw new GitHubReadException(RequestBudgetError, 429);
-        var pullUrl = $"https://api.github.com/repos/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(repo)}/pulls/{number}";
-        var json = await GetCachedAsync(pullUrl, credential, ct).ConfigureAwait(false);
-        var pull = ParsePull(json);
-        string? checks = null;
-        if (!string.IsNullOrWhiteSpace(pull.HeadSha) && budget.TryTake())
+        try
         {
-            var checksUrl = $"https://api.github.com/repos/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(repo)}/commits/{Uri.EscapeDataString(pull.HeadSha)}/check-runs?per_page={ChecksPerPage}";
-            var checksJson = await GetCachedAsync(checksUrl, credential, ct).ConfigureAwait(false);
-            var runs = ParseChecks(checksJson, pull.HeadSha).Items;
-            if (runs.Any(c => c.Conclusion is "failure" or "cancelled" or "timed_out" or "action_required"))
-                checks = "fail";
-            else if (runs.Count > 0 && runs.All(c => c.Conclusion is "success" or "neutral" or "skipped"))
-                checks = "pass";
-            else if (runs.Count > 0)
-                checks = "pending";
-        }
+            var credential = await client.ResolveCredentialAsync(ct).ConfigureAwait(false);
+            if (!budget.TryTake())
+                throw new GitHubReadException(RequestBudgetError, 429);
+            var pullUrl = $"https://api.github.com/repos/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(repo)}/pulls/{number}";
+            var json = await GetCachedAsync(pullUrl, credential, ct).ConfigureAwait(false);
+            var pull = ParsePull(json);
+            string? checks = null;
+            if (!string.IsNullOrWhiteSpace(pull.HeadSha))
+            {
+                var checkPage = await FetchPagesAsync(
+                    $"https://api.github.com/repos/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(repo)}/commits/{Uri.EscapeDataString(pull.HeadSha)}/check-runs?per_page={ChecksPerPage}",
+                    ChecksPerPage, MaxCheckPages, body => ParseChecks(body, pull.HeadSha), credential, budget, ct).ConfigureAwait(false);
+                var runs = checkPage.Items;
+                if (runs.Any(c => c.Conclusion is "failure" or "cancelled" or "timed_out" or "action_required"))
+                    checks = "fail";
+                else if (checkPage.Truncated || checkPage.BudgetHit)
+                    checks = null;
+                else if (runs.Count > 0 && runs.All(c => c.Conclusion is "success" or "neutral" or "skipped"))
+                    checks = "pass";
+                else if (runs.Count > 0)
+                    checks = "pending";
+            }
 
-        var state = string.Equals(pull.State, "closed", StringComparison.OrdinalIgnoreCase)
-            ? "closed"
-            : pull.Draft ? "draft" : "open";
-        var status = new GitHubPullStatus(pull, checks, state);
-        pullCache[key] = new PullCacheEntry(status, now + options.GitHubCacheTtl);
-        return status;
+            var state = string.Equals(pull.State, "closed", StringComparison.OrdinalIgnoreCase)
+                ? "closed"
+                : pull.Draft ? "draft" : "open";
+            var status = new GitHubPullStatus(pull, checks, state);
+            pullCache[key] = new PullCacheEntry(status, now + options.GitHubCacheTtl);
+            return status;
+        }
+        catch (GitHubReadException ex) when (ex.Message != RequestBudgetError && IsGitHubCooldown(ex))
+        {
+            RememberPullCooldown(ex);
+            throw;
+        }
+    }
+
+    private void ThrowIfPullCooldown(DateTimeOffset now)
+    {
+        lock (pullCooldownLock)
+        {
+            if (pullCooldownUntil <= now)
+                return;
+            throw new GitHubReadException(
+                pullCooldownError ?? "GitHub rate limit or permission error.",
+                pullCooldownStatus,
+                pullCooldownRetryAfter ?? (pullCooldownUntil - now),
+                rateLimited: true);
+        }
+    }
+
+    private void RememberPullCooldown(GitHubReadException ex)
+    {
+        var delay = RetryDelay(ex);
+        lock (pullCooldownLock)
+        {
+            pullCooldownUntil = clock.GetUtcNow() + delay;
+            pullCooldownError = PublicError(ex);
+            pullCooldownStatus = ex.StatusCode == 0 ? 429 : ex.StatusCode;
+            pullCooldownRetryAfter = delay;
+        }
     }
 
     private async Task<string> GetCachedAsync(string url, string? credential, CancellationToken ct)

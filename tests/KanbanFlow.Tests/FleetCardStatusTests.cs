@@ -40,6 +40,22 @@ public sealed class FleetCardStatusTests
             null, null);
         Assert.Equal("Awaiting deploy", deploy?.Label);
 
+        var leasedQa = FleetCardStatusComposer.Map(
+            Task(8, WorkStatus.Review),
+            Queue(8, 1, "dispatched", "qa") with { DispatchedLaneId = "De-codex-qa" },
+            Lease(8, "De-codex-qa"),
+            null);
+        Assert.Equal("QA", leasedQa?.Label);
+        Assert.Equal("qa", leasedQa?.Kind);
+
+        var leasedDeploy = FleetCardStatusComposer.Map(
+            Task(9, WorkStatus.Review),
+            Queue(9, 1, "dispatched", "deploy") with { DispatchedLaneId = "De-codex-deploy" },
+            Lease(9, "De-codex-deploy"),
+            null);
+        Assert.Equal("Awaiting deploy", leasedDeploy?.Label);
+        Assert.Equal("deploy", leasedDeploy?.Kind);
+
         var done = FleetCardStatusComposer.Map(
             Task(6, WorkStatus.Done),
             Queue(6, 1, "done", "build"),

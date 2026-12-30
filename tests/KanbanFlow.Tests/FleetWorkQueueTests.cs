@@ -361,6 +361,58 @@ public sealed class FleetWorkQueueTests
     }
 
     [Fact]
+    public async Task LeasedCardWithAnAttachedPullRequestCountsTowardTheReviewCap()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (projectId, buildId, reviewId) = await SeedProjectAsync(factory, "Attached PR", 2);
+        await SeedMachineAsync(factory, projectId, "pc:Dell", 2);
+        await using (var db = factory.CreateDbContext())
+        {
+            var review = await db.Tasks.SingleAsync(t => t.Id == reviewId);
+            review.Status = WorkStatus.Review;
+            db.FleetTaskLeases.Add(new FleetTaskLease
+            {
+                TaskId = reviewId,
+                MachineId = "pc:Dell",
+                LaneId = "De-codex-2",
+                Provider = "Codex",
+                TtlSeconds = 600,
+                AcquiredAt = DateTime.UtcNow,
+                HeartbeatAt = DateTime.UtcNow,
+                ExpiresAt = DateTime.UtcNow.AddMinutes(10)
+            });
+            db.TaskAttachments.Add(new TaskAttachment
+            {
+                TaskItemId = reviewId,
+                ExternalAttachmentId = "link-pr-12",
+                SourceUrl = "https://github.com/brew/topia/pull/12",
+                FileName = "PR 12",
+                ContentType = TaskResourceService.LinkContentType,
+                RelativePath = ""
+            });
+            await db.SaveChangesAsync();
+        }
+        await using var app = await StartAsync(factory);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+        Assert.Equal(HttpStatusCode.OK, (await client.PutAsJsonAsync(
+            $"/api/projects/{projectId}/fleet-queue/settings", new { maxInReview = 1 })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync(
+            $"/api/projects/{projectId}/fleet-queue", new { taskId = buildId })).StatusCode);
+
+        var capped = await client.PostAsJsonAsync("/api/fleet/next", new
+        {
+            machineId = "pc:Dell", laneId = "De-codex-1", engine = "codex"
+        });
+        Assert.Equal(HttpStatusCode.NoContent, capped.StatusCode);
+        Assert.Equal("build-capped", capped.Headers.GetValues("X-Fleet-Queue-Reason").Single());
+
+        var view = await client.GetFromJsonAsync<JsonElement>($"/api/projects/{projectId}/fleet-queue");
+        Assert.True(view.GetProperty("buildCapped").GetBoolean());
+        Assert.Equal(1, view.GetProperty("inReviewCount").GetInt32());
+    }
+
+    [Fact]
     public async Task NextHandsOutBuildItemsWhenReviewBacklogIsUnderTheCap()
     {
         using var factory = new SqliteFileTestFactory();

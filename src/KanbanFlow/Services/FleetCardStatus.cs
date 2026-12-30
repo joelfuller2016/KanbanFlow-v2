@@ -32,6 +32,10 @@ public static class FleetCardStatusComposer
         if (lease is not null || !string.IsNullOrWhiteSpace(heartbeatLane))
         {
             var bot = string.IsNullOrWhiteSpace(lane) ? "bot" : lane;
+            if (string.Equals(stage, FleetWorkQueueStages.Qa, StringComparison.OrdinalIgnoreCase))
+                return new(task.Id, "QA", "qa", queue?.Position, lane, true);
+            if (string.Equals(stage, FleetWorkQueueStages.Deploy, StringComparison.OrdinalIgnoreCase))
+                return new(task.Id, "Awaiting deploy", "deploy", queue?.Position, lane, true);
             if (task.Status == WorkStatus.Review || string.Equals(stage, FleetWorkQueueStages.Review, StringComparison.OrdinalIgnoreCase))
                 return new(task.Id, "Review", "review", queue?.Position, lane, true);
             return new(task.Id, $"Building · {bot}", "building", queue?.Position, lane, true);

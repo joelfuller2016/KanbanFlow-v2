@@ -545,8 +545,10 @@
             await SwapLoadedImagesAsync();
             if (FocusCardId is int cardId && focusedCard != cardId)
             {
-                focusedCard = cardId;
-                await module.InvokeVoidAsync("focusCard", boardRoot, cardId);
+                ExpandColumnForFocusedCard();
+                var focused = await module.InvokeAsync<bool>("focusCard", boardRoot, cardId);
+                if (focused)
+                    focusedCard = cardId;
             }
         }
         catch (JSException) { }
@@ -580,6 +582,7 @@
                 Dispatches: pipeline));
             TrackLeaving(next);
             model = next;
+            ExpandColumnForFocusedCard();
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -790,6 +793,20 @@
     }
 
     private void ExpandColumn(FleetBoardColumn column) => expandedColumns.Add(column);
+
+    private void ExpandColumnForFocusedCard()
+    {
+        if (FocusCardId is not int cardId || model is null)
+            return;
+        foreach (var column in model.Columns)
+        {
+            if (column.Tiles.Any(tile => tile.TaskId == cardId))
+            {
+                expandedColumns.Add(column.Column);
+                return;
+            }
+        }
+    }
 
     private void ShowStaleReservations()
     {

@@ -722,6 +722,10 @@ public sealed class FleetWorkQueueStore(
             .Where(h => leased.Contains(h.TaskId) && h.PrUrl != null && h.PrUrl != "")
             .Select(h => new { h.TaskId, Url = h.PrUrl! })
             .ToListAsync(ct);
+        var attachmentLinks = await db.TaskAttachments.AsNoTracking()
+            .Where(a => leased.Contains(a.TaskItemId) && a.SourceUrl != "")
+            .Select(a => new { TaskId = a.TaskItemId, Url = a.SourceUrl })
+            .ToListAsync(ct);
 
         var cache = services.GetService<GitHubReadCache>();
         var estimate = cache is null;
@@ -729,7 +733,8 @@ public sealed class FleetWorkQueueStore(
         {
             if (counted.Contains(taskId)) continue;
             var urls = leasedLinks.Where(l => l.TaskId == taskId && !string.IsNullOrWhiteSpace(l.Url)).Select(l => l.Url!)
-                .Concat(handoffLinks.Where(h => h.TaskId == taskId).Select(h => h.Url));
+                .Concat(handoffLinks.Where(h => h.TaskId == taskId).Select(h => h.Url))
+                .Concat(attachmentLinks.Where(a => a.TaskId == taskId && !string.IsNullOrWhiteSpace(a.Url)).Select(a => a.Url));
             var open = false;
             var sawPull = false;
             foreach (var url in urls)

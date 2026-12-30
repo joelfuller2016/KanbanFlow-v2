@@ -834,6 +834,80 @@ public sealed class FleetWorkerTests
     }
 
     [Fact]
+    public async Task GitHubPullStatusPaginatesCheckRunsPastTheFirstPage()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-26T01:00:00Z"));
+        var client = new ScriptedGitHubClient();
+        client.Enqueue("https://api.github.com/repos/brew/topia/pulls/12", PullJson(12, "abc123"));
+        client.Enqueue(
+            "https://api.github.com/repos/brew/topia/commits/abc123/check-runs?per_page=50",
+            CheckRunsJson(50, "success"));
+        client.Enqueue(
+            "https://api.github.com/repos/brew/topia/commits/abc123/check-runs?per_page=50&page=2",
+            """{"check_runs":[{"name":"late-fail","status":"completed","conclusion":"failure"}]}""");
+        var cache = CreateGitHubCache(client, clock);
+
+        var status = await cache.GetPullAsync("brew", "topia", 12, default);
+        Assert.Equal("fail", status.Checks);
+        Assert.Contains(client.RequestedUrls, url => url.EndsWith("&page=2", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task GitHubPullStatusDoesNotReportPassWhenCheckPaginationHitsTheBudget()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-26T01:00:00Z"));
+        var client = new ScriptedGitHubClient();
+        client.Enqueue("https://api.github.com/repos/brew/topia/pulls/12", PullJson(12, "abc123"));
+        client.Enqueue(
+            "https://api.github.com/repos/brew/topia/commits/abc123/check-runs?per_page=50",
+            CheckRunsJson(50, "success"));
+        client.Enqueue(
+            "https://api.github.com/repos/brew/topia/commits/abc123/check-runs?per_page=50&page=2",
+            """{"check_runs":[{"name":"late-fail","status":"completed","conclusion":"failure"}]}""");
+        var cache = CreateGitHubCache(client, clock, new FleetWorkerOptions { GitHubMaxRequestsPerRefresh = 2 });
+
+        var status = await cache.GetPullAsync("brew", "topia", 12, default);
+        Assert.Null(status.Checks);
+        Assert.Equal(2, client.Calls);
+        Assert.DoesNotContain(client.RequestedUrls, url => url.EndsWith("&page=2", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task GitHubPullStatusesHonorRateLimitCooldownAndStopRequesting()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-26T01:00:00Z"));
+        var client = new ScriptedGitHubClient
+        {
+            RateLimitUrlContains = "/pulls/1",
+            RateLimitRetryAfter = TimeSpan.FromSeconds(40)
+        };
+        client.Enqueue("https://api.github.com/repos/brew/topia/pulls/2", PullJson(2, "sha2"));
+        client.Enqueue("https://api.github.com/repos/brew/topia/commits/sha2/check-runs?per_page=50",
+            """{"check_runs":[{"name":"verify","status":"completed","conclusion":"success"}]}""");
+        var cache = CreateGitHubCache(client, clock);
+
+        var statuses = await cache.GetPullStatusesAsync("brew", "topia", [1, 2], default);
+        Assert.Empty(statuses);
+        Assert.Equal(1, client.Calls);
+        Assert.DoesNotContain(client.RequestedUrls, url => url.Contains("/pulls/2", StringComparison.Ordinal));
+
+        var duringCooldown = await Assert.ThrowsAsync<GitHubReadException>(
+            () => cache.GetPullAsync("brew", "topia", 2, default));
+        Assert.True(duringCooldown.RateLimited);
+        Assert.Equal(1, client.Calls);
+
+        clock.Advance(TimeSpan.FromSeconds(41));
+        client.RateLimitUrlContains = null;
+        client.Enqueue("https://api.github.com/repos/brew/topia/pulls/1", PullJson(1, "sha1"));
+        client.Enqueue("https://api.github.com/repos/brew/topia/commits/sha1/check-runs?per_page=50",
+            """{"check_runs":[{"name":"verify","status":"completed","conclusion":"success"}]}""");
+        var recovered = await cache.GetPullAsync("brew", "topia", 2, default);
+        Assert.Equal("open", recovered.State);
+        Assert.Equal("pass", recovered.Checks);
+        Assert.Equal(3, client.Calls);
+    }
+
+    [Fact]
     public async Task GitHubCacheNegativeCachesFailuresAndSerializesRefreshesAcrossRepositories()
     {
         var clock = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-26T01:00:00Z"));
@@ -1839,6 +1913,10 @@ public sealed class FleetWorkerTests
 
     private static string CheckRunsJson(IEnumerable<string> names) =>
         "{\"check_runs\":[" + string.Join(",", names.Select(name => $"{{\"name\":\"{name}\",\"status\":\"completed\",\"conclusion\":\"success\"}}")) + "]}";
+
+    private static string CheckRunsJson(int count, string conclusion) =>
+        "{\"check_runs\":[" + string.Join(",", Enumerable.Range(1, count).Select(i =>
+            $"{{\"name\":\"check-{i}\",\"status\":\"completed\",\"conclusion\":\"{conclusion}\"}}")) + "]}";
 
     private static string FilesJson(IEnumerable<string> paths) =>
         "[" + string.Join(",", paths.Select(path => $"{{\"filename\":\"{path}\"}}")) + "]";

@@ -97,6 +97,39 @@ public sealed class FleetDashboardTests
     }
 
     [Fact]
+    public async Task StatusChipFocusExpandsAColumnPastTheFirstTwelveTiles()
+    {
+        using var factory = new SqliteFileTestFactory();
+        await using (var db = factory.CreateDbContext())
+        {
+            FleetWorkQueueSchema.EnsureSchema(db);
+            var projectRow = new Project { Id = 10, Name = "BrewTopia", ReadinessPolicy = ReadinessPolicy.Off };
+            var feature = new Feature { Id = 1, ProjectId = 10, Name = "Ops" };
+            db.AddRange(projectRow, feature);
+            for (var i = 1; i <= 14; i++)
+            {
+                db.Tasks.Add(new TaskItem { Id = i, Name = "Ready " + i, Status = WorkStatus.Todo, FeatureId = 1 });
+                db.FleetWorkQueueItems.Add(new FleetWorkQueueItem
+                {
+                    ProjectId = 10, TaskId = i, Position = i, QueuedBy = "owner",
+                    Status = FleetWorkQueueStatuses.Queued, Stage = FleetWorkQueueStages.Build, Role = FleetWorkQueueRoles.Dev
+                });
+            }
+            await db.SaveChangesAsync();
+        }
+
+        var project = new Project { Id = 10, Name = "BrewTopia", Features = [new() { Id = 1, ProjectId = 10, Name = "Ops" }] };
+        var cards = Enumerable.Range(1, 14)
+            .Select(i => new TaskItem { Id = i, Name = "Ready " + i, Status = WorkStatus.Todo, FeatureId = 1 })
+            .ToArray();
+        var html = await RenderAsync<FleetDashboard>(project, cards, TeamSnapshot.Empty(10), layout: null, factory, focusCardId: 13);
+        var doc = new HtmlParser().ParseDocument(html);
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-tile-13']"));
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-tile-14']"));
+        Assert.Null(doc.QuerySelector("[data-testid='fleet-column-more-queued']"));
+    }
+
+    [Fact]
     public async Task SimplifiedFleetIsTheDefaultDashboard()
     {
         var project = new Project { Id = 10, Name = "BrewTopia", Features = [new() { Id = 1, ProjectId = 10, Name = "Ops" }] };
@@ -617,7 +650,7 @@ public sealed class FleetDashboardTests
 
     private static async Task<string> RenderAsync<T>(
         Project project, TaskItem[] cards, TeamSnapshot snapshot, string? layout,
-        SqliteFileTestFactory? existingFactory = null, IGitHubReadClient? github = null) where T : IComponent
+        SqliteFileTestFactory? existingFactory = null, IGitHubReadClient? github = null, int? focusCardId = null) where T : IComponent
     {
         var uri = layout switch
         {
@@ -664,6 +697,8 @@ public sealed class FleetDashboardTests
             b.OpenComponent<T>(0);
             b.AddAttribute(1, "Project", project);
             b.AddAttribute(2, "Tasks", cards);
+            if (focusCardId is int focus)
+                b.AddAttribute(3, "FocusCardId", focus);
             b.CloseComponent();
         };
         return await renderer.Dispatcher.InvokeAsync(async () =>
