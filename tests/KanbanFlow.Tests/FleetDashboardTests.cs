@@ -620,6 +620,29 @@ public sealed class FleetDashboardTests
     }
 
     [Fact]
+    public async Task QueueHeaderShowsTheSavedFleetSettings()
+    {
+        using var factory = new SqliteFileTestFactory();
+        await using (var db = factory.CreateDbContext())
+        {
+            db.Add(new Project
+            {
+                Id = 10, Name = "BrewTopia", ReadinessPolicy = ReadinessPolicy.Off, RepositoryName = "owner/fleet-repo",
+                FleetDefaultBranch = "develop", FleetMaxInReview = 4, FleetQueueOnly = false
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var projectView = new Project { Id = 10, Name = "BrewTopia" };
+        var html = await RenderAsync<FleetDashboard>(projectView, [], TeamSnapshot.Empty(10), layout: null, factory);
+        var doc = new HtmlParser().ParseDocument(html);
+        Assert.Equal("owner/fleet-repo · develop · review cap 4",
+            doc.QuerySelector("[data-testid='fleet-queue-settings-summary']")!.TextContent.Trim());
+        Assert.Contains("Queue-only is off", doc.QuerySelector("[data-testid='fleet-queue-banner-top']")!.TextContent);
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-settings-open']"));
+    }
+
+    [Fact]
     public async Task SidebarMemoryKeepsFullNotesAndOffersShowAll()
     {
         using var factory = new SqliteFileTestFactory();

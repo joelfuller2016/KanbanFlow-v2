@@ -71,7 +71,7 @@
     </header>
 
     <div class="queue-banner" data-testid="fleet-queue-banner-top" role="status">
-        Bots only work queued cards
+        @(queueView?.QueueOnly == false ? "Queue-only is off. Bots can also claim unqueued cards" : "Bots only work queued cards")
         · @(queueView?.QueuedCount ?? 0) queued
         · @(model?.Columns.FirstOrDefault(c => c.Column == FleetBoardColumn.Building)?.TotalCount ?? 0) building
         · @IdleBotCount() idle bot@(IdleBotCount() == 1 ? "" : "s")
@@ -95,6 +95,16 @@
                 · Disk low on @low.Name@(low.DiskGb is double free ? $" ({free:0.#} GB free)" : "")
             </span>
         }
+    </div>
+    <div class="queue-settings">
+        @if (queueView is { } settings)
+        {
+            <span data-testid="fleet-queue-settings-summary">
+                @(settings.DefaultRepository ?? "No repository set") · @settings.DefaultBranch · review cap @settings.MaxInReview
+            </span>
+        }
+        <button type="button" class="ghost" data-testid="fleet-settings-open" aria-haspopup="dialog"
+                @onclick="() => settingsOpen = true">Fleet settings</button>
     </div>
 
     @if (!string.IsNullOrWhiteSpace(error))
@@ -500,6 +510,11 @@
             </div>
         </div>
     }
+    @if (settingsOpen)
+    {
+        <FleetProjectSettingsDialog @key="Project.Id" ProjectId="Project.Id"
+                                    OnSaved="OnSettingsSaved" OnClose="() => settingsOpen = false" />
+    }
 </section>
 
 @code {
@@ -521,6 +536,7 @@
     private bool moreOpen;
     private bool orgView;
     private bool assignOpen;
+    private bool settingsOpen;
     private bool assignIsReassign;
     private int? assignTaskId;
     private int pickedTaskId;
@@ -1273,6 +1289,12 @@
         try { await module.InvokeVoidAsync("scrollStrip", boardRoot, direction); }
         catch (JSException) { }
         catch (JSDisconnectedException) { }
+    }
+
+    private async Task OnSettingsSaved()
+    {
+        settingsOpen = false;
+        await ReloadAsync();
     }
 
     private void OpenGuided() => Navigate("guided");

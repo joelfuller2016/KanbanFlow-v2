@@ -1,0 +1,66 @@
+.fleet-settings-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 8;
+    display: grid;
+    place-items: center;
+    padding: 16px;
+    overflow-y: auto;
+    background: #0008;
+}
+.fleet-settings {
+    box-sizing: border-box;
+    display: grid;
+    gap: 16px;
+    width: min(480px, 100%);
+    padding: 16px;
+    border: 1px solid #3a3a46;
+    border-radius: 14px;
+    background: #23232b;
+    color: #ececf1;
+    font-size: 14px;
+}
+.fleet-settings h2 { margin: 0; font-size: 18px; }
+.fleet-settings h2:focus { outline: none; }
+.fleet-settings p { margin: 0; }
+.fleet-settings-error { color: #f27260; overflow-wrap: anywhere; }
+.field { display: grid; gap: 6px; min-width: 0; }
+.field label { font-weight: 650; }
+.fleet-settings small { display: block; color: #a9a9b6; font-size: 12px; font-weight: 400; }
+/* 16px text stops iOS zooming the page on focus; 44px is a comfortable tap target. */
+.field input {
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 44px;
+    padding: 8px 12px;
+    border: 1px solid #6a6a7a;
+    border-radius: 10px;
+    background: #17171c;
+    color: #ececf1;
+    font: inherit;
+    font-size: 16px;
+}
+.switch { display: flex; align-items: center; gap: 12px; min-height: 44px; font-weight: 650; cursor: pointer; }
+.switch input { flex: 0 0 auto; width: 24px; height: 24px; margin: 0; accent-color: #f078be; }
+.actions { display: flex; justify-content: flex-end; gap: 8px; }
+.actions button {
+    min-height: 44px;
+    padding: 8px 20px;
+    border: 1px solid #3a3a46;
+    border-radius: 10px;
+    background: #2c2c36;
+    color: #ececf1;
+    font: inherit;
+    cursor: pointer;
+}
+.actions .save { border-color: #5a3d52; background: #2c2430; color: #f078be; font-weight: 650; }
+.actions button:disabled { opacity: .6; cursor: default; }
+.field input:focus-visible, .switch input:focus-visible, .actions button:focus-visible {
+    outline: 2px solid #f078be;
+    outline-offset: 2px;
+}
+@media (max-width: 600px) {
+    .fleet-settings-backdrop { place-items: start stretch; padding: 8px; }
+    .fleet-settings { width: 100%; }
+    .actions button { flex: 1 1 0; }
+}

@@ -67,6 +67,17 @@
     color: var(--text);
 }
 .queue-banner span { color: #f2c063; }
+.queue-settings {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px 12px;
+    padding: 6px 14px;
+    border-bottom: 1px solid var(--line);
+    background: #1b1b22;
+}
+.queue-settings span { min-width: 0; overflow-wrap: anywhere; }
 .top {
     display: flex;
     align-items: center;
@@ -479,6 +490,7 @@
 .error { color: var(--bad); margin: 0 14px; }
 .empty { color: var(--dim); }
 @media (max-width: 900px) {
+    .queue-settings button { min-height: 44px; }
     .top { flex-wrap: wrap; }
     .search { flex: 1 1 100%; order: 6; }
     .summary { margin-left: 0; }

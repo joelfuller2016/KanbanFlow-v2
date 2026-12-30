@@ -97,14 +97,10 @@ public sealed class FleetWorkQueueStore(
     {
         if (queueOnly is null && maxInReview is null && defaultBranch is null && repositoryName is null)
             throw new ValidationException("queueOnly, maxInReview, defaultBranch, or repositoryName is required.");
-        if (maxInReview is int limit && limit < 0)
-            throw new ValidationException("maxInReview must be 0 or greater.");
-        string? normalizedBranch = null;
-        if (defaultBranch is not null)
-            normalizedBranch = string.IsNullOrWhiteSpace(defaultBranch) ? null : FleetRepoResolver.NormalizeBranch(defaultBranch);
-        string? normalizedRepo = null;
-        if (repositoryName is not null)
-            normalizedRepo = string.IsNullOrWhiteSpace(repositoryName) ? null : FleetRepoResolver.NormalizeOwnerName(repositoryName);
+        if (maxInReview is int limit && limit < 1)
+            throw new ValidationException("maxInReview must be 1 or greater.");
+        var normalizedBranch = FleetRepoResolver.ValidateBranchSetting(defaultBranch);
+        var normalizedRepo = FleetRepoResolver.ValidateRepositorySetting(repositoryName);
 
         await using var db = await factory.CreateDbContextAsync(ct);
         var project = await db.Projects.FirstOrDefaultAsync(p => p.Id == projectId, ct)
