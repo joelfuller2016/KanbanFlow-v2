@@ -106,6 +106,46 @@ export function scrollStrip(root, direction) {
     row.scrollBy({ left: delta, behavior: reducedMotion() ? "auto" : "smooth" });
 }
 
+const orgObservers = new WeakMap();
+
+export function fitOrg(root, requested, preserveScroll) {
+    const org = root?.querySelector("[data-testid='fleet-org-chart']");
+    const tree = org?.querySelector(".tree");
+    if (!org || !tree) return 1;
+
+    const savedScroll = org.scrollLeft;
+    tree.style.zoom = "1";
+    tree.style.transform = "";
+    const available = Math.max(160, org.clientWidth - 8);
+    const needed = Math.max(tree.scrollWidth, 1);
+    const fit = needed > available ? Math.max(0.2, available / needed) : 1;
+    const scale = typeof requested === "number" && Number.isFinite(requested)
+        ? Math.min(1.6, Math.max(0.2, requested))
+        : fit;
+    tree.style.zoom = String(scale);
+    org.dataset.scale = String(scale);
+    org.dataset.zoomMode = typeof requested === "number" ? "manual" : "fit";
+    org.scrollLeft = preserveScroll === true
+        ? savedScroll
+        : (org.scrollWidth > org.clientWidth + 1
+            ? 0
+            : Math.max(0, (org.scrollWidth - org.clientWidth) / 2));
+
+    if (!orgObservers.has(org) && typeof ResizeObserver === "function") {
+        const observer = new ResizeObserver(() => {
+            if (org.dataset.fitting === "1") return;
+            org.dataset.fitting = "1";
+            const scale = org.dataset.scale;
+            if (org.dataset.zoomMode === "fit") fitOrg(root, null, true);
+            else if (scale) fitOrg(root, Number(scale), true);
+            delete org.dataset.fitting;
+        });
+        observer.observe(org);
+        orgObservers.set(org, observer);
+    }
+    return scale;
+}
+
 export function preload(src) {
     if (!src) return Promise.resolve(false);
     return new Promise((resolve) => {

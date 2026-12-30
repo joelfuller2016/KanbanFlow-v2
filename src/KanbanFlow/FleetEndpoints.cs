@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using KanbanFlow.Data;
 using KanbanFlow.Services;
@@ -57,10 +58,13 @@ public static class FleetEndpoints
         });
 
         app.MapPost("/api/fleet/heartbeat", async (
-            JsonElement body, HttpContext http, IDbContextFactory<AppDbContext> factory, CancellationToken ct) =>
+            HttpContext http, IDbContextFactory<AppDbContext> factory, CancellationToken ct) =>
         {
             try
             {
+                // Read the body as UTF-8 bytes so a missing or wrong charset cannot
+                // turn punctuation into CP437/Windows-1252 mojibake.
+                var body = await ReadUtf8JsonAsync(http.Request, ct);
                 // PC workers send machineName metrics; Fleet runners send machineId capabilities.
                 // One route keeps both contracts after the Phase 3 merge. Callers that send
                 // machineId plus telemetry without machineName still record a PC heartbeat.
@@ -95,6 +99,7 @@ public static class FleetEndpoints
             }
             catch (ValidationException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
             catch (JsonException) { return Results.UnprocessableEntity(new { message = "Heartbeat body is not valid JSON." }); }
+            catch (DecoderFallbackException) { return Results.UnprocessableEntity(new { message = "Heartbeat body is not valid UTF-8." }); }
         });
 
         app.MapGet("/api/fleet/machines/{machineId}/capabilities", async (
@@ -394,13 +399,15 @@ public static class FleetEndpoints
 
             return await previews.UpsertAsync(new(
                 form["machineId"], form["laneId"], taskId ?? ReadPreviewTaskId(form),
-                form["kind"], form["summaryText"], form["terminalTail"], form["diffSummary"],
+                form["kind"], form["summaryText"], form["terminalTail"],
+                form["diffSummary"],
                 contentType, image, ParseTime(form["capturedAt"]), taskId is not null || form.ContainsKey("taskId")), ct);
         }
 
         JsonElement body;
-        try { body = await JsonSerializer.DeserializeAsync<JsonElement>(http.Body, HeartbeatJson, ct); }
+        try { body = await ReadUtf8JsonAsync(http, ct); }
         catch (JsonException) { throw new ValidationException("Preview body is not valid JSON."); }
+        catch (DecoderFallbackException) { throw new ValidationException("Preview body is not valid UTF-8."); }
 
         byte[]? decoded = null;
         var imageText = ReadText(body, "imageBase64") ?? ReadText(body, "image");
@@ -417,6 +424,19 @@ public static class FleetEndpoints
             ReadText(body, "kind"), ReadText(body, "summaryText"),
             ReadText(body, "terminalTail"), ReadText(body, "diffSummary"),
             ReadText(body, "contentType"), decoded, ReadTime(body, "capturedAt"), taskId is not null || HasProperty(body, "taskId")), ct);
+    }
+
+    private static async Task<JsonElement> ReadUtf8JsonAsync(HttpRequest http, CancellationToken ct)
+    {
+        using var buffer = new MemoryStream();
+        await http.Body.CopyToAsync(buffer, ct);
+        string json;
+        try { json = FleetText.DecodeUtf8(buffer.ToArray()); }
+        catch (DecoderFallbackException) { throw new ValidationException("Request body is not valid UTF-8."); }
+        if (string.IsNullOrWhiteSpace(json))
+            throw new ValidationException("Request body is required.");
+        using var doc = JsonDocument.Parse(json);
+        return doc.RootElement.Clone();
     }
 
     /// <summary>Null when the field is absent or explicitly empty; any other non-positive or malformed value is rejected.</summary>

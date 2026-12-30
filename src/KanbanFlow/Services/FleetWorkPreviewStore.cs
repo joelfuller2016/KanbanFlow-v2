@@ -209,7 +209,8 @@ public sealed class FleetWorkPreviewStore(
     }
 
     private static FleetWorkPreviewView ToView(FleetWorkPreview row) =>
-        new(row.Id, row.MachineId, row.LaneId, row.TaskId, row.Kind, row.SummaryText, row.TerminalTail,
+        new(row.Id, row.MachineId, row.LaneId, row.TaskId, row.Kind,
+            row.SummaryText, row.TerminalTail,
             row.DiffSummary, row.ContentType, row.ImageBytes is { Length: > 0 }, row.CapturedAt,
             MakeKey(row.MachineId, row.LaneId));
 }
