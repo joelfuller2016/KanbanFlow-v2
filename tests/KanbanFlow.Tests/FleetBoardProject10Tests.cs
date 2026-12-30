@@ -394,6 +394,8 @@ public sealed class FleetBoardProject10Tests
         Assert.Contains(".live-row", css, StringComparison.Ordinal);
         Assert.Contains("flex-wrap: nowrap", css, StringComparison.Ordinal);
         Assert.Contains("overflow-x: auto", css, StringComparison.Ordinal);
+        Assert.Contains(".live .caption { flex: 0 0 auto;", css, StringComparison.Ordinal);
+        Assert.Contains("height: 148px", css, StringComparison.Ordinal);
         Assert.Contains("scrollbar-color: #3a3a46 #121218", css, StringComparison.Ordinal);
         Assert.Contains(".preview ::deep pre", css, StringComparison.Ordinal);
         Assert.Contains("white-space: pre-wrap", css, StringComparison.Ordinal);
@@ -616,6 +618,31 @@ public sealed class FleetBoardProject10Tests
     }
 
     [Fact]
+    public void NewerConflictingHeartbeatDropsATextOnlyPreviewCard()
+    {
+        var card = Task(3449, "Paylocity card", WorkStatus.Todo);
+        var machines = new TeamMachine[]
+        {
+            new("T00FJLE", true)
+            {
+                SampleAt = new DateTimeOffset(Now.AddMinutes(1)), FromHeartbeat = true, Reachable = true,
+                EngineStatus = "codex running · card #9999",
+                WorktreeBranch = "lane-a",
+                CurrentCardId = 9999,
+                Lanes = [new("lane-a", "working")]
+            }
+        };
+        var preview = new FleetWorkPreviewView(3, "pc:T00FJLE", "lane-a", null, "terminal",
+            "card #3449", "card #3449", null, null, false, Now, "pc:T00FJLE/lane-a");
+        var model = FleetBoardComposer.Build(new(
+            Project(), [card], machines, [], [preview],
+            new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), [], null, Now.AddMinutes(1)));
+
+        Assert.Null(Assert.Single(model.LiveStrip, b => b.LaneId == "lane-a").TaskId);
+        Assert.DoesNotContain(model.Columns.SelectMany(c => c.Tiles), t => t.TaskId == 3449 && t.Column == FleetBoardColumn.Building);
+    }
+
+    [Fact]
     public void CurrentAssignmentStillBeatsAParsedPreviewCard()
     {
         var assigned = Task(3501, "Assigned card", WorkStatus.InProgress, "T00FJLE · Codex · lane-a", Now);
@@ -656,6 +683,32 @@ public sealed class FleetBoardProject10Tests
         Assert.Equal("Codex", bot.Engine);
         Assert.Equal("codex", bot.EngineColor);
         var tile = Assert.Single(model.Columns.SelectMany(c => c.Tiles), t => t.TaskId == 3601);
+        Assert.Contains("Codex", tile.ChipLabel, StringComparison.Ordinal);
+        Assert.DoesNotContain("Claude", tile.ChipLabel, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void CodexLeaseWinsOverClaudeOnlyProcessCounts()
+    {
+        var task = Task(3701, "Neutral lane card", WorkStatus.InProgress, "T00FJLE · Codex · lane-a", Now);
+        var lease = new FleetTaskLeaseView(91, 3701, 10, "pc:T00FJLE", "lane-a", "Codex", 600,
+            Now, Now, Now.AddMinutes(8));
+        var machines = new TeamMachine[]
+        {
+            new("T00FJLE", true)
+            {
+                SampleAt = new DateTimeOffset(Now), FromHeartbeat = true, Reachable = true,
+                ClaudeRuns = 6, CodexRuns = 0,
+                Lanes = [new("lane-a", "working")]
+            }
+        };
+        var model = FleetBoardComposer.Build(new(
+            Project(), [task], machines, [lease], [],
+            new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), [], null, Now));
+        var bot = Assert.Single(model.LiveStrip, b => b.LaneId == "lane-a");
+        Assert.Equal("Codex", bot.Engine);
+        Assert.Equal("codex", bot.EngineColor);
+        var tile = Assert.Single(model.Columns.SelectMany(c => c.Tiles), t => t.TaskId == 3701);
         Assert.Contains("Codex", tile.ChipLabel, StringComparison.Ordinal);
         Assert.DoesNotContain("Claude", tile.ChipLabel, StringComparison.Ordinal);
     }
