@@ -191,6 +191,10 @@ public sealed class FleetBoardComposerTests
             new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), previews: [preview]));
         var row = Assert.Single(model.WorkingHere);
         Assert.True(row.Quiet);
+        Assert.Equal(FleetBoardColumn.NeedsYou, ColumnOf(model, 9));
+        var quietTile = model.Columns.SelectMany(c => c.Tiles).Single(t => t.TaskId == 9);
+        Assert.True(quietTile.Quiet);
+        Assert.Equal("Quiet — check this lane", quietTile.StatusLine);
         Assert.Equal("Dell · De-claude-1", row.Label);
         Assert.Equal("claude", row.EngineColor);
         var fallback = FleetBoardComposer.PreviewFallback(preview, 9, "Quiet card");

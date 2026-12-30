@@ -94,6 +94,105 @@ public sealed class FleetBoardProject10Tests
     }
 
     [Fact]
+    public void PromotionKeepsApprovalAndQuietLeaseCardsInNeedsYou()
+    {
+        var approval = Task(41, "Needs approval", WorkStatus.InProgress, "T00FJLE · Claude · T00-claude-1");
+        var quiet = Task(42, "Quiet lease", WorkStatus.InProgress, "T00FJLE · Claude · T00-claude-2");
+        var leases = new[]
+        {
+            new FleetTaskLeaseView(41, 41, 10, "T00FJLE", "T00-claude-1", "Claude", 600,
+                Now.AddMinutes(-4), Now, Now.AddMinutes(8)),
+            new FleetTaskLeaseView(42, 42, 10, "T00FJLE", "T00-claude-2", "Claude", 600,
+                Now.AddMinutes(-20), Now.AddMinutes(-10), Now.AddMinutes(5))
+        };
+        var readiness = new Dictionary<int, TaskReadinessResult>
+        {
+            [41] = new(ReadinessPolicy.Off, false, false, true, 1, ["Waiting for Joel"], [], new PlanDriftResult(false, [], false, []))
+        };
+        var machines = new TeamMachine[]
+        {
+            new("T00FJLE", true)
+            {
+                SampleAt = new DateTimeOffset(Now), FromHeartbeat = true, Reachable = true,
+                Lanes = [new("T00-claude-1", "working"), new("T00-claude-2", "working")]
+            }
+        };
+        var model = FleetBoardComposer.Build(new(
+            Project(), [approval, quiet], machines, leases, [],
+            new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), [], readiness, Now));
+
+        Assert.Equal(FleetBoardColumn.NeedsYou, ColumnOf(model, 41));
+        Assert.Equal(FleetBoardColumn.NeedsYou, ColumnOf(model, 42));
+        var quietTile = model.Columns.SelectMany(c => c.Tiles).Single(t => t.TaskId == 42);
+        Assert.True(quietTile.Quiet);
+        Assert.Equal("Quiet — check this lane", quietTile.StatusLine);
+        Assert.DoesNotContain(Column(model, FleetBoardColumn.Building).Tiles, t => t.TaskId is 41 or 42);
+        Assert.Equal(2, model.NeedsYouCount);
+    }
+
+    [Fact]
+    public void FreshHeartbeatDoesNotMoveARecentlyDoneCardOutOfDone()
+    {
+        var done = Task(51, "Just finished", WorkStatus.Done, "T00FJLE · Claude · T00-claude-1");
+        done.CompletedAt = Now.AddMinutes(-8);
+        var machines = new TeamMachine[]
+        {
+            new("T00FJLE", true)
+            {
+                SampleAt = new DateTimeOffset(Now), FromHeartbeat = true, Reachable = true,
+                CurrentCardId = 51, WorktreeBranch = "T00-claude-1",
+                Lanes = [new("T00-claude-1", "working")]
+            }
+        };
+        var model = FleetBoardComposer.Build(new(
+            Project(), [done], machines, [], [],
+            new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), [], null, Now));
+
+        Assert.Equal(FleetBoardColumn.Done, ColumnOf(model, 51));
+        Assert.DoesNotContain(Column(model, FleetBoardColumn.Building).Tiles, t => t.TaskId == 51);
+        Assert.Contains(Column(model, FleetBoardColumn.Done).Tiles, t => t.TaskId == 51);
+    }
+
+    [Fact]
+    public void FailedPreviewImagesLeaveTheLayoutSoFallbackTextCanShow()
+    {
+        var css = RepositorySource.Read("src/KanbanFlow/Components/Shared/FleetBoardDashboard.razor.css");
+        var js = RepositorySource.Read("src/KanbanFlow/wwwroot/js/fleet-board.js");
+        Assert.Contains(".preview img[hidden]", css, StringComparison.Ordinal);
+        Assert.Contains("display: none", css, StringComparison.Ordinal);
+        Assert.Contains("img.hidden = true", js, StringComparison.Ordinal);
+        Assert.Contains("img.style.display = \"none\"", js, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RunningLaneIgnoresStaleReservationsAndPicksTheNewestCurrentCard()
+    {
+        var stale = Task(61, "Old reservation", WorkStatus.Todo, "T00FJLE · Claude · T00-claude-1", Now.AddDays(-12));
+        var oldReview = Task(62, "Old review", WorkStatus.Review, "T00FJLE · Claude · T00-claude-1", Now.AddDays(-30));
+        var older = Task(63, "Older current", WorkStatus.InProgress, "T00FJLE · Claude · T00-claude-2", Now.AddHours(-3));
+        var newer = Task(64, "Newer current", WorkStatus.InProgress, "T00FJLE · Claude · T00-claude-2", Now.AddMinutes(-20));
+        var machines = new TeamMachine[]
+        {
+            new("T00FJLE", true)
+            {
+                SampleAt = new DateTimeOffset(Now), FromHeartbeat = true, Reachable = true,
+                Lanes = [new("T00-claude-1", "working"), new("T00-claude-2", "working")]
+            }
+        };
+        var model = FleetBoardComposer.Build(new(
+            Project(), [stale, oldReview, older, newer], machines, [], [],
+            new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), [], null, Now));
+
+        var building = Column(model, FleetBoardColumn.Building);
+        Assert.Contains(building.Tiles, t => t.TaskId == 64);
+        Assert.DoesNotContain(building.Tiles, t => t.TaskId is 61 or 62 or 63);
+        Assert.Contains(building.Tiles, t => t.TaskId is null && t.Title == "Working · card unknown");
+        Assert.Equal(FleetBoardColumn.Ready, ColumnOf(model, 61));
+        Assert.Equal(FleetBoardColumn.Ready, ColumnOf(model, 62));
+        Assert.Equal(FleetBoardColumn.NeedsYou, ColumnOf(model, 63));
+    }
+
+    [Fact]
     public void UnknownPullRequestsDoNotMoveCardsIntoChecking()
     {
         var tasks = new[]

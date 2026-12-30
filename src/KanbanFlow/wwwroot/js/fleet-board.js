@@ -78,6 +78,7 @@ export function bindPreviewFallbacks(root) {
     for (const img of root.querySelectorAll(".preview img")) {
         img.onerror = () => {
             img.hidden = true;
+            img.style.display = "none";
             const host = img.parentElement;
             if (!host) return;
             for (const node of host.querySelectorAll("pre, p")) node.hidden = false;
