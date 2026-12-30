@@ -430,15 +430,19 @@ public static class FleetEndpoints
         throw new ValidationException(FleetWorkPreviewStore.InvalidTaskIdMessage);
     }
 
-    /// <summary>Null when the property is absent or JSON null; any other non-positive or malformed value is rejected.</summary>
+    /// <summary>Null when the property is absent or JSON null; a repeated property (in any casing) or any other non-positive or malformed value is rejected.</summary>
     private static int? ReadPreviewTaskId(JsonElement root)
     {
         if (root.ValueKind != JsonValueKind.Object) return null;
         int? taskId = null;
+        var seen = false;
         foreach (var property in root.EnumerateObject())
         {
             if (!string.Equals(property.Name, "taskId", StringComparison.OrdinalIgnoreCase))
                 continue;
+            if (seen)
+                throw new ValidationException("taskId must be sent only once.");
+            seen = true;
             if (property.Value.ValueKind == JsonValueKind.Null)
                 taskId = null;
             else if (property.Value.ValueKind == JsonValueKind.Number

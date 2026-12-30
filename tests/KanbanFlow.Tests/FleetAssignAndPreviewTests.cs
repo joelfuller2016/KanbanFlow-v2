@@ -591,6 +591,33 @@ public sealed class FleetAssignAndPreviewTests
     }
 
     [Theory]
+    [InlineData("taskId", "{seeded}", "TaskId", "null")]
+    [InlineData("taskId", "null", "TaskId", "{seeded}")]
+    [InlineData("taskId", "{seeded}", "TaskId", "{other}")]
+    [InlineData("taskId", "{other}", "TaskId", "{seeded}")]
+    [InlineData("taskId", "{seeded}", "taskId", "null")]
+    [InlineData("taskId", "null", "taskId", "null")]
+    public async Task WorkPreviewRejectsARepeatedJsonTaskIdAndKeepsTheStoredPreview(
+        string firstName, string firstValue, string secondName, string secondValue)
+    {
+        using var factory = new SqliteFileTestFactory();
+        await using var app = await StartAsync(factory);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        var (seededId, otherId) = await SeedLinkedPreviewAsync(factory);
+        string Value(string value) => value.Replace("{seeded}", seededId.ToString()).Replace("{other}", otherId.ToString());
+
+        using var body = new StringContent(
+            "{\"machineId\":\"pc:T00FJLE\",\"laneId\":\"claude-4\",\"" + firstName + "\":" + Value(firstValue)
+            + ",\"" + secondName + "\":" + Value(secondValue)
+            + ",\"kind\":\"terminal\",\"terminalTail\":\"new content\"}", Encoding.UTF8, "application/json");
+        var response = await client.PostAsync("/api/fleet/work-preview", body);
+
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
+        Assert.Contains("taskId must be sent only once", await response.Content.ReadAsStringAsync());
+        await AssertStoredPreviewAsync(factory, seededId, "older lane");
+    }
+
+    [Theory]
     [InlineData("abc")]
     [InlineData("0")]
     [InlineData("-1")]
