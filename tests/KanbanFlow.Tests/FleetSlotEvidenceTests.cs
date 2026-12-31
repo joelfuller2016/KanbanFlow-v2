@@ -74,8 +74,14 @@ public partial class FleetSlotEvidenceTests
             db.SaveChanges();
             var options = new FleetWorkerOptions { AzureVmDiscoveryEnabled = false };
             beats = new(factory, Clock, options);
-            Store = new(factory, Clock);
+            Store = new(factory, Clock, new Discovered(Machines));
             live = new(beats, new AzureVmDiscovery(options, NullLogger<AzureVmDiscovery>.Instance), Clock);
+        }
+
+        /// <summary>The hub knows the VMs of the inventory from its discovery.</summary>
+        private sealed class Discovered(List<TeamMachine> machines) : IDiscoveredVms
+        {
+            public IReadOnlyCollection<string> Names => [.. machines.Where(m => m.IsVm).Select(m => m.Name)];
         }
 
         public static TeamMachine Pc(string name, double sampled, params FleetLane[] lanes) =>

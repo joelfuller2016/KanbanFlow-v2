@@ -9,6 +9,9 @@ public sealed record FleetLane(string Name, string State, string? Reference = nu
 /// <summary>The card one lane had when it last sent a heartbeat under this name. A lane that has only stopped gives no card.</summary>
 public sealed record FleetSlotBeat(string LaneName, int? CardId, DateTime At)
 {
+    /// <summary>When it reached the hub, when the store knows. It tells the order of what has the same time.</summary>
+    public FleetSlotArrival? Arrival { get; init; }
+
     /// <summary>
     /// True when the heartbeat itself named no lane, or only a Git branch. <see cref="LaneName"/> is then the slot that the
     /// store found it to be about, or empty.
@@ -19,12 +22,16 @@ public sealed record FleetSlotBeat(string LaneName, int? CardId, DateTime At)
     public IReadOnlyList<FleetSlotBeat> Earlier { get; init; } = [];
 
     /// <summary>Every time that the lane said it stopped, oldest first. Work after one of these is another run.</summary>
-    public IReadOnlyList<DateTime> Stops { get; init; } = [];
+    public IReadOnlyList<FleetSlotStop> Stops { get; init; } = [];
 
-    /// <summary>When the lane last stopped after this heartbeat. It still had the card at its time, but it is no worker now.</summary>
-    public DateTime? StoppedAt => Stops.Count > 0 && Stops[^1] >= At ? Stops[^1] : null;
-    public bool Stopped => StoppedAt is not null;
+    /// <summary>The lane's last stop, when that came after this heartbeat. It still had the card at its time, but it is no worker now.</summary>
+    public FleetSlotStop? LastStop => Stops.Count > 0 && Stops[^1] is var stop && stop.At >= At
+        && !FleetSlotArrival.IsAfter(At, Arrival, stop.At, stop.Arrival) ? stop : null;
+    public bool Stopped => LastStop is not null;
 }
+
+/// <summary>One time that a lane said it stopped.</summary>
+public readonly record struct FleetSlotStop(DateTime At, FleetSlotArrival? Arrival = null);
 
 public sealed record TeamMachine(string Name, bool? Reachable)
 {
@@ -57,6 +64,19 @@ public sealed record TeamMachine(string Name, bool? Reachable)
     /// <summary>The slot that the heartbeat fields are about, as settled from all of the PC's lanes. Set only on a board's input.</summary>
     [JsonIgnore]
     public string? HeartbeatSlot { get; init; }
+
+    /// <summary>
+    /// The slot that the heartbeat's sender gave as such. Where it is set, <see cref="FleetLaneReportSet.Named"/> puts it in
+    /// <see cref="WorktreeBranch"/> for the views, which read a lane there, and keeps the branch in <see cref="GitBranch"/>.
+    /// </summary>
+    [JsonIgnore]
+    public string? LaneSent { get; init; }
+    [JsonIgnore]
+    public string? GitBranch { get; init; }
+
+    /// <summary>The Git branches that this PC's lanes report. A heartbeat that names one of these names no lane.</summary>
+    [JsonIgnore]
+    public IReadOnlyCollection<string> ReportedBranches { get; init; } = [];
     public IReadOnlyList<FleetLane> Lanes { get; init; } = [];
     public IReadOnlyList<FleetLane> Scheduled { get; init; } = [];
     public double? CpuPercent { get; init; }

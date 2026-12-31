@@ -36,12 +36,15 @@ public static class FleetWorkPreviewSchema
                     StatedTaskId INTEGER NULL,
                     StatedAt TEXT NULL,
                     StatedSince TEXT NULL,
+                    StatedProjectId INTEGER NULL,
+                    StatedRunKey TEXT NULL,
                     CardSince TEXT NULL,
                     RunProjectId INTEGER NULL,
                     RunKey TEXT NULL,
                     LaneName TEXT NULL,
                     LaneNameSince TEXT NULL,
                     ReportedAt TEXT NULL,
+                    EventId INTEGER NULL,
                     Kind TEXT NOT NULL,
                     SummaryText TEXT NULL,
                     TerminalTail TEXT NULL,
@@ -93,6 +96,7 @@ public static class FleetWorkPreviewSchema
                          ("HolderAt", "TEXT NULL"), ("HolderInferred", "INTEGER NOT NULL DEFAULT 0"), ("StatedTaskId", "INTEGER NULL"),
                          ("StatedAt", "TEXT NULL"), ("StatedSince", "TEXT NULL"), ("CardSince", "TEXT NULL"),
                          ("RunProjectId", "INTEGER NULL"), ("RunKey", "TEXT NULL"), ("LaneName", "TEXT NULL"), ("LaneNameSince", "TEXT NULL"),
+                         ("StatedProjectId", "INTEGER NULL"), ("StatedRunKey", "TEXT NULL"), ("EventId", "INTEGER NULL"),
                          ("ReportedAt", "TEXT NULL"), ("WriteCount", "INTEGER NOT NULL DEFAULT 0")
                      })
                 AddColumn(connection, "FleetWorkPreviews", name, type);
@@ -122,8 +126,7 @@ public static class FleetWorkPreviewSchema
                 CREATE INDEX IF NOT EXISTS IX_FleetWorkPreviews_TaskId
                 ON FleetWorkPreviews (TaskId)
                 """);
-            if (Count(connection, "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'IX_FleetWorkPreviews_Slot'") == 0)
-                MakeSlotsUnique(db, connection);
+            Settle(db, connection);
         }
         finally
         {
@@ -140,17 +143,29 @@ public static class FleetWorkPreviewSchema
         ORDER BY v.ReportedAt DESC, v.Id DESC LIMIT 1
         """;
 
-    /// <summary>Older databases compared slot ids by case, so one slot could have several rows. See <see cref="FleetSlotLedger.MergeSpellings"/>.</summary>
-    private static void MakeSlotsUnique(AppDbContext db, DbConnection connection)
+    /// <summary>
+    /// Settles every stored preview from its evidence again, so what an earlier version made of it does not stay on a machine
+    /// that is quiet. Older databases compared slot ids by case, so there one slot can also have several rows. See
+    /// <see cref="FleetSlotLedger.SettleStored"/>.
+    /// </summary>
+    private static void Settle(AppDbContext db, DbConnection connection)
     {
         using var owned = db.Database.BeginTransaction();
         var transaction = owned.GetDbTransaction();
+        // The replay reads the heartbeats, whose own patcher adds this column too.
+        AddColumn(connection, "FleetPcHeartbeats", "LaneId", "TEXT NULL", transaction);
+        if (Count(connection, "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'IX_FleetWorkPreviews_Slot'", transaction) > 0)
+        {
+            FleetSlotLedger.SettleStored(db, DateTime.UtcNow);
+            owned.Commit();
+            return;
+        }
         // A capture time later than the arrival came from a clock that ran ahead.
         Execute(connection, "UPDATE FleetWorkPreviews SET TaskIdAt = UpdatedAt WHERE TaskIdAt > UpdatedAt", transaction);
         Execute(connection, """
             UPDATE FleetWorkPreviews SET ReportedAt = CapturedAt, CapturedAt = UpdatedAt WHERE CapturedAt > UpdatedAt
             """, transaction);
-        FleetSlotLedger.MergeSpellings(db, DateTime.UtcNow);
+        FleetSlotLedger.SettleStored(db, DateTime.UtcNow);
         Execute(connection, """
             CREATE UNIQUE INDEX IX_FleetWorkPreviews_Slot
             ON FleetWorkPreviews (MachineId COLLATE NOCASE, LaneId COLLATE NOCASE)

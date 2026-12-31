@@ -64,6 +64,21 @@ public sealed record FleetWorkPreviewView(
     [JsonIgnore]
     public DateTime? StatedSince { get; init; }
 
+    /// <summary>The project that the lane gave for that run. See <see cref="RunProjectId"/>.</summary>
+    [JsonIgnore]
+    public int? StatedProjectId { get; init; }
+
+    /// <summary>When this output reached the hub. It tells the order of what has the same time.</summary>
+    [JsonIgnore]
+    public FleetSlotArrival? Arrival { get; init; }
+
+    /// <summary>What is known without a claim that may mean another machine of this name.</summary>
+    internal FleetWorkPreviewView WithoutInferredClaim() => !HolderInferred ? this : this with
+    {
+        TaskId = StatedTaskId, TaskIdAt = StatedAt, TaskIdSent = TaskIdSent && TaskId == StatedTaskId, HolderId = null, HolderAt = null,
+        CardSince = StatedSince, RunProjectId = StatedProjectId, HolderInferred = false
+    };
+
     /// <summary>The project that a lane without a card gave for its present run, which this preview may leave out.</summary>
     [JsonIgnore]
     public int? RunProjectId { get; init; }
@@ -106,7 +121,7 @@ public sealed record FleetWorkPreviewView(
 }
 
 public sealed class FleetWorkPreviewStore(
-    IDbContextFactory<AppDbContext> factory, TimeProvider clock)
+    IDbContextFactory<AppDbContext> factory, TimeProvider clock, IDiscoveredVms? discovered = null)
 {
     public const int MaxImageBytes = 256 * 1024;
     public const int MaxTextChars = 8_000;
@@ -176,6 +191,7 @@ public sealed class FleetWorkPreviewStore(
             await FleetSlotLedger.SampleAsync(db, sample, summary, terminal, diff, ct);
             // A delayed sample does not change the newer output, but what it says about the slot still counts from its own time.
             var ledger = await FleetSlotLedger.LoadAsync(db, machineId, sample, now, ct);
+            var replaced = false;
             var row = ledger.RowOf(laneId);
             if (row is null)
             {
@@ -190,8 +206,10 @@ public sealed class FleetWorkPreviewStore(
             }
             ledger.Settle();
             await db.SaveChangesWithAuditAsync("fleet-preview", ct);
+            var hasImage = replaced ? image is not null : ledger.HadImage(row);
+            var view = (await ToViewsAsync(db, [new(row, hasImage)], ct))[0];
             await transaction.CommitAsync(ct);
-            return ToView(row, row.ImageBytes is { Length: > 0 });
+            return view;
 
             void Replace(FleetWorkPreview target)
             {
@@ -201,6 +219,10 @@ public sealed class FleetWorkPreviewStore(
                 target.DiffSummary = diff;
                 target.ContentType = contentType;
                 target.ImageBytes = image;
+                // The stored image was not read, so nothing else shows that this changes it.
+                if (db.Entry(target).State != EntityState.Added) db.Entry(target).Property(p => p.ImageBytes).IsModified = true;
+                replaced = true;
+                target.EventId = sample.Id;
                 target.CapturedAt = sample.At;
                 target.ReportedAt = sample.ReportedAt;
                 target.UpdatedAt = now;
@@ -213,8 +235,7 @@ public sealed class FleetWorkPreviewStore(
     {
         var parsed = ParseKey(key);
         await using var db = await factory.CreateDbContextAsync(ct);
-        var row = await Find(db, parsed).Select(WithoutImage).FirstOrDefaultAsync(ct);
-        return row is null ? null : (await ToViewsAsync(db, [row], ct))[0];
+        return await FindAsync(db, parsed, ct);
     }
 
     public async Task<(FleetWorkPreviewView View, byte[] Bytes, string ContentType)?> GetImageAsync(
@@ -222,13 +243,17 @@ public sealed class FleetWorkPreviewStore(
     {
         var parsed = ParseKey(key);
         await using var db = await factory.CreateDbContextAsync(ct);
-        var row = await Find(db, parsed).FirstOrDefaultAsync(ct);
+        if (await FindAsync(db, parsed, ct) is not { HasImage: true } found)
+            return null;
+        // The slot can have been written since, so the view is the one of the very row that has these bytes.
+        var row = await db.FleetWorkPreviews.AsNoTracking().FirstOrDefaultAsync(p => p.Id == found.Id, ct);
         if (row?.ImageBytes is not { Length: > 0 } bytes)
             return null;
+        var view = (await ToViewsAsync(db, [new(row, true)], ct))[0];
         // Only the latest output is stored, so an older address has nothing left to show.
-        if (!string.IsNullOrEmpty(revision) && RevisionOf(row) != revision)
+        if (parsed.TaskId is int task && CardOf(view) != task || !string.IsNullOrEmpty(revision) && view.Revision != revision)
             return null;
-        return ((await ToViewsAsync(db, [new(row, true)], ct))[0], bytes, row.ContentType ?? "image/png");
+        return (view, bytes, row.ContentType ?? "image/png");
     }
 
     public async Task<IReadOnlyList<FleetWorkPreviewView>> ListAsync(CancellationToken ct = default)
@@ -245,7 +270,8 @@ public sealed class FleetWorkPreviewStore(
         {
             Id = p.Id, MachineId = p.MachineId, LaneId = p.LaneId, TaskId = p.TaskId, TaskIdSent = p.TaskIdSent,
             TaskIdAt = p.TaskIdAt, TaskIdCleared = p.TaskIdCleared, HolderTaskId = p.HolderTaskId, HolderAt = p.HolderAt, HolderInferred = p.HolderInferred,
-            StatedTaskId = p.StatedTaskId, StatedAt = p.StatedAt, StatedSince = p.StatedSince, CardSince = p.CardSince, RunProjectId = p.RunProjectId,
+            StatedTaskId = p.StatedTaskId, StatedAt = p.StatedAt, StatedSince = p.StatedSince, StatedProjectId = p.StatedProjectId, StatedRunKey = p.StatedRunKey,
+            EventId = p.EventId, CardSince = p.CardSince, RunProjectId = p.RunProjectId,
             RunKey = p.RunKey, LaneName = p.LaneName, LaneNameSince = p.LaneNameSince, ReportedAt = p.ReportedAt, Kind = p.Kind,
             SummaryText = p.SummaryText, TerminalTail = p.TerminalTail, DiffSummary = p.DiffSummary, ContentType = p.ContentType, CapturedAt = p.CapturedAt,
             UpdatedAt = p.UpdatedAt, WriteCount = p.WriteCount
@@ -254,20 +280,35 @@ public sealed class FleetWorkPreviewStore(
 
     /// <summary>
     /// The rows as readers see them. Only <see cref="FleetWorkPreview.TaskId"/> has a foreign key, so the cards that other
-    /// evidence gave the slot are checked here. One that is gone leaves the lane's card unknown.
+    /// evidence gave the slot are checked here. One that is gone leaves the lane's card unknown. A card from a claim that may
+    /// mean a VM is left out as soon as the hub knows such a VM, so the view, its revision and the lookup by card agree. While
+    /// it knows none the mark stays, since a page can still have seen the VM itself.
     /// </summary>
-    private static async Task<IReadOnlyList<FleetWorkPreviewView>> ToViewsAsync(
+    private async Task<IReadOnlyList<FleetWorkPreviewView>> ToViewsAsync(
         AppDbContext db, IReadOnlyList<StoredPreview> rows, CancellationToken ct)
     {
         var ids = rows.SelectMany(r => new[] { r.Row.HolderTaskId, r.Row.StatedTaskId }).OfType<int>().Distinct().ToArray();
         var known = ids.Length == 0 ? [] : (await db.Tasks.AsNoTracking().Where(t => ids.Contains(t.Id)).Select(t => t.Id).ToListAsync(ct)).ToHashSet();
+        var vms = rows.Any(r => r.Row.HolderInferred) ? await VmNamesAsync(db, ct) : null;
         return rows.Select(row =>
         {
             var view = ToView(row.Row, row.HasImage);
+            if (view.HolderInferred && vms!.Contains(FleetSlotId.Name(view.MachineId)))
+                view = view.WithoutInferredClaim() with { Revision = RevisionOf(row.Row, stated: true) };
             if (view.HolderId is int holder && !known.Contains(holder)) view = view with { HolderId = null, HolderAt = null, CardSince = null };
             return view.StatedTaskId is int stated && !known.Contains(stated) ? view with { StatedTaskId = null, StatedAt = null } : view;
         }).ToArray();
     }
+
+    /// <summary>The name of every VM that was discovered, is registered or assigned to a project, or has a lease or a preview.</summary>
+    private async Task<HashSet<string>> VmNamesAsync(AppDbContext db, CancellationToken ct)
+    {
+        var used = await db.FleetTaskLeases.Select(l => l.MachineId).Union(db.FleetWorkPreviews.Select(p => p.MachineId)).ToListAsync(ct);
+        return used.Concat(await FleetAssignmentStore.RegisteredMachinesAsync(db, ct)).Where(FleetSlotId.IsVm).Select(FleetSlotId.Name)
+            .Concat(discovered?.Names ?? []).ToHashSet(StringComparer.OrdinalIgnoreCase);
+    }
+
+    private static int? CardOf(FleetWorkPreviewView view) => view.TaskId ?? view.HolderId;
 
     /// <summary>The project of every card named by these previews or ids. Cards that no longer exist are left out.</summary>
     public async Task<IReadOnlyDictionary<int, int>> CardProjectsAsync(
@@ -396,29 +437,27 @@ public sealed class FleetWorkPreviewStore(
     public async Task<FleetWorkPreviewView?> FindForLaneAsync(string machineId, string laneId, CancellationToken ct = default)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
-        var row = await db.FleetWorkPreviews.AsNoTracking()
-            .Where(p => EF.Functions.Collate(p.MachineId, "NOCASE") == machineId
-                && EF.Functions.Collate(p.LaneId, "NOCASE") == laneId).Select(WithoutImage).FirstOrDefaultAsync(ct);
-        return row is null ? null : (await ToViewsAsync(db, [row], ct))[0];
+        return await FindAsync(db, (machineId, laneId, null), ct);
     }
 
     public static string MakeKey(string machineId, string laneId) =>
         Uri.EscapeDataString(machineId) + "/" + Uri.EscapeDataString(laneId);
 
-    private static IQueryable<FleetWorkPreview> Find(AppDbContext db, (string? MachineId, string? LaneId, int? TaskId) parsed)
+    /// <summary>The preview of a slot, or the newest one whose output is the card's as every view settles it.</summary>
+    private async Task<FleetWorkPreviewView?> FindAsync(
+        AppDbContext db, (string? MachineId, string? LaneId, int? TaskId) parsed, CancellationToken ct)
     {
+        var rows = db.FleetWorkPreviews.AsNoTracking();
         if (parsed.TaskId is int taskId)
         {
-            // A claim that may mean another machine does not make this slot's output the card's. Neither has a deleted card any.
-            return db.FleetWorkPreviews.AsNoTracking()
-                .Where(p => p.TaskId == taskId || p.TaskId == null && p.HolderTaskId == taskId && (!p.HolderInferred || p.StatedTaskId == taskId)
-                    && db.Tasks.Any(t => t.Id == taskId))
-                .OrderByDescending(p => p.CapturedAt);
+            var possible = await rows.Where(p => p.TaskId == taskId || p.HolderTaskId == taskId || p.StatedTaskId == taskId)
+                .OrderByDescending(p => p.CapturedAt).Select(WithoutImage).ToListAsync(ct);
+            return (await ToViewsAsync(db, possible, ct)).FirstOrDefault(p => CardOf(p) == taskId);
         }
 
-        return db.FleetWorkPreviews.AsNoTracking()
-            .Where(p => EF.Functions.Collate(p.MachineId, "NOCASE") == parsed.MachineId
-                && EF.Functions.Collate(p.LaneId, "NOCASE") == parsed.LaneId);
+        var row = await rows.Where(p => EF.Functions.Collate(p.MachineId, "NOCASE") == parsed.MachineId
+            && EF.Functions.Collate(p.LaneId, "NOCASE") == parsed.LaneId).Select(WithoutImage).FirstOrDefaultAsync(ct);
+        return row is null ? null : (await ToViewsAsync(db, [row], ct))[0];
     }
 
     private static (string? MachineId, string? LaneId, int? TaskId) ParseKey(string key)
@@ -477,7 +516,7 @@ public sealed class FleetWorkPreviewStore(
         return value;
     }
 
-    private static FleetWorkPreviewView ToView(FleetWorkPreview row, bool hasImage)
+    internal static FleetWorkPreviewView ToView(FleetWorkPreview row, bool hasImage)
     {
         // Deleting the card also leaves the id empty. That does not say that the lane has none.
         var known = row.TaskId is not null || row.TaskIdCleared;
@@ -488,7 +527,7 @@ public sealed class FleetWorkPreviewStore(
         {
             TaskIdSent = known && row.TaskIdSent, TaskIdAt = known ? row.TaskIdAt : null, HolderId = row.HolderTaskId, HolderAt = row.HolderAt,
             HolderInferred = row.HolderInferred, StatedTaskId = row.StatedTaskId, StatedAt = row.StatedAt, StatedSince = row.StatedSince, RunProjectId = row.RunProjectId,
-            LaneName = row.LaneName, LaneNameSince = row.LaneNameSince, CardSince = row.CardSince, Revision = RevisionOf(row)
+            StatedProjectId = row.StatedProjectId, Arrival = row.EventId is int id ? new(row.UpdatedAt, id) : null, LaneName = row.LaneName, LaneNameSince = row.LaneNameSince, CardSince = row.CardSince, Revision = RevisionOf(row)
         };
     }
 
@@ -496,8 +535,11 @@ public sealed class FleetWorkPreviewStore(
     /// The run before the dot, so a page knows when the slot changed hands, and the write after it. Times can repeat, so the
     /// run gives what began it and the write is counted. The row id keeps a slot that was stored anew apart.
     /// </summary>
-    private static string RevisionOf(FleetWorkPreview row) => FormattableString.Invariant(
-        $"{row.TaskId ?? row.HolderTaskId ?? 0}-{row.RunKey ?? (row.CardSince?.Ticks ?? 0).ToString("x")}.{row.Id}-{row.WriteCount}");
+    private static string RevisionOf(FleetWorkPreview row, bool stated = false)
+    {
+        var (card, run, since) = stated ? (row.StatedTaskId, row.StatedRunKey, row.StatedSince) : (row.TaskId ?? row.HolderTaskId, row.RunKey, row.CardSince);
+        return FormattableString.Invariant($"{card ?? 0}-{run ?? (since?.Ticks ?? 0).ToString("x")}.{row.Id}-{row.WriteCount}");
+    }
 
     /// <summary>The run that an image address belongs to. Images of one run may stand in for each other while the next one loads.</summary>
     public static string RunOf(string? imageSrc) =>

@@ -729,14 +729,18 @@ public partial class FleetSlotEvidenceTests
         Assert.Empty(await db.ActivityEvents.ToListAsync());
         await world.Preview(-20, 322, "late", arrives: 0);
         Assert.Equal((322, "secret terminal"), ((await world.Stored()).TaskId, (await world.Stored()).TerminalTail));
-        var entry = Assert.Single(await db.ActivityEvents.AsNoTracking().ToListAsync());
-        Assert.Equal((29, 322, 311, "FleetWorkPreview"), (entry.ProjectId, entry.TaskId!.Value, entry.RelatedTaskId!.Value, entry.EntityType));
-        Assert.Contains("311", entry.BeforeJson);
-        Assert.Contains("322", entry.AfterJson);
-        Assert.DoesNotContain("secret", entry.BeforeJson + entry.AfterJson + entry.Message);
+        // The cards are of two projects, and each one's history has it.
+        var entries = await db.ActivityEvents.AsNoTracking().ToListAsync();
+        Assert.Equal([(17, 311, "FleetWorkPreview"), (29, 322, "FleetWorkPreview")], entries.Select(e => (e.ProjectId, e.TaskId!.Value, e.EntityType)).Order());
+        foreach (var entry in entries)
+        {
+            Assert.Contains("311", entry.BeforeJson);
+            Assert.Contains("322", entry.AfterJson);
+            Assert.DoesNotContain("secret", entry.BeforeJson + entry.AfterJson + entry.Message);
+        }
         // A write that changes no card adds nothing.
         await world.Preview(-2, null, "more");
-        Assert.Single(await db.ActivityEvents.AsNoTracking().ToListAsync());
+        Assert.Equal(2, await db.ActivityEvents.CountAsync());
     }
 
     [Fact]

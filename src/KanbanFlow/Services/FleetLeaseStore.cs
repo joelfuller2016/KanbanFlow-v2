@@ -91,64 +91,123 @@ public sealed class FleetLeaseStore(
         existing.TtlSeconds = ttl;
         existing.HeartbeatAt = now;
         existing.ExpiresAt = now.AddSeconds(ttl);
+        existing.Revision = NextRevision();
         await db.SaveChangesWithAuditAsync($"{machineId}/{laneId}", ct);
         await transaction.CommitAsync(ct);
         if (claimedNow && Events != null)
-            await Events.TryRecordAsync(taskId, FleetCardEventKinds.Claimed, $"{machineId}/{laneId}",
-                $"Claimed by {laneId} on {machineId}.", machineId, laneId, null, ct);
+            await Events.RecordStoredAsync(taskId, FleetCardEventKinds.Claimed, $"{machineId}/{laneId}",
+                $"Claimed by {laneId} on {machineId}.", machineId, laneId);
         return new(ToView(existing, projectId), before);
     }
 
     /// <summary>
     /// Takes back what a failed assignment did to the lease: a renewed lease gets its earlier times, and a new one goes. Does
-    /// nothing when the lease was renewed or replaced since, because then it is another caller's.
+    /// nothing when the lease was renewed, released or replaced since, because then it is another caller's. The card and
+    /// its queue item stay as they are. Returns whether it changed the lease.
     /// </summary>
-    /// <param name="keepDispatch">The card was only being moved, so its queue item and status are put back separately.</param>
-    internal Task UndoAsync(FleetLeaseAcquisition taken, bool keepDispatch, CancellationToken ct = default) =>
+    internal Task<bool> UndoAsync(FleetLeaseAcquisition taken, CancellationToken ct = default) =>
         SqliteConcurrency.ExecuteWithRetryAsync(async () =>
         {
             var lease = taken.Lease;
-            if (taken.Before is not { } before)
-            {
-                await ReleaseOnceAsync(lease.TaskId, new(lease.MachineId, lease.LaneId, Rollback: true, Transfer: keepDispatch), lease, ct);
-                return;
-            }
             await using var db = await factory.CreateDbContextAsync(ct);
             await using var transaction = await db.Database.BeginTransactionAsync(ct);
             var row = await db.FleetTaskLeases.FirstOrDefaultAsync(l => l.TaskId == lease.TaskId, ct);
-            if (row is null || !IsStill(row, lease)) return;
-            (row.Provider, row.TtlSeconds, row.HeartbeatAt, row.ExpiresAt) = (before.Provider, before.TtlSeconds, before.HeartbeatAt, before.ExpiresAt);
+            if (row is null || !IsStill(row, lease)) return false;
+            if (taken.Before is { } before)
+            {
+                (row.Provider, row.TtlSeconds, row.HeartbeatAt, row.ExpiresAt, row.Revision) =
+                    (before.Provider, before.TtlSeconds, before.HeartbeatAt, before.ExpiresAt, before.Revision);
+            }
+            else
+            {
+                Archive(db, row, clock.GetUtcNow().UtcDateTime, RolledBack);
+                db.FleetTaskLeases.Remove(row);
+            }
             await db.SaveChangesWithAuditAsync($"{lease.MachineId}/{lease.LaneId}", ct);
             await transaction.CommitAsync(ct);
+            return true;
         }, ct);
 
-    private static bool IsStill(FleetTaskLease row, FleetTaskLeaseView lease) => row.Id == lease.Id && row.AcquiredAt == lease.AcquiredAt
+    /// <summary>Whether the lane still holds the lease that it got then. It can have been renewed since.</summary>
+    internal async Task<bool> IsHeldAsync(FleetTaskLeaseView lease, CancellationToken ct = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        return await db.FleetTaskLeases.AsNoTracking().FirstOrDefaultAsync(l => l.TaskId == lease.TaskId, ct) is { } row
+            && row.Id == lease.Id && row.AcquiredAt == lease.AcquiredAt && SameHolder(row, lease.MachineId, lease.LaneId);
+    }
+
+    private static bool IsStill(FleetTaskLease row, FleetTaskLeaseView lease) => row.Id == lease.Id && row.Revision == lease.Revision && row.AcquiredAt == lease.AcquiredAt
         && row.HeartbeatAt == lease.HeartbeatAt && row.ExpiresAt == lease.ExpiresAt && SameHolder(row, lease.MachineId, lease.LaneId);
 
+    /// <summary>A clock can stand still between two writes, and SQLite gives a removed row's id out again. So this is no counter.</summary>
+    private static int NextRevision() => Random.Shared.Next(1, int.MaxValue);
+
     /// <summary>
-    /// Puts back a lease that a failed transfer took away. It is the same lease as before and not a new one, so the work under
-    /// it stays the same run. Returns its id, or null when the card has a lease again, which then stays.
+    /// Ends the lease of a lane whose card moves to another lane. Returns it as it was then, with every renewal, or null when
+    /// it had already ended.
     /// </summary>
-    public Task<int?> RestoreTransferredAsync(FleetTaskLeaseView before, CancellationToken ct = default) =>
+    internal Task<FleetLeaseMove?> MoveOutAsync(FleetTaskLeaseView lease, CancellationToken ct = default) =>
+        SqliteConcurrency.ExecuteWithRetryAsync(async () =>
+        {
+            await using var db = await factory.CreateDbContextAsync(ct);
+            await ExpireStaleAsync(db, ct);
+            await using var transaction = await db.Database.BeginTransactionAsync(ct);
+            var row = await db.FleetTaskLeases.FirstOrDefaultAsync(l => l.TaskId == lease.TaskId, ct);
+            if (row is null) return null;
+            if (!SameHolder(row, lease.MachineId, lease.LaneId))
+                throw new FleetLeaseConflictException(ToView(row, lease.ProjectId));
+            var was = ToView(row, lease.ProjectId);
+            var history = Archive(db, row, clock.GetUtcNow().UtcDateTime, Transferred);
+            db.FleetTaskLeases.Remove(row);
+            await db.SaveChangesWithAuditAsync($"{lease.MachineId}/{lease.LaneId}", ct);
+            await transaction.CommitAsync(ct);
+            return new FleetLeaseMove(was, history.Id);
+        }, ct);
+
+    /// <summary>
+    /// Puts back a lease that a failed move took away. It is the same lease as before and not a new one, so the work under it
+    /// stays the same run. Returns its id, or null when the card went on without it: another lane has or had it since, or the
+    /// work was finished. Then the move stays in the history.
+    /// </summary>
+    /// <param name="attempt">The lease that the move itself took and gave up.</param>
+    /// <param name="finished">The card was already finished before the move.</param>
+    internal Task<int?> RestoreMovedAsync(FleetLeaseMove move, FleetTaskLeaseView? attempt, bool finished, CancellationToken ct = default) =>
         SqliteConcurrency.ExecuteWithRetryAsync<int?>(async () =>
         {
+            var before = move.Lease;
             await using var db = await factory.CreateDbContextAsync(ct);
             await using var transaction = await db.Database.BeginTransactionAsync(ct);
             if (await db.FleetTaskLeases.AnyAsync(l => l.TaskId == before.TaskId, ct)) return null;
+            var since = await db.FleetTaskLeaseHistories.Where(h => h.TaskId == before.TaskId && h.Id >= move.HistoryId).ToListAsync(ct);
+            var moved = since.SingleOrDefault(h => h.Id == move.HistoryId);
+            if (since.Any(h => h != moved && !(attempt != null && h.LeaseId == attempt.Id && h.AcquiredAt == attempt.AcquiredAt && h.EndReason == RolledBack)))
+                return null;
+            var status = await db.Tasks.Where(t => t.Id == before.TaskId).Select(t => (WorkStatus?)t.Status).FirstOrDefaultAsync(ct);
+            if (status is null || !finished && status is (WorkStatus.Done or WorkStatus.Review)) return null;
             // SQLite can have given the id of the removed row to another card's lease.
             var idTaken = await db.FleetTaskLeases.AnyAsync(l => l.Id == before.Id, ct);
-            db.FleetTaskLeaseHistories.RemoveRange(await db.FleetTaskLeaseHistories
-                .Where(h => h.LeaseId == before.Id && h.TaskId == before.TaskId && h.AcquiredAt == before.AcquiredAt && h.EndReason == Transferred).ToListAsync(ct));
+            if (moved != null) db.FleetTaskLeaseHistories.Remove(moved);
             var lease = new FleetTaskLease
             {
                 Id = idTaken ? 0 : before.Id, TaskId = before.TaskId, MachineId = before.MachineId, LaneId = before.LaneId, Provider = before.Provider,
-                TtlSeconds = before.TtlSeconds, AcquiredAt = before.AcquiredAt, HeartbeatAt = before.HeartbeatAt, ExpiresAt = before.ExpiresAt
+                TtlSeconds = before.TtlSeconds, AcquiredAt = before.AcquiredAt, HeartbeatAt = before.HeartbeatAt, ExpiresAt = before.ExpiresAt, Revision = before.Revision
             };
             db.FleetTaskLeases.Add(lease);
             await db.SaveChangesWithAuditAsync($"{before.MachineId}/{before.LaneId}", ct);
             await transaction.CommitAsync(ct);
             return lease.Id;
         }, ct);
+
+    /// <summary>Whether the lane holds the card's lease now or was the last to hold it.</summary>
+    internal async Task<bool> IsLatestHolderAsync(int taskId, string machineId, string laneId, CancellationToken ct = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        if (await db.FleetTaskLeases.AsNoTracking().FirstOrDefaultAsync(l => l.TaskId == taskId, ct) is { } lease)
+            return SameHolder(lease, machineId, laneId);
+        return await db.FleetTaskLeaseHistories.AsNoTracking().Where(h => h.TaskId == taskId && h.EndReason != RolledBack)
+                .OrderByDescending(h => h.EndedAt).ThenByDescending(h => h.Id).FirstOrDefaultAsync(ct) is { } last
+            && string.Equals(last.MachineId, machineId, StringComparison.OrdinalIgnoreCase) && string.Equals(last.LaneId, laneId, StringComparison.OrdinalIgnoreCase);
+    }
 
     public Task<FleetLeaseHeartbeatResult> HeartbeatAsync(int taskId, FleetLeaseWrite write, CancellationToken ct = default) =>
         SqliteConcurrency.ExecuteWithRetryAsync(() => HeartbeatOnceAsync(taskId, write, ct), ct);
@@ -162,6 +221,8 @@ public sealed class FleetLeaseStore(
         await using var db = await factory.CreateDbContextAsync(ct);
         var (projectId, _) = await FleetCoordination.RequireTaskAsync(db, taskId, ct);
         await ExpireStaleAsync(db, ct);
+        // A renewal says something about the lease that it read, so nothing may change that lease in between.
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
         var now = clock.GetUtcNow().UtcDateTime;
         var existing = await db.FleetTaskLeases.FirstOrDefaultAsync(l => l.TaskId == taskId, ct);
         if (existing == null || existing.ExpiresAt <= now)
@@ -174,6 +235,7 @@ public sealed class FleetLeaseStore(
             Archive(db, existing, now, "rateLimited");
             db.FleetTaskLeases.Remove(existing);
             await db.SaveChangesWithAuditAsync($"{machineId}/{laneId}", ct);
+            await transaction.CommitAsync(ct);
             if (Queue != null)
                 await Queue.OnLeaseExpiredAsync(taskId, ct);
             return new(null, true, $"Lease released because {machineId}/{laneId} reported a provider rate limit.");
@@ -185,15 +247,16 @@ public sealed class FleetLeaseStore(
         existing.ExpiresAt = now.AddSeconds(ttl);
         if (!string.IsNullOrWhiteSpace(write.Provider))
             existing.Provider = FleetCoordination.NormalizeProvider(write.Provider);
+        existing.Revision = NextRevision();
         await db.SaveChangesWithAuditAsync($"{machineId}/{laneId}", ct);
+        await transaction.CommitAsync(ct);
         return new(ToView(existing, projectId), false, null);
     }
 
     public Task ReleaseAsync(int taskId, FleetLeaseWrite write, CancellationToken ct = default) =>
-        SqliteConcurrency.ExecuteWithRetryAsync(() => ReleaseOnceAsync(taskId, write, null, ct), ct);
+        SqliteConcurrency.ExecuteWithRetryAsync(() => ReleaseOnceAsync(taskId, write, ct), ct);
 
-    /// <param name="expected">When given, only this very lease is released. One renewed or replaced since is left alone.</param>
-    private async Task ReleaseOnceAsync(int taskId, FleetLeaseWrite write, FleetTaskLeaseView? expected, CancellationToken ct)
+    private async Task ReleaseOnceAsync(int taskId, FleetLeaseWrite write, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(write);
         var machineId = FleetAssignmentStore.NormalizeMachineId(write.MachineId);
@@ -203,7 +266,7 @@ public sealed class FleetLeaseStore(
         var (projectId, _) = await FleetCoordination.RequireTaskAsync(db, taskId, ct);
         await ExpireStaleAsync(db, ct);
         var existing = await db.FleetTaskLeases.FirstOrDefaultAsync(l => l.TaskId == taskId, ct);
-        if (existing == null || expected != null && !IsStill(existing, expected)) return;
+        if (existing == null) return;
         if (!SameHolder(existing, machineId, laneId))
             throw new FleetLeaseConflictException(ToView(existing, projectId));
         // A release without a finished packet requeues the same stage below, so EnsureReleaseAllowedAsync only decides
@@ -215,8 +278,6 @@ public sealed class FleetLeaseStore(
             await ClearOutgoingClaimAsync(db, taskId, machineId, laneId, ct);
         if (write.Rollback)
         {
-            // A move that failed leaves the card where it was, which the caller puts back with the lease it had.
-            if (write.Transfer) return;
             // Compensation after a failed claim is not a successful completion. Keep the
             // owner-queued card queued at its original position, and put the board
             // status back even when the card was never queued.
@@ -273,7 +334,8 @@ public sealed class FleetLeaseStore(
             return;
 
         var task = await db.Tasks.FirstOrDefaultAsync(t => t.Id == taskId, ct);
-        if (task is null) return;
+        // The lane's own claim is already gone, so a claim that is here now is another actor's, with the status it set.
+        if (task is null || !string.IsNullOrWhiteSpace(task.ClaimedBy)) return;
 
         var changed = false;
         if (task.Status == WorkStatus.InProgress)
@@ -284,13 +346,6 @@ public sealed class FleetLeaseStore(
                 task.Status = restore;
                 changed = true;
             }
-        }
-
-        if (!string.IsNullOrWhiteSpace(task.ClaimedBy))
-        {
-            task.ClaimedBy = null;
-            task.ClaimedAt = null;
-            changed = true;
         }
 
         if (!changed) return;
@@ -400,8 +455,8 @@ public sealed class FleetLeaseStore(
             if (Events != null)
             {
                 foreach (var lease in stillStale)
-                    await Events.TryRecordAsync(lease.TaskId, FleetCardEventKinds.LeaseExpired, $"{lease.MachineId}/{lease.LaneId}",
-                        $"Lease expired for {lease.LaneId} on {lease.MachineId}.", lease.MachineId, lease.LaneId, null, ct);
+                    await Events.RecordStoredAsync(lease.TaskId, FleetCardEventKinds.LeaseExpired, $"{lease.MachineId}/{lease.LaneId}",
+                        $"Lease expired for {lease.LaneId} on {lease.MachineId}.", lease.MachineId, lease.LaneId);
             }
         }
         catch (DbUpdateConcurrencyException)
@@ -423,7 +478,7 @@ public sealed class FleetLeaseStore(
 
     internal static FleetTaskLeaseView ToView(FleetTaskLease lease, int projectId) =>
         new(lease.Id, lease.TaskId, projectId, lease.MachineId, lease.LaneId, lease.Provider,
-            lease.TtlSeconds, lease.AcquiredAt, lease.HeartbeatAt, lease.ExpiresAt);
+            lease.TtlSeconds, lease.AcquiredAt, lease.HeartbeatAt, lease.ExpiresAt) { Revision = lease.Revision };
 
     private async Task EnsureEligibleAsync(int taskId, string machineId, CancellationToken ct)
     {
@@ -472,9 +527,9 @@ public sealed class FleetLeaseStore(
         return string.Equals(claimedBy, $"{machineId}/{laneId}", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static void Archive(AppDbContext db, FleetTaskLease lease, DateTime endedAt, string reason)
+    private static FleetTaskLeaseHistory Archive(AppDbContext db, FleetTaskLease lease, DateTime endedAt, string reason)
     {
-        db.FleetTaskLeaseHistories.Add(new FleetTaskLeaseHistory
+        var history = new FleetTaskLeaseHistory
         {
             TaskId = lease.TaskId,
             MachineId = lease.MachineId,
@@ -487,9 +542,14 @@ public sealed class FleetLeaseStore(
             EndedAt = endedAt,
             EndReason = reason,
             LeaseId = lease.Id
-        });
+        };
+        db.FleetTaskLeaseHistories.Add(history);
+        return history;
     }
 }
+
+/// <summary>A lease that ended because its card moved, as it was then, and the history row that says so.</summary>
+internal sealed record FleetLeaseMove(FleetTaskLeaseView Lease, int HistoryId);
 
 /// <summary>A lease as an acquisition left it, with what it was before when that only renewed it.</summary>
 internal sealed record FleetLeaseAcquisition(FleetTaskLeaseView Lease, FleetTaskLeaseView? Before);

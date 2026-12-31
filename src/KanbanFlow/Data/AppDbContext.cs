@@ -156,6 +156,7 @@ public class AppDbContext : DbContext
             e.HasKey(h => h.MachineName);
             e.Property(h => h.MachineName).HasMaxLength(64);
             e.Property(h => h.WorktreeBranch).HasMaxLength(200);
+            e.Property(h => h.LaneId).HasMaxLength(64);
             e.Property(h => h.Actor).HasMaxLength(200);
             e.Property(h => h.EngineStatus).HasMaxLength(80);
             e.Property(h => h.DiskLow).HasDefaultValue(false).ValueGeneratedNever();
@@ -308,6 +309,7 @@ public class AppDbContext : DbContext
             e.HasIndex(l => l.TaskId).IsUnique();
             e.HasIndex(l => new { l.MachineId, l.ExpiresAt });
             e.Property(l => l.ExpiresAt).IsConcurrencyToken();
+            e.Property(l => l.Revision).HasDefaultValue(0).ValueGeneratedNever();
             e.HasOne<TaskItem>().WithMany().HasForeignKey(l => l.TaskId).OnDelete(DeleteBehavior.Cascade);
         });
 
@@ -327,6 +329,7 @@ public class AppDbContext : DbContext
             e.Property(p => p.LaneId).HasMaxLength(64).UseCollation("NOCASE");
             e.Property(p => p.LaneName).HasMaxLength(128);
             e.Property(p => p.RunKey).HasMaxLength(60);
+            e.Property(p => p.StatedRunKey).HasMaxLength(60);
             e.Property(p => p.Kind).HasMaxLength(20);
             e.Property(p => p.SummaryText).HasMaxLength(500);
             e.Property(p => p.ContentType).HasMaxLength(40);

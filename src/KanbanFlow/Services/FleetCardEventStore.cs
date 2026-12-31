@@ -69,6 +69,18 @@ public sealed class FleetCardEventStore(
         catch (TaskNotFoundException) { }
     }
 
+    /// <summary>
+    /// Records a milestone of a change that is already stored. That change stands whether or not this can be written, so
+    /// neither a failure nor a caller that went away makes it look failed.
+    /// </summary>
+    internal async Task RecordStoredAsync(
+        int taskId, string kind, string actor, string message,
+        string? machineId = null, string? laneId = null, string? detail = null)
+    {
+        try { await RecordAsync(taskId, kind, actor, message, machineId, laneId, detail, CancellationToken.None); }
+        catch (Exception) { }
+    }
+
     public async Task SyncChecklistFromBriefAsync(int taskId, string doneWhen, CancellationToken ct = default)
     {
         var items = FleetBotText.ParseDoneWhen(doneWhen);

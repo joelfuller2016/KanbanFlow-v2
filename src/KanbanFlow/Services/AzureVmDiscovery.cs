@@ -11,12 +11,20 @@ public sealed record AzureVmDiscoverySnapshot(
     public static AzureVmDiscoverySnapshot Empty { get; } = new(null, [], null);
 }
 
+/// <summary>The VMs that the hub has found without a lease, a report or a registration of theirs.</summary>
+public interface IDiscoveredVms
+{
+    IReadOnlyCollection<string> Names { get; }
+}
+
 /// <summary>
 /// Polls Azure VM inventory through the Azure CLI already signed in on the host.
 /// Credentials are never read, stored or logged. Failures become a warning and leave Fleet usable.
 /// </summary>
-public sealed class AzureVmDiscovery(FleetWorkerOptions options, ILogger<AzureVmDiscovery> logger)
+public sealed class AzureVmDiscovery(FleetWorkerOptions options, ILogger<AzureVmDiscovery> logger) : IDiscoveredVms
 {
+    public IReadOnlyCollection<string> Names => [.. Current.Machines.Select(m => m.Name)];
+
     private readonly object gate = new();
     private AzureVmDiscoverySnapshot snapshot = AzureVmDiscoverySnapshot.Empty;
 

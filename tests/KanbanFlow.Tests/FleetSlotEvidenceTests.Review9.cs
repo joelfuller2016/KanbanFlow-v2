@@ -706,8 +706,14 @@ public partial class FleetSlotEvidenceTests
         var before = await db.ActivityEvents.CountAsync();
         // The holder stays the ambiguous claim, but what the views fall back to changes.
         await world.Preview(-70, 333, "delayed", arrives: 0);
-        Assert.Equal((322, 333), ((await world.Stored()).HolderId, (await world.Stored()).StatedTaskId));
-        var entry = (await db.ActivityEvents.AsNoTracking().OrderBy(e => e.Id).ToListAsync()).Skip(before).Single();
+        var row = await db.FleetWorkPreviews.AsNoTracking().SingleAsync();
+        Assert.Equal((322, 333), (row.HolderTaskId, row.StatedTaskId));
+        // The hub has discovered the VM, so the stored output is shown for what the lane itself said.
+        Assert.Equal((null, "secret marker"), (await OutputOf(world, 322), await OutputOf(world, 333)));
+        // The cards are of two projects, and each one's history has it.
+        var entries = (await db.ActivityEvents.AsNoTracking().OrderBy(e => e.Id).ToListAsync()).Skip(before).ToArray();
+        Assert.Equal([(17, 311), (29, 333)], entries.Select(e => (e.ProjectId, e.TaskId!.Value)).Order());
+        var entry = entries[0];
         Assert.Contains("311", entry.BeforeJson);
         Assert.Contains("333", entry.AfterJson);
         Assert.DoesNotContain("secret", entry.BeforeJson + entry.AfterJson + entry.Message);

@@ -618,6 +618,7 @@ public static class FleetEndpoints
             row.ClaudeProcesses,
             row.CodexProcesses,
             row.WorktreeBranch,
+            row.LaneId,
             row.CardId,
             row.Actor,
             row.RateLimited,

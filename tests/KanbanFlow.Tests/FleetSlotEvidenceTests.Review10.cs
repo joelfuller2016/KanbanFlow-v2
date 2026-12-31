@@ -656,9 +656,9 @@ public partial class FleetSlotEvidenceTests
         var renewed = await leases.TakeAsync(322, new("pc:Desk", "codex-1", "Codex"));
         Assert.Equal(mine.Lease, renewed.Before);
         // The first attempt fails after the second one went through.
-        await leases.UndoAsync(mine, keepDispatch: false);
+        await leases.UndoAsync(mine);
         Assert.Equal(renewed.Lease, await leases.GetAsync(322));
-        await leases.UndoAsync(renewed, keepDispatch: false);
+        await leases.UndoAsync(renewed);
         Assert.Equal(mine.Lease, await leases.GetAsync(322));
     }
 

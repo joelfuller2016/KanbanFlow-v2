@@ -1142,9 +1142,11 @@ public static class SchemaPatcher
                 AcquiredAt TEXT NOT NULL,
                 HeartbeatAt TEXT NOT NULL,
                 ExpiresAt TEXT NOT NULL,
+                Revision INTEGER NOT NULL DEFAULT 0,
                 CONSTRAINT FK_FleetTaskLeases_Tasks_TaskId FOREIGN KEY (TaskId) REFERENCES Tasks (Id) ON DELETE CASCADE
             )
             """);
+        AddColumnIfMissing(connection, transaction, "FleetTaskLeases", "Revision", "INTEGER NOT NULL DEFAULT 0");
         Execute(connection, transaction, """
             CREATE UNIQUE INDEX IF NOT EXISTS IX_FleetTaskLeases_TaskId ON FleetTaskLeases (TaskId)
             """);

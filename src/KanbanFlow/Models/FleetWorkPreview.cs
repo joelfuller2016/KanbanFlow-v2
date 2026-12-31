@@ -34,6 +34,10 @@ public sealed class FleetWorkPreview
     /// <summary>When the run began that is known without that claim.</summary>
     public DateTime? StatedSince { get; set; }
 
+    /// <summary>The project and the key of that run. See <see cref="RunProjectId"/> and <see cref="RunKey"/>.</summary>
+    public int? StatedProjectId { get; set; }
+    public string? StatedRunKey { get; set; }
+
     /// <summary>When the slot's present run began or was first seen. Null while its card is not known.</summary>
     public DateTime? CardSince { get; set; }
 
@@ -48,6 +52,9 @@ public sealed class FleetWorkPreview
 
     /// <summary>When the slot first gave this name. A slot that reports under it afterwards too is another lane, not the one that moved.</summary>
     public DateTime? LaneNameSince { get; set; }
+
+    /// <summary>The event of the write whose output this is. Null on a row that an older version wrote.</summary>
+    public int? EventId { get; set; }
 
     /// <summary>The capture time as sent. It differs from <see cref="CapturedAt"/> only when the sender's clock ran ahead.</summary>
     public DateTime? ReportedAt { get; set; }

@@ -528,7 +528,7 @@
             {
                 Reserved = true, MachineId = lease.MachineId,
                 Preview = card.Preview ?? new FleetWorkPreviewView(0, lease.MachineId, lease.LaneId, reserved.Id, "text",
-                    $"Reserved — {lease.LaneId} runs other work", null, null, null, false, lease.AcquiredAt, "")
+                    lease.ReservedText(), null, null, null, false, lease.AcquiredAt, "")
             };
         }
     }
