@@ -2434,7 +2434,10 @@ body.kanban-resizing-columns * {
 
    Keyboard: the excerpt is a tab stop. `:focus-within` on the description opens the overlay
    immediately. Touch: a tap toggles `.is-expanded` (see KanbanCard.razor); the tap stops
-   propagation so it neither opens the detail panel nor starts a drag. */
+   propagation so it does not open the detail panel. SortableJS ignores the description
+   target (`filter` in kanbanflow.js) so a press-and-move there does not start a card drag.
+   Escape or a second click sets `.is-collapsed`, which wins over hover and focus until the
+   pointer leaves or focus moves away. */
 .board-card-reveal {
     position: relative;
     cursor: pointer;
@@ -2513,23 +2516,23 @@ body.kanban-resizing-columns * {
 /* Hover expansion is gated so a touch browser's emulated hover cannot leave the overlay stuck
    open with no pointer to move away. */
 @media (hover: hover) {
-    .board-card:has(.board-card-reveal:hover) {
+    .board-card:has(.board-card-reveal:hover:not(.is-collapsed)) {
         z-index: 4;
     }
 
-    .board-card-reveal:hover {
+    .board-card-reveal:hover:not(.is-collapsed) {
         z-index: 6;
     }
 
-    .board-card-reveal:hover .board-card-reveal-inner {
+    .board-card-reveal:hover:not(.is-collapsed) .board-card-reveal-inner {
         overflow: visible;
     }
 
-    .board-card-reveal:hover .board-card-excerpt {
+    .board-card-reveal:hover:not(.is-collapsed) .board-card-excerpt {
         visibility: hidden;
     }
 
-    .board-card-reveal:hover .board-card-excerpt-full {
+    .board-card-reveal:hover:not(.is-collapsed) .board-card-excerpt-full {
         display: block;
         position: absolute;
         left: 0;
@@ -2696,7 +2699,7 @@ body.kanban-resizing-columns * {
    stay unclamped; see the block at the bottom of this file. */
 @media (hover: hover) {
     body:has(.kanban-ghost) .board-card .board-card-reveal .board-card-excerpt,
-    body:has(.kanban-ghost) .board-card .board-card-reveal:hover .board-card-excerpt,
+    body:has(.kanban-ghost) .board-card .board-card-reveal:hover:not(.is-collapsed) .board-card-excerpt,
     body:has(.kanban-ghost) .board-card .board-card-reveal:focus-within .board-card-excerpt,
     body:has(.kanban-ghost) .board-card .board-card-reveal.is-expanded .board-card-excerpt {
         visibility: visible;
@@ -2704,7 +2707,7 @@ body.kanban-resizing-columns * {
     }
 
     body:has(.kanban-ghost) .board-card .board-card-reveal .board-card-excerpt-full,
-    body:has(.kanban-ghost) .board-card .board-card-reveal:hover .board-card-excerpt-full,
+    body:has(.kanban-ghost) .board-card .board-card-reveal:hover:not(.is-collapsed) .board-card-excerpt-full,
     body:has(.kanban-ghost) .board-card .board-card-reveal:focus-within .board-card-excerpt-full,
     body:has(.kanban-ghost) .board-card .board-card-reveal.is-expanded .board-card-excerpt-full {
         display: none;

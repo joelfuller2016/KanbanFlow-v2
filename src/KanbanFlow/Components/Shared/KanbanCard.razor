@@ -108,21 +108,24 @@
             <div class="board-card-reveal @(DescriptionExpanded ? "is-expanded" : null) @(DescriptionCollapsed ? "is-collapsed" : null)"
                  tabindex="0"
                  role="button"
-                 aria-expanded="@(DescriptionExpanded ? "true" : "false")"
+                 aria-expanded="@(DescriptionOpen ? "true" : "false")"
                  aria-label="Show description preview for @Task.Name"
+                 aria-describedby="@($"board-card-{Task.Id}-excerpt board-card-{Task.Id}-excerpt-full")"
                  data-testid="board-card-@Task.Id-description"
                  @onclick="ToggleDescription"
                  @onclick:stopPropagation="true"
                  @onpointerdown:stopPropagation="true"
                  @onfocus="OnDescriptionFocus"
+                 @onblur="OnDescriptionBlur"
+                 @onpointerleave="OnDescriptionPointerLeave"
                  @onkeydown="OnDescriptionKey"
                  @onkeydown:stopPropagation="true">
                 <div class="board-card-reveal-inner">
                     <div class="board-card-reveal-content">
                     @if (!string.IsNullOrWhiteSpace(Excerpt))
                     {
-                        <p class="board-card-excerpt mb-1" data-testid="board-card-@Task.Id-excerpt">@Excerpt</p>
-                        <p class="board-card-excerpt-full mb-0" aria-hidden="true">@Excerpt</p>
+                        <p class="board-card-excerpt mb-1" id="board-card-@Task.Id-excerpt" data-testid="board-card-@Task.Id-excerpt">@Excerpt</p>
+                        <p class="board-card-excerpt-full mb-0" id="board-card-@Task.Id-excerpt-full">@Excerpt</p>
                     }
                     </div>
                 </div>
@@ -301,7 +304,9 @@
     private bool parsedOnce;
     private bool DescriptionExpanded;
     private bool DescriptionCollapsed;
+    private bool DescriptionFocused;
     private int parsedTaskId;
+    private bool DescriptionOpen => !DescriptionCollapsed && (DescriptionExpanded || DescriptionFocused);
 
     protected override void OnParametersSet()
     {
@@ -310,6 +315,7 @@
             parsedTaskId = Task.Id;
             DescriptionExpanded = false;
             DescriptionCollapsed = false;
+            DescriptionFocused = false;
             parsedOnce = false;
         }
 
@@ -323,10 +329,29 @@
         {
             DescriptionExpanded = false;
             DescriptionCollapsed = false;
+            DescriptionFocused = false;
         }
     }
 
-    private void OnDescriptionFocus() => DescriptionCollapsed = false;
+    private void OnDescriptionFocus()
+    {
+        DescriptionFocused = true;
+        DescriptionCollapsed = false;
+    }
+
+    private void OnDescriptionBlur()
+    {
+        DescriptionFocused = false;
+        DescriptionCollapsed = false;
+    }
+
+    private void OnDescriptionPointerLeave()
+    {
+        // Keep an Escape/click dismissal while the control still has keyboard focus.
+        // After the pointer leaves, the next hover may expand again.
+        if (!DescriptionFocused)
+            DescriptionCollapsed = false;
+    }
 
     private void ToggleDescription()
     {

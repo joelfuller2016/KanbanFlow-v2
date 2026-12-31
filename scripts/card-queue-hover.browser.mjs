@@ -107,7 +107,50 @@ export async function verifyCardQueueHover(page, api) {
   assert.equal(descHoverOverlay.display, "block", "hovering the description must show the overlay");
   assert.equal(descHoverOverlay.position, "absolute", "hovering the description must overlay the excerpt");
   assert.match(descHoverOverlay.text ?? "", /QUEUE-HOVER-START/);
+  assert.equal(await overlay.getAttribute("aria-hidden"), null, "expanded overlay must stay in the accessibility tree");
+  assert.match(
+    (await descriptionTarget.getAttribute("aria-describedby")) ?? "",
+    /excerpt-full/,
+    "the description control must name the overlay as its description",
+  );
 
+  await descriptionTarget.click();
+  await descriptionTarget.click();
+  await page.waitForTimeout(150);
+  const dismissedWhileHovered = await overlay.evaluate((el) => getComputedStyle(el).display);
+  assert.equal(dismissedWhileHovered, "none", "a second click must collapse the overlay while the pointer stays on the description");
+  const dismissedButton = await boxOf(button);
+  assertSameBox(restingButton, dismissedButton, "Queue-for-Fleet after dismissing the hovered description");
+
+  await page.evaluate(() => document.activeElement?.blur());
+  await page.mouse.move(1, 1);
+  await page.waitForTimeout(100);
+  await descriptionTarget.hover();
+  await page.waitForTimeout(150);
+  const reopened = await overlay.evaluate((el) => getComputedStyle(el).display);
+  assert.equal(reopened, "block", "leaving and hovering the description again must reopen the overlay");
+
+  await descriptionTarget.focus();
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(100);
+  const escaped = await overlay.evaluate((el) => getComputedStyle(el).display);
+  assert.equal(escaped, "none", "Escape must collapse the overlay even while the description is hovered or focused");
+
+  const descBox = await boxOf(descriptionTarget);
+  await page.mouse.move(descBox.x + descBox.width / 2, descBox.y + descBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(descBox.x + descBox.width / 2 + 40, descBox.y + descBox.height / 2 + 30, { steps: 8 });
+  await page.waitForTimeout(80);
+  const ghostDuringDescriptionDrag = await page.locator(".kanban-ghost").count();
+  await page.mouse.up();
+  assert.equal(ghostDuringDescriptionDrag, 0, "pressing and moving on the description must not start a card drag");
+  assert.equal(
+    await page.getByTestId("task-detail-panel").isVisible(),
+    false,
+    "interacting with the description must not open the card",
+  );
+
+  await page.evaluate(() => document.activeElement?.blur());
   await page.mouse.move(1, 1);
   await descriptionTarget.focus();
   await page.waitForTimeout(150);

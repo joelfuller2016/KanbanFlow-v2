@@ -224,6 +224,11 @@ window.KanbanFlow = {
                 chosenClass: 'kanban-chosen',
                 fallbackOnBody: true,
                 swapThreshold: 0.65,
+                // The description is a tap/select target. Blazor stopPropagation does not
+                // reach Sortable's native listener on the column, so exclude it here.
+                // preventOnFilter stays false so the excerpt can still be focused and tapped.
+                filter: '.board-card-reveal, .board-card-reveal *',
+                preventOnFilter: false,
                 onEnd: function (evt) {
                     // Read the drop BEFORE undoing it — the revert moves the node, so `evt.to` is
                     // the only record of where the user actually dropped it.

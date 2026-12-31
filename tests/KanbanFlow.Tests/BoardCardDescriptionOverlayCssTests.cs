@@ -40,10 +40,11 @@ public sealed class BoardCardDescriptionOverlayCssTests
     {
         var css = StripComments(RepositorySource.Read(StylesheetPath));
 
-        Assert.Matches(@"\.board-card-reveal:hover\s+\.board-card-excerpt-full[^{]*\{[^}]*position\s*:\s*absolute", css);
+        Assert.Matches(@"\.board-card-reveal:hover:not\(\.is-collapsed\)\s+\.board-card-excerpt-full[^{]*\{[^}]*position\s*:\s*absolute", css);
         Assert.Matches(@"\.board-card-reveal:focus-within:not\(\.is-collapsed\)\s+\.board-card-excerpt-full[^{]*\{[^}]*position\s*:\s*absolute", css);
         Assert.Matches(@"\.board-card-reveal\.is-expanded\s+\.board-card-excerpt-full[^{]*\{[^}]*position\s*:\s*absolute", css);
-        var hoverMedia = css.IndexOf(".board-card-reveal:hover .board-card-excerpt-full", StringComparison.Ordinal);
+        Assert.DoesNotMatch(@"\.board-card-reveal:hover\s+\.board-card-excerpt-full", css);
+        var hoverMedia = css.IndexOf(".board-card-reveal:hover:not(.is-collapsed) .board-card-excerpt-full", StringComparison.Ordinal);
         Assert.True(hoverMedia > 0, "hover overlay rule is missing");
         var mediaBefore = css.LastIndexOf("@media (hover: hover)", hoverMedia, StringComparison.Ordinal);
         Assert.True(mediaBefore >= 0, "description hover overlay must be gated behind (hover: hover)");
@@ -80,8 +81,24 @@ public sealed class BoardCardDescriptionOverlayCssTests
         Assert.Contains("is-collapsed", markup, StringComparison.Ordinal);
         Assert.Contains("ToggleDescription", markup, StringComparison.Ordinal);
         Assert.Contains("board-card-excerpt-full", markup, StringComparison.Ordinal);
+        Assert.Contains("aria-describedby=", markup, StringComparison.Ordinal);
+        Assert.Contains("board-card-@Task.Id-excerpt-full", markup, StringComparison.Ordinal);
+        Assert.DoesNotContain("board-card-excerpt-full mb-0\" aria-hidden=\"true\"", markup, StringComparison.Ordinal);
         Assert.Contains("board-card-@Task.Id-queue-fleet-btn", markup, StringComparison.Ordinal);
         Assert.Contains("board-card-fleet-row", markup, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void BoardDrag_IgnoresTheDescriptionTarget()
+    {
+        var js = RepositorySource.Read("src/KanbanFlow/wwwroot/js/kanbanflow.js");
+        var init = js.IndexOf("initBoardDragDrop:", StringComparison.Ordinal);
+        Assert.True(init >= 0, "kanbanflow.js has no initBoardDragDrop");
+        var next = js.IndexOf("initLeftNavDragDrop:", init, StringComparison.Ordinal);
+        Assert.True(next > init, "initBoardDragDrop is not followed by initLeftNavDragDrop");
+        var boardInit = js[init..next];
+        Assert.Contains("filter: '.board-card-reveal, .board-card-reveal *'", boardInit, StringComparison.Ordinal);
+        Assert.Contains("preventOnFilter: false", boardInit, StringComparison.Ordinal);
     }
 
     private static string StripComments(string css) =>
