@@ -99,17 +99,33 @@
             </div>
         }
 
-        @* -- The reveal (hover / focus-within) -------------------------------------------------
-           Hover or keyboard focus exposes the full title and a body preview. Direct child of
-           `.card-body` so `.board-card:hover > .card-body > .board-card-reveal` stays exact. *@
+        @* -- Description preview ---------------------------------------------------------------
+           The excerpt stays visible at rest (two-line clamp) so there is description text to
+           hover. Hover, keyboard focus, or a tap expands it as an overlay; the card height and
+           the fleet footer stay put. Direct child of `.card-body`. *@
         @if (HasReveal)
         {
-            <div class="board-card-reveal">
+            <div class="board-card-reveal @(DescriptionExpanded ? "is-expanded" : null) @(DescriptionCollapsed ? "is-collapsed" : null)"
+                 tabindex="0"
+                 role="button"
+                 aria-expanded="@(DescriptionOpen ? "true" : "false")"
+                 aria-label="Show description preview for @Task.Name"
+                 aria-describedby="@($"board-card-{Task.Id}-excerpt board-card-{Task.Id}-excerpt-full")"
+                 data-testid="board-card-@Task.Id-description"
+                 @onclick="ToggleDescription"
+                 @onclick:stopPropagation="true"
+                 @onpointerdown:stopPropagation="true"
+                 @onfocus="OnDescriptionFocus"
+                 @onblur="OnDescriptionBlur"
+                 @onpointerleave="OnDescriptionPointerLeave"
+                 @onkeydown="OnDescriptionKey"
+                 @onkeydown:stopPropagation="true">
                 <div class="board-card-reveal-inner">
                     <div class="board-card-reveal-content">
                     @if (!string.IsNullOrWhiteSpace(Excerpt))
                     {
-                        <p class="board-card-excerpt mb-1" data-testid="board-card-@Task.Id-excerpt">@Excerpt</p>
+                        <p class="board-card-excerpt mb-1" id="board-card-@Task.Id-excerpt" data-testid="board-card-@Task.Id-excerpt">@Excerpt</p>
+                        <p class="board-card-excerpt-full mb-0" id="board-card-@Task.Id-excerpt-full">@Excerpt</p>
                     }
                     </div>
                 </div>
@@ -286,15 +302,79 @@
     private bool HasReveal;
     private string? parsedFrom;
     private bool parsedOnce;
+    private bool DescriptionExpanded;
+    private bool DescriptionCollapsed;
+    private bool DescriptionFocused;
+    private int parsedTaskId;
+    private bool DescriptionOpen => !DescriptionCollapsed && (DescriptionExpanded || DescriptionFocused);
 
     protected override void OnParametersSet()
     {
+        if (parsedTaskId != Task.Id)
+        {
+            parsedTaskId = Task.Id;
+            DescriptionExpanded = false;
+            DescriptionCollapsed = false;
+            DescriptionFocused = false;
+            parsedOnce = false;
+        }
+
         if (parsedOnce && string.Equals(parsedFrom, Task.Description, StringComparison.Ordinal)) return;
 
         parsedFrom = Task.Description;
         parsedOnce = true;
         Excerpt = MirroredDescription.Excerpt(Task.Description);
         HasReveal = !string.IsNullOrWhiteSpace(Excerpt);
+        if (!HasReveal)
+        {
+            DescriptionExpanded = false;
+            DescriptionCollapsed = false;
+            DescriptionFocused = false;
+        }
+    }
+
+    private void OnDescriptionFocus()
+    {
+        DescriptionFocused = true;
+        DescriptionCollapsed = false;
+    }
+
+    private void OnDescriptionBlur()
+    {
+        DescriptionFocused = false;
+        DescriptionCollapsed = false;
+    }
+
+    private void OnDescriptionPointerLeave()
+    {
+        // Keep an Escape/click dismissal while the control still has keyboard focus.
+        // After the pointer leaves, the next hover may expand again.
+        if (!DescriptionFocused)
+            DescriptionCollapsed = false;
+    }
+
+    private void ToggleDescription()
+    {
+        if (DescriptionExpanded)
+        {
+            DescriptionExpanded = false;
+            DescriptionCollapsed = true;
+            return;
+        }
+
+        DescriptionCollapsed = false;
+        DescriptionExpanded = true;
+    }
+
+    private void OnDescriptionKey(KeyboardEventArgs args)
+    {
+        if (args.Key is "Enter" or " ")
+            ToggleDescription();
+        else if (args.Key == "Escape")
+        {
+            DescriptionExpanded = false;
+            DescriptionCollapsed = true;
+        }
     }
 
     private System.Threading.Tasks.Task OpenSystemMapNodeAsync()

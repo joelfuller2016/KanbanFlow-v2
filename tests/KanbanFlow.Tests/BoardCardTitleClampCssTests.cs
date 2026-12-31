@@ -196,8 +196,9 @@ public sealed class BoardCardTitleClampCssTests
         var rules = ParseRules(RepositorySource.Read(StylesheetPath));
 
         var touchBranch = rules.Where(r => r.AtRules.Any(IsHoverNone)).ToList();
-        // NON-VACUITY: there IS an always-open touch branch for the suppression to collide with.
+        // NON-VACUITY: there IS a touch branch (unclamped titles) for the suppression to collide with.
         Assert.NotEmpty(touchBranch);
+        Assert.Contains(touchBranch, r => r.Selector.Contains("board-card-title-text", StringComparison.Ordinal));
 
         var suppression = DragSuppressionRules(rules);
         Assert.True(suppression.Count >= 2,
@@ -223,10 +224,10 @@ public sealed class BoardCardTitleClampCssTests
     {
         var rules = ParseRules(RepositorySource.Read(StylesheetPath));
 
-        // NON-VACUITY: the reveal is tweened at rest, so `transition: none` is a real reset rather
-        // than a no-op restating a default.
+        // NON-VACUITY: the overlay no longer tweens card height, but drag suppression still
+        // resets `transition` so a drag cannot inherit a leftover tween from an earlier rule.
         var restingReveal = rules.Single(r => r.AtRules.Count == 0 && r.Selector.Trim() == ".board-card-reveal");
-        Assert.Matches(@"transition\s*:\s*grid-template-rows", restingReveal.Body);
+        Assert.Contains("position", restingReveal.Body, StringComparison.Ordinal);
 
         var suppression = DragSuppressionRules(rules);
         Assert.True(suppression.Count >= 2, $"Only {suppression.Count} drag-suppression rule(s) found.");

@@ -240,7 +240,7 @@ h1:focus {
     color: #084298;
     border: 1px solid #b6d4fe;
 }
-.board-card { position: relative; }
+.board-card { position: relative; overflow: visible; }
 .board-card .card-body { padding-bottom: 2rem; }
 .board-card-fleet-row {
     display: flex;
@@ -249,6 +249,9 @@ h1:focus {
     gap: 0.4rem;
     margin-top: 0.45rem;
     min-height: 1.6rem;
+    position: relative;
+    z-index: 8;
+    background-color: var(--bs-card-bg, #fff);
 }
 .board-card-fleet-chip {
     border: 1px solid transparent;
@@ -2418,67 +2421,137 @@ body.kanban-resizing-columns * {
     color: var(--bs-body-color);
 }
 
-/* ── Hover / focus reveal: the card answers "is this worth opening?" without being opened ─────── */
-/* A resting task card carries a truncated title, a priority word and a feature label. That is not
-   enough to tell two tasks apart when their names share a prefix — which, on a board mirrored from
-   GitHub issues, is the common case, not the edge one. The reader's only recourse was to open the
-   detail panel, read, and close it again, for every candidate.
+/* ── Description overlay: expand the excerpt without moving the fleet footer ──────────────────── */
+/* A resting task card shows a two-line description excerpt so the reader can hover THAT text.
+   Hovering the rest of the card no longer grows the card: the Queue-for-Fleet button and the
+   fleet status chip stay where they were.
 
-   The reveal shows the description's first line and the issue number, and it costs vertical space
-   only while the pointer or keyboard focus is actually on the card.
+   The expanded excerpt is taken out of flow (`position: absolute`) and painted over the cards
+   below. Card height in the column stays constant, so neighbouring cards do not shift. The
+   column still scrolls (`overflow: auto`); an overlay that reaches the column's bottom edge is
+   clipped there, which is the same constraint a dropdown has. Overlaying is still the least
+   layout-shift option: growing the card moved the footer ~76px and shoved every card below it.
 
-   ── Why grid-template-rows and not max-height ──
-   `max-height` cannot animate to `auto`, so a collapsible built on it has to GUESS a ceiling. Guess
-   low and a long excerpt is clipped with no indication; guess high and the transition spends most of
-   its duration on empty space, because the tween is linear in the declared height, not the rendered
-   one. `grid-template-rows: 0fr -> 1fr` animates to the content's real height with no magic number.
-   `min-height: 0` on the inner track is load-bearing: a grid item's automatic minimum size is
-   `auto`, so without it the row floors at the content height and the card never collapses at all.
-
-   ── Why the card is allowed to push its neighbours ──
-   The reveal grows DOWNWARD from under the cursor, which is on the title row at the top of the card.
-   The hovered card therefore stays under the pointer while it opens, and the hover cannot
-   self-cancel. (The alternative — overlaying neighbours via absolute positioning — breaks inside a
-   scrolling column, and a `transform` would create a stacking context, which is exactly the
-   mechanism that buried the ⋮ dropdown a few rules below.) Cards below shift; the one being read
-   does not.
-
-   ── Why :focus-within, and why the media query ──
-   Hover alone is unreachable by keyboard and meaningless on touch. `:focus-within` opens the panel
-   when the title button takes focus, so tabbing the board reveals the same information. The hover
-   half is gated behind `(hover: hover)` so a touch browser's emulated hover cannot leave a card
-   stuck open with no pointer to move away.
-   On touch devices (`@media (hover: none)`) the reveal is permanently open — see the block
-   at the bottom of this file. Hover is unavailable and a tap on the title kills `:focus-within`
-   in the same interaction, so the hover/focus rules alone would leave the excerpt and GitHub link
-   permanently inaccessible. The always-open rule corrects that. */
+   Keyboard: the excerpt is a tab stop. `:focus-within` on the description opens the overlay
+   immediately. Touch: a tap toggles `.is-expanded` (see KanbanCard.razor); the tap stops
+   propagation so it does not open the detail panel. SortableJS ignores the description
+   target (`filter` in kanbanflow.js) so a press-and-move there does not start a card drag.
+   Escape or a second click sets `.is-collapsed`, which wins over hover and focus until the
+   pointer leaves or focus moves away. */
 .board-card-reveal {
-    display: grid;
-    grid-template-rows: 0fr;
-    opacity: 0;
-    transition: grid-template-rows .18s ease, opacity .18s ease;
+    position: relative;
+    cursor: pointer;
+}
+
+.board-card-reveal:focus-visible {
+    outline: 2px solid var(--bs-focus-ring-color, rgba(13, 110, 253, .5));
+    outline-offset: 1px;
 }
 
 .board-card-reveal-inner {
     overflow: hidden;
-    min-height: 0;   /* see above — without this the row never reaches 0fr */
 }
 
+.board-card-reveal-content {
+    padding: .35rem 3px 3px;
+}
+
+.board-card-excerpt {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+    font-size: .75rem;
+    line-height: 1.35;
+    color: var(--bs-secondary-color, #6c757d);
+    margin-bottom: .25rem;
+}
+
+/* Full text lives in a second node so the clamped excerpt can keep its in-flow height
+   while the overlay paints. Taking the only excerpt out of flow collapsed the card. */
+.board-card-excerpt-full {
+    display: none;
+    font-size: .75rem;
+    line-height: 1.35;
+}
+
+.board-card:has(.board-card-reveal:focus-within:not(.is-collapsed)),
+.board-card:has(.board-card-reveal.is-expanded) {
+    z-index: 4;
+}
+
+.board-card-reveal:focus-within:not(.is-collapsed),
+.board-card-reveal.is-expanded {
+    z-index: 6;
+}
+
+.board-card-reveal:focus-within:not(.is-collapsed) .board-card-reveal-inner,
+.board-card-reveal.is-expanded .board-card-reveal-inner {
+    overflow: visible;
+}
+
+.board-card-reveal:focus-within:not(.is-collapsed) .board-card-excerpt,
+.board-card-reveal.is-expanded .board-card-excerpt {
+    visibility: hidden;
+}
+
+.board-card-reveal:focus-within:not(.is-collapsed) .board-card-excerpt-full,
+.board-card-reveal.is-expanded .board-card-excerpt-full {
+    display: block;
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 0;
+    z-index: 6;
+    overflow: auto;
+    max-height: 12rem;
+    padding: .4rem .45rem;
+    border-radius: .35rem;
+    background-color: var(--bs-card-bg, #fff);
+    box-shadow: 0 8px 20px rgba(15, 23, 42, .18);
+    color: var(--bs-body-color, #212529);
+}
+
+/* Hover expansion is gated so a touch browser's emulated hover cannot leave the overlay stuck
+   open with no pointer to move away. */
 @media (hover: hover) {
-    .board-card:hover > .card-body > .board-card-reveal {
-        grid-template-rows: 1fr;
-        opacity: 1;
+    .board-card:has(.board-card-reveal:hover:not(.is-collapsed)) {
+        z-index: 4;
+    }
+
+    .board-card-reveal:hover:not(.is-collapsed) {
+        z-index: 6;
+    }
+
+    .board-card-reveal:hover:not(.is-collapsed) .board-card-reveal-inner {
+        overflow: visible;
+    }
+
+    .board-card-reveal:hover:not(.is-collapsed) .board-card-excerpt {
+        visibility: hidden;
+    }
+
+    .board-card-reveal:hover:not(.is-collapsed) .board-card-excerpt-full {
+        display: block;
+        position: absolute;
+        left: 0;
+        right: 0;
+        top: 0;
+        z-index: 6;
+        overflow: auto;
+        max-height: 12rem;
+        padding: .4rem .45rem;
+        border-radius: .35rem;
+        background-color: var(--bs-card-bg, #fff);
+        box-shadow: 0 8px 20px rgba(15, 23, 42, .18);
+        color: var(--bs-body-color, #212529);
     }
 }
 
-/* Keyboard focus opens the panel INSTANTLY - no tween. Shift+Tab from the first control of the
-   next card lands directly on this card's GitHub link while the panel is still collapsed, so with
-   the .18s transition the newly focused control is zero-height, clipped and transparent at the
-   moment it takes focus, and only fades in afterwards. A focus indicator that arrives 180ms late is
-   not a focus indicator. Hover keeps its tween: nothing is focused there, so nothing is hidden. */
-.board-card:focus-within > .card-body > .board-card-reveal {
-    grid-template-rows: 1fr;
-    opacity: 1;
+/* Keyboard focus opens the overlay INSTANTLY. Hover can keep the same end state; nothing here
+   tweens height, because height is no longer what changes. */
+.board-card-reveal:focus-within:not(.is-collapsed) .board-card-excerpt-full {
     transition: none;
 }
 
@@ -2581,24 +2654,11 @@ body.kanban-resizing-columns * {
     border: 1px solid #fcd34d;
 }
 
-/* `overflow` deliberately stays `hidden`. Setting it `visible` to "show everything" un-does the
-   flex-item minimum-size zeroing that CSS Sizing 3 grants only to scroll containers: `min-width`
-   reverts to `auto` = min-content = the longest unbreakable token, so a title holding something like
-   `` `README.md:20` `` widens past the column and shoves the "Blocked" badge out of the clipped
-   wrapper. `-webkit-line-clamp: unset` alone shows every line with `hidden` still in force.
-   These unclamp rules target `.board-card-title-text` — the box that carries the clamp — not the
-   button. Un-clamping the button would be as inert as clamping it was. */
-@media (hover: hover) {
-    .board-card:hover .board-card-title-text {
-        -webkit-line-clamp: unset;
-        line-clamp: unset;
-    }
-}
+/* Title stays clamped on card hover and on focus-within. Un-clamping grew the card and moved the
+   Queue-for-Fleet footer. The full title remains on the button's `title` tooltip and in the detail
+   panel. Touch still unclamps — see the `(hover: none)` block — because those cards do not grow
+   under a pointer. */
 
-.board-card:focus-within .board-card-title-text {
-    -webkit-line-clamp: unset;
-    line-clamp: unset;
-}
 
 /* The sidebar rows, same defect and same fix. #481 measured the outline as WORSE than the board:
    it clips at a narrower width and repeats the same titles, so "#468 P1: portfolio..." and
@@ -2624,51 +2684,33 @@ body.kanban-resizing-columns * {
 }
 
 /* ── Never while a drag is in flight ──────────────────────────────────────────────────────────── */
-/* SortableJS computes drop targets from the LIVE geometry of the list. A card that grows under the
-   pointer mid-drag moves every sibling below it, so the index the drop resolves to is not the one
-   the user aimed at. Suppressing the reveal for the duration of any drag keeps the geometry the drag
-   started with.
+/* SortableJS computes drop targets from the LIVE geometry of the list. The description overlay
+   does not change card height, but an open overlay still paints over the drop target. Collapse it
+   for the duration of any drag.
 
    `body:has(.kanban-ghost)` is a global switch driven by the class SortableJS already sets on the
-   drag placeholder (`ghostClass` in kanbanflow.js) — no JS change is needed, and it covers a drag
-   whose source and target columns differ, which a per-column selector would not. `:has()` is
-   established in this stylesheet; see the ⋮-menu z-index rule. */
-/* Specificity is load-bearing here, and the first version of this rule got it wrong.
-   `body:has(.kanban-chosen) .board-card-reveal` is (0,2,1); the rules it has to beat -
-   `.board-card:hover > .card-body > .board-card-reveal` and its `:focus-within` twin - are (0,4,0).
-   Source order only breaks TIES, so the suppression could never win and the whole block was dead
-   code. Both selectors below are now one unit above their targets.
+   drag placeholder (`ghostClass` in kanbanflow.js). Keyed on `kanban-ghost`, not `kanban-chosen`:
+   SortableJS sets `chosenClass` synchronously on TAP-START, so a plain mousedown would have
+   collapsed the overlay mid-click.
 
-   Keyed on `kanban-ghost`, not `kanban-chosen`: SortableJS sets `chosenClass` synchronously on
-   TAP-START (no `delay` option is configured), so a plain mousedown to open a card would have
-   collapsed its reveal mid-click. `ghostClass` appears only once a drag genuinely begins.
+   Specificity: the overlay rules are (0,3,0). These selectors are (0,4,1) and win.
 
-   The TITLE needs suppressing too, and originally did not have it. Un-clamping a title from 2 lines
-   to all of them changes a card's height by MORE than the reveal does, on essentially every card.
-
-   ── Why the whole block is inside `@media (hover: hover)` ──
-   There is nothing to suppress on a touch device, and suppressing anyway was actively harmful.
-   `(hover: none)` keeps the reveal permanently open and the title permanently un-clamped (see the
-   block at the bottom of this file) precisely because a touch user has no pointer path to either.
-   Nothing there grows when a drag starts, so the geometry is already the still geometry SortableJS
-   wants. But these two rules out-specify that always-open branch, so on touch the FIRST FRAME of a
-   drag re-clamped every title and collapsed every reveal on the board at once — the whole-board
-   reflow this block exists to prevent, delivered by this block, at the one moment it must not
-   happen. Scoping to `(hover: hover)` leaves the touch branch alone; the specificity notes above
-   still govern the desktop case, since a media query changes scope and not specificity.
-
-   ── Why `transition: none` ──
-   `.board-card-reveal` declares `transition: grid-template-rows .18s ease, opacity .18s ease`, and
-   an override that does not reset it inherits it. The suppression was therefore TWEENED: 180ms of
-   geometry still moving, beginning at the instant of the drag. SortableJS resolves a drop from the
-   list's live geometry, so an animated collapse does not prevent the misdrop, it just supplies it
-   more slowly. The reset makes the collapse land in the frame the drag begins. It is on the title
-   rule as well: nothing transitions a clamp today, and this is what keeps that true if something
-   later does. */
+   Scoped to `(hover: hover)` so a touch drag does not restyle every card's title. Touch titles
+   stay unclamped; see the block at the bottom of this file. */
 @media (hover: hover) {
-    body:has(.kanban-ghost) .board-card > .card-body > .board-card-reveal {
-        grid-template-rows: 0fr;
-        opacity: 0;
+    body:has(.kanban-ghost) .board-card .board-card-reveal .board-card-excerpt,
+    body:has(.kanban-ghost) .board-card .board-card-reveal:hover:not(.is-collapsed) .board-card-excerpt,
+    body:has(.kanban-ghost) .board-card .board-card-reveal:focus-within .board-card-excerpt,
+    body:has(.kanban-ghost) .board-card .board-card-reveal.is-expanded .board-card-excerpt {
+        visibility: visible;
+        transition: none;
+    }
+
+    body:has(.kanban-ghost) .board-card .board-card-reveal .board-card-excerpt-full,
+    body:has(.kanban-ghost) .board-card .board-card-reveal:hover:not(.is-collapsed) .board-card-excerpt-full,
+    body:has(.kanban-ghost) .board-card .board-card-reveal:focus-within .board-card-excerpt-full,
+    body:has(.kanban-ghost) .board-card .board-card-reveal.is-expanded .board-card-excerpt-full {
+        display: none;
         transition: none;
     }
 
@@ -2677,25 +2719,6 @@ body.kanban-resizing-columns * {
         line-clamp: 3;
         transition: none;
     }
-}
-
-/* ── The reveal's own content ─────────────────────────────────────────────────────────────────── */
-/* Padding belongs on the content wrapper, not the grid item (.board-card-reveal-inner). The grid
-   item is the direct child of the 0fr/1fr track: padding on the grid item contributes to its
-   block-axis minimum, so the collapsed track retains ~8-9px even when grid-template-rows is 0fr.
-   Moving padding to the child (.board-card-reveal-content) lets the item's content box reach 0
-   while keeping the visible padding when the panel is open. */
-.board-card-reveal-content {
-    /* Keep the preview text clear of the clipping boundary as the grid opens. The shared GitHub
-       badge is in the title row and draws its focus ring inward within that row's boundary. */
-    padding: .35rem 3px 3px;
-}
-
-.board-card-excerpt {
-    font-size: .75rem;
-    line-height: 1.35;
-    color: var(--bs-secondary-color, #6c757d);
-    margin-bottom: .25rem;
 }
 
 /* The existing shared GitHub badge stays in the title row. It resolves durable issue identity
@@ -2743,25 +2766,18 @@ body.kanban-resizing-columns * {
         transform: none;
     }
 
-    /* The reveal still OPENS - reduced motion asks for no animation, not for less information.
-       Only the tween is dropped, so the panel appears at its final height in a single frame. */
-    .board-card-reveal {
+    .board-card-reveal,
+    .board-card-excerpt {
         transition: none;
     }
 }
 
 /* ── Touch / no-hover devices ─────────────────────────────────────────────────────────────────── */
-/* On (hover: none) browsers the reveal is permanently open: hover is unavailable and a tap on the
-   title both opens the detail panel and kills :focus-within in the same interaction, so the user
-   has no pointer path to the excerpt. Keeping the reveal at rest shows the same
-   information without requiring an interaction that cannot be performed.
-   The `body:has(.kanban-ghost)` drag-suppression rules above do NOT apply here, deliberately: they
-   are scoped to `(hover: hover)`. They previously did — at (0,4,1) they out-specified everything in
-   this block — and the result was the opposite of their purpose. A card here is already at its full
-   height at rest, so a drag has nothing to grow; letting the suppression through only made the
-   first frame of a touch drag re-clamp and re-collapse every card on the board simultaneously. The
-   geometry SortableJS reads is stable on touch because this block never moves, not because anything
-   suppresses it. */
+/* Hover is unavailable, so the excerpt stays clamped at rest and a tap toggles `.is-expanded`
+   (KanbanCard.razor). The tap stops propagation so it does not open the detail panel. Titles stay
+   unclamped: a touch reader has no hover path to the rest of a long name.
+   Drag-suppression stays scoped to `(hover: hover)` so the first frame of a touch drag does not
+   restyle every card. */
 @media (hover: none) {
     /* Touch devices cannot hover to expand the title, so show the full title immediately.
        overflow stays hidden: visible would restore min-width:auto on the flex item, letting a
@@ -2773,9 +2789,11 @@ body.kanban-resizing-columns * {
     }
 
     .board-card-reveal {
-        grid-template-rows: 1fr;
-        opacity: 1;
-        transition: none;
+        min-height: 24px;
+    }
+
+    .board-card-excerpt {
+        min-height: 24px;
     }
 
     /* 24px minimum touch target (WCAG 2.2 SC 2.5.8). The resting card now always shows this link,
