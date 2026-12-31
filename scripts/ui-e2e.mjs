@@ -35,6 +35,7 @@ import { verifyFileViewer } from "./file-viewer.browser.mjs";
 import { verifyProjectFiles } from "./project-files.browser.mjs";
 import { verifySystemMapNavigationAndLinking } from "./system-map-nav.browser.mjs";
 import { verifyTextAttributesAndCardHeadings } from "./text-attributes-card-headings.browser.mjs";
+import { verifyCardQueueHover } from "./card-queue-hover.browser.mjs";
 import { spawn, spawnSync, execSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
@@ -1465,6 +1466,8 @@ async function main() {
       () => verifyTaskReadinessAndAxe(browser, baseUrl));
     await test("Plan and docs filter placeholders show a plain &, and a description heading keeps the card text size on Home (KF-51, KF-53)",
       () => verifyTextAttributesAndCardHeadings(page, api, clickUntil));
+    await test("Queue-for-Fleet stays put when a card is hovered, and the description overlays only from its own text",
+      () => verifyCardQueueHover(page, api));
 
     // ── Scenario A: create a project through the Home "New Project" modal ──
     const modalProjectName = `E2E Modal ${stamp}`;
