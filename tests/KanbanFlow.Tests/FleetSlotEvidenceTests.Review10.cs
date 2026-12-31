@@ -541,14 +541,17 @@ public partial class FleetSlotEvidenceTests
     }
 
     [Theory]
-    [InlineData(false, 1)]
-    [InlineData(true, 2)]
-    public void G24_OneLeaseIsOneWorkingLane(bool both, int working)
+    [InlineData(false)]
+    [InlineData(true)]
+    public void G24_OneLeaseIsOneWorkingLane(bool both)
     {
         var view = See37(Pc37, [Report37("slot-A", "alpha", 311, 7, -5), Report37("slot-B", "beta", 311, 7, -5)],
             both ? [Lease37("slot-A", 311, -60), Lease37("slot-B", 311, -60)] : [Lease37("slot-A", 311, -60)]);
         Assert.Equal([("slot-A", 311), ("slot-B", 311)], view.Board.LiveStrip.Select(b => (b.LaneId, b.TaskId)).Order());
-        Assert.Equal((working, 2 - working), (view.Board.WorkingCount, view.Board.IdleCount));
+        // Header counts follow the running bots in Working here, including both lanes on this card.
+        Assert.Equal((view.Board.WorkingHere.Count, view.Board.WorkingHere.Count), (view.Board.WorkingCount, view.Board.AgentCount));
+        Assert.Equal(2, view.Board.WorkingCount);
+        Assert.Equal(0, view.Board.IdleCount);
     }
 
     [Theory]

@@ -52,6 +52,10 @@ public sealed class FleetDashboardTests
         Assert.NotNull(doc.QuerySelector("[data-testid='fleet-sidebar']"));
         Assert.NotNull(doc.QuerySelector("[data-testid='fleet-goal']"));
         Assert.NotNull(doc.QuerySelector("[data-testid='fleet-working-here']"));
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-working-here'] [data-testid^='fleet-lane-row-']"));
+        Assert.Null(doc.QuerySelector("[data-testid='fleet-lanes']"));
+        Assert.DoesNotContain("Running lanes", doc.Body!.TextContent);
+        Assert.NotNull(doc.QuerySelector("[data-testid='fleet-board-columns']"));
         Assert.NotNull(doc.QuerySelector("[data-testid='fleet-live-strip']"));
         Assert.Contains("BrewTopia · Factory", doc.QuerySelector("[data-testid='fleet-board-title']")!.TextContent);
         Assert.NotNull(doc.QuerySelector("[data-testid='fleet-tile-1816']"));
@@ -945,7 +949,7 @@ public sealed class FleetDashboardTests
             TerminalTail = "alpha | codex | PR #5 | fix/AΓÇôH | no linked card\noutput"
         });
         var board = await render(37, null);
-        Assert.NotNull(board.QuerySelector("[data-testid='fleet-lane-row-pc:Demo/codex-1'] td[title='fix/A–H']"));
+        Assert.NotNull(board.QuerySelector("[data-testid='fleet-lane-row-pc:Demo/codex-1'] [title='fix/A–H']"));
         Assert.DoesNotContain("ΓÇô", board.DocumentElement.OuterHtml);
     }
 

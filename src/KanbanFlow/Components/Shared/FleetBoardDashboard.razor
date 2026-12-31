@@ -25,16 +25,17 @@
     <header class="top">
         <button type="button" class="icon" data-testid="fleet-back" title="Back to board" aria-label="Back to board" @onclick="OnBoard">←</button>
         <button type="button" class="toggle" data-testid="fleet-org-toggle" aria-pressed="@(orgView ? "true" : "false")" @onclick="ToggleOrg">Org chart</button>
-        <h1 data-testid="fleet-board-title">@(model?.Title ?? $"{Project.Name} · Factory")</h1>
+        <h1 data-testid="fleet-board-title">@(LiveReady ? model!.Title : $"{Project.Name} · Factory")</h1>
         <input class="search" type="search" placeholder="Search tiles" aria-label="Search tiles"
                data-testid="fleet-search" @bind="search" @bind:event="oninput" />
         <div class="summary" data-testid="fleet-status-counts">
-            @if (model is null)
+            @if (!LiveReady)
             {
                 <span class="skeleton-line" data-testid="fleet-count-loading">Loading counts</span>
             }
             else
             {
+                <span data-testid="fleet-count-agents"><strong>@model!.AgentCount</strong> agent@(model.AgentCount == 1 ? "" : "s")</span>
                 <span data-testid="fleet-count-working"><strong>@model.WorkingCount</strong> working</span>
                 <button type="button" class="needs-filter @(needsYouOnly ? "on" : null)"
                         data-testid="fleet-needs-you-filter"
@@ -71,17 +72,23 @@
     </header>
 
     <div class="queue-banner" data-testid="fleet-queue-banner-top" role="status">
-        Bots only work queued cards
-        · @(queueView?.QueuedCount ?? 0) queued
-        · @(model?.Columns.FirstOrDefault(c => c.Column == FleetBoardColumn.Building)?.TotalCount ?? 0) building
-        · @IdleBotCount() idle bot@(IdleBotCount() == 1 ? "" : "s")
+        @if (!LiveReady)
+        {
+            <span class="skeleton-line" data-testid="fleet-banner-loading">Loading queue</span>
+        }
+        else
+        {
+        <text>Bots only work queued cards
+        · @QueuedBannerCount() queued
+        · @BuildingBannerCount() building
+        · @IdleBotCount() idle bot@(IdleBotCount() == 1 ? "" : "s")</text>
         @if (queueView?.CapEstimateGitHubUnavailable == true)
         {
             <span data-testid="fleet-cap-estimate-top"> · Cap estimate: GitHub unavailable</span>
         }
         @if (!string.IsNullOrWhiteSpace(queueView?.DispatchReasonText))
         {
-            <span data-testid="fleet-queue-reason-top">· @queueView.DispatchReasonText</span>
+            <span data-testid="fleet-queue-reason-top"> · @queueView.DispatchReasonText</span>
         }
         @if (queueView?.BuildCapped == true)
         {
@@ -94,6 +101,7 @@
             <span class="disk-low" data-testid="fleet-disk-low-banner-@low.Key" role="status">
                 · Disk low on @low.Name@(low.DiskGb is double free ? $" ({free:0.#} GB free)" : "")
             </span>
+        }
         }
     </div>
 
@@ -110,7 +118,7 @@
     <div class="shell">
         <aside class="side" data-testid="fleet-sidebar">
             <h2>Goal</h2>
-            <p class="goal" data-testid="fleet-goal">@(model?.Goal ?? "Loading…")</p>
+            <p class="goal" data-testid="fleet-goal">@(LiveReady ? model!.Goal : "Loading…")</p>
             <h2>Memory</h2>
             @{
                 var notes = model?.MemoryNotes ?? [];
@@ -156,32 +164,13 @@
             }
             <h2>Working here</h2>
             <div data-testid="fleet-working-here">
-                @if (model is null)
+                @if (!LiveReady)
                 {
                     <div class="skeleton-tile" data-testid="fleet-sidebar-skeleton"></div>
                     <div class="skeleton-tile"></div>
                 }
-                else if (model.WorkingHere.Count == 0)
+                else if (ShowLaneRows)
                 {
-                    <p class="empty" data-testid="fleet-waiting-for-queue">Waiting for queue</p>
-                }
-                @foreach (var row in model?.WorkingHere ?? [])
-                {
-                    <div class="bot-row @(row.Quiet ? "quiet" : null)" data-testid="fleet-sidebar-bot-@row.Key" @key="row.Key">
-                        <span class="engine @row.EngineColor" aria-hidden="true"></span>
-                        <div>
-                            <div class="name">@row.Label</div>
-                            <div class="status">@row.StatusLine · @Elapsed(row.StartedAt)</div>
-                        </div>
-                    </div>
-                }
-            </div>
-        </aside>
-
-        <div class="main @(ShowLanes ? "with-lanes" : null)">
-            @if (ShowLanes)
-            {
-                <section class="lanes" data-testid="fleet-lanes" aria-label="Running lanes" tabindex="0">
                     @foreach (var pc in model!.LanePcs.Where(p => p.Rows.Count > 0))
                     {
                         <article class="lane-pc" data-testid="fleet-lanes-pc-@pc.Key" @key="pc.Key">
@@ -193,37 +182,37 @@
                                     <span data-testid="fleet-lanes-unmatched-@pc.Key">@pc.UnmatchedProcesses other agent process@(pc.UnmatchedProcesses == 1 ? "" : "es")</span>
                                 }
                             </header>
-                            <table>
-                                <thead>
-                                    <tr>
-                                        <th scope="col">Status</th><th scope="col">Lane</th><th scope="col">Engine</th>
-                                        <th scope="col">Card stage</th><th scope="col">PR</th><th scope="col">Card</th>
-                                        <th scope="col">Running</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    @foreach (var row in pc.Rows)
+                            @foreach (var row in pc.Rows)
+                            {
+                                var running = model.WorkingHere.Any(bot => string.Equals(bot.Key, row.Key, StringComparison.OrdinalIgnoreCase));
+                                <div class="bot-row lane-row @(row.Light == FleetLaneLight.Late ? "quiet" : null)"
+                                     data-testid="fleet-lane-row-@row.Key" @key="row.Key">
+                                    @if (running)
                                     {
-                                        <tr data-testid="fleet-lane-row-@row.Key" @key="row.Key">
-                                            <td><span class="dot @LightClass(row.Light)" aria-hidden="true"></span> @row.Status</td>
-                                            <th scope="row" title="@($"Slot {row.SlotId}")">@row.LaneName</th>
-                                            <td><span class="chip"><span class="engine @row.EngineColor" aria-hidden="true"></span>@(row.Engine ?? "Unknown")</span></td>
-                                            <td>@(row.CardStage ?? "—")</td>
-                                            <td title="@row.Branch">
-                                                @if (row.PullNumber is not int pullNumber)
-                                                {
-                                                    <text>No PR</text>
-                                                }
-                                                else if (row.PullUrl is string pullUrl)
-                                                {
-                                                    <a href="@pullUrl" target="_blank" rel="noopener noreferrer">PR #@pullNumber</a>
-                                                }
-                                                else
-                                                {
-                                                    <text>PR #@pullNumber</text>
-                                                }
-                                            </td>
-                                            <td class="lane-card">
+                                        <span class="sidebar-bot-mark" data-testid="fleet-sidebar-bot-@row.Key" hidden></span>
+                                    }
+                                    <span class="engine @row.EngineColor" aria-hidden="true"></span>
+                                    <div>
+                                        <div class="name" title="@($"Slot {row.SlotId}")">@row.LaneName · @(row.Engine ?? "Unknown")</div>
+                                        <div class="status">
+                                            <span class="dot @LightClass(row.Light)" aria-hidden="true"></span>
+                                            @row.Status
+                                            · @(row.CardStage ?? "—")
+                                            ·
+                                            @if (row.PullNumber is not int pullNumber)
+                                            {
+                                                <text>No PR</text>
+                                            }
+                                            else if (row.PullUrl is string pullUrl)
+                                            {
+                                                <a href="@pullUrl" target="_blank" rel="noopener noreferrer">PR #@pullNumber</a>
+                                            }
+                                            else
+                                            {
+                                                <text>PR #@pullNumber</text>
+                                            }
+                                            ·
+                                            <span class="lane-card" title="@row.Branch" data-branch="@row.Branch">
                                                 @if (row.TaskId is not int cardId)
                                                 {
                                                     <span class="no-card">@(row.CardUnknown ? "Card unknown" : "No card")</span>
@@ -240,21 +229,38 @@
                                                 {
                                                     <span class="shared-card">shared card</span>
                                                 }
-                                            </td>
-                                            <td>@(row.StartedAt is null ? "—" : Elapsed(row.StartedAt))</td>
-                                        </tr>
-                                    }
-                                </tbody>
-                            </table>
+                                            </span>
+                                            · @(row.StartedAt is null ? "—" : Elapsed(row.StartedAt))
+                                        </div>
+                                    </div>
+                                </div>
+                            }
                         </article>
                     }
                     @if (model.LanePcs.Where(p => p.Rows.Count == 0).ToArray() is { Length: > 0 } quietPcs)
                     {
                         <p class="lanes-idle" data-testid="fleet-lanes-idle">No reported lanes: @string.Join(", ", quietPcs.Select(IdlePcLabel))</p>
                     }
-                </section>
-            }
-            @if (model is null)
+                }
+                else if (model!.WorkingHere.Count == 0)
+                {
+                    <p class="empty" data-testid="fleet-waiting-for-queue">Waiting for queue</p>
+                }
+                @foreach (var row in LiveReady && !ShowLaneRows ? model!.WorkingHere : [])
+                {
+                    <div class="bot-row @(row.Quiet ? "quiet" : null)" data-testid="fleet-sidebar-bot-@row.Key" @key="row.Key">
+                        <span class="engine @row.EngineColor" aria-hidden="true"></span>
+                        <div>
+                            <div class="name">@row.Label</div>
+                            <div class="status">@row.StatusLine · @Elapsed(row.StartedAt)</div>
+                        </div>
+                    </div>
+                }
+            </div>
+        </aside>
+
+        <div class="main">
+            @if (!LiveReady)
             {
                 <div class="columns" data-testid="fleet-board-skeleton">
                     @foreach (var title in new[] { "Queued", "Building", "Review", "QA", "Deploy", "Done" })
@@ -409,7 +415,7 @@
                     }
                 </div>
             }
-            else if (model is not null)
+            else if (LiveReady && model is { } ready)
             {
                 <div class="org-panel">
                     <div class="org-zoom" data-testid="fleet-org-zoom">
@@ -419,11 +425,11 @@
                         <span data-testid="fleet-org-zoom-label">@OrgZoomLabel</span>
                     </div>
                 <div class="org" data-testid="fleet-org-chart">
-                    <div class="owner" data-testid="fleet-org-owner">@model.Org.OwnerName</div>
+                    <div class="owner" data-testid="fleet-org-owner">@ready.Org.OwnerName</div>
                     <div class="connector" aria-hidden="true"></div>
                     <div class="org-scale">
                     <div class="tree">
-                        @foreach (var pc in model.Org.Computers)
+                        @foreach (var pc in ready.Org.Computers)
                         {
                             var idle = pc.Bots.Where(b => !b.Active).ToArray();
                             var active = pc.Bots.Where(b => b.Active).ToArray();
@@ -451,7 +457,7 @@
                                     <div class="bots">
                                         @foreach (var bot in active.Concat(showIdle ? idle : []))
                                         {
-                                            var work = FleetBoardComposer.TileForBot(model.Columns.SelectMany(c => c.Tiles), bot);
+                                            var work = FleetBoardComposer.TileForBot(ready.Columns.SelectMany(c => c.Tiles), bot);
                                             <div @key="bot.Key">
                                                 <article class="bot @(bot.Active ? null : "idle")" data-flip-id="@bot.Key" data-testid="fleet-org-bot-@bot.Key" data-active="@(bot.Active ? "true" : "false")">
                                                     <div class="meta">
@@ -504,13 +510,13 @@
                 <div class="live-scroll">
                     <button type="button" class="strip-arrow" data-testid="fleet-strip-prev" aria-label="Previous live tiles" @onclick="() => ScrollStrip(-1)">‹</button>
                     <div class="live-row" data-testid="fleet-live-row">
-                    @if (model is null)
+                    @if (!LiveReady)
                     {
                         <article class="live skeleton-tile" data-testid="fleet-live-skeleton"></article>
                         <article class="live skeleton-tile"></article>
                         <article class="live skeleton-tile"></article>
                     }
-                    @foreach (var bot in model?.LiveStrip ?? [])
+                    @foreach (var bot in LiveReady ? model!.LiveStrip : [])
                     {
                         <article class="live" data-testid="fleet-live-@bot.Key" @key="bot.Key">
                             <div class="preview">@PreviewMarkup(bot.Preview, "live-" + bot.Key)</div>
@@ -521,13 +527,13 @@
                     <button type="button" class="strip-arrow" data-testid="fleet-strip-next" aria-label="Next live tiles" @onclick="() => ScrollStrip(1)">›</button>
                 </div>
                 <div class="footer" data-testid="fleet-footer-counts">
-                    @if (model is null)
+                    @if (!LiveReady)
                     {
                         <span>Loading live work</span>
                     }
                     else
                     {
-                        <span>@model.WorkingCount working · @model.NeedsYouCount need you</span>
+                        <span>@model!.WorkingCount working · @model.NeedsYouCount need you</span>
                     }
                 </div>
             </footer>
@@ -634,7 +640,7 @@
     private int enrichedGeneration;
     private bool enrichingLinks;
 
-    private bool ShowLanes => !orgView && model is { LanePcs.Count: > 0 };
+    private bool ShowLaneRows => LiveReady && model is { LanePcs.Count: > 0 };
 
     private static string IdlePcLabel(FleetLanePc pc) =>
         !pc.Online ? $"{pc.Name} (offline)"
@@ -1030,6 +1036,17 @@
     }
 
     private string CardHref(int taskId) => $"/project/{Project.Id}?view=fleet&task={taskId}";
+
+    private bool LiveReady =>
+        model is not null
+        && Team?.Snapshot is { } current
+        && current.ProjectId == Project.Id;
+
+    private int QueuedBannerCount() =>
+        model?.Columns.FirstOrDefault(c => c.Column == FleetBoardColumn.Queued)?.TotalCount ?? 0;
+
+    private int BuildingBannerCount() =>
+        model?.Columns.FirstOrDefault(c => c.Column == FleetBoardColumn.Building)?.TotalCount ?? 0;
 
     private int IdleBotCount() => model?.IdleCount ?? 0;
 

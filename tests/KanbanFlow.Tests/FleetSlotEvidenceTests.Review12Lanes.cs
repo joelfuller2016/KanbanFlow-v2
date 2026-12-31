@@ -50,7 +50,8 @@ public partial class FleetSlotEvidenceTests
 
         var view = await world.See();
         var board = view.Boards[17];
-        Assert.Equal(bothWorking ? (1, 1) : (0, 0), (board.WorkingCount, board.AgentCount));
+        Assert.Equal((board.WorkingHere.Count, board.WorkingHere.Count), (board.WorkingCount, board.AgentCount));
+        Assert.Equal(bothWorking ? (2, 2) : (1, 1), (board.WorkingCount, board.AgentCount));
         (string, int?)[] expected = bothWorking ? [(departed, 311), ("slot-B", 312)] : [("slot-B", 312)];
         Assert.Equal(expected.Order(), view.Rows(17).Select(row => (row.SlotId, row.TaskId)).Order());
         Assert.Equal(expected.Order(), view.Listed(17).Select(lane => (lane.SlotId, lane.TaskId)).Order());

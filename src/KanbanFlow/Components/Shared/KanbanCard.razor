@@ -23,12 +23,9 @@
                        @onkeydown:stopPropagation="true"
                        aria-label="Mark @Task.Name as @(IsDone ? "not done" : "done")"
                        data-testid="board-card-@Task.Id-done-checkbox" />
-                @if (ShowCompletionRank && CompletionRank.HasValue)
-                {
-                    <span class="badge rounded-pill board-card-step-pill flex-shrink-0"
-                          title="Step #@CompletionRank.Value in completion order"
-                          data-testid="board-card-@Task.Id-completion-rank">#@CompletionRank.Value</span>
-                }
+                <span class="badge rounded-pill board-card-step-pill flex-shrink-0"
+                      title="Card #@Task.Id"
+                      data-testid="board-card-@Task.Id-card-id">#@Task.Id</span>
                 @if (UsesDefaultStoryPointsBaseline)
                 {
                     <span class="badge rounded-pill board-card-sp-unest flex-shrink-0"
@@ -157,7 +154,7 @@
                       title="@(IsClaimStale ? $"Stale claim by {Task.ClaimedBy}. Check the last run before reassigning." : $"Board claim by {Task.ClaimedBy}. Check GSD for execution.")"
                       data-testid="board-card-@Task.Id-claimed">@(IsClaimStale ? "Stale:" : "Claimed:") @Task.ClaimedBy</span>
             }
-            else if (Task.Status == WorkStatus.InProgress)
+            else if (Task.Status == WorkStatus.InProgress && FleetStatus is null)
             {
                 <span class="badge rounded-pill text-bg-warning" data-testid="board-card-@Task.Id-unclaimed">Unclaimed</span>
             }

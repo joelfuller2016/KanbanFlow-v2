@@ -549,4 +549,23 @@ public sealed class TaskFilterTests
         Assert.Equal(withSubtasks.GetHashCode(), roundTripped.GetHashCode());
         Assert.True(roundTripped.ShowSubtasks);
     }
+
+    [Fact]
+    public void QueuedOrClaimedFleetSubtasksStayVisibleWhenSubtasksAreHidden()
+    {
+        var childTask = Task(id: 3617, name: "Queued nested card", parentTaskId: 1);
+        Assert.False(TaskFilter.Matches(childTask, TaskFilterState.Empty));
+        Assert.True(TaskFilter.Matches(childTask, TaskFilterState.Empty, null, new HashSet<int> { 3617 }));
+        var visible = TaskFilter.Apply([childTask], TaskFilterState.Empty, null, new HashSet<int> { 3617 });
+        Assert.Equal(3617, Assert.Single(visible).Id);
+    }
+
+    [Fact]
+    public void DoneFleetSubtasksStayHiddenWhenSubtasksAreHidden()
+    {
+        var doneChild = Task(id: 3999, name: "Completed nested card", status: WorkStatus.Done, parentTaskId: 1);
+        Assert.False(TaskFilter.Matches(doneChild, TaskFilterState.Empty));
+        var visible = TaskFilter.Apply([doneChild], TaskFilterState.Empty, null, new HashSet<int>());
+        Assert.Empty(visible);
+    }
 }

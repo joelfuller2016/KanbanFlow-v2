@@ -238,10 +238,10 @@ public static class FleetBoardComposer
                 b.Key, b.Engine, b.EngineColor, $"{b.MachineName} · {b.LaneId}",
                 b.StatusLine, b.StartedAt, b.Quiet))
             .ToArray();
-        // Busy and idle count the same physical slots, so two cards leased to one lane are still one lane.
         var lanes = org.Computers.SelectMany(pc => pc.Bots).ToArray();
-        var working = CountLanes(input, lanes.Where(bot => LaneHasLeaseOrDispatch(bot, input)));
-        var idle = CountLanes(input, lanes) - working;
+        // Header counts use the same running bots as Working here, including heartbeat lanes.
+        var working = workingHere.Length;
+        var idle = lanes.Count(bot => !IsRunningBot(bot));
         var needsYou = tiles.Count(t => t.NeedsYou);
         var agents = working;
         var stale = tiles.Count(t => t.StatusLine == "Stale reservation");
@@ -617,24 +617,6 @@ public static class FleetBoardComposer
 
     public static bool IsRunningBot(FleetBoardBot bot) =>
         bot.Online && bot.Active;
-
-    /// <summary>A lane is busy only when it holds a lease or a dispatched queue card.</summary>
-    public static bool LaneHasLeaseOrDispatch(FleetBoardBot bot, FleetBoardInput input)
-    {
-        var slot = input.LaneReports.SlotOf(bot.MachineId, bot.LaneId);
-        // One lease or dispatch is one worker, also when another lane shows the same card. A name that fits several lanes
-        // means one of them, so the first of those on the card counts.
-        bool OnLane(string? machineId, string? laneId, int task) => machineId is not null && laneId is not null
-            && (FleetSlotId.Same(machineId, laneId, bot.MachineId, bot.LaneId)
-                || StationLogic.Same(input.LaneReports.SlotOf(machineId, laneId), slot)
-                || input.LaneReports.IsAmbiguous(machineId, laneId) && StationLogic.Same(input.LaneReports.SharedNameSlot(machineId, laneId, task), slot));
-        if (input.Leases.Any(lease => OnLane(lease.MachineId, lease.LaneId, lease.TaskId)))
-            return true;
-        var dispatches = input.Dispatches ?? [];
-        return dispatches.Any(item =>
-            string.Equals(item.Status, FleetWorkQueueStatuses.Dispatched, StringComparison.OrdinalIgnoreCase)
-            && OnLane(item.DispatchedMachineId, item.DispatchedLaneId, item.TaskId));
-    }
 
     private static List<FleetBoardBot> BuildBots(FleetBoardInput input, IReadOnlyList<FleetBoardTile> tiles)
     {
@@ -2016,9 +1998,46 @@ public static class FleetBoardComposer
     {
         if (string.IsNullOrWhiteSpace(text)) return null;
         var trimmed = text.Trim().Replace('\n', ' ').Replace('\r', ' ');
-        var stop = trimmed.IndexOfAny(['.', '!', '?']);
-        var sentence = stop >= 0 ? trimmed[..(stop + 1)] : trimmed;
-        return sentence.Length > 180 ? sentence[..180].TrimEnd() + "…" : sentence;
+        while (trimmed.Contains("  ", StringComparison.Ordinal))
+            trimmed = trimmed.Replace("  ", " ", StringComparison.Ordinal);
+        var sentence = ReadFirstSentence(trimmed);
+        return string.IsNullOrWhiteSpace(sentence) ? null : sentence;
+    }
+
+    private static string ReadFirstSentence(string text)
+    {
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (StartsUrl(text, i))
+            {
+                var end = SkipUrl(text, i);
+                if (end > i && text[end - 1] is '.' or '!' or '?'
+                    && (end == text.Length || char.IsWhiteSpace(text[end])))
+                    return text[..end].Trim();
+                i = end - 1;
+                continue;
+            }
+
+            var ch = text[i];
+            if (ch is not ('.' or '!' or '?')) continue;
+            var next = i + 1 < text.Length ? text[i + 1] : '\0';
+            if (next == '\0' || char.IsWhiteSpace(next))
+                return text[..(i + 1)].Trim();
+        }
+
+        return text;
+    }
+
+    private static bool StartsUrl(string text, int index) =>
+        text.AsSpan(index).StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+        || text.AsSpan(index).StartsWith("http://", StringComparison.OrdinalIgnoreCase);
+
+    private static int SkipUrl(string text, int index)
+    {
+        var end = index;
+        while (end < text.Length && !char.IsWhiteSpace(text[end]))
+            end++;
+        return end;
     }
 
     private static double? RamUsed(TeamMachine machine)

@@ -325,7 +325,8 @@ public partial class FleetSlotEvidenceTests
             [Lease37("slot-A", 311, -310) with { HeartbeatAt = At(-200) }]);
         view.Shows(("slot-B", 311, 7), ("slot-C", 322, 8));
         Assert.Equal(["slot-B", "slot-C"], view.Board.LiveStrip.Select(b => b.LaneId).Order());
-        Assert.Equal((0, 0), (view.Board.WorkingCount, view.Board.AgentCount));
+        Assert.Equal((view.Board.WorkingHere.Count, view.Board.WorkingHere.Count), (view.Board.WorkingCount, view.Board.AgentCount));
+        Assert.Equal((2, 2), (view.Board.WorkingCount, view.Board.AgentCount));
         Assert.DoesNotContain(view.Board.Columns.SelectMany(c => c.Tiles), t => t.ChipLabel?.Contains("slot-A") == true);
     }
 
