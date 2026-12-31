@@ -13,9 +13,10 @@ public sealed class FleetBoardProject10Tests
         var input = Project10Fixture();
         var model = FleetBoardComposer.Build(input);
 
-        Assert.Equal(0, model.WorkingCount);
-        Assert.Equal(0, model.AgentCount);
-        Assert.Equal(14, model.IdleCount);
+        Assert.Equal(model.WorkingHere.Count, model.WorkingCount);
+        Assert.Equal(model.WorkingHere.Count, model.AgentCount);
+        Assert.Equal(5, model.WorkingCount);
+        Assert.Equal(9, model.IdleCount);
         Assert.Equal(5, model.LiveStrip.Count);
         Assert.All(model.LiveStrip, bot => Assert.True(bot.Active));
         Assert.DoesNotContain(model.WorkingHere, row => row.Label.Contains("idle", StringComparison.OrdinalIgnoreCase));
@@ -74,8 +75,9 @@ public sealed class FleetBoardProject10Tests
         var model = FleetBoardComposer.Build(new(
             Project(), [], machines, [], [],
             new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), [], null, Now));
-        Assert.Equal(0, model.WorkingCount);
-        Assert.Equal(1, model.IdleCount);
+        Assert.Equal(model.WorkingHere.Count, model.WorkingCount);
+        Assert.Equal(1, model.WorkingCount);
+        Assert.Equal(0, model.IdleCount);
         var building = Column(model, FleetBoardColumn.Building);
         var tile = Assert.Single(building.Tiles);
         Assert.Null(tile.TaskId);
@@ -455,8 +457,9 @@ public sealed class FleetBoardProject10Tests
             Project(), [], machines, [], [preview],
             new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), [], null, Now));
 
-        Assert.Equal(0, model.WorkingCount);
-        Assert.Equal(1, model.IdleCount);
+        Assert.Equal(model.WorkingHere.Count, model.WorkingCount);
+        Assert.Equal(1, model.WorkingCount);
+        Assert.Equal(0, model.IdleCount);
         var tile = Assert.Single(Column(model, FleetBoardColumn.Building).Tiles);
         Assert.Null(tile.TaskId);
         Assert.True(tile.CanLink);
@@ -491,8 +494,9 @@ public sealed class FleetBoardProject10Tests
             Project(), [task], machines, [], previews,
             new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), [], null, Now));
 
-        Assert.Equal(0, model.WorkingCount);
-        Assert.Equal(2, model.IdleCount);
+        Assert.Equal(model.WorkingHere.Count, model.WorkingCount);
+        Assert.Equal(2, model.WorkingCount);
+        Assert.Equal(0, model.IdleCount);
         Assert.Equal(2, model.LiveStrip.Count);
         var tile = Assert.Single(Column(model, FleetBoardColumn.Building).Tiles, t => t.TaskId == 1901);
         Assert.Equal(2, tile.Chips?.Count);

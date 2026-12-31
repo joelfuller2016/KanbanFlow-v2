@@ -107,12 +107,15 @@ public sealed class TaskVisualsTests
         Assert.DoesNotContain("text-bg-danger", markup, StringComparison.Ordinal);
         Assert.DoesNotContain("bg-danger", markup, StringComparison.Ordinal);
         Assert.Contains("board-card-top-row", markup, StringComparison.Ordinal);
+        Assert.Contains("#@Task.Id", markup, StringComparison.Ordinal);
+        Assert.Contains("board-card-@Task.Id-card-id", markup, StringComparison.Ordinal);
+        Assert.DoesNotContain("completion-rank", markup, StringComparison.Ordinal);
 
         var stepIdx = markup.IndexOf("board-card-step-pill", StringComparison.Ordinal);
         var prioIdx = markup.IndexOf("board-card-priority-pill", StringComparison.Ordinal);
         var titleIdx = markup.IndexOf("board-card-title-text", StringComparison.Ordinal);
 
         Assert.True(stepIdx > 0 && prioIdx > stepIdx && titleIdx > prioIdx,
-            "Expected step pill top-left, then severity pill top-right, above the title.");
+            "Expected card id pill top-left, then severity pill top-right, above the title.");
     }
 }
