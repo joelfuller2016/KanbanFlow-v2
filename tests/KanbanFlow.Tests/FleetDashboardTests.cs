@@ -1032,6 +1032,92 @@ public sealed class FleetDashboardTests
         Assert.Equal(overtaken ? 1 : 0, rack.QuerySelectorAll("[data-testid='fleet-work-card-322']").Length);
     }
 
+    /// <summary>Two live leases on slot A of the PC "Demo", 311 and the newer 322, in the given layout.</summary>
+    private static async Task<AngleSharp.Html.Dom.IHtmlDocument> TwoLeasesOnOneSlotAsync(SqliteFileTestFactory factory, bool online, bool alsoOnB, string? layout = "rack")
+    {
+        TaskItem Work(int id) => new() { Id = id, Name = "Work " + id, Status = WorkStatus.InProgress, UpdatedAt = DateTime.UtcNow };
+        await using (var db = factory.CreateDbContext())
+        {
+            db.Add(new Feature { Name = "A", Project = new Project { Id = 37, Name = "First" }, Tasks = [Work(311), Work(322)] });
+            db.AddRange(DemoLease(311, "slot-A", 4), DemoLease(322, "slot-A", 1));
+            if (alsoOnB)
+                db.Add(new FleetWorkPreview
+                {
+                    MachineId = "pc:Demo", LaneId = "slot-B", TaskId = 311, TaskIdSent = true, TaskIdAt = DateTime.UtcNow, Kind = "terminal", CapturedAt = DateTime.UtcNow,
+                    SummaryText = "p37 beta PR #7", TerminalTail = "beta | project 37 | codex | PR #7 | fix/b | card #311\nmarker-B"
+                });
+            await db.SaveChangesAsync();
+        }
+        return new HtmlParser().ParseDocument(await RenderAsync<FleetDashboard>(new Project { Id = 37, Name = "First" }, [Work(311), Work(322)],
+            TeamSnapshot.Empty(37) with { Machines = [online ? Demo() : new("Demo", false) { SampleAt = DateTimeOffset.UtcNow.AddMinutes(-20) }] }, layout, factory));
+    }
+
+    [Theory]
+    [InlineData(false, "Online · 1 of 1 working", 1)]
+    [InlineData(true, "Online · 2 of 2 working", 2)]
+    public async Task G20_ARackReservationAddsNoSlotAndKeepsItsOwnActions(bool alsoOnB, string heading, int lights)
+    {
+        using var factory = new SqliteFileTestFactory();
+        var rack = await TwoLeasesOnOneSlotAsync(factory, online: true, alsoOnB);
+        Assert.Equal(heading, TextOf(rack, "fleet-pc-status-pc:Demo"));
+        Assert.Equal(lights, rack.QuerySelectorAll("[data-testid='fleet-leds-pc:Demo'] .led").Length);
+        var reserved = Assert.Single(rack.QuerySelectorAll("[data-testid='fleet-work-card-311'][data-lane='slot-A']"));
+        Assert.Contains("Reserved — slot-A runs other work", reserved.TextContent);
+        Assert.DoesNotContain("marker-B", reserved.TextContent);
+        Assert.NotNull(reserved.QuerySelector("[data-testid='fleet-reassign-311']"));
+        var working = rack.QuerySelectorAll("[data-testid='fleet-work-card-311'][data-lane='slot-B']");
+        Assert.Equal(alsoOnB ? 1 : 0, working.Length);
+        Assert.All(working, w => Assert.Contains("marker-B", w.TextContent));
+    }
+
+    [Fact]
+    public async Task G20_AReservationOnAnOfflinePcCanStillBeMoved()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var rack = await TwoLeasesOnOneSlotAsync(factory, online: false, alsoOnB: false);
+        Assert.Null(rack.QuerySelector("[data-testid='fleet-leds-pc:Demo']"));
+        var reserved = Assert.Single(rack.QuerySelectorAll("[data-testid='fleet-attention'] [data-testid='fleet-work-card-311']"));
+        Assert.Contains("Reserved — slot-A runs other work", reserved.TextContent);
+        Assert.NotNull(reserved.QuerySelector("[data-testid='fleet-reassign-311']"));
+        Assert.Equal("Working 0", TextOf(rack, "fleet-count-working"));
+    }
+
+    [Theory]
+    [InlineData(null, 4, false)]
+    [InlineData("rack", 4, false)]
+    [InlineData(null, 0, true)]
+    [InlineData("rack", 0, true)]
+    public async Task G25_OnlyRunningLanesAndPipelineCardsAskGitHub(string? layout, int minutesOld, bool asks)
+    {
+        using var factory = new SqliteFileTestFactory();
+        const string pull = "https://github.com/acme/quiet/pull/7";
+        TaskItem Work() => new() { Id = 311, Name = "Work 311", Status = WorkStatus.InProgress, FeatureId = 8, UpdatedAt = DateTime.UtcNow };
+        await using (var db = factory.CreateDbContext())
+        {
+            db.Add(new Feature { Id = 8, Name = "A", Project = new Project { Id = 37, Name = "First" }, Tasks = [Work()] });
+            await db.SaveChangesAsync();
+            db.Add(new TaskAttachment { TaskItemId = 311, FileName = "PR", SourceUrl = pull });
+            var captured = DateTime.UtcNow.AddMinutes(-minutesOld);
+            db.Add(new FleetWorkPreview
+            {
+                MachineId = "pc:Demo", LaneId = "slot-A", TaskId = 311, TaskIdSent = true, TaskIdAt = captured, Kind = "terminal", CapturedAt = captured, UpdatedAt = captured,
+                SummaryText = "p37 alpha PR #7", TerminalTail = "alpha | project 37 | codex | PR #7 | fix/a | card #311"
+            });
+            await db.SaveChangesAsync();
+        }
+        var github = new FakeGitHubClient
+        {
+            PullJson = """{"number":7,"title":"PR","html_url":"https://github.com/acme/quiet/pull/7","draft":false,"state":"open","head":{"ref":"fix/a","sha":"abc123"},"user":{"login":"x"}}"""
+        };
+        async Task<AngleSharp.Html.Dom.IHtmlDocument> Render() => new HtmlParser().ParseDocument(await RenderAsync<FleetDashboard>(
+            new Project { Id = 37, Name = "First" }, [Work()], TeamSnapshot.Empty(37) with { Machines = [Demo()] }, layout, factory, github));
+        var page = await Render();
+        Assert.Equal(asks, github.RequestedUrls.Any(url => url.Contains("/pulls/7", StringComparison.Ordinal)));
+        // The late row still links its pull request, from what is stored here, and warns about nothing.
+        if (layout is null) Assert.NotNull(page.QuerySelector($"[data-testid='fleet-lane-row-pc:Demo/slot-A'] a[href='{pull}']"));
+        Assert.DoesNotContain("GitHub status unavailable", page.Body!.TextContent);
+    }
+
     [Fact]
     public async Task ARackReservationShowsNoneOfTheOutputOfTheNextCardInItsSlot()
     {

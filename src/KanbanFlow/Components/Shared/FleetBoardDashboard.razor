@@ -749,7 +749,7 @@
     private async Task LoadLinksAsync()
     {
         await using var db = await DbFactory.CreateDbContextAsync(lifetime.Token);
-        var ids = PipelineTaskIds();
+        var ids = LinkedTaskIds();
         links = [];
         if (ids.Length == 0)
             return;
@@ -832,12 +832,16 @@
         }
     }
 
-    private int[] PipelineTaskIds()
+    /// <summary>The cards whose pull request status may be asked for. Other lane rows only need the link that is stored here.</summary>
+    private HashSet<int> refreshedCards = [];
+
+    private int[] LinkedTaskIds()
     {
         var snapshot = Team?.Snapshot is { } current && current.ProjectId == Project.Id ? current : null;
-        return FleetBoardComposer.GitHubFetchTaskIds(
-            Tasks, pipelineItems, leases, snapshot?.Machines ?? [], Project.Id, DateTime.UtcNow)
-            .Union(boardInput is null ? [] : FleetBoardComposer.LaneCardIds(boardInput)).ToArray();
+        var pipeline = FleetBoardComposer.GitHubFetchTaskIds(
+            Tasks, pipelineItems, leases, snapshot?.Machines ?? [], Project.Id, DateTime.UtcNow);
+        (var linked, refreshedCards) = boardInput is null ? (pipeline, pipeline.ToHashSet()) : FleetBoardComposer.LinkCardIds(boardInput, pipeline);
+        return linked;
     }
 
     private void AddLink(int taskId, string? url)
@@ -863,7 +867,7 @@
             return;
         }
         var pulls = new Dictionary<string, HashSet<int>>(StringComparer.OrdinalIgnoreCase);
-        foreach (var badge in links.Values.SelectMany(v => v))
+        foreach (var badge in links.Where(p => refreshedCards.Contains(p.Key)).SelectMany(p => p.Value))
         {
             if (!TryGitHubRepo(badge.Url, out var owner, out var repo)) continue;
             var pull = MirroredDescription.ItemNumberForUrl(badge.Url, "pull");
@@ -892,13 +896,13 @@
         {
             var updated = new List<FleetBoardLink>();
             foreach (var badge in pair.Value)
-                updated.Add(ApplyPullStatus(badge, statuses));
+                updated.Add(ApplyPullStatus(badge, statuses, refreshedCards.Contains(pair.Key)));
             links[pair.Key] = updated;
         }
     }
 
     private FleetBoardLink ApplyPullStatus(
-        FleetBoardLink badge, Dictionary<string, IReadOnlyDictionary<int, GitHubPullStatus>> statuses)
+        FleetBoardLink badge, Dictionary<string, IReadOnlyDictionary<int, GitHubPullStatus>> statuses, bool asked)
     {
         if (!TryGitHubRepo(badge.Url, out var owner, out var repo)) return badge;
         var pull = MirroredDescription.ItemNumberForUrl(badge.Url, "pull");
@@ -906,7 +910,7 @@
         if (statuses.TryGetValue(owner + "/" + repo, out var repoStatuses)
             && repoStatuses.TryGetValue(number, out var status))
             return badge with { State = status.State, Checks = status.Checks };
-        NoteGitHubReason($"{owner}/{repo}: GitHub pull status is unavailable.");
+        if (asked) NoteGitHubReason($"{owner}/{repo}: GitHub pull status is unavailable.");
         return FleetBoardGitHubStatus.MarkUnknown(badge);
     }
 

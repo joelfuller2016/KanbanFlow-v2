@@ -326,6 +326,7 @@ public class AppDbContext : DbContext
             e.Property(p => p.MachineId).HasMaxLength(80).UseCollation("NOCASE");
             e.Property(p => p.LaneId).HasMaxLength(64).UseCollation("NOCASE");
             e.Property(p => p.LaneName).HasMaxLength(128);
+            e.Property(p => p.RunKey).HasMaxLength(60);
             e.Property(p => p.Kind).HasMaxLength(20);
             e.Property(p => p.SummaryText).HasMaxLength(500);
             e.Property(p => p.ContentType).HasMaxLength(40);
@@ -344,6 +345,7 @@ public class AppDbContext : DbContext
             e.Property(v => v.MachineId).HasMaxLength(80).UseCollation("NOCASE");
             e.Property(v => v.LaneId).HasMaxLength(200).UseCollation("NOCASE");
             e.Property(v => v.LaneName).HasMaxLength(128);
+            e.Property(v => v.SlotId).HasMaxLength(200).UseCollation("NOCASE");
             e.Property(v => v.MachineInferred).HasDefaultValue(false);
         });
 

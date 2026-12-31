@@ -16,6 +16,12 @@ public sealed class FleetSlotEvent
     /// <summary>The slot id, or for a heartbeat or claim whatever name it used for the lane.</summary>
     public required string LaneId { get; set; }
 
+    /// <summary>
+    /// The slot that a heartbeat or claim was about, when that is settled and <see cref="LaneId"/> does not name it: an
+    /// unnamed heartbeat of the only running lane, or a lane name whose previews have since been dropped.
+    /// </summary>
+    public string? SlotId { get; set; }
+
     /// <summary>True for a claim whose text gave only a machine name, so it may mean the VM of that name instead.</summary>
     public bool MachineInferred { get; set; }
 
@@ -47,6 +53,12 @@ public sealed class FleetSlotEvent
 
     /// <summary>The project a preview named in its first line or summary. With the name it tells one cardless lane from the next.</summary>
     public int? ProjectId { get; set; }
+
+    /// <summary>Since when the slot had reported without a longer silence. Kept here, since the previews that show it are dropped.</summary>
+    public DateTime? OccupiedSince { get; set; }
+
+    /// <summary>Since when the slot had used its present lane name in that time.</summary>
+    public DateTime? NamedSince { get; set; }
 }
 
 public static class FleetSlotEventKinds

@@ -38,8 +38,8 @@ public sealed class FleetHeartbeatStore(
         var cpu = Bound(request.CpuPercent, 0, 100);
         var ram = Bound(request.FreeRamGiB, 0, 1_048_576);
         var disk = Bound(request.FreeDiskGiB, 0, 1_048_576);
-        var claude = BoundCount(request.ClaudeProcesses);
-        var codex = BoundCount(request.CodexProcesses);
+        var claude = Measured(request.ClaudeProcesses) ?? 0;
+        var codex = Measured(request.CodexProcesses) ?? 0;
         var branch = TrimTo(request.WorktreeBranch, 200);
         var actor = TrimTo(request.Actor, 200);
         var engine = TrimTo(request.EngineStatus, 80);
@@ -75,10 +75,12 @@ public sealed class FleetHeartbeatStore(
                 row.DiskLow = FleetHandoffPipelineService.IsDiskLow(disk, request.DiskLow);
                 row.ReceivedAt = now;
                 // The next lane on this PC overwrites the row, so what it says about this one is kept.
-                await FleetSlotLedger.RememberHeartbeatAsync(db, "pc:" + name, branch, cardId, engine,
-                    // A sender that leaves the counts out does not say that nothing runs.
-                    (request.ClaudeProcesses ?? request.CodexProcesses) is not null && claude + codex == 0, now, ct);
+                // A sender that leaves a count out does not say that nothing of that engine runs.
+                await FleetSlotLedger.RememberHeartbeatAsync(db, "pc:" + name, branch, cardId, engine, Measured(request.ClaudeProcesses), Measured(request.CodexProcesses), now, ct);
+                await using var transaction = await db.Database.BeginTransactionAsync(ct);
                 await db.SaveChangesAsync(ct);
+                await FleetSlotLedger.PruneHeartbeatsAsync(db, "pc:" + name, now, ct);
+                await transaction.CommitAsync(ct);
                 return row;
             }
             finally
@@ -99,7 +101,10 @@ public sealed class FleetHeartbeatStore(
             .ToArray();
     }
 
-    /// <summary>The last heartbeat of every lane that sent one within the lane reporting window, by PC name.</summary>
+    /// <summary>
+    /// What every lane's heartbeats said within the lane reporting window, by PC name: the last one with a card, and with it
+    /// the earlier ones and the stops. A lane that only stopped gives its stop.
+    /// </summary>
     public async Task<ILookup<string, FleetSlotBeat>> SlotBeatsAsync(CancellationToken ct)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
@@ -109,15 +114,21 @@ public sealed class FleetHeartbeatStore(
         var events = (await db.FleetSlotEvents.AsNoTracking()
                 .Where(v => v.Kind == FleetSlotEventKinds.Heartbeat && !v.MachineInferred && v.At >= cutoff).ToListAsync(ct))
             .Where(v => !FleetSlotId.IsVm(v.MachineId));
-        return events.GroupBy(v => FleetSlotId.Of(v.MachineId, v.LaneId))
-            .Select(lane => (All: lane.OrderBy(v => v.At).ThenBy(v => v.Id).ToArray(), Cards: lane.Where(v => v.TaskId is not null).OrderBy(v => v.At).ThenBy(v => v.Id).ToArray()))
-            .Where(lane => lane.Cards.Length > 0)
-            .ToLookup(lane => FleetSlotId.Name(lane.All[^1].MachineId), lane => Beat(lane.Cards[^1]) with
+        return events.GroupBy(v => FleetSlotId.Of(v.MachineId, Beat(v).LaneName))
+            .Select(lane => lane.OrderBy(v => v.At).ThenBy(v => v.Id).ToArray())
+            .ToLookup(lane => FleetSlotId.Name(lane[^1].MachineId), lane =>
             {
-                Earlier = [.. lane.Cards.SkipLast(1).Select(Beat)], StoppedAt = lane.All[^1].TaskId is null ? lane.All[^1].At : null
+                var cards = lane.Where(v => v.TaskId is not null).ToArray();
+                return Beat(cards.LastOrDefault() ?? lane[^1]) with
+                {
+                    Earlier = [.. cards.SkipLast(1).Select(Beat)], Stops = [.. lane.Where(v => v.TaskId is null).Select(v => v.At)]
+                };
             }, StringComparer.OrdinalIgnoreCase);
 
-        static FleetSlotBeat Beat(FleetSlotEvent item) => new(item.LaneId, item.TaskId!.Value, item.At);
+        static FleetSlotBeat Beat(FleetSlotEvent item) => new(item.SlotId ?? item.LaneId, item.TaskId, item.At)
+        {
+            IsUnnamed = string.IsNullOrWhiteSpace(item.LaneId) || item.LaneId.Contains('/')
+        };
     }
 
     /// <summary>The observed PC with a fresh heartbeat laid over it. The inventory keeps the time it was taken.</summary>
@@ -180,7 +191,7 @@ public sealed class FleetHeartbeatStore(
     private static double? Bound(double? value, double min, double max) =>
         value is double n && double.IsFinite(n) && n >= min && n <= max ? n : null;
 
-    private static int BoundCount(int? value) => value is >= 0 and <= 256 ? value.Value : 0;
+    private static int? Measured(int? value) => value is >= 0 and <= 256 ? value : null;
 
     private static string? TrimTo(string? value, int max)
     {

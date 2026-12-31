@@ -31,8 +31,17 @@ public sealed class FleetWorkPreview
     public int? StatedTaskId { get; set; }
     public DateTime? StatedAt { get; set; }
 
+    /// <summary>When the run began that is known without that claim.</summary>
+    public DateTime? StatedSince { get; set; }
+
     /// <summary>When the slot's present run began or was first seen. Null while its card is not known.</summary>
     public DateTime? CardSince { get; set; }
+
+    /// <summary>The project that a lane without a card gave for its present run, kept while later previews leave it out.</summary>
+    public int? RunProjectId { get; set; }
+
+    /// <summary>What began the present run. Two runs can begin at the same time, so image addresses use this and not only the time.</summary>
+    public string? RunKey { get; set; }
 
     /// <summary>The name the lane in this slot last gave itself, kept while later previews leave it out.</summary>
     public string? LaneName { get; set; }

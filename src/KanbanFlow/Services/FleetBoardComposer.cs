@@ -158,6 +158,12 @@ public sealed record FleetBoardInput(
     /// <summary>Cards of every project that are assigned to a PC slot, so a slot shows only its newest assignment.</summary>
     public IReadOnlyList<FleetSlotAssignment> SlotAssignments { get; init; } = [];
 
+    /// <summary>
+    /// Machines known from the registry and the assignments, whether or not one was observed. A PC and a VM can have one
+    /// name, and then a claim that gives only the name means neither for certain.
+    /// </summary>
+    public IReadOnlyCollection<string> KnownMachines { get; init; } = [];
+
     /// <summary>Leases on a slot that a newer lease holds. Their cards stay reserved there, but only the newest one runs.</summary>
     public IReadOnlyList<FleetTaskLeaseView> Reservations { get; init; } = [];
 
@@ -426,8 +432,21 @@ public static class FleetBoardComposer
     }
 
     /// <summary>The cards of the lane rows. A row links its pull request through its card, also when only a report names that card.</summary>
-    public static IEnumerable<int> LaneCardIds(FleetBoardInput input) =>
-        Build(input).LanePcs.SelectMany(pc => pc.Rows).Select(row => row.TaskId).OfType<int>();
+    public static IEnumerable<int> LaneCardIds(FleetBoardInput input) => LaneCardIds(Build(input));
+
+    private static IEnumerable<int> LaneCardIds(FleetBoardModel model) =>
+        model.LanePcs.SelectMany(pc => pc.Rows).Select(row => row.TaskId).OfType<int>();
+
+    /// <summary>
+    /// The cards whose links a layout needs, and those of them whose pull request status it may ask GitHub for: the pipeline
+    /// and the running lanes. The row of a late lane has its link from what is stored here.
+    /// </summary>
+    public static (int[] Linked, HashSet<int> Refreshed) LinkCardIds(FleetBoardInput input, IEnumerable<int> pipeline)
+    {
+        var model = Build(input);
+        var refreshed = pipeline.Concat(model.LiveStrip.Select(bot => bot.TaskId).OfType<int>()).ToHashSet();
+        return ([.. refreshed.Union(LaneCardIds(model))], refreshed);
+    }
 
     public static (bool NeedsYou, string? Reason) NeedsYouOf(
         TaskItem task,
@@ -503,9 +522,10 @@ public static class FleetBoardComposer
         {
             MachineId = lease.MachineId, CanReassign = true, StartedAt = lease.AcquiredAt, MachineIds = MachineIdSet(lease.MachineId, name)
         };
-        if (column != FleetBoardColumn.Building || tile.NeedsYou) return tile;
+        if (column == FleetBoardColumn.Done || tile.NeedsYou) return tile;
+        // In a later stage the line keeps saying what the card waits for. The flag gives the reason in every stage.
         var reason = $"Reserved — {lease.LaneId} runs other work";
-        return tile with { NeedsYou = true, NeedsYouReason = reason, StatusLine = reason };
+        return tile with { NeedsYou = true, NeedsYouReason = reason, StatusLine = column == FleetBoardColumn.Building ? reason : tile.StatusLine };
     }
 
     private static FleetBoardTile TileFrom(
@@ -601,18 +621,18 @@ public static class FleetBoardComposer
     public static bool LaneHasLeaseOrDispatch(FleetBoardBot bot, FleetBoardInput input)
     {
         var slot = input.LaneReports.SlotOf(bot.MachineId, bot.LaneId);
-        bool OnLane(string? machineId, string? laneId) => machineId is not null && laneId is not null
+        // One lease or dispatch is one worker, also when another lane shows the same card. A name that fits several lanes
+        // means one of them, so the first of those on the card counts.
+        bool OnLane(string? machineId, string? laneId, int task) => machineId is not null && laneId is not null
             && (FleetSlotId.Same(machineId, laneId, bot.MachineId, bot.LaneId)
-                || StationLogic.Same(input.LaneReports.SlotOf(machineId, laneId), slot));
-        if (input.Leases.Any(lease => OnLane(lease.MachineId, lease.LaneId)))
-            return true;
-        if (bot.TaskId is int taskId && input.Leases.Any(lease => lease.TaskId == taskId
-                && FleetSlotId.SameMachine(lease.MachineId, bot.MachineId)))
+                || StationLogic.Same(input.LaneReports.SlotOf(machineId, laneId), slot)
+                || input.LaneReports.IsAmbiguous(machineId, laneId) && StationLogic.Same(input.LaneReports.SharedNameSlot(machineId, laneId, task), slot));
+        if (input.Leases.Any(lease => OnLane(lease.MachineId, lease.LaneId, lease.TaskId)))
             return true;
         var dispatches = input.Dispatches ?? [];
         return dispatches.Any(item =>
             string.Equals(item.Status, FleetWorkQueueStatuses.Dispatched, StringComparison.OrdinalIgnoreCase)
-            && OnLane(item.DispatchedMachineId, item.DispatchedLaneId));
+            && OnLane(item.DispatchedMachineId, item.DispatchedLaneId, item.TaskId));
     }
 
     private static List<FleetBoardBot> BuildBots(FleetBoardInput input, IReadOnlyList<FleetBoardTile> tiles)
@@ -716,12 +736,12 @@ public static class FleetBoardComposer
             var beatLaneIsDrawn = machine.CurrentCardId is not null && heartbeatLane is not null && !seen.Contains(machine.Key + "/" + heartbeatLane)
                 && !ProcessReportHasLane(machine, heartbeatLane);
             var known = bots.Where(b => FleetSlotId.SameMachine(b.MachineId, machine.Key) && b.Active).Select(b => (b.LaneId, (string?)b.Engine))
-                .Concat(beatLaneIsDrawn ? [(heartbeatLane!, null)] : []).ToArray();
+                .Concat(beatLaneIsDrawn ? [(heartbeatLane!, null)] : [])
+                .Concat(input.LaneReports.WorkersElsewhere(machine)).ToArray();
             // Lanes that report for themselves replace the slots guessed from process counts. Neither another project's lane
             // nor one that is drawn already can stand for a process that is still to be counted.
             var guessed = input.LaneReports.Reports(machine) ? []
-                : UnmatchedProcesses(machine, known, input.LaneReports.WorkElsewhere(machine),
-                    lane => input.LaneReports.BelongsElsewhere(machine, lane) || seen.Contains(machine.Key + "/" + lane)).ToArray();
+                : UnmatchedProcesses(machine, known, null, lane => input.LaneReports.BelongsElsewhere(machine, lane) || seen.Contains(machine.Key + "/" + lane)).ToArray();
             foreach (var (counted, lane) in guessed)
             {
                 var key = machine.Key + "/" + lane;
@@ -813,8 +833,7 @@ public static class FleetBoardComposer
                 var online = StationLogic.Ready(machine);
                 var machineBots = bots.Where(b => FleetSlotId.SameMachine(b.MachineId, machine.Key)).ToArray();
                 var working = CountLanes(input, machineBots.Where(b => IsRunningBot(b) && !b.Quiet));
-                var slots = Math.Max(machineBots.Length,
-                    (machine.ClaudeRuns ?? 0) + (machine.CodexRuns ?? 0) - input.LaneReports.WorkElsewhere(machine));
+                var slots = Math.Max(machineBots.Length, ResidualProcesses(machine, input.LaneReports.WorkersElsewhere(machine)));
                 var recent = HasFreshHeartbeatSample(machine, input.UtcNow);
                 var muted = !online || working == 0 || !recent;
                 var capacity = Math.Max(slots, working);
@@ -1281,7 +1300,7 @@ public static class FleetBoardComposer
 
     /// <summary>The card a preview mentions in its text, for senders that do not set the card id.</summary>
     internal static int? CardInText(FleetWorkPreviewView preview, Func<int, bool> exists) =>
-        CardInText(preview.TerminalTail, preview.SummaryText, preview.DiffSummary, exists);
+        CardInText(preview.OwnTail, preview.SummaryText, preview.DiffSummary, exists);
 
     internal static int? CardInText(string? terminal, string? summary, string? diff, Func<int, bool> exists) =>
         LastCard(terminal, exists) ?? LastCard(summary, exists) ?? LastCard(diff, exists);
@@ -1563,22 +1582,39 @@ public static class FleetBoardComposer
             ? laneId[..at].ToLowerInvariant() switch { "claude" => "Claude", "codex" => "Codex", _ => null } : null;
 
     /// <summary>
-    /// The counted processes that no known worker stands for, each in a slot of its own. A worker takes a process of its own
-    /// engine. One of an unknown engine takes any.
+    /// The engine whose process a worker is, as far as it is known. What was seen or stated about the worker comes before the
+    /// name of its slot, which can stem from earlier work.
     /// </summary>
-    /// <param name="known">The slots that run, each once, with the engine where it is known.</param>
-    /// <param name="elsewhere">How many more workers are known without their slot here.</param>
+    private static string? CountedEngine(string slot, string? stated) =>
+        string.IsNullOrWhiteSpace(stated) || stated is "Bot" or "GSD" or UnknownEngine ? ProcessEngine(slot) ?? EngineFromLane(slot)
+            : EngineFromLane(stated) ?? stated;
+
+    /// <summary>
+    /// How many counted processes of each engine no known worker stands for. A worker takes a process of its own engine, and
+    /// none when that engine is not counted or has none left. One of an unknown engine takes any, so it is in the total only.
+    /// </summary>
+    private static (Dictionary<string, int> Free, int Left) Residual(TeamMachine machine, IEnumerable<(string Slot, string? Engine)> known)
+    {
+        var free = ProcessLanes(machine).GroupBy(l => l.Engine, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
+        var unknown = 0;
+        foreach (var (slot, stated) in known)
+            if (CountedEngine(slot, stated) is not { } engine) unknown++;
+            else if (free.TryGetValue(engine, out var count)) free[engine] = Math.Max(0, count - 1);
+        return (free, Math.Max(0, free.Values.Sum() - unknown));
+    }
+
+    /// <summary>The number of counted processes that no known worker stands for. Every heading and slot count uses this.</summary>
+    internal static int ResidualProcesses(TeamMachine machine, IEnumerable<(string Slot, string? Engine)> known) => Residual(machine, known).Left;
+
+    /// <summary>The counted processes that no known worker stands for, each in a slot of its own.</summary>
+    /// <param name="known">The slots that run, here or for other projects, each once, with the engine where it is known.</param>
     /// <param name="slots">The slots that can stand for them, best first. Without any they are numbered after the known ones.</param>
     internal static IEnumerable<(string Engine, string Lane)> UnmatchedProcesses(
-        TeamMachine machine, IReadOnlyCollection<(string Slot, string? Engine)> known, int elsewhere,
-        IEnumerable<(string Engine, string Lane)>? slots, Func<string, bool>? taken = null)
+        TeamMachine machine, IReadOnlyCollection<(string Slot, string? Engine)> known,
+        IEnumerable<(string Engine, string Lane)>? slots = null, Func<string, bool>? taken = null)
     {
         var counted = ProcessLanes(machine).ToArray();
-        var left = counted.Length - known.Count - elsewhere;
-        if (left <= 0) yield break;
-        var free = counted.GroupBy(l => l.Engine).ToDictionary(g => g.Key, g => g.Count());
-        foreach (var (slot, stated) in known)
-            if ((ProcessEngine(slot) ?? EngineFromLane(slot) ?? stated) is string engine && free.TryGetValue(engine, out var count)) free[engine] = Math.Max(0, count - 1);
+        var (free, left) = Residual(machine, known);
         var skip = counted.Length - left;
         foreach (var (engine, lane) in slots ?? counted.Skip(skip).Concat(counted.Take(skip)))
         {
@@ -1589,10 +1625,6 @@ public static class FleetBoardComposer
             yield return (engine, lane);
         }
     }
-
-    internal static IEnumerable<(string Engine, string Lane)> UnmatchedProcesses(
-        TeamMachine machine, IReadOnlyCollection<(string Slot, string? Engine)> known, int elsewhere, Func<string, bool>? taken = null) =>
-        UnmatchedProcesses(machine, known, elsewhere, null, taken);
 
     private static bool IsQuiet(TaskItem? task, FleetTaskLeaseView? lease, TeamMachine? machine, DateTime utcNow)
     {
@@ -1654,7 +1686,7 @@ public static class FleetBoardComposer
     {
         var heartbeatBranch = useHeartbeatBranch ? BranchHint(machine, bot.LaneId) : null;
         (string Source, string? Text)[] reported =
-            [("preview", preview?.SummaryText), ("preview", preview?.TerminalTail), ("preview", preview?.DiffSummary)];
+            [("preview", preview?.SummaryText), ("preview", preview?.OwnTail), ("preview", preview?.DiffSummary)];
         (string Source, string? Text)[] live =
             [("inventory", reference), ("heartbeat", useHeartbeatBranch ? machine?.EngineStatus : null), ("heartbeat", heartbeatBranch)];
         (string Source, string? Text)[] texts = [.. (latePreview ? live.Concat(reported) : reported.Concat(live))

@@ -35,7 +35,10 @@ public static class FleetWorkPreviewSchema
                     HolderInferred INTEGER NOT NULL DEFAULT 0,
                     StatedTaskId INTEGER NULL,
                     StatedAt TEXT NULL,
+                    StatedSince TEXT NULL,
                     CardSince TEXT NULL,
+                    RunProjectId INTEGER NULL,
+                    RunKey TEXT NULL,
                     LaneName TEXT NULL,
                     LaneNameSince TEXT NULL,
                     ReportedAt TEXT NULL,
@@ -57,6 +60,7 @@ public static class FleetWorkPreviewSchema
                     Kind TEXT NOT NULL,
                     MachineId TEXT COLLATE NOCASE NOT NULL,
                     LaneId TEXT COLLATE NOCASE NOT NULL,
+                    SlotId TEXT COLLATE NOCASE NULL,
                     MachineInferred INTEGER NOT NULL DEFAULT 0,
                     At TEXT NOT NULL,
                     ReportedAt TEXT NOT NULL,
@@ -67,36 +71,46 @@ public static class FleetWorkPreviewSchema
                     HeaderTaskId INTEGER NULL,
                     TextTaskId INTEGER NULL,
                     LaneName TEXT NULL,
-                    ProjectId INTEGER NULL
+                    ProjectId INTEGER NULL,
+                    OccupiedSince TEXT NULL,
+                    NamedSince TEXT NULL
                 )
                 """);
             Execute(connection, """
                 CREATE INDEX IF NOT EXISTS IX_FleetSlotEvents_MachineId_At
                 ON FleetSlotEvents (MachineId, At)
                 """);
-            AddColumn(connection, "FleetSlotEvents", "MachineInferred", "INTEGER NOT NULL DEFAULT 0");
-            AddColumn(connection, "FleetSlotEvents", "ProjectId", "INTEGER NULL");
+            foreach (var (name, type) in new[]
+                     {
+                         ("MachineInferred", "INTEGER NOT NULL DEFAULT 0"), ("ProjectId", "INTEGER NULL"), ("SlotId", "TEXT COLLATE NOCASE NULL"),
+                         ("OccupiedSince", "TEXT NULL"), ("NamedSince", "TEXT NULL")
+                     })
+                AddColumn(connection, "FleetSlotEvents", name, type);
             // Rows from before these columns keep the defaults: nothing says whether or when their card was sent.
             foreach (var (name, type) in new[]
                      {
                          ("TaskIdSent", "INTEGER NOT NULL DEFAULT 0"), ("TaskIdAt", "TEXT NULL"), ("HolderTaskId", "INTEGER NULL"),
                          ("HolderAt", "TEXT NULL"), ("HolderInferred", "INTEGER NOT NULL DEFAULT 0"), ("StatedTaskId", "INTEGER NULL"),
-                         ("StatedAt", "TEXT NULL"), ("CardSince", "TEXT NULL"), ("LaneName", "TEXT NULL"), ("LaneNameSince", "TEXT NULL"),
+                         ("StatedAt", "TEXT NULL"), ("StatedSince", "TEXT NULL"), ("CardSince", "TEXT NULL"),
+                         ("RunProjectId", "INTEGER NULL"), ("RunKey", "TEXT NULL"), ("LaneName", "TEXT NULL"), ("LaneNameSince", "TEXT NULL"),
                          ("ReportedAt", "TEXT NULL"), ("WriteCount", "INTEGER NOT NULL DEFAULT 0")
                      })
                 AddColumn(connection, "FleetWorkPreviews", name, type);
-            // An empty card id is a clear, unless the evidence shows that a card was sent then and has been deleted since. The
-            // new column is what tells that older rows still have to be read, so it is only there once they have been.
             using (var once = connection.BeginTransaction())
             {
+                // An empty card id is a clear, unless the evidence shows that a card was sent then and has been deleted since.
+                // Rows from before the column have no other way to say so.
                 if (AddColumn(connection, "FleetWorkPreviews", "TaskIdCleared", "INTEGER NOT NULL DEFAULT 0", once))
-                    Execute(connection, """
+                    Execute(connection, $"""
+                        UPDATE FleetWorkPreviews AS p SET TaskIdCleared = 1
+                        WHERE p.TaskId IS NULL AND (p.TaskIdSent = 1 OR p.TaskIdAt IS NOT NULL) AND ({SentThen("v.TaskId")}) IS NULL
+                        """, once);
+                // An earlier version could stop between adding the column and filling it. Where the evidence itself has the
+                // clear it is filled now, however often this runs.
+                Execute(connection, $"""
                     UPDATE FleetWorkPreviews AS p SET TaskIdCleared = 1
-                    WHERE p.TaskId IS NULL AND (p.TaskIdSent = 1 OR p.TaskIdAt IS NOT NULL) AND (
-                        SELECT v.TaskId FROM FleetSlotEvents AS v
-                        WHERE v.Kind = 'preview' AND v.TaskIdSent = 1 AND v.At = coalesce(p.TaskIdAt, p.CapturedAt)
-                            AND v.MachineId = p.MachineId COLLATE NOCASE AND v.LaneId = p.LaneId COLLATE NOCASE
-                        ORDER BY v.ReportedAt DESC, v.Id DESC LIMIT 1) IS NULL
+                    WHERE p.TaskIdCleared = 0 AND p.TaskId IS NULL AND p.HolderTaskId IS NULL
+                        AND (p.TaskIdSent = 1 OR p.TaskIdAt IS NOT NULL) AND ({SentThen("v.TaskId IS NULL")}) = 1
                     """, once);
                 once.Commit();
             }
@@ -117,6 +131,14 @@ public static class FleetWorkPreviewSchema
                 db.Database.CloseConnection();
         }
     }
+
+    /// <summary>Reads the newest event that sent a card, or that there is none, at the time that a preview row gives for it.</summary>
+    private static string SentThen(string value) => $"""
+        SELECT {value} FROM FleetSlotEvents AS v
+        WHERE v.Kind = 'preview' AND v.TaskIdSent = 1 AND v.At = coalesce(p.TaskIdAt, p.CapturedAt)
+            AND v.MachineId = p.MachineId COLLATE NOCASE AND v.LaneId = p.LaneId COLLATE NOCASE
+        ORDER BY v.ReportedAt DESC, v.Id DESC LIMIT 1
+        """;
 
     /// <summary>Older databases compared slot ids by case, so one slot could have several rows. See <see cref="FleetSlotLedger.MergeSpellings"/>.</summary>
     private static void MakeSlotsUnique(AppDbContext db, DbConnection connection)

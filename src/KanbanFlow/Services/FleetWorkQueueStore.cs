@@ -146,6 +146,35 @@ public sealed class FleetWorkQueueStore(
     public Task MarkDispatchedAsync(int taskId, string machineId, string laneId, int? leaseId, CancellationToken ct = default) =>
         WithGate(() => MarkDispatchedOnceAsync(taskId, machineId, laneId, leaseId, ct), ct);
 
+    /// <summary>The card's active queue item as it is now, for <see cref="RestoreDispatchAsync"/>.</summary>
+    internal async Task<FleetWorkQueueItem?> DispatchOfAsync(int taskId, CancellationToken ct = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        return await db.FleetWorkQueueItems.AsNoTracking().FirstOrDefaultAsync(i =>
+            i.TaskId == taskId && (i.Status == FleetWorkQueueStatuses.Queued || i.Status == FleetWorkQueueStatuses.Dispatched), ct);
+    }
+
+    /// <summary>
+    /// Puts back the dispatch that a failed assignment changed. An item that was finished, removed or dispatched to
+    /// another lease since then is left alone.
+    /// </summary>
+    /// <param name="leaseId">The lease that the card has again.</param>
+    /// <param name="attemptLeaseId">The lease of the attempt, which its dispatch names.</param>
+    internal Task RestoreDispatchAsync(FleetWorkQueueItem before, int? leaseId, int? attemptLeaseId, CancellationToken ct = default) =>
+        WithGate(async () =>
+        {
+            await using var db = await factory.CreateDbContextAsync(ct);
+            var item = await db.FleetWorkQueueItems.FirstOrDefaultAsync(i => i.Id == before.Id && i.TaskId == before.TaskId, ct);
+            // While the lease was gone the item can also have gone back to the queue.
+            if (item is null || item.Status != FleetWorkQueueStatuses.Queued
+                && !(item.Status == FleetWorkQueueStatuses.Dispatched && (item.DispatchedLeaseId == before.DispatchedLeaseId || item.DispatchedLeaseId == attemptLeaseId))) return;
+            (item.Status, item.DispatchedMachineId, item.DispatchedLaneId, item.DispatchedLeaseId, item.DispatchedAt, item.PreviousStatus) =
+                (before.Status, before.DispatchedMachineId, before.DispatchedLaneId, leaseId, before.DispatchedAt, before.PreviousStatus);
+            if (!db.ChangeTracker.HasChanges()) return;
+            item.UpdatedAt = clock.GetUtcNow().UtcDateTime;
+            await db.SaveChangesWithAuditAsync("fleet-queue-rollback", ct);
+        }, ct);
+
     public Task OnLeaseReleasedAsync(int taskId, CancellationToken ct = default) =>
         WithGate(() => RequeueTopOnceAsync(taskId, ct), ct);
 

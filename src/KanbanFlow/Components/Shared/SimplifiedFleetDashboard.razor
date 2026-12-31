@@ -70,22 +70,23 @@
             {
                 var machineCards = cards.Where(c => StationLogic.Same(c.MachineName, machine.Name)).ToArray();
                 var workingHere = machineCards.Count(IsWorking);
-                var slots = Math.Max(machineCards.Length,
-                    (machine.ClaudeRuns ?? 0) + (machine.CodexRuns ?? 0) - (scoped?.LaneReports.WorkElsewhere(machine) ?? 0));
+                // A reserved card waits for a slot that other work has, so it adds no slot of its own.
+                var lanes = machineCards.Where(c => !c.Reserved).ToArray();
+                var slots = Math.Max(lanes.Length, FleetBoardComposer.ResidualProcesses(machine, scoped?.LaneReports.WorkersElsewhere(machine) ?? []));
                 <article class="tile" data-testid="fleet-pc-@machine.Key" data-online="true">
                     <header>
                         <strong>@machine.Name</strong>
                         <span class="badge" data-testid="fleet-pc-status-@machine.Key">Online · @(slots > 0 ? $"{workingHere} of {Math.Max(slots, workingHere)} working" : $"{workingHere} working")</span>
                     </header>
                     <div class="leds" data-testid="fleet-leds-@machine.Key" aria-label="@($"{machine.Name} lane lights")">
-                        @foreach (var led in LedStates(machineCards))
+                        @foreach (var led in LedStates(lanes))
                         {
                             <span class="led @led" title="@led"></span>
                         }
                     </div>
                     @foreach (var card in machineCards)
                     {
-                        <div class="work-wrap" data-testid="fleet-work-card-@(card.TaskId?.ToString() ?? card.LaneId)">
+                        <div class="work-wrap" data-lane="@card.LaneId" data-testid="fleet-work-card-@(card.TaskId?.ToString() ?? card.LaneId)">
                             <button type="button" class="work" @onclick="() => OpenDrawer(card)">
                                 <div class="preview">
                                     @PreviewMarkup(card)
@@ -180,7 +181,7 @@
         }
         @foreach (var card in unplacedReserved)
         {
-            <div class="work-wrap" data-testid="fleet-work-card-@(card.TaskId?.ToString() ?? card.LaneId)">
+            <div class="work-wrap" data-lane="@card.LaneId" data-testid="fleet-work-card-@(card.TaskId?.ToString() ?? card.LaneId)">
                 <button type="button" class="work" @onclick="() => OpenDrawer(card)">
                     <div class="preview">
                         @PreviewMarkup(card)
@@ -335,7 +336,7 @@
                 Project, Tasks, machines, leases, everyPreview, everyAssignment, lifetime.Token)
                 with { Dispatches = pipelineItems };
             await using var db = await DbFactory.CreateDbContextAsync(lifetime.Token);
-            var ids = PipelineTaskIds().Union(FleetBoardComposer.LaneCardIds(input)).ToArray();
+            var (ids, refreshed) = FleetBoardComposer.LinkCardIds(input, PipelineTaskIds());
             var stored = await db.ExternalWorkItemLinks.AsNoTracking()
                 .Where(l => ids.Contains(l.TaskId) && l.State == ExternalLinkState.Active)
                 .ToListAsync(lifetime.Token);
@@ -369,7 +370,7 @@
                 foreach (var pull in MirroredDescription.PullRequestUrls(task.Description))
                     AddLink(task.Id, pull);
             }
-            await EnrichLinksAsync();
+            await EnrichLinksAsync(refreshed);
             input = input with
             {
                 Links = links.ToDictionary(p => p.Key, p => (IReadOnlyList<FleetBoardLink>)p.Value
@@ -405,7 +406,7 @@
             Tasks, pipelineItems, leases, snapshot?.Machines ?? [], Project.Id, DateTime.UtcNow);
     }
 
-    private async Task EnrichLinksAsync()
+    private async Task EnrichLinksAsync(IReadOnlySet<int> refreshed)
     {
         var cache = Services.GetService<GitHubReadCache>();
         if (cache is null) return;
@@ -413,7 +414,9 @@
         {
             var updated = new List<LinkBadge>();
             foreach (var badge in pair.Value)
-                updated.Add(await EnrichBadgeAsync(cache, badge));
+                // The status of a late lane's pull request is not asked for, so it is not known.
+                updated.Add(refreshed.Contains(pair.Key) ? await EnrichBadgeAsync(cache, badge)
+                    : MirroredDescription.ItemNumberForUrl(badge.Url, "pull") is null ? badge : badge with { State = "unknown" });
             links[pair.Key] = updated;
         }
     }
@@ -487,17 +490,7 @@
             }
 
             // A card whose slot a newer lease took still holds its lease, so it can be moved. It does not run.
-            foreach (var lease in scoped.Reservations.Where(l => FleetSlotId.SameMachine(l.MachineId, machine.Key)))
-            {
-                if (Tasks.FirstOrDefault(t => t.Id == lease.TaskId && t.Status is not WorkStatus.Done) is not { } reserved
-                    || cards.Any(c => c.TaskId == reserved.Id)) continue;
-                var card = MakeCard(machine, lease.LaneId, lease.Provider, reserved, lease.AcquiredAt, expiresAt: DateTime.UnixEpoch);
-                cards.Add(card with
-                {
-                    Preview = card.Preview ?? new FleetWorkPreviewView(0, machine.Key, lease.LaneId, reserved.Id, "text",
-                        $"Reserved — {lease.LaneId} runs other work", null, null, null, false, lease.AcquiredAt, "")
-                });
-            }
+            cards.AddRange(ReservationCards(machine));
 
             foreach (var task in Tasks.Where(IsReservedWithoutLease))
             {
@@ -507,7 +500,11 @@
             }
         }
 
-        unplacedReserved = [];
+        // The lease of a reserved card holds without its PC, so the card can still be moved while that is offline.
+        unplacedReserved = scoped is null ? [] : [.. scoped.Reservations.Select(l => l.MachineId).Distinct(StringComparer.OrdinalIgnoreCase)
+            .Where(id => !online.Any(m => FleetSlotId.SameMachine(m.Key, id)))
+            .SelectMany(id => ReservationCards(FleetBoardComposer.MachineOf(scoped.Machines, id)
+                ?? new TeamMachine(FleetBoardComposer.MachineNameFrom(id) ?? id, false)))];
         foreach (var task in Tasks.Where(IsReservedWithoutLease))
         {
             if (cards.Any(c => c.TaskId == task.Id))
@@ -515,6 +512,25 @@
             unplacedReserved.Add(MakeUnplacedReservedCard(task));
         }
         return cards;
+    }
+
+    /// <summary>
+    /// The cards that wait for a slot on this machine. Each is there for its lease, also when the card shows up in another
+    /// slot, since only here can that lease be moved.
+    /// </summary>
+    private IEnumerable<WorkCard> ReservationCards(TeamMachine machine)
+    {
+        foreach (var lease in scoped!.Reservations.Where(l => FleetSlotId.SameMachine(l.MachineId, machine.Key)))
+        {
+            if (Tasks.FirstOrDefault(t => t.Id == lease.TaskId && t.Status is not WorkStatus.Done) is not { } reserved) continue;
+            var card = MakeCard(machine, lease.LaneId, lease.Provider, reserved, lease.AcquiredAt, expiresAt: DateTime.UnixEpoch);
+            yield return card with
+            {
+                Reserved = true, MachineId = lease.MachineId,
+                Preview = card.Preview ?? new FleetWorkPreviewView(0, lease.MachineId, lease.LaneId, reserved.Id, "text",
+                    $"Reserved — {lease.LaneId} runs other work", null, null, null, false, lease.AcquiredAt, "")
+            };
+        }
     }
 
     private bool IsReservedWithoutLease(TaskItem task) =>
@@ -666,7 +682,9 @@
         if (card.TaskId is not int taskId) return;
         try
         {
-            await Assign.ExecuteAsync(new(taskId, card.MachineId, null, card.LaneId, "Fleet UI", "release", null, null));
+            // A card has one lease, which can be on another slot than the one that shows it.
+            var lease = leases.FirstOrDefault(l => l.TaskId == taskId);
+            await Assign.ExecuteAsync(new(taskId, lease?.MachineId ?? card.MachineId, null, lease?.LaneId ?? card.LaneId, "Fleet UI", "release", null, null));
             await ReloadAsync();
             await OnRefresh.InvokeAsync();
         }
@@ -774,6 +792,8 @@
         string Status, string Led, string Assignee, DateTime? StartedAt, FleetWorkPreviewView? Preview,
         IReadOnlyList<LinkBadge> Links)
     {
+        /// <summary>The card only holds a lease on a slot that runs other work.</summary>
+        public bool Reserved { get; init; }
         public string? TerminalTail => Preview?.TerminalTail;
         public string? DiffSummary => Preview?.DiffSummary;
         public DateTime? CapturedAt => Preview?.CapturedAt;

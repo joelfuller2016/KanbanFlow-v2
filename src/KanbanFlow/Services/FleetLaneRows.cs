@@ -54,10 +54,10 @@ public static class FleetLaneRows
                         .Select(bot => FromBot(input, bot, bots, tiles)))
                     .OrderBy(row => row.LaneName, StringComparer.OrdinalIgnoreCase)
                     .ToArray();
-                var processes = (machine.ClaudeRuns ?? 0) + (machine.CodexRuns ?? 0);
                 return new FleetLanePc(machine.Key, machine.Name, online,
                     // A late row may have ended, so only a running one accounts for a process.
-                    online ? Math.Max(0, processes - rows.Count(row => row.Light == FleetLaneLight.Running) - input.LaneReports.WorkElsewhere(machine)) : 0, rows);
+                    online ? FleetBoardComposer.ResidualProcesses(machine, rows.Where(row => row.Light == FleetLaneLight.Running)
+                        .Select(row => (row.SlotId, row.Engine)).Concat(input.LaneReports.WorkersElsewhere(machine))) : 0, rows);
             })
             .ToArray();
 
@@ -108,7 +108,7 @@ public static class FleetLaneRows
     {
         var task = taskId is int id ? input.Tasks.FirstOrDefault(t => t.Id == id) : null;
         return new(key, FleetText.Repair(laneName)!, slotId, engine, FleetBoardComposer.EngineColor(engine), Stage(task), pull,
-            PullUrl(input, pull, taskId, HttpsUrl(pullUrl), pullUrls), FleetText.Repair(branch), taskId, task?.Name, false, false, light, status, started);
+            FleetLaneReportSet.PullUrlOf(pull, pullUrl, pullUrls, (taskId is int card ? input.Links.GetValueOrDefault(card) ?? [] : []).Select(l => l.Url)), FleetText.Repair(branch), taskId, task?.Name, false, false, light, status, started);
     }
 
     /// <summary>A lane known only from a lease, the PC inventory or one PC heartbeat. A slot made up from a process count is a lane only when a card was assigned to it.</summary>
@@ -125,24 +125,6 @@ public static class FleetLaneRows
             && FleetSlotId.Same(l.MachineId, l.LaneId, bot.MachineId, bot.LaneId))?.Provider;
         return string.IsNullOrWhiteSpace(provider) ? null : provider;
     }
-
-    /// <summary>
-    /// The address of the lane's pull request. Numbers repeat across repositories, so a link of the card only counts when
-    /// the lane itself gives no address, or gives several and this is one of them.
-    /// </summary>
-    private static string? PullUrl(FleetBoardInput input, int? pull, int? taskId, string? own, IReadOnlyList<string> stated)
-    {
-        if (pull is not int number) return null;
-        if (own is not null && stated.Count < 2) return own;
-        var urls = (taskId is int id ? input.Links.GetValueOrDefault(id) ?? [] : [])
-            .Where(l => MirroredDescription.ItemNumberForUrl(l.Url, "pull") == number.ToString())
-            .Select(l => l.Url).Distinct(StringComparer.OrdinalIgnoreCase)
-            .Where(url => stated.Count == 0 || stated.Any(s => url.StartsWith(s, StringComparison.OrdinalIgnoreCase))).ToArray();
-        return urls.Length == 1 ? HttpsUrl(urls[0]) : null;
-    }
-
-    private static string? HttpsUrl(string? url) =>
-        Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps ? url : null;
 
     private static string? Stage(TaskItem? task) => task?.Status switch
     {

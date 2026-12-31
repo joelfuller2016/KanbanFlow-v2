@@ -301,6 +301,17 @@ public sealed class FleetAssignmentStore(IDbContextFactory<AppDbContext> factory
     private static string DisplayName(string machineId) =>
         machineId.Length > 3 ? machineId[3..] : machineId;
 
+    private const string RegistryExists = "SELECT COUNT(*) AS Value FROM sqlite_master WHERE type = 'table' AND name = 'FleetMachineV1'";
+    private const string RegisteredIds = "SELECT MachineId AS Value FROM FleetMachineV1";
+
+    /// <summary>The typed id of every registered machine, also of one that nothing has shown yet. It reads in the caller's transaction.</summary>
+    internal static async Task<IReadOnlyList<string>> RegisteredMachinesAsync(AppDbContext db, CancellationToken ct) =>
+        await db.Database.SqlQueryRaw<int>(RegistryExists).SingleAsync(ct) == 0 ? [] : await db.Database.SqlQueryRaw<string>(RegisteredIds).ToListAsync(ct);
+
+    /// <summary>The same for the startup patcher, which does not run asynchronously.</summary>
+    internal static IReadOnlyList<string> RegisteredMachines(AppDbContext db) =>
+        db.Database.SqlQueryRaw<int>(RegistryExists).Single() == 0 ? [] : [.. db.Database.SqlQueryRaw<string>(RegisteredIds)];
+
     private static IReadOnlyList<FleetMachineRecord> ReadMachines(SqliteTransaction tx)
     {
         var rows = new List<FleetMachineRecord>();

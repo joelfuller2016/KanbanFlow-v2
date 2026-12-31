@@ -6,14 +6,23 @@ using System.Text.RegularExpressions;
 namespace KanbanFlow.Services;
 
 public sealed record FleetLane(string Name, string State, string? Reference = null);
-/// <summary>The card one lane had when it last sent a heartbeat under this name.</summary>
-public sealed record FleetSlotBeat(string LaneName, int CardId, DateTime At)
+/// <summary>The card one lane had when it last sent a heartbeat under this name. A lane that has only stopped gives no card.</summary>
+public sealed record FleetSlotBeat(string LaneName, int? CardId, DateTime At)
 {
+    /// <summary>
+    /// True when the heartbeat itself named no lane, or only a Git branch. <see cref="LaneName"/> is then the slot that the
+    /// store found it to be about, or empty.
+    /// </summary>
+    public bool IsUnnamed { get; init; }
+
     /// <summary>The lane's heartbeats before this one, oldest first. They show that a card came back after other work.</summary>
     public IReadOnlyList<FleetSlotBeat> Earlier { get; init; } = [];
 
-    /// <summary>When the lane said afterwards that it stopped. It still had this card at its time, but it is no worker now.</summary>
-    public DateTime? StoppedAt { get; init; }
+    /// <summary>Every time that the lane said it stopped, oldest first. Work after one of these is another run.</summary>
+    public IReadOnlyList<DateTime> Stops { get; init; } = [];
+
+    /// <summary>When the lane last stopped after this heartbeat. It still had the card at its time, but it is no worker now.</summary>
+    public DateTime? StoppedAt => Stops.Count > 0 && Stops[^1] >= At ? Stops[^1] : null;
     public bool Stopped => StoppedAt is not null;
 }
 
