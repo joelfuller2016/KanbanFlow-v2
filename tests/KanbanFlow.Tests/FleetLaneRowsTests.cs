@@ -86,6 +86,11 @@ public sealed class FleetLaneRowsTests
         var row = Assert.Single(Rows(model));
         Assert.Equal("claude-3", row.SlotId);
         Assert.Equal(3587, row.TaskId);
+        Assert.Equal("claude-3", Assert.Single(model.LiveStrip).LaneId);
+        Assert.Equal(3587, Assert.Single(model.LiveStrip).TaskId);
+        Assert.Equal(1, model.RunningLanes());
+        Assert.DoesNotContain(Building(model), id => id == 3449);
+        Assert.Contains(3587, Building(model));
     }
 
     [Fact]
@@ -352,6 +357,13 @@ public sealed class FleetLaneRowsTests
             Assert.Equal(7, row.PullNumber);
             Assert.Null(row.PullUrl);
         }
+
+        // The same number on another card of the lane's own board is still not that lane's pull request.
+        var ownBoard = Build([Preview("claude-1", "a", "claude", 7, 99)], [Card(2), Card(99)], links: links,
+            project: 51, machineProject: 51, cardProjects: new Dictionary<int, int> { [2] = 51, [99] = 51 });
+        var ownRow = Assert.Single(Rows(ownBoard));
+        Assert.Equal((99, 7), (ownRow.TaskId!.Value, ownRow.PullNumber!.Value));
+        Assert.Null(ownRow.PullUrl);
     }
 
     [Fact]
