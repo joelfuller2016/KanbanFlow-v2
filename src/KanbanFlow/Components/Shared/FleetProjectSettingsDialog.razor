@@ -1,0 +1,148 @@
+@using System.Globalization
+@inject FleetWorkQueueStore Queue
+
+<div class="fleet-settings-backdrop" role="dialog" aria-modal="true" aria-labelledby="fleet-settings-title"
+     data-testid="fleet-settings-dialog" @onkeydown="OnKeyDown">
+    <form class="fleet-settings" data-testid="fleet-settings-form" novalidate @onsubmit="SaveAsync">
+        <h2 id="fleet-settings-title" tabindex="-1" @ref="heading">Fleet settings</h2>
+        @if (!string.IsNullOrWhiteSpace(error))
+        {
+            <p class="fleet-settings-error" role="alert" data-testid="fleet-settings-error">@error</p>
+        }
+        @if (saved is null)
+        {
+            @if (string.IsNullOrWhiteSpace(error))
+            {
+                <p role="status" data-testid="fleet-settings-loading">Loading settings…</p>
+            }
+        }
+        else
+        {
+            <div class="field">
+                <label for="fleet-settings-repository">Repository</label>
+                <input id="fleet-settings-repository" type="text" placeholder="owner/name"
+                       autocomplete="off" autocapitalize="none" spellcheck="false"
+                       aria-describedby="fleet-settings-repository-hint"
+                       data-testid="fleet-settings-repository" @bind="repository" />
+                <small id="fleet-settings-repository-hint">owner/name. Leave blank to use the project's GitHub link.</small>
+            </div>
+            <div class="field">
+                <label for="fleet-settings-branch">Default branch</label>
+                <input id="fleet-settings-branch" type="text" placeholder="@FleetRepoResolver.DefaultBranchFallback"
+                       autocomplete="off" autocapitalize="none" spellcheck="false"
+                       aria-describedby="fleet-settings-branch-hint"
+                       data-testid="fleet-settings-branch" @bind="branch" />
+                <small id="fleet-settings-branch-hint">Leave blank to use @FleetRepoResolver.DefaultBranchFallback.</small>
+            </div>
+            <div class="field">
+                <label for="fleet-settings-cap">Review WIP cap</label>
+                <input id="fleet-settings-cap" type="text" inputmode="numeric" autocomplete="off"
+                       aria-describedby="fleet-settings-cap-hint"
+                       data-testid="fleet-settings-cap" @bind="reviewCap" />
+                <small id="fleet-settings-cap-hint">Build pauses when this many cards are in review or QA. 1 or more.</small>
+            </div>
+            <label class="switch" for="fleet-settings-queue-only">
+                <input id="fleet-settings-queue-only" type="checkbox"
+                       data-testid="fleet-settings-queue-only" @bind="queueOnly" />
+                <span>Queue only <small>Bots may claim only the cards you queue.</small></span>
+            </label>
+        }
+        <div class="actions">
+            <button type="button" data-testid="fleet-settings-cancel" @onclick="OnClose">Cancel</button>
+            <button type="submit" class="save" disabled="@(saving || saved is null)"
+                    data-testid="fleet-settings-save">@(saving ? "Saving…" : "Save")</button>
+        </div>
+    </form>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public int ProjectId { get; set; }
+    [Parameter] public EventCallback OnSaved { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private ElementReference heading;
+    private FleetWorkQueueView? saved;
+    private string? repository;
+    private string? branch;
+    private string? reviewCap;
+    private bool queueOnly;
+    private bool saving;
+    private string? error;
+
+    // Loaded once per open. The board re-renders on every live update, and reloading
+    // here would overwrite what the owner is typing.
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            var view = await Queue.GetAsync(ProjectId);
+            repository = view.DefaultRepository;
+            branch = view.DefaultBranch;
+            reviewCap = view.MaxInReview.ToString(CultureInfo.InvariantCulture);
+            queueOnly = view.QueueOnly;
+            saved = view;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        try { await heading.FocusAsync(); }
+        catch (JSException) { }
+        catch (JSDisconnectedException) { }
+        catch (InvalidOperationException) { }
+    }
+
+    private async Task SaveAsync()
+    {
+        if (saving || saved is null) return;
+        error = null;
+        if (!int.TryParse(reviewCap?.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var cap) || cap < 1)
+        {
+            error = "Review WIP cap must be a whole number of 1 or more.";
+            return;
+        }
+
+        // Send only what changed. The repository shown can come from the project's GitHub
+        // link, and saving another field must not pin it or undo someone else's edit.
+        var newRepository = Changed(repository, saved.DefaultRepository);
+        var newBranch = Changed(branch, saved.DefaultBranch);
+        int? newCap = cap == saved.MaxInReview ? null : cap;
+        bool? newQueueOnly = queueOnly == saved.QueueOnly ? null : queueOnly;
+        if (newRepository is null && newBranch is null && newCap is null && newQueueOnly is null)
+        {
+            await OnClose.InvokeAsync();
+            return;
+        }
+
+        saving = true;
+        try
+        {
+            saved = await Queue.SetSettingsAsync(
+                ProjectId, newQueueOnly, newCap, "Fleet UI",
+                defaultBranch: newBranch, repositoryName: newRepository);
+            await OnSaved.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+        }
+        finally
+        {
+            saving = false;
+        }
+    }
+
+    private static string? Changed(string? value, string? current)
+    {
+        var trimmed = value?.Trim() ?? "";
+        return string.Equals(trimmed, current ?? "", StringComparison.Ordinal) ? null : trimmed;
+    }
+
+    private Task OnKeyDown(KeyboardEventArgs e) =>
+        e.Key == "Escape" && !saving ? OnClose.InvokeAsync() : Task.CompletedTask;
+}

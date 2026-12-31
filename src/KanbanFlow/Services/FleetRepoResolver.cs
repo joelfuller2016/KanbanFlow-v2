@@ -59,6 +59,44 @@ public static partial class FleetRepoResolver
         return trimmed;
     }
 
+    [GeneratedRegex(@"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", RegexOptions.CultureInvariant)]
+    private static partial Regex GitHubOwnerName();
+
+    /// <summary>
+    /// Validates a repository typed into the project settings. Stricter than
+    /// <see cref="NormalizeOwnerName"/>, which must keep reading values stored earlier.
+    /// </summary>
+    public static string? ValidateRepositorySetting(string? value)
+    {
+        var name = NormalizeOwnerName(value);
+        if (name is null) return null;
+        if (!GitHubOwnerName().IsMatch(name) || name.Split('/').Any(part => part is "." or ".."))
+            throw new ValidationException(
+                "repository must be owner/name using only letters, numbers, hyphens, underscores, and periods.");
+        return name;
+    }
+
+    /// <summary>
+    /// Validates a branch typed into the project settings against git's ref name rules, so a
+    /// runner is never handed a branch it cannot check out. Blank clears the setting.
+    /// </summary>
+    public static string? ValidateBranchSetting(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        var branch = NormalizeBranch(value);
+        var invalid = branch is "@"
+            || branch.StartsWith('-')
+            || branch.EndsWith('.')
+            || branch.Contains("..", StringComparison.Ordinal)
+            || branch.Contains("@{", StringComparison.Ordinal)
+            || branch.Any(ch => char.IsWhiteSpace(ch) || ch is '~' or '^' or ':' or '?' or '*' or '[' or '\\')
+            || branch.Split('/').Any(part => part.Length == 0 || part.StartsWith('.')
+                || part.EndsWith(".lock", StringComparison.Ordinal));
+        if (invalid)
+            throw new ValidationException("defaultBranch is not a valid git branch name.");
+        return branch;
+    }
+
     public static string? ResolveRepository(
         string? cardOverride,
         string? description,

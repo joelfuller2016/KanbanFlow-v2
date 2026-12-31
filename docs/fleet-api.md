@@ -86,3 +86,5 @@ Set the project default with the audited settings endpoint:
 ```
 
 `repositoryName` must be `owner/name`. An empty value clears it. The same write is recorded through the shared audit save. `PUT /api/projects/{id}` can also set `repositoryName` and `repositoryUrl`.
+
+The same endpoint accepts `queueOnly` (boolean) and `maxInReview` (1 or greater). `defaultBranch` must be a valid git branch name; an empty value restores `master`. Omitted fields keep their value. If any field is invalid, the response is HTTP 422 `{ "message": "..." }` and nothing is saved. **Fleet settings** on the project Fleet board edits the same four values.
