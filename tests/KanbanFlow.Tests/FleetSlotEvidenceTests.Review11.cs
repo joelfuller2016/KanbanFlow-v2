@@ -509,7 +509,7 @@ public partial class FleetSlotEvidenceTests
     private sealed class Assigning : IDisposable
     {
         public const string Lane = "Desk · Codex · ";
-        public SqliteFileTestFactory Factory { get; } = new();
+        public SqliteFileTestFactory Factory { get; }
         public TestClock Clock { get; } = new() { Time = At(0) };
         public Wiring Services { get; } = new();
         public FleetLeaseStore Leases { get; }
@@ -518,8 +518,9 @@ public partial class FleetSlotEvidenceTests
         public FleetAssignmentStore Machines { get; }
         private readonly LinkThatFails links;
 
-        public Assigning()
+        public Assigning(SqliteFileTestFactory? factory = null)
         {
+            Factory = factory ?? new();
             using (var db = Factory.CreateDbContext())
             {
                 db.Add(new Feature
@@ -539,6 +540,9 @@ public partial class FleetSlotEvidenceTests
             links = (LinkThatFails)(object)proxy;
             Service = new(Factory, Tasks, proxy, Leases, Machines, beats, Clock, Services);
         }
+
+        public FleetAssignService With(ITaskService tasks, ITaskResourceService links) =>
+            new(Factory, tasks, links, Leases, Machines, new(Factory, Clock, new()), Clock, Services);
 
         public async Task<Assigning> On(string machine = "pc:Desk")
         {

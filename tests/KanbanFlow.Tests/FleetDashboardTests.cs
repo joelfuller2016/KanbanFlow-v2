@@ -1083,6 +1083,62 @@ public sealed class FleetDashboardTests
     }
 
     [Theory]
+    [InlineData("pc:Demo", true)]
+    [InlineData("pc:Demo", false)]
+    [InlineData("vm:Demo", true)]
+    [InlineData("vm:Demo", false)]
+    public async Task Review12_A10_OfflineReservationKeepsItsTypedMachine(string machineId, bool listed)
+    {
+        using var factory = new SqliteFileTestFactory();
+        var project = new Project { Id = 37, Name = "First" };
+        TaskItem[] cards = [new() { Id = 311, Name = "First card" }, new() { Id = 322, Name = "Second card" }];
+        await using (var db = factory.CreateDbContext())
+        {
+            db.Add(new Feature { Name = "A", Project = project, Tasks = [.. cards] });
+            foreach (var lease in new[] { DemoLease(311, "slot-A", 4), DemoLease(322, "slot-A", 1) })
+            {
+                lease.MachineId = machineId;
+                db.Add(lease);
+            }
+            await db.SaveChangesAsync();
+        }
+        var snapshot = TeamSnapshot.Empty(37) with
+        {
+            Machines = listed ? [new("Demo", false) { IsVm = machineId == "vm:Demo", SampleAt = DateTimeOffset.UtcNow.AddMinutes(-20) }] : []
+        };
+        var rack = new HtmlParser().ParseDocument(await RenderAsync<FleetDashboard>(project, cards, snapshot, "rack", factory));
+        var card = Assert.Single(rack.QuerySelectorAll("[data-testid='fleet-work-card-311']"));
+        Assert.NotNull(card.QuerySelector("[data-testid='fleet-reassign-311']"));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("rack")]
+    public async Task Review12_B04_HeartbeatOnAnotherProjectsCardConsumesNoStatusReads(string? layout)
+    {
+        using var factory = new SqliteFileTestFactory();
+        var project = new Project { Id = 37, Name = "Local" };
+        var local = new TaskItem { Id = 311, Name = "Local work", Status = WorkStatus.InProgress };
+        await using (var db = factory.CreateDbContext())
+        {
+            db.Add(new Feature { Name = "Local feature", Project = project, Tasks = [local] });
+            db.Add(new Feature { Name = "Foreign feature", Project = new Project { Id = 49, Name = "Elsewhere" },
+                Tasks = [new TaskItem { Id = 322, Name = "Foreign work", Status = WorkStatus.InProgress }] });
+            await db.SaveChangesAsync();
+            db.Add(new FleetTaskHandoff { TaskId = 322, AgentName = "reporter", Summary = "handoff", PrUrl = "https://github.com/acme/other/pull/7" });
+            db.Add(new TaskAttachment { TaskItemId = 322, FileName = "PR", SourceUrl = "https://github.com/acme/other/pull/8" });
+            await db.SaveChangesAsync();
+        }
+        var snapshot = TeamSnapshot.Empty(37) with
+        {
+            Machines = [new("Desk", true) { FromHeartbeat = true, SampleAt = DateTimeOffset.UtcNow, WorktreeBranch = "slot-B", CurrentCardId = 322 }]
+        };
+        var github = new FakeGitHubClient();
+        await RenderAsync<FleetDashboard>(project, [local], snapshot, layout, factory, github);
+        Assert.Empty(github.RequestedUrls);
+    }
+
+    [Theory]
     [InlineData(null, 4, false)]
     [InlineData("rack", 4, false)]
     [InlineData(null, 0, true)]

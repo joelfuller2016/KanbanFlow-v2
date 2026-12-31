@@ -106,7 +106,8 @@ builder.Services.AddHostedService<ProjectSyncHostedService>();
 var fleetWorkerOptions = FleetWorkerOptions.FromConfiguration(builder.Configuration, Environment.GetEnvironmentVariable);
 builder.Services.AddSingleton(fleetWorkerOptions);
 builder.Services.AddSingleton<FleetHeartbeatStore>();
-builder.Services.AddSingleton<AzureVmDiscovery>();
+builder.Services.AddSingleton(sp => new AzureVmDiscovery(fleetWorkerOptions, sp.GetRequiredService<ILogger<AzureVmDiscovery>>(),
+    TeamMapFeed.ReadInventoryAsync));
 builder.Services.AddSingleton<IDiscoveredVms>(sp => sp.GetRequiredService<AzureVmDiscovery>());
 builder.Services.AddSingleton<FleetLiveComposer>();
 builder.Services.AddSingleton<IGitHubReadClient, GitHubHttpReadClient>();

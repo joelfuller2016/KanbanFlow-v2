@@ -47,6 +47,7 @@ public sealed class FleetLiveComposer(
 
     public async Task<TeamSnapshot> OverlayAsync(TeamSnapshot feed, CancellationToken ct)
     {
+        azure.ObserveInventory(feed.Machines);
         var now = clock.GetUtcNow();
         var beats = await heartbeats.ListAsync(ct).ConfigureAwait(false);
         var slotBeats = await heartbeats.SlotBeatsAsync(ct).ConfigureAwait(false);

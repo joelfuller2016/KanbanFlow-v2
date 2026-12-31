@@ -136,6 +136,7 @@ public sealed class FleetHeartbeatStore(
         static FleetSlotBeat Beat(FleetSlotEvent item) => new(item.SlotId ?? item.LaneId, item.TaskId, item.At)
         {
             Arrival = ArrivalOf(item),
+            HasPhysicalSlot = item.SlotId is not null,
             IsUnnamed = string.IsNullOrWhiteSpace(item.LaneId) || item.LaneId.Contains('/') || item.SlotId is string slot && !StationLogic.Same(slot, item.LaneId)
         };
 

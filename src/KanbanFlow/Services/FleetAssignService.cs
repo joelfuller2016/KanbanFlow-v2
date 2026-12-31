@@ -101,10 +101,9 @@ public sealed class FleetAssignService(
 
         var dispatch = Queue is null ? null : await Queue.DispatchOfAsync(task.Id, ct);
         var lastEvent = await FleetSlotLedger.LastEventAsync(db, ct);
-        // Read again here, so that the undo knows what this assignment found when it began to write.
-        var card = await CardWrites.BeginAsync(db, task.Id, ct);
+        var card = new CardWrites(TaskAssignmentState.Of(task));
         var assignee = await ClaimantAsync(card.Before, task.Id, machineId, engine, laneId, ct);
-        var createdLinks = new List<int>();
+        var createdLinks = new List<TaskAttachment>();
         FleetLeaseMove? moved = null;
         FleetLeaseAcquisition? taken = null;
         try
@@ -112,9 +111,11 @@ public sealed class FleetAssignService(
             if (transfer && existing != null && !SameHolder(existing, machineId, laneId))
             {
                 moved = await leases.MoveOutAsync(existing, ct);
-                if (!string.IsNullOrWhiteSpace(card.Before.ClaimedBy))
+                if (moved != null && card.Before.ClaimedBy is { } outgoing
+                    && FleetLeaseStore.OwnsClaim(outgoing, moved.Lease, card.Before))
                 {
-                    try { card.Released(await tasks.ReleaseAsync(task.Id, card.Before.ClaimedBy, ct)); }
+                    var legacy = !FleetLeaseStore.OwnsClaim(outgoing, moved.Lease.MachineId, moved.Lease.LaneId);
+                    try { card.After = TaskAssignmentState.Of(await tasks.ReleaseAsync(task.Id, outgoing, ct, card.Released, legacy ? card.Before : null)); }
                     catch (TaskClaimConflictException) { }
                 }
             }
@@ -122,17 +123,21 @@ public sealed class FleetAssignService(
             taken = await leases.TakeAsync(task.Id, new(machineId, laneId, provider), ct);
             var lease = taken.Lease;
             var startWork = mode == "claim";
-            var updated = await tasks.AssignAsync(task.Id, assignee, actor, claim: true, startWork, ct);
-            card.Claimed(updated);
+            var legacyVm = FleetSlotId.IsVm(machineId) && !FleetLeaseStore.OwnsClaim(assignee, machineId, laneId);
+            var updated = await tasks.AssignAsync(task.Id, assignee, actor, claim: true, startWork, ct, card.Assigned,
+                legacyVm ? card.Before : null);
+            card.After = TaskAssignmentState.Of(updated);
+            card.ClaimedAt = updated.ClaimedAt;
             await LinkAsync(task.Id, prUrl, "Pull request", actor, createdLinks, ct);
             await LinkAsync(task.Id, issueUrl, "Issue", actor, createdLinks, ct);
 
             if (Queue != null)
-                await Queue.MarkDispatchedAsync(task.Id, machineId, laneId, lease.Id, ct);
+                await Queue.DispatchHeldLeaseAsync(lease, ct);
 
             // Last, since only an assignment that went through says anything about the slot.
             await FleetSlotLedger.RememberClaimAsync(db, machineId, laneId, task.Id,
                 updated.ClaimedAt ?? lease.AcquiredAt, clock.GetUtcNow().UtcDateTime, ct);
+            await leases.PublishClaimAsync(taken);
             return new(updated.Id, lease.Id, machineId, engine, laneId, updated.Assignee,
                 updated.Status.ToString(), lease.ExpiresAt);
         }
@@ -148,11 +153,11 @@ public sealed class FleetAssignService(
     /// The name to claim the card in. Earlier versions named a VM's lane without the VM's kind. The lane that holds such a
     /// claim is the same worker, so it keeps the name. A PC can have the same name, so only the card's lease tells whose it is.
     /// </summary>
-    private async Task<string> ClaimantAsync(CardState card, int taskId, string machineId, string engine, string laneId, CancellationToken ct)
+    private async Task<string> ClaimantAsync(TaskAssignmentState card, int taskId, string machineId, string engine, string laneId, CancellationToken ct)
     {
         var name = FormatAssignee(machineId, engine, laneId);
-        return FleetSlotId.IsVm(machineId) && ClaimPolicy.IsSameActor(card.ClaimedBy, name[3..])
-            && await leases.IsLatestHolderAsync(taskId, machineId, laneId, ct) ? card.ClaimedBy! : name;
+        return FleetSlotId.IsVm(machineId) && card.LeaseExpiresAt == null && ClaimPolicy.IsSameActor(card.ClaimedBy, name[3..])
+            && await leases.HeldAtClaimAsync(taskId, machineId, laneId, card.ClaimedAt, ct) ? card.ClaimedBy! : name;
     }
 
     /// <summary>
@@ -161,15 +166,15 @@ public sealed class FleetAssignService(
     /// </summary>
     private async Task CompensateAsync(
         int taskId, CardWrites card, string actor, FleetLeaseAcquisition? taken, FleetLeaseMove? moved,
-        FleetWorkQueueItem? dispatch, IReadOnlyList<int> createdLinks, int lastEvent)
+        FleetWorkQueueItem? dispatch, IReadOnlyList<TaskAttachment> createdLinks, int lastEvent)
     {
         var ct = CancellationToken.None;
-        foreach (var attachmentId in createdLinks)
+        foreach (var link in createdLinks)
         {
-            try { await resources.DeleteAttachmentAsync(attachmentId, actor, ct); }
+            try { await RemoveUneditedLinkAsync(link, actor, ct); }
             catch (Exception) { }
         }
-        if (taken is null && moved is null) return;
+        if (taken is null && moved is null && card.LastEvent == 0) return;
 
         if (taken != null)
         {
@@ -180,7 +185,16 @@ public sealed class FleetAssignService(
             try
             {
                 // The lane renewed its new lease itself, so it is at work. The card stays with it.
-                if (!undone && taken.Before is null && await leases.IsHeldAsync(taken.Lease, ct)) return;
+                if (!undone && taken.Before is null && await leases.IsHeldAsync(taken.Lease, ct))
+                {
+                    // The renewed Fleet lease owns dispatch. If the attempted task write never
+                    // committed, undo its earlier release of a separately expiring worker claim.
+                    if (card.ClaimedAt == null && card.LastEvent != 0 && card.Before.LeaseExpiresAt > clock.GetUtcNow().UtcDateTime)
+                        await RestoreCardAsync(taskId, card, wentOn: false, actor, ct);
+                    if (Queue != null) await Queue.DispatchHeldLeaseAsync(taken.Lease, ct);
+                    await leases.PublishClaimAsync(taken);
+                    return;
+                }
             }
             catch (Exception) { }
         }
@@ -188,14 +202,14 @@ public sealed class FleetAssignService(
         var inForce = taken?.Before?.Id;
         if (moved != null)
         {
-            try { inForce = await leases.RestoreMovedAsync(moved, taken?.Lease, card.Before.Status is WorkStatus.Done or WorkStatus.Review, ct); }
+            try { inForce = await leases.RestoreMovedAsync(moved, taken?.Lease, card.InitialStatus, ct); }
             catch (Exception) { }
         }
 
         var claimed = card.ClaimedAt;
         try
         {
-            if (!await RestoreCardAsync(taskId, card, wentOn: moved != null && inForce is null, actor, ct)) claimed = null;
+            if (card.LastEvent > 0 && !await RestoreCardAsync(taskId, card, wentOn: moved != null && inForce is null, actor, ct)) claimed = null;
         }
         catch (Exception) { }
 
@@ -233,7 +247,7 @@ public sealed class FleetAssignService(
             if (task is null) return true;
             var (before, after) = (card.Before, card.After);
             if ((task.ClaimedBy, task.ClaimedAt, task.LeaseExpiresAt) != (after.ClaimedBy, after.ClaimedAt, after.LeaseExpiresAt)
-                || await CardWrites.EventsSinceAsync(db, taskId, card.LastEvent, CardWrites.ClaimEvents, ct) != card.ClaimWrites)
+                || await CardWrites.ChangedSinceAsync(db, taskId, card.LastEvent, CardWrites.ClaimEvents, ct))
                 return card.ClaimedAt is null || !ClaimPolicy.IsSameActor(task.ClaimedBy, after.ClaimedBy) || task.ClaimedAt != card.ClaimedAt;
 
             var was = TaskService.TaskActivitySnapshot(task);
@@ -245,9 +259,10 @@ public sealed class FleetAssignService(
             else
             {
                 (task.ClaimedBy, task.ClaimedAt, task.LeaseExpiresAt) = (before.ClaimedBy, before.ClaimedAt, before.LeaseExpiresAt);
-                if (task.Assignee == after.Assignee) task.Assignee = before.Assignee;
+                if (task.Assignee == after.Assignee && after.Assignee != before.Assignee
+                    && !await TaskService.AssigneeChangedSinceAsync(db, taskId, card.LastEvent, ct)) task.Assignee = before.Assignee;
                 if (after.Status != before.Status && status == after.Status
-                    && await CardWrites.EventsSinceAsync(db, taskId, card.LastEvent, CardWrites.StatusEvents, ct) == 1)
+                    && !await CardWrites.ChangedSinceAsync(db, taskId, card.LastEvent, CardWrites.StatusEvents, ct))
                     task.Status = before.Status;
             }
             if (!db.ChangeTracker.HasChanges()) return true;
@@ -269,6 +284,21 @@ public sealed class FleetAssignService(
         TaskItem task, FleetAssignRequest request, string actor, CancellationToken ct)
     {
         var existing = await leases.GetAsync(task.Id, ct);
+        await using var db = await factory.CreateDbContextAsync(ct);
+        // Read the card and its audit boundary together. A release can run across lease and queue
+        // transactions, during which a person can assign the card away and even back to this lane.
+        var observed = await db.Tasks.AsNoTracking().Where(t => t.Id == task.Id).Select(t => new
+        {
+            Card = t,
+            Activity = db.ActivityEvents.Where(e => e.EntityType == "Task" && e.EntityId == t.Id).Max(e => (int?)e.Id) ?? 0
+        }).SingleAsync(ct);
+        var before = TaskAssignmentState.Of(observed.Card);
+        var expected = before;
+        var automatic = string.IsNullOrWhiteSpace(request.MachineId) || IsAuto(request.MachineId);
+        bool Owns(string? holder) => existing != null ? FleetLeaseStore.OwnsClaim(holder, existing, before)
+            : automatic ? before.LeaseExpiresAt == null || ClaimPolicy.IsSameActor(holder, actor)
+            : FleetLeaseStore.OwnsClaim(holder, request.MachineId, request.LaneId);
+        var mayRelease = before.ClaimedBy == null || Owns(before.ClaimedBy);
         if (existing != null)
         {
             var machineId = string.IsNullOrWhiteSpace(request.MachineId) || IsAuto(request.MachineId)
@@ -277,15 +307,18 @@ public sealed class FleetAssignService(
             var laneId = string.IsNullOrWhiteSpace(request.LaneId) ? existing.LaneId : request.LaneId;
             await leases.ReleaseAsync(task.Id, new(machineId, laneId, Reason: request.Reason), ct);
         }
-
-        if (!string.IsNullOrWhiteSpace(task.ClaimedBy))
+        else if (mayRelease && before.ClaimedBy is { } holder)
         {
-            try { await tasks.ReleaseAsync(task.Id, task.ClaimedBy, ct); }
-            catch (TaskClaimConflictException) { }
+            // A retry with no Fleet lease can only end an independent worker lease for its owner.
+            try { await tasks.ReleaseAsync(task.Id, holder, ct, null, before); }
+            catch (TaskClaimConflictException) { mayRelease = false; }
+            catch (TaskClaimStateChangedException) { mayRelease = false; }
         }
-
-        var cleared = await tasks.AssignAsync(task.Id, null, actor, claim: false, startWork: false, ct);
-        if (existing == null)
+        if (mayRelease) expected = before with { ClaimedBy = null, ClaimedAt = null, LeaseExpiresAt = null };
+        var cleared = mayRelease && before.Assignee != null && Owns(before.Assignee)
+            ? await tasks.AssignAsync(task.Id, null, actor, expected, observed.Activity, ct)
+            : await db.Tasks.AsNoTracking().SingleAsync(t => t.Id == task.Id, ct);
+        if (existing == null && mayRelease)
         {
             if (FleetLeaseReleaseReasons.IsFailed(request.Reason))
             {
@@ -405,11 +438,27 @@ public sealed class FleetAssignService(
     }
 
     private async Task LinkAsync(
-        int taskId, string? url, string title, string actor, List<int> created, CancellationToken ct)
+        int taskId, string? url, string title, string actor, List<TaskAttachment> created, CancellationToken ct)
     {
         if (url == null) return;
         var saved = await resources.AddLinkAsync(taskId, url, title, "Linked from fleet assign.", actor, ct);
-        created.Add(saved.Id);
+        created.Add(saved);
+    }
+
+    private async Task RemoveUneditedLinkAsync(TaskAttachment created, string actor, CancellationToken ct)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        var link = await db.TaskAttachments.FirstOrDefaultAsync(a => a.Id == created.Id && a.ExternalAttachmentId == created.ExternalAttachmentId, ct);
+        if (link is null || !TaskResourceService.IsLinkAttachment(link)) return;
+        if ((link.TaskItemId, link.SourceUrl, link.FileName, link.ContentType, link.SizeBytes, link.RelativePath, link.IsInline, link.Comment, link.CreatedAt)
+            != (created.TaskItemId, created.SourceUrl, created.FileName, created.ContentType, created.SizeBytes, created.RelativePath, created.IsInline, created.Comment, created.CreatedAt)) return;
+        var latest = await db.ActivityEvents.Where(e => e.EntityType == nameof(TaskAttachment) && e.EntityId == link.Id)
+            .OrderByDescending(e => e.Id).Select(e => e.EventType).FirstOrDefaultAsync(ct);
+        if (latest != "TaskAttachmentCreated") return;
+        db.Remove(link);
+        await db.SaveChangesWithAuditAsync(actor, ct);
+        await transaction.CommitAsync(ct);
     }
 
     private static string NormalizeMode(string? mode)
@@ -471,41 +520,33 @@ public sealed class FleetAssignService(
         return $"{name} · {label} · {laneId}";
     }
 
-    private sealed record CardState(string? Assignee, WorkStatus Status, string? ClaimedBy, DateTime? ClaimedAt, DateTime? LeaseExpiresAt)
-    {
-        public static CardState Of(TaskItem task) => new(task.Assignee, task.Status, task.ClaimedBy, task.ClaimedAt, task.LeaseExpiresAt);
-    }
-
     /// <summary>
-    /// What an assignment found on the card and what it wrote there. Another caller can write the very same values at the same
-    /// time, so the undo also counts the claims and status changes that the activity log has since.
+    /// The fields each card write actually replaced and the activity ID committed with that write.
     /// </summary>
-    private sealed class CardWrites(CardState before, int lastEvent)
+    private sealed class CardWrites(TaskAssignmentState before)
     {
         public static readonly string[] ClaimEvents = ["TaskClaimed", "TaskClaimHeartbeat", "TaskClaimRenewed", "TaskClaimStolen", "TaskReleased"];
         public static readonly string[] StatusEvents = ["TaskStatusChanged"];
 
-        public CardState Before { get; } = before;
-        public CardState After { get; private set; } = before;
-        public int LastEvent { get; } = lastEvent;
-        public int ClaimWrites { get; private set; }
+        public WorkStatus InitialStatus { get; } = before.Status;
+        public TaskAssignmentState Before { get; private set; } = before;
+        public TaskAssignmentState After { get; set; } = before;
+        public int LastEvent { get; private set; }
         /// <summary>When the assignment claimed the card. Null when it did not come to that.</summary>
-        public DateTime? ClaimedAt { get; private set; }
+        public DateTime? ClaimedAt { get; set; }
 
-        public static async Task<CardWrites> BeginAsync(AppDbContext db, int taskId, CancellationToken ct)
+        public static Task<bool> ChangedSinceAsync(AppDbContext db, int taskId, int last, string[] types, CancellationToken ct) =>
+            db.ActivityEvents.AnyAsync(e => e.EntityType == "Task" && e.EntityId == taskId && e.Id > last && types.Contains(e.EventType), ct);
+
+        public void Released(TaskAssignmentState previous, int eventId) => (Before, LastEvent) = (previous, eventId);
+
+        public void Assigned(TaskAssignmentState previous, int eventId)
         {
-            // One transaction for both, so the log is that of this very state of the card.
-            await using var transaction = await db.Database.BeginTransactionAsync(ct);
-            var last = await db.ActivityEvents.Where(e => e.EntityType == "Task" && e.EntityId == taskId).MaxAsync(e => (int?)e.Id, ct) ?? 0;
-            var task = await db.Tasks.AsNoTracking().FirstOrDefaultAsync(t => t.Id == taskId, ct) ?? throw new TaskNotFoundException(taskId);
-            return new(CardState.Of(task), last);
+            // A transfer writes the claim twice. Restore the claim released by the first write;
+            // restore assignee and status from the actual preimage of the second write.
+            Before = LastEvent == 0 || previous.ClaimedBy != null ? previous
+                : previous with { ClaimedBy = Before.ClaimedBy, ClaimedAt = Before.ClaimedAt, LeaseExpiresAt = Before.LeaseExpiresAt };
+            LastEvent = eventId;
         }
-
-        public static Task<int> EventsSinceAsync(AppDbContext db, int taskId, int last, string[] types, CancellationToken ct) =>
-            db.ActivityEvents.CountAsync(e => e.EntityType == "Task" && e.EntityId == taskId && e.Id > last && types.Contains(e.EventType), ct);
-
-        public void Released(TaskItem task) => (After, ClaimWrites) = (CardState.Of(task), ClaimWrites + 1);
-
-        public void Claimed(TaskItem task) => (After, ClaimWrites, ClaimedAt) = (CardState.Of(task), ClaimWrites + 1, task.ClaimedAt);
     }
 }

@@ -412,13 +412,14 @@ public static class FleetBoardComposer
             if (lease.ProjectId == projectId)
                 ids.Add(lease.TaskId);
         }
-        foreach (var machine in machines)
-        {
-            if (machine.CurrentCardId is int cardId)
-                ids.Add(cardId);
-        }
+        var heartbeatCards = machines.Select(m => m.CurrentCardId).OfType<int>().ToHashSet();
         foreach (var task in tasks)
         {
+            if (heartbeatCards.Contains(task.Id))
+            {
+                ids.Add(task.Id);
+                continue;
+            }
             foreach (var machine in machines)
             {
                 if (AssignedToRunningLane(task, machine, utcNow))
@@ -1008,7 +1009,6 @@ public static class FleetBoardComposer
     {
         var preview = FindLanePreview(input.Previews, bot.MachineId, bot.LaneId);
         var latePreview = false;
-        var newerInventory = false;
         var machine = MachineOf(input.Machines, bot.MachineId);
         if (preview is not null && input.UtcNow - DateTime.SpecifyKind(preview.CapturedAt, DateTimeKind.Utc) is var age)
         {
@@ -1017,7 +1017,6 @@ public static class FleetBoardComposer
                 && FleetSlotId.Same(l.MachineId, l.LaneId, bot.MachineId, bot.LaneId) && IsActiveLease(l, input.UtcNow)).ToArray();
             if (holds.Length == 0 ? age > FleetLaneReportSet.KeepFor : holds.All(l => l.AcquiredAt > preview.CapturedAt)) preview = null;
             else latePreview = age > QuietAfter;
-            newerInventory = latePreview && !(machine?.InventoryAt?.UtcDateTime <= input.UtcNow - age);
         }
         if (machine is null) return IdentityOf(bot, null, preview, useHeartbeatBranch: false);
         // A heartbeat from before the lane got this card describes the slot's earlier work. FleetLaneReportSet has already
@@ -1034,9 +1033,10 @@ public static class FleetBoardComposer
                 || StationLogic.Same(heartbeatLane, bot.LaneId)
                 || !input.LaneReports.Reports(machine) && !others.Any(IsRunningBot));
         var slot = input.LaneReports.SlotOf(machine.Key, bot.LaneId);
-        var reference = (machine.Lanes.FirstOrDefault(l => StationLogic.Same(l.Name, bot.LaneId))
-            ?? machine.Lanes.FirstOrDefault(l => StationLogic.Same(input.LaneReports.SlotOf(machine.Key, l.Name), slot)))?.Reference;
-        return IdentityOf(bot, machine, preview, ownsHeartbeat, reference, latePreview, newerInventory);
+        var inventory = machine.Lanes.FirstOrDefault(l => StationLogic.Same(l.Name, bot.LaneId))
+            ?? machine.Lanes.FirstOrDefault(l => StationLogic.Same(input.LaneReports.SlotOf(machine.Key, l.Name), slot));
+        var reference = inventory is not null && LaneIsRunning(inventory.State) ? inventory.Reference : null;
+        return IdentityOf(bot, machine, preview, ownsHeartbeat, reference, latePreview);
     }
 
     private static FleetBoardWorkIdentity ReportedIdentity(FleetLaneReport report)
@@ -1685,22 +1685,39 @@ public static class FleetBoardComposer
 
     public static FleetBoardWorkIdentity IdentityOf(
         FleetBoardBot bot, TeamMachine? machine, FleetWorkPreviewView? preview, bool useHeartbeatBranch = true,
-        string? reference = null, bool latePreview = false, bool newerInventory = false)
+        string? reference = null, bool latePreview = false) =>
+        ObservedIdentity(bot.LaneId, machine, preview, useHeartbeatBranch, reference, latePreview);
+
+    internal static FleetBoardWorkIdentity ObservedIdentity(string laneId, TeamMachine? machine, FleetWorkPreviewView? preview,
+        bool useHeartbeatBranch, string? reference, bool latePreview)
     {
-        var heartbeatBranch = useHeartbeatBranch ? BranchHint(machine, bot.LaneId) : null;
+        var heartbeatBranch = useHeartbeatBranch ? BranchHint(machine, laneId) : null;
         (string Source, string? Text)[] reported =
             [("preview", preview?.SummaryText), ("preview", preview?.OwnTail), ("preview", preview?.DiffSummary)];
         (string Source, string? Text)[] inventory = [("inventory", reference)];
         (string Source, string? Text)[] heartbeat = [("heartbeat", useHeartbeatBranch ? machine?.EngineStatus : null), ("heartbeat", heartbeatBranch)];
-        // Once a preview is late, what was observed after it knows better. An older inventory does not.
-        (string Source, string? Text)[] texts = [.. (!latePreview ? [.. reported, .. inventory, .. heartbeat]
-                : newerInventory ? [.. inventory, .. heartbeat, .. reported] : (IEnumerable<(string Source, string? Text)>)[.. heartbeat, .. reported, .. inventory])
+        // Keep a fresh terminal first. After that, compare the source observations, including
+        // delivery order when a heartbeat and the terminal were sampled in the same tick.
+        var sources = new[] { reported, inventory, heartbeat }.AsEnumerable();
+        if (latePreview && preview is not null && machine is not null)
+        {
+            var beatAt = machine.SampleAt?.UtcDateTime;
+            var beatAfterTie = beatAt == preview.CapturedAt && FleetSlotArrival.IsAfter(beatAt.Value,
+                FleetLaneReportSet.SampleArrival(machine), preview.CapturedAt, preview.Arrival);
+            sources = new[]
+            {
+                (Text: reported, At: (DateTime?)preview.CapturedAt, Tie: 1),
+                (Text: inventory, At: machine.InventoryAt?.UtcDateTime, Tie: 0),
+                (Text: heartbeat, At: beatAt, Tie: beatAfterTie ? 2 : 0)
+            }.OrderByDescending(s => s.At).ThenByDescending(s => s.Tie).Select(s => s.Text);
+        }
+        (string Source, string? Text)[] texts = [.. sources.SelectMany(s => s)
             // Line by line, since the lines tell where a branch name starts.
             .Select(t => (t.Source, t.Text is null ? null : string.Join('\n', FleetText.Repair(t.Text)!.Split('\n').Select(FleetText.StripTags))))];
         int? pull = null;
         string? pullSource = null;
         string? url = null;
-        string? branch = heartbeatBranch;
+        string? branch = null;
         foreach (var (source, text) in texts)
         {
             if (string.IsNullOrWhiteSpace(text)) continue;
@@ -1713,7 +1730,7 @@ public static class FleetBoardComposer
                 // Numbers repeat across repositories, so an address counts only from the source that gave the number.
                 if (source == pullSource) url ??= foundUrl;
             }
-            branch ??= BranchFrom(text, bot.LaneId);
+            branch ??= source == "heartbeat" && text == heartbeatBranch ? heartbeatBranch : BranchFrom(text, laneId);
         }
         branch = FleetText.Repair(branch);
         // Several addresses in the source that gave the number do not tell which repository it is in.
@@ -1790,6 +1807,7 @@ public static class FleetBoardComposer
         && !string.Equals(value, laneId, StringComparison.OrdinalIgnoreCase)
         && !value.Contains(' ')
         && value.Contains('/')
+        && !value.Contains("://", StringComparison.Ordinal)
         && !value.Contains('<')
         && !value.Contains('>');
 

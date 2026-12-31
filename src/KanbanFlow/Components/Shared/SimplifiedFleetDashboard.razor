@@ -504,7 +504,7 @@
         unplacedReserved = scoped is null ? [] : [.. scoped.Reservations.Select(l => l.MachineId).Distinct(StringComparer.OrdinalIgnoreCase)
             .Where(id => !online.Any(m => FleetSlotId.SameMachine(m.Key, id)))
             .SelectMany(id => ReservationCards(FleetBoardComposer.MachineOf(scoped.Machines, id)
-                ?? new TeamMachine(FleetBoardComposer.MachineNameFrom(id) ?? id, false)))];
+                ?? new TeamMachine(FleetSlotId.Name(id), false) { IsVm = FleetSlotId.IsVm(id) }))];
         foreach (var task in Tasks.Where(IsReservedWithoutLease))
         {
             if (cards.Any(c => c.TaskId == task.Id))

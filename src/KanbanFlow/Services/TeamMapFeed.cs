@@ -18,6 +18,9 @@ public sealed record FleetSlotBeat(string LaneName, int? CardId, DateTime At)
     /// </summary>
     public bool IsUnnamed { get; init; }
 
+    /// <summary>The stored event identifies its physical slot directly.</summary>
+    public bool HasPhysicalSlot { get; init; }
+
     /// <summary>The lane's heartbeats before this one, oldest first. They show that a card came back after other work.</summary>
     public IReadOnlyList<FleetSlotBeat> Earlier { get; init; } = [];
 

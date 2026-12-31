@@ -15,18 +15,51 @@ public sealed record AzureVmDiscoverySnapshot(
 public interface IDiscoveredVms
 {
     IReadOnlyCollection<string> Names { get; }
+    void ObserveInventory(IEnumerable<TeamMachine> machines) { }
+    Task<bool> EnsureInventoryAsync(CancellationToken ct) => Task.FromResult(true);
 }
 
 /// <summary>
 /// Polls Azure VM inventory through the Azure CLI already signed in on the host.
 /// Credentials are never read, stored or logged. Failures become a warning and leave Fleet usable.
 /// </summary>
-public sealed class AzureVmDiscovery(FleetWorkerOptions options, ILogger<AzureVmDiscovery> logger) : IDiscoveredVms
+public sealed class AzureVmDiscovery(FleetWorkerOptions options, ILogger<AzureVmDiscovery> logger,
+    Func<CancellationToken, Task<FleetInventory>>? readInventory = null) : IDiscoveredVms
 {
-    public IReadOnlyCollection<string> Names => [.. Current.Machines.Select(m => m.Name)];
-
     private readonly object gate = new();
+    private readonly SemaphoreSlim inventoryRead = new(1, 1);
+    private bool hasInventory;
+    private long nextInventoryRead;
+    // A partial inventory, or a failed Azure refresh, cannot disambiguate a bare PC claim again.
+    private readonly HashSet<string> inventoryVms = new(StringComparer.OrdinalIgnoreCase);
     private AzureVmDiscoverySnapshot snapshot = AzureVmDiscoverySnapshot.Empty;
+
+    public IReadOnlyCollection<string> Names
+    {
+        get { lock (gate) return [.. inventoryVms.Union(snapshot.Machines.Select(m => m.Name), StringComparer.OrdinalIgnoreCase)]; }
+    }
+
+    public void ObserveInventory(IEnumerable<TeamMachine> machines)
+    {
+        lock (gate) inventoryVms.UnionWith(machines.Where(m => m.IsVm).Select(m => m.Name));
+    }
+
+    // A direct preview request can precede the first board or Fleet live request after a restart.
+    public async Task<bool> EnsureInventoryAsync(CancellationToken ct)
+    {
+        if (readInventory is null) return true;
+        await inventoryRead.WaitAsync(ct);
+        try
+        {
+            if (Environment.TickCount64 < nextInventoryRead) return hasInventory;
+            var feed = await readInventory(ct);
+            ObserveInventory(feed.Machines);
+            hasInventory = feed.Ok;
+            nextInventoryRead = Environment.TickCount64 + (feed.Ok ? 15_000 : 1_000);
+            return hasInventory;
+        }
+        finally { inventoryRead.Release(); }
+    }
 
     public AzureVmDiscoverySnapshot Current
     {

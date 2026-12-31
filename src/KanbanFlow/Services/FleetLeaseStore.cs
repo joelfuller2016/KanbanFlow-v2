@@ -40,8 +40,21 @@ public sealed class FleetLeaseStore(
         return rows.Select(r => ToView(r.lease, r.ProjectId)).ToArray();
     }
 
-    public async Task<FleetTaskLeaseView> AcquireAsync(int taskId, FleetLeaseWrite write, CancellationToken ct = default) =>
-        (await TakeAsync(taskId, write, ct)).Lease;
+    public async Task<FleetTaskLeaseView> AcquireAsync(int taskId, FleetLeaseWrite write, CancellationToken ct = default)
+    {
+        var taken = await TakeAsync(taskId, write, ct);
+        await PublishClaimAsync(taken);
+        return taken.Lease;
+    }
+
+    internal Task PublishClaimAsync(FleetLeaseAcquisition taken)
+    {
+        var lease = taken.Lease;
+        return taken.Before == null && Events != null
+            ? Events.RecordStoredAsync(lease.TaskId, FleetCardEventKinds.Claimed, $"{lease.MachineId}/{lease.LaneId}",
+                $"Claimed by {lease.LaneId} on {lease.MachineId}.", lease.MachineId, lease.LaneId)
+            : Task.CompletedTask;
+    }
 
     /// <summary>
     /// Acquires the lease and tells what it was before. The same write that changes the row decides that, so a caller that
@@ -94,9 +107,6 @@ public sealed class FleetLeaseStore(
         existing.Revision = NextRevision();
         await db.SaveChangesWithAuditAsync($"{machineId}/{laneId}", ct);
         await transaction.CommitAsync(ct);
-        if (claimedNow && Events != null)
-            await Events.RecordStoredAsync(taskId, FleetCardEventKinds.Claimed, $"{machineId}/{laneId}",
-                $"Claimed by {laneId} on {machineId}.", machineId, laneId);
         return new(ToView(existing, projectId), before);
     }
 
@@ -170,8 +180,8 @@ public sealed class FleetLeaseStore(
     /// work was finished. Then the move stays in the history.
     /// </summary>
     /// <param name="attempt">The lease that the move itself took and gave up.</param>
-    /// <param name="finished">The card was already finished before the move.</param>
-    internal Task<int?> RestoreMovedAsync(FleetLeaseMove move, FleetTaskLeaseView? attempt, bool finished, CancellationToken ct = default) =>
+    /// <param name="originalStatus">The card's status before the move.</param>
+    internal Task<int?> RestoreMovedAsync(FleetLeaseMove move, FleetTaskLeaseView? attempt, WorkStatus originalStatus, CancellationToken ct = default) =>
         SqliteConcurrency.ExecuteWithRetryAsync<int?>(async () =>
         {
             var before = move.Lease;
@@ -183,7 +193,7 @@ public sealed class FleetLeaseStore(
             if (since.Any(h => h != moved && !(attempt != null && h.LeaseId == attempt.Id && h.AcquiredAt == attempt.AcquiredAt && h.EndReason == RolledBack)))
                 return null;
             var status = await db.Tasks.Where(t => t.Id == before.TaskId).Select(t => (WorkStatus?)t.Status).FirstOrDefaultAsync(ct);
-            if (status is null || !finished && status is (WorkStatus.Done or WorkStatus.Review)) return null;
+            if (status is null || status != originalStatus && status is (WorkStatus.Done or WorkStatus.Review)) return null;
             // SQLite can have given the id of the removed row to another card's lease.
             var idTaken = await db.FleetTaskLeases.AnyAsync(l => l.Id == before.Id, ct);
             if (moved != null) db.FleetTaskLeaseHistories.Remove(moved);
@@ -198,15 +208,16 @@ public sealed class FleetLeaseStore(
             return lease.Id;
         }, ct);
 
-    /// <summary>Whether the lane holds the card's lease now or was the last to hold it.</summary>
-    internal async Task<bool> IsLatestHolderAsync(int taskId, string machineId, string laneId, CancellationToken ct = default)
+    /// <summary>Whether the latest non-rolled-back lease identifies the lane at the time of this claim.</summary>
+    internal async Task<bool> HeldAtClaimAsync(int taskId, string machineId, string laneId, DateTime? claimedAt, CancellationToken ct = default)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
         if (await db.FleetTaskLeases.AsNoTracking().FirstOrDefaultAsync(l => l.TaskId == taskId, ct) is { } lease)
-            return SameHolder(lease, machineId, laneId);
+            return SameHolder(lease, machineId, laneId) && claimedAt >= lease.AcquiredAt && claimedAt <= lease.ExpiresAt;
         return await db.FleetTaskLeaseHistories.AsNoTracking().Where(h => h.TaskId == taskId && h.EndReason != RolledBack)
                 .OrderByDescending(h => h.EndedAt).ThenByDescending(h => h.Id).FirstOrDefaultAsync(ct) is { } last
-            && string.Equals(last.MachineId, machineId, StringComparison.OrdinalIgnoreCase) && string.Equals(last.LaneId, laneId, StringComparison.OrdinalIgnoreCase);
+            && string.Equals(last.MachineId, machineId, StringComparison.OrdinalIgnoreCase) && string.Equals(last.LaneId, laneId, StringComparison.OrdinalIgnoreCase)
+            && claimedAt >= last.AcquiredAt && claimedAt <= last.EndedAt && claimedAt <= last.ExpiresAt;
     }
 
     public Task<FleetLeaseHeartbeatResult> HeartbeatAsync(int taskId, FleetLeaseWrite write, CancellationToken ct = default) =>
@@ -265,6 +276,7 @@ public sealed class FleetLeaseStore(
         await using var db = await factory.CreateDbContextAsync(ct);
         var (projectId, _) = await FleetCoordination.RequireTaskAsync(db, taskId, ct);
         await ExpireStaleAsync(db, ct);
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
         var existing = await db.FleetTaskLeases.FirstOrDefaultAsync(l => l.TaskId == taskId, ct);
         if (existing == null) return;
         if (!SameHolder(existing, machineId, laneId))
@@ -273,9 +285,10 @@ public sealed class FleetLeaseStore(
         // there, through HasCompletedPacketAsync, whether the stage advances. It never refuses the release.
         Archive(db, existing, clock.GetUtcNow().UtcDateTime, write.Rollback ? RolledBack : write.Transfer ? Transferred : "released");
         db.FleetTaskLeases.Remove(existing);
-        await db.SaveChangesWithAuditAsync($"{machineId}/{laneId}", ct);
         if (!write.Transfer)
-            await ClearOutgoingClaimAsync(db, taskId, machineId, laneId, ct);
+            await ClearOutgoingClaimAsync(db, ToView(existing, projectId), ct);
+        await db.SaveChangesWithAuditAsync($"{machineId}/{laneId}", ct);
+        await transaction.CommitAsync(ct);
         if (write.Rollback)
         {
             // Compensation after a failed claim is not a successful completion. Keep the
@@ -509,22 +522,32 @@ public sealed class FleetLeaseStore(
             throw new ValidationException(string.Join(" ", eligibility.Reasons));
     }
 
-    private static async Task ClearOutgoingClaimAsync(
-        AppDbContext db, int taskId, string machineId, string laneId, CancellationToken ct)
+    private static async Task ClearOutgoingClaimAsync(AppDbContext db, FleetTaskLeaseView lease, CancellationToken ct)
     {
-        var task = await db.Tasks.FirstOrDefaultAsync(t => t.Id == taskId, ct);
-        if (task is null || string.IsNullOrWhiteSpace(task.ClaimedBy)) return;
-        if (!IsOutgoingHolder(task.ClaimedBy, machineId, laneId)) return;
+        var task = await db.Tasks.FirstOrDefaultAsync(t => t.Id == lease.TaskId, ct);
+        if (task is null || !OwnsClaim(task.ClaimedBy, lease, TaskAssignmentState.Of(task))) return;
         task.ClaimedBy = null;
         task.ClaimedAt = null;
+        task.LeaseExpiresAt = null;
         task.UpdatedAt = DateTime.UtcNow;
-        await db.SaveChangesWithAuditAsync($"{machineId}/{laneId}", ct);
     }
 
-    private static bool IsOutgoingHolder(string claimedBy, string machineId, string laneId)
+    internal static bool OwnsClaim(string? claimedBy, FleetTaskLeaseView lease, TaskAssignmentState claim) =>
+        OwnsClaim(claimedBy, lease.MachineId, lease.LaneId)
+        || FleetSlotId.IsVm(lease.MachineId) && claim.LeaseExpiresAt == null
+            && claim.ClaimedAt >= lease.AcquiredAt && claim.ClaimedAt <= lease.ExpiresAt
+            && claimedBy?.StartsWith(lease.MachineId[3..] + " · ", StringComparison.OrdinalIgnoreCase) == true
+            && OwnsClaim(claimedBy, "pc:" + lease.MachineId[3..], lease.LaneId);
+
+    internal static bool OwnsClaim(string? claimedBy, string? machineId, string? laneId)
     {
-        if (claimedBy.EndsWith(" · " + laneId, StringComparison.OrdinalIgnoreCase)) return true;
-        return string.Equals(claimedBy, $"{machineId}/{laneId}", StringComparison.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(claimedBy) || string.IsNullOrWhiteSpace(machineId) || string.IsNullOrWhiteSpace(laneId)) return false;
+        if (string.Equals(claimedBy, $"{machineId}/{laneId}", StringComparison.OrdinalIgnoreCase)) return true;
+        var parts = claimedBy.Split(" · ", StringSplitOptions.TrimEntries);
+        if (parts.Length != 3 || !string.Equals(parts[2], laneId, StringComparison.OrdinalIgnoreCase)) return false;
+        return string.Equals(parts[0], machineId, StringComparison.OrdinalIgnoreCase)
+            || machineId.StartsWith("pc:", StringComparison.OrdinalIgnoreCase)
+                && string.Equals(parts[0], machineId[3..], StringComparison.OrdinalIgnoreCase);
     }
 
     private static FleetTaskLeaseHistory Archive(AppDbContext db, FleetTaskLease lease, DateTime endedAt, string reason)

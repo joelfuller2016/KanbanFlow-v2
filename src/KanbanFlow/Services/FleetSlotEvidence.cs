@@ -243,7 +243,7 @@ internal sealed class FleetSlotLedger
 
     private readonly Dictionary<string, Reports> reports;
     // The times at which each name was taken by a slot, oldest first.
-    private readonly Dictionary<string, (string Slot, DateTime From)[]> takers;
+    private readonly Dictionary<string, (string Slot, DateTime From, FleetSlotArrival? Arrival)[]> takers;
     // Everything said about each slot, in the order in which statements of one time count.
     private readonly Dictionary<string, Statement[]> statedOn;
     // Old statements under a name that no slot had, or that several had and nothing told apart.
@@ -264,13 +264,16 @@ internal sealed class FleetSlotLedger
         (this.db, this.machineId, this.now, cutoff, this.events, this.rows, this.cardProjects) = (db, machineId, now, now - KeepEvidence, events, rows, cardProjects);
         foreach (var row in rows) before[row] = FleetSlotAssociation.Of(row);
         reports = By(events.Where(v => v.Kind == FleetSlotEventKinds.Preview), v => v.LaneId).ToDictionary(s => s.Key, s => new Reports(s.Value, cutoff), Same);
-        takers = By(reports.SelectMany(slot => slot.Value.Names.Distinct().OfType<FleetSlotEvent>()
-                .Select(v => (Name: v.LaneName!, Slot: slot.Key, From: v.NamedSince!.Value)).Distinct()), t => t.Name)
-            .ToDictionary(t => t.Key, t => t.Value.Select(v => (v.Slot, v.From)).OrderBy(v => v.From).ToArray(), Same);
+        takers = By(reports.SelectMany(slot => slot.Value.Names.OfType<FleetSlotEvent>()
+                .DistinctBy(v => (v.LaneName, v.NamedSince)).Select(v => (Name: v.LaneName!, Slot: slot.Key,
+                    From: v.NamedSince!.Value, Arrival: v.At == v.NamedSince ? ArrivalOf(v) : (FleetSlotArrival?)null))), t => t.Name)
+            .ToDictionary(t => t.Key, t => t.Value.Select(v => (v.Slot, v.From, v.Arrival)).OrderBy(v => v.From).ToArray(), Same);
         statedOn = Place([.. events.Select(v => GivenBy(v, claimed)).OfType<Given>(), .. outside]);
     }
 
     private static readonly StringComparer Same = StringComparer.OrdinalIgnoreCase;
+
+    private static FleetSlotArrival ArrivalOf(FleetSlotEvent item) => new(item.ReceivedAt, item.Id);
 
     private static Dictionary<string, T[]> By<T>(IEnumerable<T> items, Func<T, string> key) =>
         items.GroupBy(key, Same).ToDictionary(g => g.Key, g => g.ToArray(), Same);
@@ -308,7 +311,7 @@ internal sealed class FleetSlotLedger
             }
         }
 
-        public int LastBy(DateTime at)
+        public int LastBy(DateTime at, FleetSlotArrival? arrival = null)
         {
             var (low, high) = (0, All.Length);
             while (low < high)
@@ -317,10 +320,12 @@ internal sealed class FleetSlotLedger
                 if (All[middle].At > at) high = middle;
                 else low = middle + 1;
             }
-            return low - 1;
+            var last = low - 1;
+            while (last >= 0 && FleetSlotArrival.IsAfter(All[last].At, ArrivalOf(All[last]), at, arrival)) last--;
+            return last;
         }
 
-        public bool WasActive(DateTime at) => LastBy(at) is >= 0 and var last && at - All[last].At <= FleetLaneReportSet.KeepFor;
+        public bool WasActive(DateTime at, FleetSlotArrival? arrival) => LastBy(at, arrival) is >= 0 and var last && at - All[last].At <= FleetLaneReportSet.KeepFor;
     }
 
     private static Given? GivenBy(FleetSlotEvent item, IReadOnlyList<(int TaskId, string LaneId, DateTime At)> claimed)
@@ -366,13 +371,17 @@ internal sealed class FleetSlotLedger
         }
         // Where several slots had the name, the cards that they are known to have had by then tell which is meant.
         var known = new Dictionary<string, FleetSlotHistory>(Same);
-        FleetSlotCard CardAt(string slot, DateTime at)
+        FleetSlotCard CardAt(string slot, DateTime at, int order)
         {
-            if (!known.TryGetValue(slot, out var history))
-                known[slot] = history = FleetSlotHistory.Of((placed.GetValueOrDefault(slot) ?? []).Select(s => s.Evidence));
+            var statements = placed.GetValueOrDefault(slot) ?? [];
+            FleetSlotHistory history;
+            if (statements.Any(s => s.Evidence.At == at && s.Order > order && s.Event is not null))
+                history = FleetSlotHistory.Of(ThroughCapture(statements, at, order).Select(s => s.Evidence));
+            else if (!known.TryGetValue(slot, out history!))
+                known[slot] = history = FleetSlotHistory.Of(statements.Select(s => s.Evidence));
             return history.At(at) is { Card: int id } card && cardProjects.ContainsKey(id) ? card : new();
         }
-        var decided = unsure.Select(u => (u.Order, Slot: Meant(u.Slots, given[u.Order].Evidence, CardAt))).ToArray();
+        var decided = unsure.Select(u => (u.Order, Slot: Meant(u.Slots, given[u.Order], u.Order, CardAt))).ToArray();
         foreach (var (order, slot) in decided)
         {
             if (slot is not null) Put(slot, order);
@@ -386,12 +395,14 @@ internal sealed class FleetSlotLedger
     {
         if (given.Slot is not null) return [given.Slot];
         var (name, at) = (given.LaneId, given.Evidence.At);
+        FleetSlotArrival? arrival = given.Event is null ? null : ArrivalOf(given.Event);
         // A slot of that id only blocks the name while it is in use. One that came later was not meant.
-        if (reports.GetValueOrDefault(name)?.WasActive(at) == true || !takers.TryGetValue(name, out var users)) return [name];
+        if (reports.GetValueOrDefault(name)?.WasActive(at, arrival) == true || !takers.TryGetValue(name, out var users)) return [name];
         var found = users.Where(u => u.From <= at).Select(u => u.Slot).Distinct(Same).Where(slot =>
         {
             var own = reports[slot];
-            return own.WasActive(at) && own.Names[own.LastBy(at)] is { } used && StationLogic.Same(used.LaneName, name) && !NameMovedOn(slot, used, at);
+            return own.WasActive(at, arrival) && own.Names[own.LastBy(at, arrival)] is { } used
+                && StationLogic.Same(used.LaneName, name) && !NameMovedOn(slot, used, at, arrival);
         }).ToArray();
         return found.Length == 0 ? [name] : found;
     }
@@ -401,24 +412,34 @@ internal sealed class FleetSlotLedger
     /// card later, else the only one without another card, else the only one that did not show another card since.
     /// Otherwise nothing tells, and it counts for none.
     /// </summary>
-    private string? Meant(string[] slots, FleetSlotEvidence said, Func<string, DateTime, FleetSlotCard> cardAt)
+    private string? Meant(string[] slots, Given given, int order, Func<string, DateTime, int, FleetSlotCard> cardAt)
     {
+        var said = given.Evidence;
         if (said.TaskId is not int card) return null;
-        var on = slots.Where(s => cardAt(s, said.At).Card == card).ToArray();
+        var on = slots.Where(s => cardAt(s, said.At, order).Card == card).ToArray();
         // Slots on one card and name are one lane that moved, and it is where it was seen last.
-        if (on.Length > 0) return on.OrderByDescending(s => reports[s].All[reports[s].LastBy(said.At)].At).ThenBy(s => s, Same).First();
-        var open = slots.Where(s => cardAt(s, said.At).Card is null).ToArray();
-        if (open.Where(s => cardAt(s, now).Card == card).ToArray() is [var later]) return later;
-        if (open.Where(s => cardAt(s, now).Card is null).ToArray() is [var free]) return free;
-        return slots.Where(s => !(cardAt(s, now) is { Card: not null } since && (since.SentAt ?? since.HolderAt) > said.At)).ToArray() is [var left] ? left : null;
+        if (on.Length > 0)
+        {
+            FleetSlotArrival? arrival = given.Event is null ? null : ArrivalOf(given.Event);
+            return on.Select(s => (Slot: s, Report: reports[s].All[reports[s].LastBy(said.At, arrival)]))
+                .OrderByDescending(s => s.Report.At).ThenByDescending(s => ArrivalOf(s.Report)).First().Slot;
+        }
+        var open = slots.Where(s => cardAt(s, said.At, order).Card is null).ToArray();
+        if (open.Where(s => cardAt(s, now, int.MaxValue).Card == card).ToArray() is [var later]) return later;
+        if (open.Where(s => cardAt(s, now, int.MaxValue).Card is null).ToArray() is [var free]) return free;
+        return slots.Where(s => !(cardAt(s, now, int.MaxValue) is { Card: not null } since && (since.SentAt ?? since.HolderAt) > said.At)).ToArray() is [var left] ? left : null;
     }
 
     /// <summary>True when another slot had taken the name by then and this one had shown nothing since, so the lane moved there.</summary>
-    private bool NameMovedOn(string slot, FleetSlotEvent name, DateTime by)
+    private bool NameMovedOn(string slot, FleetSlotEvent name, DateTime by, FleetSlotArrival? arrival = null)
     {
         var own = reports[slot];
-        var shown = own.LastBy(by) is >= 0 and var last ? own.All[last].At : DateTime.MinValue;
-        return takers[name.LaneName!].Any(t => t.From > name.At && t.From > shown && t.From <= by && !StationLogic.Same(t.Slot, slot));
+        var shown = own.All[own.LastBy(by, arrival)];
+        // Two slots first observed under one name in the same capture have no preceding tenure
+        // to take over. They stay candidates until card or worker evidence distinguishes them.
+        return takers[name.LaneName!].Any(t => !StationLogic.Same(t.Slot, slot) && t.From > name.NamedSince
+            && FleetSlotArrival.IsAfter(t.From, t.Arrival, shown.At, ArrivalOf(shown))
+            && !FleetSlotArrival.IsAfter(t.From, t.Arrival, by, arrival));
     }
 
     private sealed record LeaseRow(FleetTaskLease Lease, int ProjectId);
@@ -544,11 +565,7 @@ internal sealed class FleetSlotLedger
                     read[row] = stored[^1];
                     continue;
                 }
-                var known = (own.HeaderSent, own.HeaderTaskId, own.TextTaskId, own.LaneName, own.ProjectId);
-                State(own, row.SummaryText, row.TerminalTail, row.DiffSummary, owners);
-                // What it already had stays, since a card named then can have been deleted.
-                if (known.HeaderSent) (own.HeaderSent, own.HeaderTaskId) = (true, known.HeaderTaskId);
-                (own.TextTaskId, own.LaneName, own.ProjectId) = (known.TextTaskId ?? own.TextTaskId, known.LaneName ?? own.LaneName, known.ProjectId ?? own.ProjectId);
+                CompleteEvent(own, row, owners);
             }
         }
 
@@ -579,10 +596,15 @@ internal sealed class FleetSlotLedger
             var outside = Leases.Select(l => new Given(l.Lease.LaneId, new(l.Lease.AcquiredAt, FleetSlotSource.Lease, l.Lease.TaskId, l.Lease.ExpiresAt))).ToList();
             // The PC's current heartbeat may be older than the events.
             foreach (var beat in Beats)
-                if ((beat.LaneId ?? beat.WorktreeBranch) is { Length: > 0 } lane
-                    && (beat.CardId is int sent && owners.ContainsKey(sent) ? sent : FleetBoardComposer.LastCard(beat.EngineStatus, owners.ContainsKey)) is int card
-                    && !Events.Any(v => v.Kind == FleetSlotEventKinds.Heartbeat && v.At == beat.ReceivedAt && StationLogic.Same(v.LaneId, lane)))
-                    outside.Add(new(lane, new(beat.ReceivedAt, FleetSlotSource.Heartbeat, card)));
+            {
+                if ((beat.LaneId ?? beat.WorktreeBranch) is not { Length: > 0 } lane) continue;
+                var card = beat.CardId is int sent && owners.ContainsKey(sent) ? sent : FleetBoardComposer.LastCard(beat.EngineStatus, owners.ContainsKey);
+                // Previous versions retained the separate physical address only on the latest PC heartbeat.
+                var recorded = Events.Where(v => v.Kind == FleetSlotEventKinds.Heartbeat && v.At == beat.ReceivedAt
+                    && StationLogic.Same(v.LaneId, lane) && v.TaskId == card).MaxBy(v => v.Id);
+                if (recorded is not null) recorded.SlotId ??= beat.LaneId;
+                else if (card is not null) outside.Add(new(lane, new(beat.ReceivedAt, FleetSlotSource.Heartbeat, card), Slot: beat.LaneId));
+            }
             // An expired lease ended at its expiry, however late it was swept.
             outside.AddRange(Ended.Select(h => new Given(h.LaneId, new(h.AcquiredAt, FleetSlotSource.Lease, h.TaskId, h.EndedAt < h.ExpiresAt ? h.EndedAt : h.ExpiresAt))));
             return new(db, machineId, now, InOrder(Events), Rows, outside, owners,
@@ -697,20 +719,19 @@ internal sealed class FleetSlotLedger
 
     private FleetSlotCard CardOf(FleetWorkPreview row, FleetSlotEvent own, IEnumerable<Statement> said)
     {
-        // What came after an output that states its card, at the same time, is about the next one.
-        if (own.TaskIdSent || own.HeaderSent)
-        {
-            var statements = said.ToArray();
-            var order = statements.First(s => ReferenceEquals(s.Event, own)).Order;
-            said = statements.Where(s => s.Event is null || s.Evidence.At != own.At || s.Order <= order);
-        }
-        var card = FleetSlotCard.At(said.Select(e => e.Evidence), row.CapturedAt);
+        var order = statedOn[row.LaneId].First(s => ReferenceEquals(s.Event, own)).Order;
+        var card = FleetSlotCard.At(ThroughCapture(said, row.CapturedAt, order).Select(e => e.Evidence), row.CapturedAt);
         // The id sent with this very output says what it is about, whatever else has the same time.
         if (own.TaskIdSent && (card.SentAt is null || card.TaskId != own.TaskId))
             card = FleetSlotCard.At([Stated(own)], own.At);
         // A deleted card leaves the lane's card unknown. It does not mean that the lane has none.
         return card.Card is int id && !cardProjects.ContainsKey(id) ? new() { RunKey = card.RunKey } : card;
     }
+
+    // A parked capture can be replayed long after a same-tick handover. Events beyond the capture's
+    // arrival boundary describe the next output. External lease intervals have their own boundaries.
+    private static IEnumerable<Statement> ThroughCapture(IEnumerable<Statement> statements, DateTime at, int order) =>
+        statements.Where(s => s.Evidence.At < at || s.Evidence.At == at && (s.Event is null || s.Order <= order));
 
     private FleetSlotEvent[] PreviewsOf(string slot) => reports.GetValueOrDefault(slot)?.All ?? [];
 
@@ -762,18 +783,18 @@ internal sealed class FleetSlotLedger
         foreach (var (slot, said) in statedOn)
         {
             if (!said.Any(s => Old(s.Event))) continue;
-            var times = rows.Where(r => StationLogic.Same(r.LaneId, slot) && r.CapturedAt < cutoff).Select(r => r.CapturedAt).Append(cutoff).ToArray();
+            var boundaries = rows.Where(r => StationLogic.Same(r.LaneId, slot) && r.CapturedAt <= cutoff)
+                .Select(r => (At: r.CapturedAt, Order: said.Last(s => s.Event is not null && IsOf(s.Event, r)).Order))
+                .Append((At: cutoff, Order: int.MaxValue)).ToArray();
             // Readers that know of a twin machine leave the inferred claims out, so their answer has to stay too.
             var readings = said.Any(s => s.Inferred) ? new[] { false, true } : [false];
             var kept = said.Where(s => s.Evidence.At <= cutoff).ToList();
             foreach (var typed in readings)
-                foreach (var time in times)
-                    needed.UnionWith(LastWords(kept.Where(s => s.Evidence.At <= time && !(typed && s.Inferred))));
-            FleetSlotHistory.State[] Decided() => [.. readings.SelectMany(typed =>
-            {
-                var history = FleetSlotHistory.Of(FleetSlotHistory.Dated(kept.Where(s => !(typed && s.Inferred)).Select(s => s.Evidence)).Where(s => s.At <= cutoff));
-                return times.Select(history.StateAt);
-            })];
+                foreach (var (at, order) in boundaries)
+                    needed.UnionWith(LastWords(ThroughCapture(kept, at, order).Where(s => !(typed && s.Inferred))));
+            FleetSlotHistory.State[] Decided() => [.. from typed in readings from boundary in boundaries
+                select FleetSlotHistory.Of(ThroughCapture(kept, boundary.At, boundary.Order).Where(s => !(typed && s.Inferred))
+                    .Select(s => s.Evidence)).StateAt(boundary.At)];
             var decided = Decided();
             Drop([.. kept.Where(s => Old(s.Event) && !needed.Contains(s.Event!))]);
             // The previews that tied a name to the slot can be gone now.
@@ -831,6 +852,15 @@ internal sealed class FleetSlotLedger
         item.HeaderSent = stated.HeaderSent && !(stated.TaskId is int card && !owners.ContainsKey(card));
         item.HeaderTaskId = item.HeaderSent ? stated.TaskId : null;
         if (stated.HeaderSent && !item.HeaderSent && item.TextTaskId is int text) item.ProjectId = owners[text];
+    }
+
+    private static void CompleteEvent(FleetSlotEvent own, FleetWorkPreview row, IReadOnlyDictionary<int, int> owners)
+    {
+        var known = (own.HeaderSent, own.HeaderTaskId, own.TextTaskId, own.LaneName, own.ProjectId);
+        State(own, row.SummaryText, row.TerminalTail, row.DiffSummary, owners);
+        // Keep earlier evidence about cards that have since been deleted.
+        if (known.HeaderSent) (own.HeaderSent, own.HeaderTaskId) = (true, known.HeaderTaskId);
+        (own.TextTaskId, own.LaneName, own.ProjectId) = (known.TextTaskId ?? own.TextTaskId, known.LaneName ?? own.LaneName, known.ProjectId ?? own.ProjectId);
     }
 
     /// <summary>The evidence of a preview that is about to be written.</summary>
@@ -897,7 +927,7 @@ internal sealed class FleetSlotLedger
 
     /// <summary>A stored preview, for telling which lane a heartbeat is about.</summary>
     /// <param name="Engine">The engine that the lane gives in its first line, else the one that its slot id stands for.</param>
-    private sealed record Lane(string LaneId, string? LaneName, DateTime CapturedAt, string? Engine, string? Branch)
+    private sealed record Lane(string LaneId, string? LaneName, DateTime CapturedAt, FleetSlotArrival? Arrival, string? Engine, string? Branch)
     {
         public bool Is(string name) => StationLogic.Same(LaneId, name) || StationLogic.Same(LaneName, name);
     }
@@ -925,58 +955,74 @@ internal sealed class FleetSlotLedger
         {
             // The first line is read as everywhere else, so one about other work gives no engine or branch.
             var report = FleetLaneReportSet.Parse(FleetLaneReportSet.Accepted(FleetWorkPreviewStore.ToView(p.Row, p.HasImage), id => owners.TryGetValue(id, out var owner) ? owner : null));
-            return new Lane(p.Row.LaneId, p.Row.LaneName, p.Row.CapturedAt, report?.Engine ?? FleetBoardComposer.ProcessEngine(p.Row.LaneId), report?.Branch);
+            return new Lane(p.Row.LaneId, p.Row.LaneName, p.Row.CapturedAt, p.Row.EventId is int id ? new(p.Row.UpdatedAt, id) : null,
+                report?.Engine ?? FleetBoardComposer.ProcessEngine(p.Row.LaneId), report?.Branch);
         }).ToArray();
-        void Add(string lane, string? slot) => db.FleetSlotEvents.Add(new()
+        void Add(string lane, string? slot, int? task) => db.FleetSlotEvents.Add(new()
         {
-            Kind = FleetSlotEventKinds.Heartbeat, MachineId = machineId, LaneId = lane, SlotId = slot, TaskId = card, At = now, ReportedAt = now, ReceivedAt = now
+            Kind = FleetSlotEventKinds.Heartbeat, MachineId = machineId, LaneId = lane, SlotId = slot, TaskId = task, At = now, ReportedAt = now, ReceivedAt = now
         });
         // A Git branch names no lane, unless a lane is called like that.
         var laneName = laneId ?? (branch is not null && (lanes.Any(l => l.Is(branch))
             || !FleetLaneReportSet.IsBranchName(branch, lanes.Where(l => l.CapturedAt >= since).Select(l => l.Branch))) ? branch : null);
-        if (card is not null)
-        {
-            Add(laneName ?? branch ?? "", laneName is not null ? null : await OnlyLaneAsync());
-            return;
-        }
-
         var said = await db.FleetSlotEvents.AsNoTracking().Where(v => v.Kind != FleetSlotEventKinds.Preview && EF.Functions.Collate(v.MachineId, "NOCASE") == machineId)
-            .OrderBy(v => v.At).ThenBy(v => v.ReceivedAt).ThenBy(v => v.Id).Select(v => new { v.Kind, v.LaneId, v.SlotId, v.TaskId, v.At }).ToListAsync(ct);
+            .OrderBy(v => v.At).ThenBy(v => v.ReceivedAt).ThenBy(v => v.Id).ToListAsync(ct);
         var leases = await db.FleetTaskLeases.AsNoTracking().Where(l => EF.Functions.Collate(l.MachineId, "NOCASE") == machineId)
             .Select(l => new { l.LaneId, l.AcquiredAt }).ToListAsync(ct);
-        var stopping = laneName is not null ? [laneName]
-            : said.Where(v => v.Kind == FleetSlotEventKinds.Heartbeat).GroupBy(v => v.SlotId ?? v.LaneId, Same).Where(l => l.Last().TaskId is not null && l.Key.Length > 0).Select(l => l.Key)
-                // A count is only about the engines that it covers, so a lane of another or an unknown one may still run.
-                .Concat(lanes.Where(l => l.CapturedAt >= since && l.Engine is not null).Select(l => l.LaneId)).Distinct(Same).ToArray();
-        var stopped = new List<Lane>();
+        string ResolveName(string name) => lanes.Any(l => StationLogic.Same(l.LaneId, name)) ? name
+            : lanes.Where(l => StationLogic.Same(l.LaneName, name)).ToArray() is [var only] ? only.LaneId : name;
+        string Address(FleetSlotEvent item) => item.SlotId ?? ResolveName(item.LaneId);
+        var latest = said.GroupBy(Address, Same).ToDictionary(g => g.Key, g => g.Last(), Same);
+        string? positive = null;
+        string? workingEngine = null;
+        if (card is not null)
+        {
+            var slot = laneId ?? (laneName is null ? OnlyLane() : null);
+            Add(laneName ?? branch ?? "", slot, card);
+            positive = slot ?? (laneName is null ? null : ResolveName(laneName));
+            if (claude != 0 && codex != 0) return;
+            workingEngine = lanes.FirstOrDefault(l => StationLogic.Same(l.LaneId, positive))?.Engine
+                ?? (positive is null ? null : FleetBoardComposer.ProcessEngine(positive))
+                ?? (claude > 0 && codex == 0 ? "Claude" : codex > 0 && claude == 0 ? "Codex" : null);
+            // Some reporters send a working card with two zeros. Without an identified working engine
+            // those counts cannot distinguish its active siblings from workers that actually stopped.
+            if (workingEngine is null) return;
+        }
+        var addressed = laneId ?? (laneName is null ? null : ResolveName(laneName));
+        // A named idle message can close just its named slot. A measured running engine plus a zero
+        // for the other engine is PC-wide, including when the working lane omits its card.
+        var stopping = card is null && addressed is not null && !(claude > 0 || codex > 0) ? [addressed]
+            : latest.Where(l => l.Value.Kind == FleetSlotEventKinds.Heartbeat && l.Value.TaskId is not null && l.Key.Length > 0).Select(l => l.Key)
+                .Concat(lanes.Where(l => l.CapturedAt >= since && l.Engine is not null).Select(l => l.LaneId))
+                .Append(addressed).OfType<string>().Distinct(Same).ToArray();
         foreach (var lane in stopping)
         {
-            var row = lanes.FirstOrDefault(l => StationLogic.Same(l.LaneId, lane)) ?? lanes.FirstOrDefault(l => l.Is(lane));
-            if (row is not null && stopped.Contains(row)) continue;
-            var ended = (row?.Engine ?? FleetBoardComposer.ProcessEngine(lane)) switch
+            if (StationLogic.Same(lane, positive)) continue;
+            var row = lanes.FirstOrDefault(l => StationLogic.Same(l.LaneId, lane));
+            var engine = row?.Engine ?? FleetBoardComposer.ProcessEngine(lane);
+            if (card is not null && (engine is null || StationLogic.Same(engine, workingEngine))) continue;
+            var ended = engine switch
             {
                 "Claude" => claude == 0, "Codex" => codex == 0, null => claude == 0 && codex == 0,
                 _ => false
             };
             if (!ended) continue;
-            bool Here(string id) => StationLogic.Same(id, lane) || row?.Is(id) == true;
-            // It stops once, until something shows that it runs again.
-            var last = said.LastOrDefault(v => Here(v.SlotId ?? v.LaneId));
-            if (last is { Kind: FleetSlotEventKinds.Heartbeat, TaskId: null } && !(row?.CapturedAt > last.At) && !leases.Any(l => Here(l.LaneId) && l.AcquiredAt > last.At)) continue;
-            Add(lane, null);
-            if (row is not null) stopped.Add(row);
+            if (!IsStopped(lane, row)) Add(lane, lane, null);
         }
 
-        // One process and one lane of its engine that reports: that is the one, unless it has stopped.
-        async Task<string?> OnlyLaneAsync()
+        bool IsStopped(string slot, Lane? row)
+        {
+            if (latest.GetValueOrDefault(slot) is not { Kind: FleetSlotEventKinds.Heartbeat, TaskId: null } stop) return false;
+            return !(row is not null && FleetSlotArrival.IsAfter(row.CapturedAt, row.Arrival, stop.At, new(stop.ReceivedAt, stop.Id)))
+                && !leases.Any(l => l.AcquiredAt > stop.At && StationLogic.Same(l.LaneId, slot));
+        }
+
+        string? OnlyLane()
         {
             if ((claude ?? 0) + (codex ?? 0) != 1) return null;
             var counted = claude == 1 ? "Claude" : "Codex";
-            if (lanes.Where(l => now - l.CapturedAt <= FleetBoardComposer.QuietAfter && (l.Engine is null || StationLogic.Same(l.Engine, counted)))
-                .ToArray() is not [var only]) return null;
-            var names = new[] { only.LaneId, only.LaneName ?? only.LaneId };
-            return await db.FleetSlotEvents.AnyAsync(v => v.Kind == FleetSlotEventKinds.Heartbeat && v.TaskId == null && v.At > only.CapturedAt
-                && EF.Functions.Collate(v.MachineId, "NOCASE") == machineId && names.Contains(v.LaneId), ct) ? null : only.LaneId;
+            return lanes.Where(l => now - l.CapturedAt <= FleetBoardComposer.QuietAfter && (l.Engine is null || StationLogic.Same(l.Engine, counted))
+                && !IsStopped(l.LaneId, l)).ToArray() is [var only] ? only.LaneId : null;
         }
     }
 
@@ -1052,7 +1098,7 @@ internal sealed class FleetSlotLedger
         {
             var slots = machine.GroupBy(r => r.LaneId, StringComparer.OrdinalIgnoreCase).ToArray();
             var from = new Sources(db, machine.Key, now);
-            from.Events = [.. from.EventQuery.AsNoTracking()];
+            from.Events = [.. from.EventQuery];
             var merged = new List<(FleetWorkPreview Keep, FleetWorkPreview[] Spellings, FleetSlotAssociation[] Old)>();
             foreach (var slot in slots)
             {
@@ -1078,7 +1124,10 @@ internal sealed class FleetSlotLedger
                     // Only what had arrived by then was known to the write.
                     sample.At = known?.At ?? Effective(sample, row.UpdatedAt, from.Events.Where(v => v.ReceivedAt <= row.UpdatedAt).Concat(added));
                     row.CapturedAt = sample.At;
-                    if (known is null) added.AddRange(FromRow(row, OwnersOf(db, [row.TaskId], row.SummaryText, row.TerminalTail, row.DiffSummary).ToDictionary(c => c.Id, c => c.ProjectId)));
+                    var owners = OwnersOf(db, [row.TaskId, known?.TaskId], row.SummaryText, row.TerminalTail, row.DiffSummary)
+                        .ToDictionary(c => c.Id, c => c.ProjectId);
+                    if (known is null) added.AddRange(FromRow(row, owners));
+                    else CompleteEvent(known, row, owners);
                     if (keep is null || !IsOlder(sample, keep)) keep = row;
                 }
                 from.Rows.Add(keep!);

@@ -17,8 +17,8 @@ public sealed class FleetSlotEvent
     public required string LaneId { get; set; }
 
     /// <summary>
-    /// The slot that a heartbeat or claim was about, when that is settled and <see cref="LaneId"/> does not name it: an
-    /// unnamed heartbeat of the only running lane, or a lane name whose previews have since been dropped.
+    /// The physical address explicitly supplied by the sender, or the slot resolved from an unambiguous
+    /// process count or historical name. When present it takes precedence over display aliases.
     /// </summary>
     public string? SlotId { get; set; }
 
