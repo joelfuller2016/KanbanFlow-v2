@@ -106,7 +106,7 @@ Every card (`KanbanCard`) uses a strict visual code so managers and engineers ca
 
 ### URL-Persisted Filtering & Default Board Declutter
 
-- **Default Subtask Declutter**: Nested child tasks (`ParentTaskId != null`) live inside their parent task's File-Explorer folder and are hidden off the main board by default. Click the header **`Subtasks (N)`** toggle (or append `?showSubtasks=true`) to display all nested tasks directly on the columns. A nested card that is queued for Fleet or currently claimed stays visible even when that toggle is off.
+- **Default Subtask Declutter**: Nested child tasks (`ParentTaskId != null`) live inside their parent task's File-Explorer folder and are hidden off the main board by default. Click the header **`Subtasks (N)`** toggle (or append `?showSubtasks=true`) to display all nested tasks directly on the columns. A nested card stays visible when that toggle is off only while it is active Fleet work: Queued, Building, Review, QA, Deploy, or a live lease. Done nested cards stay hidden.
 - **Persistent Filter Query String**: Text search (`q`), `priority`, `assignee`, `claimedBy`, `hideDone`, and `showSubtasks` combine with AND semantics and persist in the URL (`?q=&priority=&assignee=&claimedBy=&hideDone=&showSubtasks=true`) so filtered views survive reloads and can be shared as links.
 - **Filter-Safe Drag-and-Drop**: Dragging a card onto a column resolves placement against the next *visible* task's persisted ID (`beforeTaskId`), never a rendered DOM array index—so reordering while filtered never corrupts hidden cards' positions.
 

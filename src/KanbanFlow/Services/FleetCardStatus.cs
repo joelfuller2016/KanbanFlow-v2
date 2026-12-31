@@ -81,6 +81,53 @@ public static class FleetCardStatusComposer
 
         return null;
     }
+
+    /// <summary>
+    /// Nested board cards stay visible with Subtasks off only while Fleet work is active:
+    /// Queued, Building, Review, QA, Deploy, or a live lease on a card that is not Done.
+    /// </summary>
+    public static bool IsActiveBoardWork(FleetCardStatusView status) => status.Kind switch
+    {
+        "queued" or "building" or "dispatched" or "review" or "qa" or "deploy" => true,
+        "done" => false,
+        _ => false
+    };
+
+    public static HashSet<int> ActiveBoardTaskIds(
+        IEnumerable<FleetWorkQueueItemView> queueItems,
+        IEnumerable<FleetCardStatusView> statuses,
+        IEnumerable<int> liveLeaseTaskIds,
+        IReadOnlyDictionary<int, WorkStatus> taskStatusById)
+    {
+        ArgumentNullException.ThrowIfNull(queueItems);
+        ArgumentNullException.ThrowIfNull(statuses);
+        ArgumentNullException.ThrowIfNull(liveLeaseTaskIds);
+        ArgumentNullException.ThrowIfNull(taskStatusById);
+
+        var ids = new HashSet<int>();
+        foreach (var item in queueItems)
+        {
+            if (FleetWorkQueueStatuses.IsActive(item.Status) && IsOpenBoardTask(item.TaskId, taskStatusById))
+                ids.Add(item.TaskId);
+        }
+
+        foreach (var status in statuses)
+        {
+            if (IsActiveBoardWork(status) && IsOpenBoardTask(status.TaskId, taskStatusById))
+                ids.Add(status.TaskId);
+        }
+
+        foreach (var taskId in liveLeaseTaskIds)
+        {
+            if (IsOpenBoardTask(taskId, taskStatusById))
+                ids.Add(taskId);
+        }
+
+        return ids;
+    }
+
+    private static bool IsOpenBoardTask(int taskId, IReadOnlyDictionary<int, WorkStatus> taskStatusById) =>
+        taskStatusById.TryGetValue(taskId, out var status) && status != WorkStatus.Done;
 }
 
 public sealed class FleetCardStatusService(

@@ -73,6 +73,43 @@ public sealed class FleetCardStatusTests
         Assert.Null(FleetCardStatusComposer.Map(Task(7, WorkStatus.Todo), null, null, null));
     }
 
+    [Fact]
+    public void ActiveBoardTaskIdsKeepOpenFleetWorkAndHideDoneSubtasks()
+    {
+        var statuses = new[]
+        {
+            new FleetCardStatusView(3617, "Queued #1", "queued", 1, null, false),
+            new FleetCardStatusView(3618, "Building · lane", "building", 2, "lane", true),
+            new FleetCardStatusView(3619, "Review", "review", 3, "lane", true),
+            new FleetCardStatusView(3620, "QA", "qa", 4, "lane", true),
+            new FleetCardStatusView(3621, "Awaiting deploy", "deploy", 5, "lane", true),
+            new FleetCardStatusView(3999, "Done", "done", 6, null, true),
+            new FleetCardStatusView(4000, "Done", "done", null, null, true)
+        };
+        var taskStatus = new Dictionary<int, WorkStatus>
+        {
+            [3617] = WorkStatus.Todo,
+            [3618] = WorkStatus.InProgress,
+            [3619] = WorkStatus.Review,
+            [3620] = WorkStatus.Review,
+            [3621] = WorkStatus.Review,
+            [3622] = WorkStatus.InProgress,
+            [3999] = WorkStatus.Done,
+            [4000] = WorkStatus.Done
+        };
+
+        var ids = FleetCardStatusComposer.ActiveBoardTaskIds(
+            [Queue(3617, 1, "queued", "build"), Queue(3999, 6, "done", "build")],
+            statuses,
+            [3622, 4000],
+            taskStatus);
+
+        Assert.Equal(new HashSet<int> { 3617, 3618, 3619, 3620, 3621, 3622 }, ids);
+        Assert.DoesNotContain(3999, ids);
+        Assert.DoesNotContain(4000, ids);
+        Assert.False(FleetCardStatusComposer.IsActiveBoardWork(statuses[5]));
+    }
+
     private static TaskItem Task(int id, WorkStatus status) => new()
     {
         Id = id, Name = "Card " + id, Status = status, FeatureId = 1

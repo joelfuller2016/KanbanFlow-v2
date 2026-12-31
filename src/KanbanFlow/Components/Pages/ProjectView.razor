@@ -12,6 +12,7 @@
 @inject IConfiguration Configuration
 @inject FleetWorkQueueStore FleetQueue
 @inject FleetCardStatusService FleetCardStatus
+@inject FleetLeaseStore FleetLeases
 @inject FleetHandoffPipelineService FleetPipeline
 @implements IAsyncDisposable
 
@@ -1291,6 +1292,7 @@ else
     private int? lastSelectedCardId;
     private Dictionary<int, FleetWorkQueueItemView> fleetQueueByTask = [];
     private Dictionary<int, FleetCardStatusView> fleetCardStatusByTask = [];
+    private HashSet<int> fleetLiveLeaseTaskIds = [];
     private string queueTargetEngine = "";
     private string queueTargetMachine = "";
     private string queueTargetLane = "";
@@ -2818,18 +2820,12 @@ else
         filteredTasks = TaskFilter.Apply(allTasks, filter, allowedFeatures, FleetVisibleTaskIds());
     }
 
-    private HashSet<int> FleetVisibleTaskIds()
-    {
-        var ids = new HashSet<int>(fleetQueueByTask.Keys);
-        foreach (var id in fleetCardStatusByTask.Keys)
-            ids.Add(id);
-        foreach (var task in allTasks)
-        {
-            if (!string.IsNullOrWhiteSpace(task.ClaimedBy))
-                ids.Add(task.Id);
-        }
-        return ids;
-    }
+    private HashSet<int> FleetVisibleTaskIds() =>
+        FleetCardStatusComposer.ActiveBoardTaskIds(
+            fleetQueueByTask.Values,
+            fleetCardStatusByTask.Values,
+            fleetLiveLeaseTaskIds,
+            allTasks.ToDictionary(task => task.Id, task => task.Status));
 
     /// <summary>
     /// The single mutation point: swap the state, re-narrow NOW, and push the new state to the URL
@@ -3134,12 +3130,21 @@ else
         {
             fleetQueueByTask = [];
             fleetCardStatusByTask = [];
+            fleetLiveLeaseTaskIds = [];
             return;
         }
         try { fleetQueueByTask = (await FleetQueue.ListActiveByTaskAsync(project.Id)).ToDictionary(p => p.Key, p => p.Value); }
         catch { fleetQueueByTask = []; }
         try { fleetCardStatusByTask = (await FleetCardStatus.ListAsync(project.Id)).ToDictionary(p => p.Key, p => p.Value); }
         catch { fleetCardStatusByTask = []; }
+        try
+        {
+            fleetLiveLeaseTaskIds = (await FleetLeases.ListActiveAsync())
+                .Where(lease => lease.ProjectId == project.Id)
+                .Select(lease => lease.TaskId)
+                .ToHashSet();
+        }
+        catch { fleetLiveLeaseTaskIds = []; }
     }
 
     private FleetCardStatusView? FleetStatusFor(int taskId) =>

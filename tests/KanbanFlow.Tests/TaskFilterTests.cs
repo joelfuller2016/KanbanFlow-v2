@@ -559,4 +559,13 @@ public sealed class TaskFilterTests
         var visible = TaskFilter.Apply([childTask], TaskFilterState.Empty, null, new HashSet<int> { 3617 });
         Assert.Equal(3617, Assert.Single(visible).Id);
     }
+
+    [Fact]
+    public void DoneFleetSubtasksStayHiddenWhenSubtasksAreHidden()
+    {
+        var doneChild = Task(id: 3999, name: "Completed nested card", status: WorkStatus.Done, parentTaskId: 1);
+        Assert.False(TaskFilter.Matches(doneChild, TaskFilterState.Empty));
+        var visible = TaskFilter.Apply([doneChild], TaskFilterState.Empty, null, new HashSet<int>());
+        Assert.Empty(visible);
+    }
 }

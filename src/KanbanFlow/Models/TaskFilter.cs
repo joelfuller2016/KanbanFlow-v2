@@ -284,7 +284,7 @@ public static class TaskFilter
 
     /// <summary>
     /// Whether a task survives every active clause of <paramref name="state"/> (AND).
-    /// Queued or claimed Fleet cards stay visible even when nested subtasks are hidden.
+    /// Nested cards with active Fleet work stay visible even when subtasks are hidden.
     /// </summary>
     public static bool Matches(
         TaskItem task,
@@ -351,7 +351,7 @@ public static class TaskFilter
     public static List<TaskItem> Apply(IEnumerable<TaskItem> tasks, TaskFilterState state, IReadOnlySet<int>? allowedFeatureIds) =>
         Apply(tasks, state, allowedFeatureIds, alwaysVisibleTaskIds: null);
 
-    /// <summary>Narrow a task list, keeping queued or claimed Fleet cards visible.</summary>
+    /// <summary>Narrow a task list, keeping nested cards with active Fleet work visible.</summary>
     public static List<TaskItem> Apply(
         IEnumerable<TaskItem> tasks,
         TaskFilterState state,
