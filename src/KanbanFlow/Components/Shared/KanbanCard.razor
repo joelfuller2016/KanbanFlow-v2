@@ -8,14 +8,17 @@
     <div class="card-body p-2">
         <div class="d-flex align-items-center justify-content-between gap-1 mb-1 board-card-top-row">
             <div class="d-flex align-items-center gap-1">
-                <input type="checkbox" class="form-check-input flex-shrink-0" style="margin-top: 0; cursor: pointer;"
-                       checked="@IsSelected"
-                       @onclick="OnSelectClick"
-                       @onclick:stopPropagation="true"
-                       @onclick:preventDefault="true"
-                       @onkeydown:stopPropagation="true"
-                       aria-label="Select @Task.Name for Fleet queue"
-                       data-testid="board-card-@Task.Id-select-checkbox" />
+                @if (SelectMode)
+                {
+                    <input type="checkbox" class="form-check-input flex-shrink-0" style="margin-top: 0; cursor: pointer;"
+                           checked="@IsSelected"
+                           @onclick="OnSelectClick"
+                           @onclick:preventDefault="true"
+                           @onclick:stopPropagation="true"
+                           @onkeydown:stopPropagation="true"
+                           aria-label="Select @Task.Name"
+                           data-testid="board-card-@Task.Id-select-checkbox" />
+                }
                 <input type="checkbox" class="form-check-input flex-shrink-0" style="margin-top: 0; cursor: pointer;"
                        checked="@IsDone"
                        @onchange="() => OnToggleTaskDone.InvokeAsync(Task)"
@@ -234,6 +237,7 @@
     [Parameter] public EventCallback<TaskItem> OnToggleTaskDone { get; set; }
     [Parameter] public EventCallback<TaskItem> OnOpenTaskDetail { get; set; }
     [Parameter] public EventCallback<(string? ViewSlug, string? NodeId)> OnOpenSystemMapNode { get; set; }
+    [Parameter] public bool SelectMode { get; set; }
     [Parameter] public bool IsSelected { get; set; }
     [Parameter] public string? QueueBadge { get; set; }
     [Parameter] public FleetCardStatusView? FleetStatus { get; set; }
