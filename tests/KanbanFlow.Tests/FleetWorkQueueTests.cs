@@ -9,11 +9,60 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Time.Testing;
 
 namespace KanbanFlow.Tests;
 
 public sealed class FleetWorkQueueTests
 {
+    [Fact]
+    public async Task QueueAndLiveApiReportWorkerExpiryAndRecoveryForAssignedProject()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (projectId, first, second) = await SeedProjectAsync(factory, "Waiting for workers", 2);
+        var (otherProject, _, _) = await SeedProjectAsync(factory, "Elsewhere", 1);
+        var assignments = new FleetAssignmentStore(factory);
+        await assignments.UpsertAsync(new("pc:Birch", projectId, 1));
+        await assignments.UpsertAsync(new("pc:Elsewhere", otherProject, 1));
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        await using var app = await StartAsync(factory, clock: clock);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        var queueUrl = $"/api/projects/{projectId}/fleet-queue";
+        (await client.PostAsJsonAsync(queueUrl, new { taskIds = new[] { first, second } })).EnsureSuccessStatusCode();
+        (await client.PostAsJsonAsync("/api/fleet/heartbeat", new { machineName = "Elsewhere" })).EnsureSuccessStatusCode();
+
+        async Task<JsonElement> WorkerAsync()
+        {
+            var live = await client.GetFromJsonAsync<JsonElement>("/api/fleet/live");
+            return Assert.Single(live.GetProperty("machines").EnumerateArray(), m =>
+                string.Equals("pc:Birch", m.GetProperty("machineId").GetString(), StringComparison.OrdinalIgnoreCase));
+        }
+        async Task<string?> ReasonAsync() =>
+            (await client.GetFromJsonAsync<JsonElement>(queueUrl)).GetProperty("dispatchReason").GetString();
+
+        var waiting = await client.GetFromJsonAsync<JsonElement>(queueUrl);
+        Assert.Equal($"No online PC has a lane for project {projectId}.", waiting.GetProperty("dispatchReasonText").GetString());
+        Assert.Equal("offline", (await WorkerAsync()).GetProperty("workerStatus").GetString());
+        (await client.PostAsJsonAsync("/api/fleet/heartbeat", new { machineName = "birch" })).EnsureSuccessStatusCode();
+        Assert.Null(await ReasonAsync());
+        var runnable = await client.GetFromJsonAsync<JsonElement>(queueUrl);
+        Assert.Equal($"Card #{first} is waiting for a dev runner to request build work.", runnable.GetProperty("dispatchReasonText").GetString());
+        var online = await WorkerAsync();
+        Assert.Equal("online", online.GetProperty("workerStatus").GetString());
+        Assert.Equal(clock.GetUtcNow(), online.GetProperty("workerHeartbeatAt").GetDateTimeOffset());
+
+        clock.Advance(TimeSpan.FromSeconds(90));
+        Assert.Equal("offline", (await WorkerAsync()).GetProperty("workerStatus").GetString());
+        Assert.Equal(FleetQueueReasons.NoOnlineLane, await ReasonAsync());
+        (await client.PostAsJsonAsync("/api/fleet/heartbeat", new { machineName = "Birch", freeDiskGiB = 1 })).EnsureSuccessStatusCode();
+        Assert.Equal(FleetQueueReasons.DiskLow, await ReasonAsync());
+        (await client.PostAsJsonAsync("/api/fleet/heartbeat", new { machineName = "Birch", freeDiskGiB = 10 })).EnsureSuccessStatusCode();
+        Assert.Null(await ReasonAsync());
+        (await client.PostAsJsonAsync("/api/fleet/next", new { machineId = "pc:Birch", laneId = "Bi-codex-1", engine = "codex", projectId }))
+            .EnsureSuccessStatusCode();
+        Assert.Equal(FleetQueueReasons.LanesBusy, await ReasonAsync());
+    }
+
     [Fact]
     public async Task NextIsAtomicWhenTwoLanesRace()
     {
@@ -1175,7 +1224,8 @@ public sealed class FleetWorkQueueTests
         return task.Id;
     }
 
-    private static async Task<WebApplication> StartAsync(SqliteFileTestFactory factory, IGitHubReadClient? github = null)
+    private static async Task<WebApplication> StartAsync(SqliteFileTestFactory factory, IGitHubReadClient? github = null,
+        TimeProvider? clock = null)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
         builder.WebHost.UseUrls("http://127.0.0.1:0");
@@ -1183,10 +1233,11 @@ public sealed class FleetWorkQueueTests
         builder.Services.AddHttpClient();
         builder.Services.AddDbContextFactory<AppDbContext>(options => options.UseSqlite(factory.ConnectionString + ";Default Timeout=5"));
         builder.Services.AddSingleton(new ClaimTtlSetting(ClaimPolicy.DefaultTtl));
-        builder.Services.AddSingleton(TimeProvider.System);
+        builder.Services.AddSingleton(clock ?? TimeProvider.System);
         builder.Services.AddSingleton(new FleetWorkerOptions { AzureVmDiscoveryEnabled = false, LeaseSweeperEnabled = false });
         builder.Services.AddSingleton<FleetHeartbeatStore>();
         builder.Services.AddScoped<FleetAssignmentStore>();
+        builder.Services.AddScoped<FleetLiveService>();
         builder.Services.AddScoped<FleetLeaseStore>();
         builder.Services.AddScoped<FleetWorkQueueStore>();
         if (github is not null)

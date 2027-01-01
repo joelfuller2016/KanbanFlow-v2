@@ -1,6 +1,6 @@
 namespace KanbanFlow.Services;
 
-/// <summary>Machine-readable reasons <c>POST /api/fleet/next</c> returns HTTP 204.</summary>
+/// <summary>Dispatch reasons for the project queue summary and runner requests.</summary>
 public static class FleetQueueReasons
 {
     public const string MachineNotAssigned = "machine-not-assigned";
@@ -10,6 +10,16 @@ public static class FleetQueueReasons
     public const string RoleMismatch = "role-mismatch";
     public const string NoMatch = "no-match";
     public const string DiskLow = "disk-low";
+    public const string NoOnlineLane = "no-online-lane";
+    public const string LanesBusy = "lanes-busy";
+
+    internal static string WaitingForRunner(FleetWorkQueueItemView item)
+    {
+        var target = string.Join(" / ", new[] { item.TargetMachineId, item.TargetEngine, item.TargetLaneId }
+            .Where(value => !string.IsNullOrWhiteSpace(value)));
+        var runner = target.Length == 0 ? $"{item.Role} runner" : $"{item.Role} runner ({target})";
+        return $"Card #{item.TaskId} is waiting for a {runner} to request {item.Stage} work.";
+    }
 
     public static string ProjectText(
         int assignedMachineCount, int queuedCount, int dispatchedCount,

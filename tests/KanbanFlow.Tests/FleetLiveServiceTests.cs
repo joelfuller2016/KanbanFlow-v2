@@ -1,10 +1,54 @@
 using KanbanFlow.Models;
 using KanbanFlow.Services;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Time.Testing;
 
 namespace KanbanFlow.Tests;
 
 public sealed class FleetLiveServiceTests
 {
+    [Theory]
+    [InlineData(null, null, null, 90)]
+    [InlineData("10", "2", null, 20)]
+    [InlineData("10", "2", "45", 45)]
+    public void HeartbeatExpiresAtTheConfiguredMissedInterval(
+        string? interval, string? missed, string? legacy, int expectedSeconds)
+    {
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Fleet:HeartbeatIntervalSeconds"] = interval,
+            ["Fleet:MissedHeartbeatLimit"] = missed,
+            ["Fleet:HeartbeatOfflineSeconds"] = legacy
+        }).Build();
+        var options = FleetWorkerOptions.FromConfiguration(config, _ => null);
+        using var db = new SqliteTestFactory();
+        var clock = new FakeTimeProvider();
+        var store = new FleetHeartbeatStore(db, clock, options);
+        var beat = new FleetPcHeartbeat { MachineName = "Birch", ReceivedAt = clock.GetUtcNow().UtcDateTime };
+        clock.Advance(TimeSpan.FromSeconds(expectedSeconds) - TimeSpan.FromTicks(1));
+        Assert.True(store.IsFresh(beat, clock.GetUtcNow()));
+        clock.Advance(TimeSpan.FromTicks(1));
+        Assert.False(store.IsFresh(beat, clock.GetUtcNow()));
+    }
+
+    [Fact]
+    public async Task ReachableHostCanHaveAnOfflineWorker()
+    {
+        using var db = new SqliteTestFactory();
+        var clock = new FakeTimeProvider();
+        var store = new FleetAssignmentStore(db);
+        var heartbeats = new FleetHeartbeatStore(db, clock, new FleetWorkerOptions());
+        var live = new FleetLiveService(db, store, new FleetLeaseStore(db, clock, store), heartbeats, clock);
+        var lastHeartbeat = clock.GetUtcNow();
+        await heartbeats.RecordAsync(new("Birch", null, null, null, null, null, null, null, null, null, null, null), default);
+        clock.Advance(TimeSpan.FromSeconds(90));
+        var inventory = new FleetInventory(clock.GetUtcNow(), true, [new TeamMachine("birch", true)]);
+        var machine = Assert.Single((await live.GetAsync(inventory)).Machines);
+        Assert.Equal("online", machine.Status);
+        Assert.Equal("offline", machine.WorkerStatus);
+        Assert.Equal(lastHeartbeat, machine.WorkerHeartbeatAt);
+    }
+
     [Fact]
     public void ParseInventoryReadsPcReachabilityAndLanes()
     {

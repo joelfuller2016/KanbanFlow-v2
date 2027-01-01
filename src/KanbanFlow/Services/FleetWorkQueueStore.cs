@@ -46,8 +46,57 @@ public sealed class FleetWorkQueueStore(
         var project = await RequireProjectAsync(db, projectId, ct);
         var items = await LoadActiveAsync(db, projectId, ct);
         var review = await CountInReviewAsync(db, project, ct);
-        var assigned = (await assignments.ListAsync(projectId, ct: ct)).Count(a => a.Enabled);
-        return ToView(project, items, review.Count, review.Estimate, assigned);
+        var assigned = (await assignments.ListAsync(projectId, ct: ct)).Where(a => a.Enabled).ToArray();
+        var view = ToView(project, items, review.Count, review.Estimate, assigned.Length);
+        if (view.QueuedCount == 0 || assigned.Length == 0) return view;
+
+        // The cap only pauses Build. Review, QA and Deploy can still be waiting for a worker.
+        var waiting = items.Where(item => item.Status == FleetWorkQueueStatuses.Queued
+            && !(view.BuildCapped && IsBuildStage(item.Stage))).ToArray();
+        if (waiting.Length == 0) return view;
+
+        var reason = await WorkerWaitReasonAsync(db, projectId, assigned, waiting, ct);
+        if (reason is { } why)
+            return view with { DispatchReason = why.Code, DispatchReasonText = why.Text };
+        if (view.BuildCapped) return view;
+        return view with { DispatchReasonText = FleetQueueReasons.WaitingForRunner(waiting[0]) };
+    }
+
+    private async Task<(string Code, string Text)?> WorkerWaitReasonAsync(
+        AppDbContext db, int projectId, FleetAssignment[] assigned, FleetWorkQueueItemView[] waiting, CancellationToken ct)
+    {
+        var anyMachine = waiting.Any(item => item.TargetMachineId == null);
+        var targets = waiting.Select(item => item.TargetMachineId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var candidates = assigned.Where(a => a.MaxLanes > 0 && (anyMachine || targets.Contains(a.MachineId))).ToArray();
+        // VMs can claim cards, but their power state is not a PC worker heartbeat.
+        if (candidates.Any(a => a.MachineId.StartsWith("vm:", StringComparison.OrdinalIgnoreCase))) return null;
+
+        var now = clock.GetUtcNow();
+        var workers = await heartbeats.ListPresenceAsync(now, ct);
+        var online = candidates.Where(a => workers.GetValueOrDefault(a.MachineId)?.Online == true).ToArray();
+        if (online.Length == 0)
+            return (FleetQueueReasons.NoOnlineLane, anyMachine
+                ? $"No online PC has a lane for project {projectId}."
+                : $"No online PC with a lane for project {projectId} matches the queued cards' target machines.");
+
+        var ready = online.Where(a =>
+        {
+            var beat = workers[a.MachineId].Heartbeat;
+            return !beat.DiskLow && !FleetHandoffPipelineService.IsDiskLow(beat.FreeDiskGiB);
+        }).ToArray();
+        if (ready.Length == 0)
+            return (FleetQueueReasons.DiskLow, $"The online PCs assigned to the queued cards in project {projectId} are low on disk space.");
+
+        var readyIds = ready.Select(a => a.MachineId).ToArray();
+        var leases = await (from lease in db.FleetTaskLeases.AsNoTracking()
+                            join task in db.Tasks on lease.TaskId equals task.Id
+                            where lease.ExpiresAt > now.UtcDateTime && readyIds.Contains(EF.Functions.Collate(lease.MachineId, "NOCASE"))
+                            select new { lease.MachineId, task.Feature.ProjectId }).ToListAsync(ct);
+        var byMachine = leases.ToLookup(lease => lease.MachineId, StringComparer.OrdinalIgnoreCase);
+        if (ready.All(a => byMachine[a.MachineId].Count() >= FleetAssignmentStore.MaxLaneCap
+            || byMachine[a.MachineId].Count(lease => lease.ProjectId == projectId) >= a.MaxLanes))
+            return (FleetQueueReasons.LanesBusy, $"All available PC lanes for project {projectId} are busy.");
+        return null;
     }
 
     public async Task<IReadOnlyDictionary<int, FleetWorkQueueItemView>> ListActiveByTaskAsync(

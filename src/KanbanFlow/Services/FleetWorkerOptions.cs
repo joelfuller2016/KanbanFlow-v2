@@ -26,6 +26,11 @@ public sealed class FleetWorkerOptions
             config["Azure:SubscriptionId"],
             env("AZURE_SUBSCRIPTION_ID"),
             DefaultAzureSubscriptionId)!;
+        var interval = Math.Clamp(config.GetValue("Fleet:HeartbeatIntervalSeconds", 30), 1, 600);
+        var missed = Math.Clamp(config.GetValue("Fleet:MissedHeartbeatLimit", 3), 1, 60);
+        var offlineSeconds = config.GetValue<int?>("Fleet:HeartbeatOfflineSeconds") is int legacyTimeout
+            ? Math.Clamp(legacyTimeout, 30, 600)
+            : interval * missed;
 
         return new FleetWorkerOptions
         {
@@ -33,7 +38,7 @@ public sealed class FleetWorkerOptions
             AzureVmDiscoveryEnabled = config.GetValue("Azure:VmDiscoveryEnabled", true)
                 && !string.Equals(env("KANBANFLOW_AZURE_DISCOVERY"), "off", StringComparison.OrdinalIgnoreCase),
             AzurePollInterval = TimeSpan.FromSeconds(Math.Clamp(config.GetValue("Azure:PollSeconds", 60), 15, 600)),
-            HeartbeatOfflineAfter = TimeSpan.FromSeconds(Math.Clamp(config.GetValue("Fleet:HeartbeatOfflineSeconds", 90), 30, 600)),
+            HeartbeatOfflineAfter = TimeSpan.FromSeconds(offlineSeconds),
             LeaseTtl = TimeSpan.FromMinutes(Math.Clamp(config.GetValue("Fleet:LeaseTtlMinutes", 10), 1, 120)),
             LeaseSweeperEnabled = config.GetValue("Fleet:LeaseSweeperEnabled", true),
             GitHubCacheTtl = TimeSpan.FromSeconds(Math.Clamp(config.GetValue("GitHub:CacheSeconds", 60), 5, 600)),
