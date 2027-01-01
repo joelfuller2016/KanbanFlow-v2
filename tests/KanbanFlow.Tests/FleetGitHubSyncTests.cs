@@ -161,6 +161,57 @@ public sealed partial class FleetHandoffPipelineTests
         Assert.Equal(WorkStatus.Done, (await db.Tasks.AsNoTracking().SingleAsync()).Status);
     }
 
+    [Theory]
+    [InlineData(false, "review")]
+    [InlineData(true, "qa")]
+    public async Task ChangedHeadOrReplacementPrInvalidatesConsentAndRequeuesOnce(bool replacePr, string expectedStage)
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (projectId, taskId) = await SeedAsync(factory);
+        await SeedMachineAsync(factory, projectId);
+        var gitHub = new FleetGitHubClient { CheckResult = "success" };
+        await using var app = await StartAsync(factory, gitHubClient: gitHub);
+        using var client = Client(app);
+        await AdvanceToAsync(client, projectId, taskId, "review");
+        using var poller = ActivatorUtilities.CreateInstance<FleetGitHubSyncService>(app.Services);
+        await poller.PollAsync(default);
+        (await client.PostAsJsonAsync($"/api/fleet/cards/{taskId}/approve-deploy", new { actor = "owner", ownerApproved = true }))
+            .EnsureSuccessStatusCode();
+        await using var db = factory.CreateDbContext();
+        var row = await db.FleetCardPipelines.SingleAsync();
+        Assert.True(row.ReviewRecorded && row.QaPassed == true && row.DeployApproved);
+        db.FleetDeployments.Add(new FleetDeployment { TaskId = taskId, Environment = "PROD", BuildId = "42",
+            Sha = MergedSha, Url = "https://hub.example/builds/42", Status = "succeeded", ReceivedAt = DateTime.UtcNow });
+        await db.SaveChangesAsync();
+
+        if (replacePr)
+        {
+            // Same SHA and a current approval on a different PR. QA must start over.
+            var packet = Packet(taskId, "deploy");
+            (await client.PostAsJsonAsync($"/api/fleet/cards/{taskId}/handoff",
+                packet with { PrUrl = packet.PrUrl.Replace("/718", "/719") })).EnsureSuccessStatusCode();
+        }
+        else
+            gitHub.Head = new string('c', 40); // The review still references the previous head.
+        gitHub.CheckResult = null;
+        gitHub.Merged = true;
+        await poller.PollAsync(default);
+        var milestones = await db.TaskComments.CountAsync(c => c.Author == "github-sync");
+        await poller.PollAsync(default);
+        await db.Entry(row).ReloadAsync();
+        Assert.Equal(expectedStage, row.Stage);
+        Assert.Equal(expectedStage, (await db.FleetWorkQueueItems.SingleAsync(i => i.Status == "queued")).Stage);
+        Assert.Equal(replacePr, row.ReviewRecorded);
+        Assert.Null(row.QaPassed);
+        Assert.False(row.DeployApproved);
+        Assert.Null(row.DeployApprovedAt);
+        Assert.Null(row.DeployApprovedBy);
+        Assert.Equal(milestones, await db.TaskComments.CountAsync(c => c.Author == "github-sync"));
+        Assert.Equal(1, await db.TaskComments.CountAsync(c => c.Author == "github-sync" && c.Text.Contains("merged at")));
+        await Assert.ThrowsAsync<ValidationException>(() => new TaskService(factory).ChangeStatusAsync(taskId, WorkStatus.Done, "owner"));
+        Assert.NotEqual(WorkStatus.Done, (await db.Tasks.SingleAsync()).Status);
+    }
+
     [Fact]
     public async Task DismissalReopensReviewAndItsDispatchAfterTheGitHubChecksPassed()
     {
@@ -304,6 +355,7 @@ public sealed partial class FleetHandoffPipelineTests
 
     private sealed class FleetGitHubClient : IGitHubReadClient
     {
+        public string Head { get; set; } = HeadSha;
         public string? ReviewState { get; set; } = "APPROVED";
         public string? CheckResult { get; set; }
         public long? RequiredApp { get; init; } = 5;
@@ -327,8 +379,9 @@ public sealed partial class FleetHandoffPipelineTests
 
         private string Body(string url)
         {
-            if (url.EndsWith("/pulls/718", StringComparison.Ordinal))
-                return JsonSerializer.Serialize(new { number = 718, @base = new { @ref = "master" }, head = new { sha = HeadSha },
+            if (url.EndsWith("/pulls/718", StringComparison.Ordinal) || url.EndsWith("/pulls/719", StringComparison.Ordinal))
+                return JsonSerializer.Serialize(new { number = url.EndsWith("719", StringComparison.Ordinal) ? 719 : 718,
+                    @base = new { @ref = "master" }, head = new { sha = Head },
                     merged = Merged, merge_commit_sha = MergedSha, state = Closed ? "closed" : "open", draft = false });
             if (url.Contains("/reviews?"))
                 return ReviewState == null ? "[]" : JsonSerializer.Serialize(new[] { new { id = 85L, state = ReviewState, commit_id = HeadSha,
