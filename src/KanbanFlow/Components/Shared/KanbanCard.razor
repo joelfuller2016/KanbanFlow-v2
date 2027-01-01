@@ -1,21 +1,20 @@
+@inject IDbContextFactory<AppDbContext> JourneyDb
+@inject ILogger<KanbanCard> Logger
+
+@{
+    var journey = GetJourney();
+}
 <div class="card mb-2 board-card @(HasIncompleteBlockers ? "board-card-blocked" : null) @(IsSelected ? "board-card-selected" : null)"
      data-testid="board-card-@Task.Id"
      data-task-id="@Task.Id"
      data-feature-id="@Task.FeatureId"
      data-phase-color="@ResolvedPhaseColor"
-     @onclick="() => OnOpenTaskDetail.InvokeAsync(Task)"
+     @onpointerdown="() => pressedDescription = false"
+     @onclick="OpenCard"
      style="--kf-card-phase-color: @ResolvedPhaseColor; border-left: 4px solid var(--kf-card-phase-color); @(IsDone ? "opacity: 0.6;" : "")">
     <div class="card-body p-2">
         <div class="d-flex align-items-center justify-content-between gap-1 mb-1 board-card-top-row">
             <div class="d-flex align-items-center gap-1">
-                <input type="checkbox" class="form-check-input flex-shrink-0" style="margin-top: 0; cursor: pointer;"
-                       checked="@IsSelected"
-                       @onclick="OnSelectClick"
-                       @onclick:stopPropagation="true"
-                       @onclick:preventDefault="true"
-                       @onkeydown:stopPropagation="true"
-                       aria-label="Select @Task.Name for Fleet queue"
-                       data-testid="board-card-@Task.Id-select-checkbox" />
                 <input type="checkbox" class="form-check-input flex-shrink-0" style="margin-top: 0; cursor: pointer;"
                        checked="@IsDone"
                        @onchange="() => OnToggleTaskDone.InvokeAsync(Task)"
@@ -41,12 +40,12 @@
                 }
             </div>
             <div class="d-flex align-items-center gap-1 flex-shrink-0 ms-auto">
-                @if (!string.IsNullOrWhiteSpace(QueueBadge))
-                {
-                    <span class="badge rounded-pill board-card-queue-badge flex-shrink-0"
-                          title="@QueueBadgeTitle"
-                          data-testid="board-card-@Task.Id-queue-badge">@QueueBadge</span>
-                }
+                <button type="button" class="board-card-select"
+                        aria-pressed="@(IsSelected ? "true" : "false")"
+                        aria-label="Select @Task.Name for Fleet queue"
+                        data-testid="board-card-@Task.Id-select-checkbox"
+                        @onclick="OnSelectClick" @onclick:stopPropagation="true"
+                        @onkeydown:stopPropagation="true">@(IsSelected ? "Selected" : "Select")</button>
                 <button type="button" class="btn btn-sm btn-link p-0 text-muted board-card-menu-toggle"
                         data-testid="board-card-@Task.Id-menu"
                         aria-label="Open card actions for @Task.Name"
@@ -54,7 +53,7 @@
                         aria-haspopup="menu"
                         @onclick="ToggleMenu"
                         @onclick:stopPropagation="true">⋮</button>
-                @if (HasIncompleteBlockers)
+                @if (!journey.Visible && HasIncompleteBlockers)
                 {
                     <span class="badge rounded-pill board-card-blocked-badge flex-shrink-0"
                           title="Blocked by @IncompleteBlockers.Count unfinished task@(IncompleteBlockers.Count == 1 ? "" : "s")"
@@ -114,6 +113,7 @@
                  data-testid="board-card-@Task.Id-description"
                  @onclick="ToggleDescription"
                  @onclick:stopPropagation="true"
+                 @onpointerdown="() => pressedDescription = true"
                  @onpointerdown:stopPropagation="true"
                  @onfocus="OnDescriptionFocus"
                  @onblur="OnDescriptionBlur"
@@ -164,7 +164,7 @@
                       title="Unassigned"
                       data-testid="board-card-@Task.Id-unassigned">Unassigned</span>
             }
-            @if (!string.IsNullOrWhiteSpace(Task.ClaimedBy))
+            @if (!journey.Visible && !string.IsNullOrWhiteSpace(Task.ClaimedBy))
             {
                 <span class="badge rounded-pill board-card-claimed @(IsClaimStale ? "board-card-claimed-stale" : "board-card-claimed-active") text-truncate"
                       title="@(IsClaimStale ? $"Stale claim by {Task.ClaimedBy}. Check the last run before reassigning." : $"Board claim by {Task.ClaimedBy}. Check GSD for execution.")"
@@ -183,39 +183,30 @@
             }
         </div>
         <TeamTicket Item="Task" Compact="true" ClaimTtl="ClaimTtl" Readiness="Readiness" />
+        @if (journey.Visible)
+        {
+            <div class="board-card-rail" role="img" aria-label="@journey.Label"
+                 data-testid="board-card-@Task.Id-journey">
+                @foreach (var segment in journey.Segments)
+                {
+                    <span class="@segment.State" title="@segment.Title"></span>
+                }
+            </div>
+        }
         <div class="board-card-fleet-row">
-            @if (FleetStatus is { } status)
-            {
-                <button type="button"
-                        class="board-card-fleet-chip board-card-fleet-@status.Kind"
-                        title="@status.Label"
-                        data-testid="board-card-@Task.Id-fleet-status"
-                        @onclick="OpenFleetStatus"
-                        @onclick:stopPropagation="true">@status.Label</button>
-            }
-            else
-            {
-                <span class="board-card-fleet-chip-spacer" aria-hidden="true"></span>
-            }
+            <button type="button"
+                    class="board-card-fleet-chip is-@journey.Status"
+                    title="@($"{journey.Text} · {QueueBadgeTitle ?? QueueBadge ?? journey.Label}")"
+                    data-testid="board-card-@Task.Id-fleet-status"
+                    @onclick="OpenFleetStatus"
+                    @onclick:stopPropagation="true">@journey.Text</button>
             <button type="button"
                     class="board-card-queue-btn @(IsQueued ? "is-queued" : null)"
-                    title="@(IsQueued ? $"Queued #{FleetStatus!.QueuePosition}" : "Queue for Fleet")"
-                    aria-label="@(IsQueued ? $"Queued #{FleetStatus!.QueuePosition}" : "Queue for Fleet")"
+                    title="@(IsQueued ? $"Queued #{FleetStatus?.QueuePosition} - open menu to remove from queue" : "Send to fleet")"
+                    aria-label="@(IsQueued ? "Queued - open menu to remove from queue" : "Send to fleet")"
                     data-testid="board-card-@Task.Id-queue-fleet-btn"
                     @onclick="OnQueueButtonClick"
-                    @onclick:stopPropagation="true">
-                @if (IsQueued)
-                {
-                    <span>Queued #@FleetStatus!.QueuePosition</span>
-                }
-                else
-                {
-                    <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
-                        <path d="M2 2.5A1.5 1.5 0 0 1 3.5 1h9A1.5 1.5 0 0 1 14 2.5v11a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 13.5v-11zM3.5 2a.5.5 0 0 0-.5.5V6h10V2.5a.5.5 0 0 0-.5-.5h-9zM13 7H3v6.5a.5.5 0 0 0 .5.5h9a.5.5 0 0 0 .5-.5V7z"/>
-                        <path d="M5.5 9.5a.5.5 0 0 1 .5-.5h4a.5.5 0 0 1 0 1H6a.5.5 0 0 1-.5-.5zm0 2a.5.5 0 0 1 .5-.5h4a.5.5 0 0 1 0 1H6a.5.5 0 0 1-.5-.5z"/>
-                    </svg>
-                }
-            </button>
+                    @onclick:stopPropagation="true">@(IsQueued ? "Queued ▾" : "Send to fleet")</button>
         </div>
     </div>
 </div>
@@ -244,9 +235,52 @@
     [Parameter] public EventCallback<TaskItem> OnQueuedButton { get; set; }
     [Parameter] public bool MenuOpen { get; set; }
     [Parameter] public EventCallback<TaskItem> OnMenuToggle { get; set; }
-    private bool IsQueued => FleetStatus is { Kind: "queued" };
+    private FleetJourneyEvidence? evidence;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        evidence = null;
+        if (FleetStatus is null || Task.Feature?.Project is not { } project) return;
+        var card = Task;
+        try
+        {
+            var snapshot = await FleetJourneyEvidence.ForProjectAsync(project, JourneyDb);
+            if (Task == card && FleetStatus is not null)
+                evidence = snapshot.GetValueOrDefault(card.Id);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Could not load Fleet journey details for project {ProjectId}", project.Id);
+        }
+    }
+
+    private FleetCardJourney GetJourney()
+    {
+        var linkedPr = Task.ExternalLinks.Any(link => link.State == ExternalLinkState.Active
+            && link.Url?.Contains("/pull/", StringComparison.OrdinalIgnoreCase) == true);
+        var expiry = evidence?.LeaseExpiry ?? Task.LeaseExpiresAt;
+        return FleetCardJourney.Map(new(Task.Status, FleetStatus?.Kind,
+            HasQueueHistory: FleetStatus?.QueuePosition != null || FleetStatus?.LaneId != null || QueueBadge != null,
+            Claimed: !string.IsNullOrWhiteSpace(Task.ClaimedBy) && !IsClaimStale,
+            HasPr: linkedPr || evidence?.HasPr == true, Blocked: HasIncompleteBlockers,
+            LeaseLost: FleetStatus is { Kind: not "queued" } && expiry <= DateTime.UtcNow,
+            ReviewVerdict: evidence?.ReviewVerdict, QaPassed: FleetStatus?.Kind is "qa" or "deploy" or "done" ? evidence?.QaPassed : null,
+            DeployApproved: FleetStatus?.Kind is "deploy" or "done" && evidence?.DeployApproved == true,
+            Reviewing: FleetStatus is { Kind: "review", LaneId: not null }));
+    }
+
+    private bool IsQueued => FleetStatus is { Kind: "queued" }
+        || QueueBadge?.StartsWith("Queued #", StringComparison.Ordinal) == true;
     private string ResolvedPhaseColor => string.IsNullOrWhiteSpace(PhaseColor) ? TaskVisuals.DefaultPhaseColor : PhaseColor;
     private bool IsDone => Task.Status == WorkStatus.Done;
+
+    // A drag that starts on the preview and ends outside it sends the click to
+    // their common ancestor. Keep that click from opening the detail panel.
+    private bool pressedDescription;
+    private Task OpenCard(MouseEventArgs args) =>
+        pressedDescription && args.Detail > 0
+            ? System.Threading.Tasks.Task.CompletedTask
+            : OnOpenTaskDetail.InvokeAsync(Task);
 
     private async Task OnSelectClick(MouseEventArgs args) =>
         await OnSelectToggle.InvokeAsync((Task, args.ShiftKey));

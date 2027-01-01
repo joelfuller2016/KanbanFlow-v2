@@ -235,13 +235,29 @@ h1:focus {
     display: block;
     min-width: 10.5rem;
 }
-.board-card-queue-badge {
-    background: #e7f1ff;
-    color: #084298;
-    border: 1px solid #b6d4fe;
+.board-card-rail {
+    display: flex;
+    gap: 3px;
+    margin-top: 0.45rem;
+    position: relative;
+    z-index: 8;
 }
-.board-card { position: relative; overflow: visible; }
-.board-card .card-body { padding-bottom: 2rem; }
+.board-card-rail span { flex: 1; height: 5px; border-radius: 3px; background: #e3e8ec; }
+.board-card-rail .done { background: #0d9488; }
+.board-card-rail .current { background: #2878cd; }
+.board-card-rail .your-turn { background: #f59e0b; }
+.board-card-rail .stuck { background: #dc4335; }
+.board-card-select {
+    border: 0;
+    background: transparent;
+    border-radius: 0.4rem;
+    padding: 0 0.25rem;
+    font-size: 0.7rem;
+    color: #475569;
+}
+.board-card-select[aria-pressed="true"] { background: #174a86; color: white; }
+.board-card-select:focus-visible,
+.board-card-fleet-row button:focus-visible { outline: 2px solid #174a86; outline-offset: 2px; }
 .board-card-fleet-row {
     display: flex;
     align-items: center;
@@ -259,44 +275,32 @@ h1:focus {
     padding: 0.1rem 0.45rem;
     font-size: 0.72rem;
     line-height: 1.2;
-    max-width: calc(100% - 5.5rem);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    font-weight: 600;
+    min-width: 0;
+    overflow-wrap: anywhere;
     cursor: pointer;
 }
-.board-card-fleet-queued { background: color-mix(in srgb, var(--kf-fleet-queued) 16%, white); color: var(--kf-fleet-queued); border-color: var(--kf-fleet-queued); }
-.board-card-fleet-dispatched { background: color-mix(in srgb, var(--kf-fleet-dispatched) 16%, white); color: var(--kf-fleet-dispatched); border-color: var(--kf-fleet-dispatched); }
-.board-card-fleet-building { background: color-mix(in srgb, var(--kf-fleet-building) 16%, white); color: #7a3e00; border-color: var(--kf-fleet-building); }
-.board-card-fleet-review { background: color-mix(in srgb, var(--kf-fleet-review) 18%, white); color: #055160; border-color: var(--kf-fleet-review); }
-.board-card-fleet-qa { background: color-mix(in srgb, var(--kf-fleet-qa) 16%, white); color: var(--kf-fleet-qa); border-color: var(--kf-fleet-qa); }
-.board-card-fleet-deploy { background: color-mix(in srgb, var(--kf-fleet-deploy) 22%, white); color: #664d03; border-color: var(--kf-fleet-deploy); }
-.board-card-fleet-done { background: color-mix(in srgb, var(--kf-fleet-done) 16%, white); color: var(--kf-fleet-done); border-color: var(--kf-fleet-done); }
+.board-card-fleet-chip.is-fleet { background: #e9f3ff; color: #174a86; border-color: #c5dcf5; }
+.board-card-fleet-chip.is-you { background: #fff4d6; color: #7a4a00; border-color: #f5d48b; }
+.board-card-fleet-chip.is-stuck { background: #fff0ee; color: #9b2c20; border-color: #f3b8b1; }
+.board-card-fleet-chip.is-done { background: #eaf9ef; color: #166534; border-color: #b7e4c7; }
+.board-card-fleet-chip.is-idle { background: #f1f3f5; color: #52606d; border-color: #dde2e6; }
 .board-card-queue-btn {
     margin-left: auto;
-    min-width: 1.7rem;
     min-height: 1.7rem;
-    border: 1px solid #6c757d;
-    border-radius: 0.4rem;
-    background: #fff;
-    color: #343a40;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    padding: 0.15rem 0.35rem;
-    cursor: pointer;
+    font-size: 0.72rem;
+    font-weight: 650;
+    border: 1px solid #a7c4e4;
+    border-radius: 0.5rem;
+    background: white;
+    color: #174a86;
+    padding: 0.15rem 0.45rem;
     flex-shrink: 0;
 }
-.board-card-queue-btn.is-queued {
-    font-size: 0.7rem;
-    font-weight: 650;
-    background: #e7f1ff;
-    border-color: #b6d4fe;
-    color: #084298;
-}
+.board-card-queue-btn:hover,
+.board-card-queue-btn.is-queued { background: #e7f1ff; }
 @media (max-width: 576px) {
-    .board-card-queue-btn { min-width: 2rem; min-height: 2rem; }
-    .board-card-fleet-chip { max-width: calc(100% - 6.2rem); }
+    .board-card-queue-btn { min-height: 2rem; }
 }
 .board-fleet-queue-bar {
     position: sticky;
