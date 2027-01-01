@@ -29,6 +29,17 @@ public sealed class FleetMapTests
     }
 
     [Fact]
+    public void LaneOnlyLinkRequiresOneMatchingMachine()
+    {
+        var model = Build(Pc);
+        Assert.Equal(Pc.MachineId, model.UniqueMachineForLane("CX"));
+        Assert.Null(model.UniqueMachineForLane("unknown"));
+        var room = Assert.Single(model.Rooms);
+        var shared = model with { Rooms = [room, room with { Machine = Pc with { MachineId = "pc:Other" } }] };
+        Assert.Null(shared.UniqueMachineForLane("cx"));
+    }
+
+    [Fact]
     public void LeaseJoinsInventoryByLaneAndUsesDispatchedStage()
     {
         var model = Build(Pc, Item with { TaskId = 7, Stage = "qa", Status = "dispatched" });

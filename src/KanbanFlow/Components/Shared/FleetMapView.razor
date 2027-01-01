@@ -8,6 +8,10 @@
 @inject TimeProvider Clock
 @inject ILogger<FleetMapView> Logger
 
+@if (laneUnavailable)
+{
+    <p role="status">Lane unavailable. Choose a project Fleet map below.</p>
+}
 @if (error != null)
 {
     <div role="alert" class="alert alert-warning">@error</div>
@@ -44,6 +48,7 @@ else
     private FleetMapModel? model;
     private TeamSnapshot? previous;
     private string? error;
+    private bool laneUnavailable;
     private bool saving;
     private (string Machine, string Lane)? selected;
     private FleetLaneDrawerModel? drawer;
@@ -69,6 +74,7 @@ else
     private async Task OpenAsync((string Machine, string Lane) key)
     {
         if (module == null) return;
+        laneUnavailable = false;
         await module.InvokeVoidAsync("show", key.Machine, key.Lane, Project?.Id, selected != null);
         selected = key;
         await RefreshDrawerAsync();
@@ -98,6 +104,17 @@ else
     private async Task RefreshDrawerAsync()
     {
         if (model == null || selected is not { } key) return;
+        if (key.Machine.Length == 0)
+        {
+            if (model.UniqueMachineForLane(key.Lane) is not { } machine)
+            {
+                selected = null;
+                laneUnavailable = true;
+                await CloseAsync();
+                return;
+            }
+            key.Machine = machine;
+        }
         var request = ++selectionVersion;
         var room = model.Rooms.FirstOrDefault(r => r.Machine.MachineId.Equals(key.Machine, StringComparison.OrdinalIgnoreCase));
         var lane = room?.Lanes.FirstOrDefault(l => l.Name.Equals(key.Lane, StringComparison.OrdinalIgnoreCase));

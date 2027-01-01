@@ -29,6 +29,12 @@ public sealed record FleetMapModel(IReadOnlyList<FleetMapRoom> Rooms,
 {
     public DateTime AsOf { get; init; }
 
+    public string? UniqueMachineForLane(string lane)
+    {
+        var matches = Rooms.Where(r => r.Lanes.Any(l => Same(l.Name, lane))).Take(2).ToArray();
+        return matches.Length == 1 ? matches[0].Machine.MachineId : null;
+    }
+
     public static bool IsAssigned(FleetLiveMachine machine, int projectId) =>
         machine.Assignments.Any(a => a.ProjectId == projectId && a.Enabled && a.MaxLanes > 0);
 
@@ -83,9 +89,7 @@ public sealed record FleetMapModel(IReadOnlyList<FleetMapRoom> Rooms,
             {
                 leases.TryGetValue(lane.Name, out var lease);
                 var worker = lane.Source == "worker" ? lane : null;
-                if (worker != null && lease != null &&
-                    (worker.State == "idle" || worker.CardId != null && worker.CardId != lease.TaskId ||
-                     worker.LeaseId != null && worker.LeaseId != lease.Id)) lease = null;
+                if (lease != null && !FleetPhaseEventStore.MatchesClaim(worker, lease.TaskId, lease.Id)) lease = null;
                 var taskId = worker?.CardId ?? lease?.TaskId ?? (Same(lane.Name, heartbeatLane) ? source?.CurrentCardId : null);
                 var card = taskId is int key ? ResolveCard(key, lease?.ProjectId) : null;
                 var busy = card != null || lane.State is "working" or "finishing" or "stalled" or "error";

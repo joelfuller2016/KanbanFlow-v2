@@ -49,6 +49,62 @@ public sealed class FleetPhaseTests : IDisposable
 
     public void Dispose() => factory.Dispose();
 
+    private async Task<FleetPhaseEventStore> WithWorkerAsync(string state, int? cardId = null,
+        int? leaseId = null, string? error = null)
+    {
+        var beats = new FleetHeartbeatStore(factory, clock, new());
+        await beats.RecordAsync(new("Desk", null, null, null, null, null, null, null, null, null, null, null,
+            Lanes: JsonSerializer.SerializeToElement(new[] { new { laneId = Bot, state, cardId, leaseId, error } })), default);
+        return new(factory, clock, beats);
+    }
+
+    [Fact]
+    public async Task UnleasedWorkerCardKeepsItsOwnProjectAndLastCardLink()
+    {
+        var last = await store.GetLaneAsync(Pc, Bot);
+        await new FleetLeaseStore(factory, clock, new(factory)).ReleaseAsync(taskId, new(Pc, Bot));
+        await using var db = factory.CreateDbContext();
+        var current = new TaskItem { Name = "New card", Feature = new Feature
+            { Name = "Feature", Project = new Project { Name = "Other" } } };
+        db.Tasks.Add(current);
+        await db.SaveChangesAsync();
+        var phases = await WithWorkerAsync("working", current.Id);
+        var status = await phases.GetLaneAsync(Pc, Bot);
+        Assert.Equal(current.Feature.ProjectId, status.ProjectId);
+        Assert.Equal(current.Name, status.Title);
+        Assert.Equal(taskId, status.LastTaskId);
+        Assert.Equal(last.ProjectId, status.LastProjectId);
+    }
+
+    [Theory]
+    [InlineData("idle", null, null)]
+    [InlineData("working", 987, null)]
+    [InlineData("working", null, 987)]
+    public async Task ConflictingWorkerDoesNotInheritClaimHistory(string state, int? cardId, int? leaseId)
+    {
+        await store.RecordAsync(taskId, new(Pc, Bot, "stalled", "Previous run"));
+        var phases = await WithWorkerAsync(state, cardId, leaseId);
+        var status = await phases.GetLaneAsync(Pc, Bot);
+        Assert.Equal(cardId, status.CurrentTaskId);
+        Assert.Equal(leaseId, status.LeaseId);
+        Assert.Null(status.AcquiredAt);
+        Assert.Null(status.Phase);
+        Assert.Empty(status.Events);
+        Assert.Empty(await phases.GetStalledLanesAsync());
+    }
+
+    [Theory]
+    [InlineData("error", "Build failed", "Build failed")]
+    [InlineData("error", null, "Worker error")]
+    [InlineData("stalled", "Waiting", "Waiting")]
+    [InlineData("stalled", null, "Worker stalled")]
+    public async Task ActiveWorkerDiagnosticsAppearInStalledLanes(string state, string? error, string expected)
+    {
+        var phases = await WithWorkerAsync(state, taskId, error: error);
+        var status = Assert.Single(await phases.GetStalledLanesAsync());
+        Assert.Equal(expected, state == "stalled" ? status.StalledReason : status.Error);
+    }
+
     [Fact]
     public async Task OnlyNewestClaimPerLaneCanReportAStallEvenIfOlderClaimHeartbeatsLast()
     {

@@ -70,7 +70,7 @@
             @if (Status?.LastTaskId is int last)
             {
                 <div><div class="lbl">Last card</div>
-                    <a class="cur" href="/project/@(Status.ProjectId)?task=@last">#@last · @Status.LastTitle</a>
+                    <a class="cur" href="/project/@(Status.LastProjectId)?task=@last">#@last · @Status.LastTitle</a>
                 </div>
             }
         }
