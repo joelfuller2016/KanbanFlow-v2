@@ -49,6 +49,32 @@ public sealed class FleetPhaseTests : IDisposable
     public void Dispose() => factory.Dispose();
 
     [Fact]
+    public async Task OnlyNewestClaimPerLaneCanReportAStallEvenIfOlderClaimHeartbeatsLast()
+    {
+        await using var db = factory.CreateDbContext();
+        var old = await db.Tasks.SingleAsync();
+        old.WorkerBlocked = true;
+        var current = new TaskItem { Name = "Current", FeatureId = old.FeatureId };
+        db.Tasks.Add(current);
+        await db.SaveChangesAsync();
+        db.FleetTaskLeases.Add(new()
+        {
+            TaskId = current.Id, MachineId = "pc:desk", LaneId = "CODEX-3", Provider = "Codex",
+            AcquiredAt = clock.Now.AddMinutes(-3).UtcDateTime, HeartbeatAt = clock.Now.AddMinutes(-1).UtcDateTime,
+            ExpiresAt = clock.Now.AddHours(1).UtcDateTime
+        });
+        await db.SaveChangesAsync();
+
+        Assert.Equal(current.Id, (await store.GetLaneAsync(Pc, Bot)).CurrentTaskId);
+        Assert.Empty(await store.GetStalledLanesAsync());
+
+        await store.RecordAsync(current.Id, new(Pc, Bot, "stalled", "Needs input"));
+        var stalled = Assert.Single(await store.GetStalledLanesAsync());
+        Assert.Equal(current.Id, stalled.CurrentTaskId);
+        Assert.Equal("Needs input", stalled.StalledReason);
+    }
+
+    [Fact]
     public async Task InvalidReportsDoNotChangeHistory()
     {
         foreach (var write in new FleetPhaseWrite[]

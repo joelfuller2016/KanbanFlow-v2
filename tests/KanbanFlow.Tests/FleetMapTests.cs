@@ -70,7 +70,7 @@ public sealed class FleetMapTests
     [Fact]
     public void DuplicateReportsUseLatestLeaseAndQuietLeaseShowsWhy()
     {
-        var older = Lease with { TaskId = 11, HeartbeatAt = Now.UtcDateTime.AddMinutes(-7) };
+        var older = Lease with { TaskId = 11, AcquiredAt = Lease.AcquiredAt.AddMinutes(-1), HeartbeatAt = Now.UtcDateTime };
         var model = Build(Pc with { Lanes = [], ActiveLeases = [older, Lease with { HeartbeatAt = Now.UtcDateTime.AddMinutes(-6) }] });
         var lane = Assert.Single(model.Rooms[0].Lanes);
         Assert.Equal(7, lane.Card!.Id);

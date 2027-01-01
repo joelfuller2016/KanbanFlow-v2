@@ -109,8 +109,8 @@ public sealed class FleetPhaseEventStore(IDbContextFactory<AppDbContext> factory
         if (machine != null && lane != null)
             leases = leases.Where(l => EF.Functions.Collate(l.MachineId, "NOCASE") == machine
                 && EF.Functions.Collate(l.LaneId, "NOCASE") == lane);
-        var cards = await (from l in leases join t in db.Tasks on l.TaskId equals t.Id
-                           orderby l.HeartbeatAt descending, l.Id descending
+        var active = await (from l in leases join t in db.Tasks on l.TaskId equals t.Id
+                           orderby l.AcquiredAt descending, l.Id descending
                            select new
                            {
                                Lease = l, t.Name, t.Feature.ProjectId, t.WorkerBlocked,
@@ -118,7 +118,11 @@ public sealed class FleetPhaseEventStore(IDbContextFactory<AppDbContext> factory
                                Pr = db.FleetTaskHandoffs.Where(h => h.TaskId == t.Id && h.Packet && h.PrUrl != null)
                                    .OrderByDescending(h => h.CreatedAt).Select(h => h.PrUrl).FirstOrDefault()
                            }).ToListAsync(ct);
-        if (cards.Count == 0) return [];
+        if (active.Count == 0) return [];
+        // A superseded claim can still heartbeat or report a blocker until it expires.
+        var cards = active.GroupBy(c => c.Lease.MachineId, StringComparer.OrdinalIgnoreCase)
+            .SelectMany(machineClaims => machineClaims.DistinctBy(c => c.Lease.LaneId, StringComparer.OrdinalIgnoreCase))
+            .ToArray();
         var ids = cards.Select(c => c.Lease.Id).ToArray();
         var events = (await db.FleetPhaseEvents.AsNoTracking().Where(e => ids.Contains(e.LeaseId))
             .OrderBy(e => e.OccurredAt).ThenBy(e => e.Id).ToListAsync(ct)).ToLookup(e => e.LeaseId);

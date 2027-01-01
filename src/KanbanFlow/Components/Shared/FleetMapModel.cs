@@ -48,7 +48,7 @@ public sealed record FleetMapModel(IReadOnlyList<FleetMapRoom> Rooms,
             var source = feed.Machines.FirstOrDefault(m => Same(m.Key, machine.MachineId));
             var warning = source?.RateLimited == true ? "Provider rate limited"
                 : source?.DiskLow == true ? "Low disk space" : null;
-            var leases = machine.ActiveLeases.OrderByDescending(l => l.HeartbeatAt)
+            var leases = machine.ActiveLeases.OrderByDescending(l => l.AcquiredAt).ThenByDescending(l => l.Id)
                 .DistinctBy(l => l.LaneId, StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(l => l.LaneId, StringComparer.OrdinalIgnoreCase);
             var lanes = machine.Lanes.ToDictionary(l => l.Name, StringComparer.OrdinalIgnoreCase);
