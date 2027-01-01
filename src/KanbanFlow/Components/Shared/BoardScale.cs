@@ -72,6 +72,7 @@ public sealed record BoardFilters(BoardFleetState Fleet = BoardFleetState.All, s
 
 public static class BoardScale
 {
+    public const string PreviewKey = "kanbanflow.boardPreview.v1";
     public const string DensityKey = "kanbanflow.boardDensity.v1";
 
     public static void Toggle(HashSet<int> selected, int id, int? anchor, List<int>? visibleRange)

@@ -10,7 +10,7 @@ namespace KanbanFlow.Components.Pages;
 public partial class ProjectView
 {
     private bool compactBoard, densityTouched, selectMode, bulkBusy;
-    private bool doneCollapsed = true;
+    private bool boardPreview, previewTouched, doneCollapsed;
     private BoardFilters extraFilters = new();
     private Dictionary<int, string[]> labelsByTask = [];
     private string[] boardLabels = [];
@@ -18,10 +18,16 @@ public partial class ProjectView
     private readonly Queue<int> missingBriefs = new();
     private bool FiltersActive => filter.IsActive || extraFilters.Active;
 
-    private async Task LoadDensityAsync()
+    private async Task LoadBoardPreferencesAsync()
     {
         try
         {
+            var preview = await JS.InvokeAsync<string?>("localStorage.getItem", _cts.Token, BoardScale.PreviewKey);
+            if (!previewTouched && preview == "true")
+            {
+                ApplyBoardPreview(true);
+                StateHasChanged();
+            }
             var saved = await JS.InvokeAsync<string?>("localStorage.getItem", _cts.Token, BoardScale.DensityKey);
             if (!densityTouched && saved == "compact")
             {
@@ -33,14 +39,37 @@ public partial class ProjectView
         catch (OperationCanceledException) { }
     }
 
-    private async Task SetDensityAsync(bool compact)
+    private void ApplyBoardPreview(bool enabled)
+    {
+        boardPreview = doneCollapsed = enabled;
+        selectMode = false;
+        ClearCardSelection();
+        extraFilters = enabled ? BoardFilters.FromUri(Nav.Uri) : new();
+        if (extraFilters.Active) headerMenuOpen = true;
+        ApplyFilter();
+        outlineSortablesRefreshPending = true;
+    }
+
+    private async Task SetBoardPreviewAsync(bool enabled)
+    {
+        previewTouched = true;
+        ApplyBoardPreview(enabled);
+        if (!enabled) _ = SyncFilterToUrlAsync();
+        await SaveBoardPreferenceAsync(BoardScale.PreviewKey, enabled ? "true" : "false");
+    }
+
+    private Task SetDensityAsync(bool compact)
     {
         densityTouched = true;
         compactBoard = compact;
+        return SaveBoardPreferenceAsync(BoardScale.DensityKey, compact ? "compact" : "comfortable");
+    }
+
+    private async Task SaveBoardPreferenceAsync(string key, string value)
+    {
         try
         {
-            await JS.InvokeVoidAsync("localStorage.setItem", _cts.Token, BoardScale.DensityKey,
-                compact ? "compact" : "comfortable");
+            await JS.InvokeVoidAsync("localStorage.setItem", _cts.Token, key, value);
         }
         catch (JSException) { } // Storage blocked. Keep the in-session choice.
         catch (OperationCanceledException) { }
@@ -109,13 +138,15 @@ public partial class ProjectView
         bulkErrors.Clear();
         queueActionError = null;
         missingBriefs.Clear();
+        briefPromptTaskIds = null;
         briefPromptTaskId = null;
         briefGoal = briefFiles = briefTest = briefDoneWhen = "";
     }
 
     private async Task ToggleCardSelection((TaskItem Task, bool ShiftKey) args)
     {
-        var order = args.ShiftKey && lastSelectedCardId.HasValue ? await GetColumnOrderAsync() : null;
+        if (!boardPreview) queueActionError = null;
+        var order = args.ShiftKey && lastSelectedCardId.HasValue ? (boardPreview ? await GetColumnOrderAsync() : Array.Empty<string>()) : null;
         if (!filteredTasks.Any(t => t.Id == args.Task.Id) || (args.Task.Status == WorkStatus.Done && doneCollapsed)) return;
         BoardScale.Toggle(selectedCardIds, args.Task.Id, lastSelectedCardId, order is null ? null : VisibleBoardCardIds(order));
         lastSelectedCardId = args.Task.Id;
@@ -169,9 +200,52 @@ public partial class ProjectView
     private Task QueueOneCardForFleetAsync(TaskItem task) => QueueCardsForFleetAsync([task.Id]);
     private Task QueueSelectedForFleetAsync() => QueueCardsForFleetAsync(selectedCardIds);
 
+    private IReadOnlyList<int>? briefPromptTaskIds;
+
+    private async Task QueueClassicAsync(IReadOnlyList<int> taskIds)
+    {
+        if (bulkBusy || project is null || taskIds.Count == 0) return;
+        bulkBusy = true;
+        try
+        {
+            foreach (var taskId in taskIds)
+            {
+                var bundle = await FleetPipeline.GetBriefBundleAsync(taskId);
+                if (bundle.Brief is null)
+                {
+                    briefPromptTaskId = taskId;
+                    briefPromptTaskIds = taskIds;
+                    queueActionError = $"Card {taskId} needs a brief before it can be queued for build.";
+                    return;
+                }
+            }
+            await FleetQueue.AddAsync(project.Id, new(
+                taskIds, null, "owner",
+                new(string.IsNullOrWhiteSpace(queueTargetMachine) ? null : queueTargetMachine,
+                    string.IsNullOrWhiteSpace(queueTargetEngine) ? null : queueTargetEngine,
+                    string.IsNullOrWhiteSpace(queueTargetLane) ? null : queueTargetLane),
+                null, null, null));
+            ClearCardSelection();
+            briefPromptTaskId = null;
+            await LoadFleetQueueAsync();
+            ApplyFilter();
+        }
+        catch (Exception ex)
+        {
+            queueActionError = ex.Message;
+            if (ex.Message.Contains("brief", StringComparison.OrdinalIgnoreCase) && taskIds.Count > 0)
+            {
+                briefPromptTaskId = taskIds[0];
+                briefPromptTaskIds = taskIds;
+            }
+        }
+        finally { bulkBusy = false; }
+    }
+
     private Task QueueCardsForFleetAsync(IEnumerable<int> ids, bool resume = false)
     {
         var projectId = Id;
+        if (!boardPreview) return QueueClassicAsync(ids.ToArray());
         var target = new FleetWorkQueueTarget(NullIfBlank(queueTargetMachine), NullIfBlank(queueTargetEngine), NullIfBlank(queueTargetLane));
         return RunCardsAsync(ids, async id =>
         {
@@ -233,6 +307,6 @@ public partial class ProjectView
             return;
         }
         finally { bulkBusy = false; }
-        await QueueCardsForFleetAsync([id], resume: true);
+        await QueueCardsForFleetAsync(briefPromptTaskIds ?? [id], resume: true);
     }
 }

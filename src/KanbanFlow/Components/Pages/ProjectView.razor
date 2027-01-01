@@ -398,7 +398,7 @@ else
                             }
                         </summary>
                         <BoardFilterBar CompactVertical="true"
-                                        Filter="filter" Extra="extraFilters" ExtraChanged="SetExtraFilters"
+                                        Filter="filter" Preview="boardPreview" Extra="extraFilters" ExtraChanged="SetExtraFilters"
                                         Labels="boardLabels"
                                         Features="featureFilterOptions"
                                         Assignees="assigneeFilterOptions"
@@ -872,10 +872,10 @@ else
                against persisted order" (KanbanBoard.razor:13) — and OnCardMoved below is that host
                resolution: its third argument is the next RENDERED card's identity, so a drag under an
                active filter still lands where the user aimed it in the PERSISTED column. *@
-            <KanbanBoard @key="boardMembership" TItem="TaskItem" TStatus="WorkStatus"
+            <KanbanBoard @key="(boardMembership, boardPreview)" TItem="TaskItem" TStatus="WorkStatus"
                          Items="filteredTasks"
-                         BoardClass="@(compactBoard ? "task-board board-compact" : "task-board")"
-                         IsTerminal="status => status == WorkStatus.Done"
+                         BoardClass="@(!boardPreview ? null : compactBoard ? "task-board board-compact" : "task-board")"
+                         IsTerminal="status => boardPreview && status == WorkStatus.Done"
                          InitiallyCollapsed="status => status == WorkStatus.Done && doneCollapsed"
                          OnCollapse="OnColumnCollapse"
                          StatusOf="t => t.Status"
@@ -884,18 +884,27 @@ else
                          DisplayName="GetStatusDisplayName"
                          Guidance="Drag cards between columns, drag column headers to reorder, or drag column edges to resize. Click a card for details.">
                 <HeaderExtra>
-                    <div class="btn-group btn-group-sm" role="group" aria-label="Board density">
-                        @foreach (var compact in new[] { false, true })
-                        {
-                            <button type="button" class="btn btn-outline-secondary @(compactBoard == compact ? "active" : null)"
-                                    aria-pressed="@(compactBoard == compact ? "true" : "false")"
-                                    @onclick="() => SetDensityAsync(compact)">@(compact ? "Compact" : "Comfortable")</button>
-                        }
-                    </div>
-                    <button type="button" class="btn btn-sm btn-outline-primary" aria-pressed="@(selectMode ? "true" : "false")"
-                            disabled="@bulkBusy" data-testid="board-select" @onclick="ToggleSelectMode">
-                        @(selectMode ? "Done selecting" : "Select")
-                    </button>
+                    <label class="small d-flex align-items-center gap-1">
+                        <input type="checkbox" class="form-check-input mt-0" data-testid="board-preview"
+                               disabled="@(bulkBusy || briefPromptTaskId.HasValue)"
+                               @bind:get="boardPreview" @bind:set="SetBoardPreviewAsync" />
+                        Try the new board (preview)
+                    </label>
+                    @if (boardPreview)
+                    {
+                        <div class="btn-group btn-group-sm" role="group" aria-label="Board density">
+                            @foreach (var compact in new[] { false, true })
+                            {
+                                <button type="button" class="btn btn-outline-secondary @(compactBoard == compact ? "active" : null)"
+                                        aria-pressed="@(compactBoard == compact ? "true" : "false")"
+                                        @onclick="() => SetDensityAsync(compact)">@(compact ? "Compact" : "Comfortable")</button>
+                            }
+                        </div>
+                        <button type="button" class="btn btn-sm btn-outline-primary" aria-pressed="@(selectMode ? "true" : "false")"
+                                disabled="@bulkBusy" data-testid="board-select" @onclick="ToggleSelectMode">
+                            @(selectMode ? "Done selecting" : "Select")
+                        </button>
+                    }
                     <div class="btn-group btn-group-sm" role="group" aria-label="Board column ordering">
                         <button type="button"
                                 class="btn @(boardOrderMode == "board" ? "btn-primary" : "btn-outline-secondary") py-0 px-2"
@@ -920,12 +929,15 @@ else
                             @onclick="() => OnShowSubtasksChanged(!filter.ShowSubtasks)">
                         @(childTaskCount > 0 ? $"Subtasks ({childTaskCount})" : "Show subtasks")
                     </button>
-                    @if (FiltersActive || filter.ShowSubtasks)
+                    @if (FiltersActive || (boardPreview && filter.ShowSubtasks))
                     {
-                        @foreach (var chip in ActiveChips())
+                        @if (boardPreview)
                         {
-                            <button type="button" class="btn btn-sm board-filter-chip rounded-pill" aria-label="Remove @chip.Text"
-                                    @onclick="chip.Remove">@chip.Text ×</button>
+                            @foreach (var chip in ActiveChips())
+                            {
+                                <button type="button" class="btn btn-sm board-filter-chip rounded-pill" aria-label="Remove @chip.Text"
+                                        @onclick="chip.Remove">@chip.Text ×</button>
+                            }
                         }
                         <button type="button"
                                 class="btn btn-sm btn-outline-primary py-0 px-2"
@@ -937,12 +949,15 @@ else
                                 class="btn btn-sm btn-outline-secondary py-0 px-2"
                                 data-testid="board-header-clear-filters"
                                 @onclick="ClearFilters">
-                            Clear all
+                            @(boardPreview ? "Clear all" : "Clear")
                         </button>
                     }
                     else
                     {
-                        <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="OpenHeaderMenuAsync">Filters</button>
+                        @if (boardPreview)
+                        {
+                            <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="OpenHeaderMenuAsync">Filters</button>
+                        }
                         <span class="text-muted small">
                             @if (filter.ShowSubtasks)
                             {
@@ -988,7 +1003,7 @@ else
                                 OnToggleTaskDone="ToggleTaskDone"
                                 OnOpenTaskDetail="OpenTaskDetail"
                                 OnOpenSystemMapNode="OpenSystemMapAtNodeAsync"
-                                SelectMode="selectMode"
+                                SelectMode="@(!boardPreview || selectMode)"
                                 IsSelected="selectedCardIds.Contains(task.Id)"
                                 QueueBadge="@QueueBadgeFor(task.Id)"
                                 FleetStatus="@FleetStatusFor(task.Id)"
@@ -1066,7 +1081,18 @@ else
                     </li>
                 </ul>
             }
-            @if (selectMode && selectedCardIds.Count > 0)
+            @if (!boardPreview && selectedCardIds.Count > 0)
+            {
+                <div class="board-fleet-queue-bar" data-testid="board-fleet-queue-bar">
+                    <strong>@selectedCardIds.Count selected</strong>
+                    <button type="button" class="btn btn-sm btn-primary" data-testid="board-queue-n-for-fleet"
+                            @onclick="QueueSelectedForFleetAsync">Queue @selectedCardIds.Count for Fleet</button>
+                    @FleetTargetControls
+                    <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="board-queue-clear"
+                            @onclick="ClearCardSelection">Clear</button>
+                </div>
+            }
+            else if (selectMode && selectedCardIds.Count > 0)
             {
                 <fieldset class="board-fleet-queue-bar board-bulk" data-testid="board-fleet-queue-bar" disabled="@bulkBusy">
                     <strong>@selectedCardIds.Count selected</strong>
@@ -1091,16 +1117,7 @@ else
                     <details class="board-target">
                         <summary>Fleet target</summary>
                         <div class="d-flex gap-1 flex-wrap">
-                            <select class="form-select form-select-sm" style="width: auto;" data-testid="board-queue-target-engine"
-                                    @bind="queueTargetEngine" aria-label="Optional Fleet engine target">
-                                <option value="">Any engine</option>
-                                <option value="claude">Claude</option>
-                                <option value="codex">Codex</option>
-                            </select>
-                            <input class="form-control form-control-sm" style="width: 9rem;" data-testid="board-queue-target-machine"
-                                   aria-label="Optional Fleet machine" placeholder="Machine (optional)" @bind="queueTargetMachine" />
-                            <input class="form-control form-control-sm" style="width: 9rem;" data-testid="board-queue-target-lane"
-                                   aria-label="Optional Fleet lane" placeholder="Lane (optional)" @bind="queueTargetLane" />
+                            @FleetTargetControls
                         </div>
                     </details>
                     <button type="button" class="btn btn-sm btn-outline-light" data-testid="board-queue-clear"
@@ -1121,7 +1138,7 @@ else
             }
             @if (briefPromptTaskId is int promptId)
             {
-                <div class="board-fleet-brief-prompt border rounded p-2 mt-2" data-testid="board-fleet-brief-prompt">
+                <div class="@(boardPreview ? "board-preview-brief" : null) board-fleet-brief-prompt border rounded p-2 mt-2" data-testid="board-fleet-brief-prompt">
                     <strong>Brief required for card #@promptId</strong>
                     <textarea class="form-control form-control-sm mt-1" rows="2" placeholder="Goal" data-testid="board-brief-goal" @bind="briefGoal"></textarea>
                     <textarea class="form-control form-control-sm mt-1" rows="2" placeholder="Files to touch" data-testid="board-brief-files" @bind="briefFiles"></textarea>
@@ -1350,6 +1367,19 @@ else
     private string queueTargetEngine = "";
     private string queueTargetMachine = "";
     private string queueTargetLane = "";
+    private RenderFragment FleetTargetControls => @<text>
+        <select class="form-select form-select-sm" style="width: auto;" data-testid="board-queue-target-engine"
+                @bind="queueTargetEngine" aria-label="Optional Fleet engine target">
+            <option value="">Any engine</option>
+            <option value="claude">Claude</option>
+            <option value="codex">Codex</option>
+        </select>
+        <input class="form-control form-control-sm" style="width: 9rem;" data-testid="board-queue-target-machine"
+               aria-label="Optional Fleet machine" placeholder="Machine (optional)" @bind="queueTargetMachine" />
+        <input class="form-control form-control-sm" style="width: 9rem;" data-testid="board-queue-target-lane"
+               aria-label="Optional Fleet lane" placeholder="Lane (optional)" @bind="queueTargetLane" />
+    </text>;
+
     private string? queueActionError;
     private int? briefPromptTaskId;
 
@@ -1736,7 +1766,7 @@ else
         // in-page popstate this component would ignore — at which point subscribe to
         // Nav.LocationChanged, re-parse, and unsubscribe in DisposeAsync. (CodeRabbit, PR #362.)
         filter = TaskFilterState.FromUri(Nav.Uri);
-        extraFilters = BoardFilters.FromUri(Nav.Uri);
+        extraFilters = new();
         if (FiltersActive || WorkflowRequestId.HasValue) headerMenuOpen = true;
         loadedProjectId = Id;
         // Resolve the view before the first load. Otherwise Fleet opens as the board,
@@ -1776,7 +1806,7 @@ else
             quickLinkError = null;
             urlSyncCts?.Cancel();
             filter = TaskFilterState.FromUri(Nav.Uri);
-            extraFilters = BoardFilters.FromUri(Nav.Uri);
+            extraFilters = boardPreview ? BoardFilters.FromUri(Nav.Uri) : new();
             outlineHistory.Clear();
             outlineHistoryIndex = -1;
             outlineActionGeneration++;
@@ -1792,7 +1822,7 @@ else
             detailPanelOpen = editModalOpen = addModalOpen = false;
             selectedTask = null;
             selectMode = false;
-            doneCollapsed = true;
+            doneCollapsed = boardPreview;
             ClearCardSelection();
             pendingDetailFocusReturnTaskId = detailPanelAddSubtaskParentId = null;
             project = null;
@@ -1898,7 +1928,7 @@ else
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         hasRenderedInteractively = true;
-        if (firstRender) await LoadDensityAsync();
+        if (firstRender) await LoadBoardPreferencesAsync();
 
         var requestProject = pendingRequestsProject;
         pendingRequestsProject = null;
@@ -2882,7 +2912,7 @@ else
         if (extraFilters.Active)
             filteredTasks.RemoveAll(t => !extraFilters.Matches(t, labelsByTask.GetValueOrDefault(t.Id) ?? [],
                 FleetKind(t.Id), active.Contains(t.Id), projectReadinessByTaskId.GetValueOrDefault(t.Id)?.NeedsApproval == true));
-        TrimSelection();
+        if (boardPreview) TrimSelection();
     }
 
     private HashSet<int> FleetVisibleTaskIds() =>

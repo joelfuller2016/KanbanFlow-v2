@@ -323,12 +323,8 @@ h1:focus {
     outline: 2px solid #2878ee;
     outline-offset: -2px;
 }
-.task-board .kanban-column-collapsed .kanban-column-header { cursor: pointer; }
-.task-board .kanban-column-collapsed .kanban-column-header button::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    z-index: 2;
+.task-board .kanban-column-collapsed .kanban-column-drag-grip {
+    display: block;
 }
 .board-compact .board-card .card-body { padding: .28rem .4rem !important; }
 .board-compact .board-card { margin-bottom: .3rem !important; }
@@ -340,7 +336,7 @@ h1:focus {
     color: #174d96;
     border: 1px solid #aac7ef;
 }
-.task-board :focus-visible, .board-bulk :focus-visible, .board-filter-bar :focus-visible {
+.task-board :focus-visible, .board-bulk :focus-visible, .board-preview-filters :focus-visible {
     outline: 3px solid #3688ef;
     outline-offset: 1px;
 }
@@ -358,7 +354,7 @@ h1:focus {
     box-shadow: 0 4px 16px rgb(20 29 46 / 18%);
 }
 .board-bulk .form-select { width: auto; }
-.board-bulk-errors, .board-fleet-brief-prompt {
+.board-bulk-errors, .board-preview-brief {
     flex: none;
     max-height: 24vh;
     overflow: auto;

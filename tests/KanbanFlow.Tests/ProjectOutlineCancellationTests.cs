@@ -485,6 +485,54 @@ public sealed class ProjectOutlineCancellationTests
     }
 
     [Fact]
+    public async Task ClassicBoardIsDefaultAndReturnsWhenPreviewIsDisabled()
+    {
+        using var factory = new SqliteTestFactory();
+        using var db = factory.CreateDbContext();
+        var project = new Project { Name = "Preview test" };
+        var task = new TaskItem
+        {
+            Name = "Finished", Feature = new Feature { Name = "Feature", Project = project }, Status = WorkStatus.Done
+        };
+        db.Tasks.Add(task);
+        await db.SaveChangesAsync();
+        await using var services = CreateProjectViewServices(factory, factory,
+            navUri: $"http://localhost/project/{project.Id}?label=unmatched");
+        await using var renderer = new ProjectViewRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var output = renderer.BeginRenderingComponent(typeof(ProjectView),
+                ParameterView.FromDictionary(new Dictionary<string, object?> { [nameof(ProjectView.Id)] = project.Id }));
+            await output.QuiescenceTask;
+            var view = Assert.IsType<ProjectView>(renderer.View);
+            void CheckClassic()
+            {
+                var html = output.ToHtmlString();
+                Assert.Contains("Try the new board (preview)", html);
+                Assert.Contains($"board-card-{task.Id}-select-checkbox", html);
+                Assert.DoesNotContain("board-column-Done-collapse-toggle", html);
+                Assert.DoesNotContain("kanban-board-shell task-board", html);
+                Assert.DoesNotContain("Board density", html);
+                Assert.DoesNotContain("board-select", html);
+                Assert.DoesNotContain("board-filter-label", html);
+            }
+
+            CheckClassic();
+            var toggle = EventCallback.Factory.Create<bool>(view, enabled =>
+                Assert.IsAssignableFrom<Task>(InvokeMethod(view, "SetBoardPreviewAsync", enabled)));
+            await toggle.InvokeAsync(true);
+            var preview = output.ToHtmlString();
+            Assert.Contains("kanban-board-shell task-board", preview);
+            Assert.Contains("kanban-column-collapsed", preview);
+            Assert.Contains("Board density", preview);
+            Assert.Contains("board-select", preview);
+            Assert.Contains("board-filter-label", preview);
+            await toggle.InvokeAsync(false);
+            CheckClassic();
+        });
+    }
+
+    [Fact]
     public async Task ChangingProjectClearsFleetCardSelection()
     {
         using var factory = new SqliteTestFactory();

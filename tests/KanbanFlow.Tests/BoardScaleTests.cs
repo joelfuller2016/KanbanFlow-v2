@@ -128,7 +128,10 @@ public sealed class BoardScaleTests
         Assert.Equal("kanbanflow.boardDensity.v1", BoardScale.DensityKey);
         var host = RepositorySource.Read("src/KanbanFlow/Components/Pages/ProjectView.Board.cs");
         Assert.Contains("\"localStorage.getItem\", _cts.Token, BoardScale.DensityKey", host);
-        Assert.Contains("\"localStorage.setItem\", _cts.Token, BoardScale.DensityKey", host);
+        Assert.Contains("SaveBoardPreferenceAsync(BoardScale.DensityKey", host);
+        Assert.Contains("\"localStorage.getItem\", _cts.Token, BoardScale.PreviewKey", host);
+        Assert.Contains("SaveBoardPreferenceAsync(BoardScale.PreviewKey", host);
+        Assert.Contains("\"localStorage.setItem\", _cts.Token, key, value", host);
         var css = RepositorySource.Read("src/KanbanFlow/wwwroot/app.css");
         Assert.Contains(".board-compact .board-card-reveal { display: none;", css);
         Assert.Contains(".board-compact .board-card .card-body { padding:", css);
@@ -136,5 +139,15 @@ public sealed class BoardScaleTests
         Assert.Matches(@"@if \(SelectMode\)\s*\{\s*<input[^>]+select-checkbox", card);
         var page = RepositorySource.Read("src/KanbanFlow/Components/Pages/ProjectView.razor");
         Assert.Contains("status => status == WorkStatus.Done && doneCollapsed", page);
+    }
+
+    [Fact]
+    public void CollapsedDoneGripIsVisibleOutsideTheToggleAndHasNoButtonOverlay()
+    {
+        var css = RepositorySource.Read("src/KanbanFlow/wwwroot/app.css");
+        Assert.Matches(@"\.task-board \.kanban-column-collapsed \.kanban-column-drag-grip\s*\{\s*display: block;", css);
+        Assert.DoesNotContain(".kanban-column-header button::after", css);
+        var column = RepositorySource.Read("src/KanbanFlow/Components/Shared/KanbanColumn.razor");
+        Assert.Matches(@"data-column-drag-handle=[^>]+>\s*<span class=""kanban-column-drag-grip", column);
     }
 }
