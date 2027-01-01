@@ -260,6 +260,30 @@ public sealed partial class FleetHandoffPipelineTests
         Assert.Equal(1, await db.TaskComments.CountAsync(c => c.Author == "github-sync" && c.Text.Contains("automated review")));
     }
 
+    [Theory]
+    [InlineData(9, "success", null, false, "pending")]
+    [InlineData(7, "failure", null, false, "pass")]
+    [InlineData(5, "success", null, true, "unknown")]
+    [InlineData(0, null, "success", false, "pass")]
+    [InlineData(0, "success", "failure", false, "fail")]
+    [InlineData(null, "success", "failure", false, "fail")]
+    [InlineData(5, "success", "failure", false, "unknown")]
+    public async Task RequiredChecksRespectAppBindingsAndUnreadableProtection(
+        long? appId, string? run, string? status, bool denied, string expected)
+    {
+        using var factory = new SqliteFileTestFactory();
+        await SeedAsync(factory);
+        var gitHub = new FleetGitHubClient
+        {
+            RequiredApp = appId, CheckResult = run, CommitStatus = status, ProtectionDenied = denied
+        };
+        await using var app = await StartAsync(factory, gitHubClient: gitHub);
+        var cache = app.Services.GetRequiredService<GitHubReadCache>();
+        Assert.True(FleetPullLink.TryParse(Packet(1).PrUrl, out var link));
+        var facts = await cache.ReadFleetPullAsync(link, default);
+        Assert.Equal(expected, facts.Checks);
+    }
+
     [Fact]
     public void CurrentReviewHonorsBlockingReviewersHeadDismissalsAndBotComments()
     {
@@ -282,6 +306,9 @@ public sealed partial class FleetHandoffPipelineTests
     {
         public string? ReviewState { get; set; } = "APPROVED";
         public string? CheckResult { get; set; }
+        public long? RequiredApp { get; init; } = 5;
+        public string? CommitStatus { get; init; }
+        public bool ProtectionDenied { get; init; }
         public bool Closed { get; set; }
         public bool Merged { get; set; }
         public int ConditionalReads { get; private set; }
@@ -307,8 +334,16 @@ public sealed partial class FleetHandoffPipelineTests
                 return ReviewState == null ? "[]" : JsonSerializer.Serialize(new[] { new { id = 85L, state = ReviewState, commit_id = HeadSha,
                     user = new { login = "chatgpt-codex-connector[bot]", type = "Bot" }, body = "Reviewed this revision." } });
             if (url.Contains("/rules/branches/")) return "[]";
-            if (url.Contains("/branches/master"))
-                return """{"protection":{"required_status_checks":{"checks":[{"context":"build","app_id":5}],"contexts":["build"]}}}""";
+            if (url.EndsWith("/branches/master/protection/required_status_checks", StringComparison.Ordinal))
+            {
+                if (ProtectionDenied) throw new GitHubReadException("Forbidden", 403);
+                return JsonSerializer.Serialize(new { checks = new[] { new { context = "build", app_id = RequiredApp } },
+                    contexts = new[] { "build" } });
+            }
+            if (url.EndsWith("/branches/master", StringComparison.Ordinal))
+                return """{"protection":{"required_status_checks":{"contexts":["build"]}}}""";
+            if (url.Contains("/statuses?") && CommitStatus != null)
+                return JsonSerializer.Serialize(new[] { new { context = "build", state = CommitStatus } });
             if (url.Contains("/check-runs?"))
                 return JsonSerializer.Serialize(new { check_runs = new[] {
                     new { name = "optional", app = new { id = 5 }, status = "completed", conclusion = (string?)"failure" },

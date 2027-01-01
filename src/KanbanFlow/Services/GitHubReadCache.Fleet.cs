@@ -8,6 +8,7 @@ internal sealed record GitHubFleetPull(string HeadSha, string State, string? Mer
 
 public sealed partial class GitHubReadCache
 {
+    private const long LegacyStatusApp = 0;
     private sealed record RequiredCheck(string Name, long? App);
     private sealed record ObservedCheck(string Name, long? App, string Result);
 
@@ -47,7 +48,8 @@ public sealed partial class GitHubReadCache
                 checks = await RequiredChecksAsync(repository, head!, pr.GetProperty("base").GetProperty("ref").GetString()!,
                     Read, credential, budget, ct);
             }
-            catch (GitHubReadException ex) when (!IsGitHubCooldown(ex) && ex.StatusCode is 403 or 404)
+            catch (Exception ex) when (ex is GitHubReadException readError && !IsGitHubCooldown(readError)
+                || ex is JsonException or HttpRequestException)
             {
                 // Unreadable branch protection must never look like a successful check.
                 checks = "unknown";
@@ -118,18 +120,19 @@ public sealed partial class GitHubReadCache
         string? credential, RefreshBudget budget, CancellationToken ct)
     {
         var branchPath = Uri.EscapeDataString(branch);
-        using var branchInfo = JsonDocument.Parse(await read($"{repository}/branches/{branchPath}"));
+        using var protection = JsonDocument.Parse(await read(
+            $"{repository}/branches/{branchPath}/protection/required_status_checks"));
+        var policy = protection.RootElement;
+        if (policy.ValueKind != JsonValueKind.Object || !policy.TryGetProperty("checks", out var checks)
+            || checks.ValueKind != JsonValueKind.Array) return "unknown";
         var required = new HashSet<RequiredCheck>();
-        if (branchInfo.RootElement.TryGetProperty("protection", out var protection) && protection.ValueKind == JsonValueKind.Object
-            && protection.TryGetProperty("required_status_checks", out var policy) && policy.ValueKind == JsonValueKind.Object)
-        {
-            if (policy.TryGetProperty("checks", out var checks))
-                foreach (var check in checks.EnumerateArray())
-                    required.Add(Check(check, "app_id"));
-            if (policy.TryGetProperty("contexts", out var contexts))
-                foreach (var context in contexts.EnumerateArray())
-                    if (!required.Any(r => r.Name == context.GetString())) required.Add(new(context.GetString()!, null));
-        }
+        foreach (var check in checks.EnumerateArray())
+            required.Add(Check(check, "app_id"));
+        // The contexts projection loses the app binding. Never infer an unrestricted
+        // requirement from a context whose structured entry was omitted.
+        if (policy.TryGetProperty("contexts", out var contexts) && (contexts.ValueKind != JsonValueKind.Array ||
+            contexts.EnumerateArray().Any(c => c.ValueKind != JsonValueKind.String || !required.Any(r => r.Name == c.GetString()))))
+            return "unknown";
         var rules = await FetchPagesAsync($"{repository}/rules/branches/{branchPath}?per_page=100",
             100, MaxCheckPages, ReadArray, credential, budget, ct);
         if (rules.Truncated) return "unknown";
@@ -162,13 +165,17 @@ public sealed partial class GitHubReadCache
         // Commit status history is newest first. GitHub can require both a check-run
         // and a commit status when they use the same name.
         var observed = runs.Items.Concat(statuses.Items.DistinctBy(s => StringProperty(s, "context"))
-            .Select(s => new ObservedCheck(s.GetProperty("context").GetString()!, null, StringProperty(s, "state") switch
+            .Select(s => new ObservedCheck(s.GetProperty("context").GetString()!, LegacyStatusApp, StringProperty(s, "state") switch
             {
                 "success" => "pass", "error" or "failure" => "fail", _ => "pending"
             }))).ToArray();
         var result = "pass";
         foreach (var requirement in required)
         {
+            // REST commit statuses don't identify a positive GitHub App. A run alone
+            // cannot settle a same-name status with an unverifiable producer.
+            if (requirement.App > 0 && observed.Any(c => c.Name == requirement.Name && c.App == LegacyStatusApp))
+                return "unknown";
             var matches = observed.Where(c => c.Name == requirement.Name && (requirement.App == null || c.App == requirement.App)).ToArray();
             if (matches.Any(c => c.Result == "fail")) return "fail";
             if (matches.Length == 0 || matches.Any(c => c.Result != "pass")) result = "pending";
@@ -176,8 +183,16 @@ public sealed partial class GitHubReadCache
         return result;
     }
 
-    private static RequiredCheck Check(JsonElement check, string appProperty) =>
-        new(check.GetProperty("context").GetString()!, AppId(check, appProperty));
+    private static RequiredCheck Check(JsonElement check, string appProperty)
+    {
+        if (check.ValueKind != JsonValueKind.Object || StringProperty(check, "context") is not { Length: > 0 } name)
+            throw new JsonException("Missing required check context.");
+        if (!check.TryGetProperty(appProperty, out var app) || app.ValueKind == JsonValueKind.Null)
+            return new(name, null);
+        if (app.ValueKind != JsonValueKind.Number || !app.TryGetInt64(out var id) || id < -1)
+            throw new JsonException("Invalid required check app.");
+        return new(name, id == -1 ? null : id);
+    }
 
     private static long? AppId(JsonElement item, string property) =>
         item.TryGetProperty(property, out var app) && app.ValueKind == JsonValueKind.Number && app.TryGetInt64(out var id) && id > 0 ? id : null;
