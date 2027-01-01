@@ -302,6 +302,73 @@ h1:focus {
 @media (max-width: 576px) {
     .board-card-queue-btn { min-height: 2rem; }
 }
+/* Task board layout. The Ideas board shares the column components. */
+.task-board .kanban-board-topbar {
+    max-height: 32vh;
+    overflow-y: auto;
+}
+.task-board .kanban-board-topbar > div { min-width: 0; }
+.task-board .kanban-column {
+    border: 1px solid #e1e6ec;
+    border-radius: .85rem !important;
+    background-color: #f5f7fa !important;
+}
+@media (min-width: 992px) {
+    .task-board .kanban-column:not(.kanban-column-collapsed) {
+        flex: 0 0 var(--kf-col-width, clamp(220px, calc(25% - 1.25rem), 360px));
+    }
+}
+.task-board .board-card {
+    border-radius: .75rem;
+    box-shadow: 0 1px 3px rgb(25 40 62 / 8%);
+}
+.task-board .board-card-top-row { flex-wrap: wrap; }
+.task-board .board-card-selected {
+    outline: 2px solid #2878ee;
+    outline-offset: -2px;
+}
+.task-board .kanban-column-collapsed .kanban-column-drag-grip {
+    display: block;
+}
+.board-compact .board-card .card-body { padding: .28rem .4rem !important; }
+.board-compact .board-card { margin-bottom: .3rem !important; }
+.board-compact .board-card-reveal { display: none; }
+.task-board .board-filter-chip {
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    background: #e8f1ff;
+    color: #174d96;
+    border: 1px solid #aac7ef;
+}
+.task-board :focus-visible, .board-bulk :focus-visible, .board-preview-filters :focus-visible {
+    outline: 3px solid #3688ef;
+    outline-offset: 1px;
+}
+.board-fleet-queue-bar.board-bulk {
+    flex: none;
+    align-self: center;
+    max-width: 100%;
+    max-height: 35vh;
+    overflow: auto;
+    margin: .35rem;
+    border-radius: 1rem;
+    background: #141d2e;
+    color: #fff;
+    font-size: .875rem;
+    box-shadow: 0 4px 16px rgb(20 29 46 / 18%);
+}
+.board-bulk .form-select { width: auto; }
+.board-bulk-errors, .board-preview-brief {
+    flex: none;
+    max-height: 24vh;
+    overflow: auto;
+    margin: .25rem;
+}
+@media (prefers-reduced-motion: reduce) {
+    .task-board .board-card, .task-board .btn, .board-bulk .btn { transition: none; }
+    .task-board .board-card:hover { transform: none; }
+}
+
 .board-fleet-queue-bar {
     position: sticky;
     bottom: 0;
@@ -2172,6 +2239,7 @@ h1:focus {
    `column-reverse` because the toggle follows the heading in the DOM — and DOM order is what screen
    readers and Tab use, so the heading stays first where it matters. */
 .kanban-column-collapsed > .d-flex {
+    position: relative;
     flex-direction: column-reverse;
     gap: .25rem;
 }

@@ -30,11 +30,11 @@
    column sitting at x≈900 drags the VIEWPORT's scroll area out to 932px while body.scrollWidth still
    reads a perfectly innocent 390. /project/{id} never showed it only because `.project-shell` happens
    to be `position: relative` and was quietly catching them (#280). *@
-<section class="kanban-board-shell flex-grow-1 d-flex flex-column overflow-hidden" aria-labelledby="kanban-board-heading">
+<section class="kanban-board-shell @BoardClass flex-grow-1 d-flex flex-column overflow-hidden" aria-labelledby="kanban-board-heading">
     <div class="kanban-board-topbar border-bottom bg-white px-3 py-1 d-flex flex-wrap align-items-center gap-2">
         <h2 id="kanban-board-heading" class="h6 mb-0" tabindex="-1">@BoardLabel</h2>
         <span id="kanban-board-guidance" class="small text-muted d-none d-xl-inline text-truncate" data-testid="kanban-board-guidance">@Guidance</span>
-        <div class="ms-auto d-flex align-items-center gap-2">
+        <div class="ms-auto d-flex flex-wrap align-items-center gap-2">
             @if (HeaderExtra is not null)
             {
                 @HeaderExtra
@@ -108,6 +108,9 @@
     /// <summary>Placeholder rendered when a column has no items. Falls back to a quiet muted line.</summary>
     [Parameter] public RenderFragment<TStatus>? ColumnEmptyTemplate { get; set; }
 
+    [Parameter] public string? BoardClass { get; set; }
+    [Parameter] public Func<TStatus, bool>? InitiallyCollapsed { get; set; }
+    [Parameter] public EventCallback<(TStatus Status, bool Collapsed)> OnCollapse { get; set; }
     /// <summary>Optional compact status/actions rendered on the right of the board header bar.</summary>
     [Parameter] public RenderFragment? HeaderExtra { get; set; }
 
@@ -133,7 +136,7 @@
         {
             if (!collapsed.ContainsKey(status))
             {
-                collapsed[status] = IsTerminalFor(status);
+                collapsed[status] = InitiallyCollapsed?.Invoke(status) ?? IsTerminalFor(status);
             }
         }
     }
@@ -146,8 +149,7 @@
     /// map was missing, so the page can reveal where the card actually landed (design/ui/interactions.md §4).
     ///
     /// A no-op unless the column is genuinely collapsed, which makes it safe to call after ANY move:
-    /// a board that declares no terminal columns (the task board — it never passes IsTerminal, so
-    /// nothing is ever collapsed) can never have a collapsed column to open.
+    /// a board that declares no terminal columns can never have a collapsed column to open.
     /// </summary>
     public void Expand(TStatus status)
     {
@@ -176,5 +178,9 @@
     private bool IsCollapsed(TStatus status) => collapsed.TryGetValue(status, out var value) && value;
 
     private EventCallback<bool> CollapsedChangedFor(TStatus status) =>
-        EventCallback.Factory.Create<bool>(this, value => collapsed[status] = value);
+        EventCallback.Factory.Create<bool>(this, value =>
+        {
+            collapsed[status] = value;
+            return OnCollapse.InvokeAsync((status, value));
+        });
 }

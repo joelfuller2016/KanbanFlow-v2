@@ -33,10 +33,32 @@
    The host must resolve its filtered list on CHANGE, never in a render-path computed property —
    such a property re-runs on every render, i.e. once per keystroke. *@
 
-<section class="@(CompactVertical ? "board-filter-bar board-filter-bar-vertical px-3 py-2" : "board-filter-bar border-bottom bg-white px-3 py-2")"
+<section class="@(Preview ? "board-preview-filters" : null) @(CompactVertical ? "board-filter-bar board-filter-bar-vertical px-3 py-2" : "board-filter-bar border-bottom bg-white px-3 py-2")"
          data-testid="board-filter-bar"
          aria-label="Filter board tasks">
     <div class="row g-2 align-items-center">
+        @if (Preview)
+        {
+            <div class="col-6 col-lg-auto">
+                <select class="form-select form-select-sm" aria-label="Fleet state" data-testid="board-filter-fleet"
+                        @bind:get="Extra.Fleet" @bind:set="SetFleet">
+                    @foreach (var state in Enum.GetValues<BoardFleetState>())
+                    {
+                        <option value="@state">@BoardFilters.Display(state)</option>
+                    }
+                </select>
+            </div>
+            <div class="col-6 col-lg-auto">
+                <select class="form-select form-select-sm" aria-label="Label" data-testid="board-filter-label"
+                        @bind:get="Extra.Label" @bind:set="SetLabel">
+                    <option value="">All labels</option>
+                    @foreach (var label in Labels)
+                    {
+                        <option value="@label">@label</option>
+                    }
+                </select>
+            </div>
+        }
         <div class="@(CompactVertical ? "col-12" : "col-12 col-lg-3")">
             <label class="visually-hidden" for="board-filter-search">Search tasks by name or description</label>
             <input id="board-filter-search"
@@ -180,7 +202,7 @@
         @* Announced politely, not assertively: narrowing a board is not an emergency, and with
            `oninput` binding this text changes on every keystroke. *@
         <span class="text-muted small" aria-live="polite" aria-atomic="true" data-testid="board-filter-summary">
-            @if (Filter.IsActive)
+            @if (Filter.IsActive || Extra.Active)
             {
                 @($"Showing {MatchCount} of {TotalCount} task{(TotalCount == 1 ? "" : "s")}")
             }
@@ -199,14 +221,22 @@
         <button type="button"
                 class="btn btn-sm btn-outline-secondary ms-auto"
                 data-testid="board-filter-clear"
-                disabled="@(!Filter.IsActive)"
+                disabled="@(!Filter.IsActive && !Extra.Active && !(Preview && Filter.ShowSubtasks))"
                 @onclick="() => OnClear.InvokeAsync()">
-            Clear filters
+            @(Preview ? "Clear all" : "Clear filters")
         </button>
     </div>
 </section>
 
 @code {
+    [Parameter] public bool Preview { get; set; }
+    [Parameter] public BoardFilters Extra { get; set; } = new();
+    [Parameter] public string[] Labels { get; set; } = [];
+    [Parameter] public EventCallback<BoardFilters> ExtraChanged { get; set; }
+
+    private Task SetFleet(BoardFleetState state) => ExtraChanged.InvokeAsync(Extra with { Fleet = state });
+    private Task SetLabel(string? value) => ExtraChanged.InvokeAsync(Extra with { Label = string.IsNullOrEmpty(value) ? null : value });
+
     /// <summary>The current filter. The host owns it; this component only renders it.</summary>
     [Parameter, EditorRequired] public TaskFilterState Filter { get; set; } = TaskFilterState.Empty;
 

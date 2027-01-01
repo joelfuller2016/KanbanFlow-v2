@@ -66,7 +66,10 @@
                 </svg>
             </button>
         }
-        @HeaderActions
+        @if (!Collapsed)
+        {
+            @HeaderActions
+        }
     </div>
 
     @* #295 — directly under the heading, NOT at the column's bottom edge. This is the one cue that
