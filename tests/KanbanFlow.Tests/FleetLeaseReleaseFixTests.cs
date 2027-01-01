@@ -429,6 +429,25 @@ public sealed class FleetLeaseReleaseFixTests
     }
 
     [Fact]
+    public async Task ActorOnlyWorkerCanStartTodoButCannotWriteFleetStatusWithoutALease()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (_, taskId) = await SeedAsync(factory);
+        var tasks = new TaskService(factory);
+        var worker = new WorkerLeaseService(factory, tasks, new FleetWorkerOptions(), TimeProvider.System);
+        await worker.AcquireAsync(taskId, "codex-1", null, default);
+
+        await using var db = factory.CreateDbContext();
+        var task = await db.Tasks.SingleAsync();
+        Assert.Equal(WorkStatus.InProgress, task.Status);
+        Assert.Equal("codex-1", task.ClaimedBy);
+        Assert.NotNull(task.LeaseExpiresAt);
+        Assert.False(await db.FleetTaskLeases.AnyAsync());
+        await Assert.ThrowsAsync<FleetLeaseRequiredException>(() =>
+            tasks.ChangeStatusAsync(taskId, WorkStatus.Todo, "codex-1"));
+    }
+
+    [Fact]
     public async Task FleetStatusWriteChecksTheLeaseIncludingExpiryAndLegacyActorLabels()
     {
         using var factory = new SqliteFileTestFactory();
@@ -495,8 +514,10 @@ public sealed class FleetLeaseReleaseFixTests
         Assert.Equal(HttpStatusCode.OK, (await client.PatchAsJsonAsync(path, new { status = "Backlog", actor = "admin" })).StatusCode);
     }
 
-    [Fact]
-    public async Task AssignReleaseWithoutIdsClearsReservationAfterLeaseExpiry()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AssignReleaseWithoutIdsClearsReservationAfterLeaseExpiry(bool newerClaim)
     {
         using var factory = new SqliteFileTestFactory();
         var (projectId, taskId) = await SeedAsync(factory);
@@ -518,14 +539,22 @@ public sealed class FleetLeaseReleaseFixTests
         var before = await db.Tasks.AsNoTracking().SingleAsync(t => t.Id == taskId);
         Assert.NotNull(before.Assignee);
         Assert.Equal(before.Assignee, before.ClaimedBy);
+        if (newerClaim)
+        {
+            var card = await db.Tasks.SingleAsync();
+            card.ClaimedBy = "pc:Other/lane-new";
+            card.ClaimedAt = DateTime.UtcNow;
+            card.LeaseExpiresAt = DateTime.UtcNow.AddMinutes(10);
+            await db.SaveChangesAsync();
+        }
 
         var released = await client.PostAsJsonAsync("/api/fleet/assign", new { taskId, mode = "release" });
         Assert.Equal(HttpStatusCode.OK, released.StatusCode);
         var task = await db.Tasks.AsNoTracking().SingleAsync(t => t.Id == taskId);
         Assert.Null(task.Assignee);
-        Assert.Null(task.ClaimedBy);
-        Assert.Null(task.ClaimedAt);
-        Assert.Null(task.LeaseExpiresAt);
+        Assert.Equal(newerClaim ? "pc:Other/lane-new" : null, task.ClaimedBy);
+        Assert.Equal(newerClaim, task.ClaimedAt.HasValue);
+        Assert.Equal(newerClaim, task.LeaseExpiresAt.HasValue);
         Assert.Equal(1, await db.TaskComments.CountAsync(c => c.TaskItemId == taskId && c.Text == "Unassigned"));
     }
 

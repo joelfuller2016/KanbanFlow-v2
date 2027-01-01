@@ -360,10 +360,18 @@ public sealed partial class TaskService(
     public Task<TaskItem> ChangeStatusAsync(int taskId, WorkStatus newStatus, string? actor, string? reason, CancellationToken ct = default)
         => ChangeStatusAsync(taskId, newStatus, actor, ct, reason);
 
-    internal static async Task<TaskItem> ChangeStatusInContextAsync(AppDbContext db, int taskId, WorkStatus newStatus, string? actor, CancellationToken ct,
-        string? overrideReason = null, string? machineId = null, string? laneId = null, DateTime? verifyLeaseAt = null)
-    {
+    internal static Task<TaskItem> ChangeStatusInContextAsync(AppDbContext db, int taskId, WorkStatus newStatus, string? actor, CancellationToken ct,
+        string? overrideReason = null, string? machineId = null, string? laneId = null, DateTime? verifyLeaseAt = null) =>
+        ChangeStatusCoreAsync(db, taskId, newStatus, actor, ct, overrideReason, machineId, laneId, verifyLeaseAt);
 
+    // WorkerLeaseService validates the exact claim and timestamp under this same writer lock.
+    internal static Task<TaskItem> StartClaimedWorkerAsync(AppDbContext db, TaskItem task, CancellationToken ct) =>
+        ChangeStatusCoreAsync(db, task.Id, WorkStatus.InProgress, task.ClaimedBy, ct, null, null, null, null, task);
+
+    private static async Task<TaskItem> ChangeStatusCoreAsync(AppDbContext db, int taskId, WorkStatus newStatus,
+        string? actor, CancellationToken ct, string? overrideReason, string? machineId, string? laneId,
+        DateTime? verifyLeaseAt, TaskItem? workerClaim = null)
+    {
         // Serialize the Definition-of-Done and Definition-of-Ready read-modify-write. The gate reads
         // AcceptanceCriteria/Project/Task hierarchy and the status write happens at SaveChanges; without
         // a lock spanning both, a concurrent edit can commit in between. Microsoft.Data.Sqlite issues
@@ -384,7 +392,8 @@ public sealed partial class TaskService(
         if (oldStatus == newStatus)
             return task;
 
-        await FleetStatusLease.EnsureHolderAsync(db, task, actor, verifyLeaseAt ?? DateTime.UtcNow, ct, machineId, laneId);
+        if (!ReferenceEquals(workerClaim, task))
+            await FleetStatusLease.EnsureHolderAsync(db, task, actor, verifyLeaseAt ?? DateTime.UtcNow, ct, machineId, laneId);
 
         // Definition-of-Done and Definition-of-Ready gates.
         var overriddenCriteria = await GateDoneTransitionAsync(db, taskId, oldStatus, newStatus, overrideReason, ct);
