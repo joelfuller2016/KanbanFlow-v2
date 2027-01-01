@@ -63,7 +63,9 @@ public sealed class FleetLiveService(
     internal static FleetLane[] MergeLanes(IReadOnlyList<FleetLane> workers, IReadOnlyList<FleetLane> reporters, DateTimeOffset now)
     {
         var fresh = workers.Where(l => !l.Stale).Select(l => l.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        return workers.Concat(reporters.Where(l => !fresh.Contains(l.Name)).Select(l => l with
+        var visible = reporters.Where(l => fresh.Count == 0 || !fresh.Contains(l.Name) &&
+            (l.State is "working" or "finishing" || l.CardId != null || !string.IsNullOrWhiteSpace(l.Reference)));
+        return workers.Concat(visible.Select(l => l with
         {
             Stale = l.Stale || now - l.HeartbeatAt > TimeSpan.FromMinutes(10)
         })).ToArray();
