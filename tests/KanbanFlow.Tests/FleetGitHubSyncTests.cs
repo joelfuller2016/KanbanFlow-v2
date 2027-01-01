@@ -320,7 +320,7 @@ public sealed partial class FleetHandoffPipelineTests
     [InlineData(null, "success", "failure", false, "fail")]
     [InlineData(5, "success", "failure", false, "unknown")]
     public async Task RequiredChecksRespectAppBindingsAndUnreadableProtection(
-        long? appId, string? run, string? status, bool denied, string expected)
+        int? appId, string? run, string? status, bool denied, string expected)
     {
         using var factory = new SqliteFileTestFactory();
         await SeedAsync(factory);
@@ -333,6 +333,31 @@ public sealed partial class FleetHandoffPipelineTests
         Assert.True(FleetPullLink.TryParse(Packet(1).PrUrl, out var link));
         var facts = await cache.ReadFleetPullAsync(link, default);
         Assert.Equal(expected, facts.Checks);
+    }
+
+    [Fact]
+    public async Task UnreadableProtectionAllowsManualTestQa()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (projectId, taskId) = await SeedAsync(factory);
+        await SeedMachineAsync(factory, projectId);
+        var gitHub = new FleetGitHubClient { ProtectionDenied = true, CheckResult = "failure" };
+        await using var app = await StartAsync(factory, gitHubClient: gitHub);
+        using var client = Client(app);
+        await AdvanceToAsync(client, projectId, taskId, "review");
+        using var poller = ActivatorUtilities.CreateInstance<FleetGitHubSyncService>(app.Services);
+        await poller.PollAsync(default);
+        await using var db = factory.CreateDbContext();
+        var row = await db.FleetCardPipelines.SingleAsync();
+        Assert.Equal("unknown", row.GitHubChecks);
+        Assert.Equal("qa", row.Stage);
+        Assert.Null(row.QaPassed);
+        (await client.PostAsJsonAsync($"/api/fleet/cards/{taskId}/qa", new { environment = "TEST", passed = true, actor = "owner" }))
+            .EnsureSuccessStatusCode();
+        await poller.PollAsync(default);
+        await db.Entry(row).ReloadAsync();
+        Assert.Equal("deploy", row.Stage);
+        Assert.True(row.QaPassed);
     }
 
     [Fact]
