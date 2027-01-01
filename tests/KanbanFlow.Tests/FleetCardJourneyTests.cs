@@ -6,6 +6,67 @@ namespace KanbanFlow.Tests;
 public sealed class FleetCardJourneyTests
 {
     [Fact]
+    public async Task SameProject_OnlyReportsLeaseLossConfirmedByFreshRead()
+    {
+        using var factory = new SqliteTestFactory();
+        await using var db = factory.CreateDbContext();
+        var project = new Project { Name = "Renewals" };
+        var card = new TaskItem { Name = "Build", Feature = new Feature { Name = "Cards", Project = project } };
+        db.Tasks.Add(card);
+        await db.SaveChangesAsync();
+        var start = DateTime.UtcNow;
+        var lease = new FleetTaskLease
+        {
+            TaskId = card.Id, LaneId = "dev", MachineId = "runner", ExpiresAt = start.AddSeconds(5)
+        };
+        db.FleetTaskLeases.Add(lease);
+        await db.SaveChangesAsync();
+        var first = await FleetJourneyEvidence.ForProjectAsync(project, factory, start);
+        lease.ExpiresAt = start.AddSeconds(25);
+        await db.SaveChangesAsync();
+
+        Assert.False(first[card.Id].LeaseLost(start.AddSeconds(6)));
+        var renewed = await FleetJourneyEvidence.ForProjectAsync(project, factory, start.AddSeconds(15));
+        Assert.Equal(lease.ExpiresAt, renewed[card.Id].LeaseExpiry);
+        Assert.False(renewed[card.Id].LeaseLost(start.AddSeconds(26)));
+        var expired = await FleetJourneyEvidence.ForProjectAsync(project, factory, start.AddSeconds(30));
+        Assert.True(expired[card.Id].LeaseLost(start.AddSeconds(30)));
+        Assert.False(expired[card.Id].LeaseLost(start.AddSeconds(45)));
+    }
+
+    [Theory]
+    [InlineData("queued", 0)]
+    [InlineData("dispatched", 1)]
+    [InlineData("building", 2)]
+    public void FailedQa_RemainsVisibleDuringRework(string kind, int current)
+    {
+        var evidence = new FleetJourneyEvidence(null, false, false, true, null, DateTime.UtcNow, "build");
+        var journey = FleetCardJourney.ForCard(WorkStatus.InProgress,
+            new(1, kind, kind, 1, null, true), evidence, queued: kind == "queued");
+        Assert.Equal("fleet", journey.Status);
+        Assert.Equal("Fleet reworking: QA failed", journey.Text);
+        Assert.Equal("current", journey.Segments[current].State);
+        Assert.Equal("stuck", journey.Segments[5].State);
+    }
+
+    [Fact]
+    public void ReviewQueue_WaitsForBotAndNeverRequestsOwnerReview()
+    {
+        var review = new FleetCardStatusView(1, "Review", "review", 1, null, true);
+        var queued = FleetCardJourney.ForCard(WorkStatus.Review, review, null, queued: true);
+        Assert.Equal("Waiting for reviewer bot", queued.Text);
+        Assert.Equal("fleet", queued.Status);
+        Assert.Equal("current", queued.Segments[4].State);
+        Assert.Equal("Fleet review", FleetCardJourney.ForCard(WorkStatus.Review,
+            review with { LaneId = "bot" }, null, queued: false).Text);
+        Assert.Equal("fleet", FleetCardJourney.ForCard(WorkStatus.Review, review, null, queued: false).Status);
+        var deploy = review with { Kind = "deploy" };
+        Assert.Equal("fleet", FleetCardJourney.ForCard(WorkStatus.Review, deploy, null, queued: true).Status);
+        var pending = new FleetJourneyEvidence("approved", true, false, true, null, DateTime.UtcNow, "deploy");
+        Assert.Equal("you", FleetCardJourney.ForCard(WorkStatus.Review, deploy, pending, queued: true).Status);
+    }
+
+    [Fact]
     public async Task ProjectSnapshot_SharesOneReadAndKeepsMissingEvidenceNullable()
     {
         using var factory = new SqliteTestFactory();
@@ -42,7 +103,7 @@ public sealed class FleetCardJourneyTests
     [InlineData("dispatched", 2, "Claimed", "Fleet claimed")]
     [InlineData("building", 3, "Building", "Fleet building")]
     [InlineData("building", 4, "PR opened", "PR opened")]
-    [InlineData("review", 5, "Review", "Your turn: review")]
+    [InlineData("review", 5, "Review", "Fleet review")]
     [InlineData("qa", 6, "QA", "Fleet QA")]
     [InlineData("qa", 7, "Merged", "Merged")]
     [InlineData("deploy", 8, "Deploy approval", "Your turn: deploy")]
@@ -51,8 +112,9 @@ public sealed class FleetCardJourneyTests
     {
         var journey = FleetCardJourney.Map(new(WorkStatus.Todo, kind, HasQueueHistory: true,
             HasPr: number >= 4, ReviewVerdict: number > 5 ? "approved" : null,
-            QaPassed: number > 6 ? true : null, Merged: number >= 7, DeployApproved: number > 8));
-        var owner = number is 5 or 8;
+            QaPassed: number > 6 ? true : null, Merged: number >= 7, DeployApproved: number > 8,
+            DeployApprovalPending: number == 8));
+        var owner = number == 8;
         var state = number == 9 ? "done" : owner ? "your-turn" : "current";
         Assert.Equal(number == 9 ? "done" : owner ? "you" : "fleet", journey.Status);
         Assert.Equal(text, journey.Text);
@@ -109,7 +171,7 @@ public sealed class FleetCardJourneyTests
         var input = new FleetJourneyInput(WorkStatus.Todo, "queued", Claimed: true);
         Assert.Equal("Fleet claimed", FleetCardJourney.Map(input).Text);
         Assert.Equal("Fleet building", FleetCardJourney.Map(input with { Status = WorkStatus.InProgress }).Text);
-        Assert.Equal("Your turn: review", FleetCardJourney.Map(input with { Status = WorkStatus.Review }).Text);
+        Assert.Equal("Fleet review", FleetCardJourney.Map(input with { Status = WorkStatus.Review }).Text);
         Assert.Equal("Fleet queued", FleetCardJourney.Map(input with { Claimed = false, HasPr = true }).Text);
     }
 
@@ -117,7 +179,7 @@ public sealed class FleetCardJourneyTests
     public void ActiveReviewAndRecordedApprovalsDoNotAskAgain()
     {
         var input = new FleetJourneyInput(WorkStatus.Review, "review");
-        Assert.Equal("fleet", FleetCardJourney.Map(input with { Reviewing = true }).Status);
+        Assert.Equal("fleet", FleetCardJourney.Map(input).Status);
         Assert.Equal("fleet", FleetCardJourney.Map(input with { ReviewVerdict = "approved" }).Status);
         Assert.Equal("Fleet deploying", FleetCardJourney.Map(input with { Kind = "deploy", DeployApproved = true }).Text);
         Assert.Equal("done", FleetCardJourney.Map(input with { Deployed = true }).Status);

@@ -6,7 +6,8 @@ public sealed record FleetJourneyInput(
     WorkStatus Status, string? Kind = null, bool HasQueueHistory = false,
     bool Claimed = false, bool HasPr = false, bool Blocked = false, bool LeaseLost = false,
     string? ReviewVerdict = null, bool? QaPassed = null, bool Merged = false,
-    bool DeployApproved = false, bool Deployed = false, bool Reviewing = false);
+    bool DeployApproved = false, bool Deployed = false, bool ReviewQueued = false,
+    bool DeployApprovalPending = false);
 
 public sealed record FleetJourneySegment(string Name, string State)
 {
@@ -21,6 +22,19 @@ public sealed record FleetCardJourney(string Status, string Text, string Label, 
 
     public bool Visible => Segments.Count > 0;
 
+    internal static FleetCardJourney ForCard(WorkStatus status, FleetCardStatusView? fleet,
+        FleetJourneyEvidence? evidence, bool queued, bool hasBadge = false, bool claimed = false,
+        bool linkedPr = false, bool blocked = false) =>
+        Map(new(status, fleet?.Kind,
+            HasQueueHistory: fleet?.QueuePosition != null || fleet?.LaneId != null || hasBadge,
+            Claimed: claimed, HasPr: linkedPr || evidence?.HasPr == true, Blocked: blocked,
+            LeaseLost: fleet != null && !queued && evidence?.LeaseLost(DateTime.UtcNow) == true,
+            ReviewVerdict: evidence?.ReviewVerdict,
+            QaPassed: evidence?.QaPassed == false || fleet?.Kind is "qa" or "deploy" or "done" ? evidence?.QaPassed : null,
+            DeployApproved: fleet?.Kind is "deploy" or "done" && evidence?.DeployApproved == true,
+            ReviewQueued: queued && fleet is { Kind: "review", LaneId: null },
+            DeployApprovalPending: evidence is { PipelineStage: FleetWorkQueueStages.Deploy, DeployApproved: false }));
+
     public static FleetCardJourney Map(FleetJourneyInput input)
     {
         // The board also emits a "done" view for ordinary, manually completed tasks.
@@ -34,7 +48,11 @@ public sealed record FleetCardJourney(string Status, string Text, string Label, 
             _ when done => Stage.Done,
             { Kind: "deploy" } or { DeployApproved: true } => Stage.Deploy,
             { Merged: true } => Stage.Merged,
-            { Kind: "qa" } or { QaPassed: not null } => Stage.Qa,
+            { Kind: "qa" } or { QaPassed: true } => Stage.Qa,
+            // Rework retains the previous PR and InProgress status while the new build queues.
+            { QaPassed: false, Kind: "queued" } => Stage.Queued,
+            { QaPassed: false, Kind: "dispatched" } => Stage.Claimed,
+            { QaPassed: false, Kind: "building" } => Stage.Building,
             { Kind: "queued", Claimed: false } => Stage.Queued,
             { Kind: "review" } or { Status: WorkStatus.Review } => Stage.Review,
             { HasPr: true } => Stage.Pr,
@@ -49,9 +67,9 @@ public sealed record FleetCardJourney(string Status, string Text, string Label, 
             Stage.Review when input.ReviewVerdict == FleetReviewVerdicts.Changes => ("stuck", "Stuck: changes requested"),
             _ when input.LeaseLost => ("stuck", "Stuck: lease lost"),
             _ when input.Blocked => ("stuck", "Stuck: blocked"),
-            Stage.Deploy when !input.DeployApproved => ("you", "Your turn: deploy"),
-            Stage.Review when !input.Reviewing && input.ReviewVerdict != FleetReviewVerdicts.Approved
-                => ("you", "Your turn: review"),
+            _ when input.QaPassed == false => ("fleet", "Fleet reworking: QA failed"),
+            Stage.Deploy when input.DeployApprovalPending && !input.DeployApproved => ("you", "Your turn: deploy"),
+            Stage.Review when input.ReviewQueued => ("fleet", "Waiting for reviewer bot"),
             Stage.Queued => ("fleet", "Fleet queued"),
             Stage.Claimed => ("fleet", "Fleet claimed"),
             Stage.Building => ("fleet", "Fleet building"),
@@ -75,7 +93,8 @@ public sealed record FleetCardJourney(string Status, string Text, string Label, 
                 Stage.Review => input.ReviewVerdict == FleetReviewVerdicts.Approved || input.Kind is "qa" or "deploy",
                 _ => true
             };
-            segments[i] = new(Names[i], step == stage ? state : step < stage && known ? "done" : "todo");
+            segments[i] = new(Names[i], step == Stage.Qa && input.QaPassed == false ? "stuck"
+                : step == stage ? state : step < stage && known ? "done" : "todo");
         }
         return new(status, text, $"Stage {(int)stage + 1} of {segments.Length}: {segments[(int)stage].Title}", segments);
     }

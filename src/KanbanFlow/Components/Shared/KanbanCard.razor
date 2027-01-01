@@ -258,15 +258,8 @@
     {
         var linkedPr = Task.ExternalLinks.Any(link => link.State == ExternalLinkState.Active
             && link.Url?.Contains("/pull/", StringComparison.OrdinalIgnoreCase) == true);
-        var expiry = evidence?.LeaseExpiry ?? Task.LeaseExpiresAt;
-        return FleetCardJourney.Map(new(Task.Status, FleetStatus?.Kind,
-            HasQueueHistory: FleetStatus?.QueuePosition != null || FleetStatus?.LaneId != null || QueueBadge != null,
-            Claimed: !string.IsNullOrWhiteSpace(Task.ClaimedBy) && !IsClaimStale,
-            HasPr: linkedPr || evidence?.HasPr == true, Blocked: HasIncompleteBlockers,
-            LeaseLost: FleetStatus is { Kind: not "queued" } && expiry <= DateTime.UtcNow,
-            ReviewVerdict: evidence?.ReviewVerdict, QaPassed: FleetStatus?.Kind is "qa" or "deploy" or "done" ? evidence?.QaPassed : null,
-            DeployApproved: FleetStatus?.Kind is "deploy" or "done" && evidence?.DeployApproved == true,
-            Reviewing: FleetStatus is { Kind: "review", LaneId: not null }));
+        return FleetCardJourney.ForCard(Task.Status, FleetStatus, evidence, IsQueued, QueueBadge != null,
+            !string.IsNullOrWhiteSpace(Task.ClaimedBy) && !IsClaimStale, linkedPr, HasIncompleteBlockers);
     }
 
     private bool IsQueued => FleetStatus is { Kind: "queued" }
