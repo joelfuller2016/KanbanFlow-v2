@@ -57,6 +57,7 @@ builder.Services.AddScoped<FleetAssignService>();
 builder.Services.AddScoped<FleetWorkQueueStore>();
 builder.Services.AddScoped<FleetCardStatusService>();
 builder.Services.AddScoped<FleetWorkQueueService>();
+builder.Services.AddScoped<NeedsYouService>();
 builder.Services.AddScoped<FleetCardEventStore>();
 builder.Services.AddScoped<FleetHandoffPipelineService>();
 builder.Services.AddScoped<FleetWorkPreviewStore>();
@@ -365,6 +366,7 @@ app.MapGet("/openapi.json", (HttpContext ctx) =>
 });
 
 app.MapApiEndpoints();
+app.MapNeedsYou();
 app.MapFleetWorkerEndpoints(mapWorkerLeaseAcquireAndHeartbeat: false);
 app.MapFileViewerEndpoints();
 app.MapOrganizationEndpoints();
