@@ -47,6 +47,26 @@ public sealed class FleetMapTests
     }
 
     [Fact]
+    public void WorkerWinsByNameAndExpiredReporterSamplesRemainApiOnly()
+    {
+        var old = TeamMapFeed.ParseInventory("""
+            {"generated":"2026-12-26T11:49:00Z","pcs":[{"name":"Desk","reachable":true,
+              "lanes":[{"name":"phantom","state":"working"}]}]}
+            """, Now);
+        var reporter = Assert.Single(Assert.Single(old.Machines).ReporterLanes!);
+        var merged = FleetLiveService.MergeLanes(
+            [new("cx", "working", Provider: "claude", Source: "worker", CardId: 7, HeartbeatAt: Now)],
+            [reporter, new("CX", "idle"), new("CC", "idle", HeartbeatAt: Now.AddMinutes(-9))], Now);
+        Assert.Equal(["cx", "phantom", "CC"], merged.Select(l => l.Name));
+        Assert.True(merged[1].Stale);
+        Assert.Equal("reporter", merged[2].Source);
+        var room = Assert.Single(Build(Pc with { Lanes = merged }).Rooms);
+        Assert.Equal(["cx", "CC"], room.Lanes.Select(l => l.Name));
+        Assert.Equal("claude", room.Lanes[0].Provider);
+        Assert.Equal(7, room.Lanes[0].Card!.Id);
+    }
+
+    [Fact]
     public void OfflineRoomKeepsWorkButCannotTakeQueuedCards()
     {
         var model = Build(Pc with { Status = "offline", Reachable = false, HeartbeatAt = null });
@@ -134,13 +154,20 @@ public sealed class FleetMapTests
             .AddSingleton(new WorkerLeaseService(factory, null!, new(), TimeProvider.System))
             .BuildServiceProvider();
         await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
-        var machine = Pc with { Assignments = [Assignment with { Enabled = enabled, MaxLanes = capacity }] };
+        var machine = Pc with
+        {
+            Assignments = [Assignment with { Enabled = enabled, MaxLanes = capacity }],
+            Lanes = [new("CC", "idle", Provider: "claude", Source: "worker", HeartbeatAt: Now.AddSeconds(-8))]
+        };
         var lane = Build(machine).Rooms.Single().Lanes.Single(l => !l.Busy);
         var html = await renderer.Dispatcher.InvokeAsync(async () =>
             (await renderer.RenderComponentAsync<FleetLaneDrawer>(ParameterView.FromDictionary(new Dictionary<string, object?>
             {
                 ["ProjectId"] = project, ["Model"] = new FleetLaneDrawerModel(machine, lane, null, Now.UtcDateTime)
             }))).ToHtmlString());
+        Assert.Contains("claude", html);
+        Assert.Contains("heartbeat 8s ago", html);
+        Assert.Contains("No phase updates yet", html);
         Assert.Equal(send, html.Contains("Send a card here"));
         Assert.Equal(!send, html.Contains("Not assigned here"));
     }

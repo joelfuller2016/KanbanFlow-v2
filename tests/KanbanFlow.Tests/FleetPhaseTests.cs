@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Text.Json;
 using KanbanFlow.Components.Shared;
 using KanbanFlow.Data;
 using KanbanFlow.Models;
@@ -72,6 +73,46 @@ public sealed class FleetPhaseTests : IDisposable
         var stalled = Assert.Single(await store.GetStalledLanesAsync());
         Assert.Equal(current.Id, stalled.CurrentTaskId);
         Assert.Equal("Needs input", stalled.StalledReason);
+    }
+
+    [Fact]
+    public async Task WorkerClockIsIndependentOfLegacyTelemetryAndLeaseHeartbeats()
+    {
+        var beats = new FleetHeartbeatStore(factory, clock, new());
+        var phases = new FleetPhaseEventStore(factory, clock, beats);
+        var legacy = new FleetHeartbeatRequest("Desk", null, null, null, null, null, null, null, null, null, null, null);
+        await phases.RecordAsync(taskId, new(Pc, Bot, "handoff", OccurredAt: clock.Now.AddMinutes(-4)));
+        await beats.RecordAsync(legacy with { Lanes = JsonSerializer.SerializeToElement(new[]
+        {
+            new { laneId = Bot, state = "working", provider = "claude", lastActivityAt = clock.Now.AddSeconds(-65) }
+        }) }, default);
+        clock.Now = clock.Now.AddSeconds(10);
+        await beats.RecordAsync(legacy, default);
+        var status = await phases.GetLaneAsync(Pc, Bot);
+        Assert.Equal("claude", status.Provider);
+        Assert.Equal(clock.Now.AddSeconds(-10).UtcDateTime, status.HeartbeatAt);
+        Assert.Equal("In Handoff for 4 min · last activity 75s ago", FleetLaneDrawerModel.Progress(status, clock.Now.UtcDateTime));
+        Assert.Equal("In Handoff for 4 min · last activity 2 min ago", FleetLaneDrawerModel.Progress(status, clock.Now.AddSeconds(45).UtcDateTime));
+        clock.Now = clock.Now.AddSeconds(111);
+        var offline = Assert.Single(beats.WorkerLanes(Pc, clock.Now));
+        Assert.True(offline.Stale);
+        Assert.Equal("offline", offline.State);
+    }
+
+    [Fact]
+    public async Task LaneSnapshotsAreBoundedAndOnlyReplacedBySupportedReports()
+    {
+        var beats = new FleetHeartbeatStore(factory, clock, new());
+        var request = new FleetHeartbeatRequest("Desk", null, null, null, null, null, null, null, null, null, null, null,
+            Lanes: JsonSerializer.SerializeToElement(
+                Enumerable.Range(1, 33).Select(i => new { laneId = $"lane-{i}", state = "idle" })));
+        await beats.RecordAsync(request, default);
+        Assert.Equal(32, beats.WorkerLanes(Pc, clock.Now).Count);
+        var empty = request with { Lanes = JsonSerializer.SerializeToElement(Array.Empty<object>()) };
+        await beats.RecordAsync(empty with { LanesSchema = JsonSerializer.SerializeToElement(2) }, default);
+        Assert.Equal(32, beats.WorkerLanes(Pc, clock.Now).Count);
+        await beats.RecordAsync(empty, default);
+        Assert.Empty(beats.WorkerLanes(Pc, clock.Now));
     }
 
     [Fact]

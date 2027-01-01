@@ -4,7 +4,11 @@ using System.Text.RegularExpressions;
 
 namespace KanbanFlow.Services;
 
-public sealed record FleetLane(string Name, string State, string? Reference = null);
+public sealed record FleetLane(string Name, string State, string? Reference = null,
+    string? Provider = null, string Source = "reporter", bool Stale = false, int? CardId = null,
+    int? LeaseId = null, string? Phase = null, DateTimeOffset? PhaseSince = null,
+    DateTimeOffset? LastActivityAt = null, DateTimeOffset? HeartbeatAt = null, string? Role = null,
+    string? Error = null);
 public sealed record TeamMachine(string Name, bool? Reachable)
 {
     public bool IsVm { get; init; }
@@ -20,6 +24,8 @@ public sealed record TeamMachine(string Name, bool? Reachable)
     public int? ClaudeRuns { get; init; }
     public int? Roster { get; init; }
     public DateTimeOffset? SampleAt { get; init; }
+    // Keep reporter data for Fleet even when host telemetry expires or a PC heartbeat replaces SampleAt.
+    internal IReadOnlyList<FleetLane>? ReporterLanes { get; init; }
     public IReadOnlyList<FleetLane> Lanes { get; init; } = [];
     public IReadOnlyList<FleetLane> Scheduled { get; init; } = [];
     public double? CpuPercent { get; init; }
@@ -191,7 +197,12 @@ public static class TeamMapFeed
                 machines[unknown.Key] = unknown with { Name = existing.Name };
                 continue;
             }
-            machines[unknown.Key] = !fresh ? unknown : vm ? Vm(unknown, row, at) : Pc(unknown, row, at);
+            var sample = vm ? Vm(unknown, row, at) : Pc(unknown, row, at);
+            machines[unknown.Key] = (fresh ? sample : unknown) with
+            {
+                ReporterLanes = at != null && at <= empty.At.AddSeconds(5)
+                    ? sample.Lanes.Select(l => l with { HeartbeatAt = at }).ToArray() : null
+            };
         }
         return empty with
         {

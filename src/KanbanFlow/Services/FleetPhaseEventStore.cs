@@ -17,14 +17,14 @@ public sealed record FleetLaneStatus(string MachineId, string LaneId, string? Pr
     public string Url => $"/fleet?lane={Uri.EscapeDataString(LaneId)}&machine={Uri.EscapeDataString(MachineId)}";
 }
 
-public sealed class FleetPhaseEventStore(IDbContextFactory<AppDbContext> factory, TimeProvider clock)
+public sealed class FleetPhaseEventStore(IDbContextFactory<AppDbContext> factory, TimeProvider clock, FleetHeartbeatStore? heartbeats = null)
 {
     private static readonly TimeSpan Quiet = TimeSpan.FromMinutes(5);
 
     public static string Label(string phase) => phase switch
     {
         "claimed" => "Claimed", "brief-read" => "Brief read", "working" => "Working",
-        "tests" => "Tests", "pr-opened" => "PR opened", "review" => "Review",
+        "tests" => "Tests", "pr-opened" => "PR opened", "handoff" => "Handoff", "review" => "Review",
         "qa" => "QA", "merge" => "Merge", "deploy" => "Deploy", "stalled" => "Stalled",
         _ => throw new ValidationException("Unknown Fleet phase.")
     };
@@ -84,6 +84,9 @@ public sealed class FleetPhaseEventStore(IDbContextFactory<AppDbContext> factory
         return row;
     }
 
+    private FleetLane? Worker(string machine, string lane) =>
+        heartbeats?.WorkerLanes(machine, clock.GetUtcNow()).FirstOrDefault(l => l.Name.Equals(lane, StringComparison.OrdinalIgnoreCase));
+
     public async Task<FleetLaneStatus> GetLaneAsync(string machineId, string laneId, CancellationToken ct = default)
     {
         var machine = FleetAssignmentStore.NormalizeMachineId(machineId);
@@ -100,9 +103,12 @@ public sealed class FleetPhaseEventStore(IDbContextFactory<AppDbContext> factory
                           select new { h.TaskId, h.Provider, h.EndedAt, t.Name, t.Feature.ProjectId }).FirstOrDefaultAsync(ct);
         var heartbeat = await db.FleetPcHeartbeats.Where(h => EF.Functions.Collate(h.MachineName, "NOCASE") == machine.Substring(3)
                 && machine.StartsWith("pc:")).Select(h => (DateTime?)h.ReceivedAt).FirstOrDefaultAsync(ct);
-        return new(machine, lane, last?.Provider, clock.GetUtcNow().UtcDateTime - heartbeat <= Quiet,
-            null, null, null, null, null, last?.EndedAt, null, [], last?.ProjectId, null, null,
-            heartbeat, null, null, last?.TaskId, last?.Name);
+        var worker = Worker(machine, lane);
+        return new(machine, lane, worker?.Provider ?? last?.Provider,
+            worker != null ? !worker.Stale : clock.GetUtcNow().UtcDateTime - heartbeat <= Quiet,
+            worker?.CardId, null, null, null, null, worker?.LastActivityAt?.UtcDateTime ?? last?.EndedAt,
+            null, [], last?.ProjectId, worker?.LeaseId, null,
+            worker?.HeartbeatAt?.UtcDateTime ?? heartbeat, worker?.Error, null, last?.TaskId, last?.Name);
     }
 
     public async Task<IReadOnlyList<FleetLaneStatus>> GetStalledLanesAsync(CancellationToken ct = default) =>
@@ -148,8 +154,12 @@ public sealed class FleetPhaseEventStore(IDbContextFactory<AppDbContext> factory
                 : latest?.Phase == "stalled" ? latest.Reason
                 : latest != null && typical.TryGetValue(latest.Phase, out var median) && seconds > median * 2
                     ? $"{Label(latest.Phase)} has taken over twice its usual duration." : null;
-            return new FleetLaneStatus(l.MachineId, l.LaneId, l.Provider, online, l.TaskId, c.Name,
-                latest?.Phase, since, seconds, latest?.OccurredAt > heartbeat ? latest.OccurredAt : heartbeat,
+            var worker = Worker(l.MachineId, l.LaneId);
+            var activity = worker?.LastActivityAt?.UtcDateTime ?? (worker != null ? latest?.OccurredAt : null) ?? heartbeat;
+            heartbeat = worker?.HeartbeatAt?.UtcDateTime ?? heartbeat;
+            return new FleetLaneStatus(l.MachineId, l.LaneId, worker?.Provider ?? l.Provider,
+                worker != null ? !worker.Stale : online, l.TaskId, c.Name,
+                latest?.Phase, since, seconds, latest?.OccurredAt > activity ? latest.OccurredAt : activity,
                 stalled, rows, c.ProjectId, l.Id, DateTime.SpecifyKind(l.AcquiredAt, DateTimeKind.Utc), heartbeat,
                 c.WorkerBlocked ? "Worker reported a blocker." : null, c.Pr) { Queued = c.Queued };
         }).ToArray();

@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using KanbanFlow.Data;
 using KanbanFlow.Models;
@@ -18,7 +20,9 @@ public sealed record FleetHeartbeatRequest(
     bool? RateLimited,
     string? EngineStatus,
     IReadOnlyList<string>? LogLines,
-    bool? DiskLow = null);
+    bool? DiskLow = null,
+    JsonElement? Lanes = null,
+    JsonElement? LanesSchema = null);
 
 internal sealed record FleetWorkerPresence(FleetPcHeartbeat Heartbeat, bool Online)
 {
@@ -32,6 +36,47 @@ public sealed class FleetHeartbeatStore(
 {
     private static readonly Regex MachineNamePattern = new(@"\A[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}\z", RegexOptions.CultureInvariant);
     private static readonly SemaphoreSlim WriteGate = new(1, 1);
+
+    private readonly ConcurrentDictionary<string, FleetLane[]> snapshots = new(StringComparer.OrdinalIgnoreCase);
+
+    private sealed record LaneReport(string LaneId, string State, string? Provider, string? Role,
+        int? CardId, int? LeaseId, string? Phase, DateTimeOffset? PhaseSince, DateTimeOffset? LastActivityAt, string? Error);
+
+    private static FleetLane[]? ParseLanes(FleetHeartbeatRequest request, DateTimeOffset received)
+    {
+        if (request.Lanes is not { ValueKind: JsonValueKind.Array } lanes ||
+            request.LanesSchema is { } schema && (schema.ValueKind != JsonValueKind.Number ||
+                !schema.TryGetInt32(out var version) || version != 1)) return null;
+
+        static bool Invalid(string? value, int max) => value != null &&
+            (value.Length > max || value.Any(c => char.IsControl(c) || c is '<' or '>'));
+        var result = new Dictionary<string, FleetLane>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in lanes.EnumerateArray().Take(32))
+        {
+            if (item.ValueKind != JsonValueKind.Object) continue;
+            try
+            {
+                var report = item.Deserialize<LaneReport>(JsonSerializerOptions.Web);
+                if (report == null || report.State is not ("idle" or "working" or "stalled" or "error")
+                    || Invalid(report.LaneId, 64) || Invalid(report.Provider, 64) || Invalid(report.Role, 64)
+                    || Invalid(report.Error, 500) || report.CardId <= 0 || report.LeaseId <= 0) continue;
+                var name = FleetCoordination.NormalizeLaneId(report.LaneId);
+                if (report.Phase != null) _ = FleetPhaseEventStore.Label(report.Phase);
+                result.TryAdd(name, new(name, report.State, Provider: report.Provider, Source: "worker",
+                    CardId: report.CardId, LeaseId: report.LeaseId, Phase: report.Phase, PhaseSince: report.PhaseSince,
+                    LastActivityAt: report.LastActivityAt, HeartbeatAt: received, Role: report.Role, Error: report.Error));
+            }
+            catch (Exception ex) when (ex is JsonException or ValidationException) { /* Ignore only this lane. */ }
+        }
+        return result.Count == 0 && lanes.GetArrayLength() > 0 ? null : result.Values.ToArray();
+    }
+
+    internal IReadOnlyList<FleetLane> WorkerLanes(string machineId, DateTimeOffset now)
+    {
+        if (!snapshots.TryGetValue(machineId, out var lanes)) return [];
+        return lanes.Select(l => now - l.HeartbeatAt > TimeSpan.FromMinutes(2)
+            ? l with { State = "offline", Stale = true } : l).ToArray();
+    }
 
     public async Task<FleetPcHeartbeat> RecordAsync(FleetHeartbeatRequest request, CancellationToken ct)
     {
@@ -49,8 +94,8 @@ public sealed class FleetHeartbeatStore(
         var actor = TrimTo(request.Actor, 200);
         var engine = TrimTo(request.EngineStatus, 80);
         var cardId = request.CardId is > 0 ? request.CardId : null;
-        var now = clock.GetUtcNow().UtcDateTime;
-
+        var received = clock.GetUtcNow();
+        var lanes = ParseLanes(request, received);
         return await SqliteConcurrency.ExecuteWithRetryAsync(async () =>
         {
             await WriteGate.WaitAsync(ct).ConfigureAwait(false);
@@ -78,8 +123,9 @@ public sealed class FleetHeartbeatStore(
                     || string.Equals(engine, "rate-limited", StringComparison.OrdinalIgnoreCase);
                 row.EngineStatus = engine;
                 row.DiskLow = FleetHandoffPipelineService.IsDiskLow(disk, request.DiskLow);
-                row.ReceivedAt = now;
+                row.ReceivedAt = received.UtcDateTime;
                 await db.SaveChangesAsync(ct);
+                if (lanes != null) snapshots["pc:" + row.MachineName] = lanes;
                 return row;
             }
             finally

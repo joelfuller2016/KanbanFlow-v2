@@ -209,6 +209,47 @@ public sealed class FleetOverviewAndBadgeTests
     private static FleetLiveMachine Machine(string id, IReadOnlyList<FleetCliCapability> capabilities) =>
         new(id, id[3..], "pc", "online", true, DateTimeOffset.UtcNow, [], [], [], [], [], capabilities, ["any"], null);
 
+    private sealed class FleetNavigation : NavigationManager
+    {
+        public FleetNavigation(string path) => Initialize("http://localhost/", "http://localhost" + path);
+    }
+
+    [Theory]
+    [InlineData("/fleet", false)]
+    [InlineData("/fleet?view=classic", true)]
+    public async Task FleetRouteDefaultsToAllProjectsAndKeepsClassicList(string path, bool classic)
+    {
+        using var factory = new SqliteFileTestFactory();
+        await using var services = new ServiceCollection().AddLogging()
+            .AddSingleton<NavigationManager>(new FleetNavigation(path))
+            .AddSupplyValueFromQueryProvider()
+            .AddSingleton<IJSRuntime, NoopJsRuntime>()
+            .AddSingleton<IDbContextFactory<AppDbContext>>(factory)
+            .AddSingleton(TimeProvider.System)
+            .AddSingleton(new FleetWorkerOptions())
+            .AddSingleton<FleetHeartbeatStore>()
+            .AddSingleton<AzureVmDiscovery>()
+            .AddSingleton<FleetLiveComposer>()
+            .AddScoped<FleetAssignmentStore>()
+            .AddScoped<FleetLeaseStore>()
+            .AddScoped<FleetLiveService>()
+            .AddScoped<FleetWorkQueueStore>()
+            .AddScoped<FleetPhaseEventStore>()
+            .BuildServiceProvider();
+        await using var renderer = new Microsoft.AspNetCore.Components.HtmlRendering.Infrastructure.StaticHtmlRenderer(
+            services, services.GetRequiredService<ILoggerFactory>());
+        var html = await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var root = renderer.BeginRenderingComponent(new KanbanFlow.Components.Pages.FleetOverview(), ParameterView.Empty);
+            await root.QuiescenceTask;
+            return root.ToHtmlString();
+        });
+        Assert.Equal(classic, html.Contains("data-testid=\"fleet-overview\""));
+        Assert.Equal(!classic, html.Contains("All projects"));
+        Assert.Equal(!classic, html.Contains("Classic machine list"));
+        Assert.Equal(!classic, html.Contains("aria-label=\"Fleet map\""));
+    }
+
     private static async Task<string> RenderOverviewAsync(SqliteFileTestFactory factory)
     {
         await using var services = new ServiceCollection().AddLogging()

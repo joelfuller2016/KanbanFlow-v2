@@ -79,4 +79,7 @@ public static class FleetBotText
     }
 }
 
-public sealed class FleetRateLimitException(string message) : Exception(message);
+public sealed class FleetRateLimitException(string message, TimeSpan remaining) : Exception(message)
+{
+    public long RetryAfterSeconds { get; } = (long)Math.Ceiling(remaining.TotalSeconds);
+}

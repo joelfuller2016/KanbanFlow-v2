@@ -14,15 +14,15 @@ export function listen(component) {
     const query = new URLSearchParams(location.search);
     if (!query.has("lane") || !query.has("machine")) return null;
     const key = [query.get("machine"), query.get("lane")];
-    const project = location.pathname.split("/").pop();
+    const project = location.pathname.startsWith("/project/") ? location.pathname.split("/").pop() : null;
     // A directly loaded link needs a map entry to return to as well.
-    history.replaceState(history.state, "", "/project/" + project + "?view=fleet");
+    history.replaceState(history.state, "", project ? "/project/" + project + "?view=fleet" : "/fleet");
     show(...key, project, false);
     return key;
 }
 
 export function show(machine, lane, project, replace) {
-    const url = "/fleet?" + new URLSearchParams({ lane, machine, project });
+    const url = "/fleet?" + new URLSearchParams(project ? { lane, machine, project } : { lane, machine });
     // Keep the project map mounted while the nonmodal drawer is visible.
     if (replace) history.replaceState(history.state, "", url);
     else history.pushState(history.state, "", url);

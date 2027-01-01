@@ -732,6 +732,8 @@ public sealed class FleetDashboardTests
             .AddSingleton<FleetHeartbeatStore>()
             .AddScoped<FleetAssignmentStore>()
             .AddScoped<FleetLeaseStore>()
+            .AddSingleton<AzureVmDiscovery>()
+            .AddSingleton<FleetLiveComposer>()
             .AddScoped<FleetLiveService>()
             .AddScoped<FleetPhaseEventStore>()
             .AddScoped<FleetWorkPreviewStore>()
