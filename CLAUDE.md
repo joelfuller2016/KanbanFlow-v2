@@ -28,4 +28,5 @@ entries before starting.
 The repository-specific overrides in
 [`.github/copilot-instructions.md`](.github/copilot-instructions.md) apply to all work here.
 Schema changes are additive startup patchers rather than EF migrations, access is open by
-design, and the gate is `scripts/verify.ps1` rather than GitHub Actions.
+design, the local gate is `scripts/verify.ps1`, and GitHub Actions runs `build-and-test`
+(see `CONTRIBUTING.md`).

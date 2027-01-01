@@ -34,7 +34,7 @@ Closes #
 ## Checklist
 
 - [ ] Mutations route through the shared service layer (audit trail intact — see #88)
-- [ ] No GitHub Actions added (intentional — local-first project)
+- [ ] CI stays green: `build-and-test` (and `gitleaks` if the workflow ran). Do not broaden the `LinuxKnownFailure` exclusion.
 - [ ] No secrets committed; CORS/local-only assumptions unchanged
 - [ ] Docs/README updated if behavior or API changed
 - [ ] Pre-PR Analysis above completed (problem · impact · docs · plan/scope)
