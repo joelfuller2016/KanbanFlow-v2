@@ -14,7 +14,10 @@ public sealed record FleetCardChecklistItemView(
 public sealed record FleetCardBoardView(
     int TaskId, string Stage, string Status, string? Lane, string? MachineId, string? PrUrl,
     int CompletedCount, int ChecklistCount, string? LastStatus, DateTime? LastStatusAt, string? LastStatusActor,
-    IReadOnlyList<FleetCardChecklistItemView> Checklist, IReadOnlyList<FleetCardEventView> Events);
+    IReadOnlyList<FleetCardChecklistItemView> Checklist, IReadOnlyList<FleetCardEventView> Events)
+{
+    public bool HasActiveLease { get; init; }
+}
 
 public sealed record FleetCardUpdateWrite(
     string? LaneId, string? MachineId, string? Actor, string? Note,
@@ -121,6 +124,7 @@ public sealed class FleetCardEventStore(
             .Where(e => e.TaskId == taskId)
             .OrderBy(e => e.CreatedAt).ThenBy(e => e.Id)
             .ToListAsync(ct);
+        var phases = await db.FleetPhaseEvents.AsNoTracking().Where(e => e.TaskId == taskId).ToListAsync(ct);
         var last = events.LastOrDefault(e => e.Kind == FleetCardEventKinds.Status) ?? events.LastOrDefault();
         var stage = pipeline?.Stage ?? "";
         var status = queue?.Status
@@ -138,7 +142,14 @@ public sealed class FleetCardEventStore(
             last?.CreatedAt,
             last?.Actor,
             checklist.Select(i => new FleetCardChecklistItemView(i.Id, i.Position, i.Text, i.Done, i.DoneBy, i.DoneAt)).ToArray(),
-            events.Select(ToView).ToArray());
+            events.Select(ToView).Concat(phases.Select(e => new FleetCardEventView(
+                -e.Id, taskId, "phase", $"{e.LaneId} on {e.MachineId}", e.MachineId, e.LaneId,
+                string.Join(" · ", new[] { FleetPhaseEventStore.Label(e.Phase), e.Reason, e.Detail }
+                    .Where(s => !string.IsNullOrWhiteSpace(s))), e.Detail, e.OccurredAt)))
+                .OrderBy(e => e.CreatedAt).ThenBy(e => Math.Abs(e.Id)).ToArray())
+        {
+            HasActiveLease = lease?.ExpiresAt > clock.GetUtcNow().UtcDateTime
+        };
     }
 
     public async Task<IReadOnlyDictionary<int, FleetCardEventView>> LatestStatusByTaskAsync(

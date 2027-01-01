@@ -1003,7 +1003,7 @@ else
                                 OnToggleTaskDone="ToggleTaskDone"
                                 OnOpenTaskDetail="OpenTaskDetail"
                                 OnOpenSystemMapNode="OpenSystemMapAtNodeAsync"
-                                SelectMode="@(!boardPreview || selectMode)"
+                                SelectMode="@(!boardPreview || selectMode || targetingLane)"
                                 IsSelected="selectedCardIds.Contains(task.Id)"
                                 QueueBadge="@QueueBadgeFor(task.Id)"
                                 FleetStatus="@FleetStatusFor(task.Id)"
@@ -1081,12 +1081,16 @@ else
                     </li>
                 </ul>
             }
-            @if (!boardPreview && selectedCardIds.Count > 0)
+            @if (targetingLane || (!boardPreview && selectedCardIds.Count > 0))
             {
                 <div class="board-fleet-queue-bar" data-testid="board-fleet-queue-bar">
+                    @if (targetingLane && selectedCardIds.Count == 0)
+                    {
+                        <span>Select a card to send to @queueTargetLane</span>
+                    }
                     <strong>@selectedCardIds.Count selected</strong>
                     <button type="button" class="btn btn-sm btn-primary" data-testid="board-queue-n-for-fleet"
-                            @onclick="QueueSelectedForFleetAsync">Queue @selectedCardIds.Count for Fleet</button>
+                            disabled="@(selectedCardIds.Count == 0)" @onclick="QueueSelectedForFleetAsync">Queue @selectedCardIds.Count for Fleet</button>
                     @FleetTargetControls
                     <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="board-queue-clear"
                             @onclick="ClearCardSelection">Clear</button>
@@ -1367,6 +1371,7 @@ else
     private string queueTargetEngine = "";
     private string queueTargetMachine = "";
     private string queueTargetLane = "";
+    private bool targetingLane;
     private RenderFragment FleetTargetControls => @<text>
         <select class="form-select form-select-sm" style="width: auto;" data-testid="board-queue-target-engine"
                 @bind="queueTargetEngine" aria-label="Optional Fleet engine target">
@@ -1798,8 +1803,20 @@ else
         return null;
     }
 
+    [SupplyParameterFromQuery] public string? SendMachine { get; set; }
+    [SupplyParameterFromQuery] public string? SendLane { get; set; }
+    private (string?, string?) observedTarget;
+
     protected override async Task OnParametersSetAsync()
     {
+        if (observedTarget != (SendMachine, SendLane))
+        {
+            observedTarget = (SendMachine, SendLane);
+            queueTargetMachine = SendMachine ?? "";
+            queueTargetLane = SendLane ?? "";
+            targetingLane = queueTargetMachine.Length > 0 && queueTargetLane.Length > 0;
+            selectedCardIds.Clear();
+        }
         if (loadedProjectId != Id)
         {
             CancelBulk();
@@ -1824,7 +1841,7 @@ else
             selectedTask = null;
             selectMode = false;
             doneCollapsed = boardPreview;
-            ClearCardSelection();
+            ResetCardSelection();
             pendingDetailFocusReturnTaskId = detailPanelAddSubtaskParentId = null;
             project = null;
             allTasks = [];

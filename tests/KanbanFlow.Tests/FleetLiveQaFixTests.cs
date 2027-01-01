@@ -131,7 +131,7 @@ public sealed class FleetLiveQaFixTests
     private static async Task<string> RenderAsync(
         Project project, TaskItem[] cards, TeamSnapshot snapshot, SqliteFileTestFactory factory, bool withTeam)
     {
-        var nav = new TestNavigationManager("http://localhost/project/10?view=fleet");
+        var nav = new TestNavigationManager("http://localhost/project/10?view=fleet&fleetLayout=board");
         var attachments = Path.Combine(Path.GetTempPath(), $"kf-fleet-qa-{Guid.NewGuid():N}");
         Directory.CreateDirectory(attachments);
         var services = new ServiceCollection().AddLogging()

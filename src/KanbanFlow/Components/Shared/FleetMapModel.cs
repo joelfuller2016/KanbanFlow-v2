@@ -1,0 +1,161 @@
+using KanbanFlow.Models;
+using KanbanFlow.Services;
+
+namespace KanbanFlow.Components.Shared;
+
+public sealed record FleetMapCard(int Id, int ProjectId, string Name, string? Stage,
+    DateTime? Started, bool Blocked);
+
+public sealed record FleetMapLane(string Name, string? Provider, FleetMapCard? Card,
+    string? Reference, bool Busy, string? Problem, string? Elapsed)
+{
+    public FleetLaneStatus? Status { get; init; }
+    public string State => Status?.StalledReason != null ? "Stalled" : Status?.Error != null ? "Error"
+        : Problem != null ? "Stuck" : Status?.LeaseId != null || Busy ? "Working" : "Idle";
+}
+
+public sealed record FleetMapRoom(FleetLiveMachine Machine, IReadOnlyList<FleetMapLane> Lanes,
+    string Heartbeat, string? Warning)
+{
+    public int Busy => Lanes.Count(l => l.Busy);
+    public bool Inactive => Machine.Status == "offline" && Busy == 0;
+}
+
+public sealed record FleetMapModel(IReadOnlyList<FleetMapRoom> Rooms,
+    IReadOnlyList<FleetWorkQueueItemView> Waiting, string? Reason)
+{
+    public static bool IsAssigned(FleetLiveMachine machine, int projectId) =>
+        machine.Assignments.Any(a => a.ProjectId == projectId && a.Enabled && a.MaxLanes > 0);
+
+    public static FleetMapModel Build(FleetLiveSnapshot live, TeamSnapshot feed, FleetWorkQueueView queue,
+        IReadOnlyList<TaskItem> tasks, IReadOnlyList<FleetMapCard> otherCards, DateTimeOffset now, IReadOnlyDictionary<int, FleetLaneStatus>? statuses = null)
+    {
+        var items = queue.Items.ToDictionary(i => i.TaskId);
+        var cards = otherCards.ToDictionary(c => c.Id);
+        var byId = tasks.ToDictionary(t => t.Id);
+        FleetMapCard ResolveCard(int id, int? projectId)
+        {
+            if (cards.TryGetValue(id, out var external)) return external;
+            items.TryGetValue(id, out var item);
+            if (!byId.TryGetValue(id, out var task))
+                return new(id, projectId ?? queue.ProjectId, item?.TaskName ?? "Card details unavailable",
+                    item?.Stage, item?.DispatchedAt, false);
+            feed.Tickets.TryGetValue(id, out var ticket);
+            return new(id, queue.ProjectId, task.Name,
+                item?.Stage ?? ticket?.Stage ?? (task.Status == WorkStatus.Review ? "review" : "build"),
+                item?.DispatchedAt ?? task.ClaimedAt ?? ticket?.TurnAt?.UtcDateTime, task.WorkerBlocked);
+        }
+
+        var rooms = live.Machines.Select(machine =>
+        {
+            var source = feed.Machines.FirstOrDefault(m => Same(m.Key, machine.MachineId));
+            var warning = source?.RateLimited == true ? "Provider rate limited"
+                : source?.DiskLow == true ? "Low disk space" : null;
+            var leases = machine.ActiveLeases.OrderByDescending(l => l.AcquiredAt).ThenByDescending(l => l.Id)
+                .DistinctBy(l => l.LaneId, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(l => l.LaneId, StringComparer.OrdinalIgnoreCase);
+            var lanes = machine.Lanes.ToDictionary(l => l.Name, StringComparer.OrdinalIgnoreCase);
+            foreach (var lease in leases.Values)
+                lanes.TryAdd(lease.LaneId, new(lease.LaneId, "working"));
+
+            // A heartbeat may be the only report from a worker without an inventory lane.
+            string? heartbeatLane = null;
+            if (source?.CurrentCardId is int id && !machine.ActiveLeases.Any(l => l.TaskId == id)
+                && byId.GetValueOrDefault(id)?.Status != WorkStatus.Done)
+            {
+                var available = lanes.Values.Where(l => !leases.ContainsKey(l.Name)).ToArray();
+                var running = available.Where(l => l.State is "working" or "finishing").ToArray();
+                heartbeatLane = available.FirstOrDefault(l => Same(l.Name, source.WorktreeBranch))?.Name
+                    ?? (running.Length == 1 ? running[0].Name : available.Length == 1 ? available[0].Name : "Worker");
+                if (leases.ContainsKey(heartbeatLane)) heartbeatLane = $"Worker #{id}";
+                lanes.TryAdd(heartbeatLane, new(heartbeatLane, "working"));
+            }
+
+            var tiles = lanes.Values.Select(lane =>
+            {
+                leases.TryGetValue(lane.Name, out var lease);
+                var taskId = lease?.TaskId ?? (Same(lane.Name, heartbeatLane) ? source?.CurrentCardId : null);
+                var card = taskId is int key ? ResolveCard(key, lease?.ProjectId) : null;
+                var busy = card != null || lane.State is "working" or "finishing";
+                var problem = machine.Status == "offline" && busy ? "PC offline"
+                    : lane.State == "unknown" && !busy ? "Lane status unknown"
+                    : lane.State == "stuck" ? lane.Reference ?? "Worker is stuck"
+                    : lane.State == "stale" ? "Lane report is stale"
+                    : lane.State == "stopped" ? "Worker stopped"
+                    : card?.Blocked == true ? "Worker reported a blocker"
+                    : lease != null && now.UtcDateTime - lease.HeartbeatAt > TimeSpan.FromMinutes(5)
+                        ? "No recent lease heartbeat"
+                    : busy ? warning : null;
+                var status = lease == null ? null : statuses?.GetValueOrDefault(lease.Id);
+                var start = lease?.AcquiredAt ?? card?.Started;
+                return new FleetMapLane(lane.Name, lease?.Provider, card, lane.Reference, busy, problem,
+                    start.HasValue ? Age(now.UtcDateTime - start.Value) : null) { Status = status };
+            }).OrderByDescending(l => l.Busy).ThenByDescending(l => l.Problem != null).ToArray();
+            return new FleetMapRoom(machine, tiles,
+                machine.HeartbeatAt is { } at ? $"{Age(now - at)} ago" : "No heartbeat", warning);
+        }).OrderBy(r => r.Inactive)
+            .ThenByDescending(r => r.Lanes.Any(l => l.Card?.ProjectId == queue.ProjectId))
+            .ThenByDescending(r => r.Machine.Assignments.Any(a => a.ProjectId == queue.ProjectId && a.Enabled))
+            .ThenByDescending(r => r.Busy).ToArray();
+
+        var waiting = queue.Items.Where(i => i.Status == FleetWorkQueueStatuses.Queued)
+            .OrderBy(i => i.Position).ToArray();
+        return new(rooms, waiting, Explain(rooms, waiting, queue, byId));
+    }
+
+    private static string? Explain(FleetMapRoom[] rooms, FleetWorkQueueItemView[] waiting,
+        FleetWorkQueueView queue, Dictionary<int, TaskItem> tasks)
+    {
+        if (waiting.Length == 0) return null;
+        var online = rooms.Where(r => r.Machine.Status == "online")
+            .SelectMany(r => r.Machine.Assignments
+                .Where(a => a.Enabled && a.ProjectId == queue.ProjectId && a.MaxLanes > 0)
+                .Select(a => (Room: r, Assignment: a))).ToArray();
+        if (online.Length == 0) return "No online PC has a lane for this project.";
+        if (queue.BuildCapped && waiting.All(i => i.Stage == FleetWorkQueueStages.Build))
+            return $"Review is full ({queue.InReviewCount}/{queue.MaxInReview}). Finish a review to start another build.";
+
+        var reasons = new HashSet<string>();
+        foreach (var (room, assignment) in online)
+        {
+            var pc = room.Machine;
+            if (room.Warning != null) { reasons.Add(room.Warning); continue; }
+            if (pc.ActiveLeases.Count(l => l.ProjectId == queue.ProjectId) >= assignment.MaxLanes
+                || pc.ActiveLeases.Count >= FleetAssignmentStore.MaxLaneCap)
+            {
+                reasons.Add("All assigned lanes are busy.");
+                continue;
+            }
+            foreach (var item in waiting)
+            {
+                if (queue.BuildCapped && item.Stage == FleetWorkQueueStages.Build) continue;
+                if (item.TargetMachineId != null && !Same(item.TargetMachineId, pc.MachineId)) continue;
+                if (item.TargetEngine is { } engine &&
+                    (pc.Capabilities.Any(c => Same(c.Name, engine) && !c.Available)
+                    || assignment.Providers.Count > 0 && !assignment.Providers.Any(p => Same(p, engine)))) continue;
+                if (tasks.TryGetValue(item.TaskId, out var task) && !FleetRouting.Evaluate(pc.MachineId,
+                    pc.Capabilities, pc.Roles, assignment.Roles, pc.PreferredCli,
+                    new(task.Id, queue.ProjectId, task.AssignedRole ?? FleetRouting.DefaultRole,
+                        FleetRouting.ParseRequiredCapabilities(task.RequiredCapabilities), task.PreferredCli)).Eligible)
+                    continue;
+                if (room.Lanes.Count == 0)
+                {
+                    reasons.Add("Waiting for a runner to report a lane.");
+                    continue;
+                }
+                var matches = room.Lanes.Where(l => item.TargetLaneId == null || Same(item.TargetLaneId, l.Name)).ToArray();
+                if (matches.Any(l => !l.Busy && l.Problem == null)) return null;
+                if (matches.Length > 0)
+                    reasons.Add(matches.All(l => l.Busy) ? "All matching lanes are busy." : "Matching lanes are stopped or stuck.");
+            }
+        }
+        return reasons.Count == 1 ? reasons.First() : "No available lane matches the queued cards’ targets or requirements.";
+    }
+
+    private static bool Same(string? left, string? right) =>
+        string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
+
+    private static string Age(TimeSpan age) => age.TotalDays >= 1 ? $"{age.Days}d {age.Hours}h"
+        : age.TotalHours >= 1 ? $"{age.Hours}h {age.Minutes}m"
+        : age.TotalMinutes >= 1 ? $"{age.Minutes}m" : $"{Math.Max(0, age.Seconds)}s";
+}

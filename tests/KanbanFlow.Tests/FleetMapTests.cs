@@ -1,0 +1,196 @@
+using KanbanFlow.Components.Shared;
+using KanbanFlow.Models;
+using KanbanFlow.Services;
+using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Web;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+
+namespace KanbanFlow.Tests;
+
+public sealed class FleetMapTests
+{
+    private static readonly DateTimeOffset Now = DateTimeOffset.Parse("2026-12-26T12:00:00Z");
+    private static readonly TaskItem Card = new() { Id = 7, Name = "Fix the clock", Status = WorkStatus.InProgress };
+    private static readonly FleetLiveAssignment Assignment = new(1, 10, "Workshop", 2, 1, [], true, ["any"], null);
+    private static readonly FleetTaskLeaseView Lease = new(1, 7, 10, "pc:Desk", "CX", "Codex", 900,
+        Now.UtcDateTime.AddMinutes(-12), Now.UtcDateTime, Now.UtcDateTime.AddMinutes(3));
+    private static readonly FleetLiveMachine Pc = new("pc:Desk", "Desk", "pc", "online", true, Now.AddMinutes(-1),
+        [new("cx", "idle"), new("CC", "idle")], [], [new("Codex", true, 1, false)], [Assignment], [Lease], [], [], null);
+    private static readonly FleetWorkQueueItemView Item = new(1, 10, 8, 1, "owner", Now.UtcDateTime,
+        null, null, null, "queued", null, null, null, null, "Next card", "build", "dev", null);
+
+    private static FleetMapModel Build(FleetLiveMachine machine, FleetWorkQueueItemView? item = null,
+        TeamMachine? source = null, bool capped = false)
+    {
+        var feed = TeamSnapshot.Empty(10) with { Machines = source == null ? [] : [source] };
+        return FleetMapModel.Build(new(Now, true, [machine]), feed,
+            new(10, true, [item ?? Item], 1, 0, 2, 2, capped), [Card], [], Now);
+    }
+
+    [Fact]
+    public void LeaseJoinsInventoryByLaneAndUsesDispatchedStage()
+    {
+        var model = Build(Pc, Item with { TaskId = 7, Stage = "qa", Status = "dispatched" });
+        var room = Assert.Single(model.Rooms);
+        Assert.Equal("1m ago", room.Heartbeat);
+        Assert.Equal(1, room.Busy);
+        Assert.Equal(2, room.Lanes.Count);
+        var lane = room.Lanes[0];
+        Assert.Equal(7, lane.Card!.Id);
+        Assert.Equal(Card.Name, lane.Card.Name);
+        Assert.Equal("qa", lane.Card.Stage);
+        Assert.Equal("12m", lane.Elapsed);
+        Assert.Equal("Idle", room.Lanes[1].State);
+        Assert.Empty(model.Waiting);
+        Assert.Null(model.Reason);
+    }
+
+    [Fact]
+    public void OfflineRoomKeepsWorkButCannotTakeQueuedCards()
+    {
+        var model = Build(Pc with { Status = "offline", Reachable = false, HeartbeatAt = null });
+        Assert.Equal("No online PC has a lane for this project.", model.Reason);
+        Assert.Equal("No heartbeat", model.Rooms[0].Heartbeat);
+        Assert.Equal("PC offline", model.Rooms[0].Lanes[0].Problem);
+        Assert.Equal(7, model.Rooms[0].Lanes[0].Card!.Id);
+    }
+
+    [Fact]
+    public void HeartbeatWithoutLeaseOrInventoryStillShowsWork()
+    {
+        var model = Build(Pc with { ActiveLeases = [], Lanes = [] },
+            source: new("Desk", true) { CurrentCardId = 7, RateLimited = true });
+        var lane = Assert.Single(model.Rooms[0].Lanes);
+        Assert.Equal(7, lane.Card!.Id);
+        Assert.Equal("Stuck", lane.State);
+        Assert.Equal("Provider rate limited", lane.Problem);
+    }
+
+    [Fact]
+    public void DuplicateReportsUseLatestLeaseAndQuietLeaseShowsWhy()
+    {
+        var older = Lease with { TaskId = 11, AcquiredAt = Lease.AcquiredAt.AddMinutes(-1), HeartbeatAt = Now.UtcDateTime };
+        var model = Build(Pc with { Lanes = [], ActiveLeases = [older, Lease with { HeartbeatAt = Now.UtcDateTime.AddMinutes(-6) }] });
+        var lane = Assert.Single(model.Rooms[0].Lanes);
+        Assert.Equal(7, lane.Card!.Id);
+        Assert.Equal("No recent lease heartbeat", lane.Problem);
+    }
+
+    [Fact]
+    public void QueueExplainsProjectLimitsAndTargetsOnlyWhenNeeded()
+    {
+        Assert.Null(Build(Pc).Reason);
+        Assert.Contains("No online PC", Build(Pc with { Assignments = [Assignment with { Enabled = false }] }).Reason);
+        Assert.Contains("No online PC", Build(Pc with { Assignments = [Assignment with { ProjectId = 2 }] }).Reason);
+        Assert.Contains("busy", Build(Pc with { Assignments = [Assignment with { MaxLanes = 1 }] }).Reason);
+        Assert.Contains("busy", Build(Pc, Item with { TargetLaneId = "cx" }).Reason);
+        Assert.Contains("matches", Build(Pc, Item with { TargetMachineId = "pc:Other" }).Reason);
+        Assert.Contains("Review is full", Build(Pc, capped: true).Reason);
+        Assert.Null(Build(Pc, Item with { Stage = "review" }, capped: true).Reason);
+    }
+
+    [Fact]
+    public void SharedLaneNamesStayWithTheirOwnPcAndProjectWorkComesFirst()
+    {
+        var other = Pc with
+        {
+            MachineId = "pc:Other", Name = "Other", Assignments = [],
+            ActiveLeases = [Lease with { TaskId = 21, MachineId = "pc:Other", ProjectId = 9 }]
+        };
+        var model = FleetMapModel.Build(new(Now, true, [other, Pc]), TeamSnapshot.Empty(10),
+            new(10, true, [Item], 1, 0, 2, 0, false), [Card],
+            [new(21, 9, "Other card", "review", null, false)], Now);
+        Assert.Equal(2, model.Rooms.Count);
+        Assert.Equal("Desk", model.Rooms[0].Machine.Name);
+        Assert.Equal(7, model.Rooms[0].Lanes[0].Card!.Id);
+        Assert.Equal("Other card", model.Rooms[1].Lanes[0].Card!.Name);
+        Assert.Equal(9, model.Rooms[1].Lanes[0].Card!.ProjectId);
+        Assert.Null(model.Reason);
+    }
+
+    [Fact]
+    public void StoppedWorkerAndMissingRequiredProviderExplainWhyWorkWaits()
+    {
+        var stopped = Build(Pc with { Lanes = [new("CC", "stopped")], ActiveLeases = [] });
+        Assert.Equal("Worker stopped", stopped.Rooms[0].Lanes[0].Problem);
+        Assert.Contains("stopped", stopped.Reason);
+        var missing = Build(Pc with { Capabilities = [new("codex", "Codex", null, null, false)] },
+            Item with { TargetEngine = "codex" });
+        Assert.Contains("requirements", missing.Reason);
+    }
+
+    [Theory]
+    [InlineData(10, true, 2, true)]
+    [InlineData(11, true, 2, false)]
+    [InlineData(10, false, 2, false)]
+    [InlineData(10, true, 0, false)]
+    public async Task IdleDrawerOffersSendOnlyForAssignedProject(int project, bool enabled, int capacity, bool send)
+    {
+        using var factory = new SqliteFileTestFactory();
+        await using var services = new ServiceCollection().AddLogging()
+            .AddSingleton<Microsoft.EntityFrameworkCore.IDbContextFactory<KanbanFlow.Data.AppDbContext>>(factory)
+            .AddSingleton(new FleetLeaseStore(factory, TimeProvider.System, new(factory)))
+            .AddSingleton(new WorkerLeaseService(factory, null!, new(), TimeProvider.System))
+            .BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        var machine = Pc with { Assignments = [Assignment with { Enabled = enabled, MaxLanes = capacity }] };
+        var lane = Build(machine).Rooms.Single().Lanes.Single(l => !l.Busy);
+        var html = await renderer.Dispatcher.InvokeAsync(async () =>
+            (await renderer.RenderComponentAsync<FleetLaneDrawer>(ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                ["ProjectId"] = project, ["Model"] = new FleetLaneDrawerModel(machine, lane, null, Now.UtcDateTime)
+            }))).ToHtmlString());
+        Assert.Equal(send, html.Contains("Send a card here"));
+        Assert.Equal(!send, html.Contains("Not assigned here"));
+    }
+
+    [Theory]
+    [InlineData("online", "idle", null)]
+    [InlineData("online", "stopped", "Worker stopped")]
+    [InlineData("online", "stuck", "Worker is stuck")]
+    [InlineData("offline", "working", "PC offline")]
+    public async Task MapRendersRoomQueueFocusAndCardControls(string pcState, string worker, string? problem)
+    {
+        await using var services = new ServiceCollection().AddLogging().BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        var html = await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var root = await renderer.RenderComponentAsync<FleetMap>(ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                ["Model"] = FleetMapModel.Build(new(Now, true, [Pc with
+                    { Status = pcState, Lanes = [new("cx", worker), new("CC", "idle")] }]),
+                    TeamSnapshot.Empty(10), new(10, true, [Item], 1, 0, 2, 2, false), [Card], [], Now,
+                    new Dictionary<int, FleetLaneStatus> { [Lease.Id] = new("pc:Desk", "CX", "Codex", true,
+                        7, Card.Name, "working", null, null, null, null, [], 10, Lease.Id, Lease.AcquiredAt,
+                        Lease.HeartbeatAt, null, null) }),
+                ["Project"] = new Project { Id = 10, Name = "Workshop" },
+                ["FocusCardId"] = 7
+            }));
+            return root.ToHtmlString();
+        });
+        Assert.Contains("1 queued for this project", html);
+        Assert.Contains("Desk", html);
+        Assert.Contains("max 2", html);
+        Assert.Contains("1/2 lanes busy", html);
+        Assert.Contains("Codex", html);
+        Assert.Contains(problem == null ? "Working focused" : "Stuck focused", html);
+        if (problem != null) Assert.Contains(problem, html);
+        Assert.Contains("Fix the clock", html);
+        Assert.Contains("Remove card 8 from queue", html);
+    }
+
+    [Fact]
+    public void MapUsesAccessibleButtonsResponsiveGridAndMotionPreference()
+    {
+        var css = RepositorySource.Read("src/KanbanFlow/Components/Shared/FleetMap.razor.css");
+        var markup = RepositorySource.Read("src/KanbanFlow/Components/Shared/FleetMap.razor");
+        Assert.Contains("prefers-reduced-motion: no-preference", css);
+        Assert.Contains("transition:", css);
+        Assert.Contains(":focus-visible", css);
+        Assert.Contains("grid-template-columns: minmax(0, 1fr)", css);
+        Assert.Contains("OnLane.InvokeAsync(key)", markup);
+        Assert.Contains("<button type=\"button\" class=\"lane ", markup);
+        Assert.Contains("aria-expanded=\"@(Selected == key", markup);
+    }
+}

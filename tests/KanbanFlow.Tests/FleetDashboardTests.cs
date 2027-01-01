@@ -16,7 +16,21 @@ namespace KanbanFlow.Tests;
 public sealed class FleetDashboardTests
 {
     [Fact]
-    public async Task BoardFleetIsTheDefaultDashboard()
+    public async Task FleetMapIsTheDefaultDashboard()
+    {
+        var project = new Project { Id = 10, Name = "BrewTopia" };
+        using var factory = new SqliteFileTestFactory();
+        await using var db = factory.CreateDbContext();
+        db.Projects.Add(project);
+        await db.SaveChangesAsync();
+        var html = await RenderAsync<FleetDashboard>(project, [], TeamSnapshot.Empty(10), layout: null, factory);
+        Assert.Contains("aria-label=\"Fleet map\"", html);
+        Assert.Contains("Classic layouts", html);
+        Assert.DoesNotContain("data-layout=\"board\"", html);
+    }
+
+    [Fact]
+    public async Task ClassicBoardRemainsAvailable()
     {
         var project = new Project { Id = 10, Name = "BrewTopia", Features = [new() { Id = 1, ProjectId = 10, Name = "Ops" }] };
         var snapshot = TeamSnapshot.Empty(10) with
@@ -35,7 +49,7 @@ public sealed class FleetDashboardTests
             new TaskItem { Id = 1816, Name = "Live heartbeat card", Status = WorkStatus.InProgress, FeatureId = 1, Assignee = "Dell · Codex · GP-codex-2" },
             new TaskItem { Id = 1817, Name = "Ready card", Status = WorkStatus.Todo, FeatureId = 1, Priority = TaskPriority.High }
         };
-        var html = await RenderAsync<FleetDashboard>(project, cards, snapshot, layout: null);
+        var html = await RenderAsync<FleetDashboard>(project, cards, snapshot, layout: "board");
         var doc = new HtmlParser().ParseDocument(html);
         Assert.NotNull(doc.QuerySelector("[data-testid='fleet-dashboard'][data-layout='board']"));
         Assert.NotNull(doc.QuerySelector("[data-testid='fleet-assign-work']"));
@@ -84,7 +98,7 @@ public sealed class FleetDashboardTests
         var cards = Enumerable.Range(1, 14)
             .Select(i => new TaskItem { Id = i, Name = "Ready " + i, Status = WorkStatus.Todo, FeatureId = 1 })
             .ToArray();
-        var html = await RenderAsync<FleetDashboard>(project, cards, TeamSnapshot.Empty(10), layout: null, factory);
+        var html = await RenderAsync<FleetDashboard>(project, cards, TeamSnapshot.Empty(10), layout: "board", factory);
         var doc = new HtmlParser().ParseDocument(html);
         Assert.NotNull(doc.QuerySelector("[data-testid='fleet-tile-1']"));
         Assert.NotNull(doc.QuerySelector("[data-testid='fleet-tile-12']"));
@@ -129,7 +143,7 @@ public sealed class FleetDashboardTests
             new TaskItem { Id = 22, Name = "Waiting QA", Status = WorkStatus.Review, FeatureId = 1 },
             new TaskItem { Id = 23, Name = "Waiting deploy", Status = WorkStatus.Review, FeatureId = 1 }
         };
-        var html = await RenderAsync<FleetDashboard>(project, cards, TeamSnapshot.Empty(10), layout: null, factory);
+        var html = await RenderAsync<FleetDashboard>(project, cards, TeamSnapshot.Empty(10), layout: "board", factory);
         var doc = new HtmlParser().ParseDocument(html);
         Assert.NotNull(doc.QuerySelector("[data-testid='fleet-queue-remove-21']"));
         Assert.NotNull(doc.QuerySelector("[data-testid='fleet-queue-remove-22']"));
@@ -163,7 +177,7 @@ public sealed class FleetDashboardTests
         var cards = Enumerable.Range(1, 14)
             .Select(i => new TaskItem { Id = i, Name = "Ready " + i, Status = WorkStatus.Todo, FeatureId = 1 })
             .ToArray();
-        var html = await RenderAsync<FleetDashboard>(project, cards, TeamSnapshot.Empty(10), layout: null, factory, focusCardId: 13);
+        var html = await RenderAsync<FleetDashboard>(project, cards, TeamSnapshot.Empty(10), layout: "board", factory, focusCardId: 13);
         var doc = new HtmlParser().ParseDocument(html);
         Assert.NotNull(doc.QuerySelector("[data-testid='fleet-tile-13']"));
         Assert.NotNull(doc.QuerySelector("[data-testid='fleet-tile-14']"));
@@ -171,7 +185,7 @@ public sealed class FleetDashboardTests
     }
 
     [Fact]
-    public async Task SimplifiedFleetIsTheDefaultDashboard()
+    public async Task SimplifiedFleetRemainsAvailable()
     {
         var project = new Project { Id = 10, Name = "BrewTopia", Features = [new() { Id = 1, ProjectId = 10, Name = "Ops" }] };
         var snapshot = TeamSnapshot.Empty(10) with
@@ -332,7 +346,7 @@ public sealed class FleetDashboardTests
             PullJson = """{"number":12,"title":"PR","html_url":"https://github.com/brew/topia/pull/12","draft":false,"state":"open","head":{"ref":"feat/12","sha":"abc123"},"user":{"login":"joel"}}"""
         };
 
-        await RenderAsync<FleetDashboard>(project, cards, snapshot, layout: null, github: github);
+        await RenderAsync<FleetDashboard>(project, cards, snapshot, layout: "board", github: github);
         for (var i = 0; i < 40 && github.RequestedUrls.Count == 0; i++)
             await Task.Delay(25);
 
@@ -608,7 +622,7 @@ public sealed class FleetDashboardTests
             new TaskItem { Id = 11, Name = "First lane card", Status = WorkStatus.InProgress, FeatureId = 1, Assignee = "Dell · Codex · De-codex-1" },
             new TaskItem { Id = 12, Name = "Second lane card", Status = WorkStatus.InProgress, FeatureId = 1, Assignee = "Dell · Codex · De-codex-1" }
         };
-        var html = await RenderAsync<FleetDashboard>(projectView, cards, snapshot, layout: null, factory);
+        var html = await RenderAsync<FleetDashboard>(projectView, cards, snapshot, layout: "board", factory);
         var doc = new HtmlParser().ParseDocument(html);
         Assert.NotNull(doc.QuerySelector("[data-testid='fleet-dashboard'][data-layout='board']"));
         Assert.NotNull(doc.QuerySelector("[data-testid='fleet-sidebar-bot-pc:Dell/De-codex-1']"));
@@ -645,7 +659,7 @@ public sealed class FleetDashboardTests
         }
 
         var projectView = new Project { Id = 10, Name = "BrewTopia", Features = [new() { Id = 1, ProjectId = 10, Name = "Ops" }] };
-        var html = await RenderAsync<FleetDashboard>(projectView, [], TeamSnapshot.Empty(10), layout: null, factory);
+        var html = await RenderAsync<FleetDashboard>(projectView, [], TeamSnapshot.Empty(10), layout: "board", factory);
         var doc = new HtmlParser().ParseDocument(html);
         var memory = doc.QuerySelector("[data-testid='fleet-memory']");
         Assert.NotNull(memory);
@@ -697,6 +711,7 @@ public sealed class FleetDashboardTests
     {
         var uri = layout switch
         {
+            "board" => "http://localhost/project/10?view=fleet&fleetLayout=board",
             "compact" => "http://localhost/project/10?view=fleet&fleetLayout=compact",
             "guided" => "http://localhost/project/10?view=fleet&fleetLayout=guided",
             "rack" => "http://localhost/project/10?view=fleet&fleetLayout=rack",
@@ -718,6 +733,7 @@ public sealed class FleetDashboardTests
             .AddScoped<FleetAssignmentStore>()
             .AddScoped<FleetLeaseStore>()
             .AddScoped<FleetLiveService>()
+            .AddScoped<FleetPhaseEventStore>()
             .AddScoped<FleetWorkPreviewStore>()
             .AddScoped<ITaskService, TaskService>()
             .AddSingleton(new TaskAttachmentStorage(attachments))
@@ -759,9 +775,24 @@ public sealed class FleetDashboardTests
         });
     }
 
+    [Theory]
+    [InlineData("?view=fleet")]
+    [InlineData("?view=fleet&lane=CX&machine=Desk&fleetLayout=board")]
+    public void LayoutToggleReplacesDrawerHistoryEvenWhenNavigationUriLooksClean(string query)
+    {
+        var navigation = new TestNavigationManager("http://localhost/project/10" + query);
+        FleetDashboard.NormalizeLayoutUrl(navigation);
+        Assert.Equal("http://localhost/project/10?view=fleet", navigation.Replacement);
+    }
+
     private sealed class TestNavigationManager : NavigationManager
     {
         public TestNavigationManager(string uri) => Initialize("http://localhost/", uri);
+        public string? Replacement { get; private set; }
+        protected override void NavigateToCore(string uri, NavigationOptions options)
+        {
+            if (options.ReplaceHistoryEntry) Replacement = uri;
+        }
         protected override void NavigateToCore(string uri, bool forceLoad) { }
     }
 

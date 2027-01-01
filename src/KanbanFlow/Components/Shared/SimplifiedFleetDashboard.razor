@@ -673,7 +673,7 @@
     private void OpenBoard()
     {
         var uri = Navigation.ToAbsoluteUri(Navigation.Uri);
-        Navigation.NavigateTo(uri.GetLeftPart(UriPartial.Path) + "?view=fleet");
+        Navigation.NavigateTo(uri.GetLeftPart(UriPartial.Path) + "?view=fleet&fleetLayout=board");
     }
 
     private void Navigate(string layout)

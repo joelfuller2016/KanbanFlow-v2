@@ -126,11 +126,19 @@ public sealed class FleetLeaseStore(
     public Task ReleaseAsync(int taskId, FleetLeaseWrite write, CancellationToken ct = default) =>
         SqliteConcurrency.ExecuteWithRetryAsync(() => ReleaseOnceAsync(taskId, write, ct), ct);
 
+    public Task RollbackAsync(FleetLaneStatus lane, CancellationToken ct = default)
+    {
+        if (lane.CurrentTaskId is not int taskId || lane.LeaseId is not int leaseId)
+            throw new ValidationException("Retry requires an active claim.");
+        return SqliteConcurrency.ExecuteWithRetryAsync(() => ReleaseOnceAsync(taskId,
+            new(lane.MachineId, lane.LaneId, Rollback: true), ct, expectedLeaseId: leaseId), ct);
+    }
+
     internal Task<FleetTaskLeaseView?> ReleaseAssignmentAsync(FleetAssignRequest request, string actor, CancellationToken ct) =>
         ReleaseOnceAsync(request.TaskId, new(request.MachineId ?? "", request.LaneId ?? "", Reason: request.Reason), ct, actor);
 
     private async Task<FleetTaskLeaseView?> ReleaseOnceAsync(int taskId, FleetLeaseWrite write,
-        CancellationToken ct, string? unassignActor = null)
+        CancellationToken ct, string? unassignActor = null, int? expectedLeaseId = null)
     {
         ArgumentNullException.ThrowIfNull(write);
         await using var db = await factory.CreateDbContextAsync(ct);
@@ -144,6 +152,8 @@ public sealed class FleetLeaseStore(
             var task = await db.Tasks.Include(t => t.Feature).FirstOrDefaultAsync(t => t.Id == taskId, ct)
                 ?? throw new TaskNotFoundException(taskId);
             var existing = await db.FleetTaskLeases.FirstOrDefaultAsync(l => l.TaskId == taskId, ct);
+            if (expectedLeaseId != null && (existing?.Id != expectedLeaseId || existing.ExpiresAt <= clock.GetUtcNow().UtcDateTime))
+                throw new ValidationException("This claim changed. Refresh the lane before retrying.");
             machineId = unassignActor != null && (string.IsNullOrWhiteSpace(write.MachineId)
                 || string.Equals(write.MachineId.Trim(), "auto", StringComparison.OrdinalIgnoreCase))
                 ? existing?.MachineId ?? ""
@@ -165,7 +175,7 @@ public sealed class FleetLeaseStore(
             if (!write.Transfer && (existing != null || unassignActor != null))
                 ClearOutgoingAssignment(db, task, machineId, laneId, unassignActor, now);
             await db.SaveChangesWithAuditAsync(unassignActor ?? $"{machineId}/{laneId}", ct);
-            var advanced = released != null && !expired && !write.Transfer && !write.Advance && !write.FailedRelease
+            var advanced = released != null && !expired && !write.Rollback && !write.Transfer && !write.Advance && !write.FailedRelease
                 && Pipeline is { } pipeline && await pipeline.TryAdvanceReleasedPacketAsync(db, taskId, ct);
             await tx.CommitAsync(ct);
             if (advanced) return released;

@@ -687,6 +687,7 @@ public sealed class ProjectOutlineCancellationTests
             .AddSingleton<FleetWorkQueueService>()
             .AddSingleton<FleetCardStatusService>()
             .AddSingleton<FleetCardEventStore>()
+            .AddSingleton<FleetPhaseEventStore>()
             .AddSingleton<FleetHandoffPipelineService>()
             .AddSingleton<FleetLiveService>()
             .AddSingleton<FleetRoutingService>()

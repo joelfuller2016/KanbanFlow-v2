@@ -43,7 +43,7 @@ public partial class ProjectView
     {
         boardPreview = doneCollapsed = enabled;
         selectMode = false;
-        ClearCardSelection();
+        ResetCardSelection();
         extraFilters = enabled ? BoardFilters.FromUri(Nav.Uri) : new();
         if (extraFilters.Active) headerMenuOpen = true;
         ApplyFilter();
@@ -132,6 +132,17 @@ public partial class ProjectView
     }
 
     private void ClearCardSelection()
+    {
+        if (targetingLane)
+        {
+            queueTargetMachine = queueTargetLane = "";
+            targetingLane = false;
+            Nav.NavigateTo($"/project/{Id}", replace: true);
+        }
+        ResetCardSelection();
+    }
+
+    private void ResetCardSelection()
     {
         selectedCardIds.Clear();
         lastSelectedCardId = null;

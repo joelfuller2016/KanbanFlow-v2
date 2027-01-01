@@ -76,6 +76,7 @@ public class AppDbContext : DbContext
     public DbSet<FleetCardBrief> FleetCardBriefs => Set<FleetCardBrief>();
     public DbSet<FleetCardPipeline> FleetCardPipelines => Set<FleetCardPipeline>();
     public DbSet<FleetCleanupItem> FleetCleanupItems => Set<FleetCleanupItem>();
+    public DbSet<FleetPhaseEvent> FleetPhaseEvents => Set<FleetPhaseEvent>();
     public DbSet<FleetDeployment> FleetDeployments => Set<FleetDeployment>();
     public DbSet<FleetCardEvent> FleetCardEvents => Set<FleetCardEvent>();
     public DbSet<FleetCardChecklistItem> FleetCardChecklistItems => Set<FleetCardChecklistItem>();
@@ -391,6 +392,20 @@ public class AppDbContext : DbContext
             e.Property(c => c.WorktreePath).HasMaxLength(500);
             e.Property(c => c.Branch).HasMaxLength(200);
             e.HasOne<TaskItem>().WithMany().HasForeignKey(c => c.TaskId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<FleetPhaseEvent>(e =>
+        {
+            e.ToTable("FleetPhaseEvents");
+            e.HasOne<TaskItem>().WithMany().HasForeignKey(x => x.TaskId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.MachineId).UseCollation("NOCASE");
+            e.Property(x => x.LaneId).UseCollation("NOCASE");
+            e.Property(x => x.Detail).HasMaxLength(500);
+            e.Property(x => x.OccurredAt).HasConversion(v => v, v => DateTime.SpecifyKind(v, DateTimeKind.Utc));
+            e.Property(x => x.ReceivedAt).HasConversion(v => v, v => DateTime.SpecifyKind(v, DateTimeKind.Utc));
+            e.HasIndex(x => x.LeaseId);
+            e.HasIndex(x => new { x.TaskId, x.MachineId, x.LaneId, x.Phase, x.OccurredAt })
+                .IsUnique().HasDatabaseName("IX_FleetPhaseEvents_Report");
         });
 
         modelBuilder.Entity<FleetCardEvent>(e =>

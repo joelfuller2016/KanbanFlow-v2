@@ -1,9 +1,19 @@
 @inject NavigationManager Navigation
 @inject FleetWorkerOptions FleetOptions
+@inject IJSRuntime JS
 @{
     var layout = RequestedLayout();
 }
-@if (layout == "compact")
+<button type="button" class="btn btn-link btn-sm text-secondary" @onclick='() => SetClassicAsync(layout == "map")'>
+    @(layout == "map" ? "Classic layouts" : "Back to Fleet map")
+</button>
+@if (layout == "map")
+{
+    <FleetMapView Project="Project" Tasks="Tasks" OnOpenTask="OnOpenTask" OnAdd="OnAdd"
+                  OnRequests="OnRequests" OnBoard="OnBoard" OnTeam="OnTeam" OnRefresh="OnRefresh"
+                  FocusCardId="FocusCardId" />
+}
+else if (layout == "compact")
 {
     <CompactFleetDashboard Project="Project" Tasks="Tasks" Readiness="Readiness" ClaimTtl="ClaimTtl"
                            OnOpenTask="OnOpenTask" OnAdd="OnAdd" OnRequests="OnRequests" OnBoard="OnBoard"
@@ -284,17 +294,52 @@ else
         return string.IsNullOrWhiteSpace(search) || $"#{c.Task.Id} {c.Task.Name} {c.Task.Assignee}".Contains(search.Trim(), StringComparison.OrdinalIgnoreCase);
     }
 
+    private const string ClassicKey = "kanbanflow.fleet.classic";
+    private bool classic;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        try
+        {
+            classic = await JS.InvokeAsync<string?>("localStorage.getItem", ClassicKey) == "true";
+            if (classic) StateHasChanged();
+        }
+        catch (JSException) { /* Storage may be disabled. Keep the map default. */ }
+    }
+
+    private async Task SetClassicAsync(bool enabled)
+    {
+        classic = enabled;
+        try { await JS.InvokeVoidAsync("localStorage.setItem", ClassicKey, enabled ? "true" : "false"); }
+        catch (JSException) { /* The toggle still works for this view. */ }
+        NormalizeLayoutUrl(Navigation);
+    }
+
+    internal static void NormalizeLayoutUrl(NavigationManager navigation)
+    {
+        var uri = navigation.GetUriWithQueryParameters(new Dictionary<string, object?>
+        {
+            ["fleetLayout"] = null, ["lane"] = null, ["machine"] = null
+        });
+        // The drawer uses pushState, so navigation.Uri can already look normalized.
+        navigation.NavigateTo(uri, replace: true);
+    }
+
     private string RequestedLayout()
     {
         var query = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(Navigation.ToAbsoluteUri(Navigation.Uri).Query);
+        if (query.ContainsKey("lane")) return "map";
         if (query.TryGetValue("fleetLayout", out var layout))
         {
             var value = layout.ToString();
+            if (string.Equals(value, "board", StringComparison.OrdinalIgnoreCase)) return "board";
             if (string.Equals(value, "compact", StringComparison.OrdinalIgnoreCase)) return "compact";
             if (string.Equals(value, "guided", StringComparison.OrdinalIgnoreCase)) return "guided";
             if (string.Equals(value, "rack", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "simple", StringComparison.OrdinalIgnoreCase)) return "rack";
         }
+        if (!classic) return "map";
         return FleetOptions.CompactDashboardEnabled ? "compact" : "board";
     }
 
@@ -309,6 +354,6 @@ else
     {
         var uri = Navigation.ToAbsoluteUri(Navigation.Uri);
         var path = uri.GetLeftPart(UriPartial.Path);
-        Navigation.NavigateTo(path + "?view=fleet");
+        Navigation.NavigateTo(path + "?view=fleet&fleetLayout=board");
     }
 }

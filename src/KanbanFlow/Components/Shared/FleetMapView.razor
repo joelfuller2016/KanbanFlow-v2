@@ -1,0 +1,213 @@
+@implements IDisposable
+@inject FleetLiveService Live
+@inject FleetPhaseEventStore Phases
+@inject IJSRuntime JS
+@inject FleetWorkQueueStore Queue
+@inject IDbContextFactory<AppDbContext> Factory
+@inject TimeProvider Clock
+@inject ILogger<FleetMapView> Logger
+
+@if (error != null)
+{
+    <div role="alert" class="alert alert-warning">@error</div>
+}
+@if (model == null)
+{
+    <p role="status" data-testid="fleet-dashboard">Loading Fleet map…</p>
+}
+else
+{
+    <FleetMap Model="model" Project="Project" FocusCardId="FocusCardId" OnOpenTask="OnOpenTask"
+              OnBoard="OnBoard" OnAdd="OnAdd" OnRequests="OnRequests" OnTeam="OnTeam"
+              OnQueueChange="ChangeQueueAsync" Saving="saving" Selected="selected" OnLane="OpenAsync" />
+    @if (drawer != null)
+    {
+        <FleetLaneDrawer @key="selected" Model="drawer" OnClose="CloseAsync" OnRetry="ReloadAsync"
+                         ProjectId="Project.Id" />
+    }
+}
+
+@code {
+    [Parameter, EditorRequired] public Project Project { get; set; } = default!;
+    [Parameter] public IReadOnlyList<TaskItem> Tasks { get; set; } = [];
+    [Parameter] public EventCallback<int> OnOpenTask { get; set; }
+    [Parameter] public EventCallback OnAdd { get; set; }
+    [Parameter] public EventCallback OnRequests { get; set; }
+    [Parameter] public EventCallback OnBoard { get; set; }
+    [Parameter] public EventCallback OnTeam { get; set; }
+    [Parameter] public EventCallback OnRefresh { get; set; }
+    [Parameter] public int? FocusCardId { get; set; }
+    [CascadingParameter] public TeamMapState? Team { get; set; }
+
+    private readonly CancellationTokenSource lifetime = new();
+    private FleetMapModel? model;
+    private TeamSnapshot? previous;
+    private string? error;
+    private bool saving;
+    private (string Machine, string Lane)? selected;
+    private FleetLaneDrawerModel? drawer;
+    private IJSObjectReference? module;
+    private DotNetObjectReference<FleetMapView>? self;
+    private int selectionVersion;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        module = await JS.InvokeAsync<IJSObjectReference>("import", "./fleetLane.js");
+        self = DotNetObjectReference.Create(this);
+        var link = await module.InvokeAsync<string[]?>("listen", self);
+        if (link is [var machine, var lane])
+        {
+            selected = (machine, lane);
+            await RefreshDrawerAsync();
+            StateHasChanged();
+        }
+    }
+
+    private async Task OpenAsync((string Machine, string Lane) key)
+    {
+        if (module == null) return;
+        await module.InvokeVoidAsync("show", key.Machine, key.Lane, Project.Id, selected != null);
+        selected = key;
+        await RefreshDrawerAsync();
+    }
+
+    private async Task CloseAsync()
+    {
+        if (module != null) await module.InvokeVoidAsync("back");
+    }
+
+    [JSInvokable]
+    public async Task DismissAsync()
+    {
+        if (selected is not { } key) return;
+        selected = null;
+        drawer = null;
+        selectionVersion++;
+        StateHasChanged();
+        if (module != null) await module.InvokeVoidAsync("restore", FleetMap.TileId(key));
+    }
+
+    [JSInvokable]
+    public Task EscapeAsync() => selected == null ? Task.CompletedTask : CloseAsync();
+
+    private Task ReloadAsync() => previous == null ? Task.CompletedTask : LoadAsync(previous);
+
+    private async Task RefreshDrawerAsync()
+    {
+        if (model == null || selected is not { } key) return;
+        var request = ++selectionVersion;
+        var room = model.Rooms.FirstOrDefault(r => r.Machine.MachineId.Equals(key.Machine, StringComparison.OrdinalIgnoreCase));
+        var lane = room?.Lanes.FirstOrDefault(l => l.Name.Equals(key.Lane, StringComparison.OrdinalIgnoreCase));
+        if (room == null || lane == null)
+        {
+            drawer = null;
+            error = "This lane is no longer reporting.";
+            await CloseAsync();
+            return;
+        }
+        selected = (room.Machine.MachineId, lane.Name);
+        var status = lane.Status;
+        if (status == null && !lane.Busy)
+        {
+            try { status = await Phases.GetLaneAsync(key.Machine, key.Lane, lifetime.Token); }
+            catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { return; }
+            catch (ValidationException) { /* Inventory labels may not be valid lease IDs. */ }
+        }
+        if (request == selectionVersion)
+            drawer = new(room.Machine, lane, status, Clock.GetUtcNow().UtcDateTime);
+    }
+    private int version;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (Team?.Snapshot is not { } feed || feed.ProjectId != Project.Id || ReferenceEquals(feed, previous)) return;
+        previous = feed;
+        await LoadAsync(feed);
+    }
+
+    private async Task LoadAsync(TeamSnapshot feed)
+    {
+        var request = ++version;
+        var ct = lifetime.Token;
+        try
+        {
+            var queue = await Queue.GetAsync(Project.Id, ct);
+            var live = await Live.GetAsync(new FleetInventory(feed.At, !feed.VmReadFailed, feed.Machines), ct);
+            // The board already supplies this project's tasks. Fetch only missing live card
+            // labels in one batch, including work from other projects on shared machines.
+            var missing = live.Machines.SelectMany(m => m.ActiveLeases.Select(l => l.TaskId))
+                .Concat(feed.Machines.Select(m => m.CurrentCardId).OfType<int>())
+                .Except(Tasks.Select(t => t.Id)).ToArray();
+            List<FleetMapCard> other = [];
+            if (missing.Length > 0)
+            {
+                await using var db = await Factory.CreateDbContextAsync(ct);
+                other = await db.Tasks.Where(t => missing.Contains(t.Id))
+                    .Select(t => new FleetMapCard(t.Id, t.Feature.ProjectId, t.Name,
+                        db.FleetWorkQueueItems.Where(i => i.TaskId == t.Id && i.Status == FleetWorkQueueStatuses.Dispatched)
+                            .Select(i => i.Stage).FirstOrDefault() ?? t.Status.ToString(),
+                        t.ClaimedAt, t.WorkerBlocked)).ToListAsync(ct);
+            }
+            var statuses = await Phases.ActiveAsync(null, null, ct);
+            if (ct.IsCancellationRequested || request != version) return;
+            model = FleetMapModel.Build(live, feed, queue, Tasks, other, Clock.GetUtcNow(), statuses.ToDictionary(s => s.LeaseId!.Value));
+            error = null;
+            await RefreshDrawerAsync();
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Fleet map refresh failed for project {ProjectId}", Project.Id);
+            if (request == version) error = "Fleet could not refresh. Data may be out of date. Retrying automatically.";
+        }
+    }
+
+    private async Task ChangeQueueAsync((int TaskId, int Delta) change)
+    {
+        if (saving || model == null || previous == null) return;
+        saving = true;
+        try
+        {
+            var ids = model.Waiting.Select(i => i.TaskId).ToList();
+            var index = ids.IndexOf(change.TaskId);
+            if (index < 0) return;
+            if (change.Delta == 0)
+                await Queue.RemoveAsync(Project.Id, change.TaskId, "Fleet UI", lifetime.Token);
+            else
+            {
+                var target = index + change.Delta;
+                if (target < 0 || target >= ids.Count) return;
+                (ids[index], ids[target]) = (ids[target], ids[index]);
+                await Queue.ReorderAsync(Project.Id, ids, "Fleet UI", lifetime.Token);
+            }
+            await LoadAsync(previous);
+            await OnRefresh.InvokeAsync();
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Fleet queue update failed for project {ProjectId}", Project.Id);
+            error = "Could not confirm the queue change. Check the refreshed order.";
+        }
+        finally { saving = false; }
+    }
+
+    private static async Task DisconnectAsync(IJSObjectReference js)
+    {
+        try
+        {
+            await js.InvokeVoidAsync("stop");
+            await js.DisposeAsync();
+        }
+        catch (JSDisconnectedException) { }
+    }
+
+    public void Dispose()
+    {
+        self?.Dispose();
+        if (module != null) _ = DisconnectAsync(module);
+        lifetime.Cancel();
+        lifetime.Dispose();
+    }
+}
