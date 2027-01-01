@@ -86,6 +86,27 @@ public static class FleetHandoffPipelineSchema
             ON FleetCleanupItems (MachineId, ConsumedAt, Id)
             """);
 
+        AddColumn(connection, "FleetCardPipelines", "GitHubPrUrl", "TEXT NULL");
+        AddColumn(connection, "FleetCardPipelines", "GitHubPrState", "TEXT NULL");
+        AddColumn(connection, "FleetCardPipelines", "GitHubHeadSha", "TEXT NULL");
+        AddColumn(connection, "FleetCardPipelines", "GitHubReview", "TEXT NULL");
+        AddColumn(connection, "FleetCardPipelines", "GitHubReviewId", "INTEGER NULL");
+        AddColumn(connection, "FleetCardPipelines", "GitHubChecks", "TEXT NULL");
+        AddColumn(connection, "FleetCardPipelines", "MergeSha", "TEXT NULL");
+
+        Execute(connection, """
+            CREATE TABLE IF NOT EXISTS FleetDeployments (
+                Id INTEGER NOT NULL CONSTRAINT PK_FleetDeployments PRIMARY KEY AUTOINCREMENT,
+                TaskId INTEGER NOT NULL REFERENCES Tasks (Id) ON DELETE CASCADE,
+                Environment TEXT NOT NULL, BuildId TEXT NOT NULL, Sha TEXT NOT NULL, Url TEXT NOT NULL,
+                Status TEXT NOT NULL, ReceivedAt TEXT NOT NULL, ComparedMergeSha TEXT NULL, ContainsMerge INTEGER NOT NULL
+            )
+            """);
+        Execute(connection, """
+            CREATE UNIQUE INDEX IF NOT EXISTS IX_FleetDeployments_TaskId_Environment_BuildId
+            ON FleetDeployments (TaskId, Environment, BuildId)
+            """);
+
         if (TableExists(connection, "FleetTaskHandoffs"))
         {
             AddColumn(connection, "FleetTaskHandoffs", "WorktreePath", "TEXT NULL");

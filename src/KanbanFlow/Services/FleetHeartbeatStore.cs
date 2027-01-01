@@ -20,6 +20,11 @@ public sealed record FleetHeartbeatRequest(
     IReadOnlyList<string>? LogLines,
     bool? DiskLow = null);
 
+internal sealed record FleetWorkerPresence(FleetPcHeartbeat Heartbeat, bool Online)
+{
+    public DateTimeOffset ReceivedAt => new(DateTime.SpecifyKind(Heartbeat.ReceivedAt, DateTimeKind.Utc));
+}
+
 public sealed class FleetHeartbeatStore(
     IDbContextFactory<AppDbContext> factory,
     TimeProvider clock,
@@ -118,8 +123,15 @@ public sealed class FleetHeartbeatStore(
     }
 
     public bool IsFresh(FleetPcHeartbeat heartbeat, DateTimeOffset now) =>
-        now - new DateTimeOffset(DateTime.SpecifyKind(heartbeat.ReceivedAt, DateTimeKind.Utc)) <= options.HeartbeatOfflineAfter
+        now - new DateTimeOffset(DateTime.SpecifyKind(heartbeat.ReceivedAt, DateTimeKind.Utc)) < options.HeartbeatOfflineAfter
         && heartbeat.ReceivedAt <= now.UtcDateTime.AddMinutes(5);
+
+    internal async Task<IReadOnlyDictionary<string, FleetWorkerPresence>> ListPresenceAsync(DateTimeOffset now, CancellationToken ct)
+    {
+        var rows = await ListAsync(ct);
+        return rows.ToDictionary(row => "pc:" + row.MachineName,
+            row => new FleetWorkerPresence(row, IsFresh(row, now)), StringComparer.OrdinalIgnoreCase);
+    }
 
     private static double? Bound(double? value, double min, double max) =>
         value is double n && double.IsFinite(n) && n >= min && n <= max ? n : null;

@@ -7,7 +7,7 @@ public sealed record FleetQueueReorderRequest(IReadOnlyList<int>? TaskIds, strin
 
 public sealed record FleetQueueSettingsRequest(
     bool? QueueOnly, int? MaxInReview, string? Actor,
-    string? DefaultBranch = null, string? RepositoryName = null);
+    string? DefaultBranch = null, string? RepositoryName = null, bool? MergedIsEnough = null);
 
 public sealed record FleetCardRepositoryRequest(string? Repository, string? Actor);
 
@@ -59,7 +59,7 @@ public static class FleetQueueEndpoints
             {
                 return Results.Ok(await queue.SetSettingsAsync(
                     projectId, request.QueueOnly, request.MaxInReview, request.Actor, ct,
-                    request.DefaultBranch, request.RepositoryName));
+                    request.DefaultBranch, request.RepositoryName, request.MergedIsEnough));
             }
             catch (KeyNotFoundException ex) { return Results.NotFound(new { message = ex.Message }); }
             catch (ValidationException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }

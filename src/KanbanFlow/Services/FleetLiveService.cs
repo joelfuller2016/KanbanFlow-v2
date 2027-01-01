@@ -19,7 +19,8 @@ public sealed record FleetLiveMachine(
     IReadOnlyList<FleetLane> Lanes, IReadOnlyList<FleetClaimStatus> ActiveClaims,
     IReadOnlyList<FleetProviderStatus> Providers, IReadOnlyList<FleetLiveAssignment> Assignments,
     IReadOnlyList<FleetTaskLeaseView> ActiveLeases,
-    IReadOnlyList<FleetCliCapability> Capabilities, IReadOnlyList<string> Roles, string? PreferredCli);
+    IReadOnlyList<FleetCliCapability> Capabilities, IReadOnlyList<string> Roles, string? PreferredCli,
+    string? WorkerStatus = null, DateTimeOffset? WorkerHeartbeatAt = null);
 
 public sealed record FleetLiveSnapshot(
     DateTimeOffset GeneratedAt, bool InventoryOk, IReadOnlyList<FleetLiveMachine> Machines);
@@ -34,14 +35,19 @@ public sealed class FleetLiveService(
 
     internal async Task<FleetLiveSnapshot> GetAsync(FleetInventory inventory, CancellationToken ct = default)
     {
-        inventory = await OverlayHeartbeatsAsync(inventory, ct).ConfigureAwait(false);
+        IReadOnlyDictionary<string, FleetWorkerPresence>? workers = null;
+        if (heartbeats != null)
+        {
+            workers = await heartbeats.ListPresenceAsync((clock ?? TimeProvider.System).GetUtcNow(), ct);
+            inventory = OverlayHeartbeats(inventory, workers);
+        }
         await assignments.RegisterMachinesAsync(
             inventory.Machines.Select(m => (m.Key, m.Name, m.SampleAt)), ct).ConfigureAwait(false);
         var registered = await assignments.ListMachinesAsync(ct).ConfigureAwait(false);
         var assigned = await assignments.ListAsync(ct: ct).ConfigureAwait(false);
         var claims = await LoadClaimsAsync(ct).ConfigureAwait(false);
         var activeLeases = await leases.ListActiveAsync(ct).ConfigureAwait(false);
-        return Build(inventory, registered, assigned, claims, activeLeases);
+        return Build(inventory, registered, assigned, claims, activeLeases, workers);
     }
 
     internal static FleetLiveSnapshot Build(
@@ -49,7 +55,8 @@ public sealed class FleetLiveService(
         IReadOnlyList<FleetMachineRecord> registered,
         IReadOnlyList<FleetAssignment> assigned,
         IReadOnlyList<(string MachineId, FleetClaimStatus Claim)> claims,
-        IReadOnlyList<FleetTaskLeaseView>? leases = null)
+        IReadOnlyList<FleetTaskLeaseView>? leases = null,
+        IReadOnlyDictionary<string, FleetWorkerPresence>? workers = null)
     {
         leases ??= [];
         var live = inventory.Machines.ToDictionary(m => m.Key, StringComparer.OrdinalIgnoreCase);
@@ -65,6 +72,8 @@ public sealed class FleetLiveService(
             var record = registered.FirstOrDefault(m => string.Equals(m.MachineId, id, StringComparison.OrdinalIgnoreCase));
             var name = observed?.Name ?? record?.DisplayName ?? (id.Length > 3 ? id[3..] : id);
             var kind = id.StartsWith("vm:", StringComparison.OrdinalIgnoreCase) ? "vm" : "pc";
+            var worker = workers?.GetValueOrDefault(id);
+            var workerStatus = kind == "vm" ? null : worker?.Online == true ? "online" : "offline";
             var status = Status(observed);
             var machineClaims = claims.Where(c => string.Equals(c.MachineId, id, StringComparison.OrdinalIgnoreCase))
                 .Select(c => c.Claim).ToArray();
@@ -80,7 +89,8 @@ public sealed class FleetLiveService(
             return new FleetLiveMachine(
                 id, name, kind, status, observed?.Reachable, observed?.SampleAt ?? record?.LastSeenAt,
                 observed?.Lanes ?? [], machineClaims, Providers(observed, capabilities), machineAssignments, machineLeases,
-                capabilities, record?.Roles ?? [FleetRouting.DefaultRole], record?.PreferredCli);
+                capabilities, record?.Roles ?? [FleetRouting.DefaultRole], record?.PreferredCli,
+                workerStatus, worker?.ReceivedAt);
         })
         .OrderByDescending(m => m.Status == "online")
         .ThenBy(m => m.Name, StringComparer.OrdinalIgnoreCase)
@@ -89,18 +99,14 @@ public sealed class FleetLiveService(
         return new(inventory.At, inventory.Ok, machines);
     }
 
-    private async Task<FleetInventory> OverlayHeartbeatsAsync(FleetInventory inventory, CancellationToken ct)
+    private static FleetInventory OverlayHeartbeats(FleetInventory inventory, IReadOnlyDictionary<string, FleetWorkerPresence> workers)
     {
-        if (heartbeats is null) return inventory;
-        var now = (clock ?? TimeProvider.System).GetUtcNow();
-        var beats = await heartbeats.ListAsync(ct).ConfigureAwait(false);
         var machines = inventory.Machines.ToDictionary(m => m.Key, StringComparer.OrdinalIgnoreCase);
-        foreach (var beat in beats)
+        foreach (var (key, worker) in workers)
         {
-            var key = "pc:" + beat.MachineName;
-            var fresh = heartbeats.IsFresh(beat, now);
+            var beat = worker.Heartbeat;
             machines.TryGetValue(key, out var existing);
-            if (!fresh)
+            if (!worker.Online)
             {
                 if (existing is null)
                 {
@@ -118,7 +124,7 @@ public sealed class FleetLiveService(
             machines[key] = machine with
             {
                 Reachable = true,
-                SampleAt = new DateTimeOffset(DateTime.SpecifyKind(beat.ReceivedAt, DateTimeKind.Utc)),
+                SampleAt = worker.ReceivedAt,
                 CpuPercent = beat.CpuPercent ?? machine.CpuPercent,
                 FreeGb = beat.FreeRamGiB ?? machine.FreeGb,
                 DiskGb = beat.FreeDiskGiB ?? machine.DiskGb,

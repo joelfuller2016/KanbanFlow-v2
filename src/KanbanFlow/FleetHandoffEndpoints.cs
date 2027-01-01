@@ -1,4 +1,7 @@
 using KanbanFlow.Services;
+using System.Net.Http.Headers;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 
@@ -71,6 +74,24 @@ public static class FleetHandoffEndpoints
         {
             try { return Results.Ok(await pipeline.RecordQaAsync(id, request, ct)); }
             catch (TaskNotFoundException ex) { return Results.NotFound(new { message = ex.Message }); }
+            catch (ValidationException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
+        });
+
+        app.MapPost("/api/fleet/cards/{id:int}/deploy", async (
+            int id, HttpRequest http, FleetDeploymentWrite request, IConfiguration config,
+            [FromServices] FleetDeploymentStore deployments, CancellationToken ct) =>
+        {
+            var token = config["Fleet:DeployCallbackToken"];
+            if (string.IsNullOrWhiteSpace(token))
+                return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+            if (http.Headers.Authorization.Count != 1 ||
+                !AuthenticationHeaderValue.TryParse(http.Headers.Authorization[0], out var auth) ||
+                !auth.Scheme.Equals("Bearer", StringComparison.OrdinalIgnoreCase) || string.IsNullOrEmpty(auth.Parameter) ||
+                !CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(token), Encoding.UTF8.GetBytes(auth.Parameter)))
+                return Results.Unauthorized();
+            try { return Results.Ok(await deployments.RecordAsync(id, request, ct)); }
+            catch (TaskNotFoundException ex) { return Results.NotFound(new { message = ex.Message }); }
+            catch (DeploymentConflictException ex) { return Results.Conflict(new { message = ex.Message }); }
             catch (ValidationException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
         });
 
