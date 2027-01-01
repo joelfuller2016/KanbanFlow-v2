@@ -340,9 +340,13 @@ public sealed partial class FleetHandoffPipelineService(
         if (write.Passed == false)
             await ReturnToBuildAsync(taskId, findings ?? "QA failed.", Actor(write.Actor), ct);
 
-        var qaMessage = write.Passed == true
-            ? (string.IsNullOrWhiteSpace(findings) ? "QA passed on TEST." : $"QA passed on TEST: {findings}")
-            : $"QA failed on TEST: {findings}";
+        var qaMessage = write.Passed switch
+        {
+            false => $"QA failed on TEST: {findings}",
+            true when string.IsNullOrWhiteSpace(findings) => "QA passed on TEST.",
+            true when findings.StartsWith("QA not applicable", StringComparison.OrdinalIgnoreCase) => findings,
+            _ => $"QA passed on TEST: {findings}"
+        };
         await events.TryRecordAsync(taskId, FleetCardEventKinds.Qa, Actor(write.Actor), qaMessage, null, null, write.Passed == true ? "pass" : "fail", ct);
         return ToPipeline(await ReloadPipelineAsync(taskId, ct));
     }

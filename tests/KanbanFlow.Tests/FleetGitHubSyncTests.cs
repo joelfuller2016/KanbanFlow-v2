@@ -14,6 +14,39 @@ public sealed partial class FleetHandoffPipelineTests
     private const string HeadSha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     private const string MergedSha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
+    private static async Task PassQaAsync(HttpClient client, int taskId, string? findings = null)
+    {
+        (await client.PostAsJsonAsync($"/api/fleet/cards/{taskId}/qa",
+            new { environment = "TEST", passed = true, findings, actor = "owner" })).EnsureSuccessStatusCode();
+    }
+
+    [Theory]
+    [InlineData("QA not applicable: docs-only change", "QA not applicable: docs-only change")]
+    [InlineData("Verified on TEST", "QA passed on TEST: Verified on TEST")]
+    public async Task ExplicitQaSurvivesPendingChecksAndReportsFindings(string findings, string expectedMessage)
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (projectId, taskId) = await SeedAsync(factory);
+        await SeedMachineAsync(factory, projectId);
+        var gitHub = new FleetGitHubClient();
+        await using var app = await StartAsync(factory, gitHubClient: gitHub);
+        using var client = Client(app);
+        await AdvanceToAsync(client, projectId, taskId, "review");
+        using var poller = ActivatorUtilities.CreateInstance<FleetGitHubSyncService>(app.Services);
+        await poller.PollAsync(default);
+        await PassQaAsync(client, taskId, findings);
+        await poller.PollAsync(default);
+
+        await using var db = factory.CreateDbContext();
+        var qa = await db.FleetCardEvents.SingleAsync(e => e.Kind == FleetCardEventKinds.Qa);
+        Assert.Equal(expectedMessage, qa.Message);
+        var row = await db.FleetCardPipelines.SingleAsync();
+        Assert.Equal("pending", row.GitHubChecks);
+        Assert.True(row.QaPassed);
+        Assert.Equal(findings, row.QaFindings);
+        Assert.Equal("deploy", row.Stage);
+    }
+
     [Fact]
     public async Task GitHubPollAdvancesTheBuildPacketThroughReviewAndQaAndDoesNotRepeatMilestonesAfterRestart()
     {
@@ -36,6 +69,16 @@ public sealed partial class FleetHandoffPipelineTests
             gitHub.CheckResult = "success";
             await poller.PollAsync(default);
             Assert.True(gitHub.ConditionalReads > 0);
+            card = (await client.GetFromJsonAsync<JsonElement>($"/api/fleet/cards/{taskId}/brief")).GetProperty("pipeline");
+            Assert.Equal("pass", card.GetProperty("gitHubChecks").GetString());
+            Assert.Equal("qa", card.GetProperty("stage").GetString());
+            Assert.Equal(JsonValueKind.Null, card.GetProperty("qaPassed").ValueKind);
+            await using var db = factory.CreateDbContext();
+            Assert.False(await db.FleetCardEvents.AnyAsync(e => e.Message.Contains("Requeued for deploy") || e.Message.Contains("Awaiting deploy")));
+
+            await PassQaAsync(client, taskId);
+            await poller.PollAsync(default);
+            Assert.True(await db.FleetCardEvents.AnyAsync(e => e.Message.Contains("Requeued for deploy")));
             card = (await client.GetFromJsonAsync<JsonElement>($"/api/fleet/cards/{taskId}/brief")).GetProperty("pipeline");
             Assert.Equal("deploy", card.GetProperty("stage").GetString());
             Assert.True(card.GetProperty("qaPassed").GetBoolean());
@@ -132,6 +175,14 @@ public sealed partial class FleetHandoffPipelineTests
         await poller.PollAsync(default);
         await db.Entry(row).ReloadAsync();
         Assert.Equal(MergedSha, row.MergeSha);
+        if (status == WorkStatus.Review)
+        {
+            Assert.Equal("qa", row.Stage);
+            Assert.Null(row.QaPassed);
+            await PassQaAsync(client, taskId);
+            await poller.PollAsync(default);
+            await db.Entry(row).ReloadAsync();
+        }
         Assert.Equal(status == WorkStatus.Review ? "done" : "build", row.Stage);
     }
 
@@ -150,6 +201,8 @@ public sealed partial class FleetHandoffPipelineTests
         project.FleetMergedIsEnough = true;
         await db.SaveChangesAsync();
         using var poller = ActivatorUtilities.CreateInstance<FleetGitHubSyncService>(app.Services);
+        await poller.PollAsync(default);
+        await PassQaAsync(client, taskId);
         await poller.PollAsync(default);
         var pipeline = await db.FleetCardPipelines.AsNoTracking().SingleAsync();
         Assert.Equal("deploy", pipeline.Stage);
@@ -174,6 +227,8 @@ public sealed partial class FleetHandoffPipelineTests
         using var client = Client(app);
         await AdvanceToAsync(client, projectId, taskId, "review");
         using var poller = ActivatorUtilities.CreateInstance<FleetGitHubSyncService>(app.Services);
+        await poller.PollAsync(default);
+        await PassQaAsync(client, taskId);
         await poller.PollAsync(default);
         (await client.PostAsJsonAsync($"/api/fleet/cards/{taskId}/approve-deploy", new { actor = "owner", ownerApproved = true }))
             .EnsureSuccessStatusCode();
@@ -354,16 +409,9 @@ public sealed partial class FleetHandoffPipelineTests
         await using var db = factory.CreateDbContext();
         var row = await db.FleetCardPipelines.SingleAsync();
         Assert.Equal(expected, row.GitHubChecks);
-        if (expected == "pass")
-        {
-            Assert.Equal("deploy", row.Stage);
-            Assert.True(row.QaPassed);
-            return;
-        }
         Assert.Equal("qa", row.Stage);
         Assert.Null(row.QaPassed);
-        (await client.PostAsJsonAsync($"/api/fleet/cards/{taskId}/qa", new { environment = "TEST", passed = true, actor = "owner" }))
-            .EnsureSuccessStatusCode();
+        await PassQaAsync(client, taskId);
         await poller.PollAsync(default);
         await db.Entry(row).ReloadAsync();
         Assert.Equal("deploy", row.Stage);
