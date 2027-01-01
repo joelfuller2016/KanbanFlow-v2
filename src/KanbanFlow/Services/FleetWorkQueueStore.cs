@@ -611,9 +611,15 @@ public sealed class FleetWorkQueueStore(
         }
     }
 
-    private async Task TrackEnqueueAtTopAsync(AppDbContext db,
+    private Task TrackEnqueueAtTopAsync(AppDbContext db,
         int projectId, int taskId, string stage, string role, int? handoffId, string? preferredMachineId,
-        string? actor, CancellationToken ct)
+        string? actor, CancellationToken ct) =>
+        TrackEnqueueAtTopAsync(db, projectId, taskId, stage, role, handoffId, preferredMachineId, actor, ct,
+            clock.GetUtcNow().UtcDateTime, Events != null);
+
+    internal static async Task TrackEnqueueAtTopAsync(AppDbContext db,
+        int projectId, int taskId, string stage, string role, int? handoffId, string? preferredMachineId,
+        string? actor, CancellationToken ct, DateTime now, bool recordEvent, WorkStatus? reopeningStatus = null)
     {
         string normalizedStage;
         string normalizedRole;
@@ -631,11 +637,10 @@ public sealed class FleetWorkQueueStore(
         var existing = await db.FleetWorkQueueItems.FirstOrDefaultAsync(i =>
             i.ProjectId == projectId && i.TaskId == taskId
             && (i.Status == FleetWorkQueueStatuses.Queued || i.Status == FleetWorkQueueStatuses.Dispatched), ct);
-        var now = clock.GetUtcNow().UtcDateTime;
         var pipeline = await db.FleetCardPipelines.FirstOrDefaultAsync(p => p.TaskId == taskId, ct);
         if (pipeline != null && !string.IsNullOrWhiteSpace(preferredMachineId))
             pipeline.PreferredMachineId = preferredMachineId;
-        var currentStatus = await db.Tasks.AsNoTracking()
+        var currentStatus = (int?)reopeningStatus ?? await db.Tasks.AsNoTracking()
             .Where(t => t.Id == taskId)
             .Select(t => (int?)t.Status)
             .FirstOrDefaultAsync(ct);
@@ -686,7 +691,7 @@ public sealed class FleetWorkQueueStore(
             row.UpdatedAt = now;
         }
 
-        if (Events != null)
+        if (recordEvent)
             db.FleetCardEvents.Add(new FleetCardEvent
             {
                 TaskId = taskId, Kind = FleetCardEventKinds.Requeued, Actor = Actor(actor), MachineId = preferredMachineId,

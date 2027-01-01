@@ -101,6 +101,40 @@ public sealed partial class FleetHandoffPipelineTests
         Assert.Single(comments, s => s.Contains(result == "failure" ? "failed" : "requested changes"));
     }
 
+    [Theory]
+    [InlineData(WorkStatus.Review, "review")]
+    [InlineData(WorkStatus.Todo, "build")]
+    public async Task ReopenedLegacyDoneCardRequeuesAndCanSyncAgain(WorkStatus status, string stage)
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (projectId, taskId) = await SeedAsync(factory);
+        await SeedMachineAsync(factory, projectId);
+        var gitHub = new FleetGitHubClient { CheckResult = "success", Merged = true };
+        await using var app = await StartAsync(factory, gitHubClient: gitHub);
+        using var client = Client(app);
+        await AdvanceToAsync(client, projectId, taskId, "deploy");
+        await using var db = factory.CreateDbContext();
+        (await db.Projects.SingleAsync()).FleetMergedIsEnough = true;
+        (await db.Tasks.SingleAsync()).Status = WorkStatus.Done;
+        var row = await db.FleetCardPipelines.SingleAsync();
+        row.Stage = "done";
+        row.DeployApproved = true;
+        (await db.FleetWorkQueueItems.SingleAsync(i => i.Status == "queued")).Status = "done";
+        await db.SaveChangesAsync();
+        await new TaskService(factory).ChangeStatusAsync(taskId, status, "owner");
+        await db.Entry(row).ReloadAsync();
+        Assert.Equal(stage, row.Stage);
+        Assert.False(row.ReviewRecorded);
+        Assert.Null(row.QaPassed);
+        Assert.False(row.DeployApproved);
+        Assert.Equal(stage, (await db.FleetWorkQueueItems.SingleAsync(i => i.Status == "queued")).Stage);
+        using var poller = ActivatorUtilities.CreateInstance<FleetGitHubSyncService>(app.Services);
+        await poller.PollAsync(default);
+        await db.Entry(row).ReloadAsync();
+        Assert.Equal(MergedSha, row.MergeSha);
+        Assert.Equal(status == WorkStatus.Review ? "done" : "build", row.Stage);
+    }
+
     [Fact]
     public async Task AutomatedCommentCompletesReviewButDoneWaitsForFormalApproval()
     {

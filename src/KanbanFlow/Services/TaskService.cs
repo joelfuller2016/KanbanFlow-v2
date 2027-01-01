@@ -436,6 +436,8 @@ public sealed partial class TaskService(
 
         if (newStatus == WorkStatus.Done && oldStatus != WorkStatus.Done)
             await FleetHandoffPipelineGates.EmitCleanupIfDoneAsync(db, taskId, ct);
+        else if (oldStatus == WorkStatus.Done && newStatus != WorkStatus.Done)
+            await FleetHandoffPipelineGates.ReopenAsync(db, taskId, newStatus, actor, ct);
         await db.SaveChangesWithAuditAsync(actor, ct);
         return task;
     }
@@ -567,6 +569,8 @@ public sealed partial class TaskService(
 
         if (statusChanged && newStatus == WorkStatus.Done && oldStatus != WorkStatus.Done)
             await FleetHandoffPipelineGates.EmitCleanupIfDoneAsync(db, taskId, ct);
+        else if (oldStatus == WorkStatus.Done && newStatus != WorkStatus.Done)
+            await FleetHandoffPipelineGates.ReopenAsync(db, taskId, newStatus, actor, ct);
         await db.SaveChangesWithAuditAsync(actor, ct);
         await tx.CommitAsync(ct);
         return task;
@@ -634,6 +638,8 @@ public sealed partial class TaskService(
 
         if (newStatus == WorkStatus.Done && oldStatus != WorkStatus.Done)
             await FleetHandoffPipelineGates.EmitCleanupIfDoneAsync(db, taskId, ct);
+        else if (oldStatus == WorkStatus.Done && newStatus != WorkStatus.Done)
+            await FleetHandoffPipelineGates.ReopenAsync(db, taskId, newStatus, actor, ct);
         await db.SaveChangesWithAuditAsync(actor, ct);
         await tx.CommitAsync(ct);
         return task;
@@ -2011,6 +2017,8 @@ public sealed partial class TaskService(
 
         if (statusChanged && newStatus == WorkStatus.Done && oldStatus != WorkStatus.Done)
             await FleetHandoffPipelineGates.EmitCleanupIfDoneAsync(db, taskId, ct);
+        else if (oldStatus == WorkStatus.Done && newStatus != WorkStatus.Done)
+            await FleetHandoffPipelineGates.ReopenAsync(db, taskId, newStatus, actor, ct);
         await db.SaveChangesWithAuditAsync(actor, ct);
         return task;
     }

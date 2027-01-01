@@ -47,6 +47,25 @@ public static class FleetHandoffPipelineGates
             throw new ValidationException("A successful deployment containing the linked PR's merge commit is required before Done.");
     }
 
+    internal static async Task ReopenAsync(AppDbContext db, int taskId, WorkStatus status, string? actor, CancellationToken ct)
+    {
+        if (!await TableReadyAsync(db, "FleetCardPipelines", ct)) return;
+        var row = await db.FleetCardPipelines.SingleOrDefaultAsync(p => p.TaskId == taskId, ct);
+        if (row?.Stage != FleetPipelineStages.Done) return;
+
+        row.Stage = status == WorkStatus.Review ? FleetWorkQueueStages.Review : FleetWorkQueueStages.Build;
+        row.ReviewRecorded = row.DeployApproved = false;
+        row.Reviewer = row.ReviewVerdict = row.ReviewNotes = null;
+        row.QaPassed = null;
+        row.QaEnvironment = row.QaFindings = row.DeployApprovedBy = null;
+        row.DeployApprovedAt = null;
+        row.MergeSha = row.GitHubPrState = null;
+        row.UpdatedAt = DateTime.UtcNow;
+        await FleetWorkQueueStore.TrackEnqueueAtTopAsync(db, row.ProjectId, taskId, row.Stage,
+            FleetPipelineStages.RoleFor(row.Stage), row.LastHandoffId, row.PreferredMachineId, actor, ct,
+            row.UpdatedAt, true, status);
+    }
+
     public static async Task EmitCleanupIfDoneAsync(AppDbContext db, int taskId, CancellationToken ct)
     {
         if (!await TableReadyAsync(db, "FleetCardPipelines", ct)) return;
