@@ -3,6 +3,7 @@ using KanbanFlow.Data;
 using KanbanFlow.Models;
 using KanbanFlow.Models.Workflows;
 using KanbanFlow.Services;
+using KanbanFlow.Services.Workflows;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.EntityFrameworkCore;
@@ -111,6 +112,78 @@ public sealed class NeedsYouTests : IDisposable
         Assert.Equal(2, client.Calls);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NewerAttachmentOrActiveLinkSupersedesHandoff(bool external)
+    {
+        var card = Card(WorkStatus.Review);
+        const string newer = "https://github.com/example/repo/pull/13";
+        db.FleetTaskHandoffs.Add(new() { TaskId = card.Id, AgentName = "agent", Summary = "PR",
+            PrUrl = Pr, CreatedAt = Now.AddHours(-1) });
+        if (external)
+            card.ExternalLinks.Add(new() { RepositoryExternalId = "1", RepositoryOwner = "example",
+                RepositoryName = "repo", ExternalNumber = 13, Url = newer, UpdatedAt = Now });
+        else
+            card.Attachments.Add(new() { SourceUrl = newer, CreatedAt = Now });
+        Assert.Equal(newer, Assert.Single((await Read()).Items).ActionUrl);
+
+        using var logs = LoggerFactory.Create(_ => { });
+        var cache = new GitHubReadCache(new FakeGitHub(), new FleetWorkerOptions(), new Clock(),
+            logs.CreateLogger<GitHubReadCache>(), GitHubRepoAllowlist.AllowAll);
+        await cache.GetPullAsync("example", "repo", 12, default);
+        var service = new NeedsYouService(factory, new Clock(), new ConfigurationManager(), cache);
+        var item = Assert.Single((await service.GetAsync()).Items);
+        Assert.Equal("review", item.ReasonKind);
+        Assert.Equal(newer, item.ActionUrl);
+
+        await cache.GetPullAsync("example", "repo", 13, default);
+        item = Assert.Single((await service.GetAsync()).Items);
+        Assert.Equal(Pr, item.ActionUrl);
+        Assert.Equal("stuck", item.ReasonKind);
+    }
+
+    [Fact]
+    public async Task FailedEvidenceMustMatchCurrentSpecificationAndBoardState()
+    {
+        var card = Card();
+        var request = new WorkRequest { Title = "Work", Idea = new Idea { Title = "Work" } };
+        var brief = new BriefRevision { Request = request, Outcome = "OK", Acceptance = "OK", Author = "User" };
+        var work = new PlannedTask { Request = request, Task = card, SpecificationHash = "hash", SpecificationJson = "{}",
+            Plan = new PlanVersion { Request = request, Brief = brief, DraftJson = "{}" } };
+        db.TaskEvidence.Add(new() { WorkItem = work, SpecificationVersion = work.SpecificationVersion,
+            SpecificationHash = work.SpecificationHash, TaskStateHash = await WorkspaceService.TaskStateHashAsync(db, card.Id),
+            Summary = "CI", Checks = "failed", CodeReference = "abc", Author = "agent", CreatedAt = Now });
+        Assert.Equal("stuck", Assert.Single((await Read()).Items).ReasonKind);
+        work.SpecificationVersion++;
+        var revised = await Read();
+        Assert.Empty(revised.Items);
+        Assert.Equal(0, revised.CountsByKind["stuck"]);
+        work.SpecificationVersion--;
+        work.SpecificationHash = "changed";
+        Assert.Empty((await Read()).Items);
+        work.SpecificationHash = "hash";
+        card.Name = "Changed scope";
+        Assert.Empty((await Read()).Items);
+    }
+
+    [Fact]
+    public async Task StaleCardResurfacesWhenConfiguredClaimTtlExpires()
+    {
+        var card = Card(WorkStatus.InProgress, 48);
+        card.ClaimedBy = "Joel";
+        card.ClaimedAt = Now.AddHours(-2);
+        db.SaveChanges();
+        var service = new NeedsYouService(factory, new Clock(), new ConfigurationManager(),
+            claimTtl: new ClaimTtlSetting(TimeSpan.FromHours(2)));
+        Assert.Empty((await service.GetAsync()).Items);
+        card.ClaimedAt = Now.AddHours(-3);
+        Assert.Empty((await Read()).Items);
+        Assert.Equal("stale", Assert.Single((await service.GetAsync()).Items).ReasonKind);
+        card.ClaimedAt = null;
+        Assert.Equal("stale", Assert.Single((await Read()).Items).ReasonKind);
+    }
+
     private sealed class FakeGitHub : IGitHubReadClient
     {
         public int Calls { get; private set; }
@@ -118,6 +191,8 @@ public sealed class NeedsYouTests : IDisposable
         public Task<string> GetAsync(string url, string? credential, CancellationToken ct)
         {
             Calls++;
+            if (url.EndsWith("/pulls/13", StringComparison.Ordinal))
+                return Task.FromResult("""{"number":13,"title":"New","html_url":"https://github.com/example/repo/pull/13","state":"closed"}""");
             return Task.FromResult(url.Contains("check-runs", StringComparison.Ordinal)
                 ? """{"check_runs":[{"name":"build","status":"completed","conclusion":"failure"}]}"""
                 : """{"number":12,"title":"PR","html_url":"https://github.com/example/repo/pull/12","draft":false,"head":{"ref":"work","sha":"abc123"}}""");
@@ -135,6 +210,7 @@ public sealed class NeedsYouTests : IDisposable
         Assert.Empty((await Read()).Items);
         Assert.Equal("stale", Assert.Single((await Read(8)).Items).ReasonKind);
         card.ClaimedBy = "Joel";
+        card.ClaimedAt = Now;
         Assert.Empty((await Read(8)).Items);
     }
 

@@ -1,5 +1,6 @@
 using KanbanFlow.Data;
 using KanbanFlow.Models;
+using KanbanFlow.Services.Workflows;
 using Microsoft.EntityFrameworkCore;
 
 namespace KanbanFlow.Services;
@@ -10,7 +11,7 @@ public sealed record NeedsYouItem(int TaskId, int ProjectId, string ProjectName,
 public sealed record NeedsYouInbox(IReadOnlyList<NeedsYouItem> Items, Dictionary<string, int> CountsByKind);
 
 public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, TimeProvider clock,
-    IConfiguration configuration, GitHubReadCache? github = null)
+    IConfiguration configuration, GitHubReadCache? github = null, ClaimTtlSetting? claimTtl = null)
 {
     public const string Stuck = "stuck", Review = "review", Deploy = "deploy", Blocked = "blocked", Stale = "stale";
     public static readonly IReadOnlyList<string> Kinds = [Stuck, Review, Deploy, Blocked, Stale];
@@ -43,25 +44,29 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
             select new
             {
                 t.Id, t.Name, t.Feature.ProjectId, ProjectName = t.Feature.Project.Name, t.Status, t.UpdatedAt,
-                t.ClaimedBy, t.LeaseExpiresAt, t.WorkerBlocked,
+                t.ClaimedBy, t.ClaimedAt, t.LeaseExpiresAt, t.WorkerBlocked,
                 Dependency = t.Dependencies.Where(d => d.DependsOnTaskItem.Status != WorkStatus.Done)
                     .Min(d => (DateTime?)d.CreatedAt),
                 p.Stage, Reviewed = (bool?)p.ReviewRecorded, p.ReviewVerdict, p.Reviewer, p.QaPassed, Approved = (bool?)p.DeployApproved,
                 PipelineAt = (DateTime?)p.UpdatedAt, Expiry = (DateTime?)l.ExpiresAt,
                 last.EndReason, Ended = (DateTime?)last.EndedAt, Expired = (DateTime?)last.ExpiresAt,
                 packet.Outcome, PacketStatus = packet.Status, PacketAt = (DateTime?)packet.CreatedAt,
-                Checks = db.TaskEvidence.Where(e => e.WorkItem.TaskItemId == t.Id)
-                    .OrderByDescending(e => e.CreatedAt).Select(e => e.Checks).FirstOrDefault(),
+                Evidence = db.TaskEvidence.Where(e => e.WorkItem.TaskItemId == t.Id)
+                    .OrderByDescending(e => e.CreatedAt).ThenByDescending(e => e.Id)
+                    .Select(e => new { e.Id, e.Checks }).FirstOrDefault(),
                 Mirror = (t.Description ?? "").Contains("**Open PR") ? t.Description : null,
-                Pr = db.FleetTaskHandoffs
+                Handoffs = db.FleetTaskHandoffs
                     .Where(h => h.TaskId == t.Id && h.PrUrl != null && h.PrUrl.Contains("/pull/"))
-                    .OrderByDescending(h => h.CreatedAt).ThenByDescending(h => h.Id).Select(h => h.PrUrl).FirstOrDefault(),
-                Attachment = t.Attachments.Where(a => a.SourceUrl.Contains("/pull/"))
-                    .OrderByDescending(a => a.CreatedAt).ThenByDescending(a => a.Id).Select(a => a.SourceUrl).FirstOrDefault(),
+                    .Select(h => new { Url = h.PrUrl!, At = h.CreatedAt, h.Id }).ToList(),
+                Attachments = t.Attachments.Where(a => a.SourceUrl.Contains("/pull/"))
+                    .Select(a => new { Url = a.SourceUrl, At = a.CreatedAt, a.Id }).ToList(),
                 External = t.ExternalLinks.Where(a => a.State == ExternalLinkState.Active
-                    && a.Url != null && a.Url.Contains("/pull/")).OrderByDescending(a => a.UpdatedAt).Select(a => a.Url).FirstOrDefault()
-            }).ToListAsync(ct);
+                    && a.Url != null && a.Url.Contains("/pull/"))
+                    .Select(a => new { Url = a.Url!, At = a.UpdatedAt, a.Id }).ToList()
+            }).AsSplitQuery().ToListAsync(ct);
 
+        var failedIds = cards.Where(c => Failed(c.Evidence?.Checks)).Select(c => c.Evidence!.Id).ToArray();
+        var failures = await CurrentFailuresAsync(db, failedIds, ct);
         List<NeedsYouItem> items = [];
         foreach (var c in cards)
         {
@@ -71,19 +76,22 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
                     pr == null ? "Open card" : "Open PR", pr ?? $"/project/{c.ProjectId}?task={c.Id}"));
 
             // One row per card. A failure takes precedence over a pending approval.
-            var unclaimed = string.IsNullOrWhiteSpace(c.ClaimedBy) && c.Expiry == null;
+            var unclaimed = c.Expiry == null && !ClaimPolicy.IsActiveClaim(c.ClaimedBy, c.ClaimedAt, now,
+                claimTtl?.Value ?? ClaimPolicy.DefaultTtl);
             var expiry = c.Expiry ?? c.LeaseExpiresAt;
-            var pr = PrUrl(c.Pr) ?? PrUrl(c.Attachment) ?? PrUrl(c.External)
-                ?? PrUrl(MirroredDescription.PullRequestUrls(c.Mirror).FirstOrDefault());
-            var pull = CachedPull(pr);
+            var candidates = c.External.Concat(c.Attachments).Concat(c.Handoffs)
+                .OrderByDescending(link => link.At).ThenByDescending(link => link.Id)
+                .Select(link => link.Url).Concat(MirroredDescription.PullRequestUrls(c.Mirror));
+            var (pr, pull) = CurrentPull(candidates);
+            var failedEvidence = failures.Contains(c.Id);
             var humanApproved = c.Reviewed == true && c.ReviewVerdict == FleetReviewVerdicts.Approved
                 && !string.IsNullOrWhiteSpace(c.Reviewer) && !FleetHandoffPipelineService.IsBotActor(c.Reviewer);
             if (c.QaPassed == false)
                 Add(Stuck, "QA failed.", c.PipelineAt);
             else if (pull is { State: "open" or "draft", Checks: "fail" })
                 Add(Stuck, "Pull request checks failed.", pr: pr);
-            else if (Failed(c.Outcome) || Failed(c.PacketStatus) || Failed(c.Checks))
-                Add(Stuck, "Checks failed.", Failed(c.Checks) ? c.UpdatedAt : c.PacketAt);
+            else if (Failed(c.Outcome) || Failed(c.PacketStatus) || failedEvidence)
+                Add(Stuck, "Checks failed.", failedEvidence ? c.UpdatedAt : c.PacketAt);
             else if (expiry <= now || (unclaimed && c.EndReason == "expired"))
                 Add(Stuck, "The worker’s lease expired.", expiry ?? c.Expired);
             else if (unclaimed && FleetLeaseReleaseReasons.IsFailed(c.EndReason))
@@ -91,7 +99,7 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
             else if (c.Stage == FleetWorkQueueStages.Deploy && c.Approved != true)
                 Add(Deploy, "Ready for deploy approval.", c.PipelineAt);
             else if (c.Status == WorkStatus.Review && c.Stage != FleetWorkQueueStages.Deploy
-                && !humanApproved && pr != null && pull?.State != "closed")
+                && !humanApproved && pr != null)
                 Add(Review, "The pull request needs your review.", pr: pr);
             else if (c.WorkerBlocked || c.Dependency != null)
                 Add(Blocked, c.WorkerBlocked ? "The worker marked this card blocked." : "Waiting on an unfinished dependency.", c.Dependency);
@@ -102,6 +110,27 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
         var sorted = items.OrderBy(i => i.ReasonKind switch { Stuck => 0, Review or Deploy => 1, Blocked => 2, _ => 3 })
             .ThenBy(i => i.Since).ThenBy(i => i.TaskId).ToArray();
         return new(sorted, Kinds.ToDictionary(kind => kind, kind => sorted.Count(i => i.ReasonKind == kind)));
+    }
+
+    private static async Task<HashSet<int>> CurrentFailuresAsync(AppDbContext db, Guid[] ids, CancellationToken ct)
+    {
+        if (ids.Length == 0) return [];
+        var evidence = await db.TaskEvidence.AsNoTracking().Include(e => e.WorkItem)
+            .Where(e => ids.Contains(e.Id)).ToListAsync(ct);
+        var snapshot = await WorkspaceService.TaskSnapshot.LoadAsync(db, evidence.Select(e => e.WorkItem.TaskItemId), ct);
+        return evidence.Where(e => WorkspaceService.EvidenceMatches(e.WorkItem, e, snapshot.StateHash(e.WorkItem.TaskItemId)))
+            .Select(e => e.WorkItem.TaskItemId).ToHashSet();
+    }
+
+    private (string? Url, GitHubPullStatus? Status) CurrentPull(IEnumerable<string> candidates)
+    {
+        foreach (var candidate in candidates)
+        {
+            if (PrUrl(candidate) is not { } url) continue;
+            var status = CachedPull(url);
+            if (status?.State != "closed") return (url, status);
+        }
+        return (null, null);
     }
 
     private static bool Failed(string? value) => value?.Trim().ToLowerInvariant() is
