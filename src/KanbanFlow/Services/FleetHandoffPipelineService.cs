@@ -393,8 +393,6 @@ public sealed partial class FleetHandoffPipelineService(
         if (string.Equals(stage, FleetWorkQueueStages.Build, StringComparison.OrdinalIgnoreCase))
         {
             await EnsureReviewMoveAllowedAsync(db, taskId, ct);
-            await tasks.ChangeStatusAsync(taskId, WorkStatus.Review, actor, ct);
-            await ReleaseCurrentLeaseAsync(taskId, ct);
             await FinishStageAndEnqueueNextAsync(db, pipeline, FleetWorkQueueStages.Review, actor, ct);
         }
         else if (string.Equals(stage, FleetWorkQueueStages.Review, StringComparison.OrdinalIgnoreCase))
@@ -406,7 +404,6 @@ public sealed partial class FleetHandoffPipelineService(
                 await ReturnToBuildAsync(taskId, pipeline.ReviewNotes ?? "Review requested changes.", actor, ct);
                 return ToPipeline(await ReloadPipelineAsync(taskId, ct));
             }
-            await ReleaseCurrentLeaseAsync(taskId, ct);
             await FinishStageAndEnqueueNextAsync(db, pipeline, FleetWorkQueueStages.Qa, actor, ct);
         }
         else if (string.Equals(stage, FleetWorkQueueStages.Qa, StringComparison.OrdinalIgnoreCase))
@@ -421,7 +418,6 @@ public sealed partial class FleetHandoffPipelineService(
                 await ReturnToBuildAsync(taskId, pipeline.QaFindings ?? "QA failed.", actor, ct);
                 return ToPipeline(await ReloadPipelineAsync(taskId, ct));
             }
-            await ReleaseCurrentLeaseAsync(taskId, ct);
             await FinishStageAndEnqueueNextAsync(db, pipeline, FleetWorkQueueStages.Deploy, actor, ct);
         }
         else if (string.Equals(stage, FleetWorkQueueStages.Deploy, StringComparison.OrdinalIgnoreCase))
@@ -441,6 +437,23 @@ public sealed partial class FleetHandoffPipelineService(
         }
 
         return ToPipeline(await ReloadPipelineAsync(taskId, ct));
+    }
+
+    internal async Task<bool> TryAdvanceReleasedPacketAsync(AppDbContext db, int taskId, CancellationToken ct)
+    {
+        var row = await db.FleetCardPipelines.SingleOrDefaultAsync(p => p.TaskId == taskId, ct);
+        if (row is null || row.Stage is not (FleetWorkQueueStages.Build or FleetWorkQueueStages.Review))
+            return false;
+        var packet = await LatestPacketAsync(db, taskId, ct);
+        if (string.IsNullOrWhiteSpace(packet?.PrUrl) ||
+            (!string.IsNullOrWhiteSpace(packet.Stage) && !string.Equals(packet.Stage, row.Stage, StringComparison.OrdinalIgnoreCase)))
+            return false;
+        if (row.Stage == FleetWorkQueueStages.Review &&
+            (!row.ReviewRecorded || row.ReviewVerdict == FleetReviewVerdicts.Changes))
+            return false;
+        var next = row.Stage == FleetWorkQueueStages.Build ? FleetWorkQueueStages.Review : FleetWorkQueueStages.Qa;
+        await FinishStageAndEnqueueNextAsync(db, row, next, "fleet-release", ct);
+        return true;
     }
 
     public async Task OnReleasedAsync(int taskId, CancellationToken ct = default)
@@ -563,10 +576,6 @@ public sealed partial class FleetHandoffPipelineService(
     {
         await using var db = await factory.CreateDbContextAsync(ct);
         var pipeline = await RequirePipelineAsync(db, taskId, ct);
-        var task = await db.Tasks.AsNoTracking().FirstAsync(t => t.Id == taskId, ct);
-        if (task.Status is WorkStatus.Review or WorkStatus.Done)
-            await tasks.ChangeStatusAsync(taskId, WorkStatus.InProgress, actor, ct);
-        await ReleaseCurrentLeaseAsync(taskId, ct);
         pipeline.Stage = FleetWorkQueueStages.Build;
         pipeline.ReviewRecorded = false;
         pipeline.ReviewVerdict = null;

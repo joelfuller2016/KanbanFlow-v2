@@ -39,14 +39,12 @@ public sealed partial class FleetHandoffPipelineService
             {
                 if (row.Stage != FleetWorkQueueStages.Review)
                 {
-                    await ReleaseCurrentLeaseAsync(taskId, ct);
                     await FinishStageAndEnqueueNextAsync(db, row, FleetWorkQueueStages.Review, GitHubActor, ct);
                 }
                 return;
             }
             if (row.Stage == FleetWorkQueueStages.Deploy && row.QaPassed != true)
             {
-                await ReleaseCurrentLeaseAsync(taskId, ct);
                 await FinishStageAndEnqueueNextAsync(db, row, FleetWorkQueueStages.Qa, GitHubActor, ct);
                 return;
             }

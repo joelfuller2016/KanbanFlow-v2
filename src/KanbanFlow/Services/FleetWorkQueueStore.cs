@@ -574,15 +574,33 @@ public sealed class FleetWorkQueueStore(
 
     // Keep the completed dispatch and its successor in the same SQLite transaction as
     // the pipeline stage. A process exit cannot leave a stage without its queue item.
-    internal Task SaveStageAndEnqueueAsync(AppDbContext db, FleetCardPipeline pipeline, string actor, CancellationToken ct) =>
-        WithGate(async () =>
+    internal Task SaveStageAndEnqueueAsync(AppDbContext db, FleetCardPipeline pipeline, string actor, CancellationToken ct)
+    {
+        // A runner's DELETE already owns the SQLite writer. Never wait on Gate under that lock.
+        if (db.Database.CurrentTransaction != null)
+            return SaveHandoffAsync();
+
+        return WithGate(async () =>
         {
             await using var tx = await db.Database.BeginTransactionAsync(ct);
+            await SaveHandoffAsync();
+            await tx.CommitAsync(ct);
+        }, ct);
+
+        async Task SaveHandoffAsync()
+        {
             var original = db.Entry(pipeline).OriginalValues.GetValue<string>(nameof(pipeline.Stage));
             var persisted = await db.FleetCardPipelines.AsNoTracking().Where(p => p.TaskId == pipeline.TaskId)
                 .Select(p => p.Stage).SingleAsync(ct);
             if (original != persisted)
                 throw new ValidationException("The pipeline stage changed before this handoff could be applied.");
+            var now = clock.GetUtcNow().UtcDateTime;
+            if (original == FleetWorkQueueStages.Build && pipeline.Stage == FleetWorkQueueStages.Review)
+                await TaskService.ChangeStatusInContextAsync(db, pipeline.TaskId, WorkStatus.Review, actor, ct, verifyLeaseAt: now);
+            if (pipeline.Stage == FleetWorkQueueStages.Build &&
+                await db.Tasks.AnyAsync(t => t.Id == pipeline.TaskId && (t.Status == WorkStatus.Review || t.Status == WorkStatus.Done), ct))
+                await TaskService.ChangeStatusInContextAsync(db, pipeline.TaskId, WorkStatus.InProgress, actor, ct, verifyLeaseAt: now);
+            await FleetLeaseStore.ReleaseForHandoffAsync(db, pipeline.TaskId, now, ct);
             var active = await db.FleetWorkQueueItems.Where(i => i.TaskId == pipeline.TaskId
                 && (i.Status == FleetWorkQueueStatuses.Dispatched || i.Status == FleetWorkQueueStatuses.Queued)).ToListAsync(ct);
             foreach (var item in active) Mark(item, FleetWorkQueueStatuses.Done, clock.GetUtcNow().UtcDateTime);
@@ -590,8 +608,8 @@ public sealed class FleetWorkQueueStore(
             await TrackEnqueueAtTopAsync(db, pipeline.ProjectId, pipeline.TaskId, pipeline.Stage, FleetPipelineStages.RoleFor(pipeline.Stage),
                 pipeline.LastHandoffId, pipeline.PreferredMachineId, actor, ct);
             await db.SaveChangesWithAuditAsync(actor, ct);
-            await tx.CommitAsync(ct);
-        }, ct);
+        }
+    }
 
     private async Task TrackEnqueueAtTopAsync(AppDbContext db,
         int projectId, int taskId, string stage, string role, int? handoffId, string? preferredMachineId,

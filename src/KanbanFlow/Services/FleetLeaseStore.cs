@@ -165,7 +165,10 @@ public sealed class FleetLeaseStore(
             if (!write.Transfer && (existing != null || unassignActor != null))
                 ClearOutgoingAssignment(db, task, machineId, laneId, unassignActor, now);
             await db.SaveChangesWithAuditAsync(unassignActor ?? $"{machineId}/{laneId}", ct);
+            var advanced = released != null && !expired && !write.Transfer && !write.Advance && !write.FailedRelease
+                && Pipeline is { } pipeline && await pipeline.TryAdvanceReleasedPacketAsync(db, taskId, ct);
             await tx.CommitAsync(ct);
+            if (advanced) return released;
         }
         if (released == null) return null;
         if (expired)
@@ -224,6 +227,16 @@ public sealed class FleetLeaseStore(
             }
         }
         return released;
+    }
+
+    internal static async Task ReleaseForHandoffAsync(AppDbContext db, int taskId, DateTime now, CancellationToken ct)
+    {
+        var lease = await db.FleetTaskLeases.SingleOrDefaultAsync(l => l.TaskId == taskId, ct);
+        if (lease is null) return;
+        var task = await db.Tasks.Include(t => t.Feature).SingleAsync(t => t.Id == taskId, ct);
+        Archive(db, lease, now, lease.ExpiresAt <= now ? "expired" : "released");
+        db.FleetTaskLeases.Remove(lease);
+        ClearOutgoingAssignment(db, task, lease.MachineId, lease.LaneId, null, now);
     }
 
     private async Task RestoreRolledBackCardAsync(int taskId, string machineId, string laneId, CancellationToken ct)

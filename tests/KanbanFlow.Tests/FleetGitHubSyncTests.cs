@@ -148,6 +148,58 @@ public sealed partial class FleetHandoffPipelineTests
         Assert.Equal("review", (await db.FleetWorkQueueItems.SingleAsync(i => i.Status == "queued")).Stage);
     }
 
+    [Theory]
+    [InlineData("build", false)]
+    [InlineData("review", false)]
+    [InlineData("build", true)]
+    [InlineData("review", true)]
+    public async Task FailedSuccessorRestoresLeasedDispatchAndStatus(string stage, bool viaRelease)
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (projectId, taskId) = await SeedAsync(factory);
+        await SeedMachineAsync(factory, projectId);
+        await using var app = await StartAsync(factory);
+        using var client = Client(app);
+        await AdvanceToAsync(client, projectId, taskId, stage);
+        if (stage == "review")
+        {
+            (await client.PostAsJsonAsync("/api/fleet/next", new
+            {
+                machineId = "pc:Dell", laneId = "De-codex-1", engine = "codex", role = "reviewer"
+            })).EnsureSuccessStatusCode();
+            (await client.PostAsJsonAsync($"/api/fleet/cards/{taskId}/review", new { reviewer = "owner", verdict = "approved" }))
+                .EnsureSuccessStatusCode();
+            (await client.PostAsJsonAsync($"/api/fleet/cards/{taskId}/handoff", Packet(taskId, stage))).EnsureSuccessStatusCode();
+        }
+        await using var db = factory.CreateDbContext();
+        var lease = await db.FleetTaskLeases.AsNoTracking().SingleAsync();
+        var before = await db.Tasks.AsNoTracking().SingleAsync();
+        await db.Database.ExecuteSqlRawAsync("""
+            CREATE TRIGGER reject_successor BEFORE INSERT ON FleetWorkQueueItems
+            BEGIN SELECT RAISE(ABORT, 'simulated queue failure'); END
+            """);
+        using var scope = app.Services.CreateScope();
+        async Task Advance()
+        {
+            if (viaRelease)
+                await scope.ServiceProvider.GetRequiredService<FleetLeaseStore>().ReleaseAsync(taskId, new(lease.MachineId, lease.LaneId));
+            else
+                await scope.ServiceProvider.GetRequiredService<FleetHandoffPipelineService>().AdvanceAsync(taskId, new("runner"));
+        }
+        await Assert.ThrowsAsync<DbUpdateException>(Advance);
+        Assert.Equal(stage, (await db.FleetCardPipelines.AsNoTracking().SingleAsync()).Stage);
+        Assert.Equal(lease.Id, (await db.FleetTaskLeases.AsNoTracking().SingleAsync()).Id);
+        Assert.False(await db.FleetTaskLeaseHistories.AnyAsync(h => h.LeaseId == lease.Id));
+        Assert.Equal(stage, (await db.FleetWorkQueueItems.AsNoTracking().SingleAsync(i => i.Status == "dispatched")).Stage);
+        var after = await db.Tasks.AsNoTracking().SingleAsync();
+        Assert.Equal(before.Status, after.Status);
+        Assert.Equal(before.ClaimedBy, after.ClaimedBy);
+        await db.Database.ExecuteSqlRawAsync("DROP TRIGGER reject_successor");
+        await Advance();
+        Assert.False(await db.FleetTaskLeases.AnyAsync());
+        Assert.Equal(stage == "build" ? "review" : "qa", (await db.FleetWorkQueueItems.SingleAsync(i => i.Status == "queued")).Stage);
+    }
+
     [Fact]
     public async Task FailedQueueWriteRollsBackStageAndRetryUsesTheSavedEvidenceOnce()
     {
