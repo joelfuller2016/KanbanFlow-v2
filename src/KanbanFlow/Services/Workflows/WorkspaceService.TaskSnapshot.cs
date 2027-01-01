@@ -18,7 +18,7 @@ public sealed partial class WorkspaceService
 
     // This snapshot belongs to one operation and its existing transaction. Keeping it
     // local prevents a later human edit from reusing a cached evidence or edit token.
-    private sealed class TaskSnapshot(IReadOnlyDictionary<int, TaskItem> tasks)
+    internal sealed class TaskSnapshot(IReadOnlyDictionary<int, TaskItem> tasks)
     {
         private readonly Dictionary<int, string> stateHashes = [];
 
