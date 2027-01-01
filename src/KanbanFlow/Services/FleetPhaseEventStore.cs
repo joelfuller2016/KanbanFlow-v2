@@ -5,7 +5,7 @@ using Microsoft.EntityFrameworkCore;
 namespace KanbanFlow.Services;
 
 public sealed record FleetPhaseWrite(string MachineId, string LaneId, string Phase,
-    string? Reason = null, string? Detail = null, DateTimeOffset? OccurredAt = null);
+    string? Reason = null, string? Detail = null, DateTimeOffset? OccurredAt = null, int? LeaseId = null);
 
 public sealed record FleetLaneStatus(string MachineId, string LaneId, string? Provider, bool Online,
     int? CurrentTaskId, string? Title, string? Phase, DateTime? PhaseSince, long? TimeInPhaseSeconds,
@@ -47,20 +47,27 @@ public sealed class FleetPhaseEventStore(IDbContextFactory<AppDbContext> factory
             throw new ValidationException("The reported phase is more than one minute in the future.");
         var duplicate = await db.FleetPhaseEvents.SingleOrDefaultAsync(e => e.TaskId == taskId &&
             e.MachineId == machine && e.LaneId == lane && e.Phase == write.Phase && e.OccurredAt == at, ct);
-        if (duplicate != null) return duplicate;
+        if (duplicate != null)
+        {
+            if (write.LeaseId != null && duplicate.LeaseId != write.LeaseId)
+                throw new ValidationException("This phase report belongs to another lease.");
+            return duplicate;
+        }
 
         var lease = await db.FleetTaskLeases.SingleOrDefaultAsync(l => l.TaskId == taskId, ct);
         bool Holder(string pc, string bot) => machine.Equals(pc, StringComparison.OrdinalIgnoreCase)
             && lane.Equals(bot, StringComparison.OrdinalIgnoreCase);
         int? leaseId = null;
-        if (lease != null && Holder(lease.MachineId, lease.LaneId) && at >= lease.AcquiredAt &&
+        if (lease != null && (write.LeaseId == null || write.LeaseId == lease.Id)
+            && Holder(lease.MachineId, lease.LaneId) && at >= lease.AcquiredAt &&
             (lease.ExpiresAt > now || (write.Phase == "stalled" && now - lease.ExpiresAt <= Quiet)))
             leaseId = lease.Id;
         else if (write.Phase == "stalled")
         {
             var prior = await db.FleetTaskLeaseHistories.Where(h => h.TaskId == taskId)
                 .OrderByDescending(h => h.EndedAt).ThenByDescending(h => h.Id).FirstOrDefaultAsync(ct);
-            if (prior != null && Holder(prior.MachineId, prior.LaneId) && at >= prior.AcquiredAt &&
+            if (prior != null && (write.LeaseId == null || write.LeaseId == prior.LeaseId)
+                && Holder(prior.MachineId, prior.LaneId) && at >= prior.AcquiredAt &&
                 now - prior.EndedAt <= Quiet && now - prior.ExpiresAt <= Quiet)
                 leaseId = prior.LeaseId;
         }

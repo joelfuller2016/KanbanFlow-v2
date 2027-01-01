@@ -9,7 +9,7 @@ public static class FleetPhaseEventSchema
         if (!db.Database.IsSqlite()) return;
         db.Database.ExecuteSqlRaw("""
             CREATE TABLE IF NOT EXISTS FleetPhaseEvents (
-                Id INTEGER PRIMARY KEY AUTOINCREMENT,
+                Id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
                 TaskId INTEGER NOT NULL REFERENCES Tasks(Id) ON DELETE CASCADE,
                 MachineId TEXT COLLATE NOCASE NOT NULL,
                 LaneId TEXT COLLATE NOCASE NOT NULL,

@@ -151,6 +151,7 @@ Use the same open worker API and the same machine and lane identifiers as a Flee
 {
   "machineId": "pc:TDesk",
   "laneId": "codex-3",
+  "leaseId": 123,
   "phase": "tests",
   "detail": "Started the integration suite",
   "occurredAt": "2027-01-01T15:04:00Z"
@@ -158,6 +159,7 @@ Use the same open worker API and the same machine and lane identifiers as a Flee
 ```
 
 - Use `claimed`, `brief-read`, `working`, `tests`, `pr-opened`, `review`, `qa`, `merge`, `deploy` or `stalled`. Include a nonblank `reason` for `stalled`. Optional `detail` accepts up to 500 characters. Omit secrets.
+- Send the originating claim’s `leaseId` on every report, including retries. Older workers may omit it. When supplied, it must match the current lease or the former lease eligible for stall reporting.
 - Supply the original ISO 8601 `occurredAt` with an offset for retries. Omission uses server receipt time. The server stores UTC and returns HTTP 200 with the event including `id`, `leaseId` and `receivedAt`. Replaying the same task, machine, lane, phase and instant returns the original event. Identifier case follows lease matching.
 - HTTP 422 indicates invalid input or ownership. Reports must fall within the current claim, with at most one minute of forward clock skew. For five minutes after loss, the most recent former holder can still report `stalled` against its archived lease. The grace period starts at the earlier of expiry and release. The report stays in that claim’s history.
 - Report actual transitions. Repeated reports of the same phase retain its start time. After a stall, report the resumed phase.

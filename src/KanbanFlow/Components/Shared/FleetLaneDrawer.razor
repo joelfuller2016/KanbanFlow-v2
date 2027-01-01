@@ -35,7 +35,7 @@
                 </div>
             </div>
         }
-        @if (Model.Lane.Problem != null && Model.State == "working")
+        @if (Model.Lane.Problem != null && Model.Lane.Problem != Model.Stall && Model.Lane.Problem != Status?.Error?.TrimEnd('.'))
         {
             <div class="banner stalled">@Model.Lane.Problem</div>
         }
@@ -57,7 +57,14 @@
             {
                 <div class="banner ready">
                     <div class="bt">Ready</div>
-                    <a href="@SendUrl">Send a card here →</a>
+                    @if (FleetMapModel.IsAssigned(Model.Machine, ProjectId))
+                    {
+                        <a href="@SendUrl">Send a card here →</a>
+                    }
+                    else
+                    {
+                        <span>Not assigned here</span>
+                    }
                 </div>
             }
             @if (Status?.LastTaskId is int last)

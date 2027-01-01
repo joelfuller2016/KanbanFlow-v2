@@ -129,6 +129,31 @@ public sealed class FleetPhaseTests : IDisposable
     }
 
     [Fact]
+    public async Task SameLaneReacquiringCardCannotInheritPreviousRunReports()
+    {
+        var old = await store.RecordAsync(taskId, new(Pc, Bot, "working"));
+        await new FleetLeaseStore(factory, clock, new(factory)).ReleaseAsync(taskId, new(Pc, Bot));
+        clock.Now = clock.Now.AddSeconds(10);
+        using var db = factory.CreateDbContext();
+        db.FleetTaskLeases.Add(new() { MachineId = Pc, LaneId = Bot, TaskId = taskId,
+            AcquiredAt = clock.Now.UtcDateTime, HeartbeatAt = clock.Now.UtcDateTime,
+            ExpiresAt = clock.Now.AddHours(1).UtcDateTime });
+        await db.SaveChangesAsync();
+        var current = (await store.GetLaneAsync(Pc, Bot)).LeaseId;
+        Assert.NotEqual(old.LeaseId, current);
+        await Assert.ThrowsAsync<ValidationException>(() =>
+            store.RecordAsync(taskId, new(Pc, Bot, "tests", LeaseId: old.LeaseId)));
+        var late = await store.RecordAsync(taskId, new(Pc, Bot, "stalled", "lost", LeaseId: old.LeaseId));
+        Assert.Equal(old.LeaseId, late.LeaseId);
+        await Assert.ThrowsAsync<ValidationException>(() =>
+            store.RecordAsync(taskId, new(Pc, Bot, "stalled", "lost", LeaseId: -1)));
+        await store.RecordAsync(taskId, new(Pc, Bot, "working", LeaseId: current));
+        var lane = await store.GetLaneAsync(Pc, Bot);
+        Assert.Null(lane.StalledReason);
+        Assert.Equal(current, Assert.Single(lane.Events).LeaseId);
+    }
+
+    [Fact]
     public async Task HeartbeatTakesPriorityAndErrorsAreDiscoverable()
     {
         clock.Now = clock.Now.AddMinutes(5);
@@ -220,7 +245,9 @@ public sealed class FleetPhaseTests : IDisposable
         await app.StartAsync();
         using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
         var route = $"/api/fleet/cards/{taskId}/phase";
-        var write = new FleetPhaseWrite(Pc, Bot, "qa", OccurredAt: clock.Now);
+        var write = new FleetPhaseWrite(Pc, Bot, "qa", OccurredAt: clock.Now,
+            LeaseId: (await store.GetLaneAsync(Pc, Bot)).LeaseId);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await client.PostAsJsonAsync(route, write with { LeaseId = -1 })).StatusCode);
         Assert.Equal(HttpStatusCode.UnprocessableEntity, (await client.PostAsJsonAsync(route, write with { LaneId = "wrong" })).StatusCode);
         Assert.Equal(HttpStatusCode.UnprocessableEntity, (await client.PostAsJsonAsync(route, write with { Phase = "invalid" })).StatusCode);
         for (var i = 0; i < 2; i++)

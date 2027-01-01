@@ -120,8 +120,37 @@ public sealed class FleetMapTests
         Assert.Contains("requirements", missing.Reason);
     }
 
-    [Fact]
-    public async Task MapRendersRoomQueueFocusAndCardControls()
+    [Theory]
+    [InlineData(10, true, 2, true)]
+    [InlineData(11, true, 2, false)]
+    [InlineData(10, false, 2, false)]
+    [InlineData(10, true, 0, false)]
+    public async Task IdleDrawerOffersSendOnlyForAssignedProject(int project, bool enabled, int capacity, bool send)
+    {
+        using var factory = new SqliteFileTestFactory();
+        await using var services = new ServiceCollection().AddLogging()
+            .AddSingleton<Microsoft.EntityFrameworkCore.IDbContextFactory<KanbanFlow.Data.AppDbContext>>(factory)
+            .AddSingleton(new FleetLeaseStore(factory, TimeProvider.System, new(factory)))
+            .AddSingleton(new WorkerLeaseService(factory, null!, new(), TimeProvider.System))
+            .BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        var machine = Pc with { Assignments = [Assignment with { Enabled = enabled, MaxLanes = capacity }] };
+        var lane = Build(machine).Rooms.Single().Lanes.Single(l => !l.Busy);
+        var html = await renderer.Dispatcher.InvokeAsync(async () =>
+            (await renderer.RenderComponentAsync<FleetLaneDrawer>(ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                ["ProjectId"] = project, ["Model"] = new FleetLaneDrawerModel(machine, lane, null, Now.UtcDateTime)
+            }))).ToHtmlString());
+        Assert.Equal(send, html.Contains("Send a card here"));
+        Assert.Equal(!send, html.Contains("Not assigned here"));
+    }
+
+    [Theory]
+    [InlineData("online", "idle", null)]
+    [InlineData("online", "stopped", "Worker stopped")]
+    [InlineData("online", "stuck", "Worker is stuck")]
+    [InlineData("offline", "working", "PC offline")]
+    public async Task MapRendersRoomQueueFocusAndCardControls(string pcState, string worker, string? problem)
     {
         await using var services = new ServiceCollection().AddLogging().BuildServiceProvider();
         await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
@@ -129,7 +158,12 @@ public sealed class FleetMapTests
         {
             var root = await renderer.RenderComponentAsync<FleetMap>(ParameterView.FromDictionary(new Dictionary<string, object?>
             {
-                ["Model"] = Build(Pc),
+                ["Model"] = FleetMapModel.Build(new(Now, true, [Pc with
+                    { Status = pcState, Lanes = [new("cx", worker), new("CC", "idle")] }]),
+                    TeamSnapshot.Empty(10), new(10, true, [Item], 1, 0, 2, 2, false), [Card], [], Now,
+                    new Dictionary<int, FleetLaneStatus> { [Lease.Id] = new("pc:Desk", "CX", "Codex", true,
+                        7, Card.Name, "working", null, null, null, null, [], 10, Lease.Id, Lease.AcquiredAt,
+                        Lease.HeartbeatAt, null, null) }),
                 ["Project"] = new Project { Id = 10, Name = "Workshop" },
                 ["FocusCardId"] = 7
             }));
@@ -140,7 +174,8 @@ public sealed class FleetMapTests
         Assert.Contains("max 2", html);
         Assert.Contains("1/2 lanes busy", html);
         Assert.Contains("Codex", html);
-        Assert.Contains("Working focused", html);
+        Assert.Contains(problem == null ? "Working focused" : "Stuck focused", html);
+        if (problem != null) Assert.Contains(problem, html);
         Assert.Contains("Fix the clock", html);
         Assert.Contains("Remove card 8 from queue", html);
     }

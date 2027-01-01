@@ -775,9 +775,24 @@ public sealed class FleetDashboardTests
         });
     }
 
+    [Theory]
+    [InlineData("?view=fleet")]
+    [InlineData("?view=fleet&lane=CX&machine=Desk&fleetLayout=board")]
+    public void LayoutToggleReplacesDrawerHistoryEvenWhenNavigationUriLooksClean(string query)
+    {
+        var navigation = new TestNavigationManager("http://localhost/project/10" + query);
+        FleetDashboard.NormalizeLayoutUrl(navigation);
+        Assert.Equal("http://localhost/project/10?view=fleet", navigation.Replacement);
+    }
+
     private sealed class TestNavigationManager : NavigationManager
     {
         public TestNavigationManager(string uri) => Initialize("http://localhost/", uri);
+        public string? Replacement { get; private set; }
+        protected override void NavigateToCore(string uri, NavigationOptions options)
+        {
+            if (options.ReplaceHistoryEntry) Replacement = uri;
+        }
         protected override void NavigateToCore(string uri, bool forceLoad) { }
     }
 

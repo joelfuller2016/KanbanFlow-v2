@@ -103,8 +103,10 @@ public sealed class FleetLeaseReleaseFixTests
         }
     }
 
-    [Fact]
-    public async Task FailedReleaseRequeuesEvenWhenAPacketExists()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FailedReleaseOrLaneRetryRequeuesEvenWhenAPacketExists(bool retry)
     {
         using var factory = new SqliteFileTestFactory();
         var (projectId, taskId) = await SeedAsync(factory);
@@ -114,8 +116,21 @@ public sealed class FleetLeaseReleaseFixTests
         await QueueAndTakeAsync(client, projectId, taskId);
         Assert.Equal(HttpStatusCode.Created, (await client.PostAsJsonAsync($"/api/fleet/cards/{taskId}/handoff", Packet(taskId))).StatusCode);
 
-        var released = await client.DeleteAsync($"/api/tasks/{taskId}/lease?machineId=pc:Dell&laneId=De-codex-1&reason=failed");
-        Assert.Equal(HttpStatusCode.NoContent, released.StatusCode);
+        if (retry)
+        {
+            await using var db = factory.CreateDbContext();
+            var task = await db.Tasks.SingleAsync(t => t.Id == taskId);
+            task.WorkerBlocked = true;
+            await db.SaveChangesAsync();
+            var lane = await new FleetPhaseEventStore(factory, TimeProvider.System).GetLaneAsync("pc:Dell", "De-codex-1");
+            using var scope = app.Services.CreateScope();
+            await scope.ServiceProvider.GetRequiredService<FleetLeaseStore>().RollbackAsync(lane);
+        }
+        else
+        {
+            var released = await client.DeleteAsync($"/api/tasks/{taskId}/lease?machineId=pc:Dell&laneId=De-codex-1&reason=failed");
+            Assert.Equal(HttpStatusCode.NoContent, released.StatusCode);
+        }
 
         var queue = await client.GetFromJsonAsync<JsonElement>($"/api/projects/{projectId}/fleet-queue");
         var item = Assert.Single(queue.GetProperty("items").EnumerateArray());

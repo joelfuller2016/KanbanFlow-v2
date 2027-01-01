@@ -175,7 +175,7 @@ public sealed class FleetLeaseStore(
             if (!write.Transfer && (existing != null || unassignActor != null))
                 ClearOutgoingAssignment(db, task, machineId, laneId, unassignActor, now);
             await db.SaveChangesWithAuditAsync(unassignActor ?? $"{machineId}/{laneId}", ct);
-            var advanced = released != null && !expired && !write.Transfer && !write.Advance && !write.FailedRelease
+            var advanced = released != null && !expired && !write.Rollback && !write.Transfer && !write.Advance && !write.FailedRelease
                 && Pipeline is { } pipeline && await pipeline.TryAdvanceReleasedPacketAsync(db, taskId, ct);
             await tx.CommitAsync(ct);
             if (advanced) return released;

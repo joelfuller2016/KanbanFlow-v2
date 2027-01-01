@@ -11,7 +11,7 @@ public sealed record FleetMapLane(string Name, string? Provider, FleetMapCard? C
 {
     public FleetLaneStatus? Status { get; init; }
     public string State => Status?.StalledReason != null ? "Stalled" : Status?.Error != null ? "Error"
-        : Status?.LeaseId != null ? "Working" : Problem != null ? "Stuck" : Busy ? "Working" : "Idle";
+        : Problem != null ? "Stuck" : Status?.LeaseId != null || Busy ? "Working" : "Idle";
 }
 
 public sealed record FleetMapRoom(FleetLiveMachine Machine, IReadOnlyList<FleetMapLane> Lanes,
@@ -24,6 +24,9 @@ public sealed record FleetMapRoom(FleetLiveMachine Machine, IReadOnlyList<FleetM
 public sealed record FleetMapModel(IReadOnlyList<FleetMapRoom> Rooms,
     IReadOnlyList<FleetWorkQueueItemView> Waiting, string? Reason)
 {
+    public static bool IsAssigned(FleetLiveMachine machine, int projectId) =>
+        machine.Assignments.Any(a => a.ProjectId == projectId && a.Enabled && a.MaxLanes > 0);
+
     public static FleetMapModel Build(FleetLiveSnapshot live, TeamSnapshot feed, FleetWorkQueueView queue,
         IReadOnlyList<TaskItem> tasks, IReadOnlyList<FleetMapCard> otherCards, DateTimeOffset now, IReadOnlyDictionary<int, FleetLaneStatus>? statuses = null)
     {

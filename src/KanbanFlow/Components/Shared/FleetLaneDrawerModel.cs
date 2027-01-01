@@ -22,7 +22,7 @@ public sealed record FleetLaneDrawerModel(FleetLiveMachine Machine, FleetMapLane
     public bool Reported(string step) => step == "Queued" && Status?.Queued == true ||
         step == "Claimed" && Status?.LeaseId != null ||
         Status?.Events.Any(e => Step(e.Phase) == step) == true;
-    public string? Stall => Status?.StalledReason ?? (Status?.LeaseId == null ? Lane.Problem : null);
+    public string? Stall => Status?.StalledReason ?? (Status?.Error == null ? Lane.Problem : null);
     public string State => Stall != null ? "stalled" : Status?.Error != null ? "error" : Lane.Busy ? "working" :
         Machine.Status == "online" ? "ready" : "offline";
     public string? CardUrl => Lane.Card is { } c ? $"/project/{c.ProjectId}?task={c.Id}" : null;

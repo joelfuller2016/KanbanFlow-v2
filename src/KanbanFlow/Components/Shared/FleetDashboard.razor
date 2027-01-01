@@ -313,11 +313,17 @@ else
         classic = enabled;
         try { await JS.InvokeVoidAsync("localStorage.setItem", ClassicKey, enabled ? "true" : "false"); }
         catch (JSException) { /* The toggle still works for this view. */ }
-        var uri = Navigation.GetUriWithQueryParameters(new Dictionary<string, object?>
+        NormalizeLayoutUrl(Navigation);
+    }
+
+    internal static void NormalizeLayoutUrl(NavigationManager navigation)
+    {
+        var uri = navigation.GetUriWithQueryParameters(new Dictionary<string, object?>
         {
             ["fleetLayout"] = null, ["lane"] = null, ["machine"] = null
         });
-        if (uri != Navigation.Uri) Navigation.NavigateTo(uri, replace: true);
+        // The drawer uses pushState, so navigation.Uri can already look normalized.
+        navigation.NavigateTo(uri, replace: true);
     }
 
     private string RequestedLayout()
