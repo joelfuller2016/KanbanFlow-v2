@@ -112,6 +112,7 @@ builder.Services.AddSingleton<FleetLiveComposer>();
 builder.Services.AddSingleton<IGitHubReadClient, GitHubHttpReadClient>();
 builder.Services.AddSingleton<IGitHubRepoAllowlist, GitHubRepoAllowlist>();
 builder.Services.AddSingleton<GitHubReadCache>();
+builder.Services.AddHostedService<FleetGitHubSyncService>();
 builder.Services.AddScoped<WorkerLeaseService>();
 builder.Services.AddHostedService<AzureVmDiscoveryHostedService>();
 builder.Services.AddHostedService<WorkerLeaseSweeperHostedService>();

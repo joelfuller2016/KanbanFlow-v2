@@ -45,7 +45,7 @@ public sealed record FleetProjectPipelineCardView(
 /// Enforces the Fleet handoff pipeline: briefs, packets, stage gates, deploy approval,
 /// same-machine preference data, and worktree cleanup instructions.
 /// </summary>
-public sealed class FleetHandoffPipelineService(
+public sealed partial class FleetHandoffPipelineService(
     IDbContextFactory<AppDbContext> factory,
     FleetHandoffStore handoffs,
     FleetWorkQueueStore queue,
@@ -299,12 +299,11 @@ public sealed class FleetHandoffPipelineService(
 
         await using var db = await factory.CreateDbContextAsync(ct);
         var pipeline = await RequirePipelineAsync(db, taskId, ct);
-        if (!string.Equals(pipeline.Stage, FleetWorkQueueStages.Review, StringComparison.OrdinalIgnoreCase))
+        var followingAutomatedReview = pipeline.GitHubReview == FleetReviewVerdicts.Automated
+            && pipeline.Stage is FleetWorkQueueStages.Qa or FleetWorkQueueStages.Deploy;
+        if (!followingAutomatedReview && !string.Equals(pipeline.Stage, FleetWorkQueueStages.Review, StringComparison.OrdinalIgnoreCase))
             throw new ValidationException("A review can be recorded only while the card is in the review stage.");
-        pipeline.ReviewRecorded = true;
-        pipeline.ReviewVerdict = verdict;
-        pipeline.ReviewNotes = notes;
-        pipeline.Reviewer = reviewer;
+        ApplyReview(pipeline, verdict, notes, reviewer);
         pipeline.UpdatedAt = clock.GetUtcNow().UtcDateTime;
         await db.SaveChangesWithAuditAsync(Actor(write.Actor ?? reviewer), ct);
 
@@ -334,9 +333,7 @@ public sealed class FleetHandoffPipelineService(
         var pipeline = await RequirePipelineAsync(db, taskId, ct);
         if (!string.Equals(pipeline.Stage, FleetWorkQueueStages.Qa, StringComparison.OrdinalIgnoreCase))
             throw new ValidationException("QA can be recorded only while the card is in the QA stage.");
-        pipeline.QaEnvironment = "TEST";
-        pipeline.QaPassed = write.Passed;
-        pipeline.QaFindings = findings;
+        ApplyQa(pipeline, write.Passed, findings);
         pipeline.UpdatedAt = clock.GetUtcNow().UtcDateTime;
         await db.SaveChangesWithAuditAsync(Actor(write.Actor), ct);
 
@@ -372,17 +369,26 @@ public sealed class FleetHandoffPipelineService(
         return ToPipeline(pipeline);
     }
 
-    public async Task<FleetCardPipelineView> AdvanceAsync(int taskId, FleetAdvanceWrite write, CancellationToken ct = default)
+    public Task<FleetCardPipelineView> AdvanceAsync(int taskId, FleetAdvanceWrite write, CancellationToken ct = default) =>
+        AdvanceAsync(taskId, write, null, ct);
+
+    private async Task<FleetCardPipelineView> AdvanceAsync(int taskId, FleetAdvanceWrite write, string? observedPr, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(write);
         var actor = Actor(write.Actor);
-        await EnsureReleaseAllowedAsync(taskId, ct);
+        if (observedPr is null)
+            await EnsureReleaseAllowedAsync(taskId, ct);
 
         await using var db = await factory.CreateDbContextAsync(ct);
         var pipeline = await RequirePipelineAsync(db, taskId, ct);
         var stage = pipeline.Stage;
         var packet = await LatestPacketAsync(db, taskId, ct)
             ?? throw new ValidationException("A handoff packet is required before advancing the stage.");
+        // GitHub evidence is the handoff for the later stages. Keep the original completed
+        // packet and require its PR to match before using it across those stages.
+        if (observedPr is not null && (stage == FleetWorkQueueStages.Build
+            || !FleetPullLink.Same(packet.PrUrl, observedPr) || !FleetPullLink.Same(pipeline.GitHubPrUrl, observedPr)))
+            throw new ValidationException("The GitHub evidence does not match this stage's handoff PR.");
 
         if (string.Equals(stage, FleetWorkQueueStages.Build, StringComparison.OrdinalIgnoreCase))
         {
@@ -528,7 +534,6 @@ public sealed class FleetHandoffPipelineService(
     private async Task FinishStageAndEnqueueNextAsync(
         AppDbContext db, FleetCardPipeline pipeline, string nextStage, string actor, CancellationToken ct)
     {
-        await queue.OnCardFinishedAsync(pipeline.TaskId, ct);
         pipeline.Stage = nextStage;
         pipeline.ReviewRecorded = nextStage != FleetWorkQueueStages.Review && pipeline.ReviewRecorded;
         if (nextStage == FleetWorkQueueStages.Qa)
@@ -551,13 +556,10 @@ public sealed class FleetHandoffPipelineService(
             pipeline.Reviewer = null;
         }
         pipeline.UpdatedAt = clock.GetUtcNow().UtcDateTime;
-        await db.SaveChangesWithAuditAsync(actor, ct);
-        await queue.EnqueueAtTopAsync(
-            pipeline.ProjectId, pipeline.TaskId, nextStage, FleetPipelineStages.RoleFor(nextStage),
-            pipeline.LastHandoffId, pipeline.PreferredMachineId, actor, ct);
+        await queue.SaveStageAndEnqueueAsync(db, pipeline, actor, ct);
     }
 
-    private async Task ReturnToBuildAsync(int taskId, string notes, string actor, CancellationToken ct)
+    private async Task ReturnToBuildAsync(int taskId, string notes, string actor, CancellationToken ct, bool comment = true)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
         var pipeline = await RequirePipelineAsync(db, taskId, ct);
@@ -565,7 +567,6 @@ public sealed class FleetHandoffPipelineService(
         if (task.Status is WorkStatus.Review or WorkStatus.Done)
             await tasks.ChangeStatusAsync(taskId, WorkStatus.InProgress, actor, ct);
         await ReleaseCurrentLeaseAsync(taskId, ct);
-        await queue.OnCardFinishedAsync(taskId, ct);
         pipeline.Stage = FleetWorkQueueStages.Build;
         pipeline.ReviewRecorded = false;
         pipeline.ReviewVerdict = null;
@@ -573,11 +574,9 @@ public sealed class FleetHandoffPipelineService(
         pipeline.DeployApprovedBy = null;
         pipeline.DeployApprovedAt = null;
         pipeline.UpdatedAt = clock.GetUtcNow().UtcDateTime;
-        await db.SaveChangesWithAuditAsync(actor, ct);
-        await tasks.AddCommentAsync(taskId, notes, actor, CommentType.Handoff, actor, ct);
-        await queue.EnqueueAtTopAsync(
-            pipeline.ProjectId, taskId, FleetWorkQueueStages.Build, FleetWorkQueueRoles.Dev,
-            pipeline.LastHandoffId, pipeline.PreferredMachineId, actor, ct);
+        await queue.SaveStageAndEnqueueAsync(db, pipeline, actor, ct);
+        if (comment)
+            await tasks.AddCommentAsync(taskId, notes, actor, CommentType.Handoff, actor, ct);
         await events.TryRecordAsync(taskId, FleetCardEventKinds.Requeued, actor, $"Requeued for build: {notes}", pipeline.PreferredMachineId, null, null, ct);
     }
 

@@ -13,6 +13,7 @@ public sealed class FleetWorkerOptions
     public TimeSpan LeaseSweepInterval { get; init; } = TimeSpan.FromSeconds(15);
     public int MaxStallRetries { get; init; } = 2;
     public TimeSpan GitHubCacheTtl { get; init; } = TimeSpan.FromSeconds(60);
+    public TimeSpan GitHubCardPollInterval { get; init; } = TimeSpan.FromSeconds(60);
     public TimeSpan GitHubNegativeCacheTtl { get; init; } = TimeSpan.FromSeconds(15);
     public int GitHubMaxConcurrentRefreshes { get; init; } = 2;
     public int GitHubMaxRequestsPerRefresh { get; init; } = 400;
@@ -42,6 +43,7 @@ public sealed class FleetWorkerOptions
             LeaseTtl = TimeSpan.FromMinutes(Math.Clamp(config.GetValue("Fleet:LeaseTtlMinutes", 10), 1, 120)),
             LeaseSweeperEnabled = config.GetValue("Fleet:LeaseSweeperEnabled", true),
             GitHubCacheTtl = TimeSpan.FromSeconds(Math.Clamp(config.GetValue("GitHub:CacheSeconds", 60), 5, 600)),
+            GitHubCardPollInterval = TimeSpan.FromSeconds(Math.Clamp(config.GetValue("Fleet:GitHubPollSeconds", 60), 5, 3600)),
             GitHubNegativeCacheTtl = TimeSpan.FromSeconds(Math.Clamp(config.GetValue("GitHub:NegativeCacheSeconds", 15), 5, 120)),
             GitHubMaxConcurrentRefreshes = Math.Clamp(config.GetValue("GitHub:MaxConcurrentRefreshes", 2), 1, 8),
             GitHubMaxRequestsPerRefresh = Math.Clamp(config.GetValue("GitHub:MaxRequestsPerRefresh", 400), 10, 2000),

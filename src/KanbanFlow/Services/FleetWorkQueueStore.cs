@@ -566,6 +566,37 @@ public sealed class FleetWorkQueueStore(
         int projectId, int taskId, string stage, string role, int? handoffId, string? preferredMachineId,
         string? actor, CancellationToken ct)
     {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        await TrackEnqueueAtTopAsync(db, projectId, taskId, stage, role, handoffId, preferredMachineId, actor, ct);
+        await db.SaveChangesWithAuditAsync(Actor(actor), ct);
+        return await GetAsync(projectId, ct);
+    }
+
+    // Keep the completed dispatch and its successor in the same SQLite transaction as
+    // the pipeline stage. A process exit cannot leave a stage without its queue item.
+    internal Task SaveStageAndEnqueueAsync(AppDbContext db, FleetCardPipeline pipeline, string actor, CancellationToken ct) =>
+        WithGate(async () =>
+        {
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
+            var original = db.Entry(pipeline).OriginalValues.GetValue<string>(nameof(pipeline.Stage));
+            var persisted = await db.FleetCardPipelines.AsNoTracking().Where(p => p.TaskId == pipeline.TaskId)
+                .Select(p => p.Stage).SingleAsync(ct);
+            if (original != persisted)
+                throw new ValidationException("The pipeline stage changed before this handoff could be applied.");
+            var active = await db.FleetWorkQueueItems.Where(i => i.TaskId == pipeline.TaskId
+                && (i.Status == FleetWorkQueueStatuses.Dispatched || i.Status == FleetWorkQueueStatuses.Queued)).ToListAsync(ct);
+            foreach (var item in active) Mark(item, FleetWorkQueueStatuses.Done, clock.GetUtcNow().UtcDateTime);
+            await db.SaveChangesWithAuditAsync(actor, ct);
+            await TrackEnqueueAtTopAsync(db, pipeline.ProjectId, pipeline.TaskId, pipeline.Stage, FleetPipelineStages.RoleFor(pipeline.Stage),
+                pipeline.LastHandoffId, pipeline.PreferredMachineId, actor, ct);
+            await db.SaveChangesWithAuditAsync(actor, ct);
+            await tx.CommitAsync(ct);
+        }, ct);
+
+    private async Task TrackEnqueueAtTopAsync(AppDbContext db,
+        int projectId, int taskId, string stage, string role, int? handoffId, string? preferredMachineId,
+        string? actor, CancellationToken ct)
+    {
         string normalizedStage;
         string normalizedRole;
         try
@@ -578,7 +609,6 @@ public sealed class FleetWorkQueueStore(
             throw new ValidationException(ex.Message);
         }
 
-        await using var db = await factory.CreateDbContextAsync(ct);
         await RequireProjectAsync(db, projectId, ct);
         var existing = await db.FleetWorkQueueItems.FirstOrDefaultAsync(i =>
             i.ProjectId == projectId && i.TaskId == taskId
@@ -638,11 +668,12 @@ public sealed class FleetWorkQueueStore(
             row.UpdatedAt = now;
         }
 
-        await db.SaveChangesWithAuditAsync(Actor(actor), ct);
         if (Events != null)
-            await Events.TryRecordAsync(taskId, FleetCardEventKinds.Requeued, Actor(actor),
-                $"Requeued for {normalizedStage} ({normalizedRole}).", preferredMachineId, null, normalizedStage, ct);
-        return await GetAsync(projectId, ct);
+            db.FleetCardEvents.Add(new FleetCardEvent
+            {
+                TaskId = taskId, Kind = FleetCardEventKinds.Requeued, Actor = Actor(actor), MachineId = preferredMachineId,
+                Message = $"Requeued for {normalizedStage} ({normalizedRole}).", Detail = normalizedStage, CreatedAt = now
+            });
     }
 
     private async Task<FleetWorkQueueView> ReorderOnceAsync(
