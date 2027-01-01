@@ -72,6 +72,51 @@ public sealed class FleetMapTests
         Assert.False(released.Busy);
     }
 
+    [Theory]
+    [InlineData("error", "Error")]
+    [InlineData("stalled", "Stalled")]
+    public async Task UnclaimedProblemLaneShowsProblemWithoutCountingAsBusy(string state, string label)
+    {
+        var model = Build(Pc with { ActiveLeases = [],
+            Lanes = [new("CX", state, Source: "worker", Error: "claim failed")] });
+        var room = Assert.Single(model.Rooms);
+        Assert.Equal(0, room.Busy);
+        Assert.Equal(label, Assert.Single(room.Lanes).State);
+        Assert.Equal("Matching lanes are stopped or stuck.", model.Reason);
+
+        await using var services = new ServiceCollection().AddLogging().BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        var html = await renderer.Dispatcher.InvokeAsync(async () =>
+            (await renderer.RenderComponentAsync<FleetMap>(ParameterView.FromDictionary(
+                new Dictionary<string, object?> { ["Model"] = model }))).ToHtmlString());
+        Assert.Matches("class=\"slot\"[^>]*>claim failed</span>", html);
+        Assert.DoesNotContain("Card not reported", html);
+    }
+
+    [Fact]
+    public void StalledWorkerWithMatchingLeaseStillCountsAsBusy()
+    {
+        var room = Assert.Single(Build(Pc with
+            { Lanes = [new("CX", "stalled", Source: "worker", LeaseId: Lease.Id)] }).Rooms);
+        Assert.Equal(1, room.Busy);
+        Assert.Equal("Stalled", Assert.Single(room.Lanes).State);
+    }
+
+    [Fact]
+    public void OnlyFreshWorkersSuppressIdleReporterLanes()
+    {
+        FleetLane worker = new("CX", "idle", Source: "worker");
+        FleetLane idle = new("old", "idle", HeartbeatAt: Now);
+        FleetLane card = new("card", "idle", CardId: 7, HeartbeatAt: Now);
+        FleetLane reference = new("ref", "idle", "#8", HeartbeatAt: Now);
+        var merged = FleetLiveService.MergeLanes([worker], [idle, card, reference], Now);
+        Assert.Equal([worker, card, reference], merged);
+        var room = Assert.Single(Build(Pc with { Lanes = merged, ActiveLeases = [] }).Rooms);
+        Assert.Equal(7, Assert.Single(room.Lanes, l => l.Busy).Card?.Id);
+        Assert.Contains(idle, FleetLiveService.MergeLanes([worker with { Stale = true }], [idle], Now));
+        Assert.Contains(idle, FleetLiveService.MergeLanes([], [idle], Now));
+    }
+
     [Fact]
     public void WorkerWinsByNameAndExpiredReporterSamplesRemainApiOnly()
     {
@@ -82,7 +127,7 @@ public sealed class FleetMapTests
         var reporter = Assert.Single(Assert.Single(old.Machines).ReporterLanes!);
         var merged = FleetLiveService.MergeLanes(
             [new("cx", "working", Provider: "claude", Source: "worker", CardId: 7, HeartbeatAt: Now)],
-            [reporter, new("CX", "idle"), new("CC", "idle", HeartbeatAt: Now.AddMinutes(-9))], Now);
+            [reporter, new("CX", "working"), new("CC", "finishing", HeartbeatAt: Now.AddMinutes(-9))], Now);
         Assert.Equal(["cx", "phantom", "CC"], merged.Select(l => l.Name));
         Assert.True(merged[1].Stale);
         Assert.Equal("reporter", merged[2].Source);

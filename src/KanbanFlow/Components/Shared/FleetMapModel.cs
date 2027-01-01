@@ -95,9 +95,9 @@ public sealed record FleetMapModel(IReadOnlyList<FleetMapRoom> Rooms,
                     worker = FleetPhaseEventStore.CurrentWorker(worker, lease != null);
                     lane = worker ?? new(lane.Name, "working");
                 }
-                var taskId = worker?.CardId ?? lease?.TaskId ?? (Same(lane.Name, heartbeatLane) ? source?.CurrentCardId : null);
+                var taskId = lease?.TaskId ?? lane.CardId ?? (Same(lane.Name, heartbeatLane) ? source?.CurrentCardId : null);
                 var card = taskId is int key ? ResolveCard(key, lease?.ProjectId) : null;
-                var busy = card != null || lane.State is "working" or "finishing" or "stalled" or "error";
+                var busy = card != null || lease != null || lane.State is "working" or "finishing";
                 var problem = worker?.Stale == true ? "Worker offline"
                     : lane.State == "stalled" ? lane.Error ?? "Worker stalled"
                     : lane.State == "error" ? lane.Error ?? "Worker error"

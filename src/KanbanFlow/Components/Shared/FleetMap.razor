@@ -96,7 +96,7 @@
                                         <span class="state">@lane.State @if (lane.Busy && lane.Elapsed != null) { <span>· @lane.Elapsed</span> }</span>
                                     </span>
                                 </span>
-                                @if (lane.Problem != null) { <span class="problem">@lane.Problem</span> }
+                                @if (lane.Busy && lane.Problem != null) { <span class="problem">@lane.Problem</span> }
                                 @if (lane.Card is { } card)
                                 {
                                     <span class="work">#@card.Id · @card.Name
@@ -106,7 +106,8 @@
                                 else
                                 {
                                     <span class="slot">@(lane.Busy ? lane.Reference ?? "Card not reported" :
-                                        pc.Status != "online" && lane.Worker == null || lane.Problem != null || room.Warning != null ? "Unavailable" :
+                                        lane.Problem != null ? lane.Problem :
+                                        pc.Status != "online" && lane.Worker == null || room.Warning != null ? "Unavailable" :
                                         Project != null && !FleetMapModel.IsAssigned(pc, Project.Id)
                                             ? "Not assigned here" : "Free for the next card")</span>
                                 }
