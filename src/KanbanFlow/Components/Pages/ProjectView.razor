@@ -1080,8 +1080,7 @@ else
             }
             else if (activeView == "fleet")
             {
-                <FleetDashboard @key="Id" Project="project" Tasks="allTasks" Readiness="projectReadinessByTaskId"
-                                ClaimTtl="ClaimTtlSetting.Value" OnOpenTask="OpenTaskDetailById" OnAdd="AddFleetWork"
+                <FleetDashboard @key="Id" Project="project" Tasks="allTasks" OnOpenTask="OpenTaskDetailById" OnAdd="AddFleetWork"
                                 OnBoard='() => SwitchViewAsync("board")' OnTeam='() => SwitchViewAsync("team-map")'
                                 OnRefresh="RefreshTeamBoardAsync" OnRequests="OpenFleetRequestsAsync"
                                 FocusCardId="FocusCardId" />

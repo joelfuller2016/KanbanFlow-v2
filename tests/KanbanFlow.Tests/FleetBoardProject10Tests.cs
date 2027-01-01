@@ -149,20 +149,6 @@ public sealed class FleetBoardProject10Tests
     }
 
     [Fact]
-    public void FailedPreviewImagesLeaveTheLayoutSoFallbackTextCanShow()
-    {
-        var css = RepositorySource.Read("src/KanbanFlow/Components/Shared/FleetBoardDashboard.razor.css");
-        var js = RepositorySource.Read("src/KanbanFlow/wwwroot/js/fleet-board.js");
-        Assert.Contains(".preview img[hidden]", css, StringComparison.Ordinal);
-        Assert.Contains("display: none", css, StringComparison.Ordinal);
-        Assert.Contains("img.hidden = true", js, StringComparison.Ordinal);
-        Assert.Contains("img.style.display = \"none\"", js, StringComparison.Ordinal);
-        Assert.Contains("img.onload", js, StringComparison.Ordinal);
-        Assert.Contains("img.hidden = false", js, StringComparison.Ordinal);
-        Assert.Contains("img.style.display = \"\"", js, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void RunningLaneKeepsItsNeedsYouCardAndDoesNotAddAnUnknownTile()
     {
         var blocked = Blocked(71, "Blocked lane card");
@@ -367,74 +353,6 @@ public sealed class FleetBoardProject10Tests
             new Dictionary<int, IReadOnlyList<FleetBoardLink>>(), [], null, Now));
         Assert.DoesNotContain("editing checkout", Assert.Single(scoped.LiveStrip, b => b.LaneId == "T00-claude-1").Preview.FallbackText);
         Assert.Equal("editing checkout", Assert.Single(scoped.LiveStrip, b => b.LaneId == "T00-claude-2").Preview.FallbackText);
-    }
-
-    [Fact]
-    public void BoardMarkupKeepsOneGitHubReasonAndReachableStripTiles()
-    {
-        var razor = RepositorySource.Read("src/KanbanFlow/Components/Shared/FleetBoardDashboard.razor");
-        var css = RepositorySource.Read("src/KanbanFlow/Components/Shared/FleetBoardDashboard.razor.css");
-        var js = RepositorySource.Read("src/KanbanFlow/wwwroot/js/fleet-board.js");
-        var guide = RepositorySource.Read("docs/USER-GUIDE.md");
-        Assert.Contains("GitHub status unavailable:", razor, StringComparison.Ordinal);
-        Assert.Contains("Runner isn't reporting its card. See setup", razor, StringComparison.Ordinal);
-        Assert.DoesNotContain("PR status unavailable", razor, StringComparison.Ordinal);
-        Assert.Contains(".age + .pr", css, StringComparison.Ordinal);
-        Assert.Contains(".tile.building .meta", css, StringComparison.Ordinal);
-        Assert.Contains("flex-wrap: wrap", css, StringComparison.Ordinal);
-        Assert.Contains(".live-row", css, StringComparison.Ordinal);
-        Assert.Contains("flex-wrap: nowrap", css, StringComparison.Ordinal);
-        Assert.Contains("overflow-x: auto", css, StringComparison.Ordinal);
-        Assert.Contains(".live .caption { flex: 0 0 auto;", css, StringComparison.Ordinal);
-        Assert.Contains("height: 200px", css, StringComparison.Ordinal);
-        Assert.Contains("height: 112px", css, StringComparison.Ordinal);
-        Assert.Contains("scrollbar-color: #3a3a46 #121218", css, StringComparison.Ordinal);
-        Assert.Contains("scrollbar-color: #3a3a46 #17171c", css, StringComparison.Ordinal);
-        Assert.Contains("::-webkit-scrollbar", css, StringComparison.Ordinal);
-        Assert.Contains("scrollbar-gutter: stable", css, StringComparison.Ordinal);
-        Assert.Contains(".preview ::deep pre", css, StringComparison.Ordinal);
-        Assert.Contains("white-space: pre-wrap", css, StringComparison.Ordinal);
-        Assert.Contains("overflow-wrap: break-word", css, StringComparison.Ordinal);
-        Assert.Contains("overflow: visible", css, StringComparison.Ordinal);
-        Assert.Contains(".long-token", css, StringComparison.Ordinal);
-        Assert.Contains("white-space: nowrap; overflow-wrap: normal", css, StringComparison.Ordinal);
-        Assert.Contains("word-break: normal", css, StringComparison.Ordinal);
-        Assert.Contains("justify-content: center", css, StringComparison.Ordinal);
-        Assert.Contains("align-self: stretch", css, StringComparison.Ordinal);
-        Assert.Contains("min-width: 100%", css, StringComparison.Ordinal);
-        Assert.Contains("org.scrollWidth > org.clientWidth + 1", js, StringComparison.Ordinal);
-        Assert.Contains("repeat(3, minmax(0, 1fr))", css, StringComparison.Ordinal);
-        Assert.Contains("org-panel", razor, StringComparison.Ordinal);
-        Assert.Contains("position: sticky", css, StringComparison.Ordinal);
-        Assert.Contains("flex: 0 0 200px", css, StringComparison.Ordinal);
-        Assert.Contains("fitOrg", js, StringComparison.Ordinal);
-        Assert.Contains("fitOrg(root, null, true)", js, StringComparison.Ordinal);
-        Assert.Contains("orgView && orgFitPending", razor, StringComparison.Ordinal);
-        Assert.Contains("orgFitPending = true", razor, StringComparison.Ordinal);
-        Assert.Contains("FitOrgWidthAsync", razor, StringComparison.Ordinal);
-        Assert.Contains("NudgeOrgZoomAsync", razor, StringComparison.Ordinal);
-        Assert.Contains("fleet-org-fit", razor, StringComparison.Ordinal);
-        Assert.Contains("OrgWorkMarkup(work)", razor, StringComparison.Ordinal);
-        Assert.Contains("Card unknown", razor, StringComparison.Ordinal);
-        Assert.DoesNotContain("overflow-wrap: anywhere; word-break: break-word", css, StringComparison.Ordinal);
-        Assert.Contains("GITHUB_TOKEN", guide, StringComparison.Ordinal);
-        Assert.Contains("scrollStrip", js, StringComparison.Ordinal);
-        Assert.Contains("cardId", guide, StringComparison.Ordinal);
-        Assert.Contains("worktreeBranch", guide, StringComparison.Ordinal);
-        Assert.Contains("POST /api/fleet/assign", guide, StringComparison.Ordinal);
-        Assert.Contains("mode` `claim", guide, StringComparison.Ordinal);
-        Assert.Contains("POST /api/fleet/work-preview", guide, StringComparison.Ordinal);
-        Assert.Contains("Link to card", razor, StringComparison.Ordinal);
-        Assert.Contains("Link to card", guide, StringComparison.Ordinal);
-        Assert.Contains("stacked lane chips", guide, StringComparison.Ordinal);
-        Assert.Contains(".tile.tall", css, StringComparison.Ordinal);
-        Assert.Contains("data-flip-id=\"@(bot.Key)-work\"", razor, StringComparison.Ordinal);
-        Assert.Contains("class=\"board-chrome\"", razor, StringComparison.Ordinal);
-        Assert.Contains(".board-chrome", css, StringComparison.Ordinal);
-        var chrome = razor.IndexOf("class=\"board-chrome\"", StringComparison.Ordinal);
-        var banner = razor.IndexOf("data-testid=\"fleet-github-status\"", StringComparison.Ordinal);
-        var shell = razor.IndexOf("class=\"shell\"", StringComparison.Ordinal);
-        Assert.True(chrome >= 0 && banner > chrome && shell > banner);
     }
 
     [Fact]

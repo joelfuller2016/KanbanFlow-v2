@@ -1,0 +1,155 @@
+<section class="fleet-map" aria-label="Fleet map" data-testid="fleet-dashboard">
+    <header class="toolbar">
+        <h1>Fleet map</h1>
+        <span>@Project.Name</span>
+        <nav aria-label="Project actions">
+            <button type="button" @onclick="OnBoard">Board</button>
+            <button type="button" @onclick="OnTeam">Team</button>
+            <button type="button" @onclick="OnRequests">Requests</button>
+            <button type="button" class="primary" @onclick="OnAdd">Add work</button>
+        </nav>
+    </header>
+    <div class="strip @(Model.Reason == null ? "" : "warning")" role="status">
+        <strong>@Model.Waiting.Count queued for this project</strong>
+        @if (Model.Reason != null) { <span>@Model.Reason</span> }
+    </div>
+    <div class="map-body">
+        @if (Model.Waiting.Count > 0)
+        {
+            <aside>
+                <h2>Queue <span class="chip">@Model.Waiting.Count</span></h2>
+                @foreach (var item in Model.Waiting)
+                {
+                    <div class="queue-card @(FocusCardId == item.TaskId ? "focused" : "")" @key="item.TaskId">
+                        <small>#@item.Position in line · @item.Stage</small>
+                        <button class="title" type="button" @onclick="() => OnOpenTask.InvokeAsync(item.TaskId)">
+                            #@item.TaskId · @item.TaskName
+                        </button>
+                        <div class="actions">
+                            <button type="button" disabled="@(Saving || item == Model.Waiting[0])"
+                                    aria-label="Move card @item.TaskId up" @onclick="() => OnQueueChange.InvokeAsync((item.TaskId, -1))">Up</button>
+                            <button type="button" disabled="@(Saving || item == Model.Waiting[^1])"
+                                    aria-label="Move card @item.TaskId down" @onclick="() => OnQueueChange.InvokeAsync((item.TaskId, 1))">Down</button>
+                            <button type="button" disabled="@Saving" aria-label="Remove card @item.TaskId from queue"
+                                    @onclick="() => OnQueueChange.InvokeAsync((item.TaskId, 0))">Remove</button>
+                        </div>
+                    </div>
+                }
+            </aside>
+        }
+        <div class="rooms">
+            @if (Model.Rooms.Count == 0) { <p>No machines have reported in yet.</p> }
+            @foreach (var room in Model.Rooms)
+            {
+                if (room.Inactive && !showInactive) continue;
+                var pc = room.Machine;
+                <article @key="pc.MachineId">
+                    <header>
+                        <div class="identity">
+                            <span class="device" aria-hidden="true">@(pc.Kind == "vm" ? "VM" : "PC")</span>
+                            <div>
+                                <h2>@pc.Name</h2>
+                                <small>@room.Busy/@room.Lanes.Count lanes busy · @(pc.HeartbeatAt == null ? "" : "Heartbeat ")@room.Heartbeat</small>
+                            </div>
+                            <span class="chip @pc.Status">@pc.Status</span>
+                        </div>
+                        @if (room.Warning != null) { <strong class="problem">@room.Warning</strong> }
+                        <div class="badges">
+                            @foreach (var assignment in pc.Assignments)
+                            {
+                                <span class="chip @(assignment.ProjectId == Project.Id ? "current" : "")">
+                                    @(assignment.ProjectName ?? $"Project {assignment.ProjectId}") · max @assignment.MaxLanes
+                                    @if (assignment.Providers.Count > 0) { <span> · @string.Join(", ", assignment.Providers)</span> }
+                                    @if (!assignment.Enabled) { <span> · disabled</span> }
+                                </span>
+                            }
+                            @if (pc.Assignments.Count == 0) { <small>No project assigned</small> }
+                        </div>
+                        <div class="badges">
+                            @foreach (var provider in pc.Providers)
+                            {
+                                <span class="chip">@provider.Name @(provider.Available switch { true => "✓", false => "unavailable", _ => "unknown" })</span>
+                            }
+                        </div>
+                    </header>
+                    <div class="lanes">
+                        @if (room.Lanes.Count == 0) { <small>No lanes reported</small> }
+                        @foreach (var lane in room.Lanes)
+                        {
+                            <div class="lane @lane.State @(FocusCardId != null && lane.Card?.Id == FocusCardId ? "focused" : "")" @key="lane.Name">
+                                <div class="identity">
+                                    <span class="bot" aria-hidden="true">@BotIcon(lane)</span>
+                                    <div>
+                                        <strong>@lane.Name @lane.Provider</strong>
+                                        <div class="state">@lane.State @if (lane.Busy) { <span>· @(lane.Elapsed ?? "Start time unknown")</span> }</div>
+                                    </div>
+                                </div>
+                                @if (lane.Problem != null) { <span class="problem">@lane.Problem</span> }
+                                @if (lane.Card is { } card)
+                                {
+                                    @if (card.ProjectId == Project.Id)
+                                    {
+                                        <button type="button" class="work" @onclick="() => OnOpenTask.InvokeAsync(card.Id)">
+                                            #@card.Id · @card.Name
+                                            <small>@Stage(card.Stage)</small>
+                                        </button>
+                                    }
+                                    else
+                                    {
+                                        <a class="work" href="/project/@(card.ProjectId)?task=@card.Id">
+                                            #@card.Id · @card.Name
+                                            <small>Project @card.ProjectId · @Stage(card.Stage)</small>
+                                        </a>
+                                    }
+                                }
+                                else
+                                {
+                                    <span class="slot">@(lane.Busy ? lane.Reference ?? "Card not reported" :
+                                        pc.Status != "online" || lane.Problem != null || room.Warning != null ? "Unavailable" :
+                                        !pc.Assignments.Any(a => a.ProjectId == Project.Id && a.Enabled && a.MaxLanes > 0)
+                                            ? "Not assigned here" : "Free for the next card")</span>
+                                }
+                            </div>
+                        }
+                    </div>
+                </article>
+            }
+            @if (Model.Rooms.Any(r => r.Inactive))
+            {
+                <button type="button" class="disclosure" aria-expanded="@(showInactive ? "true" : "false")"
+                        @onclick="() => showInactive = !showInactive">
+                    @(showInactive ? "Hide" : "Show") offline machines (@Model.Rooms.Count(r => r.Inactive))
+                </button>
+            }
+        </div>
+    </div>
+</section>
+
+@code {
+    [Parameter, EditorRequired] public FleetMapModel Model { get; set; } = default!;
+    [Parameter, EditorRequired] public Project Project { get; set; } = default!;
+    [Parameter] public int? FocusCardId { get; set; }
+    [Parameter] public EventCallback<int> OnOpenTask { get; set; }
+    [Parameter] public EventCallback OnAdd { get; set; }
+    [Parameter] public EventCallback OnRequests { get; set; }
+    [Parameter] public EventCallback OnBoard { get; set; }
+    [Parameter] public EventCallback OnTeam { get; set; }
+    [Parameter] public EventCallback<(int TaskId, int Delta)> OnQueueChange { get; set; }
+    [Parameter] public bool Saving { get; set; }
+
+    private bool showInactive;
+
+    private static string BotIcon(FleetMapLane lane)
+    {
+        var label = lane.Provider ?? lane.Name;
+        if (label.Contains("codex", StringComparison.OrdinalIgnoreCase)) return "CX";
+        if (label.Contains("claude", StringComparison.OrdinalIgnoreCase)) return "CC";
+        return "◆";
+    }
+
+    private static string Stage(string? value) => value switch
+    {
+        "qa" => "QA", "build" => "Building", "review" => "Review", "deploy" => "Deploy",
+        "InProgress" => "In progress", null => "Stage unknown", _ => value
+    };
+}
