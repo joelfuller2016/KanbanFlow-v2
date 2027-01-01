@@ -1,0 +1,115 @@
+.fleet {
+    --ink:#172d49; --sub:#536780; --line:#d7e1ec; --blue:#1658a9;
+    flex:1 1 auto; min-width:0; min-height:0; overflow:auto; container-type:inline-size;
+    color:var(--ink); background:#f2f6fa; font-size:14px; line-height:1.45;
+    font-variant-numeric:tabular-nums;
+}
+.wrap { max-width:1440px; margin:auto; padding:22px clamp(12px,2.4cqw,36px) 48px }
+.fleet :is(h1,h2,p) { margin:0 }
+.fleet h1 { font-size:27px; font-weight:750; letter-spacing:-.045em }
+.fleet h1 span { font-size:20px; font-weight:550; letter-spacing:-.03em; color:var(--sub) }
+.fleet h2 { font-size:18px; font-weight:700; letter-spacing:-.025em }
+.fleet :is(a,button,input) { min-height:44px; min-width:0; font:inherit; border:1px solid var(--line); border-radius:10px;
+    color:var(--ink); background:white; padding:8px 14px; text-decoration:none }
+.fleet :is(a,button) { font-weight:600; display:inline-flex; align-items:center; justify-content:center; gap:6px; cursor:pointer }
+.fleet :is(a,button):hover { border-color:var(--blue); color:var(--blue); background:#eff6ff }
+.fleet :is(button,a,input):focus-visible { outline:3px solid #e78e0f; outline-offset:2px; z-index:1 }
+.head,.actions,.between,.toolbar,.guide,.filters { display:flex; flex-wrap:wrap; gap:10px; align-items:center }
+.head,.between,.toolbar,.guide { justify-content:space-between }
+.head { margin-bottom:18px }
+.sub,.hint,.toolbar,.between>span,.ticket small { font-size:13px; color:var(--sub) }
+.sub { margin-top:3px }
+.actions { gap:7px }
+.steps { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:9px }
+.steps button { display:grid; gap:1px 10px; grid-template-columns:auto 1fr; text-align:left; padding:14px; line-height:1.35 }
+.num { grid-row:1 / span 2; align-self:center; background:#edf2f8; color:#415b79; border-radius:50%;
+    width:32px; height:32px; display:grid; place-items:center; font-weight:700 }
+.steps .hint { font-weight:450 }
+.steps button[aria-pressed=true] { background:#e4efff; border-color:#286dcc; box-shadow:inset 0 0 0 1px #286dcc; color:#124e9c }
+.steps [aria-pressed=true] .num { color:#fff; background:var(--blue) }
+.steps [aria-current=step] .hint { font-weight:700; color:#046c63 }
+.guide { border-radius:15px; background:linear-gradient(114deg,#142e50,#144864); color:#fff; margin:14px 0; padding:24px 26px; gap:18px }
+.copy { flex:1 1 420px; min-width:0 }
+.guide h2 { margin:5px 0 6px; font-size:clamp(21px,2cqw,27px) }
+.kicker { font-size:12px; letter-spacing:.1em; text-transform:uppercase; font-weight:700; color:#8aebd9 }
+.guide p { color:#d5e6f9; max-width:75ch }
+.guide .actions { max-width:42%; justify-content:flex-end }
+.guide :is(a,button) { background:transparent; color:#fff; border-color:#87a9c2 }
+.guide :is(a,button):hover { background:#23537a; color:white; border-color:#fff }
+.guide .primary { background:#91f1d9; border-color:#91f1d9; color:#103b48 }
+.guide .primary:hover { background:#c1f8ed; color:#112c4a }
+.guide .focus-card { text-align:left; padding:7px 0 2px; border:none; text-decoration:underline; text-underline-offset:3px; justify-content:flex-start }
+.explain { background:white; padding:14px 18px; margin:0 0 14px; border-radius:12px; border:1px solid var(--line) }
+.explain span { display:block; color:var(--sub); margin-top:4px }
+.attention { background:#fff6e8; border:1px solid #efc27a; border-radius:12px; padding:12px 16px; margin:0 0 14px }
+.attention ul { margin:6px 0 0; padding-left:18px }
+.machines { background:white; border:1px solid var(--line); border-radius:15px; overflow:auto }
+.machines table { width:100%; min-width:720px; border-collapse:collapse }
+.machines th,.machines td { text-align:left; padding:12px 14px; border-bottom:1px solid #e2e9f1; vertical-align:top; overflow-wrap:normal; word-break:normal }
+.machines th { font-size:12px; letter-spacing:.04em; text-transform:uppercase; color:var(--sub); background:#f7f9fc; white-space:nowrap }
+.machines td:first-child strong,.machines td:nth-child(2),.machines td:nth-child(3),.machines td:nth-child(4),.machines td:nth-child(5) { white-space:nowrap }
+.machines small { display:block; color:var(--sub); font-size:12px }
+.machines .card-link { white-space:normal; overflow-wrap:anywhere }
+.machines .empty { color:var(--sub); padding:24px 14px }
+.machines .card-link { border:0; background:transparent; padding:0; min-height:0; justify-content:flex-start; text-align:left }
+.hint { margin-top:12px; color:var(--sub); font-size:13px }
+.board { background:white; border:1px solid var(--line); border-radius:15px; margin-top:14px }
+.board header { padding:20px 20px 14px }
+progress { display:block; width:100%; height:8px; margin:13px 0 16px; border:0; border-radius:8px; background:#e6edf5; accent-color:#098679; overflow:hidden }
+progress::-webkit-progress-bar { background:#e6edf5 }
+progress::-webkit-progress-value { background:#098679; border-radius:8px }
+.filters { gap:4px }
+.filters button,.add,.toolbar button { color:#284666; padding:7px 10px; font-size:13px }
+.filters button { border-color:transparent }
+.filters button b { color:#465f78; font-weight:600 }
+.filters [aria-pressed=true],.add { color:#134e94; background:#ebf3ff; border-color:#bcd6fa }
+.toolbar { background:#f7f9fc; border-top:1px solid var(--line); padding:10px 20px }
+.toolbar input { flex:0 1 310px; max-width:100%; font-size:14px }
+.toolbar input::placeholder { color:#51637a }
+.board .ticket { width:100%; border:0; border-top:1px solid #e2e9f1; border-radius:0; display:grid; text-align:left;
+    grid-template-columns:108px minmax(0,1fr) minmax(150px,22%) 14px; gap:12px; padding:14px 20px; font-weight:450 }
+.ticket .title strong { font-weight:650 }
+.ticket small { display:block; margin-top:2px }
+.ticket .status { justify-self:start; border-radius:6px; padding:4px 8px; font-size:12px; font-weight:650; color:#415572; background:#eff3f9 }
+.status[data-state="In progress"],.status[data-state="Ready"] { color:#11529d; background:#e4f1ff }
+.status[data-state="Review"] { color:#6642ac; background:#f1ebff }
+.status[data-state="Blocked"] { color:#844411; background:#fff0d8 }
+.status[data-state="Done"] { color:#106559; background:#e0f6ed }
+.ticket:last-child { border-radius:0 0 14px 14px }
+.board .empty { color:var(--sub); padding:24px 20px }
+.board .more { margin:12px 20px }
+@container (max-width: 1040px) {
+    .steps button { padding:10px; grid-template-columns:1fr; gap:4px; align-content:start }
+    .num { grid-row:auto; width:26px; height:26px }
+    .guide .actions { max-width:none; justify-content:flex-start }
+}
+@container (max-width: 760px) {
+    .wrap { padding:14px 12px 36px }
+    .head { margin-bottom:10px }
+    .fleet h1 { font-size:23px }
+    .fleet h1 span { font-size:18px }
+    .steps { display:flex; flex-direction:column; gap:4px }
+    .steps button { grid-template-columns:auto 1fr auto; gap:8px; padding:6px 10px; font-size:14px; align-content:center }
+    .steps .hint { font-size:12px }
+    .guide { padding:16px; gap:10px; margin:10px 0 }
+    .guide .kicker { font-size:11px }
+    .guide .actions,.head .actions { justify-content:flex-start; gap:6px }
+    .actions :is(a,button) { font-size:13px; padding:8px 10px }
+    .board { margin-top:10px }
+    .board header,.toolbar,.board .ticket { padding:12px }
+    .toolbar input { font-size:16px; flex-basis:100% }
+    .board .ticket { grid-template-columns:auto 1fr 12px; gap:6px 9px }
+    .ticket .title { grid-row:2; grid-column:1 / span 3 }
+    .person { font-size:12px }
+    .filters button { padding:6px }
+    .between { gap:6px }
+    progress { margin:10px 0 }
+}
+@container (max-width: 310px) {
+    .wrap { padding:10px 8px 24px }
+    .steps .hint { display:none }
+    .steps .name { font-size:13px }
+    .steps button { grid-template-columns:auto 1fr; padding-inline:7px }
+    .head .actions { gap:4px }
+    .head button { padding-inline:7px }
+}
