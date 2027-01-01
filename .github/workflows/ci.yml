@@ -116,4 +116,4 @@ jobs:
           # gitleaks-action prepends its own binary directory to PATH, so invoke
           # the checksum-verified CLI by absolute path.
           /usr/local/bin/gitleaks version
-          /usr/local/bin/gitleaks detect --redact --verbose --log-opts="${range}"
+          /usr/local/bin/gitleaks detect --redact --verbose --log-opts="--diff-merges=separate ${range}"
