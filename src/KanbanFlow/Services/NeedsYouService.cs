@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using KanbanFlow.Data;
 using KanbanFlow.Models;
 using KanbanFlow.Services.Workflows;
@@ -49,6 +50,9 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
                     .Min(d => (DateTime?)d.CreatedAt),
                 p.Stage, Reviewed = (bool?)p.ReviewRecorded, p.ReviewVerdict, p.Reviewer, p.QaPassed, Approved = (bool?)p.DeployApproved,
                 PipelineAt = (DateTime?)p.UpdatedAt, Expiry = (DateTime?)l.ExpiresAt,
+                p.LastHandoffId,
+                ReviewAt = db.FleetCardEvents.Where(e => e.TaskId == t.Id && e.Kind == FleetCardEventKinds.Review)
+                    .Max(e => (DateTime?)e.CreatedAt),
                 last.EndReason, Ended = (DateTime?)last.EndedAt, Expired = (DateTime?)last.ExpiresAt,
                 packet.Outcome, PacketStatus = packet.Status, PacketAt = (DateTime?)packet.CreatedAt,
                 Evidence = db.TaskEvidence.Where(e => e.WorkItem.TaskItemId == t.Id)
@@ -65,7 +69,7 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
                     .Select(a => new { Url = a.Url!, At = a.UpdatedAt, a.Id }).ToList()
             }).AsSplitQuery().ToListAsync(ct);
 
-        var failedIds = cards.Where(c => Failed(c.Evidence?.Checks)).Select(c => c.Evidence!.Id).ToArray();
+        var failedIds = cards.Where(c => FailedChecks(c.Evidence?.Checks)).Select(c => c.Evidence!.Id).ToArray();
         var failures = await CurrentFailuresAsync(db, failedIds, ct);
         List<NeedsYouItem> items = [];
         foreach (var c in cards)
@@ -76,16 +80,28 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
                     pr == null ? "Open card" : "Open PR", pr ?? $"/project/{c.ProjectId}?task={c.Id}"));
 
             // One row per card. A failure takes precedence over a pending approval.
-            var unclaimed = c.Expiry == null && !ClaimPolicy.IsActiveClaim(c.ClaimedBy, c.ClaimedAt, now,
-                claimTtl?.Value ?? ClaimPolicy.DefaultTtl);
             var expiry = c.Expiry ?? c.LeaseExpiresAt;
+            var unclaimed = expiry.HasValue ? expiry <= now :
+                !ClaimPolicy.IsActiveClaim(c.ClaimedBy, c.ClaimedAt, now, claimTtl?.Value ?? ClaimPolicy.DefaultTtl);
             var candidates = c.External.Concat(c.Attachments).Concat(c.Handoffs)
                 .OrderByDescending(link => link.At).ThenByDescending(link => link.Id)
                 .Select(link => link.Url).Concat(MirroredDescription.PullRequestUrls(c.Mirror));
             var (pr, pull) = CurrentPull(candidates);
             var failedEvidence = failures.Contains(c.Id);
-            var humanApproved = c.Reviewed == true && c.ReviewVerdict == FleetReviewVerdicts.Approved
-                && !string.IsNullOrWhiteSpace(c.Reviewer) && !FleetHandoffPipelineService.IsBotActor(c.Reviewer);
+            bool HumanApproved(string selected)
+            {
+                if (c.Reviewed != true || c.ReviewVerdict != FleetReviewVerdicts.Approved
+                    || string.IsNullOrWhiteSpace(c.Reviewer) || FleetHandoffPipelineService.IsBotActor(c.Reviewer))
+                    return false;
+
+                // Later packets can move LastHandoffId without clearing the card-wide approval.
+                var reviewed = c.Handoffs.Where(h => h.At <= (c.ReviewAt ?? c.PipelineAt))
+                    .OrderByDescending(h => c.ReviewAt == null && h.Id == c.LastHandoffId)
+                    .ThenByDescending(h => h.At).ThenByDescending(h => h.Id)
+                    .Select(h => PrUrl(h.Url)).FirstOrDefault(url => url != null);
+                static string PullPath(string url) => string.Concat(new Uri(url).Segments.Take(5)).TrimEnd('/');
+                return reviewed != null && PullPath(reviewed).Equals(PullPath(selected), StringComparison.OrdinalIgnoreCase);
+            }
             if (c.QaPassed == false)
                 Add(Stuck, "QA failed.", c.PipelineAt);
             else if (pull is { State: "open" or "draft", Checks: "fail" })
@@ -99,7 +115,7 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
             else if (c.Stage == FleetWorkQueueStages.Deploy && c.Approved != true)
                 Add(Deploy, "Ready for deploy approval.", c.PipelineAt);
             else if (c.Status == WorkStatus.Review && c.Stage != FleetWorkQueueStages.Deploy
-                && !humanApproved && pr != null)
+                && pr != null && !HumanApproved(pr))
                 Add(Review, "The pull request needs your review.", pr: pr);
             else if (c.WorkerBlocked || c.Dependency != null)
                 Add(Blocked, c.WorkerBlocked ? "The worker marked this card blocked." : "Waiting on an unfinished dependency.", c.Dependency);
@@ -132,6 +148,13 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
         }
         return (null, null);
     }
+
+    private static readonly Regex FailureReport = new(
+        @"\b(?:0+\s+failed\b|failed\s*:\s*0+\b|(?<failure>failed\b))",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+
+    private static bool FailedChecks(string? checks) => Failed(checks) || checks != null &&
+        FailureReport.Matches(checks).Any(m => m.Groups["failure"].Success);
 
     private static bool Failed(string? value) => value?.Trim().ToLowerInvariant() is
         "fail" or "failed" or "failure" or "error" or "checks failed" or "checks-failed" or "qa failed";

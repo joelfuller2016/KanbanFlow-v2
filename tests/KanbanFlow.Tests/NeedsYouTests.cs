@@ -93,6 +93,39 @@ public sealed class NeedsYouTests : IDisposable
         Assert.Empty((await Read()).Items);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HumanApprovalDoesNotFollowAReplacementPull(bool newPacket)
+    {
+        var card = Card(WorkStatus.Review);
+        db.FleetTaskHandoffs.Add(new() { TaskId = card.Id, AgentName = "agent", Summary = "PR",
+            PrUrl = Pr, CreatedAt = Now.AddHours(-2) });
+        var pipeline = new FleetCardPipeline { TaskId = card.Id, ProjectId = feature.ProjectId, Stage = "review",
+            ReviewRecorded = true, ReviewVerdict = "approved", Reviewer = "Joel", UpdatedAt = Now.AddHours(-1) };
+        db.FleetCardPipelines.Add(pipeline);
+        card.Attachments.Add(new() { SourceUrl = Pr + "/files", CreatedAt = Now.AddMinutes(-30) });
+        Assert.Empty((await Read()).Items);
+
+        const string newer = "https://github.com/example/repo/pull/13";
+        if (newPacket)
+        {
+            db.FleetCardEvents.Add(new() { TaskId = card.Id, Kind = FleetCardEventKinds.Review,
+                Actor = "Joel", Message = "Approved", CreatedAt = pipeline.UpdatedAt });
+            var packet = new FleetTaskHandoff { TaskId = card.Id, AgentName = "agent", Summary = "New",
+                PrUrl = newer, CreatedAt = Now };
+            db.FleetTaskHandoffs.Add(packet);
+            db.SaveChanges();
+            pipeline.LastHandoffId = packet.Id;
+            pipeline.UpdatedAt = Now;
+        }
+        else
+            card.Attachments.Add(new() { ExternalAttachmentId = "13", SourceUrl = newer, CreatedAt = Now });
+        var item = Assert.Single((await Read()).Items);
+        Assert.Equal("review", item.ReasonKind);
+        Assert.Equal(newer, item.ActionUrl);
+    }
+
     [Fact]
     public async Task FreshCachedChecksOverrideReviewWithoutFetching()
     {
@@ -143,8 +176,14 @@ public sealed class NeedsYouTests : IDisposable
         Assert.Equal("stuck", item.ReasonKind);
     }
 
-    [Fact]
-    public async Task FailedEvidenceMustMatchCurrentSpecificationAndBoardState()
+    [Theory]
+    [InlineData("failed", true)]
+    [InlineData("dotnet test: 1 failed, 3566 passed", true)]
+    [InlineData("build FAILED", true)]
+    [InlineData("Failed! - Failed: 1, Passed: 12", true)]
+    [InlineData("dotnet test: 0 failed, 3566 passed", false)]
+    [InlineData("Passed! - Failed: 0, Passed: 12", false)]
+    public async Task FailedEvidenceMustMatchCurrentSpecificationAndBoardState(string checks, bool failed)
     {
         var card = Card();
         var request = new WorkRequest { Title = "Work", Idea = new Idea { Title = "Work" } };
@@ -153,7 +192,12 @@ public sealed class NeedsYouTests : IDisposable
             Plan = new PlanVersion { Request = request, Brief = brief, DraftJson = "{}" } };
         db.TaskEvidence.Add(new() { WorkItem = work, SpecificationVersion = work.SpecificationVersion,
             SpecificationHash = work.SpecificationHash, TaskStateHash = await WorkspaceService.TaskStateHashAsync(db, card.Id),
-            Summary = "CI", Checks = "failed", CodeReference = "abc", Author = "agent", CreatedAt = Now });
+            Summary = "CI", Checks = checks, CodeReference = "abc", Author = "agent", CreatedAt = Now });
+        if (!failed)
+        {
+            Assert.Empty((await Read()).Items);
+            return;
+        }
         Assert.Equal("stuck", Assert.Single((await Read()).Items).ReasonKind);
         work.SpecificationVersion++;
         var revised = await Read();
@@ -182,6 +226,19 @@ public sealed class NeedsYouTests : IDisposable
         Assert.Equal("stale", Assert.Single((await service.GetAsync()).Items).ReasonKind);
         card.ClaimedAt = null;
         Assert.Equal("stale", Assert.Single((await Read()).Items).ReasonKind);
+    }
+
+    [Fact]
+    public async Task TimedWorkerLeaseTakesPrecedenceOverClaimTtl()
+    {
+        var card = Card(WorkStatus.InProgress, 48);
+        card.ClaimedBy = "worker";
+        card.ClaimedAt = Now.AddDays(-7);
+        card.LeaseExpiresAt = Now.AddMinutes(5);
+        Assert.Empty((await Read()).Items);
+        card.ClaimedAt = Now;
+        card.LeaseExpiresAt = Now;
+        Assert.Equal("stuck", Assert.Single((await Read()).Items).ReasonKind);
     }
 
     private sealed class FakeGitHub : IGitHubReadClient
