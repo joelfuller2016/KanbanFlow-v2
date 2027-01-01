@@ -36,6 +36,11 @@ Ask the owner to require the **`build-and-test`** check on `master`. This change
 does not edit repository settings. `gitleaks` is useful as an additional check
 and is not a substitute for `build-and-test`.
 
+If `build-and-test` never appears on a pull request, enable GitHub Actions for
+this repository (Settings → Actions → General). This repository has never run a
+`pull_request` workflow; only GitHub's dynamic Copilot and Dependabot workflows
+are currently registered.
+
 ## Linux-only known failures
 
 These four tests fail on Linux (including GitHub-hosted `ubuntu-latest`) for
