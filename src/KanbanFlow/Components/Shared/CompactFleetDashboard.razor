@@ -1,10 +1,15 @@
+@inject FleetLeaseStore Leases
+@inject FleetWorkPreviewStore Previews
+@inject FleetAssignmentStore Assignments
+@implements IDisposable
 @{
     var machines = Team?.Snapshot is { } current && current.ProjectId == Project.Id
         ? current.Machines : [];
     var online = machines.Count(StationLogic.Ready);
-    var working = machines.Sum(m => FleetCapacity.Busy(m, Tasks.Count(t =>
-        Team?.Snapshot.Tickets.GetValueOrDefault(t.Id) is { Recent: true } turn
-        && StationLogic.Same(turn.Pc, m.Name))));
+    // A ticket and a lane on one PC can be the same worker, but not on different PCs.
+    var turns = Tasks.Select(t => Team?.Snapshot.Tickets.GetValueOrDefault(t.Id)).Where(turn => turn is { Recent: true })
+        .Select(turn => MachineOf(machines, turn!.Pc)?.Key).ToArray();
+    var working = machines.Sum(m => Math.Max(WorkingLanes(m), turns.Count(key => key == m.Key)));
     var attention = Team?.Snapshot.Attention ?? [];
     if (attention.Count == 0 && Team?.Snapshot.VmReadFailed == true)
         attention = [Team.Snapshot.VmWarning ?? "VM inventory incomplete"];
@@ -63,11 +68,11 @@
                     }
                     @foreach (var m in machines.OrderBy(x => x.IsVm).ThenByDescending(StationLogic.Ready).ThenBy(x => x.Name))
                     {
-                        var recent = Tasks.Count(t => Team?.Snapshot.Tickets.GetValueOrDefault(t.Id) is { Recent: true } turn && StationLogic.Same(turn.Pc, m.Name));
+                        var recent = Tasks.Count(t => Team?.Snapshot.Tickets.GetValueOrDefault(t.Id) is { Recent: true } turn && MachineOf(machines, turn.Pc)?.Key == m.Key);
                         var busy = FleetCapacity.Busy(m, recent);
                         var max = FleetCapacity.Max(m, Session?.Plan.Configs.GetValueOrDefault(m.Key)?.Limit, StationLogic.Estimate(m, busy));
-                        var cardId = m.CurrentCardId ?? Tasks.FirstOrDefault(t =>
-                            Team?.Snapshot.Tickets.GetValueOrDefault(t.Id) is { Recent: true } turn && StationLogic.Same(turn.Pc, m.Name))?.Id;
+                        var cardId = OwnCard(m) ?? Tasks.FirstOrDefault(t =>
+                            Team?.Snapshot.Tickets.GetValueOrDefault(t.Id) is { Recent: true } turn && MachineOf(machines, turn.Pc)?.Key == m.Key)?.Id;
                         var card = cardId is int id ? Tasks.FirstOrDefault(t => t.Id == id) : null;
                         <tr data-testid="fleet-machine-@m.Key">
                             <td>
@@ -82,10 +87,6 @@
                                 @if (card != null)
                                 {
                                     <button type="button" class="card-link" data-testid="fleet-current-card-@card.Id" @onclick="() => OnOpenTask.InvokeAsync(card.Id)">#@card.Id · @card.Name</button>
-                                }
-                                else if (cardId is int missing)
-                                {
-                                    <span>#@missing</span>
                                 }
                                 else
                                 {
@@ -116,6 +117,55 @@
     [Parameter] public EventCallback OnRefresh { get; set; }
     [CascadingParameter] public TeamMapState? Team { get; set; }
     [CascadingParameter] public StationSession? Session { get; set; }
+
+    private FleetBoardModel? board;
+    private FleetBoardInput? scoped;
+    private readonly CancellationTokenSource lifetime = new();
+
+    protected override async Task OnParametersSetAsync()
+    {
+        // The page can render while this loads, and must not draw the previous project's cards.
+        if (scoped?.Project.Id != Project.Id) (scoped, board) = (null, null);
+        if (Team?.Snapshot is not { } snapshot || snapshot.ProjectId != Project.Id) return;
+        try
+        {
+            var ct = lifetime.Token;
+            var input = await Previews.BoardInputAsync(Project, Tasks, snapshot.Machines,
+                await Leases.ListActiveAsync(ct), await Previews.ListAsync(ct), await Assignments.ListAsync(ct: ct), ct);
+            board = FleetBoardComposer.Build(input);
+            scoped = FleetLaneReportSet.Apply(input);
+        }
+        catch (Exception)
+        {
+            // Without the ownership data no card is shown, since it could be another project's.
+            (scoped, board) = (null, null);
+        }
+    }
+
+    /// <summary>The machine a ticket names. A ticket gives no kind, so a name that a PC and a VM share means neither.</summary>
+    private static TeamMachine? MachineOf(IReadOnlyList<TeamMachine> machines, string? name)
+    {
+        var named = machines.Where(m => StationLogic.Same(name, m.Name) || StationLogic.Same(name, m.Key)).ToArray();
+        return named.Length == 1 ? named[0] : null;
+    }
+
+    /// <summary>The card this PC works on for this project. A PC heartbeat can be about any project.</summary>
+    private int? OwnCard(TeamMachine machine)
+    {
+        var reported = scoped?.Machines.FirstOrDefault(m => StationLogic.Same(m.Key, machine.Key))?.CurrentCardId;
+        return Tasks.Any(t => t.Id == reported) ? reported
+            : board?.LiveStrip.FirstOrDefault(b => FleetSlotId.SameMachine(b.MachineId, machine.Key) && b.TaskId is not null)?.TaskId;
+    }
+
+    private int WorkingLanes(TeamMachine machine) => board?.LiveStrip
+        .Where(b => FleetSlotId.SameMachine(b.MachineId, machine.Key) && scoped?.LaneReports.IsAmbiguous(b.MachineId, b.LaneId) != true)
+        .Select(b => scoped?.LaneReports.SlotOf(b.MachineId, b.LaneId) ?? b.LaneId).Distinct(StringComparer.OrdinalIgnoreCase).Count() ?? 0;
+
+    public void Dispose()
+    {
+        lifetime.Cancel();
+        lifetime.Dispose();
+    }
 
     private static string Status(TeamMachine m) => m.IsVm
         ? m.Power ?? "Unknown"

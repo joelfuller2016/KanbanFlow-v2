@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using KanbanFlow.Data;
 using KanbanFlow.Models;
 using Microsoft.EntityFrameworkCore;
@@ -22,7 +23,12 @@ public sealed record FleetLiveMachine(
     IReadOnlyList<FleetCliCapability> Capabilities, IReadOnlyList<string> Roles, string? PreferredCli);
 
 public sealed record FleetLiveSnapshot(
-    DateTimeOffset GeneratedAt, bool InventoryOk, IReadOnlyList<FleetLiveMachine> Machines);
+    DateTimeOffset GeneratedAt, bool InventoryOk, IReadOnlyList<FleetLiveMachine> Machines)
+{
+    /// <summary>The inventory with heartbeats applied, for the Fleet UI. It is not part of the API response.</summary>
+    [JsonIgnore]
+    public IReadOnlyList<TeamMachine> Observed { get; init; } = [];
+}
 
 /// <summary>Aggregates inventory, claims, station configs and project assignments for GSD and the Fleet UI.</summary>
 public sealed class FleetLiveService(
@@ -86,7 +92,7 @@ public sealed class FleetLiveService(
         .ThenBy(m => m.Name, StringComparer.OrdinalIgnoreCase)
         .ToArray();
 
-        return new(inventory.At, inventory.Ok, machines);
+        return new(inventory.At, inventory.Ok, machines) { Observed = inventory.Machines };
     }
 
     private async Task<FleetInventory> OverlayHeartbeatsAsync(FleetInventory inventory, CancellationToken ct)
@@ -94,6 +100,7 @@ public sealed class FleetLiveService(
         if (heartbeats is null) return inventory;
         var now = (clock ?? TimeProvider.System).GetUtcNow();
         var beats = await heartbeats.ListAsync(ct).ConfigureAwait(false);
+        var slotBeats = await heartbeats.SlotBeatsAsync(ct).ConfigureAwait(false);
         var machines = inventory.Machines.ToDictionary(m => m.Key, StringComparer.OrdinalIgnoreCase);
         foreach (var beat in beats)
         {
@@ -102,33 +109,13 @@ public sealed class FleetLiveService(
             machines.TryGetValue(key, out var existing);
             if (!fresh)
             {
-                if (existing is null)
-                {
-                    machines[key] = new TeamMachine(beat.MachineName, false)
-                    {
-                        FromHeartbeat = true,
-                        ClaudeRuns = 0,
-                        CodexRuns = 0
-                    };
-                }
+                machines[key] = FleetHeartbeatStore.Expired(existing, beat, slotBeats[beat.MachineName]);
                 continue;
             }
 
             var machine = existing ?? new TeamMachine(beat.MachineName, true);
-            machines[key] = machine with
+            machines[key] = FleetHeartbeatStore.Overlay(machine, beat, slotBeats[beat.MachineName]) with
             {
-                Reachable = true,
-                SampleAt = new DateTimeOffset(DateTime.SpecifyKind(beat.ReceivedAt, DateTimeKind.Utc)),
-                CpuPercent = beat.CpuPercent ?? machine.CpuPercent,
-                FreeGb = beat.FreeRamGiB ?? machine.FreeGb,
-                DiskGb = beat.FreeDiskGiB ?? machine.DiskGb,
-                ClaudeRuns = beat.ClaudeProcesses,
-                CodexRuns = beat.CodexProcesses,
-                CurrentCardId = beat.CardId,
-                WorktreeBranch = beat.WorktreeBranch,
-                EngineStatus = beat.EngineStatus,
-                FromHeartbeat = true,
-                RateLimited = beat.RateLimited,
                 DiskLow = beat.DiskLow || FleetHandoffPipelineService.IsDiskLow(beat.FreeDiskGiB)
             };
         }

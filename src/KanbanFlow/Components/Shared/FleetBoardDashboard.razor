@@ -169,11 +169,84 @@
                     <div class="skeleton-tile" data-testid="fleet-sidebar-skeleton"></div>
                     <div class="skeleton-tile"></div>
                 }
+                else if (ShowLaneRows)
+                {
+                    @foreach (var pc in model!.LanePcs.Where(p => p.Rows.Count > 0))
+                    {
+                        <article class="lane-pc" data-testid="fleet-lanes-pc-@pc.Key" @key="pc.Key">
+                            <header>
+                                <strong>@pc.Name</strong>
+                                <span>@(pc.Online ? "Online" : "Offline") · @pc.Rows.Count lane@(pc.Rows.Count == 1 ? "" : "s")</span>
+                                @if (pc.UnmatchedProcesses > 0)
+                                {
+                                    <span data-testid="fleet-lanes-unmatched-@pc.Key">@pc.UnmatchedProcesses other agent process@(pc.UnmatchedProcesses == 1 ? "" : "es")</span>
+                                }
+                            </header>
+                            @foreach (var row in pc.Rows)
+                            {
+                                var running = model.WorkingHere.Any(bot => string.Equals(bot.Key, row.Key, StringComparison.OrdinalIgnoreCase));
+                                <div class="bot-row lane-row @(row.Light == FleetLaneLight.Late ? "quiet" : null)"
+                                     data-testid="fleet-lane-row-@row.Key" @key="row.Key">
+                                    @if (running)
+                                    {
+                                        <span class="sidebar-bot-mark" data-testid="fleet-sidebar-bot-@row.Key" hidden></span>
+                                    }
+                                    <span class="engine @row.EngineColor" aria-hidden="true"></span>
+                                    <div>
+                                        <div class="name" title="@($"Slot {row.SlotId}")">@row.LaneName · @(row.Engine ?? "Unknown")</div>
+                                        <div class="status">
+                                            <span class="dot @LightClass(row.Light)" aria-hidden="true"></span>
+                                            @row.Status
+                                            · @(row.CardStage ?? "—")
+                                            ·
+                                            @if (row.PullNumber is not int pullNumber)
+                                            {
+                                                <text>No PR</text>
+                                            }
+                                            else if (row.PullUrl is string pullUrl)
+                                            {
+                                                <a href="@pullUrl" target="_blank" rel="noopener noreferrer">PR #@pullNumber</a>
+                                            }
+                                            else
+                                            {
+                                                <text>PR #@pullNumber</text>
+                                            }
+                                            ·
+                                            <span class="lane-card" title="@row.Branch" data-branch="@row.Branch">
+                                                @if (row.TaskId is not int cardId)
+                                                {
+                                                    <span class="no-card">@(row.CardUnknown ? "Card unknown" : "No card")</span>
+                                                }
+                                                else if (row.TaskTitle is string cardTitle)
+                                                {
+                                                    <button type="button" title="@cardTitle" @onclick="() => OnOpenTask.InvokeAsync(cardId)">#@cardId · @cardTitle</button>
+                                                }
+                                                else
+                                                {
+                                                    <text>#@cardId · not on this board</text>
+                                                }
+                                                @if (row.SharedCard)
+                                                {
+                                                    <span class="shared-card">shared card</span>
+                                                }
+                                            </span>
+                                            · @(row.StartedAt is null ? "—" : Elapsed(row.StartedAt))
+                                        </div>
+                                    </div>
+                                </div>
+                            }
+                        </article>
+                    }
+                    @if (model.LanePcs.Where(p => p.Rows.Count == 0).ToArray() is { Length: > 0 } quietPcs)
+                    {
+                        <p class="lanes-idle" data-testid="fleet-lanes-idle">No reported lanes: @string.Join(", ", quietPcs.Select(IdlePcLabel))</p>
+                    }
+                }
                 else if (model!.WorkingHere.Count == 0)
                 {
                     <p class="empty" data-testid="fleet-waiting-for-queue">Waiting for queue</p>
                 }
-                @foreach (var row in LiveReady ? model!.WorkingHere : [])
+                @foreach (var row in LiveReady && !ShowLaneRows ? model!.WorkingHere : [])
                 {
                     <div class="bot-row @(row.Quiet ? "quiet" : null)" data-testid="fleet-sidebar-bot-@row.Key" @key="row.Key">
                         <span class="engine @row.EngineColor" aria-hidden="true"></span>
@@ -539,6 +612,7 @@
     private string? error;
     private string? githubStatusReason;
     private FleetBoardModel? model;
+    private FleetBoardInput? boardInput;
     private IReadOnlyList<FleetTaskLeaseView> leases = [];
     private IReadOnlyList<FleetWorkPreviewView> previews = [];
     private IReadOnlyList<FleetAssignment> assignments = [];
@@ -565,6 +639,20 @@
     private int reloadGeneration;
     private int enrichedGeneration;
     private bool enrichingLinks;
+
+    private bool ShowLaneRows => LiveReady && model is { LanePcs.Count: > 0 };
+
+    private static string IdlePcLabel(FleetLanePc pc) =>
+        !pc.Online ? $"{pc.Name} (offline)"
+        : pc.UnmatchedProcesses > 0 ? $"{pc.Name} ({pc.UnmatchedProcesses} agent process{(pc.UnmatchedProcesses == 1 ? "" : "es")})"
+        : pc.Name;
+
+    private static string LightClass(FleetLaneLight light) => light switch
+    {
+        FleetLaneLight.Running => "pass",
+        FleetLaneLight.Late => "pending",
+        _ => "fail"
+    };
 
     protected override async Task OnParametersSetAsync()
     {
@@ -612,7 +700,8 @@
         {
             leases = await Leases.ListActiveAsync(lifetime.Token);
             previews = await Previews.ListAsync(lifetime.Token);
-            assignments = await Assignments.ListAsync(Project.Id, ct: lifetime.Token);
+            var everyAssignment = await Assignments.ListAsync(ct: lifetime.Token);
+            assignments = everyAssignment.Where(a => a.ProjectId == Project.Id).ToArray();
             try { queueView = await Queue.GetAsync(Project.Id, lifetime.Token); }
             catch (Exception) { queueView = null; }
             IReadOnlyList<FleetWorkQueueItemView> pipeline = queueView?.Items ?? [];
@@ -621,6 +710,10 @@
             pipelineItems = pipeline;
             try { memory = await Memory.ListAsync(Project.Id, ct: lifetime.Token); }
             catch (Exception) { memory = []; }
+            var snapshot = Team?.Snapshot is { } current && current.ProjectId == Project.Id ? current : null;
+            boardInput = await Previews.BoardInputAsync(
+                Project, Tasks, snapshot?.Machines ?? [], leases, previews, everyAssignment, lifetime.Token)
+                with { Dispatches = pipelineItems };
             await LoadLinksAsync();
             BuildModel();
             reloadGeneration++;
@@ -662,7 +755,7 @@
     private async Task LoadLinksAsync()
     {
         await using var db = await DbFactory.CreateDbContextAsync(lifetime.Token);
-        var ids = PipelineTaskIds();
+        var ids = LinkedTaskIds();
         links = [];
         if (ids.Length == 0)
             return;
@@ -707,12 +800,14 @@
 
     private void BuildModel()
     {
-        var snapshot = Team?.Snapshot is { } current && current.ProjectId == Project.Id ? current : null;
-        var next = FleetBoardComposer.Build(new(
-            Project, Tasks, snapshot?.Machines ?? [], leases, previews,
-            links.ToDictionary(p => p.Key, p => (IReadOnlyList<FleetBoardLink>)p.Value),
-            memory, Readiness, DateTime.UtcNow,
-            Dispatches: pipelineItems));
+        // Links can arrive after the page moved to another project, whose own input is still loading.
+        if (boardInput is not { } input || input.Project.Id != Project.Id) return;
+        var next = FleetBoardComposer.Build(input with
+        {
+            Links = links.ToDictionary(p => p.Key, p => (IReadOnlyList<FleetBoardLink>)p.Value),
+            Memory = memory,
+            Readiness = Readiness
+        });
         TrackLeaving(next);
         model = next;
         ExpandColumnForFocusedCard();
@@ -743,11 +838,16 @@
         }
     }
 
-    private int[] PipelineTaskIds()
+    /// <summary>The cards whose pull request status may be asked for. Other lane rows only need the link that is stored here.</summary>
+    private HashSet<int> refreshedCards = [];
+
+    private int[] LinkedTaskIds()
     {
         var snapshot = Team?.Snapshot is { } current && current.ProjectId == Project.Id ? current : null;
-        return FleetBoardComposer.GitHubFetchTaskIds(
+        var pipeline = FleetBoardComposer.GitHubFetchTaskIds(
             Tasks, pipelineItems, leases, snapshot?.Machines ?? [], Project.Id, DateTime.UtcNow);
+        (var linked, refreshedCards) = boardInput is null ? (pipeline, pipeline.ToHashSet()) : FleetBoardComposer.LinkCardIds(boardInput, pipeline);
+        return linked;
     }
 
     private void AddLink(int taskId, string? url)
@@ -773,7 +873,7 @@
             return;
         }
         var pulls = new Dictionary<string, HashSet<int>>(StringComparer.OrdinalIgnoreCase);
-        foreach (var badge in links.Values.SelectMany(v => v))
+        foreach (var badge in links.Where(p => refreshedCards.Contains(p.Key)).SelectMany(p => p.Value))
         {
             if (!TryGitHubRepo(badge.Url, out var owner, out var repo)) continue;
             var pull = MirroredDescription.ItemNumberForUrl(badge.Url, "pull");
@@ -802,13 +902,13 @@
         {
             var updated = new List<FleetBoardLink>();
             foreach (var badge in pair.Value)
-                updated.Add(ApplyPullStatus(badge, statuses));
+                updated.Add(ApplyPullStatus(badge, statuses, refreshedCards.Contains(pair.Key)));
             links[pair.Key] = updated;
         }
     }
 
     private FleetBoardLink ApplyPullStatus(
-        FleetBoardLink badge, Dictionary<string, IReadOnlyDictionary<int, GitHubPullStatus>> statuses)
+        FleetBoardLink badge, Dictionary<string, IReadOnlyDictionary<int, GitHubPullStatus>> statuses, bool asked)
     {
         if (!TryGitHubRepo(badge.Url, out var owner, out var repo)) return badge;
         var pull = MirroredDescription.ItemNumberForUrl(badge.Url, "pull");
@@ -816,7 +916,7 @@
         if (statuses.TryGetValue(owner + "/" + repo, out var repoStatuses)
             && repoStatuses.TryGetValue(number, out var status))
             return badge with { State = status.State, Checks = status.Checks };
-        NoteGitHubReason($"{owner}/{repo}: GitHub pull status is unavailable.");
+        if (asked) NoteGitHubReason($"{owner}/{repo}: GitHub pull status is unavailable.");
         return FleetBoardGitHubStatus.MarkUnknown(badge);
     }
 
@@ -1155,13 +1255,17 @@
     private RenderFragment PreviewMarkup(FleetBoardPreview preview, string key) => builder =>
     {
         FleetBoardComposer.ClearShownPreviewIfNoImage(shownImages, key, preview.ImageSrc);
-        var src = shownImages.GetValueOrDefault(key) ?? preview.ImageSrc;
+        // The loaded image stays while the next one of the same run loads. Another run never shows it.
+        var run = FleetWorkPreviewStore.RunOf(preview.ImageSrc);
+        var src = shownImages.GetValueOrDefault(key) is { } loaded && FleetWorkPreviewStore.RunOf(loaded) == run ? loaded : preview.ImageSrc;
         var fallback = string.IsNullOrWhiteSpace(preview.FallbackText)
             ? "No terminal output or heartbeat status yet"
             : FleetText.Repair(preview.FallbackText)!;
         if (!string.IsNullOrWhiteSpace(src))
         {
             builder.OpenElement(0, "img");
+            // A browser keeps the pixels of a reused element until the next image has loaded.
+            builder.SetKey(run);
             builder.AddAttribute(1, "src", src);
             builder.AddAttribute(2, "alt", preview.SummaryText ?? "Live work preview");
             builder.AddAttribute(3, "data-preview-next", preview.ImageSrc);

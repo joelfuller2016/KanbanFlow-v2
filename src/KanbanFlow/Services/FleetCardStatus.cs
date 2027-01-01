@@ -168,7 +168,7 @@ public sealed class FleetCardStatusService(
             heartbeatByCard.TryGetValue(task.Id, out var beat);
             var lane = beat is null
                 ? null
-                : (!string.IsNullOrWhiteSpace(beat.WorktreeBranch) ? beat.WorktreeBranch : beat.MachineName);
+                : beat.LaneId ?? (!string.IsNullOrWhiteSpace(beat.WorktreeBranch) ? beat.WorktreeBranch : beat.MachineName);
             var status = FleetCardStatusComposer.Map(task, item, lease, lane);
             if (status is not null)
                 result[task.Id] = status;

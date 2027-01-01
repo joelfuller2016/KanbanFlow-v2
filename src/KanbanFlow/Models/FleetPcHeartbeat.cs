@@ -12,6 +12,8 @@ public sealed class FleetPcHeartbeat
     public int ClaudeProcesses { get; set; }
     public int CodexProcesses { get; set; }
     public string? WorktreeBranch { get; set; }
+    /// <summary>The slot that the sender said this is about. Null when it gave only a branch or a lane name in <see cref="WorktreeBranch"/>.</summary>
+    public string? LaneId { get; set; }
     public int? CardId { get; set; }
     public string? Actor { get; set; }
     public bool RateLimited { get; set; }

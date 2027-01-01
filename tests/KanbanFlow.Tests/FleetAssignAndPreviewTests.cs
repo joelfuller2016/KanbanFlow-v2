@@ -152,6 +152,10 @@ public sealed class FleetAssignAndPreviewTests
             var task = await db.Tasks.Include(t => t.Attachments).SingleAsync(t => t.Id == taskId);
             Assert.Equal(WorkStatus.InProgress, task.Status);
             Assert.Equal("GamingPC · Codex · GP-codex-2", task.Assignee);
+            // The slot's evidence keeps the typed machine, which the text of the assignee leaves out.
+            Assert.All(await db.FleetSlotEvents.Where(e => e.Kind == "claim").ToListAsync(),
+                e => Assert.Equal(("pc:GamingPC", "GP-codex-2", (int?)taskId), (e.MachineId, e.LaneId, e.TaskId)));
+            Assert.NotEmpty(await db.FleetSlotEvents.Where(e => e.Kind == "claim").ToListAsync());
             Assert.Contains(task.Attachments, a => a.SourceUrl != null && a.SourceUrl.Contains("/pull/12"));
             Assert.Contains(task.Attachments, a => a.SourceUrl != null && a.SourceUrl.Contains("/issues/9"));
         }
@@ -524,7 +528,10 @@ public sealed class FleetAssignAndPreviewTests
             Assert.Equal("terminal", row.Kind);
         }
 
-        var image = await client.GetAsync("/api/fleet/work-preview/" + Uri.EscapeDataString("pc:GamingPC") + "/GP-codex-2?v=1");
+        // An address with another revision was drawn for other output, so it shows nothing instead of this.
+        Assert.Equal(HttpStatusCode.NotFound,
+            (await client.GetAsync("/api/fleet/work-preview/" + Uri.EscapeDataString("pc:GamingPC") + "/GP-codex-2?v=1")).StatusCode);
+        var image = await client.GetAsync("/api/fleet/work-preview/" + Uri.EscapeDataString("pc:GamingPC") + "/GP-codex-2");
         Assert.Equal(HttpStatusCode.OK, image.StatusCode);
         Assert.Equal("image/png", image.Content.Headers.ContentType?.MediaType);
         Assert.Equal(png, await image.Content.ReadAsByteArrayAsync());
@@ -725,6 +732,45 @@ public sealed class FleetAssignAndPreviewTests
         using var empty = PreviewForm("");
         Assert.Equal(HttpStatusCode.OK, (await client.PostAsync("/api/fleet/work-preview", empty)).StatusCode);
         await AssertStoredPreviewAsync(factory, null, "new content");
+    }
+
+    [Fact]
+    public async Task WorkPreviewRejectsAFutureCaptureTimeAndKeepsTheStoredPreview()
+    {
+        using var factory = new SqliteFileTestFactory();
+        await using var app = await StartAsync(factory);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        var (seededId, _) = await SeedLinkedPreviewAsync(factory);
+
+        var response = await client.PostAsJsonAsync("/api/fleet/work-preview", new
+        {
+            machineId = "pc:T00FJLE", laneId = "claude-4", taskId = (int?)null, kind = "terminal", terminalTail = "new content",
+            capturedAt = DateTimeOffset.UtcNow.AddDays(1)
+        });
+
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
+        Assert.Contains("capturedAt", await response.Content.ReadAsStringAsync());
+        await AssertStoredPreviewAsync(factory, seededId, "older lane");
+    }
+
+    [Fact]
+    public async Task ThePreviewTablePatchKeepsOldRowsAndRunsTwice()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (seededId, _) = await SeedLinkedPreviewAsync(factory);
+        await using (var db = factory.CreateDbContext())
+        {
+            await db.Database.ExecuteSqlRawAsync("ALTER TABLE FleetWorkPreviews DROP COLUMN TaskIdSent");
+            await db.Database.ExecuteSqlRawAsync("ALTER TABLE FleetWorkPreviews DROP COLUMN TaskIdAt");
+            FleetWorkPreviewSchema.EnsureSchema(db);
+            FleetWorkPreviewSchema.EnsureSchema(db);
+            var row = await db.FleetWorkPreviews.AsNoTracking().SingleAsync();
+            Assert.Equal((seededId, false, null), (row.TaskId, row.TaskIdSent, row.TaskIdAt));
+        }
+        var saved = await new FleetWorkPreviewStore(factory, TimeProvider.System).UpsertAsync(
+            new("pc:T00FJLE", "claude-4", seededId, "terminal", null, "again", null, null, null, null));
+        Assert.True(saved.TaskIdSent);
+        Assert.Equal(saved.CapturedAt, saved.TaskIdAt);
     }
 
     [Theory]

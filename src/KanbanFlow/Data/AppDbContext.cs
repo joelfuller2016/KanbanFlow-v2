@@ -72,6 +72,7 @@ public class AppDbContext : DbContext
     public DbSet<FleetTaskLease> FleetTaskLeases => Set<FleetTaskLease>();
     public DbSet<FleetTaskLeaseHistory> FleetTaskLeaseHistories => Set<FleetTaskLeaseHistory>();
     public DbSet<FleetWorkPreview> FleetWorkPreviews => Set<FleetWorkPreview>();
+    public DbSet<FleetSlotEvent> FleetSlotEvents => Set<FleetSlotEvent>();
     public DbSet<FleetWorkQueueItem> FleetWorkQueueItems => Set<FleetWorkQueueItem>();
     public DbSet<FleetCardBrief> FleetCardBriefs => Set<FleetCardBrief>();
     public DbSet<FleetCardPipeline> FleetCardPipelines => Set<FleetCardPipeline>();
@@ -155,6 +156,7 @@ public class AppDbContext : DbContext
             e.HasKey(h => h.MachineName);
             e.Property(h => h.MachineName).HasMaxLength(64);
             e.Property(h => h.WorktreeBranch).HasMaxLength(200);
+            e.Property(h => h.LaneId).HasMaxLength(64);
             e.Property(h => h.Actor).HasMaxLength(200);
             e.Property(h => h.EngineStatus).HasMaxLength(80);
             e.Property(h => h.DiskLow).HasDefaultValue(false).ValueGeneratedNever();
@@ -307,6 +309,7 @@ public class AppDbContext : DbContext
             e.HasIndex(l => l.TaskId).IsUnique();
             e.HasIndex(l => new { l.MachineId, l.ExpiresAt });
             e.Property(l => l.ExpiresAt).IsConcurrencyToken();
+            e.Property(l => l.Revision).HasDefaultValue(0).ValueGeneratedNever();
             e.HasOne<TaskItem>().WithMany().HasForeignKey(l => l.TaskId).OnDelete(DeleteBehavior.Cascade);
         });
 
@@ -319,14 +322,34 @@ public class AppDbContext : DbContext
         modelBuilder.Entity<FleetWorkPreview>(e =>
         {
             e.ToTable("FleetWorkPreviews");
+            // Older databases get the same case-insensitive uniqueness from FleetWorkPreviewSchema.
             e.HasIndex(p => new { p.MachineId, p.LaneId }).IsUnique();
             e.HasIndex(p => p.TaskId);
-            e.Property(p => p.MachineId).HasMaxLength(80);
-            e.Property(p => p.LaneId).HasMaxLength(64);
+            e.Property(p => p.MachineId).HasMaxLength(80).UseCollation("NOCASE");
+            e.Property(p => p.LaneId).HasMaxLength(64).UseCollation("NOCASE");
+            e.Property(p => p.LaneName).HasMaxLength(128);
+            e.Property(p => p.RunKey).HasMaxLength(60);
+            e.Property(p => p.StatedRunKey).HasMaxLength(60);
             e.Property(p => p.Kind).HasMaxLength(20);
             e.Property(p => p.SummaryText).HasMaxLength(500);
             e.Property(p => p.ContentType).HasMaxLength(40);
+            e.Property(p => p.TaskIdSent).HasDefaultValue(false);
+            e.Property(p => p.TaskIdCleared).HasDefaultValue(false);
+            e.Property(p => p.HolderInferred).HasDefaultValue(false);
+            e.Property(p => p.WriteCount).HasDefaultValue(0);
             e.HasOne<TaskItem>().WithMany().HasForeignKey(p => p.TaskId).OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<FleetSlotEvent>(e =>
+        {
+            e.ToTable("FleetSlotEvents");
+            e.HasIndex(v => new { v.MachineId, v.At });
+            e.Property(v => v.Kind).HasMaxLength(20);
+            e.Property(v => v.MachineId).HasMaxLength(80).UseCollation("NOCASE");
+            e.Property(v => v.LaneId).HasMaxLength(200).UseCollation("NOCASE");
+            e.Property(v => v.LaneName).HasMaxLength(128);
+            e.Property(v => v.SlotId).HasMaxLength(200).UseCollation("NOCASE");
+            e.Property(v => v.MachineInferred).HasDefaultValue(false);
         });
 
         modelBuilder.Entity<FleetWorkQueueItem>(e =>

@@ -122,7 +122,7 @@
 .menu button:hover { background: #2c2c36; }
 .shell {
     display: grid;
-    grid-template-columns: 210px minmax(0, 1fr);
+    grid-template-columns: 280px minmax(0, 1fr);
     min-width: 0;
     min-height: 0;
 }
@@ -175,6 +175,19 @@
     display: grid;
     grid-template-rows: minmax(0, 1fr) auto;
 }
+.lane-pc { margin: 0 0 10px; }
+.lane-pc header { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; color: var(--dim); font-size: 12px; }
+.lane-pc header strong { color: var(--text); font-size: 13px; }
+.lane-row .name { overflow-wrap: anywhere; }
+.lane-row .status { overflow-wrap: anywhere; }
+.lane-pc a, .lane-card button { color: var(--accent); }
+.lane-card button {
+    max-width: 100%; padding: 0; border: 0; background: transparent; cursor: pointer;
+    overflow: hidden; text-overflow: ellipsis; vertical-align: bottom;
+}
+.no-card { color: var(--warn); }
+.shared-card { margin-left: 6px; padding: 1px 7px; border: 1px solid var(--line); border-radius: 999px; color: var(--dim); font-size: 11px; }
+.lanes-idle { margin: 0; color: var(--dim); font-size: 12px; }
 .main > .columns, .main > .org-panel, .main > [data-testid='fleet-board-skeleton'] {
     min-height: 0;
     overflow: auto;

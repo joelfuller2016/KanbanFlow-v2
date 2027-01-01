@@ -31,6 +31,7 @@ public static class FleetWorkerSchema
                     ClaudeProcesses INTEGER NOT NULL,
                     CodexProcesses INTEGER NOT NULL,
                     WorktreeBranch TEXT NULL,
+                    LaneId TEXT NULL,
                     CardId INTEGER NULL,
                     Actor TEXT NULL,
                     RateLimited INTEGER NOT NULL,
@@ -41,6 +42,7 @@ public static class FleetWorkerSchema
                 """);
 
             AddColumn(connection, "FleetPcHeartbeats", "DiskLow", "INTEGER NOT NULL DEFAULT 0");
+            AddColumn(connection, "FleetPcHeartbeats", "LaneId", "TEXT NULL");
             AddColumn(connection, "Tasks", "LeaseExpiresAt", "TEXT NULL");
             AddColumn(connection, "Tasks", "StallRetryCount", "INTEGER NOT NULL DEFAULT 0");
             AddColumn(connection, "Tasks", "WorkerBlocked", "INTEGER NOT NULL DEFAULT 0");

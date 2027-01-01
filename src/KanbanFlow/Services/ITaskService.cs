@@ -2,6 +2,21 @@ using KanbanFlow.Models;
 
 namespace KanbanFlow.Services;
 
+/// <summary>Card fields a claim, assignment or release can replace in its transaction.</summary>
+public sealed record TaskAssignmentState(string? Assignee, WorkStatus Status, string? ClaimedBy, DateTime? ClaimedAt, DateTime? LeaseExpiresAt)
+{
+    internal static TaskAssignmentState Of(TaskItem task) => new(task.Assignee, task.Status, task.ClaimedBy, task.ClaimedAt, task.LeaseExpiresAt);
+
+    internal bool MatchesClaim(TaskItem task) =>
+        (ClaimedBy, ClaimedAt, LeaseExpiresAt) == (task.ClaimedBy, task.ClaimedAt, task.LeaseExpiresAt);
+
+    internal void RequireSameClaim(TaskItem task)
+    {
+        if (!MatchesClaim(task))
+            throw new TaskClaimConflictException(task.Id, task.ClaimedBy ?? "", task.ClaimedAt);
+    }
+}
+
 /// <summary>
 /// Audit-aware task mutations. Both the REST API endpoints and the Blazor UI
 /// components MUST go through this service so that every change produces an
@@ -319,6 +334,14 @@ public interface ITaskService
         bool startWork = false,
         CancellationToken ct = default);
 
+    /// <summary>Returns the pre-write fields and the last activity ID of the committed assignment to its coordinator.</summary>
+    Task<TaskItem> AssignAsync(int taskId, string? assignee, string? actor, bool claim, bool startWork,
+        CancellationToken ct, Action<TaskAssignmentState, int> committed, TaskAssignmentState? expectedClaim = null);
+
+    /// <summary>Changes only an assignee that has had no independent edit since it was read with the expected claim.</summary>
+    Task<TaskItem> AssignAsync(int taskId, string? assignee, string? actor, TaskAssignmentState expected,
+        int observedAtActivity, CancellationToken ct);
+
     /// <summary>
     /// Assignment overload accepting an audited <paramref name="overrideReason"/> when
     /// <paramref name="startWork"/> transitions the task into <see cref="WorkStatus.InProgress"/>.
@@ -346,6 +369,10 @@ public interface ITaskService
     /// <exception cref="TaskClaimConflictException">The task is claimed by a different actor (API maps to 409).</exception>
     /// <exception cref="TaskClaimStateChangedException">The authorized release did not apply or claim data is incomplete (API maps to 409).</exception>
     Task<TaskItem> ReleaseAsync(int taskId, string actor, CancellationToken ct = default);
+
+    /// <summary>Returns the exact claim released and its committed activity ID to its coordinator.</summary>
+    Task<TaskItem> ReleaseAsync(int taskId, string actor, CancellationToken ct, Action<TaskAssignmentState, int>? committed,
+        TaskAssignmentState? expectedClaim = null);
 
     /// <summary>
     /// Add a typed user comment to a task and emit a <c>TaskCommentAdded</c> activity

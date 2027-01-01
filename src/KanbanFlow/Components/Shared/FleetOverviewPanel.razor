@@ -1,5 +1,6 @@
 @inject FleetLiveService Live
 @inject IDbContextFactory<AppDbContext> DbFactory
+@inject FleetWorkPreviewStore Previews
 
 <section class="fleet-overview" data-testid="fleet-overview">
     <header class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-3">
@@ -75,11 +76,33 @@
                 }
             </div>
         }
+
+        @if (lanes.Count > 0)
+        {
+            <h2 class="h5 mt-4">Reporting lanes by project</h2>
+            @foreach (var group in lanes)
+            {
+                <section class="mb-3" data-testid="fleet-overview-lanes-@(group.Key?.ToString() ?? "none")" @key="group">
+                    <h3 class="h6">@ProjectName(group.Key)</h3>
+                    @if (group.Key is null)
+                    {
+                        <p class="text-muted small mb-1">Nothing ties these lanes to a project, so no project board shows them. Report a card or project, or enable the PC for one project.</p>
+                    }
+                    <ul class="list-unstyled small mb-0">
+                        @foreach (var lane in group.OrderBy(l => l.Report.MachineId).ThenBy(l => l.Report.LaneName))
+                        {
+                            <li>@FleetText.Repair(lane.Report.LaneName) · @FleetBoardComposer.MachineNameFrom(lane.Report.MachineId) · @(lane.Report.Engine ?? "Unknown") · @(lane.Report.PullNumber is int pull ? $"PR #{pull}" : "No PR") · @(lane.Report.TaskId is int card ? $"card #{card}" : lane.Report.CardKnown ? "No card" : "Card unknown")</li>
+                        }
+                    </ul>
+                </section>
+            }
+        }
     }
 </section>
 
 @code {
     private FleetOverviewSnapshot? overview;
+    private IReadOnlyList<IGrouping<int?, FleetPlacedLane>> lanes = [];
     private string? error;
     private bool busy;
 
@@ -98,6 +121,7 @@
                 .OrderBy(p => p.Name)
                 .ToListAsync();
             overview = FleetOverviewComposer.Compose(live, projects.Select(FleetOverviewComposer.FromProject).ToArray());
+            lanes = await LoadLanesAsync(live);
         }
         catch (Exception ex)
         {
@@ -108,6 +132,19 @@
             busy = false;
         }
     }
+
+    private async Task<IReadOnlyList<IGrouping<int?, FleetPlacedLane>>> LoadLanesAsync(FleetLiveSnapshot live)
+    {
+        return (await Previews.PlacedLanesAsync(live.Observed, live.Machines.SelectMany(m => m.ActiveLeases).ToArray(),
+                live.Machines.SelectMany(m => m.Assignments.Where(a => a.Enabled).Select(a => (m.MachineId, a.ProjectId)))))
+            .GroupBy(l => l.ProjectId)
+            .OrderBy(g => g.Key is null).ThenBy(g => ProjectName(g.Key), StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+    }
+
+    private string ProjectName(int? id) => id is null
+        ? "No known project"
+        : overview?.Projects.FirstOrDefault(p => p.Id == id)?.Name ?? $"Project {id}";
 
     private static string StatusLabel(string status) => status switch
     {

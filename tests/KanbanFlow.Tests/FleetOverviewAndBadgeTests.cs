@@ -80,9 +80,23 @@ public sealed class FleetOverviewAndBadgeTests
         var store = new FleetAssignmentStore(factory);
         await store.HeartbeatAsync(new("pc:Birch", "Birch"));
         await store.UpsertAsync(new("pc:Birch", projectId, 1, 0, ["Claude", "Codex"], true));
+        await using (var db = factory.CreateDbContext())
+        {
+            FleetWorkPreview Lane(string machine, string lane) => new()
+            {
+                MachineId = machine, LaneId = "claude-1", Kind = "terminal", CapturedAt = DateTime.UtcNow,
+                TerminalTail = $"{lane} | claude | PR #5 | fix/x | no linked card"
+            };
+            db.FleetWorkPreviews.AddRange(Lane("pc:Birch", "placed"), Lane("pc:Unassigned", "unplaced"));
+            await db.SaveChangesAsync();
+        }
 
         var html = await RenderOverviewAsync(factory);
         var doc = new HtmlParser().ParseDocument(html);
+        var placed = doc.QuerySelector($"[data-testid='fleet-overview-lanes-{projectId}']")!.TextContent;
+        Assert.Contains("placed · Birch · Claude · PR #5 · No card", placed);
+        Assert.DoesNotContain("unplaced", placed);
+        Assert.Contains("unplaced · Unassigned", doc.QuerySelector("[data-testid='fleet-overview-lanes-none']")!.TextContent);
         Assert.NotNull(doc.QuerySelector("[data-testid='fleet-overview']"));
         Assert.Contains("Birch", html);
         Assert.NotNull(doc.QuerySelector("[data-testid='fleet-overview-online']"));
@@ -90,6 +104,28 @@ public sealed class FleetOverviewAndBadgeTests
         Assert.NotNull(link);
         Assert.Equal($"/project/{projectId}?view=fleet", link.GetAttribute("href"));
         Assert.Contains("Heystack", link.TextContent);
+    }
+
+    [Fact]
+    public async Task FleetOverviewDropsARunThatANewerHeartbeatReplaced()
+    {
+        using var factory = new SqliteFileTestFactory();
+        await using (var db = factory.CreateDbContext())
+        {
+            db.Add(new Feature { Name = "A", Project = new Project { Id = 42, Name = "Old" }, Tasks = [new TaskItem { Id = 111, Name = "Old card" }] });
+            db.Add(new Feature { Name = "B", Project = new Project { Id = 64, Name = "New" }, Tasks = [new TaskItem { Id = 222, Name = "New card" }] });
+            db.FleetWorkPreviews.Add(new FleetWorkPreview
+            {
+                MachineId = "pc:Birch", LaneId = "codex-1", Kind = "terminal", TaskId = 111, CapturedAt = DateTime.UtcNow.AddMinutes(-5),
+                TerminalTail = "alpha | codex | PR #123 | fix/alpha | card #111"
+            });
+            await db.SaveChangesAsync();
+        }
+        Assert.Contains("PR #123", await RenderOverviewAsync(factory));
+
+        var beats = new FleetHeartbeatStore(factory, TimeProvider.System, new FleetWorkerOptions());
+        await beats.RecordAsync(new("Birch", null, null, null, 0, 1, "codex-1", 222, "test", false, null, null), default);
+        Assert.DoesNotContain("PR #123", await RenderOverviewAsync(factory));
     }
 
     [Fact]
@@ -206,6 +242,41 @@ public sealed class FleetOverviewAndBadgeTests
         Assert.Equal(WorkStatus.Review, (await verify.Tasks.SingleAsync(t => t.Id == taskId)).Status);
     }
 
+    [Fact]
+    public async Task OverviewListsInventoryLanesThatNoProjectOwns()
+    {
+        using var factory = new SqliteFileTestFactory();
+        await new FleetHeartbeatStore(factory, TimeProvider.System, new FleetWorkerOptions())
+            .RecordAsync(new("Demo", null, null, null, 0, 1, "runner", null, null, false, "working on PR #897", null), default);
+        var html = await RenderOverviewAsync(factory);
+        var unplaced = new HtmlParser().ParseDocument(html).QuerySelector("[data-testid='fleet-overview-lanes-none']");
+        Assert.NotNull(unplaced);
+        Assert.Contains("No known project", unplaced.TextContent);
+        Assert.Contains("runner · Demo · Unknown · PR #897 · Card unknown", unplaced.TextContent);
+    }
+
+    [Fact]
+    public async Task OverviewKeepsALaneWhenItsPcGetsAProject()
+    {
+        using var factory = new SqliteFileTestFactory();
+        await using (var db = factory.CreateDbContext())
+        {
+            db.Add(new Project { Id = 29, Name = "Alpha" });
+            await db.SaveChangesAsync();
+        }
+        await new FleetHeartbeatStore(factory, TimeProvider.System, new FleetWorkerOptions())
+            .RecordAsync(new("Demo", null, null, null, 0, 1, "runner", null, null, false, "working on PR #897", null), default);
+        var stations = new FleetAssignmentStore(factory);
+        await stations.RegisterMachinesAsync([("pc:Demo", "Demo")]);
+        await stations.UpsertAsync(new("pc:Demo", 29));
+        var doc = new HtmlParser().ParseDocument(await RenderOverviewAsync(factory));
+        Assert.Null(doc.QuerySelector("[data-testid='fleet-overview-lanes-none']"));
+        var group = doc.QuerySelector("[data-testid='fleet-overview-lanes-29']");
+        Assert.NotNull(group);
+        Assert.Contains("Alpha", group.TextContent);
+        Assert.Contains("runner · Demo · Unknown · PR #897", group.TextContent);
+    }
+
     private static FleetLiveMachine Machine(string id, IReadOnlyList<FleetCliCapability> capabilities) =>
         new(id, id[3..], "pc", "online", true, DateTimeOffset.UtcNow, [], [], [], [], [], capabilities, ["any"], null);
 
@@ -214,9 +285,12 @@ public sealed class FleetOverviewAndBadgeTests
         await using var services = new ServiceCollection().AddLogging()
             .AddDbContextFactory<AppDbContext>(options => options.UseSqlite(factory.ConnectionString))
             .AddSingleton(TimeProvider.System)
+            .AddSingleton(new FleetWorkerOptions())
+            .AddSingleton<FleetHeartbeatStore>()
             .AddScoped<FleetAssignmentStore>()
             .AddScoped<FleetLeaseStore>()
             .AddScoped<FleetLiveService>()
+            .AddScoped<FleetWorkPreviewStore>()
             .BuildServiceProvider();
         await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
         return await renderer.Dispatcher.InvokeAsync(async () =>

@@ -57,6 +57,9 @@ public sealed class FleetTaskLease
     public DateTime AcquiredAt { get; set; } = DateTime.UtcNow;
     public DateTime HeartbeatAt { get; set; } = DateTime.UtcNow;
     public DateTime ExpiresAt { get; set; }
+
+    /// <summary>Another number after every acquisition and renewal. Two of them can have the same times, so an undo tells its own by this.</summary>
+    public int Revision { get; set; }
 }
 
 /// <summary>A completed timed lease kept so the card activity thread can show past holders.</summary>

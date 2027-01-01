@@ -366,13 +366,16 @@ public static class FleetEndpoints
         });
 
         app.MapGet("/api/fleet/work-preview/{*key}", async (
-            string key, [FromServices] FleetWorkPreviewStore previews, CancellationToken ct) =>
+            string key, string? v, [FromServices] FleetWorkPreviewStore previews, CancellationToken ct) =>
         {
             try
             {
-                var image = await previews.GetImageAsync(key, ct);
+                var image = await previews.GetImageAsync(key, v, ct);
                 if (image is { } served)
                     return Results.File(served.Bytes, served.ContentType);
+                // An image address with a revision was drawn for one card, so it never falls back to newer output.
+                if (!string.IsNullOrEmpty(v))
+                    return Results.NotFound(new { message = "That revision of the work preview is no longer stored." });
                 var view = await previews.GetAsync(key, ct);
                 return view == null
                     ? Results.NotFound(new { message = "No work preview is stored for that key." })
@@ -615,6 +618,7 @@ public static class FleetEndpoints
             row.ClaudeProcesses,
             row.CodexProcesses,
             row.WorktreeBranch,
+            row.LaneId,
             row.CardId,
             row.Actor,
             row.RateLimited,

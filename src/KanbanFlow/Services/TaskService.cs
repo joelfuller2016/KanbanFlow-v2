@@ -325,11 +325,11 @@ public sealed partial class TaskService(
             message: $"Task '{task.Name}' marked Done with {unmet.Count} unmet acceptance criteria: {reason}");
     }
 
-    private static void AddActivityEvent(
+    private static ActivityEvent AddActivityEvent(
         AppDbContext db, int projectId, string entityType, int entityId,
         string? actor, string eventType, object? before, object? after, string? message)
     {
-        db.ActivityEvents.Add(new ActivityEvent
+        return db.ActivityEvents.Add(new ActivityEvent
         {
             ProjectId = projectId,
             EntityType = entityType,
@@ -339,7 +339,7 @@ public sealed partial class TaskService(
             BeforeJson = before is null ? null : JsonSerializer.Serialize(before, ActivityJsonOptions),
             AfterJson = after is null ? null : JsonSerializer.Serialize(after, ActivityJsonOptions),
             Message = message
-        });
+        }).Entity;
     }
 
     /// <summary>Moves a task to <paramref name="newStatus"/>, enforcing Definition-of-Ready and Definition-of-Done gates, and records an audit event.</summary>
@@ -2756,7 +2756,15 @@ public sealed partial class TaskService(
         => AssignAsync(taskId, assignee, actor, claim, startWork, overrideReason: null, ct);
 
     /// <inheritdoc />
-    public async Task<TaskItem> AssignAsync(
+    public Task<TaskItem> AssignAsync(int taskId, string? assignee, string? actor, bool claim, bool startWork,
+        CancellationToken ct, Action<TaskAssignmentState, int> committed, TaskAssignmentState? expectedClaim = null) =>
+        AssignCoreAsync(taskId, assignee, actor, claim, startWork, null, ct, committed, expectedClaim);
+
+    public Task<TaskItem> AssignAsync(int taskId, string? assignee, string? actor, TaskAssignmentState expected,
+        int observedAtActivity, CancellationToken ct) =>
+        AssignCoreAsync(taskId, assignee, actor, false, false, null, ct, null, expected, observedAtActivity);
+
+    public Task<TaskItem> AssignAsync(
         int taskId,
         string? assignee,
         string? actor,
@@ -2764,6 +2772,11 @@ public sealed partial class TaskService(
         bool startWork,
         string? overrideReason,
         CancellationToken ct = default)
+        => AssignCoreAsync(taskId, assignee, actor, claim, startWork, overrideReason, ct, null, null);
+
+    private async Task<TaskItem> AssignCoreAsync(int taskId, string? assignee, string? actor,
+        bool claim, bool startWork, string? overrideReason, CancellationToken ct, Action<TaskAssignmentState, int>? committed,
+        TaskAssignmentState? expectedClaim, int? observedAtActivity = null)
     {
         var trimmedAssignee = string.IsNullOrWhiteSpace(assignee) ? null : assignee.Trim();
         if (trimmedAssignee is not null && trimmedAssignee.Length > 200)
@@ -2784,6 +2797,10 @@ public sealed partial class TaskService(
         if (task.Feature is null)
             throw new InvalidOperationException($"Task {taskId} has no feature; cannot resolve project for audit.");
 
+        if (observedAtActivity is int observed && expectedClaim != null
+            && (expectedClaim.Assignee != task.Assignee || !expectedClaim.MatchesClaim(task)
+            || await AssigneeChangedSinceAsync(db, taskId, observed, ct))) return task;
+        expectedClaim?.RequireSameClaim(task);
         var now = _clock();
         string? claimEventType = null;
         string? claimMessage = null;
@@ -2831,6 +2848,7 @@ public sealed partial class TaskService(
 
         var oldStatus = task.Status;
         var statusChanged = startWork && (oldStatus is WorkStatus.Backlog or WorkStatus.Todo);
+        var previous = committed == null ? null : TaskAssignmentState.Of(task);
 
         TaskReadinessResult? startReadiness = null;
         var wasStartOverridden = false;
@@ -2869,6 +2887,7 @@ public sealed partial class TaskService(
 
         var after = TaskActivitySnapshot(task);
 
+        ActivityEvent? activity = null;
         if (assigneeChanged)
         {
             var assigneeText = trimmedAssignee is null ? "Unassigned" : $"Assigned to {trimmedAssignee}";
@@ -2880,7 +2899,7 @@ public sealed partial class TaskService(
                 Type = CommentType.AssigneeChange,
                 CreatedAt = now
             });
-            AddActivityEvent(
+            activity = AddActivityEvent(
                 db, task.Feature.ProjectId, "Task", task.Id, auditActor,
                 "TaskUpdated", before, after,
                 $"Task '{task.Name}' {(trimmedAssignee is null ? "unassigned" : $"assigned to {trimmedAssignee}")}");
@@ -2896,7 +2915,7 @@ public sealed partial class TaskService(
                 Type = CommentType.StatusChange,
                 CreatedAt = now
             });
-            AddActivityEvent(
+            activity = AddActivityEvent(
                 db, task.Feature.ProjectId, "Task", task.Id, auditActor,
                 "TaskStatusChanged", before, after,
                 $"Task '{task.Name}' status changed from {oldStatus} to {WorkStatus.InProgress}");
@@ -2906,17 +2925,29 @@ public sealed partial class TaskService(
 
         if (claim && claimEventType is not null)
         {
-            AddActivityEvent(
+            activity = AddActivityEvent(
                 db, task.Feature.ProjectId, "Task", task.Id, claimActor,
                 claimEventType, before, after, claimMessage);
         }
 
         await db.SaveChangesWithAuditAsync(auditActor, ct);
         await tx.CommitAsync(ct);
+        if (previous != null && activity != null) committed!(previous, activity.Id);
         return task;
     }
 
-    public async Task<TaskItem> ReleaseAsync(int taskId, string actor, CancellationToken ct = default)
+    internal static Task<bool> AssigneeChangedSinceAsync(AppDbContext db, int taskId, int last, CancellationToken ct) =>
+        db.Database.SqlQuery<int>($"""
+            SELECT Id AS Value FROM ActivityEvents
+            WHERE EntityType = 'Task' AND EntityId = {taskId} AND Id > {last}
+              AND json_extract(BeforeJson, '$.assignee') IS NOT json_extract(AfterJson, '$.assignee')
+            """).AnyAsync(ct);
+
+    public Task<TaskItem> ReleaseAsync(int taskId, string actor, CancellationToken ct = default) =>
+        ReleaseAsync(taskId, actor, ct, null);
+
+    public async Task<TaskItem> ReleaseAsync(int taskId, string actor, CancellationToken ct, Action<TaskAssignmentState, int>? committed,
+        TaskAssignmentState? expectedClaim = null)
     {
         if (string.IsNullOrWhiteSpace(actor))
             throw new ValidationException("Actor is required.");
@@ -2933,6 +2964,7 @@ public sealed partial class TaskService(
 
         GuardOrdinaryClaim(task, trimmedActor);
         var authorizedHolder = task.ClaimedBy;
+        expectedClaim?.RequireSameClaim(task);
         if (authorizedHolder is null && task.ClaimedAt is null)
             return task;
         if (string.IsNullOrWhiteSpace(authorizedHolder))
@@ -2941,6 +2973,8 @@ public sealed partial class TaskService(
             throw new TaskClaimConflictException(taskId, authorizedHolder, task.ClaimedAt);
 
         var authorizedClaimedAt = task.ClaimedAt;
+        var authorizedExpiry = task.LeaseExpiresAt;
+        var previous = committed == null ? null : TaskAssignmentState.Of(task);
         var before = TaskActivitySnapshot(task);
         var now = DateTime.UtcNow;
 
@@ -2951,7 +2985,7 @@ public sealed partial class TaskService(
         // case folding, and a renewal or re-claim may change the lease with the same holder.
         var released = await db.Tasks
             .Where(t => t.Id == taskId && t.ClaimedBy == authorizedHolder
-                        && t.ClaimedAt == authorizedClaimedAt)
+                        && t.ClaimedAt == authorizedClaimedAt && t.LeaseExpiresAt == authorizedExpiry)
             .ExecuteUpdateAsync(s => s
                 .SetProperty(t => t.ClaimedBy, (string?)null)
                 .SetProperty(t => t.ClaimedAt, (DateTime?)null)
@@ -2975,13 +3009,14 @@ public sealed partial class TaskService(
         task.LeaseExpiresAt = null;
         task.UpdatedAt = now;
 
-        AddActivityEvent(
+        var activity = AddActivityEvent(
             db, task.Feature.ProjectId, "Task", task.Id, trimmedActor,
             "TaskReleased", before, TaskActivitySnapshot(task),
             $"Task '{task.Name}' released by {trimmedActor}");
 
         await db.SaveChangesWithAuditAsync(actor, ct);
         await tx.CommitAsync(ct);
+        if (previous != null) committed!(previous, activity.Id);
         return task;
     }
 

@@ -1,10 +1,41 @@
 using System.Net;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
 namespace KanbanFlow.Services;
 
 public sealed record FleetLane(string Name, string State, string? Reference = null);
+/// <summary>The card one lane had when it last sent a heartbeat under this name. A lane that has only stopped gives no card.</summary>
+public sealed record FleetSlotBeat(string LaneName, int? CardId, DateTime At)
+{
+    /// <summary>When it reached the hub, when the store knows. It tells the order of what has the same time.</summary>
+    public FleetSlotArrival? Arrival { get; init; }
+
+    /// <summary>
+    /// True when the heartbeat itself named no lane, or only a Git branch. <see cref="LaneName"/> is then the slot that the
+    /// store found it to be about, or empty.
+    /// </summary>
+    public bool IsUnnamed { get; init; }
+
+    /// <summary>The stored event identifies its physical slot directly.</summary>
+    public bool HasPhysicalSlot { get; init; }
+
+    /// <summary>The lane's heartbeats before this one, oldest first. They show that a card came back after other work.</summary>
+    public IReadOnlyList<FleetSlotBeat> Earlier { get; init; } = [];
+
+    /// <summary>Every time that the lane said it stopped, oldest first. Work after one of these is another run.</summary>
+    public IReadOnlyList<FleetSlotStop> Stops { get; init; } = [];
+
+    /// <summary>The lane's last stop, when that came after this heartbeat. It still had the card at its time, but it is no worker now.</summary>
+    public FleetSlotStop? LastStop => Stops.Count > 0 && Stops[^1] is var stop && stop.At >= At
+        && !FleetSlotArrival.IsAfter(At, Arrival, stop.At, stop.Arrival) ? stop : null;
+    public bool Stopped => LastStop is not null;
+}
+
+/// <summary>One time that a lane said it stopped.</summary>
+public readonly record struct FleetSlotStop(DateTime At, FleetSlotArrival? Arrival = null);
+
 public sealed record TeamMachine(string Name, bool? Reachable)
 {
     public bool IsVm { get; init; }
@@ -20,6 +51,35 @@ public sealed record TeamMachine(string Name, bool? Reachable)
     public int? ClaudeRuns { get; init; }
     public int? Roster { get; init; }
     public DateTimeOffset? SampleAt { get; init; }
+
+    /// <summary>When <see cref="Lanes"/> were observed. A later heartbeat moves <see cref="SampleAt"/> but not this.</summary>
+    [JsonIgnore]
+    public DateTimeOffset? InventoryAt { get => field ?? SampleAt; init; }
+
+    /// <summary>The last heartbeat of each lane on this PC. Its other heartbeat fields hold only the newest of these.</summary>
+    [JsonIgnore]
+    public IReadOnlyList<FleetSlotBeat> SlotBeats { get; init; } = [];
+
+    /// <summary>True when the PC has gone quiet. <see cref="SlotBeats"/> then only tell what its slots worked on, and show no worker.</summary>
+    [JsonIgnore]
+    public bool SlotBeatsExpired { get; init; }
+
+    /// <summary>The slot that the heartbeat fields are about, as settled from all of the PC's lanes. Set only on a board's input.</summary>
+    [JsonIgnore]
+    public string? HeartbeatSlot { get; init; }
+
+    /// <summary>
+    /// The slot that the heartbeat's sender gave as such. Where it is set, <see cref="FleetLaneReportSet.Named"/> puts it in
+    /// <see cref="WorktreeBranch"/> for the views, which read a lane there, and keeps the branch in <see cref="GitBranch"/>.
+    /// </summary>
+    [JsonIgnore]
+    public string? LaneSent { get; init; }
+    [JsonIgnore]
+    public string? GitBranch { get; init; }
+
+    /// <summary>The Git branches that this PC's lanes report. A heartbeat that names one of these names no lane.</summary>
+    [JsonIgnore]
+    public IReadOnlyCollection<string> ReportedBranches { get; init; } = [];
     public IReadOnlyList<FleetLane> Lanes { get; init; } = [];
     public IReadOnlyList<FleetLane> Scheduled { get; init; } = [];
     public double? CpuPercent { get; init; }
