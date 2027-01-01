@@ -78,6 +78,15 @@ public sealed class BoardCardDescriptionOverlayCssTests
     }
 
     [Fact]
+    public void SelectionButton_AccessibleNameStartsWithVisibleLabelInBothStates()
+    {
+        var markup = RepositorySource.Read(CardMarkupPath);
+        Assert.Contains("var selectionLabel = IsSelected ? \"Selected\" : \"Select\";", markup);
+        Assert.Contains("aria-label=\"@selectionLabel @Task.Name for Fleet queue\"", markup);
+        Assert.Contains(">@selectionLabel</button>", markup);
+    }
+
+    [Fact]
     public void QueueButton_IsLabeledAndBulkSelectionIsSeparateFromDone()
     {
         var markup = RepositorySource.Read(CardMarkupPath);

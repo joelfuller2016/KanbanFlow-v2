@@ -5,6 +5,48 @@ namespace KanbanFlow.Tests;
 
 public sealed class FleetCardJourneyTests
 {
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task DoneCard_AfterQueueWindow_ShowsRailOnlyWithFleetHistory(bool pipeline, bool handoff)
+    {
+        using var factory = new SqliteTestFactory();
+        await using var db = factory.CreateDbContext();
+        var project = new Project { Name = "History" };
+        var feature = new Feature { Name = "Cards", Project = project };
+        var card = new TaskItem { Name = "Finished", Feature = feature, Status = WorkStatus.Done };
+        db.Tasks.Add(card);
+        await db.SaveChangesAsync();
+
+        var completed = DateTime.UtcNow.AddDays(-2);
+        if (pipeline || handoff)
+            db.FleetWorkQueueItems.Add(new()
+            {
+                ProjectId = project.Id, TaskId = card.Id, QueuedBy = "owner", Position = 1,
+                Status = FleetWorkQueueStatuses.Done, QueuedAt = completed, UpdatedAt = completed
+            });
+        if (pipeline)
+            db.FleetCardPipelines.Add(new() { TaskId = card.Id, ProjectId = project.Id, Stage = "done" });
+        if (handoff)
+            db.FleetTaskHandoffs.Add(new()
+            {
+                TaskId = card.Id, AgentName = "builder", Summary = "Finished", CreatedAt = completed
+            });
+        await db.SaveChangesAsync();
+
+        var clock = TimeProvider.System;
+        var queue = new FleetWorkQueueStore(factory, clock, new(factory), new(factory, clock, new()), null!);
+        var items = await queue.ListPipelineAsync(project.Id);
+        Assert.Empty(items);
+        var status = FleetCardStatusComposer.Map(card, items.SingleOrDefault(), null, null);
+        Assert.Equal("done", status?.Kind);
+        var snapshot = await FleetJourneyEvidence.ForProjectAsync(project, factory);
+        var journey = FleetCardJourney.ForCard(card.Status, status, snapshot[card.Id], queued: false);
+        Assert.Equal(pipeline || handoff, journey.Visible);
+        Assert.Equal("Done", journey.Text);
+    }
+
     [Fact]
     public async Task SameProject_OnlyReportsLeaseLossConfirmedByFreshRead()
     {

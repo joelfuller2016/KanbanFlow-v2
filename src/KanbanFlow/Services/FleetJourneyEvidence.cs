@@ -8,7 +8,7 @@ namespace KanbanFlow.Services;
 // Share a short-lived read across cards, even when the board keeps the same project graph.
 internal sealed record FleetJourneyEvidence(
     string? ReviewVerdict, bool? QaPassed, bool DeployApproved, bool HasPr, DateTime? LeaseExpiry,
-    DateTime ReadAt, string? PipelineStage)
+    DateTime ReadAt, string? PipelineStage, bool HasFleetHistory = false)
 {
     private static readonly TimeSpan Lifetime = TimeSpan.FromSeconds(15);
     private static readonly ConditionalWeakTable<Project, Snapshot> Snapshots = new();
@@ -55,10 +55,11 @@ internal sealed record FleetJourneyEvidence(
                    select new
                    {
                        task.Id, pipeline.Stage, pipeline.ReviewVerdict, pipeline.QaPassed,
+                       HasFleetHistory = pipeline != null || db.FleetTaskHandoffs.Any(h => h.TaskId == task.Id),
                        Approved = (bool?)pipeline.DeployApproved, Pr = pr, Expiry = (DateTime?)lease.ExpiresAt
                    };
         return await rows.ToDictionaryAsync(r => r.Id, r => new FleetJourneyEvidence(
             r.ReviewVerdict, r.QaPassed, r.Approved == true, !string.IsNullOrWhiteSpace(r.Pr), r.Expiry,
-            readAt, r.Stage));
+            readAt, r.Stage, r.HasFleetHistory));
     }
 }

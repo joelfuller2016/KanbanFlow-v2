@@ -3,6 +3,7 @@
 
 @{
     var journey = GetJourney();
+    var selectionLabel = IsSelected ? "Selected" : "Select";
 }
 <div class="card mb-2 board-card @(HasIncompleteBlockers ? "board-card-blocked" : null) @(IsSelected ? "board-card-selected" : null)"
      data-testid="board-card-@Task.Id"
@@ -42,10 +43,10 @@
             <div class="d-flex align-items-center gap-1 flex-shrink-0 ms-auto">
                 <button type="button" class="board-card-select"
                         aria-pressed="@(IsSelected ? "true" : "false")"
-                        aria-label="Select @Task.Name for Fleet queue"
+                        aria-label="@selectionLabel @Task.Name for Fleet queue"
                         data-testid="board-card-@Task.Id-select-checkbox"
                         @onclick="OnSelectClick" @onclick:stopPropagation="true"
-                        @onkeydown:stopPropagation="true">@(IsSelected ? "Selected" : "Select")</button>
+                        @onkeydown:stopPropagation="true">@selectionLabel</button>
                 <button type="button" class="btn btn-sm btn-link p-0 text-muted board-card-menu-toggle"
                         data-testid="board-card-@Task.Id-menu"
                         aria-label="Open card actions for @Task.Name"

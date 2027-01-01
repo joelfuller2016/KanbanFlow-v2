@@ -26,7 +26,8 @@ public sealed record FleetCardJourney(string Status, string Text, string Label, 
         FleetJourneyEvidence? evidence, bool queued, bool hasBadge = false, bool claimed = false,
         bool linkedPr = false, bool blocked = false) =>
         Map(new(status, fleet?.Kind,
-            HasQueueHistory: fleet?.QueuePosition != null || fleet?.LaneId != null || hasBadge,
+            HasQueueHistory: fleet?.QueuePosition != null || fleet?.LaneId != null || hasBadge
+                || evidence?.HasFleetHistory == true,
             Claimed: claimed, HasPr: linkedPr || evidence?.HasPr == true, Blocked: blocked,
             LeaseLost: fleet != null && !queued && evidence?.LeaseLost(DateTime.UtcNow) == true,
             ReviewVerdict: evidence?.ReviewVerdict,
