@@ -1,11 +1,11 @@
-# CI without GitHub Actions
+# Local and scheduled quality gate
 
-KanbanFlow-v2 intentionally uses **no GitHub Actions**. The AI review bots
-(CodeRabbit, Copilot, Gemini) read the *diff* but never compile the code or run
-the tests — so a statically-clean PR can still break the build, and a set of
-individually-green PRs can break `master` once merged (exactly what happened with
-the #142 NU1605 downgrade). These scripts close that gap by letting an **external
-scheduler** run the same gate the bots can't. See issue #147.
+GitHub Actions now runs restore, Release build, and xUnit on pull requests and
+`master` (job **`build-and-test`** in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml);
+see [`CONTRIBUTING.md`](../CONTRIBUTING.md)). The scripts on this page remain the
+local pre-push gate and the externally scheduled PR / `master` health checks from
+issue #147. The AI review bots (CodeRabbit, Copilot, Gemini) still read the
+*diff* and do not replace a compile-and-test run.
 
 That gate also runs the **NuGet audit**. Advisory hits surface during `dotnet restore` as `NU1902`
 (moderate) or `NU1903` (high), and are re-emitted at build time from the restore assets — so

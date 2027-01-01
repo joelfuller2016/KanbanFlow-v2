@@ -235,6 +235,7 @@ public sealed class AdminHealthEndpointTests
     // stopped capturing the facts turns them red too.
 
     [Fact]
+    [Trait("Category", "LinuxKnownFailure")] // Linux: no creation time independent of last-write (see CONTRIBUTING.md)
     public async Task Health_ReportsDegraded_WhenTheBoardWasLastWrittenBeforeItWasCreated()
     {
         using var board = new TestBoard();

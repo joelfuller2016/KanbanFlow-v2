@@ -17,7 +17,7 @@ using Microsoft.Extensions.Logging;
 
 namespace KanbanFlow.Tests;
 
-public sealed class FleetHandoffPipelineTests
+public sealed partial class FleetHandoffPipelineTests
 {
     [Fact]
     public async Task QueueBuildRequiresBrief()
@@ -255,6 +255,9 @@ public sealed class FleetHandoffPipelineTests
             Assert.Contains(db.ActivityEvents, e => e.EntityType == nameof(FleetCardPipeline) && e.Actor == "owner");
         }
 
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await client.PostAsJsonAsync(
+            $"/api/fleet/cards/{taskId}/advance", new { actor = "owner" })).StatusCode);
+        await SeedMergedDeploymentAsync(factory, taskId);
         var advanced = await client.PostAsJsonAsync($"/api/fleet/cards/{taskId}/advance", new { actor = "owner" });
         Assert.Equal(HttpStatusCode.OK, advanced.StatusCode);
         using var doc = JsonDocument.Parse(await advanced.Content.ReadAsStringAsync());
@@ -522,6 +525,7 @@ public sealed class FleetHandoffPipelineTests
             actor = "owner", ownerApproved = true
         })).StatusCode);
 
+        await SeedMergedDeploymentAsync(factory, taskId);
         var blocked = await client.PostAsJsonAsync($"/api/fleet/cards/{taskId}/advance", new { actor = "owner" });
         Assert.Equal(HttpStatusCode.UnprocessableEntity, blocked.StatusCode);
         using var blockedDoc = JsonDocument.Parse(await blocked.Content.ReadAsStringAsync());
@@ -635,6 +639,7 @@ public sealed class FleetHandoffPipelineTests
         {
             actor = "owner", ownerApproved = true
         })).StatusCode);
+        await SeedMergedDeploymentAsync(factory, taskId);
         Assert.Equal(HttpStatusCode.OK, (await client.PatchAsJsonAsync($"/api/tasks/{taskId}/status", new { status = "Done", actor = "owner" })).StatusCode);
         var done = await client.GetFromJsonAsync<JsonElement>($"/api/fleet/cards/{taskId}/brief");
         Assert.Equal("done", done.GetProperty("pipeline").GetProperty("stage").GetString());
@@ -861,9 +866,18 @@ public sealed class FleetHandoffPipelineTests
 
     private static HttpClient Client(WebApplication app) => new() { BaseAddress = new Uri(app.Urls.Single()) };
 
-    private static async Task<WebApplication> StartAsync(SqliteFileTestFactory factory)
+    private static async Task<WebApplication> StartAsync(SqliteFileTestFactory factory, string? deployToken = null,
+        IGitHubReadClient? gitHubClient = null)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
+        builder.Configuration["Fleet:DeployCallbackToken"] = deployToken;
+        if (gitHubClient is not null)
+        {
+            builder.Services.AddSingleton(gitHubClient);
+            builder.Services.AddSingleton(GitHubRepoAllowlist.AllowAll);
+            builder.Services.AddSingleton<GitHubReadCache>();
+            builder.Services.AddScoped<FleetDeploymentStore>();
+        }
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Services.AddHttpContextAccessor();
         builder.Services.AddHttpClient();

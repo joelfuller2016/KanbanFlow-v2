@@ -1,0 +1,81 @@
+@page "/needs-you"
+@inject NeedsYouService Inbox
+@inject TimeProvider Clock
+
+<PageTitle>Needs you · KanbanFlow</PageTitle>
+
+<header>
+    <h1>Needs you @(result == null ? "" : $"· {result.Items.Count}")</h1>
+    <p>Across all projects, oldest first in each group.</p>
+</header>
+
+@if (failed)
+{
+    <p class="panel" role="alert">The inbox couldn’t load. <a href="/needs-you">Try again</a></p>
+}
+else if (result is { Items.Count: 0 })
+{
+    <p class="panel">Nothing needs you. The fleet is on it.</p>
+}
+else if (result != null)
+{
+    <div class="inbox">
+        <div>
+            @foreach (var kind in NeedsYouService.Kinds.Where(k => result.CountsByKind[k] > 0))
+            {
+                <section aria-labelledby="@kind">
+                    <h2 id="@kind">@Heading(kind) · @result.CountsByKind[kind]</h2>
+                    @foreach (var item in result.Items.Where(i => i.ReasonKind == kind))
+                    {
+                        <article class="@kind">
+                            <div>
+                                <h3>#@item.TaskId · @item.Title</h3>
+                                <div class="reason">@item.Reason</div>
+                                <div class="meta">
+                                    <span>@item.ProjectName</span>
+                                    <time datetime="@item.Since.ToString("O")" title="@item.Since.ToString("u")">Waiting @Age(item.Since)</time>
+                                </div>
+                            </div>
+                            <a class="action" href="@item.ActionUrl" aria-label="@($"{item.ActionLabel} for #{item.TaskId}")">@item.ActionLabel</a>
+                        </article>
+                    }
+                </section>
+            }
+        </div>
+        <aside class="panel">
+            <h2>What counts as “Needs you”</h2>
+            <ul>
+                <li>Failed QA or checks, expired leases and worker errors</li>
+                <li>Pull requests to review and deployments to approve</li>
+                <li>Blocked work and unfinished dependencies</li>
+                <li>Unclaimed work in progress with no updates for @Inbox.StaleHours hours</li>
+            </ul>
+        </aside>
+    </div>
+}
+
+@code {
+    private NeedsYouInbox? result;
+    private bool failed;
+
+    protected override async Task OnInitializedAsync()
+    {
+        try { result = await Inbox.PageSnapshotAsync(); }
+        catch (Exception) { failed = true; } // NavMenu logs the shared request failure.
+    }
+
+    private static string Heading(string kind) => kind switch
+    {
+        NeedsYouService.Stuck => "Stuck",
+        NeedsYouService.Review => "Your turn: review",
+        NeedsYouService.Deploy => "Your turn: deploy",
+        NeedsYouService.Blocked => "Blocked",
+        _ => "Stale"
+    };
+
+    private string Age(DateTime since)
+    {
+        var age = Clock.GetUtcNow().UtcDateTime - since;
+        return age.Days > 0 ? $"{age.Days}d" : age.Hours > 0 ? $"{age.Hours}h" : age.Minutes > 0 ? $"{age.Minutes}m" : "<1m";
+    }
+}

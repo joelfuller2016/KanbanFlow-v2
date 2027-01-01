@@ -149,7 +149,7 @@ public sealed class BoardScaleTests
         Assert.Contains(".board-compact .board-card-reveal { display: none;", css);
         Assert.Contains(".board-compact .board-card .card-body { padding:", css);
         var card = RepositorySource.Read("src/KanbanFlow/Components/Shared/KanbanCard.razor");
-        Assert.Matches(@"@if \(SelectMode\)\s*\{\s*<input[^>]+select-checkbox", card);
+        Assert.Matches(@"@if \(SelectMode\)\s*\{\s*<button[^>]+select-checkbox", card);
         var page = RepositorySource.Read("src/KanbanFlow/Components/Pages/ProjectView.razor");
         Assert.Contains("status => status == WorkStatus.Done && doneCollapsed", page);
     }

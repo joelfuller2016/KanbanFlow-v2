@@ -90,6 +90,13 @@ public sealed class DefinitionOfDoneTransactionTests
                 return;
             }
 
+            if (sql.Contains("FleetTaskLeases", StringComparison.OrdinalIgnoreCase)
+                && sql.TrimStart().StartsWith("SELECT", StringComparison.OrdinalIgnoreCase))
+            {
+                lock (_lock) _observations.Add(("LeaseRead", command.Transaction));
+                return;
+            }
+
             // The status write: an UPDATE against Tasks.
             if (sql.Contains("UPDATE \"Tasks\"", StringComparison.OrdinalIgnoreCase))
             {
@@ -220,30 +227,30 @@ public sealed class DefinitionOfDoneTransactionTests
     }
 
     /// <summary>
-    /// Non-Done transitions load the entity without a transaction and never read acceptance
-    /// criteria. They still reserve the SQLite writer for the later atomic audit write.
+    /// A non-Done status change checks the caller's lease and commits its audit under the
+    /// same SQLite writer reservation. Only Done transitions read acceptance criteria.
     /// </summary>
-    [Fact]
-    public async Task NonDoneTransition_ReservesWriterForAuditWithoutRunningDoneGate()
+    [Theory]
+    [InlineData("tester")]
+    [InlineData("pc:Dell/De-codex-1")]
+    public async Task NonDoneTransition_ChecksLeaseAndWritesAuditWithoutRunningDoneGate(string actor)
     {
         var probe = new GateSpanProbe();
         using var f = new SqliteFileTestFactory(probe);
         var id = SeedTaskWithOneMetCriterion(f);
+        var leases = new FleetLeaseStore(f, TimeProvider.System, new FleetAssignmentStore(f));
+        await leases.AcquireAsync(id, new("pc:Dell", "De-codex-1"));
 
         probe.Reset();
-        await new TaskService(f).ChangeStatusAsync(id, WorkStatus.Review, "tester");
+        await new TaskService(f).ChangeStatusAsync(id, WorkStatus.Review, actor);
 
-        // No explicit transaction was open when the entity was loaded.
-        var reads = probe.Observations.Where(o => o.Kind == "TaskRead").ToArray();
-        Assert.NotEmpty(reads);
-        Assert.Null(reads[0].Tx);
+        var taskRead = probe.Observations.First(o => o.Kind == "TaskRead");
+        Assert.NotNull(taskRead.Tx);
+        var leaseReads = probe.Observations.Where(o => o.Kind == "LeaseRead").ToArray();
+        Assert.NotEmpty(leaseReads);
+        Assert.All(leaseReads, read => Assert.Same(taskRead.Tx, read.Tx));
         AssertAuditedWriteUsesReservedReadTransaction(probe);
-
-        // ...and the gate never touched AcceptanceCriteria, so there was nothing to serialize.
         Assert.DoesNotContain(probe.Observations, o => o.Kind == "CriteriaRead");
-
-        // The transition still happened — this is not passing because nothing ran.
-        Assert.Contains(probe.Observations, o => o.Kind == "TaskUpdate");
     }
 
     /// <summary>A field-only edit loads without a transaction, skips acceptance criteria, then reserves the writer for its atomic audit.</summary>

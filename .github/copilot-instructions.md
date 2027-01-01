@@ -18,7 +18,7 @@ the rest.
   idempotency, fresh/existing-database safety, and matching EF mappings instead.
 - **Open access by design** (#169/#170): no auth, CORS lock, loopback pin, HTTPS or rate limiting.
   Do not request them.
-- **No GitHub Actions** — the gate is `scripts/verify.ps1` (`docs/ci-without-actions.md`).
+- **CI** — GitHub Actions job `build-and-test` (`.github/workflows/ci.yml`) plus the local gate `scripts/verify.ps1`. Four Linux filesystem tests are excluded only via `Category=LinuxKnownFailure` (see `CONTRIBUTING.md`).
 
 ## Review priorities (in order)
 1. **Correctness** — does the change do what it claims? Trace logic and edge cases.

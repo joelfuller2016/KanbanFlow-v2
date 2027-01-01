@@ -292,7 +292,7 @@ public sealed class WorkerLeaseService(
 
         var startedHere = task.Status is WorkStatus.Todo or WorkStatus.Backlog;
         if (startedHere)
-            await TaskService.ChangeStatusInContextAsync(db, taskId, WorkStatus.InProgress, actor, ct);
+            await TaskService.StartClaimedWorkerAsync(db, task, ct);
 
         task = await db.Tasks.FirstAsync(t => t.Id == taskId, ct);
         if (task.Status != WorkStatus.InProgress

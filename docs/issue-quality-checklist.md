@@ -12,7 +12,7 @@ problem-only stub. This is the issue-side companion to the PR template's *Pre-PR
 - [ ] **Read the actual code** involved (models, services, endpoints) and cite `file:line @ <commit>` as evidence.
 - [ ] **Verify the conventions** against the repo — don't assume defaults:
   - Schema evolution = `EnsureCreated()` + `EnsureXxx` startup helpers in `Program.cs` (**not** EF migrations).
-  - **No GitHub Actions** (local testing only). **Open access** — local-first/no-auth by design; host/CORS restrictions are intentionally NOT enforced (open-access policy, #170).
+  - **CI** is GitHub Actions `build-and-test` plus local `scripts/verify.ps1` (see `CONTRIBUTING.md`). **Open access** — local-first/no-auth by design; host/CORS restrictions are intentionally NOT enforced (open-access policy, #170).
   - **Audit trail is sacred** — every mutation (UI / REST / MCP) emits an `ActivityEvent`.
   - **No fake tests** — real SQLite, real assertions.
 - [ ] **Search existing issues + PRs** for duplicates / overlap, and flag any **conflict** with another open issue; link them.
