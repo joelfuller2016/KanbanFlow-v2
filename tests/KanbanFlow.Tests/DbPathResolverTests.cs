@@ -345,6 +345,7 @@ public sealed class DbPathResolverTests : IDisposable
     }
 
     [Fact]
+    [Trait("Category", "LinuxKnownFailure")] // Linux: uppercasing /tmp yields /TMP (see CONTRIBUTING.md)
     public void Probe_CaseInsensitiveComparer_CollapsesCandidatesDifferingOnlyByCase()
     {
         // Windows / default macOS: one directory spelled two ways is ONE file. It must collapse, or a
@@ -359,6 +360,7 @@ public sealed class DbPathResolverTests : IDisposable
     }
 
     [Fact]
+    [Trait("Category", "LinuxKnownFailure")] // Linux: uppercasing /tmp yields /TMP (see CONTRIBUTING.md)
     public void Probe_CaseSensitiveComparer_KeepsCandidatesDifferingOnlyByCase()
     {
         // Linux: two paths differing only by case are two DIFFERENT files, and collapsing them would
@@ -608,6 +610,7 @@ public sealed class DbPathResolverTests : IDisposable
     }
 
     [Fact]
+    [Trait("Category", "LinuxKnownFailure")] // Linux: no creation time independent of last-write (see CONTRIBUTING.md)
     public void Resolution_CarriesTheCopySignature_WhenTheBoardWasRestoredFromASeed()
     {
         // The literal Copy-Item signature, reproduced: the destination is created NOW and inherits

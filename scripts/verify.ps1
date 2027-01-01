@@ -1,8 +1,8 @@
 #!/usr/bin/env pwsh
 # ─────────────────────────────────────────────────────────────────────────────
 # Local quality gate — run before every push.
-# KanbanFlow uses NO GitHub Actions / CI by design (single-trust-boundary tool),
-# so this script is the gate: restore → build (warnings = errors) → test → format.
+# GitHub Actions job build-and-test also restores, builds, and tests on PRs.
+# This script remains the local gate: restore → build (warnings = errors) → test → format.
 #
 #   Usage:  ./scripts/verify.ps1
 #

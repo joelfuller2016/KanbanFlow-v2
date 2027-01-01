@@ -92,7 +92,7 @@ body:
       options:
         - label: Read the actual code; evidence cites file:line @ commit
           required: true
-        - label: Verified repo conventions (EnsureXxx not EF migrations; no GitHub Actions; audit trail; no fake tests)
+        - label: Verified repo conventions (EnsureXxx not EF migrations; CI build-and-test; audit trail; no fake tests)
           required: true
         - label: Searched existing issues/PRs for duplicates / conflicts and linked them
           required: true
