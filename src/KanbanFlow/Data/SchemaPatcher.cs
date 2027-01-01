@@ -1152,6 +1152,10 @@ public static class SchemaPatcher
             CREATE INDEX IF NOT EXISTS IX_FleetTaskLeases_MachineId_ExpiresAt
             ON FleetTaskLeases (MachineId, ExpiresAt)
             """);
+        Execute(connection, transaction, """
+            CREATE INDEX IF NOT EXISTS IX_FleetTaskLeases_LaneMachine
+            ON FleetTaskLeases (LaneId COLLATE NOCASE, MachineId)
+            """);
         transaction.Commit();
     }
 
@@ -1216,6 +1220,10 @@ public static class SchemaPatcher
         Execute(connection, transaction, """
             CREATE INDEX IF NOT EXISTS IX_FleetTaskLeaseHistories_TaskId_EndedAt_Id
             ON FleetTaskLeaseHistories (TaskId, EndedAt, Id)
+            """);
+        Execute(connection, transaction, """
+            CREATE INDEX IF NOT EXISTS IX_FleetTaskLeaseHistories_LaneMachine
+            ON FleetTaskLeaseHistories (LaneId COLLATE NOCASE, MachineId)
             """);
         if (TableExists(connection, transaction, "FleetTaskLeaseHistories"))
             AddColumnIfMissing(connection, transaction, "FleetTaskLeaseHistories", "LeaseId", "INTEGER NULL");

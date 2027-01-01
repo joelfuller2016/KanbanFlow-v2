@@ -56,6 +56,14 @@ A packet is complete for release or advance only when the latest packet has a PR
 
 ## Lease release
 
+Fleet runners changing board status through `PATCH /api/tasks/{id}/status` send
+`{ "status": "Review", "actor": "runner", "machineId": "pc:Dell", "laneId": "De-codex-1" }`.
+The hub checks both IDs against the unexpired lease in the same transaction as the status
+write. A different holder, an expired lease or a missing lease returns HTTP 409. Supply
+both IDs together. Existing `pc:Name/lane` and `vm:Name/lane` actor labels also identify
+the caller. A bare lane ID shared by two machines requires an explicit machine and lane.
+Human and admin callers continue to use their ordinary actor labels and the usual status gates.
+
 Release with either:
 
 - `DELETE /api/tasks/{id}/lease?machineId=pc:Dell&laneId=De-codex-1`

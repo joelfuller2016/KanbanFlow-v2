@@ -57,6 +57,7 @@ public static class KanbanMcpTools
             return new(task.Id, task.FeatureId, task.Name, task.Description, task.Status.ToString(), task.Priority.ToString(), task.Assignee, task.SortOrder, "Task updated", task.CompletionOrder, task.ParentTaskId, task.StoryPoints, task.ExecutiveSummary, task.Impact, task.Plan, task.PlanUpdatedAt, task.PlanApprovedBy, task.PlanApprovedAt, task.SystemMapViewSlug, task.SystemMapNodeId, task.CardType, task.AssignedRole, task.RequiredCapabilities, task.PreferredCli);
         }
         catch (TaskNotFoundException ex) { throw new McpException(ex.Message); }
+        catch (Exception ex) when (ex is FleetLeaseConflictException or FleetLeaseRequiredException) { throw new McpException(ex.Message); }
         catch (DefinitionOfReadyNotMetException ex) { throw new McpException(FormatReadinessRefusal(ex)); }
         catch (DefinitionOfDoneNotMetException ex) { throw new McpException(ex.Message); }
         catch (ValidationException ex) { throw new McpException(ex.Message); }
@@ -1074,6 +1075,10 @@ public static class KanbanMcpTools
                 updated.Id, updated.Name, updated.Status.ToString(),
                 "Status updated; audit event recorded.");
         }
+        catch (Exception ex) when (ex is FleetLeaseConflictException or FleetLeaseRequiredException)
+        {
+            throw new McpException(ex.Message);
+        }
         catch (TaskNotFoundException)
         {
             throw new McpException($"Task {taskId} not found.");
@@ -1312,6 +1317,7 @@ public static class KanbanMcpTools
                 activeWorker,
                 msg);
         }
+        catch (Exception ex) when (ex is FleetLeaseConflictException or FleetLeaseRequiredException) { throw new McpException(ex.Message); }
         catch (TaskNotFoundException)
         {
             throw new McpException($"Task {taskId} not found.");

@@ -44,6 +44,7 @@ public static class ApiExceptionHandling
         TaskNotFoundException ex => (StatusCodes.Status404NotFound, ex.Message),
         KeyNotFoundException ex => (StatusCodes.Status404NotFound, ex.Message),
         FleetLeaseConflictException ex => (StatusCodes.Status409Conflict, ex.Message),
+        FleetLeaseRequiredException ex => (StatusCodes.Status409Conflict, ex.Message),
         TaskClaimConflictException ex => (StatusCodes.Status409Conflict, ex.Message),
         ValidationException ex => (StatusCodes.Status422UnprocessableEntity, ex.Message),
         DefinitionOfReadyNotMetException ex => (StatusCodes.Status422UnprocessableEntity, ex.Message),

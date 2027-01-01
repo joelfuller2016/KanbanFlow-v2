@@ -34,7 +34,6 @@ public sealed class FleetAssignService(
     IServiceProvider? services = null)
 {
     private FleetWorkQueueStore? Queue => services?.GetService<FleetWorkQueueStore>();
-    private FleetHandoffPipelineService? Pipeline => services?.GetService<FleetHandoffPipelineService>();
     private static readonly SemaphoreSlim Gate = new(1, 1);
 
     public async Task<FleetAssignResult> ExecuteAsync(FleetAssignRequest request, CancellationToken ct = default)
@@ -66,13 +65,17 @@ public sealed class FleetAssignService(
         var issueUrl = FleetCoordination.NormalizeGitHubUrl(request.IssueUrl, "Issue URL");
 
         await using var db = await factory.CreateDbContextAsync(ct);
+        if (mode == "release")
+        {
+            var outgoing = await leases.ReleaseAssignmentAsync(request, actor, ct);
+            var current = await db.Tasks.AsNoTracking().FirstAsync(t => t.Id == request.TaskId, ct);
+            return new(current.Id, null, outgoing?.MachineId, request.Engine, outgoing?.LaneId,
+                current.Assignee, current.Status.ToString(), null);
+        }
         var task = await db.Tasks.AsNoTracking()
             .Include(t => t.Feature)
             .FirstOrDefaultAsync(t => t.Id == request.TaskId, ct)
             ?? throw new TaskNotFoundException(request.TaskId);
-
-        if (mode == "release")
-            return await ReleaseAsync(task, request, actor, ct);
 
         if (mode == "claim" && Queue != null)
         {
@@ -201,43 +204,6 @@ public sealed class FleetAssignService(
             }
         }
         catch (Exception) { }
-    }
-
-    private async Task<FleetAssignResult> ReleaseAsync(
-        TaskItem task, FleetAssignRequest request, string actor, CancellationToken ct)
-    {
-        var existing = await leases.GetAsync(task.Id, ct);
-        if (existing != null)
-        {
-            var machineId = string.IsNullOrWhiteSpace(request.MachineId) || IsAuto(request.MachineId)
-                ? existing.MachineId
-                : FleetAssignmentStore.NormalizeMachineId(request.MachineId);
-            var laneId = string.IsNullOrWhiteSpace(request.LaneId) ? existing.LaneId : request.LaneId;
-            await leases.ReleaseAsync(task.Id, new(machineId, laneId, Reason: request.Reason), ct);
-        }
-
-        if (!string.IsNullOrWhiteSpace(task.ClaimedBy))
-        {
-            try { await tasks.ReleaseAsync(task.Id, task.ClaimedBy, ct); }
-            catch (TaskClaimConflictException) { }
-        }
-
-        var cleared = await tasks.AssignAsync(task.Id, null, actor, claim: false, startWork: false, ct);
-        if (existing == null)
-        {
-            if (FleetLeaseReleaseReasons.IsFailed(request.Reason))
-            {
-                if (Queue != null)
-                    await Queue.OnLeaseReleasedAsync(task.Id, ct);
-            }
-            else if (Pipeline != null && await Pipeline.IsPipelineCardAsync(task.Id, ct)
-                && await Pipeline.HasCompletedPacketAsync(task.Id, ct))
-                await Pipeline.OnReleasedAsync(task.Id, ct);
-            else if (Queue != null)
-                await Queue.OnLeaseReleasedAsync(task.Id, ct);
-        }
-        return new(cleared.Id, null, existing?.MachineId, request.Engine, existing?.LaneId,
-            cleared.Assignee, cleared.Status.ToString(), null);
     }
 
     private async Task<string> ResolveMachineAsync(string? machineId, TaskItem task, string engine, CancellationToken ct)

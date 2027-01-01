@@ -896,7 +896,7 @@ public sealed class FleetWorkQueueStore(
     {
         var task = await db.Tasks.FirstOrDefaultAsync(t => t.Id == item.TaskId, ct);
         if (task is null) return;
-        if (!IsExpiredDispatchHolder(task.ClaimedBy, item.DispatchedMachineId, item.DispatchedLaneId))
+        if (!FleetLeaseStore.IsOutgoingHolder(task.ClaimedBy, item.DispatchedMachineId, item.DispatchedLaneId))
             return;
         task.ClaimedBy = null;
         task.ClaimedAt = null;
@@ -924,18 +924,10 @@ public sealed class FleetWorkQueueStore(
             return;
         // A newer lane already claimed the card. Leave its In Progress status alone.
         if (!string.IsNullOrWhiteSpace(task.ClaimedBy)
-            && !IsExpiredDispatchHolder(task.ClaimedBy, item.DispatchedMachineId, item.DispatchedLaneId))
+            && !FleetLeaseStore.IsOutgoingHolder(task.ClaimedBy, item.DispatchedMachineId, item.DispatchedLaneId))
             return;
         task.Status = restore;
         task.UpdatedAt = DateTime.UtcNow;
-    }
-
-    private static bool IsExpiredDispatchHolder(string? claimedBy, string? machineId, string? laneId)
-    {
-        if (string.IsNullOrWhiteSpace(claimedBy) || string.IsNullOrWhiteSpace(laneId)) return false;
-        if (claimedBy.EndsWith(" · " + laneId, StringComparison.OrdinalIgnoreCase)) return true;
-        return !string.IsNullOrWhiteSpace(machineId)
-            && string.Equals(claimedBy, $"{machineId}/{laneId}", StringComparison.OrdinalIgnoreCase);
     }
 
     private static async Task CompactQueuedAsync(AppDbContext db, int projectId, CancellationToken ct)

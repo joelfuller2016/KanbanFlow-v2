@@ -428,6 +428,112 @@ public sealed class FleetLeaseReleaseFixTests
         Assert.Equal("De-codex-1", acceptedDoc.RootElement.GetProperty("lastStatusActor").GetString());
     }
 
+    [Fact]
+    public async Task FleetStatusWriteChecksTheLeaseIncludingExpiryAndLegacyActorLabels()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (_, taskId) = await SeedAsync(factory);
+        var clock = DateTime.UtcNow;
+        var service = new TaskService(factory, clock: () => clock);
+        var leaseStore = new FleetLeaseStore(factory, TimeProvider.System, new FleetAssignmentStore(factory));
+        await leaseStore.AcquireAsync(taskId, new("pc:Dell", "De-codex-1"));
+
+        foreach (var stale in new[] { "pc:Other/De-codex-1", "vm:Dell/De-codex-1", "De-codex-2", "Other · Codex · De-codex-1" })
+            await Assert.ThrowsAsync<FleetLeaseConflictException>(() => service.ChangeStatusAsync(taskId, WorkStatus.Backlog, stale));
+        const string nonHolder = "pc:Other/De-codex-1";
+        await Assert.ThrowsAsync<FleetLeaseConflictException>(() => service.ToggleDoneAsync(taskId, nonHolder));
+        await using (var projectDb = factory.CreateDbContext())
+        {
+            var project = await projectDb.Projects.SingleAsync();
+            await Assert.ThrowsAsync<FleetLeaseConflictException>(() =>
+                service.MoveOnBoardAsync(taskId, WorkStatus.Backlog, project.Id, 0, nonHolder));
+        }
+        Assert.Equal(WorkStatus.Backlog, (await service.ChangeStatusAsync(taskId, WorkStatus.Backlog, "pc:dell/DE-CODEX-1")).Status);
+        Assert.Equal(WorkStatus.Todo, (await service.ChangeStatusAsync(taskId, WorkStatus.Todo, "De-codex-1")).Status);
+        Assert.Equal(WorkStatus.Backlog, (await service.ChangeStatusAsync(taskId, WorkStatus.Backlog, "Joel")).Status);
+
+        clock = clock.AddDays(1);
+        await Assert.ThrowsAsync<FleetLeaseRequiredException>(() => service.ChangeStatusAsync(taskId, WorkStatus.Todo, "pc:Dell/De-codex-1"));
+        await leaseStore.ReleaseAsync(taskId, new("pc:Dell", "De-codex-1"));
+        await Assert.ThrowsAsync<FleetLeaseRequiredException>(() => service.ChangeStatusAsync(taskId, WorkStatus.Todo, "De-codex-1"));
+        await using var db = factory.CreateDbContext();
+        Assert.Equal(3, await db.TaskComments.CountAsync(c => c.TaskItemId == taskId && c.Type == CommentType.StatusChange));
+        Assert.Equal(WorkStatus.Backlog, (await db.Tasks.SingleAsync(t => t.Id == taskId)).Status);
+    }
+
+    [Fact]
+    public async Task StatusPatchRejectsThePreviousLaneAfterReassignment()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (projectId, taskId) = await SeedAsync(factory);
+        await SeedMachineAsync(factory, projectId);
+        await using var app = await StartAsync(factory);
+        using var client = Client(app);
+        await QueueAndTakeAsync(client, projectId, taskId);
+        var reassigned = await client.PostAsJsonAsync("/api/fleet/assign", new
+        {
+            taskId, machineId = "pc:Dell", laneId = "De-codex-2", actor = "owner", mode = "reassign"
+        });
+        Assert.Equal(HttpStatusCode.OK, reassigned.StatusCode);
+
+        var path = $"/api/tasks/{taskId}/status";
+        var stale = await client.PatchAsJsonAsync(path, new { status = "Todo", machineId = "pc:Dell", laneId = "De-codex-1", actor = "runner" });
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        var body = await stale.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("De-codex-2", body.GetProperty("holder").GetProperty("laneId").GetString());
+        var update = await client.PutAsJsonAsync($"/api/tasks/{taskId}", new
+        {
+            name = "Must roll back", status = "Todo", actor = "pc:Dell/De-codex-1"
+        });
+        Assert.Equal(HttpStatusCode.Conflict, update.StatusCode);
+        await using (var db = factory.CreateDbContext())
+            Assert.Equal("Card", (await db.Tasks.SingleAsync(t => t.Id == taskId)).Name);
+        var partial = await client.PatchAsJsonAsync(path, new { status = "Todo", machineId = "pc:Dell" });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, partial.StatusCode);
+        var holder = await client.PatchAsJsonAsync(path, new { status = "Todo", machineId = "pc:Dell", laneId = "De-codex-2", actor = "runner" });
+        Assert.Equal(HttpStatusCode.OK, holder.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.PatchAsJsonAsync(path, new { status = "Backlog", actor = "admin" })).StatusCode);
+    }
+
+    [Fact]
+    public async Task FailedUnassignmentRollsBackLeaseClaimHistoryAndAudit()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (projectId, taskId) = await SeedAsync(factory);
+        await SeedMachineAsync(factory, projectId);
+        await using var app = await StartAsync(factory);
+        using var client = Client(app);
+        await QueueAndTakeAsync(client, projectId, taskId);
+        var release = new { taskId, machineId = "pc:Dell", laneId = "De-codex-1", mode = "release", reason = "failed" };
+        await using var db = factory.CreateDbContext();
+        var auditCount = await db.ActivityEvents.CountAsync();
+        await db.Database.ExecuteSqlRawAsync("""
+            CREATE TRIGGER fail_unassignment BEFORE UPDATE OF Assignee ON Tasks
+            WHEN OLD.Assignee IS NOT NULL AND NEW.Assignee IS NULL
+            BEGIN SELECT RAISE(ABORT, 'injected unassignment failure'); END;
+            """);
+
+        Assert.Equal(HttpStatusCode.InternalServerError, (await client.PostAsJsonAsync("/api/fleet/assign", release)).StatusCode);
+        Assert.True(await db.FleetTaskLeases.AnyAsync(l => l.TaskId == taskId));
+        Assert.False(await db.FleetTaskLeaseHistories.AnyAsync(h => h.TaskId == taskId));
+        Assert.Equal(auditCount, await db.ActivityEvents.CountAsync());
+        var task = await db.Tasks.AsNoTracking().SingleAsync(t => t.Id == taskId);
+        Assert.NotNull(task.Assignee);
+        Assert.Equal(task.Assignee, task.ClaimedBy);
+        Assert.Equal(FleetWorkQueueStatuses.Dispatched, (await db.FleetWorkQueueItems.SingleAsync(i => i.TaskId == taskId)).Status);
+
+        await db.Database.ExecuteSqlRawAsync("DROP TRIGGER fail_unassignment");
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync("/api/fleet/assign", release)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync("/api/fleet/assign", release)).StatusCode);
+        Assert.Equal(1, await db.FleetTaskLeaseHistories.CountAsync(h => h.TaskId == taskId));
+        Assert.False(await db.FleetTaskLeases.AnyAsync(l => l.TaskId == taskId));
+        task = await db.Tasks.AsNoTracking().SingleAsync(t => t.Id == taskId);
+        Assert.Null(task.Assignee);
+        Assert.Null(task.ClaimedBy);
+        Assert.Equal(WorkStatus.Todo, task.Status);
+        Assert.Equal(1, await db.TaskComments.CountAsync(c => c.TaskItemId == taskId && c.Text == "Unassigned"));
+    }
+
     private static async Task<(int ProjectId, int TaskId)> SeedAsync(SqliteFileTestFactory factory)
     {
         await using var db = factory.CreateDbContext();

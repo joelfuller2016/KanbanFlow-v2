@@ -382,8 +382,8 @@ public sealed class FleetHandoffPipelineService(
         if (string.Equals(stage, FleetWorkQueueStages.Build, StringComparison.OrdinalIgnoreCase))
         {
             await EnsureReviewMoveAllowedAsync(db, taskId, ct);
-            await ReleaseCurrentLeaseAsync(taskId, ct);
             await tasks.ChangeStatusAsync(taskId, WorkStatus.Review, actor, ct);
+            await ReleaseCurrentLeaseAsync(taskId, ct);
             await FinishStageAndEnqueueNextAsync(db, pipeline, FleetWorkQueueStages.Review, actor, ct);
         }
         else if (string.Equals(stage, FleetWorkQueueStages.Review, StringComparison.OrdinalIgnoreCase))
@@ -422,8 +422,8 @@ public sealed class FleetHandoffPipelineService(
             // Check Done gates before releasing the lease. Release with Advance marks the
             // queue item Done, so a later rejection would leave the deploy dispatch gone.
             await EnsureAdvanceToDoneAllowedAsync(db, taskId, ct);
-            await ReleaseCurrentLeaseAsync(taskId, ct);
             await tasks.ChangeStatusAsync(taskId, WorkStatus.Done, actor, ct);
+            await ReleaseCurrentLeaseAsync(taskId, ct);
             await CompleteAsync(taskId, actor, ct);
         }
         else
@@ -558,6 +558,9 @@ public sealed class FleetHandoffPipelineService(
     {
         await using var db = await factory.CreateDbContextAsync(ct);
         var pipeline = await RequirePipelineAsync(db, taskId, ct);
+        var task = await db.Tasks.AsNoTracking().FirstAsync(t => t.Id == taskId, ct);
+        if (task.Status is WorkStatus.Review or WorkStatus.Done)
+            await tasks.ChangeStatusAsync(taskId, WorkStatus.InProgress, actor, ct);
         await ReleaseCurrentLeaseAsync(taskId, ct);
         await queue.OnCardFinishedAsync(taskId, ct);
         pipeline.Stage = FleetWorkQueueStages.Build;
@@ -569,9 +572,6 @@ public sealed class FleetHandoffPipelineService(
         pipeline.UpdatedAt = clock.GetUtcNow().UtcDateTime;
         await db.SaveChangesWithAuditAsync(actor, ct);
         await tasks.AddCommentAsync(taskId, notes, actor, CommentType.Handoff, actor, ct);
-        var task = await db.Tasks.AsNoTracking().FirstAsync(t => t.Id == taskId, ct);
-        if (task.Status is WorkStatus.Review or WorkStatus.Done)
-            await tasks.ChangeStatusAsync(taskId, WorkStatus.InProgress, actor, ct);
         await queue.EnqueueAtTopAsync(
             pipeline.ProjectId, taskId, FleetWorkQueueStages.Build, FleetWorkQueueRoles.Dev,
             pipeline.LastHandoffId, pipeline.PreferredMachineId, actor, ct);
@@ -595,14 +595,6 @@ public sealed class FleetHandoffPipelineService(
         var lease = await leases.GetAsync(taskId, ct);
         if (lease is null) return;
         await leases.ReleaseAsync(taskId, new(lease.MachineId, lease.LaneId, Advance: true), ct);
-        await using var db = await factory.CreateDbContextAsync(ct);
-        var task = await db.Tasks.AsNoTracking().FirstOrDefaultAsync(t => t.Id == taskId, ct);
-        if (string.IsNullOrWhiteSpace(task?.ClaimedBy)) return;
-        if (!task.ClaimedBy.EndsWith(" · " + lease.LaneId, StringComparison.OrdinalIgnoreCase)
-            && !string.Equals(task.ClaimedBy, $"{lease.MachineId}/{lease.LaneId}", StringComparison.OrdinalIgnoreCase))
-            return;
-        try { await tasks.ReleaseAsync(taskId, task.ClaimedBy, ct); }
-        catch (TaskClaimConflictException) { }
     }
 
     private async Task RequeueCurrentStageAsync(int taskId, CancellationToken ct)

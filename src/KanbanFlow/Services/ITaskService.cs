@@ -39,7 +39,8 @@ public interface ITaskService
     /// The task is moving to <see cref="WorkStatus.Done"/> with unmet acceptance criteria and no
     /// override reason was supplied.
     /// </exception>
-    Task<TaskItem> ChangeStatusAsync(int taskId, WorkStatus newStatus, string? actor, CancellationToken ct = default, string? overrideReason = null);
+    Task<TaskItem> ChangeStatusAsync(int taskId, WorkStatus newStatus, string? actor, CancellationToken ct = default, string? overrideReason = null,
+        string? machineId = null, string? laneId = null);
 
     /// <summary>
     /// Overload accepting <paramref name="reason"/> before <paramref name="ct"/> for
@@ -448,7 +449,9 @@ public sealed record TaskUpdate(
     IReadOnlyList<string>? RequiredCapabilities = null,
     bool ClearRequiredCapabilities = false,
     string? PreferredCli = null,
-    bool ClearPreferredCli = false);
+    bool ClearPreferredCli = false,
+    string? MachineId = null,
+    string? LaneId = null);
 
 public sealed class AcceptanceCriterionNotFoundException : Exception
 {
