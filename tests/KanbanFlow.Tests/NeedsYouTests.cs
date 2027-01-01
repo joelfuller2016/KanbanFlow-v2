@@ -1,0 +1,344 @@
+using System.Net.Http.Json;
+using KanbanFlow.Data;
+using KanbanFlow.Models;
+using KanbanFlow.Models.Workflows;
+using KanbanFlow.Services;
+using KanbanFlow.Services.Workflows;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+
+namespace KanbanFlow.Tests;
+
+public sealed class NeedsYouTests : IDisposable
+{
+    private const string Pr = "https://github.com/example/repo/pull/12";
+    private static readonly DateTime Now = new(2026, 12, 1, 12, 0, 0, DateTimeKind.Utc);
+    private readonly SqliteTestFactory factory = new();
+    private readonly AppDbContext db;
+    private readonly Feature feature = new() { Name = "Inbox", Project = new Project { Name = "Board" } };
+
+    private sealed class Clock : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    public NeedsYouTests() => db = factory.CreateDbContext();
+
+    public void Dispose()
+    {
+        db.Dispose();
+        factory.Dispose();
+    }
+
+    private TaskItem Card(WorkStatus status = WorkStatus.Todo, int hours = 1, Feature? other = null)
+    {
+        var card = new TaskItem { Feature = other ?? feature, Name = "Work", Status = status, UpdatedAt = Now.AddHours(-hours) };
+        db.Tasks.Add(card);
+        db.SaveChanges();
+        return card;
+    }
+
+    private async Task<NeedsYouInbox> Read(int? hours = null)
+    {
+        db.SaveChanges();
+        var config = new ConfigurationManager();
+        if (hours != null) config["NeedsYou:StaleHours"] = hours.ToString();
+        return await new NeedsYouService(factory, new Clock(), config).GetAsync();
+    }
+
+    [Fact]
+    public async Task CombinesProjectsWithOneRowPerCardAndOldestFirstWithinPriority()
+    {
+        var stale = Card(WorkStatus.InProgress, 24);
+        var blocked = Card(hours: 72);
+        blocked.WorkerBlocked = true;
+        var review = Card(WorkStatus.Review, 5, new Feature { Name = "UI", Project = new Project { Name = "Other" } });
+        review.Attachments.Add(new TaskAttachment { SourceUrl = Pr });
+        var deploy = Card(WorkStatus.Review);
+        db.FleetCardPipelines.Add(new() { TaskId = deploy.Id, ProjectId = feature.ProjectId, Stage = "deploy", UpdatedAt = Now.AddHours(-7) });
+        var qa = Card(WorkStatus.Review);
+        qa.Attachments.Add(new TaskAttachment { SourceUrl = Pr });
+        db.FleetCardPipelines.Add(new() { TaskId = qa.Id, ProjectId = feature.ProjectId, QaPassed = false, UpdatedAt = Now.AddHours(-2) });
+        var checks = Card();
+        db.FleetTaskHandoffs.Add(new() { TaskId = checks.Id, AgentName = "worker", Summary = "CI", Outcome = "failed", CreatedAt = Now.AddHours(-3) });
+
+        var inbox = await Read();
+        Assert.Equal([checks.Id, qa.Id, deploy.Id, review.Id, blocked.Id, stale.Id], inbox.Items.Select(i => i.TaskId));
+        Assert.Equal(["stuck", "stuck", "deploy", "review", "blocked", "stale"], inbox.Items.Select(i => i.ReasonKind));
+        Assert.Equal(2, inbox.CountsByKind["stuck"]);
+        Assert.Equal("Other", inbox.Items[3].ProjectName);
+        Assert.Equal(Pr, inbox.Items[3].ActionUrl);
+        Assert.Equal(Now.AddHours(-2), inbox.Items[1].Since);
+        Assert.Equal(DateTimeKind.Utc, inbox.Items[1].Since.Kind);
+    }
+
+    [Fact]
+    public async Task ReviewNeedsValidPrAndHumanApprovalClearsIt()
+    {
+        Card(WorkStatus.Review);
+        Card(WorkStatus.Review).Attachments.Add(new TaskAttachment { SourceUrl = "javascript:bad/pull/1" });
+        var card = Card(WorkStatus.Review);
+        db.FleetTaskHandoffs.Add(new() { TaskId = card.Id, AgentName = "agent", Summary = "PR", PrUrl = Pr });
+        var pipeline = new FleetCardPipeline { TaskId = card.Id, ProjectId = feature.ProjectId, Stage = "review", ReviewRecorded = true, ReviewVerdict = "approved", Reviewer = "codex" };
+        db.FleetCardPipelines.Add(pipeline);
+        Assert.Equal(Pr, Assert.Single((await Read()).Items).ActionUrl);
+        pipeline.Reviewer = "Joel";
+        Assert.Empty((await Read()).Items);
+        pipeline.Stage = "deploy";
+        pipeline.DeployApproved = true;
+        Assert.Empty((await Read()).Items);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HumanApprovalDoesNotFollowAReplacementPull(bool newPacket)
+    {
+        var card = Card(WorkStatus.Review);
+        db.FleetTaskHandoffs.Add(new() { TaskId = card.Id, AgentName = "agent", Summary = "PR",
+            PrUrl = Pr, CreatedAt = Now.AddHours(-2) });
+        var pipeline = new FleetCardPipeline { TaskId = card.Id, ProjectId = feature.ProjectId, Stage = "review",
+            ReviewRecorded = true, ReviewVerdict = "approved", Reviewer = "Joel", UpdatedAt = Now.AddHours(-1) };
+        db.FleetCardPipelines.Add(pipeline);
+        card.Attachments.Add(new() { SourceUrl = Pr + "/files", CreatedAt = Now.AddMinutes(-30) });
+        Assert.Empty((await Read()).Items);
+
+        const string newer = "https://github.com/example/repo/pull/13";
+        if (newPacket)
+        {
+            db.FleetCardEvents.Add(new() { TaskId = card.Id, Kind = FleetCardEventKinds.Review,
+                Actor = "Joel", Message = "Approved", CreatedAt = pipeline.UpdatedAt });
+            var packet = new FleetTaskHandoff { TaskId = card.Id, AgentName = "agent", Summary = "New",
+                PrUrl = newer, CreatedAt = Now };
+            db.FleetTaskHandoffs.Add(packet);
+            db.SaveChanges();
+            pipeline.LastHandoffId = packet.Id;
+            pipeline.UpdatedAt = Now;
+        }
+        else
+            card.Attachments.Add(new() { ExternalAttachmentId = "13", SourceUrl = newer, CreatedAt = Now });
+        var item = Assert.Single((await Read()).Items);
+        Assert.Equal("review", item.ReasonKind);
+        Assert.Equal(newer, item.ActionUrl);
+    }
+
+    [Fact]
+    public async Task FreshCachedChecksOverrideReviewWithoutFetching()
+    {
+        Card(WorkStatus.Review).Attachments.Add(new TaskAttachment { SourceUrl = Pr });
+        db.SaveChanges();
+        var client = new FakeGitHub();
+        using var logs = LoggerFactory.Create(_ => { });
+        var cache = new GitHubReadCache(client, new FleetWorkerOptions(), new Clock(),
+            logs.CreateLogger<GitHubReadCache>(), GitHubRepoAllowlist.AllowAll);
+        var service = new NeedsYouService(factory, new Clock(), new ConfigurationManager(), cache);
+        Assert.Equal("review", Assert.Single((await service.GetAsync()).Items).ReasonKind);
+        Assert.Equal(0, client.Calls);
+        await cache.GetPullAsync("example", "repo", 12, default);
+        var item = Assert.Single((await service.GetAsync()).Items);
+        Assert.Equal("stuck", item.ReasonKind);
+        Assert.Equal(Pr, item.ActionUrl);
+        Assert.Equal(2, client.Calls);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NewerAttachmentOrActiveLinkSupersedesHandoff(bool external)
+    {
+        var card = Card(WorkStatus.Review);
+        const string newer = "https://github.com/example/repo/pull/13";
+        db.FleetTaskHandoffs.Add(new() { TaskId = card.Id, AgentName = "agent", Summary = "PR",
+            PrUrl = Pr, CreatedAt = Now.AddHours(-1) });
+        if (external)
+            card.ExternalLinks.Add(new() { RepositoryExternalId = "1", RepositoryOwner = "example",
+                RepositoryName = "repo", ExternalNumber = 13, Url = newer, UpdatedAt = Now });
+        else
+            card.Attachments.Add(new() { SourceUrl = newer, CreatedAt = Now });
+        Assert.Equal(newer, Assert.Single((await Read()).Items).ActionUrl);
+
+        using var logs = LoggerFactory.Create(_ => { });
+        var cache = new GitHubReadCache(new FakeGitHub(), new FleetWorkerOptions(), new Clock(),
+            logs.CreateLogger<GitHubReadCache>(), GitHubRepoAllowlist.AllowAll);
+        await cache.GetPullAsync("example", "repo", 12, default);
+        var service = new NeedsYouService(factory, new Clock(), new ConfigurationManager(), cache);
+        var item = Assert.Single((await service.GetAsync()).Items);
+        Assert.Equal("review", item.ReasonKind);
+        Assert.Equal(newer, item.ActionUrl);
+
+        await cache.GetPullAsync("example", "repo", 13, default);
+        item = Assert.Single((await service.GetAsync()).Items);
+        Assert.Equal(Pr, item.ActionUrl);
+        Assert.Equal("stuck", item.ReasonKind);
+    }
+
+    [Theory]
+    [InlineData("failed", true)]
+    [InlineData("dotnet test: 1 failed, 3566 passed", true)]
+    [InlineData("build FAILED", true)]
+    [InlineData("Failed! - Failed: 1, Passed: 12", true)]
+    [InlineData("dotnet test: 0 failed, 3566 passed", false)]
+    [InlineData("Passed! - Failed: 0, Passed: 12", false)]
+    public async Task FailedEvidenceMustMatchCurrentSpecificationAndBoardState(string checks, bool failed)
+    {
+        var card = Card();
+        var request = new WorkRequest { Title = "Work", Idea = new Idea { Title = "Work" } };
+        var brief = new BriefRevision { Request = request, Outcome = "OK", Acceptance = "OK", Author = "User" };
+        var work = new PlannedTask { Request = request, Task = card, SpecificationHash = "hash", SpecificationJson = "{}",
+            Plan = new PlanVersion { Request = request, Brief = brief, DraftJson = "{}" } };
+        db.TaskEvidence.Add(new() { WorkItem = work, SpecificationVersion = work.SpecificationVersion,
+            SpecificationHash = work.SpecificationHash, TaskStateHash = await WorkspaceService.TaskStateHashAsync(db, card.Id),
+            Summary = "CI", Checks = checks, CodeReference = "abc", Author = "agent", CreatedAt = Now });
+        if (!failed)
+        {
+            Assert.Empty((await Read()).Items);
+            return;
+        }
+        Assert.Equal("stuck", Assert.Single((await Read()).Items).ReasonKind);
+        work.SpecificationVersion++;
+        var revised = await Read();
+        Assert.Empty(revised.Items);
+        Assert.Equal(0, revised.CountsByKind["stuck"]);
+        work.SpecificationVersion--;
+        work.SpecificationHash = "changed";
+        Assert.Empty((await Read()).Items);
+        work.SpecificationHash = "hash";
+        card.Name = "Changed scope";
+        Assert.Empty((await Read()).Items);
+    }
+
+    [Fact]
+    public async Task StaleCardResurfacesWhenConfiguredClaimTtlExpires()
+    {
+        var card = Card(WorkStatus.InProgress, 48);
+        card.ClaimedBy = "Joel";
+        card.ClaimedAt = Now.AddHours(-2);
+        db.SaveChanges();
+        var service = new NeedsYouService(factory, new Clock(), new ConfigurationManager(),
+            claimTtl: new ClaimTtlSetting(TimeSpan.FromHours(2)));
+        Assert.Empty((await service.GetAsync()).Items);
+        card.ClaimedAt = Now.AddHours(-3);
+        Assert.Empty((await Read()).Items);
+        Assert.Equal("stale", Assert.Single((await service.GetAsync()).Items).ReasonKind);
+        card.ClaimedAt = null;
+        Assert.Equal("stale", Assert.Single((await Read()).Items).ReasonKind);
+    }
+
+    [Fact]
+    public async Task TimedWorkerLeaseTakesPrecedenceOverClaimTtl()
+    {
+        var card = Card(WorkStatus.InProgress, 48);
+        card.ClaimedBy = "worker";
+        card.ClaimedAt = Now.AddDays(-7);
+        card.LeaseExpiresAt = Now.AddMinutes(5);
+        Assert.Empty((await Read()).Items);
+        card.ClaimedAt = Now;
+        card.LeaseExpiresAt = Now;
+        Assert.Equal("stuck", Assert.Single((await Read()).Items).ReasonKind);
+    }
+
+    private sealed class FakeGitHub : IGitHubReadClient
+    {
+        public int Calls { get; private set; }
+        public Task<string?> ResolveCredentialAsync(CancellationToken ct) => Task.FromResult<string?>(null);
+        public Task<string> GetAsync(string url, string? credential, CancellationToken ct)
+        {
+            Calls++;
+            if (url.EndsWith("/pulls/13", StringComparison.Ordinal))
+                return Task.FromResult("""{"number":13,"title":"New","html_url":"https://github.com/example/repo/pull/13","state":"closed"}""");
+            return Task.FromResult(url.Contains("check-runs", StringComparison.Ordinal)
+                ? """{"check_runs":[{"name":"build","status":"completed","conclusion":"failure"}]}"""
+                : """{"number":12,"title":"PR","html_url":"https://github.com/example/repo/pull/12","draft":false,"head":{"ref":"work","sha":"abc123"}}""");
+        }
+    }
+
+    [Fact]
+    public async Task DependencyClearsWhenDoneAndStalenessHonorsThresholdAndClaim()
+    {
+        var prerequisite = Card();
+        var card = Card(WorkStatus.InProgress, 8);
+        card.Dependencies.Add(new() { Project = feature.Project, DependsOnTaskItem = prerequisite });
+        Assert.Equal("blocked", Assert.Single((await Read()).Items).ReasonKind);
+        prerequisite.Status = WorkStatus.Done;
+        Assert.Empty((await Read()).Items);
+        Assert.Equal("stale", Assert.Single((await Read(8)).Items).ReasonKind);
+        card.ClaimedBy = "Joel";
+        card.ClaimedAt = Now;
+        Assert.Empty((await Read(8)).Items);
+    }
+
+    [Theory]
+    [InlineData("expired")]
+    [InlineData("error")]
+    [InlineData("failed")]
+    public async Task LatestLeaseFailureClearsOnReclaimOrNormalRelease(string reason)
+    {
+        var card = Card();
+        var history = new FleetTaskLeaseHistory { TaskId = card.Id, MachineId = "pc", LaneId = "lane", EndReason = reason,
+            EndedAt = Now.AddHours(-1), ExpiresAt = Now.AddHours(-2) };
+        db.FleetTaskLeaseHistories.Add(history);
+        Assert.Equal("stuck", Assert.Single((await Read()).Items).ReasonKind);
+        var lease = new FleetTaskLease { TaskId = card.Id, MachineId = "pc", LaneId = "lane", ExpiresAt = Now.AddMinutes(5) };
+        db.FleetTaskLeases.Add(lease);
+        Assert.Empty((await Read()).Items);
+        lease.ExpiresAt = Now.AddMinutes(-1);
+        Assert.Equal(lease.ExpiresAt, Assert.Single((await Read()).Items).Since);
+        db.FleetTaskLeases.Remove(lease);
+        db.FleetTaskLeaseHistories.Add(new() { TaskId = card.Id, MachineId = "pc", LaneId = "lane", EndReason = "released", EndedAt = Now });
+        Assert.Empty((await Read()).Items);
+    }
+
+    [Fact]
+    public async Task ExcludesCompletedAndArchivedWork()
+    {
+        Card(WorkStatus.Done).WorkerBlocked = true;
+        var archived = Card();
+        archived.WorkerBlocked = true;
+        var request = new WorkRequest { Title = "Old", Idea = new Idea { Title = "Old" }, Archived = true };
+        var brief = new BriefRevision { Request = request, Outcome = "OK", Acceptance = "OK", Author = "User" };
+        db.PlannedTasks.Add(new() { Request = request, Task = archived, SpecificationHash = "hash", SpecificationJson = "{}",
+            Plan = new PlanVersion { Request = request, Brief = brief, DraftJson = "{}" } });
+        Assert.Empty((await Read()).Items);
+    }
+
+    [Fact]
+    public async Task EndpointReturnsCountsAndDeepLink()
+    {
+        var card = Card();
+        card.WorkerBlocked = true;
+        db.SaveChanges();
+        var builder = WebApplication.CreateBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Services.AddSingleton<IDbContextFactory<AppDbContext>>(factory);
+        builder.Services.AddSingleton<TimeProvider>(new Clock());
+        builder.Services.AddScoped<NeedsYouService>();
+        await using var app = builder.Build();
+        app.MapNeedsYou();
+        await app.StartAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        var inbox = await client.GetFromJsonAsync<NeedsYouInbox>("/api/needs-you");
+        Assert.NotNull(inbox);
+        Assert.Equal(1, inbox.CountsByKind["blocked"]);
+        Assert.Equal(0, inbox.CountsByKind["review"]);
+        Assert.Equal($"/project/{feature.ProjectId}?task={card.Id}", Assert.Single(inbox.Items).ActionUrl);
+    }
+
+    [Fact]
+    public void PageAndNavigationExposeTheInboxAccessibly()
+    {
+        var page = RepositorySource.Read("src/KanbanFlow/Components/Pages/NeedsYou.razor");
+        var css = RepositorySource.Read("src/KanbanFlow/Components/Pages/NeedsYou.razor.css");
+        var nav = RepositorySource.Read("src/KanbanFlow/Components/Layout/NavMenu.razor");
+        Assert.Contains("Nothing needs you. The fleet is on it.", page);
+        Assert.Contains("href=\"@item.ActionUrl\"", page);
+        Assert.Contains(".action:focus-visible", css);
+        Assert.Contains("href=\"/needs-you\"", nav);
+        Assert.Contains("@if (count > 0)", nav);
+        Assert.Contains("bg-warning", nav);
+    }
+}

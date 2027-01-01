@@ -106,7 +106,7 @@ public sealed class GitHubHttpReadClient(IHttpClientFactory httpClientFactory) :
             request.Headers.TryAddWithoutValidation("If-None-Match", etag);
 
         using var response = await client.SendAsync(request, ct).ConfigureAwait(false);
-        var responseEtag = response.Headers.ETag?.Tag;
+        var responseEtag = response.Headers.ETag?.ToString();
         if (response.StatusCode == HttpStatusCode.NotModified)
             return new("", responseEtag ?? etag, true);
         var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
@@ -196,7 +196,7 @@ public sealed class GitHubReadException(string message, int statusCode, TimeSpan
     public bool RateLimited { get; } = rateLimited;
 }
 
-public sealed class GitHubReadCache(
+public sealed partial class GitHubReadCache(
     IGitHubReadClient client,
     FleetWorkerOptions options,
     TimeProvider clock,

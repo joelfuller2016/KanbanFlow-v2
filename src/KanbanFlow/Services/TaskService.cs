@@ -325,7 +325,7 @@ public sealed partial class TaskService(
             message: $"Task '{task.Name}' marked Done with {unmet.Count} unmet acceptance criteria: {reason}");
     }
 
-    private static void AddActivityEvent(
+    internal static void AddActivityEvent(
         AppDbContext db, int projectId, string entityType, int entityId,
         string? actor, string eventType, object? before, object? after, string? message)
     {
@@ -343,23 +343,35 @@ public sealed partial class TaskService(
     }
 
     /// <summary>Moves a task to <paramref name="newStatus"/>, enforcing Definition-of-Ready and Definition-of-Done gates, and records an audit event.</summary>
-    public async Task<TaskItem> ChangeStatusAsync(int taskId, WorkStatus newStatus, string? actor, CancellationToken ct = default, string? overrideReason = null)
+    public async Task<TaskItem> ChangeStatusAsync(int taskId, WorkStatus newStatus, string? actor, CancellationToken ct = default, string? overrideReason = null,
+        string? machineId = null, string? laneId = null)
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct);
-        await using var tx = newStatus is WorkStatus.Done or WorkStatus.InProgress
-            ? await db.Database.BeginTransactionAsync(ct)
-            : null;
-        var task = await ChangeStatusInContextAsync(db, taskId, newStatus, actor, ct, overrideReason);
-        if (tx is not null) await tx.CommitAsync(ct);
+        // BEGIN IMMEDIATE keeps a reassignment from racing the holder check and the status write.
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        if (string.IsNullOrWhiteSpace(actor) && machineId != null && laneId != null)
+            actor = $"{machineId}/{laneId}";
+        var task = await ChangeStatusInContextAsync(db, taskId, newStatus, actor, ct, overrideReason,
+            machineId, laneId, verifyLeaseAt: _clock());
+        await tx.CommitAsync(ct);
         return task;
     }
 
     public Task<TaskItem> ChangeStatusAsync(int taskId, WorkStatus newStatus, string? actor, string? reason, CancellationToken ct = default)
         => ChangeStatusAsync(taskId, newStatus, actor, ct, reason);
 
-    internal static async Task<TaskItem> ChangeStatusInContextAsync(AppDbContext db, int taskId, WorkStatus newStatus, string? actor, CancellationToken ct, string? overrideReason = null)
-    {
+    internal static Task<TaskItem> ChangeStatusInContextAsync(AppDbContext db, int taskId, WorkStatus newStatus, string? actor, CancellationToken ct,
+        string? overrideReason = null, string? machineId = null, string? laneId = null, DateTime? verifyLeaseAt = null) =>
+        ChangeStatusCoreAsync(db, taskId, newStatus, actor, ct, overrideReason, machineId, laneId, verifyLeaseAt);
 
+    // WorkerLeaseService validates the exact claim and timestamp under this same writer lock.
+    internal static Task<TaskItem> StartClaimedWorkerAsync(AppDbContext db, TaskItem task, CancellationToken ct) =>
+        ChangeStatusCoreAsync(db, task.Id, WorkStatus.InProgress, task.ClaimedBy, ct, claimedWorkerStart: true);
+
+    private static async Task<TaskItem> ChangeStatusCoreAsync(AppDbContext db, int taskId, WorkStatus newStatus,
+        string? actor, CancellationToken ct, string? overrideReason = null, string? machineId = null, string? laneId = null,
+        DateTime? verifyLeaseAt = null, bool claimedWorkerStart = false)
+    {
         // Serialize the Definition-of-Done and Definition-of-Ready read-modify-write. The gate reads
         // AcceptanceCriteria/Project/Task hierarchy and the status write happens at SaveChanges; without
         // a lock spanning both, a concurrent edit can commit in between. Microsoft.Data.Sqlite issues
@@ -379,6 +391,9 @@ public sealed partial class TaskService(
         // Definition-of-Done / Definition-of-Ready gates so same-status stays a no-op.
         if (oldStatus == newStatus)
             return task;
+
+        if (!claimedWorkerStart)
+            await FleetStatusLease.EnsureHolderAsync(db, task, actor, verifyLeaseAt ?? DateTime.UtcNow, ct, machineId, laneId);
 
         // Definition-of-Done and Definition-of-Ready gates.
         var overriddenCriteria = await GateDoneTransitionAsync(db, taskId, oldStatus, newStatus, overrideReason, ct);
@@ -421,6 +436,8 @@ public sealed partial class TaskService(
 
         if (newStatus == WorkStatus.Done && oldStatus != WorkStatus.Done)
             await FleetHandoffPipelineGates.EmitCleanupIfDoneAsync(db, taskId, ct);
+        else if (oldStatus == WorkStatus.Done && newStatus != WorkStatus.Done)
+            await FleetHandoffPipelineGates.ReopenAsync(db, taskId, newStatus, actor, ct);
         await db.SaveChangesWithAuditAsync(actor, ct);
         return task;
     }
@@ -505,6 +522,7 @@ public sealed partial class TaskService(
         var wasStartOverridden = false;
         if (statusChanged)
         {
+            await FleetStatusLease.EnsureHolderAsync(db, task, actor, _clock(), ct);
             await GateDoneTransitionAsync(db, taskId, oldStatus, newStatus, overrideReason: null, ct);
             (startReadiness, wasStartOverridden) = await GateStartTransitionAsync(
                 db, task, projectId, oldStatus, newStatus, overrideReason, ct);
@@ -551,6 +569,8 @@ public sealed partial class TaskService(
 
         if (statusChanged && newStatus == WorkStatus.Done && oldStatus != WorkStatus.Done)
             await FleetHandoffPipelineGates.EmitCleanupIfDoneAsync(db, taskId, ct);
+        else if (oldStatus == WorkStatus.Done && newStatus != WorkStatus.Done)
+            await FleetHandoffPipelineGates.ReopenAsync(db, taskId, newStatus, actor, ct);
         await db.SaveChangesWithAuditAsync(actor, ct);
         await tx.CommitAsync(ct);
         return task;
@@ -566,7 +586,7 @@ public sealed partial class TaskService(
         // persists against criteria the gate never saw. BEGIN IMMEDIATE takes the write
         // lock here, before the reads — same pattern as MoveOnBoardAsync.
         //
-        // UNCONDITIONAL here, unlike ChangeStatusAsync/UpdateAsync: this method derives its
+        // Unconditional here: this method derives its
         // target status from the CURRENT status, so that read must already be inside the span.
         await using var tx = await db.Database.BeginTransactionAsync(ct);
 
@@ -582,6 +602,7 @@ public sealed partial class TaskService(
         var oldStatus = task.Status;
         var newStatus = oldStatus == WorkStatus.Done ? WorkStatus.Todo : WorkStatus.Done;
         var markSubtasksCompleted = newStatus == WorkStatus.Done;
+        await FleetStatusLease.EnsureHolderAsync(db, task, actor, _clock(), ct);
 
         // Definition-of-Done gate. The toggle carries no reason, so it refuses rather than
         // overriding; un-toggling (Done → Todo) is unaffected because the gate is Done-only.
@@ -617,6 +638,8 @@ public sealed partial class TaskService(
 
         if (newStatus == WorkStatus.Done && oldStatus != WorkStatus.Done)
             await FleetHandoffPipelineGates.EmitCleanupIfDoneAsync(db, taskId, ct);
+        else if (oldStatus == WorkStatus.Done && newStatus != WorkStatus.Done)
+            await FleetHandoffPipelineGates.ReopenAsync(db, taskId, newStatus, actor, ct);
         await db.SaveChangesWithAuditAsync(actor, ct);
         await tx.CommitAsync(ct);
         return task;
@@ -1292,7 +1315,7 @@ public sealed partial class TaskService(
         // Serialize read-modify-write for Definition-of-Done, Definition-of-Ready, and
         // approval-invalidating readiness edits (Plan/Impact/StoryPoints) so a concurrent
         // ApprovePlanAsync or criterion edit cannot race between read and SaveChanges.
-        var needsWriteLock = dto.Status is WorkStatus.Done or WorkStatus.InProgress
+        var needsWriteLock = dto.Status.HasValue
             || dto.Plan is not null || dto.ClearPlan
             || dto.Impact is not null || dto.ClearImpact
             || dto.StoryPoints.HasValue || dto.ClearStoryPoints;
@@ -1300,7 +1323,7 @@ public sealed partial class TaskService(
             ? await db.Database.BeginTransactionAsync(ct)
             : null;
 
-        var result = await UpdateInContextAsync(db, taskId, dto, actor, ct);
+        var result = await UpdateInContextAsync(db, taskId, dto, actor, ct, _clock());
         if (tx is not null) await tx.CommitAsync(ct);
         return result;
     }
@@ -1564,7 +1587,8 @@ public sealed partial class TaskService(
         await tx.CommitAsync(ct);
     }
 
-    internal static async Task<TaskItem> UpdateInContextAsync(AppDbContext db, int taskId, TaskUpdate dto, string? actor, CancellationToken ct)
+    internal static async Task<TaskItem> UpdateInContextAsync(AppDbContext db, int taskId, TaskUpdate dto, string? actor, CancellationToken ct,
+        DateTime? verifyLeaseAt = null)
     {
 
         var task = await db.Tasks
@@ -1660,6 +1684,8 @@ public sealed partial class TaskService(
             nextPreferredCli = FleetRouting.OptionalCli(dto.PreferredCli);
 
         var effectiveStatus = dto.Status ?? task.Status;
+        if (effectiveStatus != task.Status)
+            await FleetStatusLease.EnsureHolderAsync(db, task, actor, verifyLeaseAt ?? DateTime.UtcNow, ct, dto.MachineId, dto.LaneId);
         if (dto.CompletedAt.HasValue && effectiveStatus != WorkStatus.Done)
             throw new ValidationException("CompletedAt can only be set when task status is Done.");
 
@@ -1991,6 +2017,8 @@ public sealed partial class TaskService(
 
         if (statusChanged && newStatus == WorkStatus.Done && oldStatus != WorkStatus.Done)
             await FleetHandoffPipelineGates.EmitCleanupIfDoneAsync(db, taskId, ct);
+        else if (oldStatus == WorkStatus.Done && newStatus != WorkStatus.Done)
+            await FleetHandoffPipelineGates.ReopenAsync(db, taskId, newStatus, actor, ct);
         await db.SaveChangesWithAuditAsync(actor, ct);
         return task;
     }
@@ -2836,6 +2864,7 @@ public sealed partial class TaskService(
         var wasStartOverridden = false;
         if (statusChanged)
         {
+            await FleetStatusLease.EnsureHolderAsync(db, task, trimmedActor, now, ct);
             (startReadiness, wasStartOverridden) = await GateStartTransitionAsync(
                 db, task, task.Feature.ProjectId, oldStatus, WorkStatus.InProgress, overrideReason, ct);
         }

@@ -58,7 +58,9 @@ builder.Services.AddScoped<FleetWorkQueueStore>();
 builder.Services.AddScoped<FleetCardStatusService>();
 builder.Services.AddScoped<FleetWorkQueueService>();
 builder.Services.AddScoped<FleetPhaseEventStore>();
+builder.Services.AddScoped<NeedsYouService>();
 builder.Services.AddScoped<FleetCardEventStore>();
+builder.Services.AddScoped<FleetDeploymentStore>();
 builder.Services.AddScoped<FleetHandoffPipelineService>();
 builder.Services.AddScoped<FleetWorkPreviewStore>();
 builder.Services.AddScoped<FleetCardActivityStore>();
@@ -112,6 +114,7 @@ builder.Services.AddSingleton<FleetLiveComposer>();
 builder.Services.AddSingleton<IGitHubReadClient, GitHubHttpReadClient>();
 builder.Services.AddSingleton<IGitHubRepoAllowlist, GitHubRepoAllowlist>();
 builder.Services.AddSingleton<GitHubReadCache>();
+builder.Services.AddHostedService<FleetGitHubSyncService>();
 builder.Services.AddScoped<WorkerLeaseService>();
 builder.Services.AddHostedService<AzureVmDiscoveryHostedService>();
 builder.Services.AddHostedService<WorkerLeaseSweeperHostedService>();
@@ -368,6 +371,7 @@ app.MapGet("/openapi.json", (HttpContext ctx) =>
 
 app.MapApiEndpoints();
 app.MapFleetPhaseEndpoints();
+app.MapNeedsYou();
 app.MapFleetWorkerEndpoints(mapWorkerLeaseAcquireAndHeartbeat: false);
 app.MapFileViewerEndpoints();
 app.MapOrganizationEndpoints();

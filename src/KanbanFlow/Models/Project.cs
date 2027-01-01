@@ -77,6 +77,8 @@ public class Project
     /// When true (the default), Fleet bots may claim only cards the owner queued or explicitly assigned.
     /// </summary>
     public bool FleetQueueOnly { get; set; } = true;
+    /// <summary>Projects without a deployment can complete after review, QA and a confirmed merge.</summary>
+    public bool FleetMergedIsEnough { get; set; }
     /// <summary>
     /// Review-backlog cap. When the project's pipeline review/QA queue count is at or
     /// above this value, <c>POST /api/fleet/next</c> withholds build-stage queue items.

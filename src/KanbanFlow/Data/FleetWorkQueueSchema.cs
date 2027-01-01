@@ -70,6 +70,7 @@ public static class FleetWorkQueueSchema
             AddColumn(connection, "FleetWorkQueueItems", "Role", "TEXT NOT NULL DEFAULT 'dev'");
             AddColumn(connection, "FleetWorkQueueItems", "HandoffId", "INTEGER NULL");
             AddColumn(connection, "Projects", "FleetQueueOnly", "INTEGER NOT NULL DEFAULT 1");
+            AddColumn(connection, "Projects", "FleetMergedIsEnough", "INTEGER NOT NULL DEFAULT 0");
             AddColumn(connection, "Projects", "FleetMaxInReview", "INTEGER NOT NULL DEFAULT 20");
             AddColumn(connection, "Projects", "FleetDefaultBranch", "TEXT NULL");
             AddColumn(connection, "Tasks", "RepositoryOverride", "TEXT NULL");

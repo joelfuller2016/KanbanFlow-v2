@@ -4011,7 +4011,9 @@ public static class ApiEndpoints
                     RequiredCapabilities: dto.RequiredCapabilities,
                     ClearRequiredCapabilities: dto.ClearRequiredCapabilities,
                     PreferredCli: dto.PreferredCli,
-                    ClearPreferredCli: dto.ClearPreferredCli);
+                    ClearPreferredCli: dto.ClearPreferredCli,
+                    MachineId: dto.MachineId,
+                    LaneId: dto.LaneId);
                 var task = await taskSvc.UpdateAsync(id, update, dto.Actor, ct);
 
                 return Results.Ok(new
@@ -4046,6 +4048,14 @@ public static class ApiEndpoints
                     task.UpdatedAt,
                     task.CompletedAt
                 });
+            }
+            catch (Services.FleetLeaseConflictException ex)
+            {
+                return Results.Conflict(new { message = ex.Message, holder = ex.Holder });
+            }
+            catch (Services.FleetLeaseRequiredException ex)
+            {
+                return Results.Conflict(new { message = ex.Message });
             }
             catch (Services.TaskNotFoundException)
             {
@@ -4213,6 +4223,14 @@ public static class ApiEndpoints
                     id, dto.Assignee, dto.Actor, dto.Claim, dto.StartWork, dto.OverrideReason, ct);
                 return Results.Ok(MapTaskAssignmentState(updated, claimTtl));
             }
+            catch (Services.FleetLeaseConflictException ex)
+            {
+                return Results.Conflict(new { message = ex.Message, holder = ex.Holder });
+            }
+            catch (Services.FleetLeaseRequiredException ex)
+            {
+                return Results.Conflict(new { message = ex.Message });
+            }
             catch (Services.TaskNotFoundException)
             {
                 return Results.NotFound(new { message = $"Task {id} not found." });
@@ -4327,7 +4345,8 @@ public static class ApiEndpoints
 
             try
             {
-                var task = await taskSvc.ChangeStatusAsync(id, newStatus, dto.Actor, ct, dto.OverrideReason);
+                var task = await taskSvc.ChangeStatusAsync(id, newStatus, dto.Actor, ct, dto.OverrideReason,
+                    dto.MachineId, dto.LaneId);
                 return Results.Ok(new
                 {
                     task.Id,
@@ -4337,6 +4356,14 @@ public static class ApiEndpoints
                     task.UpdatedAt,
                     task.CompletedAt
                 });
+            }
+            catch (Services.FleetLeaseConflictException ex)
+            {
+                return Results.Conflict(new { message = ex.Message, holder = ex.Holder });
+            }
+            catch (Services.FleetLeaseRequiredException ex)
+            {
+                return Results.Conflict(new { message = ex.Message });
             }
             catch (Services.TaskNotFoundException)
             {
@@ -6761,7 +6788,9 @@ public record TaskDto(
     IReadOnlyList<string>? RequiredCapabilities = null,
     bool ClearRequiredCapabilities = false,
     string? PreferredCli = null,
-    bool ClearPreferredCli = false);
+    bool ClearPreferredCli = false,
+    string? MachineId = null,
+    string? LaneId = null);
 
 public sealed record UpdateAttachmentDto(
     bool? IsInline = null,
@@ -6940,7 +6969,8 @@ public sealed record ExternalWriteOperationResponse(
 /// otherwise refuse (422), and records why as an audited <c>Verification</c> comment plus a
 /// <c>TaskDoneOverridden</c> activity event.
 /// </param>
-public record StatusDto(string? Status, string? Actor = null, string? OverrideReason = null);
+public record StatusDto(string? Status, string? Actor = null, string? OverrideReason = null,
+    string? MachineId = null, string? LaneId = null);
 
 public record ClaimDto(string? Actor, bool? AssignToActor = null);
 
