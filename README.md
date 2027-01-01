@@ -853,7 +853,7 @@ Two skills ship in `.claude/skills/`. Pick by scope.
 
 GitHub Actions runs **`build-and-test`** on every pull request and on push to `master`
 ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)): .NET 10 SDK, NuGet cache, restore,
-Release build with `-warnaserror`, then xUnit. A separate **`gitleaks`** job scans for secrets.
+Release build with `-warnaserror`, then xUnit. A separate **`gitleaks`** job scans for secrets, including a full commit-range CLI scan so PRs with more than 30 commits are not truncated.
 Branch protection on `master` should require **`build-and-test`**; repository settings are not
 changed by this documentation. Details: [`CONTRIBUTING.md`](CONTRIBUTING.md).
 

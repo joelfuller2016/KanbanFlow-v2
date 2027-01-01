@@ -24,7 +24,7 @@ and on every push to `master`.
 | Check | What it does |
 |---|---|
 | **`build-and-test`** | `ubuntu-latest`, .NET 10 SDK (`10.0.x`; both projects target `net10.0`, and the repo has no `global.json`), NuGet cache keyed on `**/*.csproj`, `dotnet restore`, Release build with `-warnaserror`, then `dotnet test` with the Linux filter below. Job timeout 30 minutes. |
-| **`gitleaks`** | Secret scan with `gitleaks/gitleaks-action@v3`. This repository is owned by a personal account, so the action needs only the automatic `GITHUB_TOKEN`. No `GITLEAKS_LICENSE` secret is configured. Job timeout 10 minutes. |
+| **`gitleaks`** | Secret scan with `gitleaks/gitleaks-action@v3`, then a gitleaks CLI scan of the full event range (`base.sha..head.sha` on PRs). The action lists PR commits without pagination, so the CLI step is the completeness gate for PRs with more than 30 commits. This repository is owned by a personal account, so the action needs only the automatic `GITHUB_TOKEN`. No `GITLEAKS_LICENSE` secret is configured. Job timeout 10 minutes. |
 
 Concurrency cancels in-progress runs for the same workflow and pull request (or
 ref). Workflow permissions are `contents: read` (gitleaks also has
