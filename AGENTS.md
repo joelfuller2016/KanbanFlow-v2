@@ -10,6 +10,7 @@ KanbanFlow v2 is an AI-first project board: Blazor UI, REST, and MCP over one SQ
 - `src/KanbanFlow/Services/FleetCardEventStore.cs` — card milestone timeline and bot status updates
 - `tests/KanbanFlow.Tests/` — xUnit
 - `scripts/verify.ps1` — local gate (restore, build, tests, AGENTS.md sections)
+- `.github/workflows/ci.yml` — GitHub Actions `build-and-test` and `gitleaks`
 - `docs/USER-GUIDE.md` — product and runner contract
 - `docs/fleet-api.md` — Fleet update, handoff packet, and lease release contracts
 - `JOURNAL.md` — running work record; newest entry first
@@ -30,6 +31,8 @@ dotnet build KanbanFlow.slnx -warnaserror
 dotnet test KanbanFlow.slnx --no-build
 pwsh -NoProfile -File scripts/verify.ps1
 ```
+
+GitHub Actions job `build-and-test` runs restore, Release `-warnaserror`, and xUnit on PRs and `master`, excluding only the four `LinuxKnownFailure` cases listed in `CONTRIBUTING.md`.
 
 Start the app with `dotnet run --project src/KanbanFlow/KanbanFlow.csproj --urls http://127.0.0.1:5123`. Smoke REST with `scripts/smoke-api.ps1` and MCP with `KANBANFLOW_API_URL=http://127.0.0.1:5123 node scripts/smoke-mcp.mjs 1`.
 

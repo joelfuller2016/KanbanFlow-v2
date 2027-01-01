@@ -1,0 +1,82 @@
+# GitHub Actions CI for KanbanFlow-v2.
+# Required merge check: job name `build-and-test` (do not rename without updating branch protection).
+# The four Linux filesystem cases tagged Category=LinuxKnownFailure stay excluded until they are
+# repaired; see CONTRIBUTING.md. No repository secrets are referenced.
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1"
+
+jobs:
+  build-and-test:
+    name: build-and-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          # No global.json in this repo; both projects target net10.0.
+          dotnet-version: "10.0.x"
+
+      - name: Cache NuGet packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj') }}
+          restore-keys: |
+            nuget-${{ runner.os }}-
+
+      - name: Restore
+        run: dotnet restore KanbanFlow.slnx
+
+      - name: Build (Release)
+        # Local verify.ps1 uses -warnaserror; Release -warnaserror succeeded on this tree
+        # (0 warnings, 0 errors), so CI keeps the same warnings-as-errors gate.
+        run: dotnet build KanbanFlow.slnx --no-restore -c Release -warnaserror
+
+      - name: Test
+        # Exclude ONLY the four pre-existing Linux filesystem failures. See CONTRIBUTING.md.
+        run: >
+          dotnet test KanbanFlow.slnx --no-build -c Release
+          --filter "Category!=LinuxKnownFailure"
+          --logger "trx;LogFileName=test-results.trx"
+          --results-directory TestResults
+
+  gitleaks:
+    name: gitleaks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Scan for secrets
+        # Personal-account repos do not need GITLEAKS_LICENSE. This repository is
+        # owned by a personal account, so the action runs with GITHUB_TOKEN only.
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

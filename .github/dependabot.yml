@@ -1,6 +1,6 @@
 # Dependabot — automated dependency update PRs.
-# Runs on GitHub's infrastructure; does NOT consume GitHub Actions minutes
-# (this repo intentionally has no Actions workflows). CodeRabbit reviews each PR.
+# Version updates run on GitHub's infrastructure. CI is .github/workflows/ci.yml.
+# CodeRabbit reviews each PR.
 # Docs: https://docs.github.com/code-security/dependabot/dependabot-version-updates
 version: 2
 updates:
@@ -21,8 +21,8 @@ updates:
           - "minor"
           - "patch"
     ignore:
-      # This repo has no CI. NuGet major upgrades are opt-in through tracked
-      # issues and a local verify.ps1 run. Security updates remain eligible.
+      # NuGet major upgrades are opt-in through tracked issues and a local
+      # verify.ps1 run. Security updates remain eligible.
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
 

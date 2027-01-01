@@ -16,7 +16,7 @@
 | **Stack** | .NET 10 · Blazor Server · SQLite (EF Core 10) · Minimal APIs · Node 18+ for the MCP wrapper |
 | **Surfaces** | 8 UI routes (64 `.razor` components) · 147 REST operations · 74 native MCP tools · 90 Node-wrapper MCP tools (measured live in a disposable Release app, December 18, 2026) |
 | **Sync** | GitHub / Azure DevOps inbound pull projection (`ProjectSyncService`), plus one explicit additive board → GitHub issue-create path. Preview is the default; live create requires `--allow-write --task <id>` and a durable journal. See [Who owns what](#who-owns-what) |
-| **Tests** | December 18, 2026 (`feat/kf-34-impact-plan-readiness`): 2,503 xUnit · 412 script unit tests (20 of 21 files; `trial-report.test.mjs` excluded on Windows) · Release `-warnaserror`; historical Oct 31 / Nov 1 browser & combined receipts retain their dates — [all local, no CI](#deliberate-non-features) |
+| **Tests** | GitHub Actions job **`build-and-test`** restores, builds Release with `-warnaserror`, and runs xUnit on every PR and on push to `master`. Four Linux filesystem cases are excluded by trait; see [Tests](#tests) and [`CONTRIBUTING.md`](CONTRIBUTING.md). Local gate remains [`scripts/verify.ps1`](scripts/verify.ps1). |
 | **Runs at** | Live on Heystack (`https://kanbanflow.heystack.studio`, TDesk host); local loopback (`http://127.0.0.1:5123`) is reserved for isolated development and testing. The MCP wrapper reaches the live board with a Cloudflare Access service token ([setup](docs/ARCHITECTURE.md#a-board-behind-cloudflare-access)) |
 | **Log book** | [`docs/BACKLOG.md`](docs/BACKLOG.md) — the authoritative record of what happened |
 | **User guide** | [`docs/USER-GUIDE.md`](docs/USER-GUIDE.md) — complete guide to how the app works in detail |
@@ -43,6 +43,7 @@ On December 18, 2026 (`feat/kf-34-impact-plan-readiness`), the isolated Release 
 - [Install & run](#install--run)
 - [Tests](#tests)
 - [Docs](#docs)
+- [License & contributing](#license--contributing)
 
 ---
 
@@ -798,7 +799,7 @@ filed and rejected; please read the linked issue before filing another.
 
 | Not here | Why |
 |---|---|
-| **No CI / no GitHub Actions** | Single-trust-boundary, local-first tool. The gate is [`scripts/verify.ps1`](scripts/verify.ps1), run before every push, plus externally-scheduled [`scripts/pr-ci.ps1`](scripts/pr-ci.ps1) and [`scripts/master-health.ps1`](scripts/master-health.ps1) — same build + tests, no workflow file. See [`docs/ci-without-actions.md`](docs/ci-without-actions.md). |
+| **Local gate still required** | [`scripts/verify.ps1`](scripts/verify.ps1) remains the pre-push gate. GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) now runs the same restore / Release build / xUnit suite on PRs and `master`. Externally-scheduled [`scripts/pr-ci.ps1`](scripts/pr-ci.ps1) and [`scripts/master-health.ps1`](scripts/master-health.ps1) stay available. See [`CONTRIBUTING.md`](CONTRIBUTING.md). |
 | **No authentication or authorisation** | One machine, one owner, one agent. There is no second principal to authorise against. |
 | **No Docker** | One SQLite file and `dotnet run`. A container adds a layer and removes nothing. |
 | **No HTTPS, CORS lock, loopback pin, or rate limiting** | **Open access by design** — trust the network. [#169](https://github.com/joelfuller2016/KanbanFlow-v2/issues/169) removed the last host lock; [#84](https://github.com/joelfuller2016/KanbanFlow-v2/issues/84) and [#161](https://github.com/joelfuller2016/KanbanFlow-v2/issues/161) are the rejected hardening proposals. |
@@ -850,10 +851,25 @@ Two skills ship in `.claude/skills/`. Pick by scope.
 
 ## Tests
 
-All local. There is no CI — [on purpose](#deliberate-non-features).
+GitHub Actions runs **`build-and-test`** on every pull request and on push to `master`
+([`.github/workflows/ci.yml`](.github/workflows/ci.yml)): .NET 10 SDK, NuGet cache, restore,
+Release build with `-warnaserror`, then xUnit. A separate **`gitleaks`** job scans for secrets.
+Branch protection on `master` should require **`build-and-test`**; repository settings are not
+changed by this documentation. Details: [`CONTRIBUTING.md`](CONTRIBUTING.md).
+
+CI excludes only these four Linux filesystem failures, tagged `[Trait("Category","LinuxKnownFailure")]`:
+
+- `DbPathResolverTests.Probe_CaseSensitiveComparer_KeepsCandidatesDifferingOnlyByCase` — uppercasing `/tmp` yields `/TMP`, which is not writable
+- `DbPathResolverTests.Probe_CaseInsensitiveComparer_CollapsesCandidatesDifferingOnlyByCase` — same `/TMP` fixture
+- `DbPathResolverTests.Resolution_CarriesTheCopySignature_WhenTheBoardWasRestoredFromASeed` — Linux reports no creation time independent of last-write
+- `AdminHealthEndpointTests.Health_ReportsDegraded_WhenTheBoardWasLastWrittenBeforeItWasCreated` — same creation-time host limit
 
 ```powershell
-./scripts/verify.ps1                    # the gate: restore + build (warnings=errors) + test + format
+./scripts/verify.ps1                    # the local gate: restore + build (warnings=errors) + test + format
+```
+
+```bash
+dotnet test KanbanFlow.slnx -c Release --filter "Category!=LinuxKnownFailure"
 ```
 
 ```bash
@@ -927,7 +943,8 @@ them.
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Entity model (`ReadinessPolicy`, `Impact`, `Plan`, `PlanReference`), Heystack-first runtime topology, write path & DoR/DoD audit boundary, REST/MCP surface counts (147 REST / 74 native / 90 wrapper), capability matrix, known gaps |
 | [`docs/GITHUB-SYNC.md`](docs/GITHUB-SYNC.md) | Full sync semantics, drift cases, comment mirroring |
 | [`.claude/skills/kanban-portfolio/reference/mapping.md`](.claude/skills/kanban-portfolio/reference/mapping.md) | GitHub → board mapping in full, with the reasoning |
-| [`docs/ci-without-actions.md`](docs/ci-without-actions.md) | How the quality gate runs with no workflow file |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) | Local gate, GitHub Actions checks, Linux test exclusions, and the `build-and-test` branch-protection note |
+| [`docs/ci-without-actions.md`](docs/ci-without-actions.md) | Local and externally scheduled gate scripts (`verify.ps1`, `pr-ci.ps1`, `master-health.ps1`) |
 | [`docs/issue-quality-checklist.md`](docs/issue-quality-checklist.md) | What a well-formed issue contains |
 | [`docs/test-cases/`](docs/test-cases/) | Feature-level test contracts, traceability, and commit-pinned execution records |
 | [`docs/native-mcp-notes.md`](docs/native-mcp-notes.md) | Native in-process MCP implementation notes |
@@ -946,6 +963,7 @@ Licensed under the [MIT License](LICENSE).
 Single-developer project. Issues use the templates under
 [`.github/ISSUE_TEMPLATE/`](.github/ISSUE_TEMPLATE), PRs follow
 [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md), and
+[`CONTRIBUTING.md`](CONTRIBUTING.md) describes the local gate and the GitHub Actions checks.
 `./scripts/verify.ps1` must pass before pushing. If you fork it, the data model is small enough
 to skim in an afternoon — start with `src/KanbanFlow/Models/`, then `Data/AppDbContext.cs`,
 then `ApiEndpoints.cs`.
