@@ -1,5 +1,6 @@
 using KanbanFlow.Models;
 using KanbanFlow.Services;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace KanbanFlow.Tests;
 
@@ -163,7 +164,9 @@ public sealed class FleetCardJourneyTests
         Assert.Equal(9, journey.Segments.Count);
         Assert.Equal(name, journey.Segments[number - 1].Name);
         Assert.Equal(state, journey.Segments[number - 1].State);
-        Assert.Equal($"Stage {number} of 9: {name} - {state.Replace('-', ' ')}", journey.Label);
+        Assert.StartsWith($"Stage {number} of 9. ", journey.Label);
+        foreach (var segment in journey.Segments)
+            Assert.Contains($"{segment.Name} - {segment.State.Replace('-', ' ')}", journey.Label);
         Assert.All(journey.Segments.Take(number - 1), s => Assert.Equal("done", s.State));
         Assert.All(journey.Segments.Skip(number), s => Assert.Equal("todo", s.State));
     }
@@ -175,7 +178,7 @@ public sealed class FleetCardJourneyTests
     [InlineData(WorkStatus.Done, "done", "done")]
     public void BoardOnlyCards_HaveNoRail(WorkStatus status, string? kind, string chip)
     {
-        var journey = FleetCardJourney.Map(new(status, kind, Claimed: true, HasPr: true, Blocked: true));
+        var journey = FleetCardJourney.Map(new(status, kind, HasPr: true, Blocked: true));
         Assert.False(journey.Visible);
         Assert.Equal(chip, journey.Status);
     }
@@ -207,14 +210,110 @@ public sealed class FleetCardJourneyTests
         Assert.All(done.Segments.Skip(3).Take(5), s => Assert.Equal("todo", s.State));
     }
 
-    [Fact]
-    public void ClaimAndBoardStatusRefineTheBuildStage()
+    private static async Task<(Project Project, TaskItem Card, FleetWorkQueueItem Item)> QueueCardAsync(
+        SqliteTestFactory factory)
     {
-        var input = new FleetJourneyInput(WorkStatus.Todo, "queued", Claimed: true);
-        Assert.Equal("Fleet claimed", FleetCardJourney.Map(input).Text);
-        Assert.Equal("Fleet building", FleetCardJourney.Map(input with { Status = WorkStatus.InProgress }).Text);
-        Assert.Equal("Fleet review", FleetCardJourney.Map(input with { Status = WorkStatus.Review }).Text);
-        Assert.Equal("Fleet queued", FleetCardJourney.Map(input with { Claimed = false, HasPr = true }).Text);
+        await using var db = factory.CreateDbContext();
+        var project = new Project { Name = "Fleet" };
+        var card = new TaskItem { Name = "Build", Feature = new Feature { Name = "Cards", Project = project } };
+        db.Tasks.Add(card);
+        await db.SaveChangesAsync();
+        var item = new FleetWorkQueueItem
+        {
+            ProjectId = project.Id, TaskId = card.Id, QueuedBy = "owner", Position = 1,
+            Status = FleetWorkQueueStatuses.Queued, QueuedAt = DateTime.UtcNow.AddMinutes(-5)
+        };
+        db.FleetWorkQueueItems.Add(item);
+        await db.SaveChangesAsync();
+        return (project, card, item);
+    }
+
+    [Fact]
+    public async Task BoardClaim_DoesNotDispatchQueuedCard()
+    {
+        using var factory = new SqliteTestFactory();
+        var (project, card, _) = await QueueCardAsync(factory);
+        var claimed = await new TaskService(factory).ClaimAsync(card.Id, "owner");
+        Assert.Equal("owner", claimed.ClaimedBy);
+        var clock = TimeProvider.System;
+        var queue = new FleetWorkQueueStore(factory, clock, new(factory), new(factory, clock, new()), null!);
+        var item = Assert.Single(await queue.ListPipelineAsync(project.Id));
+        var status = FleetCardStatusComposer.Map(claimed, item, null, null);
+        Assert.Equal("Fleet queued", FleetCardJourney.ForCard(claimed.Status, status, null, queued: true).Text);
+        Assert.Equal("Fleet queued", FleetCardJourney.ForCard(WorkStatus.InProgress, status, null, queued: true).Text);
+    }
+
+    [Fact]
+    public async Task ReviewRework_RetainedPacketKeepsPrDoneAndBuildingCurrent()
+    {
+        using var factory = new SqliteTestFactory();
+        var (project, card, item) = await QueueCardAsync(factory);
+        await using var db = factory.CreateDbContext();
+        db.FleetTaskHandoffs.Add(new()
+        {
+            TaskId = card.Id, AgentName = "dev", Summary = "Ready", Packet = true,
+            PrUrl = "https://github.com/example/project/pull/1", CreatedAt = item.QueuedAt.AddMinutes(-1)
+        });
+        db.FleetCardPipelines.Add(new() { TaskId = card.Id, ProjectId = project.Id, Stage = "build" });
+        item.Status = FleetWorkQueueStatuses.Dispatched;
+        db.Update(item);
+        await db.SaveChangesAsync();
+        var snapshot = await FleetJourneyEvidence.ForProjectAsync(project, factory);
+        var journey = FleetCardJourney.ForCard(WorkStatus.InProgress,
+            new(card.Id, "Build", "building", 1, "dev", true), snapshot[card.Id], queued: false);
+        Assert.Equal("Fleet building", journey.Text);
+        Assert.Equal("current", journey.Segments[2].State);
+        Assert.Equal("done", journey.Segments[3].State);
+    }
+
+    [Fact]
+    public async Task ArchivedExpiry_ShowsOnRequeuedCardUntilNextDispatch()
+    {
+        using var factory = new SqliteTestFactory();
+        var (project, card, item) = await QueueCardAsync(factory);
+        await using var db = factory.CreateDbContext();
+        item.Status = FleetWorkQueueStatuses.Dispatched;
+        item.DispatchedAt = item.QueuedAt.AddMinutes(1);
+        db.Update(item);
+        db.FleetTaskLeases.Add(new()
+        {
+            TaskId = card.Id, MachineId = "runner", LaneId = "dev", ExpiresAt = DateTime.UtcNow.AddMinutes(-1)
+        });
+        await db.SaveChangesAsync();
+        var clock = TimeProvider.System;
+        var queue = new FleetWorkQueueStore(factory, clock, new(factory), new(factory, clock, new()), null!);
+        using var services = new ServiceCollection().AddSingleton(queue).BuildServiceProvider();
+        var leases = new FleetLeaseStore(factory, clock, new(factory), services);
+        Assert.Empty(await leases.ListActiveAsync());
+        Assert.Single(db.FleetTaskLeaseHistories);
+        await db.Entry(item).ReloadAsync();
+        Assert.Equal(FleetWorkQueueStatuses.Queued, item.Status);
+        var snapshot = await FleetJourneyEvidence.ForProjectAsync(project, factory);
+        var journey = FleetCardJourney.ForCard(card.Status,
+            new(card.Id, "Queued", "queued", 1, null, false), snapshot[card.Id], queued: true);
+        Assert.Equal("Stuck: lease lost", journey.Text);
+
+        item.Status = FleetWorkQueueStatuses.Dispatched;
+        item.DispatchedAt = DateTime.UtcNow.AddSeconds(1);
+        await db.SaveChangesAsync();
+        var later = DateTime.UtcNow.AddSeconds(20);
+        var refreshed = await FleetJourneyEvidence.ForProjectAsync(project, factory, later);
+        Assert.False(refreshed[card.Id].LeaseLost(later));
+    }
+
+    [Fact]
+    public async Task RunnerUpdate_ReportsPrBeforeHandoff()
+    {
+        using var factory = new SqliteTestFactory();
+        var (project, card, _) = await QueueCardAsync(factory);
+        var events = new FleetCardEventStore(factory, TimeProvider.System, new TaskService(factory));
+        await events.PostUpdateAsync(card.Id, new("dev", null, "builder", "PR ready",
+            PrUrl: "https://github.com/example/project/pull/2"));
+        var snapshot = await FleetJourneyEvidence.ForProjectAsync(project, factory);
+        var journey = FleetCardJourney.ForCard(WorkStatus.InProgress,
+            new(card.Id, "Build", "building", 1, "dev", true), snapshot[card.Id], queued: false);
+        Assert.Equal("PR opened", journey.Text);
+        Assert.Equal("current", journey.Segments[3].State);
     }
 
     [Fact]

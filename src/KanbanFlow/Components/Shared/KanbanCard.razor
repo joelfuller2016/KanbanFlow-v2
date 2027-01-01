@@ -260,7 +260,7 @@
         var linkedPr = Task.ExternalLinks.Any(link => link.State == ExternalLinkState.Active
             && link.Url?.Contains("/pull/", StringComparison.OrdinalIgnoreCase) == true);
         return FleetCardJourney.ForCard(Task.Status, FleetStatus, evidence, IsQueued, QueueBadge != null,
-            !string.IsNullOrWhiteSpace(Task.ClaimedBy) && !IsClaimStale, linkedPr, HasIncompleteBlockers);
+            linkedPr, HasIncompleteBlockers);
     }
 
     private bool IsQueued => FleetStatus is { Kind: "queued" }

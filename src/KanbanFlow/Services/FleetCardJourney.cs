@@ -4,7 +4,7 @@ namespace KanbanFlow.Services;
 
 public sealed record FleetJourneyInput(
     WorkStatus Status, string? Kind = null, bool HasQueueHistory = false,
-    bool Claimed = false, bool HasPr = false, bool Blocked = false, bool LeaseLost = false,
+    bool Rework = false, bool HasPr = false, bool Blocked = false, bool LeaseLost = false,
     string? ReviewVerdict = null, bool? QaPassed = null, bool Merged = false,
     bool DeployApproved = false, bool Deployed = false, bool ReviewQueued = false,
     bool DeployApprovalPending = false);
@@ -23,13 +23,13 @@ public sealed record FleetCardJourney(string Status, string Text, string Label, 
     public bool Visible => Segments.Count > 0;
 
     internal static FleetCardJourney ForCard(WorkStatus status, FleetCardStatusView? fleet,
-        FleetJourneyEvidence? evidence, bool queued, bool hasBadge = false, bool claimed = false,
+        FleetJourneyEvidence? evidence, bool queued, bool hasBadge = false,
         bool linkedPr = false, bool blocked = false) =>
         Map(new(status, fleet?.Kind,
             HasQueueHistory: fleet?.QueuePosition != null || fleet?.LaneId != null || hasBadge
                 || evidence?.HasFleetHistory == true,
-            Claimed: claimed, HasPr: linkedPr || evidence?.HasPr == true, Blocked: blocked,
-            LeaseLost: fleet != null && !queued && evidence?.LeaseLost(DateTime.UtcNow) == true,
+            Rework: evidence?.Rework == true, HasPr: linkedPr || evidence?.HasPr == true, Blocked: blocked,
+            LeaseLost: fleet != null && evidence?.LeaseLost(DateTime.UtcNow) == true,
             ReviewVerdict: evidence?.ReviewVerdict,
             QaPassed: evidence?.QaPassed == false || fleet?.Kind is "qa" or "deploy" or "done" ? evidence?.QaPassed : null,
             DeployApproved: fleet?.Kind is "deploy" or "done" && evidence?.DeployApproved == true,
@@ -44,21 +44,20 @@ public sealed record FleetCardJourney(string Status, string Text, string Label, 
             && !input.Merged && !input.Deployed && !input.LeaseLost)
             return done ? new("done", "Done", "Done", []) : new("idle", "Idle", "Not in Fleet", []);
 
+        var rework = input.Rework || input.QaPassed == false;
         var stage = input switch
         {
             _ when done => Stage.Done,
             { Kind: "deploy" } or { DeployApproved: true } => Stage.Deploy,
             { Merged: true } => Stage.Merged,
             { Kind: "qa" } or { QaPassed: true } => Stage.Qa,
-            // Rework retains the previous PR and InProgress status while the new build queues.
-            { QaPassed: false, Kind: "queued" } => Stage.Queued,
-            { QaPassed: false, Kind: "dispatched" } => Stage.Claimed,
-            { QaPassed: false, Kind: "building" } => Stage.Building,
-            { Kind: "queued", Claimed: false } => Stage.Queued,
+            { Kind: "queued" } => Stage.Queued,
+            { Kind: "dispatched" } when rework => Stage.Claimed,
+            { Kind: "building" } when rework => Stage.Building,
             { Kind: "review" } or { Status: WorkStatus.Review } => Stage.Review,
             { HasPr: true } => Stage.Pr,
-            { Kind: "building" } or { Status: WorkStatus.InProgress } => Stage.Building,
-            { Claimed: true } or { Kind: "dispatched" } => Stage.Claimed,
+            { Kind: "building" } => Stage.Building,
+            { Kind: "dispatched" } => Stage.Claimed,
             _ => Stage.Queued
         };
         var (status, text) = stage switch
@@ -95,8 +94,10 @@ public sealed record FleetCardJourney(string Status, string Text, string Label, 
                 _ => true
             };
             segments[i] = new(Names[i], step == Stage.Qa && input.QaPassed == false ? "stuck"
-                : step == stage ? state : step < stage && known ? "done" : "todo");
+                : step == stage ? state
+                : known && (step < stage || step == Stage.Pr && rework) ? "done" : "todo");
         }
-        return new(status, text, $"Stage {(int)stage + 1} of {segments.Length}: {segments[(int)stage].Title}", segments);
+        var label = $"Stage {(int)stage + 1} of {segments.Length}. " + string.Join(", ", segments.Select(s => s.Title));
+        return new(status, text, label, segments);
     }
 }
