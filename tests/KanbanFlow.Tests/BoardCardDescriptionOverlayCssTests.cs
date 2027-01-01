@@ -61,6 +61,48 @@ public sealed class BoardCardDescriptionOverlayCssTests
     }
 
     [Fact]
+    public void FleetRail_HasNamedSegmentsAndOneStatusChip()
+    {
+        var markup = RepositorySource.Read(CardMarkupPath);
+        var css = StripComments(RepositorySource.Read(StylesheetPath));
+        Assert.Contains("@if (journey.Visible)", markup);
+        Assert.Contains("role=\"img\" aria-label=\"@journey.Label\"", markup);
+        Assert.Contains("title=\"@segment.Title\"", markup);
+        Assert.Single(Regex.Matches(markup, "board-card-fleet-chip"));
+        Assert.DoesNotContain("board-card-queue-badge", markup);
+        Assert.Matches(@"\.board-card-rail span\s*\{[^}]*height:\s*5px", css);
+        foreach (var state in new[] { "done", "current", "your-turn", "stuck" })
+            Assert.Contains($".board-card-rail .{state}", css);
+        foreach (var status in new[] { "fleet", "you", "stuck", "done", "idle" })
+            Assert.Contains($".board-card-fleet-chip.is-{status}", css);
+    }
+
+    [Fact]
+    public void SelectionButton_AccessibleNameStartsWithVisibleLabelInBothStates()
+    {
+        var markup = RepositorySource.Read(CardMarkupPath);
+        Assert.Contains("var selectionLabel = IsSelected ? \"Selected\" : \"Select\";", markup);
+        Assert.Contains("aria-label=\"@selectionLabel @Task.Name for Fleet queue\"", markup);
+        Assert.Contains(">@selectionLabel</button>", markup);
+    }
+
+    [Fact]
+    public void QueueButton_IsLabeledAndBulkSelectionIsSeparateFromDone()
+    {
+        var markup = RepositorySource.Read(CardMarkupPath);
+        Assert.Single(Regex.Matches(markup, "type=\"checkbox\""));
+        Assert.Contains("checked=\"@IsDone\"", markup);
+        Assert.Contains("aria-pressed=\"@(IsSelected", markup);
+        Assert.Contains("@onclick=\"OnSelectClick\"", markup);
+        var footer = markup[markup.IndexOf("board-card-fleet-row", StringComparison.Ordinal)..];
+        Assert.Contains("@onclick=\"OnQueueButtonClick\"", footer);
+        Assert.Contains("IsQueued ? \"Queued ▾\" : \"Send to fleet\"", footer);
+        Assert.Contains("open menu to remove from queue", footer);
+        Assert.Contains("IsQueued ? OnQueuedButton.InvokeAsync(Task) : OnQueueForFleet.InvokeAsync(Task)", footer);
+        Assert.Contains(".board-card-fleet-row button:focus-visible", RepositorySource.Read(StylesheetPath));
+    }
+
+    [Fact]
     public void TouchBranch_DoesNotForceTheDescriptionOpen()
     {
         var css = StripComments(RepositorySource.Read(StylesheetPath));
