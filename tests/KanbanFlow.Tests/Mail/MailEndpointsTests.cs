@@ -300,8 +300,11 @@ public sealed class MailEndpointsTests
         await using var server = await Server.StartAsync();
         var project = await server.ProjectAsync();
         await server.Client.PostAsJsonAsync($"/api/projects/{project}/mail/accounts", new { address = Me, provider = "ImportOnly" });
+        // ReadPendingAsync re-reads a prompt-stale message only inside the 30-day RereadWindow.
+        // SampleMail.BaseDate is 2026-12-01, which is outside that window from 2026-12-31 onward.
         await server.Client.PostAsync($"/api/projects/{project}/mail/import",
-            Upload(Me, ("a.eml", SampleMail.Build("jordan.ellis@example.edu", Me, "Question", "Can you check the totals?"))));
+            Upload(Me, ("a.eml", SampleMail.Build("jordan.ellis@example.edu", Me, "Question", "Can you check the totals?",
+                date: DateTimeOffset.UtcNow))));
         var messageId = (await server.Client.GetFromJsonAsync<JsonElement>($"/api/projects/{project}/mail/messages?scope=all"))
             .GetProperty("items")[0].GetProperty("id").GetInt32();
         Server.Llm.Responder = messages => LlmResult.Success(FakeLlmClient.IsConversation(messages)

@@ -27,3 +27,4 @@ ui-e2e-artifacts/
 # logs, pristine file copies kept for mutation-proof restores, and one-off helper scripts. Never
 # part of the source tree — the existing *.db / logs/ rules cover some of it, but not all.
 _sandbox/
+TestResults/

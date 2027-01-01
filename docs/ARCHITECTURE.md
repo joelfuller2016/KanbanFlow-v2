@@ -1310,7 +1310,7 @@ verification are in the [request workflow](request-workflow.md) and
 | R-6.3 | A smoke suite runs in under 60 seconds. | ✅ `smoke-api.ps1` |
 | R-6.4 | Schema evolves via EF Core migrations. | ❌ `EnsureCreated()` + `SchemaPatcher` (#86) |
 | R-6.5 | A cross-platform Node smoke script for the API. | ❌ PowerShell only |
-| R-6.6 | ~~CI runs build + smoke on every PR.~~ | **Withdrawn — see [no CI, on purpose](../README.md#deliberate-non-features).** `scripts/verify.ps1` plus the externally-scheduled `scripts/pr-ci.ps1` / `scripts/master-health.ps1` are the gate. |
+| R-6.6 | CI runs build + test on every PR. | GitHub Actions job `build-and-test` (`.github/workflows/ci.yml`). Local `scripts/verify.ps1` remains the pre-push gate. See [`CONTRIBUTING.md`](../CONTRIBUTING.md). |
 
 ### C-7. Be honest about the audit trail
 
@@ -1349,7 +1349,8 @@ Ranked by how much they hurt an agent consuming this system.
 - [`docs/BACKLOG.md`](BACKLOG.md) — the generated log book
 - [`docs/requirements.md`](requirements.md) — original v1 requirements, partly superseded here
 - [`docs/native-mcp-notes.md`](native-mcp-notes.md) — native MCP implementation notes
-- [`docs/ci-without-actions.md`](ci-without-actions.md) — how the gate runs without GitHub Actions
+- [`CONTRIBUTING.md`](../CONTRIBUTING.md) — local gate, GitHub Actions `build-and-test`, and Linux test exclusions
+- [`docs/ci-without-actions.md`](ci-without-actions.md) — local and scheduled verify / PR / master-health scripts
 - [`docs/ai-briefing-schema.md`](ai-briefing-schema.md) — the agent briefing payload shape
 - [`docs/issue-quality-checklist.md`](issue-quality-checklist.md) — what a well-formed issue contains
 - [`docs/test-cases/`](test-cases/) — feature-level test contracts and commit-pinned execution evidence

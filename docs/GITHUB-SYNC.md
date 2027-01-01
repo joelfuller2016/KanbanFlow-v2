@@ -595,8 +595,9 @@ This command creates and renames real fixture issues and adds one audit-summary 
 
 ---
 
-## No CI
+## CI and sync
 
-This repo runs **no GitHub Actions** ([`docs/ci-without-actions.md`](./ci-without-actions.md)).
-Run the sync from your machine or an external scheduler. `status`'s exit codes exist precisely
-so an external scheduler or an agent can gate on it without a workflow file.
+GitHub Actions job `build-and-test` compiles and runs xUnit; it does not run portfolio sync.
+Run the sync from your machine or an external scheduler. `status`'s exit codes exist so an
+external scheduler or an agent can gate on it. See [`CONTRIBUTING.md`](../CONTRIBUTING.md)
+and [`docs/ci-without-actions.md`](./ci-without-actions.md).
