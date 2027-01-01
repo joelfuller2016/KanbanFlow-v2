@@ -78,8 +78,9 @@ public sealed partial class FleetHandoffPipelineTests
     [Theory]
     [InlineData("CHANGES_REQUESTED", "success", "changes")]
     [InlineData("APPROVED", "failure", "fail")]
+    [InlineData(null, "failure", "fail")]
     public async Task GitHubReviewChangesAndFailedRequiredChecksReturnWorkToBuildOnce(
-        string review, string result, string expectedEvidence)
+        string? review, string result, string expectedEvidence)
     {
         using var factory = new SqliteFileTestFactory();
         var (projectId, taskId) = await SeedAsync(factory);
@@ -94,10 +95,10 @@ public sealed partial class FleetHandoffPipelineTests
         await using var db = factory.CreateDbContext();
         var pipeline = await db.FleetCardPipelines.SingleAsync();
         Assert.Equal("build", pipeline.Stage);
-        Assert.Equal(expectedEvidence, review == "APPROVED" ? pipeline.GitHubChecks : pipeline.GitHubReview);
+        Assert.Equal(expectedEvidence, result == "failure" ? pipeline.GitHubChecks : pipeline.GitHubReview);
         Assert.Equal(WorkStatus.InProgress, (await db.Tasks.SingleAsync()).Status);
         var comments = await db.TaskComments.Where(c => c.Author == "github-sync").Select(c => c.Text).ToListAsync();
-        Assert.Single(comments, s => s.Contains(review == "APPROVED" ? "failed" : "requested changes"));
+        Assert.Single(comments, s => s.Contains(result == "failure" ? "failed" : "requested changes"));
     }
 
     [Fact]
@@ -193,7 +194,7 @@ public sealed partial class FleetHandoffPipelineTests
 
     private sealed class FleetGitHubClient : IGitHubReadClient
     {
-        public string ReviewState { get; set; } = "APPROVED";
+        public string? ReviewState { get; set; } = "APPROVED";
         public string? CheckResult { get; set; }
         public bool Closed { get; set; }
         public bool Merged { get; set; }
@@ -217,7 +218,7 @@ public sealed partial class FleetHandoffPipelineTests
                 return JsonSerializer.Serialize(new { number = 718, @base = new { @ref = "master" }, head = new { sha = HeadSha },
                     merged = Merged, merge_commit_sha = MergedSha, state = Closed ? "closed" : "open", draft = false });
             if (url.Contains("/reviews?"))
-                return JsonSerializer.Serialize(new[] { new { id = 85L, state = ReviewState, commit_id = HeadSha,
+                return ReviewState == null ? "[]" : JsonSerializer.Serialize(new[] { new { id = 85L, state = ReviewState, commit_id = HeadSha,
                     user = new { login = "chatgpt-codex-connector[bot]", type = "Bot" }, body = "Reviewed this revision." } });
             if (url.Contains("/rules/branches/")) return "[]";
             if (url.Contains("/branches/master"))

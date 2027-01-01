@@ -418,8 +418,16 @@ public sealed class FleetLeaseStore(
     private static void ClearOutgoingAssignment(AppDbContext db, TaskItem task, string machineId, string laneId,
         string? unassignActor, DateTime now)
     {
-        if (machineId.Length < 4 || laneId.Length == 0) return;
-        if (IsOutgoingHolder(task.ClaimedBy, machineId, laneId))
+        // Expiry can remove the lease before an owner releases a reservation.
+        // Use the persisted Fleet label only when neither ID was supplied.
+        var storedHolder = unassignActor != null && machineId.Length == 0 && laneId.Length == 0
+            ? FleetHolderLabel(task.Assignee) ?? FleetHolderLabel(task.ClaimedBy)
+            : null;
+        bool Matches(string? holder) => storedHolder != null
+            ? string.Equals(holder, storedHolder, StringComparison.OrdinalIgnoreCase)
+            : IsOutgoingHolder(holder, machineId, laneId);
+
+        if (Matches(task.ClaimedBy))
         {
             var before = TaskService.TaskActivitySnapshot(task);
             var holder = task.ClaimedBy;
@@ -430,7 +438,7 @@ public sealed class FleetLeaseStore(
             TaskService.AddActivityEvent(db, task.Feature.ProjectId, "Task", task.Id, unassignActor ?? holder,
                 "TaskReleased", before, TaskService.TaskActivitySnapshot(task), $"Task '{task.Name}' released by {holder}");
         }
-        if (unassignActor != null && IsOutgoingHolder(task.Assignee, machineId, laneId))
+        if (unassignActor != null && Matches(task.Assignee))
         {
             var before = TaskService.TaskActivitySnapshot(task);
             task.Assignee = null;
@@ -440,6 +448,13 @@ public sealed class FleetLeaseStore(
             TaskService.AddActivityEvent(db, task.Feature.ProjectId, "Task", task.Id, unassignActor,
                 "TaskUpdated", before, TaskService.TaskActivitySnapshot(task), $"Task '{task.Name}' unassigned");
         }
+    }
+
+    private static string? FleetHolderLabel(string? holder)
+    {
+        if (holder?.Split(" · ") is [{ Length: > 0 }, _, { Length: > 0 }]) return holder;
+        return holder?.Split('/', 2) is [var machine, { Length: > 0 }]
+            && FleetAssignmentStore.TryNormalizeMachineId(machine, out _) ? holder : null;
     }
 
     internal static bool IsOutgoingHolder(string? claimedBy, string? machineId, string? laneId)

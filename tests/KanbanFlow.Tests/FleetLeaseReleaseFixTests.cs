@@ -496,6 +496,40 @@ public sealed class FleetLeaseReleaseFixTests
     }
 
     [Fact]
+    public async Task AssignReleaseWithoutIdsClearsReservationAfterLeaseExpiry()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (projectId, taskId) = await SeedAsync(factory);
+        await SeedMachineAsync(factory, projectId);
+        await using var app = await StartAsync(factory);
+        using var client = Client(app);
+        var assigned = await client.PostAsJsonAsync("/api/fleet/assign", new
+        {
+            taskId, machineId = "pc:Dell", engine = "codex", laneId = "De-codex-1", mode = "assign"
+        });
+        Assert.Equal(HttpStatusCode.OK, assigned.StatusCode);
+
+        await using var db = factory.CreateDbContext();
+        var lease = await db.FleetTaskLeases.SingleAsync(l => l.TaskId == taskId);
+        lease.ExpiresAt = DateTime.UtcNow.AddMinutes(-1);
+        await db.SaveChangesAsync();
+        var leases = new FleetLeaseStore(factory, TimeProvider.System, new FleetAssignmentStore(factory));
+        Assert.Null(await leases.GetAsync(taskId));
+        var before = await db.Tasks.AsNoTracking().SingleAsync(t => t.Id == taskId);
+        Assert.NotNull(before.Assignee);
+        Assert.Equal(before.Assignee, before.ClaimedBy);
+
+        var released = await client.PostAsJsonAsync("/api/fleet/assign", new { taskId, mode = "release" });
+        Assert.Equal(HttpStatusCode.OK, released.StatusCode);
+        var task = await db.Tasks.AsNoTracking().SingleAsync(t => t.Id == taskId);
+        Assert.Null(task.Assignee);
+        Assert.Null(task.ClaimedBy);
+        Assert.Null(task.ClaimedAt);
+        Assert.Null(task.LeaseExpiresAt);
+        Assert.Equal(1, await db.TaskComments.CountAsync(c => c.TaskItemId == taskId && c.Text == "Unassigned"));
+    }
+
+    [Fact]
     public async Task FailedUnassignmentRollsBackLeaseClaimHistoryAndAudit()
     {
         using var factory = new SqliteFileTestFactory();

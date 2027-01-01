@@ -28,7 +28,7 @@ public sealed partial class FleetHandoffPipelineService
             }
             if (row.Stage == FleetWorkQueueStages.Build || facts.State is "closed" or "draft") return;
 
-            if (facts.Review?.Verdict == FleetReviewVerdicts.Changes || facts.Checks == "fail" && row.Stage != FleetWorkQueueStages.Review)
+            if (facts.Review?.Verdict == FleetReviewVerdicts.Changes || facts.Checks == "fail")
             {
                 var reason = facts.Review?.Verdict == FleetReviewVerdicts.Changes
                     ? $"GitHub review requested changes on {link.CanonicalUrl}." : $"Required checks failed on {link.CanonicalUrl}.";
