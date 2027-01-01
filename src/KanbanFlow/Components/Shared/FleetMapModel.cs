@@ -9,7 +9,9 @@ public sealed record FleetMapCard(int Id, int ProjectId, string Name, string? St
 public sealed record FleetMapLane(string Name, string? Provider, FleetMapCard? Card,
     string? Reference, bool Busy, string? Problem, string? Elapsed)
 {
-    public string State => Problem != null ? "Stuck" : Busy ? "Working" : "Idle";
+    public FleetLaneStatus? Status { get; init; }
+    public string State => Status?.StalledReason != null ? "Stalled" : Status?.Error != null ? "Error"
+        : Status?.LeaseId != null ? "Working" : Problem != null ? "Stuck" : Busy ? "Working" : "Idle";
 }
 
 public sealed record FleetMapRoom(FleetLiveMachine Machine, IReadOnlyList<FleetMapLane> Lanes,
@@ -23,7 +25,7 @@ public sealed record FleetMapModel(IReadOnlyList<FleetMapRoom> Rooms,
     IReadOnlyList<FleetWorkQueueItemView> Waiting, string? Reason)
 {
     public static FleetMapModel Build(FleetLiveSnapshot live, TeamSnapshot feed, FleetWorkQueueView queue,
-        IReadOnlyList<TaskItem> tasks, IReadOnlyList<FleetMapCard> otherCards, DateTimeOffset now)
+        IReadOnlyList<TaskItem> tasks, IReadOnlyList<FleetMapCard> otherCards, DateTimeOffset now, IReadOnlyDictionary<int, FleetLaneStatus>? statuses = null)
     {
         var items = queue.Items.ToDictionary(i => i.TaskId);
         var cards = otherCards.ToDictionary(c => c.Id);
@@ -78,12 +80,13 @@ public sealed record FleetMapModel(IReadOnlyList<FleetMapRoom> Rooms,
                     : lane.State == "stale" ? "Lane report is stale"
                     : lane.State == "stopped" ? "Worker stopped"
                     : card?.Blocked == true ? "Worker reported a blocker"
-                    : lease != null && now.UtcDateTime - lease.HeartbeatAt > FleetBoardComposer.QuietAfter
+                    : lease != null && now.UtcDateTime - lease.HeartbeatAt > TimeSpan.FromMinutes(5)
                         ? "No recent lease heartbeat"
                     : busy ? warning : null;
+                var status = lease == null ? null : statuses?.GetValueOrDefault(lease.Id);
                 var start = lease?.AcquiredAt ?? card?.Started;
                 return new FleetMapLane(lane.Name, lease?.Provider, card, lane.Reference, busy, problem,
-                    start.HasValue ? Age(now.UtcDateTime - start.Value) : null);
+                    start.HasValue ? Age(now.UtcDateTime - start.Value) : null) { Status = status };
             }).OrderByDescending(l => l.Busy).ThenByDescending(l => l.Problem != null).ToArray();
             return new FleetMapRoom(machine, tiles,
                 machine.HeartbeatAt is { } at ? $"{Age(now - at)} ago" : "No heartbeat", warning);

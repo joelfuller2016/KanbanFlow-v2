@@ -86,3 +86,28 @@ Set the project default with the audited settings endpoint:
 ```
 
 `repositoryName` must be `owner/name`. An empty value clears it. The same write is recorded through the shared audit save. `PUT /api/projects/{id}` can also set `repositoryName` and `repositoryUrl`.
+
+## Lane phase reports and current claim
+
+Use the same open worker API and the same machine and lane identifiers as a Fleet lease heartbeat. A phase report records evidence only. Continue renewing the lease and using the existing handoff, release and stage gates.
+
+`POST /api/fleet/cards/{taskId}/phase`
+
+```json
+{
+  "machineId": "pc:TDesk",
+  "laneId": "codex-3",
+  "phase": "tests",
+  "detail": "Started the integration suite",
+  "occurredAt": "2027-01-01T15:04:00Z"
+}
+```
+
+- Use `claimed`, `brief-read`, `working`, `tests`, `pr-opened`, `review`, `qa`, `merge`, `deploy` or `stalled`. Include a nonblank `reason` for `stalled`. Optional `detail` accepts up to 500 characters. Omit secrets.
+- Supply the original ISO 8601 `occurredAt` with an offset for retries. Omission uses server receipt time. The server stores UTC and returns HTTP 200 with the event including `id`, `leaseId` and `receivedAt`. Replaying the same task, machine, lane, phase and instant returns the original event. Identifier case follows lease matching.
+- HTTP 422 indicates invalid input or ownership. Reports must fall within the current claim, with at most one minute of forward clock skew. For five minutes after loss, the most recent former holder can still report `stalled` against its archived lease. The grace period starts at the earlier of expiry and release. The report stays in that claim’s history.
+- Report actual transitions. Repeated reports of the same phase retain its start time. After a stall, report the resumed phase.
+
+`GET /api/fleet/lanes/{machineId}/{laneId}` returns `machineId`, `laneId`, `provider`, `online`, `currentTaskId`, `title`, `phase`, `phaseSince`, `timeInPhaseSeconds`, `lastActivityAt`, `stalledReason` and `events` ordered by occurrence and ID. The newest heartbeat selects the claim when multiple leases share a lane. Missing phases and durations are null. Idle lanes have no claim events and may include `lastTaskId` and `lastTitle`. Card activity at `GET /api/fleet/cards/{taskId}/activity` includes phase entries across claims.
+
+The active lane uses lease heartbeats for online status. A heartbeat older than five minutes takes priority over an explicit stall and the duration check. A phase exceeding twice the median of at least five completed runs among the latest 500 reports also counts as stalled. A worker block is exposed as `error`. The read-only `FleetPhaseEventStore.GetStalledLanesAsync` returns active lanes needing attention with a `url` for the drawer. Open `/fleet?lane=codex-3` or add `&machine=pc%3ATDesk` to disambiguate repeated lane names.

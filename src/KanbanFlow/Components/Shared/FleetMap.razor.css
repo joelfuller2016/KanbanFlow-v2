@@ -108,14 +108,16 @@ article header {
     font-size: 13px;
 }
 .bot { width: 27px; height: 27px; background: #cfd9e4; }
-.state { font-size: 12px; }
+.state { display: block; font-size: 12px; }
+.lane { width: 100%; text-align: left; }
+.lane[aria-expanded=true] { border-color: var(--blue); box-shadow: 0 0 0 3px #1b6dc12e; }
+.Stalled { color: #774700; background: #fffaf0; border-color: #e5b34b; }
+.Error { color: #96291e; background: #fff3f2; border-color: #efaaa4; }
 .slot { display: block; margin-top: 9px; padding: 9px; border: 1px dashed #ccd7e3; text-align: center; border-radius: 8px; }
 .Working { border-color: #b4d5ff; box-shadow: 0 0 0 3px #eaf3ff; background: white; color: #175ca5; }
 .Working .bot { background: #24549d; color: white; }
 .work { border-left-color: var(--blue); }
-.work::after { position: absolute; inset: 0; content: ""; border-radius: 12px; }
-.lane:has(.work) { position: relative; }
-.lane:has(.work:hover) { transform: translateY(-2px); }
+.lane:hover { transform: translateY(-2px); }
 .Stuck { background: #fff1ef; border-color: #eaaca5; }
 .Stuck .work { border-left-color: #b33426; }
 .Stuck, .problem { color: #9b251a; }
@@ -127,7 +129,7 @@ article header {
     }
 }
 @media (prefers-reduced-motion: reduce) {
-    .lane:has(.work:hover) { transform: none; }
+    .lane:hover { transform: none; }
 }
 @container (max-width: 680px) {
     .map-body { display: grid; grid-template-columns: minmax(0, 1fr); }

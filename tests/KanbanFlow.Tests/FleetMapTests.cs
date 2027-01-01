@@ -71,7 +71,7 @@ public sealed class FleetMapTests
     public void DuplicateReportsUseLatestLeaseAndQuietLeaseShowsWhy()
     {
         var older = Lease with { TaskId = 11, HeartbeatAt = Now.UtcDateTime.AddMinutes(-7) };
-        var model = Build(Pc with { Lanes = [], ActiveLeases = [older, Lease with { HeartbeatAt = Now.UtcDateTime.AddMinutes(-5) }] });
+        var model = Build(Pc with { Lanes = [], ActiveLeases = [older, Lease with { HeartbeatAt = Now.UtcDateTime.AddMinutes(-6) }] });
         var lane = Assert.Single(model.Rooms[0].Lanes);
         Assert.Equal(7, lane.Card!.Id);
         Assert.Equal("No recent lease heartbeat", lane.Problem);
@@ -154,7 +154,8 @@ public sealed class FleetMapTests
         Assert.Contains("transition:", css);
         Assert.Contains(":focus-visible", css);
         Assert.Contains("grid-template-columns: minmax(0, 1fr)", css);
-        Assert.Contains("OnOpenTask.InvokeAsync(card.Id)", markup);
-        Assert.Contains("<button type=\"button\" class=\"work\"", markup);
+        Assert.Contains("OnLane.InvokeAsync(key)", markup);
+        Assert.Contains("<button type=\"button\" class=\"lane ", markup);
+        Assert.Contains("aria-expanded=\"@(Selected == key", markup);
     }
 }

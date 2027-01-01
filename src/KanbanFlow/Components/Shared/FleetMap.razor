@@ -76,31 +76,26 @@
                         @if (room.Lanes.Count == 0) { <small>No lanes reported</small> }
                         @foreach (var lane in room.Lanes)
                         {
-                            <div class="lane @lane.State @(FocusCardId != null && lane.Card?.Id == FocusCardId ? "focused" : "")" @key="lane.Name">
-                                <div class="identity">
+                            var key = (pc.MachineId, lane.Name);
+                            var stage = FleetLaneDrawerModel.Step(lane.Status?.Phase) ?? Stage(lane.Card?.Stage);
+                            var label = $"{lane.Name} on {pc.Name}, {lane.State}" +
+                                (lane.Card == null ? "" : $" on #{lane.Card.Id}, {stage}, {lane.Card.Name}");
+                            <button type="button" class="lane @lane.State @(FocusCardId != null && lane.Card?.Id == FocusCardId ? "focused" : "")"
+                                    aria-label="@label" aria-expanded="@(Selected == key ? "true" : "false")"
+                                    id="@TileId(key)" @key="lane.Name" @onclick="() => OnLane.InvokeAsync(key)">
+                                <span class="identity">
                                     <span class="bot" aria-hidden="true">@BotIcon(lane)</span>
-                                    <div>
+                                    <span>
                                         <strong>@lane.Name @lane.Provider</strong>
-                                        <div class="state">@lane.State @if (lane.Busy) { <span>· @(lane.Elapsed ?? "Start time unknown")</span> }</div>
-                                    </div>
-                                </div>
-                                @if (lane.Problem != null) { <span class="problem">@lane.Problem</span> }
+                                        <span class="state">@lane.State @if (lane.Busy) { <span>· @(lane.Elapsed ?? "Start time unknown")</span> }</span>
+                                    </span>
+                                </span>
+                                @if (lane.Problem != null && lane.State == "Stuck") { <span class="problem">@lane.Problem</span> }
                                 @if (lane.Card is { } card)
                                 {
-                                    @if (card.ProjectId == Project.Id)
-                                    {
-                                        <button type="button" class="work" @onclick="() => OnOpenTask.InvokeAsync(card.Id)">
-                                            #@card.Id · @card.Name
-                                            <small>@Stage(card.Stage)</small>
-                                        </button>
-                                    }
-                                    else
-                                    {
-                                        <a class="work" href="/project/@(card.ProjectId)?task=@card.Id">
-                                            #@card.Id · @card.Name
-                                            <small>Project @card.ProjectId · @Stage(card.Stage)</small>
-                                        </a>
-                                    }
+                                    <span class="work">#@card.Id · @card.Name
+                                        <small>@(card.ProjectId != Project.Id ? $"Project {card.ProjectId} · " : "")@stage</small>
+                                    </span>
                                 }
                                 else
                                 {
@@ -109,7 +104,7 @@
                                         !pc.Assignments.Any(a => a.ProjectId == Project.Id && a.Enabled && a.MaxLanes > 0)
                                             ? "Not assigned here" : "Free for the next card")</span>
                                 }
-                            </div>
+                            </button>
                         }
                     </div>
                 </article>
@@ -136,6 +131,18 @@
     [Parameter] public EventCallback OnTeam { get; set; }
     [Parameter] public EventCallback<(int TaskId, int Delta)> OnQueueChange { get; set; }
     [Parameter] public bool Saving { get; set; }
+
+    [Parameter] public (string Machine, string Lane)? Selected { get; set; }
+    [Parameter] public EventCallback<(string Machine, string Lane)> OnLane { get; set; }
+
+    internal static string TileId((string Machine, string Lane) key) =>
+        $"lane-{Uri.EscapeDataString(key.Machine)}/{Uri.EscapeDataString(key.Lane)}";
+
+    protected override void OnParametersSet()
+    {
+        if (Selected is { } key && Model.Rooms.Any(r => r.Inactive && r.Machine.MachineId == key.Machine))
+            showInactive = true;
+    }
 
     private bool showInactive;
 

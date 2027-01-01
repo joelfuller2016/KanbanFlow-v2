@@ -126,7 +126,15 @@ public sealed class FleetLeaseStore(
     public Task ReleaseAsync(int taskId, FleetLeaseWrite write, CancellationToken ct = default) =>
         SqliteConcurrency.ExecuteWithRetryAsync(() => ReleaseOnceAsync(taskId, write, ct), ct);
 
-    private async Task ReleaseOnceAsync(int taskId, FleetLeaseWrite write, CancellationToken ct)
+    public Task RollbackAsync(FleetLaneStatus lane, CancellationToken ct = default)
+    {
+        if (lane.CurrentTaskId is not int taskId || lane.LeaseId is not int leaseId)
+            throw new ValidationException("Retry requires an active claim.");
+        return SqliteConcurrency.ExecuteWithRetryAsync(() => ReleaseOnceAsync(taskId,
+            new(lane.MachineId, lane.LaneId, Rollback: true), ct, leaseId), ct);
+    }
+
+    private async Task ReleaseOnceAsync(int taskId, FleetLeaseWrite write, CancellationToken ct, int? expectedLeaseId = null)
     {
         ArgumentNullException.ThrowIfNull(write);
         var machineId = FleetAssignmentStore.NormalizeMachineId(write.MachineId);
@@ -136,6 +144,8 @@ public sealed class FleetLeaseStore(
         var (projectId, _) = await FleetCoordination.RequireTaskAsync(db, taskId, ct);
         await ExpireStaleAsync(db, ct);
         var existing = await db.FleetTaskLeases.FirstOrDefaultAsync(l => l.TaskId == taskId, ct);
+        if (expectedLeaseId != null && existing?.Id != expectedLeaseId)
+            throw new ValidationException("This claim changed. Refresh the lane before retrying.");
         if (existing == null) return;
         if (!SameHolder(existing, machineId, laneId))
             throw new FleetLeaseConflictException(ToView(existing, projectId));

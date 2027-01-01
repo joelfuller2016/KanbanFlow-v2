@@ -1,0 +1,167 @@
+using KanbanFlow.Data;
+using KanbanFlow.Models;
+using Microsoft.EntityFrameworkCore;
+
+namespace KanbanFlow.Services;
+
+public sealed record FleetPhaseWrite(string MachineId, string LaneId, string Phase,
+    string? Reason = null, string? Detail = null, DateTimeOffset? OccurredAt = null);
+
+public sealed record FleetLaneStatus(string MachineId, string LaneId, string? Provider, bool Online,
+    int? CurrentTaskId, string? Title, string? Phase, DateTime? PhaseSince, long? TimeInPhaseSeconds,
+    DateTime? LastActivityAt, string? StalledReason, IReadOnlyList<FleetPhaseEvent> Events,
+    int? ProjectId, int? LeaseId, DateTime? AcquiredAt, DateTime? HeartbeatAt, string? Error,
+    string? PrUrl, int? LastTaskId = null, string? LastTitle = null)
+{
+    public bool Queued { get; init; }
+    public string Url => $"/fleet?lane={Uri.EscapeDataString(LaneId)}&machine={Uri.EscapeDataString(MachineId)}";
+}
+
+public sealed class FleetPhaseEventStore(IDbContextFactory<AppDbContext> factory, TimeProvider clock)
+{
+    private static readonly TimeSpan Quiet = TimeSpan.FromMinutes(5);
+
+    public static string Label(string phase) => phase switch
+    {
+        "claimed" => "Claimed", "brief-read" => "Brief read", "working" => "Working",
+        "tests" => "Tests", "pr-opened" => "PR opened", "review" => "Review",
+        "qa" => "QA", "merge" => "Merge", "deploy" => "Deploy", "stalled" => "Stalled",
+        _ => throw new ValidationException("Unknown Fleet phase.")
+    };
+
+    public async Task<FleetPhaseEvent> RecordAsync(int taskId, FleetPhaseWrite write, CancellationToken ct = default)
+    {
+        var machine = FleetAssignmentStore.NormalizeMachineId(write.MachineId);
+        var lane = FleetCoordination.NormalizeLaneId(write.LaneId);
+        _ = Label(write.Phase);
+        if (write.Phase == "stalled" && string.IsNullOrWhiteSpace(write.Reason))
+            throw new ValidationException("A stalled phase requires a reason.");
+        if (write.Detail?.Length > 500) throw new ValidationException("Detail cannot exceed 500 characters.");
+
+        await using var db = await factory.CreateDbContextAsync(ct);
+        // Serialize the ownership check with lease changes and simultaneous report retries.
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        var now = clock.GetUtcNow().UtcDateTime;
+        var at = write.OccurredAt?.UtcDateTime ?? now;
+        if (at > now.AddMinutes(1))
+            throw new ValidationException("The reported phase is more than one minute in the future.");
+        var duplicate = await db.FleetPhaseEvents.SingleOrDefaultAsync(e => e.TaskId == taskId &&
+            e.MachineId == machine && e.LaneId == lane && e.Phase == write.Phase && e.OccurredAt == at, ct);
+        if (duplicate != null) return duplicate;
+
+        var lease = await db.FleetTaskLeases.SingleOrDefaultAsync(l => l.TaskId == taskId, ct);
+        bool Holder(string pc, string bot) => machine.Equals(pc, StringComparison.OrdinalIgnoreCase)
+            && lane.Equals(bot, StringComparison.OrdinalIgnoreCase);
+        int? leaseId = null;
+        if (lease != null && Holder(lease.MachineId, lease.LaneId) && at >= lease.AcquiredAt &&
+            (lease.ExpiresAt > now || (write.Phase == "stalled" && now - lease.ExpiresAt <= Quiet)))
+            leaseId = lease.Id;
+        else if (write.Phase == "stalled")
+        {
+            var prior = await db.FleetTaskLeaseHistories.Where(h => h.TaskId == taskId)
+                .OrderByDescending(h => h.EndedAt).ThenByDescending(h => h.Id).FirstOrDefaultAsync(ct);
+            if (prior != null && Holder(prior.MachineId, prior.LaneId) && at >= prior.AcquiredAt &&
+                now - prior.EndedAt <= Quiet && now - prior.ExpiresAt <= Quiet)
+                leaseId = prior.LeaseId;
+        }
+        if (leaseId == null) throw new ValidationException("The lane does not hold this card's lease.");
+
+        var row = new FleetPhaseEvent
+        {
+            TaskId = taskId, MachineId = machine, LaneId = lane, LeaseId = leaseId.Value,
+            Phase = write.Phase, Reason = write.Reason, Detail = write.Detail, OccurredAt = at, ReceivedAt = now
+        };
+        db.FleetPhaseEvents.Add(row);
+        await db.SaveChangesWithAuditAsync($"{machine}/{lane}", ct);
+        await tx.CommitAsync(ct);
+        return row;
+    }
+
+    public async Task<FleetLaneStatus> GetLaneAsync(string machineId, string laneId, CancellationToken ct = default)
+    {
+        var machine = FleetAssignmentStore.NormalizeMachineId(machineId);
+        var lane = FleetCoordination.NormalizeLaneId(laneId);
+        var active = await ActiveAsync(machine, lane, ct);
+        if (active.Count > 0) return active[0];
+
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var last = await (from h in db.FleetTaskLeaseHistories
+                          join t in db.Tasks on h.TaskId equals t.Id
+                          where EF.Functions.Collate(h.MachineId, "NOCASE") == machine
+                             && EF.Functions.Collate(h.LaneId, "NOCASE") == lane
+                          orderby h.EndedAt descending, h.Id descending
+                          select new { h.TaskId, h.Provider, h.EndedAt, t.Name, t.Feature.ProjectId }).FirstOrDefaultAsync(ct);
+        var heartbeat = await db.FleetPcHeartbeats.Where(h => EF.Functions.Collate(h.MachineName, "NOCASE") == machine.Substring(3)
+                && machine.StartsWith("pc:")).Select(h => (DateTime?)h.ReceivedAt).FirstOrDefaultAsync(ct);
+        return new(machine, lane, last?.Provider, clock.GetUtcNow().UtcDateTime - heartbeat <= Quiet,
+            null, null, null, null, null, last?.EndedAt, null, [], last?.ProjectId, null, null,
+            heartbeat, null, null, last?.TaskId, last?.Name);
+    }
+
+    public async Task<IReadOnlyList<FleetLaneStatus>> GetStalledLanesAsync(CancellationToken ct = default) =>
+        (await ActiveAsync(null, null, ct)).Where(s => s.StalledReason != null || s.Error != null).ToArray();
+
+    internal async Task<IReadOnlyList<FleetLaneStatus>> ActiveAsync(string? machine, string? lane, CancellationToken ct)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var now = clock.GetUtcNow().UtcDateTime;
+        var leases = db.FleetTaskLeases.AsNoTracking().Where(l => l.ExpiresAt > now);
+        if (machine != null && lane != null)
+            leases = leases.Where(l => EF.Functions.Collate(l.MachineId, "NOCASE") == machine
+                && EF.Functions.Collate(l.LaneId, "NOCASE") == lane);
+        var cards = await (from l in leases join t in db.Tasks on l.TaskId equals t.Id
+                           orderby l.HeartbeatAt descending, l.Id descending
+                           select new
+                           {
+                               Lease = l, t.Name, t.Feature.ProjectId, t.WorkerBlocked,
+                               Queued = db.FleetWorkQueueItems.Any(q => q.TaskId == t.Id && q.DispatchedLeaseId == l.Id),
+                               Pr = db.FleetTaskHandoffs.Where(h => h.TaskId == t.Id && h.Packet && h.PrUrl != null)
+                                   .OrderByDescending(h => h.CreatedAt).Select(h => h.PrUrl).FirstOrDefault()
+                           }).ToListAsync(ct);
+        if (cards.Count == 0) return [];
+        var ids = cards.Select(c => c.Lease.Id).ToArray();
+        var events = (await db.FleetPhaseEvents.AsNoTracking().Where(e => ids.Contains(e.LeaseId))
+            .OrderBy(e => e.OccurredAt).ThenBy(e => e.Id).ToListAsync(ct)).ToLookup(e => e.LeaseId);
+        var typical = events.Count == 0 ? [] : TypicalSeconds(await db.FleetPhaseEvents.AsNoTracking()
+            .OrderByDescending(e => e.Id).Take(500).ToListAsync(ct));
+        return cards.Select(c =>
+        {
+            var l = c.Lease;
+            var rows = events[l.Id].Where(e => e.TaskId == l.TaskId && e.OccurredAt >= l.AcquiredAt).ToArray();
+            var heartbeat = DateTime.SpecifyKind(l.HeartbeatAt, DateTimeKind.Utc);
+            var latest = rows.LastOrDefault();
+            var since = rows.Reverse().TakeWhile(e => e.Phase == latest?.Phase).LastOrDefault()?.OccurredAt;
+            long? seconds = since == null ? null : Math.Max(0, (long)(now - since.Value).TotalSeconds);
+            var online = now - l.HeartbeatAt <= Quiet;
+            var stalled = !online ? "No lease heartbeat for over 5 minutes."
+                : latest?.Phase == "stalled" ? latest.Reason
+                : latest != null && typical.TryGetValue(latest.Phase, out var median) && seconds > median * 2
+                    ? $"{Label(latest.Phase)} has taken over twice its usual duration." : null;
+            return new FleetLaneStatus(l.MachineId, l.LaneId, l.Provider, online, l.TaskId, c.Name,
+                latest?.Phase, since, seconds, latest?.OccurredAt > heartbeat ? latest.OccurredAt : heartbeat,
+                stalled, rows, c.ProjectId, l.Id, DateTime.SpecifyKind(l.AcquiredAt, DateTimeKind.Utc), heartbeat,
+                c.WorkerBlocked ? "Worker reported a blocker." : null, c.Pr) { Queued = c.Queued };
+        }).ToArray();
+    }
+
+    internal static Dictionary<string, double> TypicalSeconds(IEnumerable<FleetPhaseEvent> recent)
+    {
+        var durations = new List<(string Phase, double Seconds)>();
+        foreach (var claim in recent.GroupBy(e => e.LeaseId))
+        {
+            FleetPhaseEvent? start = null;
+            foreach (var e in claim.OrderBy(e => e.OccurredAt).ThenBy(e => e.Id))
+            {
+                if (start?.Phase == e.Phase) continue;
+                if (start != null && e.Phase != "stalled" && e.OccurredAt > start.OccurredAt)
+                    durations.Add((start.Phase, (e.OccurredAt - start.OccurredAt).TotalSeconds));
+                start = e;
+            }
+        }
+        return durations.GroupBy(d => d.Phase).Where(g => g.Count() >= 5).ToDictionary(g => g.Key, g =>
+        {
+            var a = g.Select(d => d.Seconds).Order().ToArray();
+            return (a[(a.Length - 1) / 2] + a[a.Length / 2]) / 2;
+        });
+    }
+}

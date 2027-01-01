@@ -57,6 +57,7 @@ builder.Services.AddScoped<FleetAssignService>();
 builder.Services.AddScoped<FleetWorkQueueStore>();
 builder.Services.AddScoped<FleetCardStatusService>();
 builder.Services.AddScoped<FleetWorkQueueService>();
+builder.Services.AddScoped<FleetPhaseEventStore>();
 builder.Services.AddScoped<FleetCardEventStore>();
 builder.Services.AddScoped<FleetHandoffPipelineService>();
 builder.Services.AddScoped<FleetWorkPreviewStore>();
@@ -308,6 +309,7 @@ using (var scope = app.Services.CreateScope())
     SchemaPatcher.EnsureFleetPhase3Schema(db);
     FleetWorkPreviewSchema.EnsureSchema(db);
     FleetWorkQueueSchema.EnsureSchema(db);
+    FleetPhaseEventSchema.EnsureSchema(db);
     FleetHandoffPipelineSchema.EnsureSchema(db);
     IdeaWorkspaceSchema.EnsureTables(db);
     MailSchema.EnsureTables(db);
@@ -365,6 +367,7 @@ app.MapGet("/openapi.json", (HttpContext ctx) =>
 });
 
 app.MapApiEndpoints();
+app.MapFleetPhaseEndpoints();
 app.MapFleetWorkerEndpoints(mapWorkerLeaseAcquireAndHeartbeat: false);
 app.MapFileViewerEndpoints();
 app.MapOrganizationEndpoints();

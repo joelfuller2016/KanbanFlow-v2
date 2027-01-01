@@ -1,0 +1,207 @@
+using System.Net;
+using System.Net.Http.Json;
+using KanbanFlow.Components.Shared;
+using KanbanFlow.Data;
+using KanbanFlow.Models;
+using KanbanFlow.Services;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+
+namespace KanbanFlow.Tests;
+
+public sealed class FleetPhaseTests : IDisposable
+{
+    private sealed class Clock : TimeProvider
+    {
+        public DateTimeOffset Now = DateTimeOffset.Parse("2026-12-01T12:00:00Z");
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    private readonly Clock clock = new();
+    private readonly SqliteFileTestFactory factory = new();
+    private readonly FleetPhaseEventStore store;
+    private readonly int taskId;
+    private const string Pc = "pc:Desk";
+    private const string Bot = "codex-3";
+
+    public FleetPhaseTests()
+    {
+        store = new(factory, clock);
+        using var db = factory.CreateDbContext();
+        FleetPhaseEventSchema.EnsureSchema(db);
+        var task = new TaskItem { Name = "Test journey", Feature = new Feature
+            { Name = "Build", Project = new Project { Name = "App" } } };
+        db.Tasks.Add(task);
+        db.SaveChanges();
+        taskId = task.Id;
+        db.FleetTaskLeases.Add(new()
+        {
+            TaskId = taskId, MachineId = Pc, LaneId = Bot, Provider = "Codex",
+            AcquiredAt = clock.Now.AddHours(-1).UtcDateTime, HeartbeatAt = clock.Now.UtcDateTime,
+            ExpiresAt = clock.Now.AddHours(1).UtcDateTime
+        });
+        db.SaveChanges();
+    }
+
+    public void Dispose() => factory.Dispose();
+
+    [Fact]
+    public async Task InvalidReportsDoNotChangeHistory()
+    {
+        foreach (var write in new FleetPhaseWrite[]
+        {
+            new(Pc, Bot, "done"), new(Pc, Bot, "stalled", "  "), new(Pc, Bot, "qa", Detail: new string('x', 501)),
+            new("pc:Other", Bot, "stalled", "lost"), new(Pc, "other", "tests"),
+            new(Pc, Bot, "claimed", OccurredAt: clock.Now.AddHours(-2))
+        })
+            await Assert.ThrowsAsync<ValidationException>(() => store.RecordAsync(taskId, write));
+        Assert.Empty((await store.GetLaneAsync(Pc, Bot)).Events);
+    }
+
+    [Fact]
+    public async Task RetryAndOutOfOrderReportsKeepContinuousPhaseTimeAndReadableHistory()
+    {
+        var report = new FleetPhaseWrite(Pc, Bot, "tests", Detail: "xUnit", OccurredAt: clock.Now.AddMinutes(-3));
+        var first = await store.RecordAsync(taskId, report);
+        var retry = await store.RecordAsync(taskId, report with { LaneId = "CODEX-3" });
+        Assert.Equal(first.Id, retry.Id);
+        await store.RecordAsync(taskId, report with { OccurredAt = clock.Now.AddMinutes(-1) });
+        await store.RecordAsync(taskId, report with { Phase = "working", OccurredAt = clock.Now.AddMinutes(-4) });
+        var lane = await store.GetLaneAsync(Pc, Bot);
+        Assert.Equal("tests", lane.Phase);
+        Assert.Equal(180L, lane.TimeInPhaseSeconds);
+        Assert.Equal(clock.Now.UtcDateTime, lane.LastActivityAt);
+        Assert.Equal(["working", "tests", "tests"], lane.Events.Select(e => e.Phase));
+        var board = await new FleetCardEventStore(factory, clock, new TaskService(factory)).GetBoardAsync(taskId);
+        Assert.True(board.HasActiveLease);
+        Assert.Equal("Tests · xUnit", board.Events[^1].Message);
+    }
+
+    [Fact]
+    public async Task LostLeaseAllowsOnlyRecentHolderStallAndKeepsNewClaimSeparate()
+    {
+        var old = await store.RecordAsync(taskId, new(Pc, Bot, "working"));
+        var leases = new FleetLeaseStore(factory, clock, new(factory));
+        await leases.ReleaseAsync(taskId, new(Pc, Bot));
+        clock.Now = clock.Now.AddSeconds(10);
+        await Assert.ThrowsAsync<ValidationException>(() => store.RecordAsync(taskId, new(Pc, Bot, "tests")));
+        var stalled = await store.RecordAsync(taskId, new(Pc, Bot, "stalled", "lease lost"));
+        Assert.Equal(old.LeaseId, stalled.LeaseId);
+        var idle = await store.GetLaneAsync(Pc, Bot);
+        Assert.Null(idle.CurrentTaskId);
+        Assert.Equal(taskId, idle.LastTaskId);
+        clock.Now = clock.Now.AddMinutes(6);
+        await Assert.ThrowsAsync<ValidationException>(() => store.RecordAsync(taskId, new(Pc, Bot, "stalled", "late")));
+        using var db = factory.CreateDbContext();
+        db.FleetTaskLeases.Add(new() { MachineId = Pc, LaneId = Bot, TaskId = taskId,
+            AcquiredAt = clock.Now.UtcDateTime, ExpiresAt = clock.Now.AddHours(1).UtcDateTime });
+        await db.SaveChangesAsync();
+        Assert.Empty((await store.GetLaneAsync(Pc, Bot)).Events);
+    }
+
+    [Fact]
+    public async Task HeartbeatTakesPriorityAndErrorsAreDiscoverable()
+    {
+        clock.Now = clock.Now.AddMinutes(5);
+        Assert.Empty(await store.GetStalledLanesAsync());
+        using var db = factory.CreateDbContext();
+        db.Tasks.Single().WorkerBlocked = true;
+        await db.SaveChangesAsync();
+        Assert.NotNull(Assert.Single(await store.GetStalledLanesAsync()).Error);
+        await store.RecordAsync(taskId, new(Pc, Bot, "stalled", "check disk"));
+        Assert.Equal("check disk", (await store.GetLaneAsync(Pc, Bot)).StalledReason);
+        clock.Now = clock.Now.AddSeconds(1);
+        var lane = Assert.Single(await store.GetStalledLanesAsync());
+        Assert.Contains("heartbeat", lane.StalledReason);
+        Assert.StartsWith("/fleet?lane=codex-3", lane.Url);
+    }
+
+    [Fact]
+    public void MedianRequiresFiveCompletedSamplesAndIgnoresRepeatedReports()
+    {
+        var rows = new List<FleetPhaseEvent>();
+        foreach (var duration in new[] { 20, 10, 50, 60, 1000 })
+        {
+            FleetPhaseEvent Row(string phase, int seconds) => new()
+            {
+                TaskId = taskId, MachineId = Pc, LaneId = Bot, LeaseId = duration, Phase = phase,
+                OccurredAt = clock.Now.AddSeconds(seconds).UtcDateTime
+            };
+            rows.AddRange([Row("working", 0), Row("working", 5), Row("tests", duration)]);
+        }
+        Assert.Empty(FleetPhaseEventStore.TypicalSeconds(rows.Take(12)));
+        Assert.Equal(50, FleetPhaseEventStore.TypicalSeconds(rows)["working"]);
+    }
+
+    [Fact]
+    public async Task RetryRejectsReplacedClaimEvenForSameBot()
+    {
+        using var services = new ServiceCollection()
+            .AddSingleton(sp => new FleetWorkQueueStore(factory, clock, new(factory),
+                new FleetHeartbeatStore(factory, clock, new()), sp)).BuildServiceProvider();
+        var leases = new FleetLeaseStore(factory, clock, new(factory), services);
+        using var db = factory.CreateDbContext();
+        var current = await db.FleetTaskLeases.SingleAsync();
+        db.FleetWorkQueueItems.Add(new()
+        {
+            ProjectId = db.Projects.Single().Id, TaskId = taskId, QueuedBy = "owner", Position = 3,
+            Status = FleetWorkQueueStatuses.Dispatched, DispatchedLeaseId = current.Id,
+            DispatchedMachineId = Pc, DispatchedLaneId = Bot
+        });
+        await db.SaveChangesAsync();
+        var lane = await store.GetLaneAsync(Pc, Bot);
+        Assert.True(lane.Queued);
+        await Assert.ThrowsAsync<ValidationException>(() => leases.RollbackAsync(lane with { LeaseId = -1 }));
+        Assert.Equal(lane.LeaseId, (await store.GetLaneAsync(Pc, Bot)).LeaseId);
+        await leases.RollbackAsync(lane);
+        Assert.Null((await store.GetLaneAsync(Pc, Bot)).CurrentTaskId);
+        var restored = await db.FleetWorkQueueItems.AsNoTracking().SingleAsync();
+        Assert.Equal(FleetWorkQueueStatuses.Queued, restored.Status);
+        Assert.Equal(3, restored.Position);
+    }
+
+    [Theory]
+    [InlineData("brief-read", "Brief read")]
+    [InlineData("working", "Working")]
+    [InlineData("tests", "Tests")]
+    public async Task DrawerUsesReportedStepsAndKeepsBuildingSubphase(string phase, string label)
+    {
+        await store.RecordAsync(taskId, new(Pc, Bot, phase));
+        await store.RecordAsync(taskId, new(Pc, Bot, "stalled", "disk full"));
+        var status = await store.GetLaneAsync(Pc, Bot);
+        var model = new FleetLaneDrawerModel(new(Pc, "Desk", "pc", "online", true, clock.Now,
+            [], [], [], [], [], [], [], null), new(Bot, "Codex", null, null, true, null, null), status, clock.Now.UtcDateTime);
+        Assert.Equal("Building", model.Current);
+        Assert.Equal(label, model.SubPhase);
+        Assert.Equal("stalled", model.State);
+        Assert.False(model.Reported("Review"));
+        Assert.Equal(9, FleetLaneDrawerModel.Steps.Length);
+        Assert.Null((model with { Status = status with { PrUrl = "javascript:void(0)" } }).PrUrl);
+    }
+
+    [Fact]
+    public async Task HttpRoutesValidateHolderAndReturnCurrentClaim()
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Services.AddSingleton(store);
+        await using var app = builder.Build();
+        app.MapFleetPhaseEndpoints();
+        await app.StartAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        var route = $"/api/fleet/cards/{taskId}/phase";
+        var write = new FleetPhaseWrite(Pc, Bot, "qa", OccurredAt: clock.Now);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await client.PostAsJsonAsync(route, write with { LaneId = "wrong" })).StatusCode);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await client.PostAsJsonAsync(route, write with { Phase = "invalid" })).StatusCode);
+        for (var i = 0; i < 2; i++)
+            Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync(route, write)).StatusCode);
+        var lane = await client.GetFromJsonAsync<FleetLaneStatus>($"/api/fleet/lanes/{Pc}/{Bot}");
+        Assert.Equal(taskId, lane!.CurrentTaskId);
+        Assert.Equal("qa", Assert.Single(lane.Events).Phase);
+        await app.StopAsync();
+    }
+}

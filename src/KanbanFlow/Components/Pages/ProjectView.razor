@@ -1042,12 +1042,16 @@ else
                     </li>
                 </ul>
             }
-            @if (selectedCardIds.Count > 0)
+            @if (selectedCardIds.Count > 0 || targetingLane)
             {
                 <div class="board-fleet-queue-bar" data-testid="board-fleet-queue-bar">
+                    @if (targetingLane && selectedCardIds.Count == 0)
+                    {
+                        <span>Select a card to send to @queueTargetLane</span>
+                    }
                     <strong>@selectedCardIds.Count selected</strong>
                     <button type="button" class="btn btn-sm btn-primary" data-testid="board-queue-n-for-fleet"
-                            @onclick="QueueSelectedForFleetAsync">Queue @selectedCardIds.Count for Fleet</button>
+                            disabled="@(selectedCardIds.Count == 0)" @onclick="QueueSelectedForFleetAsync">Queue @selectedCardIds.Count for Fleet</button>
                     <select class="form-select form-select-sm" style="width: auto;" data-testid="board-queue-target-engine"
                             @bind="queueTargetEngine" aria-label="Optional Fleet engine target">
                         <option value="">Any engine</option>
@@ -1295,6 +1299,7 @@ else
     private string queueTargetEngine = "";
     private string queueTargetMachine = "";
     private string queueTargetLane = "";
+    private bool targetingLane;
     private string? queueActionError;
     private int? briefPromptTaskId;
     private int[]? briefPromptTaskIds;
@@ -1712,8 +1717,20 @@ else
         return null;
     }
 
+    [SupplyParameterFromQuery] public string? SendMachine { get; set; }
+    [SupplyParameterFromQuery] public string? SendLane { get; set; }
+    private (string?, string?) observedTarget;
+
     protected override async Task OnParametersSetAsync()
     {
+        if (observedTarget != (SendMachine, SendLane))
+        {
+            observedTarget = (SendMachine, SendLane);
+            queueTargetMachine = SendMachine ?? "";
+            queueTargetLane = SendLane ?? "";
+            targetingLane = queueTargetMachine.Length > 0 && queueTargetLane.Length > 0;
+            selectedCardIds.Clear();
+        }
         if (loadedProjectId != Id)
         {
             loadedProjectId = Id;
@@ -3227,6 +3244,12 @@ else
 
     private void ClearCardSelection()
     {
+        if (targetingLane)
+        {
+            queueTargetMachine = queueTargetLane = "";
+            targetingLane = false;
+            Nav.NavigateTo($"/project/{Id}", replace: true);
+        }
         selectedCardIds.Clear();
         lastSelectedCardId = null;
         queueActionError = null;

@@ -3,4 +3,33 @@
 
 <PageTitle>Fleet - KanbanFlow</PageTitle>
 
-<FleetOverviewPanel />
+@inject FleetLiveService Live
+@inject NavigationManager Nav
+
+@if (Lane == null || unavailable)
+{
+    @if (unavailable) { <p role="status">Lane unavailable. Choose a project Fleet map below.</p> }
+    <FleetOverviewPanel />
+}
+
+@code {
+    [SupplyParameterFromQuery] public string? Lane { get; set; }
+    [SupplyParameterFromQuery] public string? Machine { get; set; }
+    [SupplyParameterFromQuery(Name = "project")] public int? ProjectId { get; set; }
+    private bool unavailable;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (Lane == null) return;
+        var live = await Live.GetAsync();
+        bool Matches(string name) => name.Equals(Lane, StringComparison.OrdinalIgnoreCase);
+        var pc = live.Machines.Where(m => Machine == null || m.MachineId.Equals(Machine, StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(m => m.ActiveLeases.Any(l => Matches(l.LaneId)))
+            .FirstOrDefault(m => Machine != null || m.Lanes.Any(l => Matches(l.Name)) || m.ActiveLeases.Any(l => Matches(l.LaneId)));
+        var project = ProjectId ?? pc?.ActiveLeases.FirstOrDefault(l => Matches(l.LaneId))?.ProjectId
+            ?? pc?.Assignments.FirstOrDefault()?.ProjectId ?? live.Machines.SelectMany(m => m.Assignments).FirstOrDefault()?.ProjectId;
+        if (pc == null || project == null) { unavailable = true; return; }
+        Nav.NavigateTo($"/project/{project}?view=fleet&lane={Uri.EscapeDataString(Lane)}&machine={Uri.EscapeDataString(pc.MachineId)}",
+            replace: true);
+    }
+}

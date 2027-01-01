@@ -1,5 +1,7 @@
 @implements IDisposable
 @inject FleetLiveService Live
+@inject FleetPhaseEventStore Phases
+@inject IJSRuntime JS
 @inject FleetWorkQueueStore Queue
 @inject IDbContextFactory<AppDbContext> Factory
 @inject TimeProvider Clock
@@ -17,7 +19,12 @@ else
 {
     <FleetMap Model="model" Project="Project" FocusCardId="FocusCardId" OnOpenTask="OnOpenTask"
               OnBoard="OnBoard" OnAdd="OnAdd" OnRequests="OnRequests" OnTeam="OnTeam"
-              OnQueueChange="ChangeQueueAsync" Saving="saving" />
+              OnQueueChange="ChangeQueueAsync" Saving="saving" Selected="selected" OnLane="OpenAsync" />
+    @if (drawer != null)
+    {
+        <FleetLaneDrawer @key="selected" Model="drawer" OnClose="CloseAsync" OnRetry="ReloadAsync"
+                         ProjectId="Project.Id" />
+    }
 }
 
 @code {
@@ -37,6 +44,79 @@ else
     private TeamSnapshot? previous;
     private string? error;
     private bool saving;
+    private (string Machine, string Lane)? selected;
+    private FleetLaneDrawerModel? drawer;
+    private IJSObjectReference? module;
+    private DotNetObjectReference<FleetDashboard>? self;
+    private int selectionVersion;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        module = await JS.InvokeAsync<IJSObjectReference>("import", "./fleetLane.js");
+        self = DotNetObjectReference.Create(this);
+        var link = await module.InvokeAsync<string[]?>("listen", self);
+        if (link is [var machine, var lane])
+        {
+            selected = (machine, lane);
+            await RefreshDrawerAsync();
+            StateHasChanged();
+        }
+    }
+
+    private async Task OpenAsync((string Machine, string Lane) key)
+    {
+        if (module == null) return;
+        await module.InvokeVoidAsync("show", key.Machine, key.Lane, Project.Id, selected != null);
+        selected = key;
+        await RefreshDrawerAsync();
+    }
+
+    private async Task CloseAsync()
+    {
+        if (module != null) await module.InvokeVoidAsync("back");
+    }
+
+    [JSInvokable]
+    public async Task DismissAsync()
+    {
+        if (selected is not { } key) return;
+        selected = null;
+        drawer = null;
+        selectionVersion++;
+        StateHasChanged();
+        if (module != null) await module.InvokeVoidAsync("restore", FleetMap.TileId(key));
+    }
+
+    [JSInvokable]
+    public Task EscapeAsync() => selected == null ? Task.CompletedTask : CloseAsync();
+
+    private Task ReloadAsync() => previous == null ? Task.CompletedTask : LoadAsync(previous);
+
+    private async Task RefreshDrawerAsync()
+    {
+        if (model == null || selected is not { } key) return;
+        var request = ++selectionVersion;
+        var room = model.Rooms.FirstOrDefault(r => r.Machine.MachineId.Equals(key.Machine, StringComparison.OrdinalIgnoreCase));
+        var lane = room?.Lanes.FirstOrDefault(l => l.Name.Equals(key.Lane, StringComparison.OrdinalIgnoreCase));
+        if (room == null || lane == null)
+        {
+            drawer = null;
+            error = "This lane is no longer reporting.";
+            await CloseAsync();
+            return;
+        }
+        selected = (room.Machine.MachineId, lane.Name);
+        var status = lane.Status;
+        if (status == null && !lane.Busy)
+        {
+            try { status = await Phases.GetLaneAsync(key.Machine, key.Lane, lifetime.Token); }
+            catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { return; }
+            catch (ValidationException) { /* Inventory labels may not be valid lease IDs. */ }
+        }
+        if (request == selectionVersion)
+            drawer = new(room.Machine, lane, status, Clock.GetUtcNow().UtcDateTime);
+    }
     private int version;
 
     protected override async Task OnParametersSetAsync()
@@ -69,9 +149,11 @@ else
                             .Select(i => i.Stage).FirstOrDefault() ?? t.Status.ToString(),
                         t.ClaimedAt, t.WorkerBlocked)).ToListAsync(ct);
             }
+            var statuses = await Phases.ActiveAsync(null, null, ct);
             if (ct.IsCancellationRequested || request != version) return;
-            model = FleetMapModel.Build(live, feed, queue, Tasks, other, Clock.GetUtcNow());
+            model = FleetMapModel.Build(live, feed, queue, Tasks, other, Clock.GetUtcNow(), statuses.ToDictionary(s => s.LeaseId!.Value));
             error = null;
+            await RefreshDrawerAsync();
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (Exception ex)
@@ -111,8 +193,20 @@ else
         finally { saving = false; }
     }
 
+    private static async Task DisconnectAsync(IJSObjectReference js)
+    {
+        try
+        {
+            await js.InvokeVoidAsync("stop");
+            await js.DisposeAsync();
+        }
+        catch (JSDisconnectedException) { }
+    }
+
     public void Dispose()
     {
+        self?.Dispose();
+        if (module != null) _ = DisconnectAsync(module);
         lifetime.Cancel();
         lifetime.Dispose();
     }
