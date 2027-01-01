@@ -434,8 +434,10 @@ public sealed class FleetLeaseReleaseFixTests
         using var factory = new SqliteFileTestFactory();
         var (_, taskId) = await SeedAsync(factory);
         var tasks = new TaskService(factory);
-        var worker = new WorkerLeaseService(factory, tasks, new FleetWorkerOptions(), TimeProvider.System);
-        await worker.AcquireAsync(taskId, "codex-1", null, default);
+        await using var app = await StartAsync(factory);
+        using var client = Client(app);
+        (await client.PostAsJsonAsync($"/api/tasks/{taskId}/lease", new { actor = "codex-1" }))
+            .EnsureSuccessStatusCode();
 
         await using var db = factory.CreateDbContext();
         var task = await db.Tasks.SingleAsync();
@@ -669,6 +671,7 @@ public sealed class FleetLeaseReleaseFixTests
         builder.Services.AddSingleton<FleetHeartbeatStore>();
         builder.Services.AddScoped<FleetAssignmentStore>();
         builder.Services.AddScoped<FleetLeaseStore>();
+        builder.Services.AddScoped<WorkerLeaseService>();
         builder.Services.AddScoped<FleetWorkQueueStore>();
         builder.Services.AddScoped<FleetWorkQueueService>();
         builder.Services.AddScoped<FleetHandoffStore>();

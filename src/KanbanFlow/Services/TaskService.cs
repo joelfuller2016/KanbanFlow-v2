@@ -366,11 +366,11 @@ public sealed partial class TaskService(
 
     // WorkerLeaseService validates the exact claim and timestamp under this same writer lock.
     internal static Task<TaskItem> StartClaimedWorkerAsync(AppDbContext db, TaskItem task, CancellationToken ct) =>
-        ChangeStatusCoreAsync(db, task.Id, WorkStatus.InProgress, task.ClaimedBy, ct, null, null, null, null, task);
+        ChangeStatusCoreAsync(db, task.Id, WorkStatus.InProgress, task.ClaimedBy, ct, claimedWorkerStart: true);
 
     private static async Task<TaskItem> ChangeStatusCoreAsync(AppDbContext db, int taskId, WorkStatus newStatus,
-        string? actor, CancellationToken ct, string? overrideReason, string? machineId, string? laneId,
-        DateTime? verifyLeaseAt, TaskItem? workerClaim = null)
+        string? actor, CancellationToken ct, string? overrideReason = null, string? machineId = null, string? laneId = null,
+        DateTime? verifyLeaseAt = null, bool claimedWorkerStart = false)
     {
         // Serialize the Definition-of-Done and Definition-of-Ready read-modify-write. The gate reads
         // AcceptanceCriteria/Project/Task hierarchy and the status write happens at SaveChanges; without
@@ -392,7 +392,7 @@ public sealed partial class TaskService(
         if (oldStatus == newStatus)
             return task;
 
-        if (!ReferenceEquals(workerClaim, task))
+        if (!claimedWorkerStart)
             await FleetStatusLease.EnsureHolderAsync(db, task, actor, verifyLeaseAt ?? DateTime.UtcNow, ct, machineId, laneId);
 
         // Definition-of-Done and Definition-of-Ready gates.
