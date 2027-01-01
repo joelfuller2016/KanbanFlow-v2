@@ -138,7 +138,11 @@ public sealed class FleetCardStatusService(
     TimeProvider clock)
 {
     public async Task<IReadOnlyDictionary<int, FleetCardStatusView>> ListAsync(
-        int projectId, CancellationToken ct = default)
+        int projectId, CancellationToken ct = default) =>
+        await ListForPipelineAsync(projectId, await queue.ListPipelineAsync(projectId, ct), ct);
+
+    internal async Task<IReadOnlyDictionary<int, FleetCardStatusView>> ListForPipelineAsync(
+        int projectId, IReadOnlyList<FleetWorkQueueItemView> pipeline, CancellationToken ct = default)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
         var taskRows = await db.Tasks.AsNoTracking()
@@ -146,7 +150,6 @@ public sealed class FleetCardStatusService(
             .Select(t => new { t.Id, t.Status })
             .ToListAsync(ct);
         var tasks = taskRows.Select(t => new TaskItem { Id = t.Id, Name = "", Status = t.Status }).ToList();
-        var pipeline = await queue.ListPipelineAsync(projectId, ct);
         var queueByTask = pipeline
             .GroupBy(i => i.TaskId)
             .ToDictionary(g => g.Key, g => g.OrderByDescending(i => i.QueuedAt).First());

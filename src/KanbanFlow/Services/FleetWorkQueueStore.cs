@@ -169,6 +169,14 @@ public sealed class FleetWorkQueueStore(
     }
 
     public Task<FleetWorkQueueView> AddAsync(int projectId, FleetWorkQueueAddRequest request, CancellationToken ct = default) =>
+        WithGate(async () =>
+        {
+            await AddOnceAsync(projectId, request, ct);
+            return await GetAsync(projectId, ct);
+        }, ct);
+
+    // The board reloads the pipeline once after all per-card outcomes are known.
+    internal Task AddWithoutReloadAsync(int projectId, FleetWorkQueueAddRequest request, CancellationToken ct) =>
         WithGate(() => AddOnceAsync(projectId, request, ct), ct);
 
     public Task<FleetWorkQueueView> ReorderAsync(int projectId, IReadOnlyList<int> taskIds, string? actor, CancellationToken ct = default) =>
@@ -349,8 +357,11 @@ public sealed class FleetWorkQueueStore(
     public Task RevertDispatchAsync(int itemId, string machineId, string laneId, CancellationToken ct = default) =>
         WithGate(() => RevertDispatchOnceAsync(itemId, machineId, laneId, ct), ct);
 
+    internal Action<int>? OnReconcileProject { get; set; }
+
     public async Task ReconcileProjectAsync(int projectId, CancellationToken ct = default)
     {
+        OnReconcileProject?.Invoke(projectId);
         await using var db = await factory.CreateDbContextAsync(ct);
         await ReconcileAsync(db, projectId, ct);
     }
@@ -448,7 +459,7 @@ public sealed class FleetWorkQueueStore(
             await db.SaveChangesWithAuditAsync("fleet-queue-reconcile", ct);
     }
 
-    private async Task<FleetWorkQueueView> AddOnceAsync(int projectId, FleetWorkQueueAddRequest request, CancellationToken ct)
+    private async Task AddOnceAsync(int projectId, FleetWorkQueueAddRequest request, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(request);
         var ids = (request.TaskIds ?? [])
@@ -559,7 +570,6 @@ public sealed class FleetWorkQueueStore(
                     await Events.SyncChecklistFromBriefAsync(taskId, brief.DoneWhen, ct);
             }
         }
-        return await GetAsync(projectId, ct);
     }
 
     private async Task<FleetWorkQueueView> EnqueueAtTopOnceAsync(
