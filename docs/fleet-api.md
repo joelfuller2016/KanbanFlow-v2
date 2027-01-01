@@ -94,3 +94,49 @@ Set the project default with the audited settings endpoint:
 ```
 
 `repositoryName` must be `owner/name`. An empty value clears it. The same write is recorded through the shared audit save. `PUT /api/projects/{id}` can also set `repositoryName` and `repositoryUrl`.
+
+## GitHub milestones and stage advancement
+
+The hub polls linked Fleet PRs every 60 seconds. Set `Fleet:GitHubPollSeconds` to change the interval (5–3600 seconds). Configure the repository in `GitHub:AllowedRepositories` or `KANBANFLOW_GITHUB_ALLOWED_REPOS` and supply the existing GitHub read credential for private repositories. The reader uses conditional requests and honors GitHub rate-limit cooldowns. It needs access to the PR, reviews, target branch rules, check runs, and commit statuses.
+
+The completed handoff packet identifies the PR used to advance the card. The poller can also observe a runner's PR milestone, a card attachment or an active external PR link before the packet arrives. The card's verification comments record changes. `GET /api/fleet/cards/{id}/brief` exposes the observed PR URL, head, state, review, required checks and merge SHA on `pipeline`.
+
+A replacement PR or a new head commit invalidates previously synchronized approval, QA and deployment consent. The next poll evaluates the current head. A dismissed approval can send a card back to Review.
+
+A formal approval can advance Review. A request for changes returns the card to Build. Codex and Copilot reviews are labeled automated. A comment-only review from either bot records the automated verdict and allows the card to enter QA. Done still requires formal approval from GitHub or approval recorded through the review endpoint. Passing required checks supply TEST QA evidence. A required-check failure returns the card for rework. When no required checks are configured, the existing manual TEST QA endpoint remains available. Closing a PR without merging keeps Done blocked.
+
+The reader matches required check names and GitHub App IDs against check runs and commit statuses on the PR head. It records `unknown` when branch rules are unreadable, check pages are incomplete, or a required-workflow rule has no status context. Automatic QA waits for evidence in those cases. The QA endpoint can still record a TEST result.
+
+## Heystack Hub deployment callback
+
+Send `POST /api/fleet/cards/{id}/deploy` with `Content-Type: application/json` and `Authorization: Bearer <deploy-callback-token>`. Provision the same dedicated secret in Heystack Hub and in the server setting `Fleet:DeployCallbackToken` (environment variable `Fleet__DeployCallbackToken`). Use HTTPS to send the callback. Keep the secret in the Authorization header. The URL in the payload should be a shareable build page.
+
+```json
+{
+  "environment": "PROD",
+  "buildId": "hub-1042",
+  "sha": "a123456789abcdef0123456789abcdef01234567",
+  "url": "https://hub.example/builds/1042",
+  "status": "succeeded"
+}
+```
+
+| Field | Contract |
+|---|---|
+| `environment` | Required, up to 80 characters. Stored in uppercase. Send the environment that actually received the release. |
+| `buildId` | Required, up to 200 characters. Stable identifier for this attempt within the card and environment. |
+| `sha` | Full 40-character Git commit SHA of the deployed build. |
+| `url` | Absolute HTTP(S) build URL, up to 2048 characters, without embedded credentials. |
+| `status` | `pending`, `succeeded`, or `failed`. Also accepts `in_progress`, `success`, and `failure`. |
+
+**Delivery and retries.** HTTP 200 returns the stored receipt. The same card, environment and build ID identify a retry. A pending receipt can become terminal. Replaying an earlier pending delivery preserves the terminal result. A conflicting SHA, URL or terminal result returns 409. Use a new build ID for a new attempt. Missing or incorrect credentials return 401, an unconfigured callback returns 503, an unknown card returns 404 and invalid fields or a card outside the Fleet pipeline return 422.
+
+**When the card reaches Done.** The hub stores callbacks even when GitHub has yet to report the merge. By default the card needs review approval, passing TEST QA, owner deploy approval, completed acceptance criteria and a successful receipt. The deployed SHA must equal the linked PR's merge commit or have it as a Git ancestor. The poller verifies descendants against the PR's repository and retries when GitHub is unavailable. Exact SHA matches need no comparison. An authenticated success from the named environment counts, so Heystack should report success only for a deployment that qualifies for that project's completion policy. The next eligible poll advances the card. Inspect all receipts in the `deployments` array of the card brief.
+
+Projects that finish at merge can opt in through `PUT /api/projects/{projectId}/fleet-queue/settings` with `{ "mergedIsEnough": true, "actor": "owner" }`. The default is `false`. Enabling it waives the deployment receipt and deploy approval for that project. Review approval, TEST QA, the confirmed merge of the current PR, and acceptance criteria still apply.
+
+## Worker heartbeat and queue summary
+
+`GET /api/fleet/live` includes `workerStatus` and `workerHeartbeatAt` on each PC. Worker status becomes offline after three missed 30-second heartbeats by default. A new heartbeat restores it. A PC with no worker heartbeat reports offline. VM worker fields are null. Configure `Fleet:HeartbeatIntervalSeconds` and `Fleet:MissedHeartbeatLimit` to match the runner cadence. An explicit legacy `Fleet:HeartbeatOfflineSeconds` overrides their product.
+
+`GET /api/projects/{id}/fleet-queue` includes a plain-language `dispatchReasonText`. It identifies conditions such as a project with no online PC lane, busy lanes, or low disk space. The existing fleet summary displays this text.
