@@ -111,11 +111,15 @@ public static class FleetHandoffEndpoints
         });
 
         app.MapPost("/api/fleet/cards/{id:int}/update", async (
-            int id, FleetCardUpdateWrite request, [FromServices] FleetCardEventStore events, CancellationToken ct) =>
+            int id, HttpResponse response, FleetCardUpdateWrite request, [FromServices] FleetCardEventStore events, CancellationToken ct) =>
         {
             try { return Results.Ok(await events.PostUpdateAsync(id, request, ct)); }
             catch (TaskNotFoundException ex) { return Results.NotFound(new { message = ex.Message }); }
-            catch (FleetRateLimitException ex) { return Results.Json(new { message = ex.Message }, statusCode: StatusCodes.Status429TooManyRequests); }
+            catch (FleetRateLimitException ex)
+            {
+                response.Headers.RetryAfter = ex.RetryAfterSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                return Results.Json(new { message = ex.Message }, statusCode: StatusCodes.Status429TooManyRequests);
+            }
             catch (ValidationException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
         });
 

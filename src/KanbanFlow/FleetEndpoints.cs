@@ -628,7 +628,7 @@ public static class FleetEndpoints
     private static readonly string[] TelemetryFields =
     [
         "claudeProcesses", "codexProcesses", "cpuPercent", "freeRamGiB", "freeDiskGiB",
-        "cardId", "actor", "engineStatus", "worktreeBranch", "rateLimited", "diskLow"
+        "cardId", "actor", "engineStatus", "worktreeBranch", "rateLimited", "diskLow", "lanes"
     ];
 
     private static bool HasTelemetry(JsonElement body) =>

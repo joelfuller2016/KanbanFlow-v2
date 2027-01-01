@@ -1,18 +1,24 @@
 <section class="fleet-map" aria-label="Fleet map" data-testid="fleet-dashboard">
     <header class="toolbar">
         <h1>Fleet map</h1>
-        <span>@Project.Name</span>
-        <nav aria-label="Project actions">
-            <button type="button" @onclick="OnBoard">Board</button>
-            <button type="button" @onclick="OnTeam">Team</button>
-            <button type="button" @onclick="OnRequests">Requests</button>
-            <button type="button" class="primary" @onclick="OnAdd">Add work</button>
-        </nav>
+        <span>@(Project?.Name ?? "All projects")</span>
+        @if (Project != null)
+        {
+            <nav aria-label="Project actions">
+                <button type="button" @onclick="OnBoard">Board</button>
+                <button type="button" @onclick="OnTeam">Team</button>
+                <button type="button" @onclick="OnRequests">Requests</button>
+                <button type="button" class="primary" @onclick="OnAdd">Add work</button>
+            </nav>
+        }
     </header>
-    <div class="strip @(Model.Reason == null ? "" : "warning")" role="status">
-        <strong>@Model.Waiting.Count queued for this project</strong>
-        @if (Model.Reason != null) { <span>@Model.Reason</span> }
-    </div>
+    @if (Project != null)
+    {
+        <div class="strip @(Model.Reason == null ? "" : "warning")" role="status">
+            <strong>@Model.Waiting.Count queued for this project</strong>
+            @if (Model.Reason != null) { <span>@Model.Reason</span> }
+        </div>
+    }
     <div class="map-body">
         @if (Model.Waiting.Count > 0)
         {
@@ -57,7 +63,7 @@
                         <div class="badges">
                             @foreach (var assignment in pc.Assignments)
                             {
-                                <span class="chip @(assignment.ProjectId == Project.Id ? "current" : "")">
+                                <span class="chip @(assignment.ProjectId == Project?.Id ? "current" : "")">
                                     @(assignment.ProjectName ?? $"Project {assignment.ProjectId}") · max @assignment.MaxLanes
                                     @if (assignment.Providers.Count > 0) { <span> · @string.Join(", ", assignment.Providers)</span> }
                                     @if (!assignment.Enabled) { <span> · disabled</span> }
@@ -77,9 +83,9 @@
                         @foreach (var lane in room.Lanes)
                         {
                             var key = (pc.MachineId, lane.Name);
-                            var stage = FleetLaneDrawerModel.Step(lane.Status?.Phase) ?? Stage(lane.Card?.Stage);
+                            var progress = FleetLaneDrawerModel.Progress(lane.Status, Model.AsOf);
                             var label = $"{lane.Name} on {pc.Name}, {lane.State}" +
-                                (lane.Card == null ? "" : $" on #{lane.Card.Id}, {stage}, {lane.Card.Name}");
+                                (lane.Card == null ? "" : $" on #{lane.Card.Id}, {progress}, {lane.Card.Name}");
                             <button type="button" class="lane @lane.State @(FocusCardId != null && lane.Card?.Id == FocusCardId ? "focused" : "")"
                                     aria-label="@label" aria-expanded="@(Selected == key ? "true" : "false")"
                                     id="@TileId(key)" @key="lane.Name" @onclick="() => OnLane.InvokeAsync(key)">
@@ -87,22 +93,27 @@
                                     <span class="bot" aria-hidden="true">@BotIcon(lane)</span>
                                     <span>
                                         <strong>@lane.Name @lane.Provider</strong>
-                                        <span class="state">@lane.State @if (lane.Busy) { <span>· @(lane.Elapsed ?? "Start time unknown")</span> }</span>
+                                        <span class="state">@lane.State @if (lane.Busy && lane.Elapsed != null) { <span>· @lane.Elapsed</span> }</span>
                                     </span>
                                 </span>
                                 @if (lane.Problem != null) { <span class="problem">@lane.Problem</span> }
                                 @if (lane.Card is { } card)
                                 {
                                     <span class="work">#@card.Id · @card.Name
-                                        <small>@(card.ProjectId != Project.Id ? $"Project {card.ProjectId} · " : "")@stage</small>
+                                        @if (card.ProjectId > 0 && card.ProjectId != Project?.Id) { <small>Project @card.ProjectId</small> }
                                     </span>
                                 }
                                 else
                                 {
                                     <span class="slot">@(lane.Busy ? lane.Reference ?? "Card not reported" :
-                                        pc.Status != "online" || lane.Problem != null || room.Warning != null ? "Unavailable" :
-                                        !FleetMapModel.IsAssigned(pc, Project.Id)
+                                        pc.Status != "online" && lane.Worker == null || lane.Problem != null || room.Warning != null ? "Unavailable" :
+                                        Project != null && !FleetMapModel.IsAssigned(pc, Project.Id)
                                             ? "Not assigned here" : "Free for the next card")</span>
+                                }
+                                <small>@progress</small>
+                                @if (lane.Worker?.HeartbeatAt is { } beat)
+                                {
+                                    <small>Heartbeat @FleetLaneDrawerModel.Duration((long)(Model.AsOf - beat.UtcDateTime).TotalSeconds) ago</small>
                                 }
                             </button>
                         }
@@ -122,7 +133,7 @@
 
 @code {
     [Parameter, EditorRequired] public FleetMapModel Model { get; set; } = default!;
-    [Parameter, EditorRequired] public Project Project { get; set; } = default!;
+    [Parameter] public Project? Project { get; set; }
     [Parameter] public int? FocusCardId { get; set; }
     [Parameter] public EventCallback<int> OnOpenTask { get; set; }
     [Parameter] public EventCallback OnAdd { get; set; }
@@ -153,10 +164,4 @@
         if (label.Contains("claude", StringComparison.OrdinalIgnoreCase)) return "CC";
         return "◆";
     }
-
-    private static string Stage(string? value) => value switch
-    {
-        "qa" => "QA", "build" => "Building", "review" => "Review", "deploy" => "Deploy",
-        "InProgress" => "In progress", null => "Stage unknown", _ => value
-    };
 }

@@ -20,6 +20,40 @@ namespace KanbanFlow.Tests;
 public sealed partial class FleetHandoffPipelineTests
 {
     [Fact]
+    public async Task HeartbeatPublishesOnlyValidWorkerLanesAndLegacyTelemetryStillWorks()
+    {
+        using var factory = new SqliteFileTestFactory();
+        await using var app = await StartAsync(factory);
+        using var client = Client(app);
+        const string route = "/api/fleet/heartbeat";
+        (await client.PostAsJsonAsync(route, new { machineName = "LegacyPC", freeRamGiB = 12 })).EnsureSuccessStatusCode();
+        var now = DateTimeOffset.UtcNow;
+        (await client.PostAsJsonAsync(route, new
+        {
+            machineId = "pc:LaneHost", workerVersion = "2", lanesSchema = 1,
+            lanes = new object[]
+            {
+                42, new { state = "idle" }, new { laneId = "bad", state = "other" },
+                new { laneId = "bad2", state = "idle", provider = "<script>" },
+                new { laneId = "bad3", state = "working", role = new string('a', 65) },
+                new { laneId = "bad4", state = "working", phaseSince = "invalid" },
+                new { laneId = "bot", state = "working", cardId = 7, leaseId = 8, provider = "codex",
+                    role = "dev", phase = "tests", phaseSince = now, lastActivityAt = now }
+            }
+        })).EnsureSuccessStatusCode();
+        var live = await client.GetFromJsonAsync<FleetLiveSnapshot>("/api/fleet/live");
+        Assert.Empty(live!.Machines.Single(m => m.Name == "LegacyPC").Lanes);
+        var pc = live.Machines.Single(m => m.Name == "LaneHost");
+        var lane = Assert.Single(pc.Lanes);
+        Assert.Equal(new FleetLane("bot", "working", null, "codex", "worker", false, 7, 8,
+            "tests", now, now, pc.WorkerHeartbeatAt, "dev"), lane);
+        var status = await client.GetFromJsonAsync<FleetLaneStatus>("/api/fleet/lanes/pc:LaneHost/bot");
+        Assert.Equal("codex", status!.Provider);
+        Assert.Equal(lane.HeartbeatAt!.Value.UtcDateTime, status.HeartbeatAt);
+        Assert.Null(status.Phase);
+    }
+
+    [Fact]
     public async Task QueueBuildRequiresBrief()
     {
         using var factory = new SqliteFileTestFactory();
@@ -396,6 +430,14 @@ public sealed partial class FleetHandoffPipelineTests
             laneId = "De-codex-1", note = "Too soon", actor = "De-codex-1"
         });
         Assert.Equal(HttpStatusCode.TooManyRequests, limited.StatusCode);
+        Assert.InRange(limited.Headers.RetryAfter!.Delta!.Value.TotalSeconds, 1, 60);
+        foreach (var phase in new[] { "pr-opened", "handoff", "review" })
+        {
+            var response = await client.PostAsJsonAsync($"/api/fleet/cards/{taskId}/phase",
+                new FleetPhaseWrite("pc:Dell", "De-codex-1", phase));
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        }
+        Assert.Equal("Review", FleetLaneDrawerModel.Step("handoff"));
 
         var board = await client.GetFromJsonAsync<JsonElement>($"/api/fleet/cards/{taskId}/activity");
         var kinds = board.GetProperty("events").EnumerateArray().Select(e => e.GetProperty("kind").GetString()).ToArray();
@@ -886,6 +928,8 @@ public sealed partial class FleetHandoffPipelineTests
         builder.Services.AddSingleton(TimeProvider.System);
         builder.Services.AddSingleton(new FleetWorkerOptions { AzureVmDiscoveryEnabled = false, LeaseSweeperEnabled = false });
         builder.Services.AddSingleton<FleetHeartbeatStore>();
+        builder.Services.AddScoped<FleetLiveService>();
+        builder.Services.AddScoped<FleetPhaseEventStore>();
         builder.Services.AddScoped<FleetAssignmentStore>();
         builder.Services.AddScoped<FleetLeaseStore>();
         builder.Services.AddScoped<FleetWorkQueueStore>();
@@ -911,6 +955,7 @@ public sealed partial class FleetHandoffPipelineTests
             FleetHandoffPipelineSchema.EnsureSchema(context);
         }
         app.MapFleetEndpoints();
+        app.MapFleetPhaseEndpoints();
         app.MapFleetQueueEndpoints();
         app.MapFleetHandoffEndpoints();
         app.MapTaskEndpoints();

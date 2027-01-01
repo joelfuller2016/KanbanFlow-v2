@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Text.Json;
 using KanbanFlow.Components.Shared;
 using KanbanFlow.Data;
 using KanbanFlow.Models;
@@ -48,6 +49,84 @@ public sealed class FleetPhaseTests : IDisposable
 
     public void Dispose() => factory.Dispose();
 
+    private async Task<FleetPhaseEventStore> WithWorkerAsync(string state, int? cardId = null,
+        int? leaseId = null, string? error = null)
+    {
+        var beats = new FleetHeartbeatStore(factory, clock, new());
+        await beats.RecordAsync(new("Desk", null, null, null, null, null, null, null, null, null, null, null,
+            Lanes: JsonSerializer.SerializeToElement(new[] { new { laneId = Bot, state, cardId, leaseId, error } })), default);
+        return new(factory, clock, beats);
+    }
+
+    [Fact]
+    public async Task UnleasedWorkerCardKeepsItsOwnProjectAndLastCardLink()
+    {
+        var last = await store.GetLaneAsync(Pc, Bot);
+        await new FleetLeaseStore(factory, clock, new(factory)).ReleaseAsync(taskId, new(Pc, Bot));
+        await using var db = factory.CreateDbContext();
+        var current = new TaskItem { Name = "New card", Feature = new Feature
+            { Name = "Feature", Project = new Project { Name = "Other" } } };
+        db.Tasks.Add(current);
+        await db.SaveChangesAsync();
+        var phases = await WithWorkerAsync("working", current.Id);
+        var status = await phases.GetLaneAsync(Pc, Bot);
+        Assert.Equal(current.Feature.ProjectId, status.ProjectId);
+        Assert.Equal(current.Name, status.Title);
+        Assert.Equal(taskId, status.LastTaskId);
+        Assert.Equal(last.ProjectId, status.LastProjectId);
+    }
+
+    [Theory]
+    [InlineData("idle", null, null)]
+    [InlineData("working", 987, null)]
+    [InlineData("working", null, 987)]
+    public async Task ConflictingWorkerDoesNotInheritClaimHistory(string state, int? cardId, int? leaseId)
+    {
+        await store.RecordAsync(taskId, new(Pc, Bot, "stalled", "Previous run"));
+        var phases = await WithWorkerAsync(state, cardId, leaseId);
+        var status = await phases.GetLaneAsync(Pc, Bot);
+        Assert.Equal(cardId, status.CurrentTaskId);
+        Assert.Equal(leaseId, status.LeaseId);
+        Assert.Null(status.AcquiredAt);
+        Assert.Null(status.Phase);
+        Assert.Empty(status.Events);
+        Assert.Empty(await phases.GetStalledLanesAsync());
+    }
+
+    [Theory]
+    [InlineData("error", "Build failed", "Build failed")]
+    [InlineData("error", null, "Worker error")]
+    [InlineData("stalled", "Waiting", "Waiting")]
+    [InlineData("stalled", null, "Worker stalled")]
+    public async Task ActiveWorkerDiagnosticsAppearInStalledLanes(string state, string? error, string expected)
+    {
+        var phases = await WithWorkerAsync(state, taskId, error: error);
+        var status = Assert.Single(await phases.GetStalledLanesAsync());
+        Assert.Equal(expected, state == "stalled" ? status.StalledReason : status.Error);
+    }
+
+    [Fact]
+    public async Task StaleWorkerCannotHideNewClaimOrRestoreOldCardAfterRelease()
+    {
+        clock.Now = clock.Now.AddHours(-2);
+        var phases = await WithWorkerAsync("error", 987, 654, "Old failure");
+        clock.Now = clock.Now.AddHours(2);
+        await store.RecordAsync(taskId, new(Pc, Bot, "stalled", "Needs input"));
+
+        var lane = await phases.GetLaneAsync(Pc, Bot);
+        Assert.Equal(taskId, lane.CurrentTaskId);
+        Assert.Equal("stalled", Assert.Single(lane.Events).Phase);
+        Assert.Null(lane.Error);
+        Assert.Equal("Needs input", Assert.Single(await phases.GetStalledLanesAsync()).StalledReason);
+
+        await new FleetLeaseStore(factory, clock, new(factory)).ReleaseAsync(taskId, new(Pc, Bot));
+        var released = await phases.GetLaneAsync(Pc, Bot);
+        Assert.Null(released.CurrentTaskId);
+        Assert.Null(released.LeaseId);
+        Assert.Null(released.Error);
+        Assert.Equal(taskId, released.LastTaskId);
+    }
+
     [Fact]
     public async Task OnlyNewestClaimPerLaneCanReportAStallEvenIfOlderClaimHeartbeatsLast()
     {
@@ -72,6 +151,46 @@ public sealed class FleetPhaseTests : IDisposable
         var stalled = Assert.Single(await store.GetStalledLanesAsync());
         Assert.Equal(current.Id, stalled.CurrentTaskId);
         Assert.Equal("Needs input", stalled.StalledReason);
+    }
+
+    [Fact]
+    public async Task WorkerClockIsIndependentOfLegacyTelemetryAndLeaseHeartbeats()
+    {
+        var beats = new FleetHeartbeatStore(factory, clock, new());
+        var phases = new FleetPhaseEventStore(factory, clock, beats);
+        var legacy = new FleetHeartbeatRequest("Desk", null, null, null, null, null, null, null, null, null, null, null);
+        await phases.RecordAsync(taskId, new(Pc, Bot, "handoff", OccurredAt: clock.Now.AddMinutes(-4)));
+        await beats.RecordAsync(legacy with { Lanes = JsonSerializer.SerializeToElement(new[]
+        {
+            new { laneId = Bot, state = "working", provider = "claude", lastActivityAt = clock.Now.AddSeconds(-65) }
+        }) }, default);
+        clock.Now = clock.Now.AddSeconds(10);
+        await beats.RecordAsync(legacy, default);
+        var status = await phases.GetLaneAsync(Pc, Bot);
+        Assert.Equal("claude", status.Provider);
+        Assert.Equal(clock.Now.AddSeconds(-10).UtcDateTime, status.HeartbeatAt);
+        Assert.Equal("In Handoff for 4 min · last activity 75s ago", FleetLaneDrawerModel.Progress(status, clock.Now.UtcDateTime));
+        Assert.Equal("In Handoff for 4 min · last activity 2 min ago", FleetLaneDrawerModel.Progress(status, clock.Now.AddSeconds(45).UtcDateTime));
+        clock.Now = clock.Now.AddSeconds(111);
+        var offline = Assert.Single(beats.WorkerLanes(Pc, clock.Now));
+        Assert.True(offline.Stale);
+        Assert.Equal("offline", offline.State);
+    }
+
+    [Fact]
+    public async Task LaneSnapshotsAreBoundedAndOnlyReplacedBySupportedReports()
+    {
+        var beats = new FleetHeartbeatStore(factory, clock, new());
+        var request = new FleetHeartbeatRequest("Desk", null, null, null, null, null, null, null, null, null, null, null,
+            Lanes: JsonSerializer.SerializeToElement(
+                Enumerable.Range(1, 33).Select(i => new { laneId = $"lane-{i}", state = "idle" })));
+        await beats.RecordAsync(request, default);
+        Assert.Equal(32, beats.WorkerLanes(Pc, clock.Now).Count);
+        var empty = request with { Lanes = JsonSerializer.SerializeToElement(Array.Empty<object>()) };
+        await beats.RecordAsync(empty with { LanesSchema = JsonSerializer.SerializeToElement(2) }, default);
+        Assert.Equal(32, beats.WorkerLanes(Pc, clock.Now).Count);
+        await beats.RecordAsync(empty, default);
+        Assert.Empty(beats.WorkerLanes(Pc, clock.Now));
     }
 
     [Fact]

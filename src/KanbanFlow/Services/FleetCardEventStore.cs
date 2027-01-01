@@ -180,7 +180,8 @@ public sealed class FleetCardEventStore(
         var now = clock.GetUtcNow().UtcDateTime;
         var limit = await db.FleetLaneUpdateLimits.FirstOrDefaultAsync(l => l.LaneId == laneId, ct);
         if (limit != null && now - limit.LastUpdateAt < UpdateInterval)
-            throw new FleetRateLimitException($"Lane {laneId} can post one status update per minute.");
+            throw new FleetRateLimitException($"Lane {laneId} can post one status update per minute.",
+                limit.LastUpdateAt + UpdateInterval - now);
         if (limit is null)
         {
             db.FleetLaneUpdateLimits.Add(new FleetLaneUpdateLimit { LaneId = laneId, LastUpdateAt = now });

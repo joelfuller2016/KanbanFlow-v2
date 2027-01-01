@@ -1,5 +1,6 @@
 @implements IDisposable
 @inject FleetLiveService Live
+@inject FleetLiveComposer Composer
 @inject FleetPhaseEventStore Phases
 @inject IJSRuntime JS
 @inject FleetWorkQueueStore Queue
@@ -7,6 +8,10 @@
 @inject TimeProvider Clock
 @inject ILogger<FleetMapView> Logger
 
+@if (laneUnavailable)
+{
+    <p role="status">Lane unavailable. Choose a project Fleet map below.</p>
+}
 @if (error != null)
 {
     <div role="alert" class="alert alert-warning">@error</div>
@@ -23,12 +28,12 @@ else
     @if (drawer != null)
     {
         <FleetLaneDrawer @key="selected" Model="drawer" OnClose="CloseAsync" OnRetry="ReloadAsync"
-                         ProjectId="Project.Id" />
+                         ProjectId="@(Project?.Id ?? 0)" />
     }
 }
 
 @code {
-    [Parameter, EditorRequired] public Project Project { get; set; } = default!;
+    [Parameter] public Project? Project { get; set; }
     [Parameter] public IReadOnlyList<TaskItem> Tasks { get; set; } = [];
     [Parameter] public EventCallback<int> OnOpenTask { get; set; }
     [Parameter] public EventCallback OnAdd { get; set; }
@@ -43,6 +48,7 @@ else
     private FleetMapModel? model;
     private TeamSnapshot? previous;
     private string? error;
+    private bool laneUnavailable;
     private bool saving;
     private (string Machine, string Lane)? selected;
     private FleetLaneDrawerModel? drawer;
@@ -53,6 +59,7 @@ else
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         if (!firstRender) return;
+        if (Project == null) _ = PollAsync(lifetime.Token);
         module = await JS.InvokeAsync<IJSObjectReference>("import", "./fleetLane.js");
         self = DotNetObjectReference.Create(this);
         var link = await module.InvokeAsync<string[]?>("listen", self);
@@ -67,7 +74,8 @@ else
     private async Task OpenAsync((string Machine, string Lane) key)
     {
         if (module == null) return;
-        await module.InvokeVoidAsync("show", key.Machine, key.Lane, Project.Id, selected != null);
+        laneUnavailable = false;
+        await module.InvokeVoidAsync("show", key.Machine, key.Lane, Project?.Id, selected != null);
         selected = key;
         await RefreshDrawerAsync();
     }
@@ -96,6 +104,17 @@ else
     private async Task RefreshDrawerAsync()
     {
         if (model == null || selected is not { } key) return;
+        if (key.Machine.Length == 0)
+        {
+            if (model.UniqueMachineForLane(key.Lane) is not { } machine)
+            {
+                selected = null;
+                laneUnavailable = true;
+                await CloseAsync();
+                return;
+            }
+            key.Machine = machine;
+        }
         var request = ++selectionVersion;
         var room = model.Rooms.FirstOrDefault(r => r.Machine.MachineId.Equals(key.Machine, StringComparison.OrdinalIgnoreCase));
         var lane = room?.Lanes.FirstOrDefault(l => l.Name.Equals(key.Lane, StringComparison.OrdinalIgnoreCase));
@@ -108,7 +127,8 @@ else
         }
         selected = (room.Machine.MachineId, lane.Name);
         var status = lane.Status;
-        if (status == null && !lane.Busy)
+        if (status == null && !lane.Busy &&
+            !room.Machine.ActiveLeases.Any(l => l.LaneId.Equals(lane.Name, StringComparison.OrdinalIgnoreCase)))
         {
             try { status = await Phases.GetLaneAsync(key.Machine, key.Lane, lifetime.Token); }
             catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { return; }
@@ -121,9 +141,28 @@ else
 
     protected override async Task OnParametersSetAsync()
     {
+        if (Project == null)
+        {
+            if (previous == null) await LoadAsync(TeamSnapshot.Empty(0));
+            return;
+        }
         if (Team?.Snapshot is not { } feed || feed.ProjectId != Project.Id || ReferenceEquals(feed, previous)) return;
         previous = feed;
         await LoadAsync(feed);
+    }
+
+    private async Task PollAsync(CancellationToken ct)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(5));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(ct))
+            {
+                await LoadAsync(TeamSnapshot.Empty(0));
+                if (!ct.IsCancellationRequested) StateHasChanged();
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
     }
 
     private async Task LoadAsync(TeamSnapshot feed)
@@ -132,11 +171,22 @@ else
         var ct = lifetime.Token;
         try
         {
-            var queue = await Queue.GetAsync(Project.Id, ct);
+            if (Project == null)
+            {
+                var inventory = await TeamMapFeed.ReadInventoryAsync(ct);
+                feed = await Composer.OverlayAsync(feed with
+                {
+                    At = inventory.At, Machines = inventory.Machines, VmReadFailed = !inventory.Ok
+                }, ct);
+                previous = feed;
+            }
+            var queue = Project == null ? new FleetWorkQueueView(0, false, [], 0, 0, 0, 0, false)
+                : await Queue.GetAsync(Project.Id, ct);
             var live = await Live.GetAsync(new FleetInventory(feed.At, !feed.VmReadFailed, feed.Machines), ct);
             // The board already supplies this project's tasks. Fetch only missing live card
             // labels in one batch, including work from other projects on shared machines.
             var missing = live.Machines.SelectMany(m => m.ActiveLeases.Select(l => l.TaskId))
+                .Concat(live.Machines.SelectMany(m => m.Lanes).Select(l => l.CardId).OfType<int>())
                 .Concat(feed.Machines.Select(m => m.CurrentCardId).OfType<int>())
                 .Except(Tasks.Select(t => t.Id)).ToArray();
             List<FleetMapCard> other = [];
@@ -158,14 +208,14 @@ else
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (Exception ex)
         {
-            Logger.LogWarning(ex, "Fleet map refresh failed for project {ProjectId}", Project.Id);
+            Logger.LogWarning(ex, "Fleet map refresh failed for project {ProjectId}", Project?.Id);
             if (request == version) error = "Fleet could not refresh. Data may be out of date. Retrying automatically.";
         }
     }
 
     private async Task ChangeQueueAsync((int TaskId, int Delta) change)
     {
-        if (saving || model == null || previous == null) return;
+        if (Project == null || saving || model == null || previous == null) return;
         saving = true;
         try
         {
@@ -187,7 +237,7 @@ else
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
         catch (Exception ex)
         {
-            Logger.LogWarning(ex, "Fleet queue update failed for project {ProjectId}", Project.Id);
+            Logger.LogWarning(ex, "Fleet queue update failed for project {ProjectId}", Project?.Id);
             error = "Could not confirm the queue change. Check the refreshed order.";
         }
         finally { saving = false; }

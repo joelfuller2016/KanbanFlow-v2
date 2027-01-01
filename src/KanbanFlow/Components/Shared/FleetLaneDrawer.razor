@@ -11,10 +11,10 @@
             <span class="av" aria-hidden="true">@(Model.Lane.Name[..1].ToUpperInvariant())</span>
             <div>
                 <h2 id="fleet-lane-heading" tabindex="-1" @ref="heading">@Model.Lane.Name</h2>
-                <div class="meta">@(Status?.Provider ?? Model.Lane.Provider ?? "Provider unknown") · @Model.Machine.Name</div>
+                <div class="meta">@(Model.Lane.Provider ?? Status?.Provider ?? "Provider unknown") · @Model.Machine.Name</div>
             </div>
         </div>
-        <div class="hb"><span class="dot @Model.State"></span> @(char.ToUpperInvariant(Model.State[0]) + Model.State[1..]) · heartbeat @Model.Age(Status?.HeartbeatAt ?? Model.Machine.HeartbeatAt?.UtcDateTime)</div>
+        <div class="hb"><span class="dot @Model.State"></span> @(Model.State == "ready" ? "Idle" : char.ToUpperInvariant(Model.State[0]) + Model.State[1..]) · heartbeat @Model.Heartbeat</div>
     </header>
     <div class="db">
         @if (Model.Stall is { } reason)
@@ -25,17 +25,17 @@
                 <div class="acts"><a href="@(Model.CardUrl ?? "/fleet")">Needs you →</a></div>
             </div>
         }
-        else if (Status?.Error is { } error)
+        else if (Model.Error is { } error)
         {
             <div class="banner error" role="alert">
                 <div class="bt">Error · @error</div>
                 <div class="acts">
                     <button type="button" @onclick="OpenLogAsync">Open log</button>
-                    <button type="button" disabled="@retrying" @onclick="RetryAsync">Retry</button>
+                    <button type="button" disabled="@(retrying || Status?.Error == null)" @onclick="RetryAsync">Retry</button>
                 </div>
             </div>
         }
-        @if (Model.Lane.Problem != null && Model.Lane.Problem != Model.Stall && Model.Lane.Problem != Status?.Error?.TrimEnd('.'))
+        @if (Model.Lane.Problem != null && Model.Lane.Problem != Model.Stall && Model.Lane.Problem != Model.Error?.TrimEnd('.'))
         {
             <div class="banner stalled">@Model.Lane.Problem</div>
         }
@@ -47,7 +47,7 @@
                 <div class="lbl">Current card</div>
                 <a class="cur @Model.State" href="@Model.CardUrl">
                     <div class="ct">#@card.Id · @card.Name</div>
-                    <div class="cm">Open card detail →</div>
+                    @if (Model.CardUrl != null) { <div class="cm">Open card detail →</div> }
                 </a>
             </div>
         }
@@ -61,7 +61,7 @@
                     {
                         <a href="@SendUrl">Send a card here →</a>
                     }
-                    else
+                    else if (ProjectId > 0)
                     {
                         <span>Not assigned here</span>
                     }
@@ -70,11 +70,11 @@
             @if (Status?.LastTaskId is int last)
             {
                 <div><div class="lbl">Last card</div>
-                    <a class="cur" href="/project/@(Status.ProjectId)?task=@last">#@last · @Status.LastTitle</a>
+                    <a class="cur" href="/project/@(Status.LastProjectId)?task=@last">#@last · @Status.LastTitle</a>
                 </div>
             }
         }
-        else
+        else if (Status?.Events.Count > 0)
         {
             <div>
                 <div class="lbl">Journey</div>
@@ -89,13 +89,7 @@
                         </div>
                     }
                 </div>
-                <div class="honest">
-                    @if (Status?.TimeInPhaseSeconds is long seconds)
-                    {
-                        <b>@(Status.Phase == "stalled" ? "Stalled" : $"In {FleetPhaseEventStore.Label(Status.Phase!)}") for @FleetLaneDrawerModel.Duration(seconds)</b><span> · </span>
-                    }
-                    last activity @Model.Age(Status?.LastActivityAt ?? Model.Machine.HeartbeatAt?.UtcDateTime)
-                </div>
+                <div class="honest">@FleetLaneDrawerModel.Progress(Status, Model.Now)</div>
             </div>
         }
         <div>

@@ -36,11 +36,21 @@ public sealed class FleetLiveService(
     internal async Task<FleetLiveSnapshot> GetAsync(FleetInventory inventory, CancellationToken ct = default)
     {
         IReadOnlyDictionary<string, FleetWorkerPresence>? workers = null;
+        var now = (clock ?? TimeProvider.System).GetUtcNow();
+        var reporters = inventory.Machines.ToDictionary(m => m.Key, m => m.ReporterLanes ??
+            m.Lanes.Select(l => l with { HeartbeatAt = l.HeartbeatAt ?? m.SampleAt }).ToArray(), StringComparer.OrdinalIgnoreCase);
         if (heartbeats != null)
         {
-            workers = await heartbeats.ListPresenceAsync((clock ?? TimeProvider.System).GetUtcNow(), ct);
+            workers = await heartbeats.ListPresenceAsync(now, ct);
             inventory = OverlayHeartbeats(inventory, workers);
         }
+        inventory = inventory with
+        {
+            Machines = inventory.Machines.Select(m => m with
+            {
+                Lanes = MergeLanes(heartbeats?.WorkerLanes(m.Key, now) ?? [], reporters.GetValueOrDefault(m.Key) ?? [], now)
+            }).ToArray()
+        };
         await assignments.RegisterMachinesAsync(
             inventory.Machines.Select(m => (m.Key, m.Name, m.SampleAt)), ct).ConfigureAwait(false);
         var registered = await assignments.ListMachinesAsync(ct).ConfigureAwait(false);
@@ -48,6 +58,15 @@ public sealed class FleetLiveService(
         var claims = await LoadClaimsAsync(ct).ConfigureAwait(false);
         var activeLeases = await leases.ListActiveAsync(ct).ConfigureAwait(false);
         return Build(inventory, registered, assigned, claims, activeLeases, workers);
+    }
+
+    internal static FleetLane[] MergeLanes(IReadOnlyList<FleetLane> workers, IReadOnlyList<FleetLane> reporters, DateTimeOffset now)
+    {
+        var fresh = workers.Where(l => !l.Stale).Select(l => l.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return workers.Concat(reporters.Where(l => !fresh.Contains(l.Name)).Select(l => l with
+        {
+            Stale = l.Stale || now - l.HeartbeatAt > TimeSpan.FromMinutes(10)
+        })).ToArray();
     }
 
     internal static FleetLiveSnapshot Build(

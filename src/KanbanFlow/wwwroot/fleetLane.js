@@ -12,17 +12,21 @@ export function listen(component) {
         }
     }, options);
     const query = new URLSearchParams(location.search);
-    if (!query.has("lane") || !query.has("machine")) return null;
-    const key = [query.get("machine"), query.get("lane")];
-    const project = location.pathname.split("/").pop();
+    if (!query.has("lane")) return null;
+    const key = [query.get("machine") ?? "", query.get("lane")];
+    const project = location.pathname.startsWith("/project/") ? location.pathname.split("/").pop()
+        : location.pathname === "/fleet" ? query.get("project") : null;
     // A directly loaded link needs a map entry to return to as well.
-    history.replaceState(history.state, "", "/project/" + project + "?view=fleet");
+    history.replaceState(history.state, "", project ? "/project/" + project + "?view=fleet" : "/fleet");
     show(...key, project, false);
     return key;
 }
 
 export function show(machine, lane, project, replace) {
-    const url = "/fleet?" + new URLSearchParams({ lane, machine, project });
+    const query = new URLSearchParams({ lane });
+    if (machine) query.set("machine", machine);
+    if (project) query.set("project", project);
+    const url = "/fleet?" + query;
     // Keep the project map mounted while the nonmodal drawer is visible.
     if (replace) history.replaceState(history.state, "", url);
     else history.pushState(history.state, "", url);

@@ -14,17 +14,18 @@ public sealed record FleetLaneStatus(string MachineId, string LaneId, string? Pr
     string? PrUrl, int? LastTaskId = null, string? LastTitle = null)
 {
     public bool Queued { get; init; }
+    public int? LastProjectId { get; init; }
     public string Url => $"/fleet?lane={Uri.EscapeDataString(LaneId)}&machine={Uri.EscapeDataString(MachineId)}";
 }
 
-public sealed class FleetPhaseEventStore(IDbContextFactory<AppDbContext> factory, TimeProvider clock)
+public sealed class FleetPhaseEventStore(IDbContextFactory<AppDbContext> factory, TimeProvider clock, FleetHeartbeatStore? heartbeats = null)
 {
     private static readonly TimeSpan Quiet = TimeSpan.FromMinutes(5);
 
     public static string Label(string phase) => phase switch
     {
         "claimed" => "Claimed", "brief-read" => "Brief read", "working" => "Working",
-        "tests" => "Tests", "pr-opened" => "PR opened", "review" => "Review",
+        "tests" => "Tests", "pr-opened" => "PR opened", "handoff" => "Handoff", "review" => "Review",
         "qa" => "QA", "merge" => "Merge", "deploy" => "Deploy", "stalled" => "Stalled",
         _ => throw new ValidationException("Unknown Fleet phase.")
     };
@@ -84,6 +85,23 @@ public sealed class FleetPhaseEventStore(IDbContextFactory<AppDbContext> factory
         return row;
     }
 
+    private FleetLane? Worker(string machine, string lane) =>
+        heartbeats?.WorkerLanes(machine, clock.GetUtcNow()).FirstOrDefault(l => l.Name.Equals(lane, StringComparison.OrdinalIgnoreCase));
+
+    internal static bool MatchesClaim(FleetLane? worker, int taskId, int leaseId) =>
+        worker == null || worker.Stale || (worker.State != "idle" && (worker.CardId == null || worker.CardId == taskId)
+            && (worker.LeaseId == null || worker.LeaseId == leaseId));
+
+    internal static FleetLane? CurrentWorker(FleetLane? worker, bool hasLease) =>
+        worker is not { Stale: true } ? worker : hasLease ? null
+            : new(worker.Name, "offline", Source: "worker", Stale: true, HeartbeatAt: worker.HeartbeatAt);
+
+    private static string? WorkerStall(FleetLane? worker) =>
+        worker?.State == "stalled" ? worker.Error ?? "Worker stalled" : null;
+
+    private static string? WorkerError(FleetLane? worker) =>
+        worker?.Error ?? (worker?.State == "error" ? "Worker error" : null);
+
     public async Task<FleetLaneStatus> GetLaneAsync(string machineId, string laneId, CancellationToken ct = default)
     {
         var machine = FleetAssignmentStore.NormalizeMachineId(machineId);
@@ -100,9 +118,16 @@ public sealed class FleetPhaseEventStore(IDbContextFactory<AppDbContext> factory
                           select new { h.TaskId, h.Provider, h.EndedAt, t.Name, t.Feature.ProjectId }).FirstOrDefaultAsync(ct);
         var heartbeat = await db.FleetPcHeartbeats.Where(h => EF.Functions.Collate(h.MachineName, "NOCASE") == machine.Substring(3)
                 && machine.StartsWith("pc:")).Select(h => (DateTime?)h.ReceivedAt).FirstOrDefaultAsync(ct);
-        return new(machine, lane, last?.Provider, clock.GetUtcNow().UtcDateTime - heartbeat <= Quiet,
-            null, null, null, null, null, last?.EndedAt, null, [], last?.ProjectId, null, null,
-            heartbeat, null, null, last?.TaskId, last?.Name);
+        var worker = CurrentWorker(Worker(machine, lane), hasLease: false);
+        var current = worker?.CardId is int cardId
+            ? await db.Tasks.Where(t => t.Id == cardId).Select(t => new { t.Name, t.Feature.ProjectId }).SingleOrDefaultAsync(ct)
+            : null;
+        return new(machine, lane, worker?.Provider ?? last?.Provider,
+            worker != null ? !worker.Stale : clock.GetUtcNow().UtcDateTime - heartbeat <= Quiet,
+            worker?.CardId, current?.Name, null, null, null, worker?.LastActivityAt?.UtcDateTime ?? last?.EndedAt,
+            WorkerStall(worker), [], current?.ProjectId, worker?.LeaseId, null,
+            worker?.HeartbeatAt?.UtcDateTime ?? heartbeat, WorkerError(worker), null, last?.TaskId, last?.Name)
+            { LastProjectId = last?.ProjectId };
     }
 
     public async Task<IReadOnlyList<FleetLaneStatus>> GetStalledLanesAsync(CancellationToken ct = default) =>
@@ -129,14 +154,19 @@ public sealed class FleetPhaseEventStore(IDbContextFactory<AppDbContext> factory
         // A superseded claim can still heartbeat or report a blocker until it expires.
         var cards = active.GroupBy(c => c.Lease.MachineId, StringComparer.OrdinalIgnoreCase)
             .SelectMany(machineClaims => machineClaims.DistinctBy(c => c.Lease.LaneId, StringComparer.OrdinalIgnoreCase))
+            .Select(c => (Card: c, Worker: Worker(c.Lease.MachineId, c.Lease.LaneId)))
+            .Where(pair => MatchesClaim(pair.Worker, pair.Card.Lease.TaskId, pair.Card.Lease.Id))
             .ToArray();
-        var ids = cards.Select(c => c.Lease.Id).ToArray();
+        if (cards.Length == 0) return [];
+        var ids = cards.Select(pair => pair.Card.Lease.Id).ToArray();
         var events = (await db.FleetPhaseEvents.AsNoTracking().Where(e => ids.Contains(e.LeaseId))
             .OrderBy(e => e.OccurredAt).ThenBy(e => e.Id).ToListAsync(ct)).ToLookup(e => e.LeaseId);
         var typical = events.Count == 0 ? [] : TypicalSeconds(await db.FleetPhaseEvents.AsNoTracking()
             .OrderByDescending(e => e.Id).Take(500).ToListAsync(ct));
-        return cards.Select(c =>
+        return cards.Select(pair =>
         {
+            var c = pair.Card;
+            var worker = CurrentWorker(pair.Worker, hasLease: true);
             var l = c.Lease;
             var rows = events[l.Id].Where(e => e.TaskId == l.TaskId && e.OccurredAt >= l.AcquiredAt).ToArray();
             var heartbeat = DateTime.SpecifyKind(l.HeartbeatAt, DateTimeKind.Utc);
@@ -148,10 +178,13 @@ public sealed class FleetPhaseEventStore(IDbContextFactory<AppDbContext> factory
                 : latest?.Phase == "stalled" ? latest.Reason
                 : latest != null && typical.TryGetValue(latest.Phase, out var median) && seconds > median * 2
                     ? $"{Label(latest.Phase)} has taken over twice its usual duration." : null;
-            return new FleetLaneStatus(l.MachineId, l.LaneId, l.Provider, online, l.TaskId, c.Name,
-                latest?.Phase, since, seconds, latest?.OccurredAt > heartbeat ? latest.OccurredAt : heartbeat,
-                stalled, rows, c.ProjectId, l.Id, DateTime.SpecifyKind(l.AcquiredAt, DateTimeKind.Utc), heartbeat,
-                c.WorkerBlocked ? "Worker reported a blocker." : null, c.Pr) { Queued = c.Queued };
+            var activity = worker?.LastActivityAt?.UtcDateTime ?? (worker != null ? latest?.OccurredAt : null) ?? heartbeat;
+            heartbeat = worker?.HeartbeatAt?.UtcDateTime ?? heartbeat;
+            return new FleetLaneStatus(l.MachineId, l.LaneId, worker?.Provider ?? l.Provider,
+                worker != null ? !worker.Stale : online, l.TaskId, c.Name,
+                latest?.Phase, since, seconds, latest?.OccurredAt > activity ? latest.OccurredAt : activity,
+                WorkerStall(worker) ?? stalled, rows, c.ProjectId, l.Id, DateTime.SpecifyKind(l.AcquiredAt, DateTimeKind.Utc), heartbeat,
+                WorkerError(worker) ?? (c.WorkerBlocked ? "Worker reported a blocker." : null), c.Pr) { Queued = c.Queued };
         }).ToArray();
     }
 
