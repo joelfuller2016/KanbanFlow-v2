@@ -106,6 +106,28 @@ public sealed class FleetPhaseTests : IDisposable
     }
 
     [Fact]
+    public async Task StaleWorkerCannotHideNewClaimOrRestoreOldCardAfterRelease()
+    {
+        clock.Now = clock.Now.AddHours(-2);
+        var phases = await WithWorkerAsync("error", 987, 654, "Old failure");
+        clock.Now = clock.Now.AddHours(2);
+        await store.RecordAsync(taskId, new(Pc, Bot, "stalled", "Needs input"));
+
+        var lane = await phases.GetLaneAsync(Pc, Bot);
+        Assert.Equal(taskId, lane.CurrentTaskId);
+        Assert.Equal("stalled", Assert.Single(lane.Events).Phase);
+        Assert.Null(lane.Error);
+        Assert.Equal("Needs input", Assert.Single(await phases.GetStalledLanesAsync()).StalledReason);
+
+        await new FleetLeaseStore(factory, clock, new(factory)).ReleaseAsync(taskId, new(Pc, Bot));
+        var released = await phases.GetLaneAsync(Pc, Bot);
+        Assert.Null(released.CurrentTaskId);
+        Assert.Null(released.LeaseId);
+        Assert.Null(released.Error);
+        Assert.Equal(taskId, released.LastTaskId);
+    }
+
+    [Fact]
     public async Task OnlyNewestClaimPerLaneCanReportAStallEvenIfOlderClaimHeartbeatsLast()
     {
         await using var db = factory.CreateDbContext();

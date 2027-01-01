@@ -58,6 +58,21 @@ public sealed class FleetMapTests
     }
 
     [Fact]
+    public void StaleWorkerCannotOverrideCurrentLeaseOnMap()
+    {
+        var machine = Pc with { Lanes = [new("CX", "offline", Source: "worker", Stale: true,
+            CardId: 987, LeaseId: 654, Error: "Old failure")] };
+        var lane = Assert.Single(Build(machine).Rooms[0].Lanes);
+        Assert.Equal(Lease.TaskId, lane.Card?.Id);
+        Assert.Equal("Working", lane.State);
+        Assert.Null(lane.Problem);
+
+        var released = Assert.Single(Build(machine with { ActiveLeases = [] }).Rooms[0].Lanes);
+        Assert.Null(released.Card);
+        Assert.False(released.Busy);
+    }
+
+    [Fact]
     public void WorkerWinsByNameAndExpiredReporterSamplesRemainApiOnly()
     {
         var old = TeamMapFeed.ParseInventory("""

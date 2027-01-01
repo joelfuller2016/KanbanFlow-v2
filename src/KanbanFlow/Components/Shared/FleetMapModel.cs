@@ -90,6 +90,11 @@ public sealed record FleetMapModel(IReadOnlyList<FleetMapRoom> Rooms,
                 leases.TryGetValue(lane.Name, out var lease);
                 var worker = lane.Source == "worker" ? lane : null;
                 if (lease != null && !FleetPhaseEventStore.MatchesClaim(worker, lease.TaskId, lease.Id)) lease = null;
+                if (worker is { Stale: true })
+                {
+                    worker = FleetPhaseEventStore.CurrentWorker(worker, lease != null);
+                    lane = worker ?? new(lane.Name, "working");
+                }
                 var taskId = worker?.CardId ?? lease?.TaskId ?? (Same(lane.Name, heartbeatLane) ? source?.CurrentCardId : null);
                 var card = taskId is int key ? ResolveCard(key, lease?.ProjectId) : null;
                 var busy = card != null || lane.State is "working" or "finishing" or "stalled" or "error";

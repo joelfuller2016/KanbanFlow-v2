@@ -89,8 +89,12 @@ public sealed class FleetPhaseEventStore(IDbContextFactory<AppDbContext> factory
         heartbeats?.WorkerLanes(machine, clock.GetUtcNow()).FirstOrDefault(l => l.Name.Equals(lane, StringComparison.OrdinalIgnoreCase));
 
     internal static bool MatchesClaim(FleetLane? worker, int taskId, int leaseId) =>
-        worker == null || (worker.State != "idle" && (worker.CardId == null || worker.CardId == taskId)
+        worker == null || worker.Stale || (worker.State != "idle" && (worker.CardId == null || worker.CardId == taskId)
             && (worker.LeaseId == null || worker.LeaseId == leaseId));
+
+    internal static FleetLane? CurrentWorker(FleetLane? worker, bool hasLease) =>
+        worker is not { Stale: true } ? worker : hasLease ? null
+            : new(worker.Name, "offline", Source: "worker", Stale: true, HeartbeatAt: worker.HeartbeatAt);
 
     private static string? WorkerStall(FleetLane? worker) =>
         worker?.State == "stalled" ? worker.Error ?? "Worker stalled" : null;
@@ -114,7 +118,7 @@ public sealed class FleetPhaseEventStore(IDbContextFactory<AppDbContext> factory
                           select new { h.TaskId, h.Provider, h.EndedAt, t.Name, t.Feature.ProjectId }).FirstOrDefaultAsync(ct);
         var heartbeat = await db.FleetPcHeartbeats.Where(h => EF.Functions.Collate(h.MachineName, "NOCASE") == machine.Substring(3)
                 && machine.StartsWith("pc:")).Select(h => (DateTime?)h.ReceivedAt).FirstOrDefaultAsync(ct);
-        var worker = Worker(machine, lane);
+        var worker = CurrentWorker(Worker(machine, lane), hasLease: false);
         var current = worker?.CardId is int cardId
             ? await db.Tasks.Where(t => t.Id == cardId).Select(t => new { t.Name, t.Feature.ProjectId }).SingleOrDefaultAsync(ct)
             : null;
@@ -161,7 +165,8 @@ public sealed class FleetPhaseEventStore(IDbContextFactory<AppDbContext> factory
             .OrderByDescending(e => e.Id).Take(500).ToListAsync(ct));
         return cards.Select(pair =>
         {
-            var (c, worker) = pair;
+            var c = pair.Card;
+            var worker = CurrentWorker(pair.Worker, hasLease: true);
             var l = c.Lease;
             var rows = events[l.Id].Where(e => e.TaskId == l.TaskId && e.OccurredAt >= l.AcquiredAt).ToArray();
             var heartbeat = DateTime.SpecifyKind(l.HeartbeatAt, DateTimeKind.Utc);
