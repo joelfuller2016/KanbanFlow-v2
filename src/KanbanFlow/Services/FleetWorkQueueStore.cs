@@ -20,7 +20,7 @@ public sealed record FleetWorkQueueView(
     int MaxInReview, int InReviewCount, bool BuildCapped,
     bool CapEstimateGitHubUnavailable = false,
     int AssignedMachineCount = 0, string? DispatchReason = null, string? DispatchReasonText = null,
-    string? DefaultRepository = null, string DefaultBranch = "master");
+    string? DefaultRepository = null, string DefaultBranch = "master", bool MergedIsEnough = false);
 
 public sealed record FleetWorkQueueTakeResult(FleetWorkQueueItem? Item, bool BuildCapped, bool DiskLow = false);
 
@@ -142,10 +142,10 @@ public sealed class FleetWorkQueueStore(
 
     public async Task<FleetWorkQueueView> SetSettingsAsync(
         int projectId, bool? queueOnly, int? maxInReview, string? actor, CancellationToken ct = default,
-        string? defaultBranch = null, string? repositoryName = null)
+        string? defaultBranch = null, string? repositoryName = null, bool? mergedIsEnough = null)
     {
-        if (queueOnly is null && maxInReview is null && defaultBranch is null && repositoryName is null)
-            throw new ValidationException("queueOnly, maxInReview, defaultBranch, or repositoryName is required.");
+        if (queueOnly is null && maxInReview is null && defaultBranch is null && repositoryName is null && mergedIsEnough is null)
+            throw new ValidationException("queueOnly, maxInReview, defaultBranch, repositoryName, or mergedIsEnough is required.");
         if (maxInReview is int limit && limit < 0)
             throw new ValidationException("maxInReview must be 0 or greater.");
         string? normalizedBranch = null;
@@ -159,6 +159,7 @@ public sealed class FleetWorkQueueStore(
         var project = await db.Projects.FirstOrDefaultAsync(p => p.Id == projectId, ct)
             ?? throw new KeyNotFoundException($"Project {projectId} was not found.");
         if (queueOnly is bool only) project.FleetQueueOnly = only;
+        if (mergedIsEnough is bool merged) project.FleetMergedIsEnough = merged;
         if (maxInReview is int cap) project.FleetMaxInReview = cap;
         if (defaultBranch is not null) project.FleetDefaultBranch = normalizedBranch;
         if (repositoryName is not null) project.RepositoryName = normalizedRepo;
@@ -1236,7 +1237,7 @@ public sealed class FleetWorkQueueStore(
             project.FleetMaxInReview, inReview, capped, estimate, assignedMachineCount, reason,
             FleetQueueReasons.ProjectText(assignedMachineCount, queued, dispatched, capped, inReview, project.FleetMaxInReview),
             FleetRepoResolver.ResolveProjectDefault(project),
-            FleetRepoResolver.NormalizeBranch(project.FleetDefaultBranch));
+            FleetRepoResolver.NormalizeBranch(project.FleetDefaultBranch), project.FleetMergedIsEnough);
     }
 
     private static async Task<int> NextPositionAsync(AppDbContext db, int projectId, CancellationToken ct)

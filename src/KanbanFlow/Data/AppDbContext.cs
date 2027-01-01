@@ -76,6 +76,7 @@ public class AppDbContext : DbContext
     public DbSet<FleetCardBrief> FleetCardBriefs => Set<FleetCardBrief>();
     public DbSet<FleetCardPipeline> FleetCardPipelines => Set<FleetCardPipeline>();
     public DbSet<FleetCleanupItem> FleetCleanupItems => Set<FleetCleanupItem>();
+    public DbSet<FleetDeployment> FleetDeployments => Set<FleetDeployment>();
     public DbSet<FleetCardEvent> FleetCardEvents => Set<FleetCardEvent>();
     public DbSet<FleetCardChecklistItem> FleetCardChecklistItems => Set<FleetCardChecklistItem>();
     public DbSet<FleetLaneUpdateLimit> FleetLaneUpdateLimits => Set<FleetLaneUpdateLimit>();
@@ -103,6 +104,7 @@ public class AppDbContext : DbContext
             e.Property(p => p.ReadinessPolicy).HasDefaultValue(ReadinessPolicy.Off).ValueGeneratedNever();
             e.Property(p => p.FleetQueueOnly).HasDefaultValue(true).ValueGeneratedNever();
             e.Property(p => p.FleetMaxInReview).HasDefaultValue(20).ValueGeneratedNever();
+            e.Property(p => p.FleetMergedIsEnough).HasDefaultValue(false).ValueGeneratedNever();
             e.Property(p => p.FleetDefaultBranch).HasMaxLength(200);
             // KF-44: deleting an organization leaves its projects in place, unassigned. The
             // OrganizationSchema patcher adds the same column, reference and index to older databases.
@@ -372,6 +374,13 @@ public class AppDbContext : DbContext
             e.Property(p => p.DeployApprovedBy).HasMaxLength(200);
             e.HasOne<TaskItem>().WithMany().HasForeignKey(p => p.TaskId).OnDelete(DeleteBehavior.Cascade);
             e.HasOne<Project>().WithMany().HasForeignKey(p => p.ProjectId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<FleetDeployment>(e =>
+        {
+            e.ToTable("FleetDeployments");
+            e.HasIndex(d => new { d.TaskId, d.Environment, d.BuildId }).IsUnique();
+            e.HasOne<TaskItem>().WithMany().HasForeignKey(d => d.TaskId).OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<FleetCleanupItem>(e =>

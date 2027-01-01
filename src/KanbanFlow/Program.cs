@@ -58,6 +58,7 @@ builder.Services.AddScoped<FleetWorkQueueStore>();
 builder.Services.AddScoped<FleetCardStatusService>();
 builder.Services.AddScoped<FleetWorkQueueService>();
 builder.Services.AddScoped<FleetCardEventStore>();
+builder.Services.AddScoped<FleetDeploymentStore>();
 builder.Services.AddScoped<FleetHandoffPipelineService>();
 builder.Services.AddScoped<FleetWorkPreviewStore>();
 builder.Services.AddScoped<FleetCardActivityStore>();

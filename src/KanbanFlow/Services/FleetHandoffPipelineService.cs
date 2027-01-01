@@ -15,10 +15,12 @@ public sealed record FleetCardPipelineView(
     int TaskId, int ProjectId, string Stage, string? PreferredMachineId, string? WorktreePath,
     string? Branch, int? LastHandoffId, bool ReviewRecorded, string? ReviewVerdict, string? ReviewNotes,
     string? Reviewer, string? QaEnvironment, bool? QaPassed, string? QaFindings, bool DeployApproved,
-    string? DeployApprovedBy, DateTime? DeployApprovedAt);
+    string? DeployApprovedBy, DateTime? DeployApprovedAt, string? GitHubPrUrl = null, string? GitHubPrState = null,
+    string? GitHubHeadSha = null, string? GitHubReview = null, string? GitHubChecks = null, string? MergeSha = null);
 
 public sealed record FleetCardBriefBundle(
-    int TaskId, string TaskName, FleetCardBriefView? Brief, FleetHandoffView? Packet, FleetCardPipelineView? Pipeline);
+    int TaskId, string TaskName, FleetCardBriefView? Brief, FleetHandoffView? Packet, FleetCardPipelineView? Pipeline,
+    IReadOnlyList<FleetDeployment>? Deployments = null);
 
 public sealed record FleetReviewWrite(string? Reviewer, string? Verdict, string? Notes, string? Actor);
 
@@ -62,14 +64,17 @@ public sealed class FleetHandoffPipelineService(
         var brief = await db.FleetCardBriefs.AsNoTracking().FirstOrDefaultAsync(b => b.TaskId == taskId, ct);
         var pipeline = await db.FleetCardPipelines.AsNoTracking().FirstOrDefaultAsync(p => p.TaskId == taskId, ct);
         var packet = await LatestPacketAsync(db, taskId, ct);
-        return new(task.Id, task.Name, brief is null ? null : ToBrief(brief), packet, pipeline is null ? null : ToPipeline(pipeline));
+        var deployments = await db.FleetDeployments.AsNoTracking().Where(d => d.TaskId == taskId)
+            .OrderByDescending(d => d.ReceivedAt).ThenByDescending(d => d.Id).ToListAsync(ct);
+        return new(task.Id, task.Name, brief is null ? null : ToBrief(brief), packet, pipeline is null ? null : ToPipeline(pipeline), deployments);
     }
 
     public async Task<FleetProjectPipelineView> ListProjectPipelineAsync(int projectId, CancellationToken ct = default)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
-        if (!await db.Projects.AsNoTracking().AnyAsync(p => p.Id == projectId, ct))
-            throw new KeyNotFoundException($"Project {projectId} was not found.");
+        var mergedIsEnough = await db.Projects.Where(p => p.Id == projectId)
+            .Select(p => (bool?)p.FleetMergedIsEnough).SingleOrDefaultAsync(ct)
+            ?? throw new KeyNotFoundException($"Project {projectId} was not found.");
 
         var pipelines = await db.FleetCardPipelines.AsNoTracking()
             .Where(p => p.ProjectId == projectId)
@@ -111,7 +116,7 @@ public sealed class FleetHandoffPipelineService(
             var stage = NormalizePipelineStage(pipeline.Stage);
             var status = item?.Status
                 ?? (string.Equals(stage, FleetPipelineStages.Done, StringComparison.Ordinal) ? FleetWorkQueueStatuses.Done : FleetWorkQueueStatuses.Queued);
-            var (needsOwner, reason) = NeedsOwner(task, pipeline, stage);
+            var (needsOwner, reason) = NeedsOwner(task, pipeline, stage, mergedIsEnough);
             cards.Add(new(
                 pipeline.TaskId,
                 task?.Name ?? $"#{pipeline.TaskId}",
@@ -415,8 +420,6 @@ public sealed class FleetHandoffPipelineService(
         }
         else if (string.Equals(stage, FleetWorkQueueStages.Deploy, StringComparison.OrdinalIgnoreCase))
         {
-            if (!pipeline.DeployApproved)
-                throw new ValidationException("Deploy requires the owner's Approve deploy action.");
             if (IsBotActor(actor) && string.Equals(actor, pipeline.DeployApprovedBy, StringComparison.OrdinalIgnoreCase))
                 throw new ValidationException("Bots can never self-approve deploy.");
             // Check Done gates before releasing the lease. Release with Advance marks the
@@ -475,7 +478,7 @@ public sealed class FleetHandoffPipelineService(
         }
         await db.SaveChangesWithAuditAsync(Actor(actor), ct);
         await queue.OnCardFinishedAsync(taskId, ct);
-        await events.TryRecordAsync(taskId, FleetCardEventKinds.Deployed, Actor(actor), "Deployed and marked Done.", pipeline.PreferredMachineId, null, null, ct);
+        await events.TryRecordAsync(taskId, FleetCardEventKinds.Status, Actor(actor), "Fleet pipeline completed. Card marked Done.", pipeline.PreferredMachineId, null, null, ct);
     }
 
     public async Task<FleetCleanupView> ListCleanupAsync(string machineId, CancellationToken ct = default)
@@ -650,7 +653,23 @@ public sealed class FleetHandoffPipelineService(
         new(pipeline.TaskId, pipeline.ProjectId, pipeline.Stage, pipeline.PreferredMachineId, pipeline.WorktreePath,
             pipeline.Branch, pipeline.LastHandoffId, pipeline.ReviewRecorded, pipeline.ReviewVerdict, pipeline.ReviewNotes,
             pipeline.Reviewer, pipeline.QaEnvironment, pipeline.QaPassed, pipeline.QaFindings, pipeline.DeployApproved,
-            pipeline.DeployApprovedBy, pipeline.DeployApprovedAt);
+            pipeline.DeployApprovedBy, pipeline.DeployApprovedAt, pipeline.GitHubPrUrl, pipeline.GitHubPrState,
+            pipeline.GitHubHeadSha, pipeline.GitHubReview, pipeline.GitHubChecks, pipeline.MergeSha);
+
+    private static void ApplyReview(FleetCardPipeline pipeline, string? verdict, string? notes, string? reviewer)
+    {
+        pipeline.ReviewRecorded = verdict is FleetReviewVerdicts.Approved or FleetReviewVerdicts.Changes or FleetReviewVerdicts.Automated;
+        pipeline.ReviewVerdict = verdict;
+        pipeline.ReviewNotes = notes;
+        pipeline.Reviewer = reviewer;
+    }
+
+    private static void ApplyQa(FleetCardPipeline pipeline, bool? passed, string? findings)
+    {
+        pipeline.QaEnvironment = passed.HasValue ? "TEST" : null;
+        pipeline.QaPassed = passed;
+        pipeline.QaFindings = findings;
+    }
 
     private static bool IsTestEnvironment(string? environment) =>
         string.Equals(environment?.Trim(), "TEST", StringComparison.OrdinalIgnoreCase)
@@ -670,13 +689,13 @@ public sealed class FleetHandoffPipelineService(
         };
     }
 
-    private static (bool NeedsOwner, string? Reason) NeedsOwner(TaskItem? task, FleetCardPipeline pipeline, string stage)
+    private static (bool NeedsOwner, string? Reason) NeedsOwner(TaskItem? task, FleetCardPipeline pipeline, string stage, bool mergedIsEnough)
     {
         if (task?.WorkerBlocked == true)
             return (true, "blocked");
         if (pipeline.QaPassed == false)
             return (true, "qa-failed");
-        if (string.Equals(stage, FleetWorkQueueStages.Deploy, StringComparison.Ordinal) && !pipeline.DeployApproved)
+        if (string.Equals(stage, FleetWorkQueueStages.Deploy, StringComparison.Ordinal) && !mergedIsEnough && !pipeline.DeployApproved)
             return (true, "deploy-approval-pending");
         return (false, null);
     }
