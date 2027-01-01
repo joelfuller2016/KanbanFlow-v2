@@ -2235,6 +2235,7 @@ h1:focus {
    `column-reverse` because the toggle follows the heading in the DOM — and DOM order is what screen
    readers and Tab use, so the heading stays first where it matters. */
 .kanban-column-collapsed > .d-flex {
+    position: relative;
     flex-direction: column-reverse;
     gap: .25rem;
 }

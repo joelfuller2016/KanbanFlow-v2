@@ -532,6 +532,76 @@ public sealed class ProjectOutlineCancellationTests
         });
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BulkSendReloadsOnceAndRetriesOnlyThePromptedCard(bool mixed)
+    {
+        using var factory = new SqliteTestFactory();
+        using var db = factory.CreateDbContext();
+        var feature = new Feature { Name = "Feature", Project = new Project { Name = "Board" } };
+        var cards = new[] { "First", "Second", "Third" }
+            .Select(name => new TaskItem { Name = name, Feature = feature, Status = WorkStatus.Todo }).ToArray();
+        db.AddRange(cards);
+        await db.SaveChangesAsync();
+        var ids = cards.Select(c => c.Id).ToArray();
+        await using var services = CreateProjectViewServices(factory, factory);
+        var pipeline = services.GetRequiredService<FleetHandoffPipelineService>();
+        foreach (var id in ids.Where(id => !mixed || id != ids[1]))
+            await pipeline.SaveBriefAsync(id, new("Goal", "Files", "Test", "Done", "owner"));
+        if (mixed)
+        {
+            // Refuse only the third insert, leaving the card visible for a retry.
+            await db.Database.ExecuteSqlRawAsync("""
+                CREATE TRIGGER refuse_third BEFORE INSERT ON FleetWorkQueueItems
+                WHEN NEW.TaskId = (SELECT Id FROM Tasks WHERE Name = 'Third')
+                BEGIN SELECT RAISE(ABORT, 'Refused'); END;
+                """);
+        }
+
+        await using var renderer = new ProjectViewRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var output = renderer.BeginRenderingComponent(typeof(ProjectView),
+                ParameterView.FromDictionary(new Dictionary<string, object?> { [nameof(ProjectView.Id)] = feature.Project.Id }));
+            await output.QuiescenceTask;
+            var view = Assert.IsType<ProjectView>(renderer.View);
+            SetField(view, "boardPreview", true);
+            var selected = GetField<HashSet<int>>(view, "selectedCardIds");
+            selected.UnionWith(ids);
+            var reloads = 0;
+            services.GetRequiredService<FleetWorkQueueStore>().OnReconcileProject = _ => reloads++;
+            await (Task)InvokeMethod(view, "QueueSelectedForFleetAsync")!;
+            Assert.Equal(1, reloads);
+            var errors = GetField<Dictionary<int, string>>(view, "bulkErrors");
+            int[] Queued() => db.FleetWorkQueueItems.OrderBy(i => i.Position).Select(i => i.TaskId).ToArray();
+            if (!mixed)
+            {
+                Assert.Equal(ids, Queued());
+                Assert.Empty(selected);
+                Assert.Empty(errors);
+                return;
+            }
+
+            Assert.Equal([ids[0]], Queued());
+            Assert.True(selected.SetEquals(ids[1..]));
+            Assert.Equal(ids[1], GetField<int?>(view, "briefPromptTaskId"));
+            Assert.Equal(2, errors.Count);
+            Assert.Contains("Brief required", errors[ids[1]]);
+            Assert.Contains("saving", errors[ids[2]], StringComparison.OrdinalIgnoreCase);
+            Assert.Contains($"Brief required for card #{ids[1]}", output.ToHtmlString());
+            foreach (var field in new[] { "briefGoal", "briefFiles", "briefTest", "briefDoneWhen" })
+                SetField(view, field, field);
+            await (Task)InvokeMethod(view, "SaveBriefPromptAsync")!;
+            Assert.Equal(ids[..2], Queued());
+            Assert.Equal("briefGoal", (await pipeline.GetBriefBundleAsync(ids[1])).Brief!.Goal);
+            Assert.Equal(ids[2], Assert.Single(selected));
+            Assert.Equal(ids[2], Assert.Single(errors).Key);
+            Assert.Null(GetField<int?>(view, "briefPromptTaskId"));
+            Assert.Contains($"Card #{ids[2]}", output.ToHtmlString());
+        });
+    }
+
     [Fact]
     public async Task ChangingProjectClearsFleetCardSelection()
     {
@@ -547,10 +617,15 @@ public sealed class ProjectOutlineCancellationTests
         {
             Name = "Other board", Feature = new Feature { Name = "B", Project = second }, Status = WorkStatus.Todo
         };
-        db.AddRange(first, second, firstTask, secondTask);
+        var remaining = new TaskItem { Name = "Remaining", Feature = firstTask.Feature };
+        db.AddRange(first, second, firstTask, secondTask, remaining);
         await db.SaveChangesAsync();
 
-        await using var services = CreateProjectViewServices(factory, factory);
+        var deferred = new DeferredDbFactory(factory);
+        await using var services = CreateProjectViewServices(factory, deferred);
+        var pipeline = services.GetRequiredService<FleetHandoffPipelineService>();
+        foreach (var id in new[] { firstTask.Id, remaining.Id })
+            await pipeline.SaveBriefAsync(id, new("Goal", "Files", "Test", "Done", "owner"));
         await using var renderer = new ProjectViewRenderer(services);
         await renderer.Dispatcher.InvokeAsync(async () =>
         {
@@ -562,8 +637,17 @@ public sealed class ProjectOutlineCancellationTests
             Assert.Contains(firstTask.Id, GetField<HashSet<int>>(view, "selectedCardIds"));
             Assert.Equal(firstTask.Id, GetField<int?>(view, "lastSelectedCardId"));
 
+            SetField(view, "boardPreview", true);
+            GetField<HashSet<int>>(view, "selectedCardIds").Add(remaining.Id);
+            var pending = deferred.DeferNextCreate();
+            var send = (Task)InvokeMethod(view, "QueueSelectedForFleetAsync")!;
+            Assert.False(send.IsCompleted);
             await view.SetParametersAsync(ParameterView.FromDictionary(
                 new Dictionary<string, object?> { [nameof(ProjectView.Id)] = second.Id }));
+            pending.SetResult(factory.CreateDbContext());
+            await send;
+            Assert.Empty(await db.FleetWorkQueueItems.ToListAsync());
+            Assert.False(GetField<bool>(view, "bulkBusy"));
             Assert.Empty(GetField<HashSet<int>>(view, "selectedCardIds"));
             Assert.Null(GetField<int?>(view, "lastSelectedCardId"));
         });

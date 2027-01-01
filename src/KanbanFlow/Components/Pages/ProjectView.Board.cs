@@ -182,19 +182,30 @@ public partial class ProjectView
             .SelectMany(s => OrderTasksInColumn(filteredTasks.Where(t => t.Status == s)))
             .Select(t => t.Id).ToList();
 
+    private CancellationTokenSource? bulkCts;
+    private CancellationToken BulkToken => (bulkCts ??= new()).Token;
+
+    private void CancelBulk()
+    {
+        bulkCts?.Cancel();
+        bulkCts?.Dispose();
+        bulkCts = null;
+        bulkBusy = false;
+    }
+
     private Task MoveSelectedAsync(ChangeEventArgs e)
     {
         if (!Enum.TryParse<WorkStatus>(e.Value?.ToString(), out var status) || !Enum.IsDefined(status))
             return Task.CompletedTask;
         var projectId = Id;
-        return RunCardsAsync(selectedCardIds, id => TaskSvc.MoveOnBoardAsync(id, status, projectId, 0, "User", _cts.Token));
+        return RunCardsAsync(selectedCardIds, (id, ct) => TaskSvc.MoveOnBoardAsync(id, status, projectId, 0, "User", ct));
     }
 
     private Task PrioritizeSelectedAsync(ChangeEventArgs e)
     {
         if (!Enum.TryParse<TaskPriority>(e.Value?.ToString(), out var priority) || !Enum.IsDefined(priority))
             return Task.CompletedTask;
-        return RunCardsAsync(selectedCardIds, id => TaskSvc.UpdateAsync(id, new TaskUpdate(Priority: priority), "User", _cts.Token));
+        return RunCardsAsync(selectedCardIds, (id, ct) => TaskSvc.UpdateAsync(id, new TaskUpdate(Priority: priority), "User", ct));
     }
 
     private Task QueueOneCardForFleetAsync(TaskItem task) => QueueCardsForFleetAsync([task.Id]);
@@ -204,13 +215,16 @@ public partial class ProjectView
 
     private async Task QueueClassicAsync(IReadOnlyList<int> taskIds)
     {
-        if (bulkBusy || project is null || taskIds.Count == 0) return;
+        if (bulkBusy || project is null || project.Id != Id || taskIds.Count == 0) return;
+        var projectId = Id;
+        var ct = BulkToken;
         bulkBusy = true;
         try
         {
             foreach (var taskId in taskIds)
             {
-                var bundle = await FleetPipeline.GetBriefBundleAsync(taskId);
+                var bundle = await FleetPipeline.GetBriefBundleAsync(taskId, ct);
+                ct.ThrowIfCancellationRequested();
                 if (bundle.Brief is null)
                 {
                     briefPromptTaskId = taskId;
@@ -219,12 +233,13 @@ public partial class ProjectView
                     return;
                 }
             }
-            await FleetQueue.AddAsync(project.Id, new(
+            await FleetQueue.AddWithoutReloadAsync(projectId, new(
                 taskIds, null, "owner",
                 new(string.IsNullOrWhiteSpace(queueTargetMachine) ? null : queueTargetMachine,
                     string.IsNullOrWhiteSpace(queueTargetEngine) ? null : queueTargetEngine,
                     string.IsNullOrWhiteSpace(queueTargetLane) ? null : queueTargetLane),
-                null, null, null));
+                null, null, null), ct);
+            ct.ThrowIfCancellationRequested();
             ClearCardSelection();
             briefPromptTaskId = null;
             await LoadFleetQueueAsync();
@@ -232,6 +247,7 @@ public partial class ProjectView
         }
         catch (Exception ex)
         {
+            if (ct.IsCancellationRequested) return;
             queueActionError = ex.Message;
             if (ex.Message.Contains("brief", StringComparison.OrdinalIgnoreCase) && taskIds.Count > 0)
             {
@@ -239,7 +255,7 @@ public partial class ProjectView
                 briefPromptTaskIds = taskIds;
             }
         }
-        finally { bulkBusy = false; }
+        finally { if (!ct.IsCancellationRequested) bulkBusy = false; }
     }
 
     private Task QueueCardsForFleetAsync(IEnumerable<int> ids, bool resume = false)
@@ -247,32 +263,34 @@ public partial class ProjectView
         var projectId = Id;
         if (!boardPreview) return QueueClassicAsync(ids.ToArray());
         var target = new FleetWorkQueueTarget(NullIfBlank(queueTargetMachine), NullIfBlank(queueTargetEngine), NullIfBlank(queueTargetLane));
-        return RunCardsAsync(ids, async id =>
+        return RunCardsAsync(ids, async (id, ct) =>
         {
-            var bundle = await FleetPipeline.GetBriefBundleAsync(id, _cts.Token);
+            var bundle = await FleetPipeline.GetBriefBundleAsync(id, ct);
+            ct.ThrowIfCancellationRequested();
             if (bundle.Brief is null)
             {
                 if (Id == projectId) missingBriefs.Enqueue(id);
                 throw new InvalidOperationException("Brief required before queueing for build.");
             }
-            await FleetQueue.AddAsync(projectId, new([id], null, "owner", target, null, null, null), _cts.Token);
+            await FleetQueue.AddWithoutReloadAsync(projectId, new([id], null, "owner", target, null, null, null), ct);
         }, resume);
 
         static string? NullIfBlank(string value) => string.IsNullOrWhiteSpace(value) ? null : value;
     }
 
-    private async Task RunCardsAsync(IEnumerable<int> ids, Func<int, Task> apply, bool resume = false)
+    private async Task RunCardsAsync(IEnumerable<int> ids, Func<int, CancellationToken, Task> apply, bool resume = false)
     {
         if (bulkBusy || project is null || project.Id != Id || briefPromptTaskId.HasValue) return;
         var projectId = Id;
         var batch = ids.ToArray();
+        var ct = BulkToken;
         bulkBusy = true;
         queueActionError = null;
         if (!resume) bulkErrors.Clear();
         try
         {
-            var errors = await BoardScale.ApplyAsync(batch, apply, _cts.Token);
-            if (Id != projectId) return;
+            var errors = await BoardScale.ApplyAsync(batch, id => apply(id, ct), ct);
+            if (ct.IsCancellationRequested || Id != projectId) return;
             foreach (var id in batch)
             {
                 if (errors.TryGetValue(id, out var message)) bulkErrors[id] = message;
@@ -286,27 +304,29 @@ public partial class ProjectView
             await LoadProject();
             await ReinitializeSortables();
         }
-        catch (OperationCanceledException) when (_cts.IsCancellationRequested) { }
-        finally { bulkBusy = false; }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        finally { if (!ct.IsCancellationRequested) bulkBusy = false; }
     }
 
     private async Task SaveBriefPromptAsync()
     {
         if (bulkBusy || briefPromptTaskId is not int id) return;
+        var ct = BulkToken;
         bulkBusy = true;
         try
         {
-            await FleetPipeline.SaveBriefAsync(id, new(briefGoal, briefFiles, briefTest, briefDoneWhen, "owner"));
-            if (briefPromptTaskId != id) return;
+            await FleetPipeline.SaveBriefAsync(id, new(briefGoal, briefFiles, briefTest, briefDoneWhen, "owner"), ct);
+            if (ct.IsCancellationRequested || briefPromptTaskId != id) return;
             briefGoal = briefFiles = briefTest = briefDoneWhen = "";
             briefPromptTaskId = null;
         }
         catch (Exception ex)
         {
+            if (ct.IsCancellationRequested) return;
             queueActionError = $"#{id} · {ex.Message}";
             return;
         }
-        finally { bulkBusy = false; }
+        finally { if (!ct.IsCancellationRequested) bulkBusy = false; }
         await QueueCardsForFleetAsync(briefPromptTaskIds ?? [id], resume: true);
     }
 }

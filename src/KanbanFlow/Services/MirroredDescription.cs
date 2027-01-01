@@ -138,9 +138,10 @@ public static class MirroredDescription
     /// <c>null</c>: the safe direction, and the same answer the card and the modal both want.
     /// </para>
     /// </remarks>
-    public static string? SyncBlock(string? description)
+    public static string? SyncBlock(string? description) => MatchSyncBlock(Head(description));
+
+    private static string? MatchSyncBlock(string? head)
     {
-        var head = Head(description);
         if (head is null) return null;
 
         var block = SyncBlockRe.Match(head);
@@ -192,7 +193,7 @@ public static class MirroredDescription
 
     private static string? SyncRecord(string? description, string key, string? alternateKey)
     {
-        var block = SyncBlock(description);
+        var block = MatchSyncBlock(description);
         if (block is null) return null;
 
         string? found = null;
@@ -213,14 +214,14 @@ public static class MirroredDescription
     /// </summary>
     public static string? IssueUrl(string? description)
     {
-        var line = SyncRecord(description, "Issue");
+        var line = SyncRecord(Head(description), "Issue");
         return line is null ? null : GitHubUrlFromValue(line["**Issue:**".Length..]);
     }
 
     /// <summary>The normalized pull request URLs from an unambiguous header record.</summary>
     public static IReadOnlyList<string> PullRequestUrls(string? description)
     {
-        var line = SyncRecord(description, "Open PR", "Open PRs");
+        var line = SyncRecord(Head(description), "Open PR", "Open PRs");
         if (line is null) return [];
 
         const string pluralPrefix = "**Open PRs:**";

@@ -62,6 +62,19 @@ public sealed class BoardScaleTests
     }
 
     [Fact]
+    public void LabelsSurviveSyncHeadersLongerThanThePreview()
+    {
+        var item = new TaskItem
+        {
+            Name = "Issue",
+            Description = "<!-- kanbanflow-sync -->\n**State:** OPEN · **Milestone:** "
+                + new string('x', MirroredDescription.ScanChars)
+                + " · **Labels:** bug, help wanted\n<!-- /kanbanflow-sync -->\nBody · **Labels:** fake"
+        };
+        Assert.Equal(["bug", "help wanted"], BoardFilters.Labels(item));
+    }
+
+    [Fact]
     public void QueryPreservesExistingFiltersAndSpecialCharacters()
     {
         var filters = new BoardFilters(BoardFleetState.NeedsYou, "C# & C++");
@@ -147,6 +160,7 @@ public sealed class BoardScaleTests
         var css = RepositorySource.Read("src/KanbanFlow/wwwroot/app.css");
         Assert.Matches(@"\.task-board \.kanban-column-collapsed \.kanban-column-drag-grip\s*\{\s*display: block;", css);
         Assert.DoesNotContain(".kanban-column-header button::after", css);
+        Assert.Matches(@"\.kanban-column-collapsed > \.d-flex\s*\{[^}]*position:\s*relative;", css);
         var column = RepositorySource.Read("src/KanbanFlow/Components/Shared/KanbanColumn.razor");
         Assert.Matches(@"data-column-drag-handle=[^>]+>\s*<span class=""kanban-column-drag-grip", column);
     }

@@ -1802,6 +1802,7 @@ else
     {
         if (loadedProjectId != Id)
         {
+            CancelBulk();
             loadedProjectId = Id;
             quickLinkError = null;
             urlSyncCts?.Cancel();
@@ -3169,6 +3170,7 @@ else
     public async ValueTask DisposeAsync()
     {
         CancelAiLoad();
+        CancelBulk();
         _cts.Cancel();
         _cts.Dispose();
 
@@ -3229,9 +3231,16 @@ else
             fleetLiveLeaseTaskIds = [];
             return;
         }
-        try { fleetQueueByTask = (await FleetQueue.ListActiveByTaskAsync(project.Id)).ToDictionary(p => p.Key, p => p.Value); }
+        var projectId = project.Id;
+        IReadOnlyList<FleetWorkQueueItemView> pipeline = [];
+        try
+        {
+            pipeline = await FleetQueue.ListPipelineAsync(projectId);
+            fleetQueueByTask = pipeline.Where(i => i.Status is FleetWorkQueueStatuses.Queued or FleetWorkQueueStatuses.Dispatched)
+                .ToDictionary(i => i.TaskId);
+        }
         catch { fleetQueueByTask = []; }
-        try { fleetCardStatusByTask = (await FleetCardStatus.ListAsync(project.Id)).ToDictionary(p => p.Key, p => p.Value); }
+        try { fleetCardStatusByTask = (await FleetCardStatus.ListForPipelineAsync(projectId, pipeline)).ToDictionary(p => p.Key, p => p.Value); }
         catch { fleetCardStatusByTask = []; }
         try
         {
