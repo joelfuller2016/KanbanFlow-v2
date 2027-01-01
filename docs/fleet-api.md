@@ -103,9 +103,11 @@ The completed handoff packet identifies the PR used to advance the card. The pol
 
 A replacement PR or a new head commit invalidates previously synchronized approval, QA and deployment consent. The next poll evaluates the current head. A dismissed approval can send a card back to Review.
 
-A formal approval can advance Review. A request for changes returns the card to Build. Codex and Copilot reviews are labeled automated. A comment-only review from either bot records the automated verdict and allows the card to enter QA. Done still requires formal approval from GitHub or approval recorded through the review endpoint. Passing required checks supply TEST QA evidence. A required-check failure returns the card for rework. When no required checks are configured, the existing manual TEST QA endpoint remains available. Closing a PR without merging keeps Done blocked.
+A formal approval can advance Review. A request for changes returns the card to Build. Codex and Copilot reviews are labeled automated. A comment-only review from either bot records the automated verdict and allows the card to enter QA. Done still requires formal approval from GitHub or approval recorded through the review endpoint. A required-check failure returns the card for rework. Passing checks leave the QA gate unchanged. Closing a PR without merging keeps Done blocked.
 
-The reader matches required check names and GitHub App IDs against check runs and commit statuses on the PR head. It records `unknown` when branch rules are unreadable, check pages are incomplete, or a required-workflow rule has no status context. Automatic QA waits for evidence in those cases. The QA endpoint can still record a TEST result.
+The reader matches required check names and GitHub App IDs against check runs and commit statuses on the PR head. It records `unknown` when branch rules are unreadable, check pages are incomplete, or a required-workflow rule has no status context. Pending or unknown checks preserve the recorded QA result. A replacement PR or new head clears it.
+
+In QA, record an explicit result through `POST /api/fleet/cards/{id}/qa` even when all checks pass. For a docs-only change, send `{ "environment": "TEST", "passed": true, "findings": "QA not applicable: docs-only change" }`. When findings start with `QA not applicable`, the pass satisfies the gate and the timeline shows the findings without claiming a TEST run. The next eligible poll advances the card to Deploy.
 
 ## Heystack Hub deployment callback
 

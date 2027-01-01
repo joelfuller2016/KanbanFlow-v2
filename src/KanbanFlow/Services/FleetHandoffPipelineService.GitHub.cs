@@ -129,13 +129,6 @@ public sealed partial class FleetHandoffPipelineService
             }
             else if (row.GitHubReview != null && row.ReviewVerdict == row.GitHubReview)
                 ApplyReview(row, null, null, null);
-            if (row.Stage is FleetWorkQueueStages.Qa or FleetWorkQueueStages.Deploy)
-            {
-                if (facts.Checks is "pass" or "fail")
-                    ApplyQa(row, facts.Checks == "pass", $"{reference} required checks {facts.Checks} on {facts.HeadSha}.");
-                else if (row.GitHubChecks is "pass" or "fail" || facts.Checks == "pending")
-                    ApplyQa(row, null, null);
-            }
         }
         row.GitHubPrUrl = link.CanonicalUrl;
         row.GitHubHeadSha = facts.HeadSha;
