@@ -326,7 +326,7 @@ public sealed partial class FleetHandoffPipelineTests
         await SeedAsync(factory);
         var gitHub = new FleetGitHubClient
         {
-            RequiredApp = appId, CheckResult = run, CommitStatus = status, ProtectionDenied = denied
+            RequiredApp = appId, CheckResult = run, CommitStatus = status, ProtectionError = denied ? 403 : null
         };
         await using var app = await StartAsync(factory, gitHubClient: gitHub);
         var cache = app.Services.GetRequiredService<GitHubReadCache>();
@@ -335,13 +335,17 @@ public sealed partial class FleetHandoffPipelineTests
         Assert.Equal(expected, facts.Checks);
     }
 
-    [Fact]
-    public async Task UnreadableProtectionAllowsManualTestQa()
+    [Theory]
+    [InlineData(403, "[]", "unknown")]
+    [InlineData(404, null, "unknown")]
+    [InlineData(404, "[]", "none")]
+    [InlineData(404, """[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"build","integration_id":7}]}}]""", "pass")]
+    public async Task MissingOrUnreadableProtectionRespectsRulesAndManualTestQa(int classicError, string? rules, string expected)
     {
         using var factory = new SqliteFileTestFactory();
         var (projectId, taskId) = await SeedAsync(factory);
         await SeedMachineAsync(factory, projectId);
-        var gitHub = new FleetGitHubClient { ProtectionDenied = true, CheckResult = "failure" };
+        var gitHub = new FleetGitHubClient { ProtectionError = classicError, Rules = rules, CheckResult = "failure" };
         await using var app = await StartAsync(factory, gitHubClient: gitHub);
         using var client = Client(app);
         await AdvanceToAsync(client, projectId, taskId, "review");
@@ -349,7 +353,13 @@ public sealed partial class FleetHandoffPipelineTests
         await poller.PollAsync(default);
         await using var db = factory.CreateDbContext();
         var row = await db.FleetCardPipelines.SingleAsync();
-        Assert.Equal("unknown", row.GitHubChecks);
+        Assert.Equal(expected, row.GitHubChecks);
+        if (expected == "pass")
+        {
+            Assert.Equal("deploy", row.Stage);
+            Assert.True(row.QaPassed);
+            return;
+        }
         Assert.Equal("qa", row.Stage);
         Assert.Null(row.QaPassed);
         (await client.PostAsJsonAsync($"/api/fleet/cards/{taskId}/qa", new { environment = "TEST", passed = true, actor = "owner" }))
@@ -385,7 +395,8 @@ public sealed partial class FleetHandoffPipelineTests
         public string? CheckResult { get; set; }
         public long? RequiredApp { get; init; } = 5;
         public string? CommitStatus { get; init; }
-        public bool ProtectionDenied { get; init; }
+        public int? ProtectionError { get; init; }
+        public string? Rules { get; init; } = "[]";
         public bool Closed { get; set; }
         public bool Merged { get; set; }
         public int ConditionalReads { get; private set; }
@@ -411,10 +422,10 @@ public sealed partial class FleetHandoffPipelineTests
             if (url.Contains("/reviews?"))
                 return ReviewState == null ? "[]" : JsonSerializer.Serialize(new[] { new { id = 85L, state = ReviewState, commit_id = HeadSha,
                     user = new { login = "chatgpt-codex-connector[bot]", type = "Bot" }, body = "Reviewed this revision." } });
-            if (url.Contains("/rules/branches/")) return "[]";
+            if (url.Contains("/rules/branches/")) return Rules ?? throw new GitHubReadException("Forbidden", 403);
             if (url.EndsWith("/branches/master/protection/required_status_checks", StringComparison.Ordinal))
             {
-                if (ProtectionDenied) throw new GitHubReadException("Forbidden", 403);
+                if (ProtectionError is int code) throw new GitHubReadException("Protection unavailable", code);
                 return JsonSerializer.Serialize(new { checks = new[] { new { context = "build", app_id = RequiredApp } },
                     contexts = new[] { "build" } });
             }

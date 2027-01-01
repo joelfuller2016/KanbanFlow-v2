@@ -54,6 +54,8 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
 
 ## Entries (newest first)
 
+- 2027-01-01 20:22Z PR #729 final review on `55daf7c73eb5df5a2582683ee51e658a7c0068cf`. Fleet now reads rulesets after a classic protection 404. Two regression cases failed before the fix. The Windows build passed with zero warnings and all 15 focused cases passed, including manual TEST QA with absent or unreadable rules. Full verification follows in a fresh C-drive clone. The owner requested a local commit only.
+
 - 2027-01-01 20:02Z PR #729 second review remains local at the owner's request. On Windows x64 with SDK 11.0.101, 39 focused lease and handoff cases passed. The SSD build of `d8a7be54f646f36474a2433e8749c76be6a9b7db` passed with zero warnings. Six policy cases failed on xUnit argument conversion. `b14f0e51ac52ebf481121c0bbb33c623ed043b5b` exercises the worker REST endpoint and `c54a45c8ad586ab8cc3944b2dd5238aa6e4a1e09` corrects the test inputs and covers manual QA. Next step is a clean build and full SSD run. Owner review remains pending.
 
 - 2027-01-01 19:56Z The owner requested second-round fixes on PR #729 at `3f4e60c2d7e72036054a670dd04833d6387b7bd9`, with no push or rebase. Local commits separate claim-validated worker starts and test newer claims after expiry (`ab5c0fea935452d9520081ad03d0b3d6f7b143c7`), commit dispatched handoffs atomically (`b3b667d3e7acd439f44c9d2e9032b3c74e273cbf`), reopen completed pipelines (`fb958d7498151bfd4fff87b99aea95dc92254117`), read app-bound check policies (`8cf61e761cae5162d870228582310cc6ac186b43`) and test changed heads and replacement PRs (`d8a7be54f646f36474a2433e8749c76be6a9b7db`).

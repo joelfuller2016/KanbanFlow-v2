@@ -120,19 +120,27 @@ public sealed partial class GitHubReadCache
         string? credential, RefreshBudget budget, CancellationToken ct)
     {
         var branchPath = Uri.EscapeDataString(branch);
-        using var protection = JsonDocument.Parse(await read(
-            $"{repository}/branches/{branchPath}/protection/required_status_checks"));
-        var policy = protection.RootElement;
-        if (policy.ValueKind != JsonValueKind.Object || !policy.TryGetProperty("checks", out var checks)
-            || checks.ValueKind != JsonValueKind.Array) return "unknown";
         var required = new HashSet<RequiredCheck>();
-        foreach (var check in checks.EnumerateArray())
-            required.Add(Check(check, "app_id"));
-        // The contexts projection loses the app binding. Never infer an unrestricted
-        // requirement from a context whose structured entry was omitted.
-        if (policy.TryGetProperty("contexts", out var contexts) && (contexts.ValueKind != JsonValueKind.Array ||
-            contexts.EnumerateArray().Any(c => c.ValueKind != JsonValueKind.String || !required.Any(r => r.Name == c.GetString()))))
-            return "unknown";
+        try
+        {
+            using var protection = JsonDocument.Parse(await read(
+                $"{repository}/branches/{branchPath}/protection/required_status_checks"));
+            var policy = protection.RootElement;
+            if (policy.ValueKind != JsonValueKind.Object || !policy.TryGetProperty("checks", out var checks)
+                || checks.ValueKind != JsonValueKind.Array) return "unknown";
+            foreach (var check in checks.EnumerateArray())
+                required.Add(Check(check, "app_id"));
+            // The contexts projection loses the app binding. Never infer an unrestricted
+            // requirement from a context whose structured entry was omitted.
+            if (policy.TryGetProperty("contexts", out var contexts) && (contexts.ValueKind != JsonValueKind.Array ||
+                contexts.EnumerateArray().Any(c => c.ValueKind != JsonValueKind.String || !required.Any(r => r.Name == c.GetString()))))
+                return "unknown";
+        }
+        catch (GitHubReadException ex) when (ex.StatusCode == 404)
+        {
+            // A branch without classic protection can still have ruleset requirements.
+        }
+
         var rules = await FetchPagesAsync($"{repository}/rules/branches/{branchPath}?per_page=100",
             100, MaxCheckPages, ReadArray, credential, budget, ct);
         if (rules.Truncated) return "unknown";
