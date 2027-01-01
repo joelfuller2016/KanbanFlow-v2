@@ -86,6 +86,14 @@ public static class FleetHandoffPipelineSchema
             ON FleetCleanupItems (MachineId, ConsumedAt, Id)
             """);
 
+        AddColumn(connection, "FleetCardPipelines", "GitHubPrUrl", "TEXT NULL");
+        AddColumn(connection, "FleetCardPipelines", "GitHubPrState", "TEXT NULL");
+        AddColumn(connection, "FleetCardPipelines", "GitHubHeadSha", "TEXT NULL");
+        AddColumn(connection, "FleetCardPipelines", "GitHubReview", "TEXT NULL");
+        AddColumn(connection, "FleetCardPipelines", "GitHubReviewId", "INTEGER NULL");
+        AddColumn(connection, "FleetCardPipelines", "GitHubChecks", "TEXT NULL");
+        AddColumn(connection, "FleetCardPipelines", "MergeSha", "TEXT NULL");
+
         if (TableExists(connection, "FleetTaskHandoffs"))
         {
             AddColumn(connection, "FleetTaskHandoffs", "WorktreePath", "TEXT NULL");

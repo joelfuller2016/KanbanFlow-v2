@@ -23,6 +23,13 @@ public sealed class FleetCardPipeline
     public string? WorktreePath { get; set; }
     public string? Branch { get; set; }
     public int? LastHandoffId { get; set; }
+    public string? GitHubPrUrl { get; set; }
+    public string? GitHubPrState { get; set; }
+    public string? GitHubHeadSha { get; set; }
+    public string? GitHubReview { get; set; }
+    public long? GitHubReviewId { get; set; }
+    public string? GitHubChecks { get; set; }
+    public string? MergeSha { get; set; }
     public bool ReviewRecorded { get; set; }
     public string? ReviewVerdict { get; set; }
     public string? ReviewNotes { get; set; }
@@ -75,6 +82,7 @@ public static class FleetReviewVerdicts
 {
     public const string Approved = "approved";
     public const string Changes = "changes";
+    public const string Automated = "automated";
 }
 
 /// <summary>One readable Fleet milestone on a card. Routine heartbeats are never stored.</summary>
@@ -115,6 +123,9 @@ public static class FleetCardEventKinds
     public const string Queued = "queued";
     public const string Claimed = "claimed";
     public const string PrOpened = "pr-opened";
+    public const string PrClosed = "pr-closed";
+    public const string Merged = "merged";
+    public const string Checks = "checks";
     public const string Commit = "commit";
     public const string Packet = "packet";
     public const string Review = "review";
