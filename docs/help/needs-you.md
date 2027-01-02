@@ -11,6 +11,8 @@ related_test_cases: [UT-003]
 
 Help article `needs-you` · Help index: [README.md](README.md) · Test case: [UT-003](../user-tests/test-cases/UT-003-needs-me.md)
 
+Changing with the Fleet redesign: [`needs-you-requests`](needs-you-requests.md), [`orchestrator-decisions`](orchestrator-decisions.md).
+
 ## What this does and when to use it
 See what needs your attention, most important first, and understand why and what to do.
 

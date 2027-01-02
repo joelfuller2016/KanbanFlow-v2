@@ -64,8 +64,24 @@ Status values: **central** = already the central copy; **to migrate** = should b
 
 No separate in-app help center, help drawer or AI help chat exists in the UI today.
 
+## Fleet redesign cutover (planned, nothing deleted)
+
+P0.1 added the planned articles below. Nothing listed here is deleted or moved in this change. Classic Fleet and Needs-you stay the default until P7.2. These old sections retire only at P7.3, after UT-020..042 pass live and the central copies are verified.
+
+| Old section | Where it lives now | Retires at cutover | Replaced by |
+|---|---|---|---|
+| Classic Fleet map tiles, "N bots idle / N working", per-PC tiles | Live `/fleet`; [`first-glance`](first-glance.md) steps 2–3 | Yes, after P7.3 | [`fleet-rooms`](fleet-rooms.md) |
+| Classic Needs-you ranked list of reviews, stuck, deploy, blocked and stale | Live `/needs-you`; [`needs-you`](needs-you.md) | Yes, after P7.3. Human-only items remain; reviews and stuck leave the owner list | [`needs-you-requests`](needs-you-requests.md), [`orchestrator-decisions`](orchestrator-decisions.md) |
+| Classic offline / not-reporting recovery on the Fleet map | [`worker-offline-recovery`](worker-offline-recovery.md) | The classic map path retires. Restarting a worker stays a PC admin step | [`fleet-offline-pcs`](fleet-offline-pcs.md) |
+| Classic card Worker bar as the only stop / reassign surface | [`stop-requeue-reassign`](stop-requeue-reassign.md) | The classic-only path retires. The same actions remain on the bot sheet | [`fleet-bot-sheet`](fleet-bot-sheet.md) |
+| In-app Fleet journey help and machine-row hints | `FleetDashboard.razor`, `CompactFleetDashboard.razor`, `FleetBoardDashboard.razor` (inventoried above) | After the central copies are verified | `fleet-rooms`, `fleet-offline-pcs`, `fleet-multi-repo-process` |
+| Needs-you badge counting stuck + deploy + review | `NavMenu.razor` `OwnerCount` | Classic badge stays until P7.2; v2 badge counts only human items | [`needs-you-requests`](needs-you-requests.md) |
+
+Spends over $20, or once the day's spends pass $50, go to Needs-you. Every spend is logged. Stale cards are cleaned up in logged, reversible batches (planned, P3.4). Those rules land with the redesign; they do not delete today's stale list.
+
 ## Order for later migration
 1. Build the help center and drawer that read `docs/help/` (see the proposal in the PR).
 2. Split `docs/USER-GUIDE.md` into articles and verify each on the live UI.
 3. Move in-app help paragraphs and the MCP guide how-to text into articles.
 4. Only then remove verified duplicates, in a separate PR.
+5. After P7.3, retire the classic Fleet and Needs-you sections listed above, and only then.

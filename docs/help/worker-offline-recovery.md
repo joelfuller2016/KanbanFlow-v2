@@ -11,6 +11,8 @@ related_test_cases: [UT-014]
 
 Help article `worker-offline-recovery` · Help index: [README.md](README.md) · Test case: [UT-014](../user-tests/test-cases/UT-014-worker-offline.md)
 
+Changing with the Fleet redesign: [`fleet-offline-pcs`](fleet-offline-pcs.md).
+
 ## What this does and when to use it
 See a PC stop while building, and see the card recover.
 
