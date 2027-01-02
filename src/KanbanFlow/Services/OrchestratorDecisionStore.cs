@@ -86,12 +86,25 @@ public sealed class OrchestratorDecisionStore(IDbContextFactory<AppDbContext> fa
     internal async Task PruneIfDueAsync(AppDbContext db, CancellationToken ct)
     {
         var now = clock.GetUtcNow().UtcDateTime;
+        DateTime? previous;
         lock (_pruneGate)
         {
             if (_lastPruneUtc is DateTime last && now - last < TimeSpan.FromDays(1)) return;
+            previous = _lastPruneUtc;
             _lastPruneUtc = now;
         }
-        await db.OrchestratorDecisions.Where(d => d.At < now.AddDays(-90)).ExecuteDeleteAsync(ct);
+        try
+        {
+            var stale = await db.OrchestratorDecisions.Where(d => d.At < now.AddDays(-90)).ToListAsync(ct);
+            if (stale.Count == 0) return;
+            db.OrchestratorDecisions.RemoveRange(stale);
+            await db.SaveChangesWithAuditAsync("orchestrator-prune", ct);
+        }
+        catch
+        {
+            lock (_pruneGate) { _lastPruneUtc = previous; }
+            throw;
+        }
     }
 
     private static string? SerializeArgs(JsonElement? args) =>

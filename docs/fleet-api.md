@@ -39,7 +39,7 @@ USER-GUIDE.md remains the product overview. This file is the exact contract.
 
 HTTP 201 returns the stored row, including `id`, `at`, `status` (`done`), and `amountUsd`. Missing `summary` or `kind`, a summary longer than 140 characters, an unknown kind or reverse action, and the `amountUsd` rules above return HTTP 422.
 
-`GET /api/fleet/decisions?since=&taskId=&audience=&status=&limit=` lists decisions newest first. `limit` defaults to 50 and is capped at 200. `since` is an ISO 8601 timestamp. `status` is `done`, `open`, `deferred`, `resolved`, or `declined`. Each item includes `amountUsd` (`null` unless the kind is `spend`).
+`GET /api/fleet/decisions?since=&taskId=&audience=&status=&limit=` lists decisions newest first. An omitted `status` returns every status, including `deferred`. `limit` defaults to 50 and is capped at 200. `since` is an ISO 8601 timestamp. `status` is `done`, `open`, `deferred`, `resolved`, or `declined`. Each item includes `amountUsd` (`null` unless the kind is `spend`).
 
 Rows older than 90 days are pruned at most once a day. Native MCP tools `record_orchestrator_decision` and `list_orchestrator_decisions` use the same store.
 

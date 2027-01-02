@@ -94,6 +94,12 @@ public sealed class OrchestratorDecisionTests
         });
         Assert.Equal(HttpStatusCode.Created, cleanup.StatusCode);
         Assert.Equal(JsonValueKind.Null, (await cleanup.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("amountUsd").ValueKind);
+
+        var listed = await host.Client.GetFromJsonAsync<JsonElement>("/api/fleet/decisions");
+        var spend = Assert.Single(listed.GetProperty("decisions").EnumerateArray(), d => d.GetProperty("kind").GetString() == "spend");
+        Assert.Equal(12.5, spend.GetProperty("amountUsd").GetDouble());
+        var stale = Assert.Single(listed.GetProperty("decisions").EnumerateArray(), d => d.GetProperty("kind").GetString() == "cleanup-stale");
+        Assert.Equal(JsonValueKind.Null, stale.GetProperty("amountUsd").ValueKind);
     }
 
     [Fact]
@@ -121,6 +127,20 @@ public sealed class OrchestratorDecisionTests
 
         var byStatus = await host.Client.GetFromJsonAsync<JsonElement>("/api/fleet/decisions?status=done");
         Assert.Equal(3, byStatus.GetProperty("decisions").GetArrayLength());
+
+        using (var db = host.Factory.CreateDbContext())
+        {
+            db.OrchestratorDecisions.Add(new OrchestratorDecision
+            {
+                At = start.UtcDateTime, Actor = "orch", Kind = "defer", Summary = "snoozed request",
+                Status = "deferred", Audience = "owner"
+            });
+            db.SaveChanges();
+        }
+        var unfiltered = await host.Client.GetFromJsonAsync<JsonElement>("/api/fleet/decisions");
+        Assert.Contains(unfiltered.GetProperty("decisions").EnumerateArray(), d => d.GetProperty("summary").GetString() == "snoozed request");
+        var deferredOnly = await host.Client.GetFromJsonAsync<JsonElement>("/api/fleet/decisions?status=deferred");
+        Assert.Equal("snoozed request", Assert.Single(deferredOnly.GetProperty("decisions").EnumerateArray()).GetProperty("summary").GetString());
 
         var sinceAt = start.AddMinutes(1).AddSeconds(30).UtcDateTime.ToString("o");
         var since = await host.Client.GetFromJsonAsync<JsonElement>($"/api/fleet/decisions?since={Uri.EscapeDataString(sinceAt)}");
@@ -159,6 +179,7 @@ public sealed class OrchestratorDecisionTests
         Assert.Empty(await store.ListAsync(new()));
         using (var db = factory.CreateDbContext())
         {
+            Assert.Contains(db.ActivityEvents, e => e.Actor == "orchestrator-prune" && e.EntityType == nameof(OrchestratorDecision));
             db.OrchestratorDecisions.Add(new OrchestratorDecision
             {
                 At = clock.GetUtcNow().UtcDateTime.AddDays(-91), Actor = "orch", Kind = "requeue", Summary = "still old"
