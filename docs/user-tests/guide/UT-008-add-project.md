@@ -31,7 +31,7 @@ Put a new GitHub repo on the fleet so bots can build its cards, and know when it
 5. On the project's Fleet view, click **Classic layouts**, find the PC under "Fleet computers", click **Assign projects**, tick this project, and click **Save assignments** (sandbox only).
    - **What you should see:** The PC appears as assigned to this project.
    - _Screenshot: to verify in next live run._
-6. Create a small card on the project's board, select it, and click **Send to fleet**. Leave **Machine (optional)** and **Lane (optional)** empty.
+6. Create a small card on the project's board, select it, and click **Send to fleet**. Leave **Machine (optional)** and **Lane (optional)** empty. If a "Brief required for card #…" form appears, fill in **Goal**, **Files to touch**, **Test** and **Done when**, then click **Save brief and queue**.
    - **What you should see:** A bot claims it and later a PR appears in the sandbox repo.
    - _Screenshot: to verify in next live run._
 

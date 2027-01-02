@@ -15,10 +15,10 @@ Queue a card in each of two projects and follow both.
 2. Create one small card in each sandbox project.
 
 ## 4. Steps
-1. On project A's board, select the card and click **Send to fleet**. Leave Machine and Lane empty.
+1. On project A's board, select the card and click **Send to fleet**. Leave Machine and Lane empty. If a "Brief required for card #…" form appears, fill in **Goal**, **Files to touch**, **Test** and **Done when**, then click **Save brief and queue**.
    - **What you should see:** The card shows as queued for project A.
    - _Screenshot: to verify in next live run._
-2. Do the same on project B's board.
+2. Do the same on project B's board, including the brief if asked.
    - **What you should see:** The card shows as queued for project B.
    - _Screenshot: to verify in next live run._
 3. Open **Fleet**.

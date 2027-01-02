@@ -12,7 +12,7 @@ Find queued cards pinned to lanes that no longer exist and let any matching bot 
 
 ## 3. Setup from zero
 1. Open https://kanbanflow.heystack.studio in a desktop browser. You start on the home page with the list of projects.
-2. To unpin for real, create a sandbox card and queue it with **Lane (optional)** set to a lane name that does not exist.
+2. To unpin for real, create a sandbox card and queue it with **Lane (optional)** set to a lane name that does not exist. If a "Brief required for card #…" form appears, fill in **Goal**, **Files to touch**, **Test** and **Done when**, then click **Save brief and queue**.
 
 ## 4. Steps
 1. Click **Needs you**.
