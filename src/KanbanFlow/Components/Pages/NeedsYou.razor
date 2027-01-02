@@ -5,15 +5,15 @@
 <PageTitle>Needs you · KanbanFlow</PageTitle>
 
 <header>
-    <h1>Needs you @(result == null ? "" : $"· {(StuckOnly ? result.CountsByKind[NeedsYouService.Stuck] : result.OwnerCount)}")</h1>
+    <h1>Needs you @(view == null ? "" : $"· {(StuckOnly ? view.CountsByKind[NeedsYouService.Stuck] : view.OwnerCount)}")</h1>
     <p>Sorted by urgency, then longest waiting.</p>
     @if (StuckOnly)
     {
-        <a href="/needs-you">Show all groups</a>
+        <a href="@InboxHref(projectId: ProjectId, group: GroupByProject)">Show all groups</a>
     }
-    else if (result != null)
+    else if (view != null)
     {
-        <p>Blocked · @result.CountsByKind[NeedsYouService.Blocked] &nbsp; Stale · @result.CountsByKind[NeedsYouService.Stale]</p>
+        <p>Blocked · @view.CountsByKind[NeedsYouService.Blocked] &nbsp; Stale · @view.CountsByKind[NeedsYouService.Stale]</p>
     }
 </header>
 
@@ -21,66 +21,120 @@
 {
     <p class="panel" role="alert">The inbox couldn’t load. <a href="/needs-you">Try again</a></p>
 }
-else if (StuckOnly && result?.CountsByKind[NeedsYouService.Stuck] == 0)
-{
-    <p class="panel">No stuck cards.</p>
-}
-else if (result is { Items.Count: 0 })
-{
-    <p class="panel">Nothing needs you. The fleet is on it.</p>
-}
 else if (result != null)
 {
-    <div class="inbox">
-        <div>
-            @foreach (var kind in NeedsYouService.Kinds.Where(k => k != NeedsYouService.Stale && (!StuckOnly || k == NeedsYouService.Stuck) && result.CountsByKind[k] > 0))
-            {
-                <section aria-labelledby="@kind">
-                    <h2 id="@kind">@Heading(kind) · @result.CountsByKind[kind]</h2>
-                    @Rows(result.Items.Where(i => i.ReasonKind == kind && !i.IsPullReview))
-                    @if (kind == NeedsYouService.Review)
-                    {
-                        var pulls = result.Items.Where(i => i.IsPullReview).ToArray();
-                        @if (pulls.Length > 1)
-                        {
-                            <details class="panel pulls">
-                                <summary>@pulls.Length pull requests need your review</summary>
-                                @Rows(pulls)
-                            </details>
-                        }
-                        else
-                        {
-                            @Rows(pulls)
-                        }
-                    }
-                </section>
-            }
-            @if (!StuckOnly && result.CountsByKind[NeedsYouService.Stale] > 0)
-            {
-                <details>
-                    <summary>Clean up · @result.CountsByKind[NeedsYouService.Stale] stale</summary>
-                    @Rows(result.Items.Where(i => i.ReasonKind == NeedsYouService.Stale))
-                </details>
-            }
+    @if (result.Items.Count > 0)
+    {
+        <div class="filters">
+            <nav class="projects" aria-label="Filter by project">
+                <a href="@InboxHref(projectId: null, group: GroupByProject, stuck: StuckOnly)"
+                   class="@(ProjectId == null ? "is-active" : null)"
+                   aria-current="@(ProjectId == null ? "page" : null)"
+                   data-testid="needs-you-project-all">All projects · @(StuckOnly ? result.CountsByKind[NeedsYouService.Stuck] : result.Items.Count)</a>
+                @foreach (var project in result.ProjectsInUrgencyOrder(StuckOnly))
+                {
+                    <a href="@InboxHref(projectId: project.ProjectId, group: GroupByProject, stuck: StuckOnly)"
+                       class="@(ProjectId == project.ProjectId ? "is-active" : null)"
+                       aria-current="@(ProjectId == project.ProjectId ? "page" : null)"
+                       data-testid="needs-you-project-@project.ProjectId">@project.ProjectName · @project.Count</a>
+                }
+            </nav>
+            <a href="@InboxHref(projectId: ProjectId, group: !GroupByProject, stuck: StuckOnly)"
+               data-testid="needs-you-group-toggle"
+               aria-pressed="@(GroupByProject ? "true" : "false")">@(GroupByProject ? "Show urgency groups" : "Group by project")</a>
         </div>
-        <aside class="panel">
-            <h2>What counts toward the badge</h2>
-            <ul>
-                <li>Failed QA or checks, expired leases and worker errors</li>
-                <li>Deploy approvals, card reviews and each pull request, even when grouped</li>
-            </ul>
-            <h2>Also tracked</h2>
-            <ul>
-                <li>Blocked work and unfinished dependencies</li>
-                <li>Unclaimed work in progress with no updates for @Inbox.StaleHours hours</li>
-            </ul>
-        </aside>
-    </div>
+    }
+
+    @if (StuckOnly && view?.CountsByKind[NeedsYouService.Stuck] == 0)
+    {
+        <p class="panel">No stuck cards.@if (ProjectId != null) { <text> </text><a href="@InboxHref(projectId: null, stuck: true)">Show all projects</a> }</p>
+    }
+    else if (view is { Items.Count: 0 } && ProjectId != null)
+    {
+        <p class="panel">Nothing in this project needs you. <a href="@InboxHref(group: GroupByProject, stuck: StuckOnly)">Show all projects</a></p>
+    }
+    else if (view is { Items.Count: 0 })
+    {
+        <p class="panel">Nothing needs you. The fleet is on it.</p>
+    }
+    else if (view != null)
+    {
+        <div class="inbox">
+            <div>
+                @if (GroupByProject)
+                {
+                    @foreach (var project in view.ProjectsInUrgencyOrder(StuckOnly))
+                    {
+                        <section class="project-group" aria-labelledby="@($"project-{project.ProjectId}")">
+                            <h2 id="@($"project-{project.ProjectId}")">@project.ProjectName · @project.Count</h2>
+                            @KindSections(view.Items.Where(i => i.ProjectId == project.ProjectId), project.ProjectId)
+                        </section>
+                    }
+                }
+                else
+                {
+                    @KindSections(view.Items, null)
+                }
+            </div>
+            <aside class="panel">
+                <h2>What counts toward the badge</h2>
+                <ul>
+                    <li>Failed QA or checks, expired leases and worker errors</li>
+                    <li>Deploy approvals, card reviews and each pull request, even when grouped</li>
+                </ul>
+                <h2>Also tracked</h2>
+                <ul>
+                    <li>Blocked work and unfinished dependencies</li>
+                    <li>Unclaimed work in progress with no updates for @Inbox.StaleHours hours</li>
+                </ul>
+            </aside>
+        </div>
+    }
 }
 
 @code {
     [SupplyParameterFromQuery] public string? Kind { get; set; }
+    [SupplyParameterFromQuery(Name = "project")] public string? ProjectQuery { get; set; }
+    [SupplyParameterFromQuery(Name = "group")] public string? Group { get; set; }
     private bool StuckOnly => Kind == NeedsYouService.Stuck;
+    private bool GroupByProject => string.Equals(Group, "project", StringComparison.OrdinalIgnoreCase);
+    private int? ProjectId => int.TryParse(ProjectQuery, out var id) && id > 0 ? id : null;
+
+    private RenderFragment KindSections(IEnumerable<NeedsYouItem> items, int? projectId) => @<text>
+        @{
+            var list = items as IReadOnlyList<NeedsYouItem> ?? items.ToArray();
+        }
+        @foreach (var kind in NeedsYouService.Kinds.Where(k => k != NeedsYouService.Stale && (!StuckOnly || k == NeedsYouService.Stuck) && list.Any(i => i.ReasonKind == k)))
+        {
+            var headingId = projectId is int pid ? $"{kind}-{pid}" : kind;
+            <section aria-labelledby="@headingId">
+                <h2 id="@headingId">@Heading(kind) · @list.Count(i => i.ReasonKind == kind)</h2>
+                @Rows(list.Where(i => i.ReasonKind == kind && !i.IsPullReview))
+                @if (kind == NeedsYouService.Review)
+                {
+                    var pulls = list.Where(i => i.IsPullReview).ToArray();
+                    @if (pulls.Length > 1)
+                    {
+                        <details class="panel pulls">
+                            <summary>@pulls.Length pull requests need your review</summary>
+                            @Rows(pulls)
+                        </details>
+                    }
+                    else
+                    {
+                        @Rows(pulls)
+                    }
+                }
+            </section>
+        }
+        @if (!StuckOnly && list.Any(i => i.ReasonKind == NeedsYouService.Stale))
+        {
+            <details>
+                <summary>Clean up · @list.Count(i => i.ReasonKind == NeedsYouService.Stale) stale</summary>
+                @Rows(list.Where(i => i.ReasonKind == NeedsYouService.Stale))
+            </details>
+        }
+    </text>;
 
     private RenderFragment Rows(IEnumerable<NeedsYouItem> items) => @<div>
         @foreach (var item in items)
@@ -106,12 +160,24 @@ else if (result != null)
     </div>;
 
     private NeedsYouInbox? result;
+    private NeedsYouInbox? view;
     private bool failed;
 
     protected override async Task OnInitializedAsync()
     {
         try { result = await Inbox.PageSnapshotAsync(); }
         catch (Exception) { failed = true; } // NavMenu logs the shared request failure.
+    }
+
+    protected override void OnParametersSet() => view = result?.ForProject(ProjectId);
+
+    private string InboxHref(int? projectId = null, bool group = false, bool stuck = false)
+    {
+        var parts = new List<string>();
+        if (stuck) parts.Add("kind=stuck");
+        if (projectId is int id) parts.Add($"project={id}");
+        if (group) parts.Add("group=project");
+        return parts.Count == 0 ? "/needs-you" : "/needs-you?" + string.Join("&", parts);
     }
 
     private static string Heading(string kind) => kind switch

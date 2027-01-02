@@ -1,7 +1,31 @@
-header, article, .meta {
+header, article, .meta, .filters, .projects {
     display: flex;
     align-items: center;
     gap: 12px;
+}
+
+.filters, .projects { flex-wrap: wrap; }
+.filters { margin-bottom: 18px; justify-content: space-between; }
+.projects a, .filters > a {
+    color: #2a5498;
+    background: #e8f1fb;
+    padding: 4px 10px;
+    border-radius: 20px;
+    text-decoration: none;
+    font-size: .8rem;
+    font-weight: 600;
+}
+.projects a.is-active, .filters > a[aria-pressed="true"] {
+    background: #1966b3;
+    color: white;
+}
+.projects a:focus-visible, .filters > a:focus-visible { outline: 3px solid #153957; outline-offset: 3px; }
+.project-group { margin-bottom: 28px; }
+.project-group > h2 {
+    text-transform: none;
+    letter-spacing: 0;
+    font-size: 1.05rem;
+    color: #1f2933;
 }
 
 header, .meta { flex-wrap: wrap; }

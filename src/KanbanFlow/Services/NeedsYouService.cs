@@ -17,6 +17,22 @@ public sealed record NeedsYouInbox(IReadOnlyList<NeedsYouItem> Items, Dictionary
 {
     [System.Text.Json.Serialization.JsonIgnore]
     public int OwnerCount => Items.Count(i => i.ReasonKind is NeedsYouService.Stuck or NeedsYouService.Deploy or NeedsYouService.Review);
+
+    // Null keeps the all-projects inbox. Counts are rebuilt so the page header matches the filter.
+    public NeedsYouInbox ForProject(int? projectId)
+    {
+        if (projectId is not int id) return this;
+        var items = Items.Where(i => i.ProjectId == id).ToArray();
+        return new(items, NeedsYouService.Kinds.ToDictionary(kind => kind, kind => items.Count(i => i.ReasonKind == kind)));
+    }
+
+    public IReadOnlyList<(int ProjectId, string ProjectName, int Count)> ProjectsInUrgencyOrder(bool stuckOnly = false)
+    {
+        var source = stuckOnly ? Items.Where(i => i.ReasonKind == NeedsYouService.Stuck) : Items;
+        return source.GroupBy(i => i.ProjectId)
+            .Select(g => (g.Key, g.First().ProjectName, g.Count()))
+            .ToArray();
+    }
 }
 
 public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, TimeProvider clock,
