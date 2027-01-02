@@ -21,9 +21,9 @@ See and change which computers work on a project.
 
 ## Steps
 1. Open the GSD project from the home page, then switch to its Fleet view.
-   - **What you should see:** The view lands on **"GSD · Factory"**. Click **Back to Fleet map** to reach the project Fleet map.
+   - **What you should see:** The view lands on **"GSD · Factory"**.
    - _Screenshot: to verify in next live run._
-2. If you opened the Fleet map, click **Classic layouts** to return to Factory. Click **More ▾**, then **PC table**.
+2. Click **More ▾**, then **PC table**.
    - **What you should see:** The **Build computers** panel.
    - _Screenshot: to verify in next live run._
 3. Find the PC and click **Assign projects**.
@@ -40,7 +40,7 @@ See and change which computers work on a project.
 You can say which PCs work on the project and with what limits.
 
 ## If it goes wrong
-- **Cannot find Assign projects on the Fleet map or Factory view.** Open **More ▾**, then **PC table**. The panel heading is **Build computers**.
+- **Cannot find Assign projects on the Factory view.** Open **More ▾**, then **PC table**. The panel heading is **Build computers**.
 
 ## Known gaps
 - Assignment is hidden behind **More ▾ → PC table** (severity 3).
