@@ -5,8 +5,12 @@
 }
 
 .task-detail-panel[data-size="full"] {
-    width: 100vw !important;
-    max-width: 100vw;
+    /* Stretch to the fixed containing block. 100vw includes the scrollbar gutter,
+       while right:0 is the layout viewport, which shifts a full-width panel left. */
+    left: 0;
+    right: 0;
+    width: auto !important;
+    max-width: none;
 }
 
 .task-detail-panel.is-resizing {
@@ -585,10 +589,15 @@
 }
 
 @media (max-width: 991.98px) {
-    .task-detail-panel {
-        width: 100vw !important;
+    .task-detail-panel,
+    .task-detail-panel[data-size="full"] {
+        /* Same containing-block stretch as full page: phone panels fill the layout
+           viewport instead of 100vw, which overhangs the left edge by the gutter. */
+        left: 0;
+        right: 0;
+        width: auto !important;
         min-width: 0;
-        max-width: 100vw;
+        max-width: none;
     }
 
     .task-detail-resize-edge {
