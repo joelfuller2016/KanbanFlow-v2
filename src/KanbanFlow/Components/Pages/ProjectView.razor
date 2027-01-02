@@ -16,7 +16,7 @@
 @inject NeedsYouService Inbox
 @inject FleetStuckCache StuckCache
 @inject FleetHandoffPipelineService FleetPipeline
-@inject CardFinishLabels FinishLabels
+@inject FleetCardEventStore FleetEvents
 @implements IAsyncDisposable
 
 <PageTitle>@(project?.Name ?? "Project") - KanbanFlow</PageTitle>
@@ -3396,7 +3396,7 @@ else
         try
         {
             var doneIds = allTasks.Where(t => t.Status == WorkStatus.Done).Select(t => t.Id).ToArray();
-            mergedPullByTask = (await FinishLabels.MergedLabelsAsync(doneIds, _cts.Token))
+            mergedPullByTask = (await FleetEvents.MergedPullLabelsAsync(doneIds, _cts.Token))
                 .ToDictionary(p => p.Key, p => p.Value);
         }
         catch { mergedPullByTask = []; }

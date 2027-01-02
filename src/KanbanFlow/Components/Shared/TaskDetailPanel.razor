@@ -6,7 +6,6 @@
 @inject IJSRuntime JS
 @inject ITaskService TaskSvc
 @inject FleetCardEventStore FleetEvents
-@inject CardFinishLabels? FinishLabels
 @inject WorkerLeaseService WorkerLeases
 @inject SystemMapLoader MapLoader
 @inject IConfiguration Configuration
@@ -1682,7 +1681,7 @@
 
     private async Task RefreshMergedPullLabelAsync()
     {
-        if (Task is not { } card || FinishLabels is null)
+        if (Task is not { } card)
         {
             mergedPullLabel = null;
             return;
@@ -1690,7 +1689,7 @@
         var taskId = card.Id;
         try
         {
-            var label = await FinishLabels.MergedLabelAsync(taskId, card.Status);
+            var label = await FleetEvents.MergedPullLabelAsync(taskId, card.Status);
             if (Task?.Id == taskId) mergedPullLabel = label;
         }
         catch

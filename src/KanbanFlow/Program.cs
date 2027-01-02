@@ -62,7 +62,6 @@ builder.Services.AddScoped<FleetPhaseEventStore>();
 builder.Services.AddScoped<NeedsYouService>();
 builder.Services.AddSingleton<FleetStuckCache>();
 builder.Services.AddScoped<FleetCardEventStore>();
-builder.Services.AddScoped<CardFinishLabels>();
 builder.Services.AddScoped<FleetDeploymentStore>();
 builder.Services.AddScoped<FleetHandoffPipelineService>();
 builder.Services.AddScoped<FleetWorkPreviewStore>();
