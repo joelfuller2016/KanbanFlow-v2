@@ -45,8 +45,17 @@ public sealed partial class FleetHandoffPipelineTests
         Assert.Empty(live!.Machines.Single(m => m.Name == "LegacyPC").Lanes);
         var pc = live.Machines.Single(m => m.Name == "LaneHost");
         var lane = Assert.Single(pc.Lanes);
-        Assert.Equal(new FleetLane("bot", "working", null, "codex", "worker", false, 7, 8,
-            "tests", now, now, pc.WorkerHeartbeatAt, "dev"), lane);
+        Assert.Equal("bot", lane.Name);
+        Assert.Equal("working", lane.State);
+        Assert.Equal("codex", lane.Provider);
+        Assert.Equal("worker", lane.Source);
+        Assert.Equal(7, lane.CardId);
+        Assert.Equal(8, lane.LeaseId);
+        Assert.Equal("tests", lane.Phase);
+        Assert.Equal("dev", lane.Role);
+        Assert.Equal("Tests", lane.Now);
+        Assert.Equal("Open the PR", lane.Next);
+        Assert.Null(lane.Plan);
         var status = await client.GetFromJsonAsync<FleetLaneStatus>("/api/fleet/lanes/pc:LaneHost/bot");
         Assert.Equal("codex", status!.Provider);
         Assert.Equal(lane.HeartbeatAt!.Value.UtcDateTime, status.HeartbeatAt);
@@ -1003,6 +1012,8 @@ public sealed partial class FleetHandoffPipelineTests
         builder.Services.AddSingleton(clock ?? TimeProvider.System);
         builder.Services.AddSingleton(new FleetWorkerOptions { AzureVmDiscoveryEnabled = false, LeaseSweeperEnabled = false });
         builder.Services.AddSingleton<FleetHeartbeatStore>();
+        builder.Services.AddSingleton<AzureVmDiscovery>();
+        builder.Services.AddSingleton<FleetLiveComposer>();
         builder.Services.AddScoped<WorkerLeaseService>();
         builder.Services.AddScoped<WorkerActionService>();
         builder.Services.AddScoped<FleetLiveService>();

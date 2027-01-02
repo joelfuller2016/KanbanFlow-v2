@@ -16,10 +16,15 @@ public sealed record FleetLaneStatus(string MachineId, string LaneId, string? Pr
     internal FleetStageState? Work { get; init; }
     public bool Queued { get; init; }
     public int? LastProjectId { get; init; }
+    public string? Now { get; init; }
+    public string? Next { get; init; }
+    public string? Plan { get; init; }
+    public DateTime? PlanAt { get; init; }
     public string Url => $"/fleet?lane={Uri.EscapeDataString(LaneId)}&machine={Uri.EscapeDataString(MachineId)}";
 }
 
-public sealed class FleetPhaseEventStore(IDbContextFactory<AppDbContext> factory, TimeProvider clock, FleetHeartbeatStore? heartbeats = null)
+public sealed class FleetPhaseEventStore(IDbContextFactory<AppDbContext> factory, TimeProvider clock,
+    FleetHeartbeatStore? heartbeats = null, FleetWorkerOptions? options = null)
 {
     private static readonly TimeSpan Quiet = TimeSpan.FromMinutes(5);
 
@@ -161,7 +166,7 @@ public sealed class FleetPhaseEventStore(IDbContextFactory<AppDbContext> factory
                            orderby l.AcquiredAt descending, l.Id descending
                            select new
                            {
-                               Lease = l, t.Name, t.Status, t.Feature.ProjectId, t.WorkerBlocked,
+                               Lease = l, t.Name, t.Status, t.Feature.ProjectId, t.WorkerBlocked, t.StallRetryCount,
                                Pipeline = db.FleetCardPipelines.Where(p => p.TaskId == t.Id).Select(p => p.Stage).FirstOrDefault(),
                                Dispatch = db.FleetWorkQueueItems.Where(q => q.TaskId == t.Id && q.DispatchedLeaseId == l.Id)
                                    .OrderByDescending(q => q.Id).Select(q => q.Stage).FirstOrDefault(),
@@ -181,6 +186,14 @@ public sealed class FleetPhaseEventStore(IDbContextFactory<AppDbContext> factory
             .OrderBy(e => e.OccurredAt).ThenBy(e => e.Id).ToListAsync(ct)).ToLookup(e => e.LeaseId);
         var typical = events.Count == 0 ? [] : TypicalSeconds(await db.FleetPhaseEvents.AsNoTracking()
             .OrderByDescending(e => e.Id).Take(500).ToListAsync(ct));
+        var taskIds = cards.Select(pair => pair.Card.Lease.TaskId).Distinct().ToArray();
+        var statusNotes = (await db.FleetCardEvents.AsNoTracking()
+            .Where(e => taskIds.Contains(e.TaskId) && e.Kind == FleetCardEventKinds.Status)
+            .ToListAsync(ct))
+            .GroupBy(e => e.TaskId)
+            .ToDictionary(g => g.Key, g => g.OrderByDescending(e => e.CreatedAt).ThenByDescending(e => e.Id).First().Message);
+        var presence = heartbeats == null ? null : await heartbeats.ListPresenceAsync(clock.GetUtcNow(), ct);
+        var retries = options?.MaxStallRetries ?? 2;
         return cards.Select(pair =>
         {
             var c = pair.Card;
@@ -198,16 +211,26 @@ public sealed class FleetPhaseEventStore(IDbContextFactory<AppDbContext> factory
                     ? $"{Label(latest.Phase)} has taken over twice its usual duration." : null;
             var activity = worker?.LastActivityAt?.UtcDateTime ?? (worker != null ? latest?.OccurredAt : null) ?? heartbeat;
             heartbeat = worker?.HeartbeatAt?.UtcDateTime ?? heartbeat;
+            var stallText = WorkerStall(worker) ?? stalled;
+            var role = worker?.Role ?? pair.Worker?.Role;
+            var plan = FleetNextStep.Plan(now, heartbeat, l.ExpiresAt, l.TaskId,
+                FleetNextStep.PcOffline(presence?.GetValueOrDefault(l.MachineId)),
+                stallText != null || latest?.Phase == "stalled" || worker?.State is "stalled" or "error",
+                c.StallRetryCount, retries);
             return new FleetLaneStatus(l.MachineId, l.LaneId, worker?.Provider ?? l.Provider,
                 worker != null ? !worker.Stale : online, l.TaskId, c.Name,
                 latest?.Phase, since, seconds, latest?.OccurredAt > activity ? latest.OccurredAt : activity,
-                WorkerStall(worker) ?? stalled, rows, c.ProjectId, l.Id, DateTime.SpecifyKind(l.AcquiredAt, DateTimeKind.Utc), heartbeat,
+                stallText, rows, c.ProjectId, l.Id, DateTime.SpecifyKind(l.AcquiredAt, DateTimeKind.Utc), heartbeat,
                 WorkerError(worker) ?? (c.WorkerBlocked ? "Worker reported a blocker." : null), c.Pr)
             {
                 Queued = c.Dispatch != null,
                 Work = FleetStageState.Resolve(c.Status == WorkStatus.Done ? FleetPipelineStages.Done : c.Pipeline,
                     c.Dispatch, c.Dispatch == null ? null : "dispatched",
-                    l.LaneId, l.MachineId, latest?.Phase)
+                    l.LaneId, l.MachineId, latest?.Phase),
+                Now = FleetBotText.Now(latest?.Detail, statusNotes.GetValueOrDefault(l.TaskId), latest?.Phase),
+                Next = FleetNextStep.Next(role, latest?.Phase, c.Pipeline ?? c.Dispatch),
+                Plan = plan.Text,
+                PlanAt = plan.At
             };
         }).ToArray();
     }
