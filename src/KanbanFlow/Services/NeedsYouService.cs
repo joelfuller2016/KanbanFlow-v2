@@ -180,9 +180,12 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
     }
 
     private static readonly Regex Result = new(
-        @"\b(?:(?:no|zero|0+|not|never)\s+(?:(?:skipped|errors?)\s+(?:or|and)\s+)?(?:failed|passed|succeeded)\b" +
+        @"\b(?:(?:no|zero|0+|not|never)\s+(?:(?:skipped|errors?)\s+(?:or|and)\s+|[\p{L}-]{1,24}\s+)?(?:failed|passed|succeeded)\b" +
         @"|(?:failed|passed)\s*[:=]\s*0+\b|(?<failed>failed)\b|(?<passed>passed|succeeded)\b)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+
+    private static readonly Regex Conjunction = new(
+        @"^(?:but|and|then)\b\s*", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     // Keep independent check results separate: "build failed; tests passed" is still a failure.
     // A zero failure count alone is not proof that a run passed.
@@ -195,24 +198,25 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
         foreach (var part in checks.Split([";", "\n", "\r", ", ", ". "],
             StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
         {
-            string? lastFailure = null;
+            var start = 0;
+            var previousName = "";
             foreach (Match match in Result.Matches(part))
             {
+                var subject = part[start..match.Index].Trim(' ', '\t', ':', '-');
+                var name = Conjunction.Replace(subject, "");
+                // A shorthand rerun ("build failed then passed") inherits the preceding subject.
+                if (name.Length == 0 && subject.Length > 0) name = previousName;
+                start = match.Index + match.Length;
+                previousName = name;
                 if (!match.Groups["failed"].Success && !match.Groups["passed"].Success) continue;
-                var name = part[..match.Index].TrimEnd(' ', ':', '-');
                 if (match.Groups["failed"].Success)
                 {
-                    lastFailure = name;
                     failures[name] = part;
                 }
                 else
                 {
                     // Equal summary counts ("1 failed, 1 passed") don't identify a rerun.
-                    if (lastFailure != null && lastFailure.Any(char.IsLetter) &&
-                        (name.EndsWith("failed then", StringComparison.OrdinalIgnoreCase)
-                        || name.EndsWith("failed but", StringComparison.OrdinalIgnoreCase)))
-                        failures.Remove(lastFailure);
-                    else if (name.Any(char.IsLetter)) failures.Remove(name);
+                    if (name.Any(char.IsLetter)) failures.Remove(name);
                     passed = true;
                 }
             }
