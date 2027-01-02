@@ -24,6 +24,7 @@ public sealed class HomeCardSearchTests
         var feature = new Feature { Name = "Feature", Project = new Project { Name = "Board" } };
         db.Tasks.AddRange(Enumerable.Range(3617, 21).Select(id => new TaskItem
             { Id = id, Name = $"Entry {id}", Feature = feature, Status = WorkStatus.InProgress }));
+        db.Tasks.Add(new TaskItem { Id = 3640, Name = "Réparer", Feature = feature });
         db.SaveChanges();
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
@@ -38,6 +39,9 @@ public sealed class HomeCardSearchTests
             (await client.GetFromJsonAsync<System.Text.Json.JsonElement[]>("/api/tasks/search?q=" + Uri.EscapeDataString(term)))!
                 .Select(row => row.GetProperty("id").GetInt32()).ToArray();
         Assert.Equal(20, (await Find("entry")).Length);
+        Assert.Equal(3640, Assert.Single(await Find("Réparer")));
+        Assert.Equal(3640, Assert.Single(await Find("RÉPAR")));
+        Assert.Empty(await Find("R.parer"));
         Assert.Equal(3617, Assert.Single(await Find("#3617")));
         Assert.Equal(3617, Assert.Single(await Find("3617")));
         Assert.Empty(await Find("Board"));

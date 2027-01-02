@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using KanbanFlow.Data;
 using KanbanFlow.Models;
 using Microsoft.EntityFrameworkCore;
@@ -20,8 +21,9 @@ public static class CardSearch
             cards = cards.Where(t => t.Id == id);
         else
         {
-            var title = term.ToUpperInvariant();
-            cards = cards.Where(t => t.Name.ToUpper().Contains(title));
+            // SQLite's upper() only handles ASCII. Its EF provider runs REGEXP with .NET casing.
+            var pattern = "(?i)" + Regex.Escape(term);
+            cards = cards.Where(t => Regex.IsMatch(t.Name, pattern));
         }
 
         return await cards.OrderByDescending(t => t.UpdatedAt).ThenByDescending(t => t.Id).Take(20)

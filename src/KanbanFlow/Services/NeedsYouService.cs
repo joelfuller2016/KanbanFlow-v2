@@ -207,11 +207,12 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
                 }
                 else
                 {
-                    // Summary counts ("Failed: 1, Passed: 12") aren't reruns.
-                    if (lastFailure != null && (name.EndsWith("failed then", StringComparison.OrdinalIgnoreCase)
+                    // Equal summary counts ("1 failed, 1 passed") don't identify a rerun.
+                    if (lastFailure != null && lastFailure.Any(char.IsLetter) &&
+                        (name.EndsWith("failed then", StringComparison.OrdinalIgnoreCase)
                         || name.EndsWith("failed but", StringComparison.OrdinalIgnoreCase)))
                         failures.Remove(lastFailure);
-                    else if (name.Length > 0) failures.Remove(name);
+                    else if (name.Any(char.IsLetter)) failures.Remove(name);
                     passed = true;
                 }
             }
