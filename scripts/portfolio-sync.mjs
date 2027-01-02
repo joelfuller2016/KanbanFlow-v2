@@ -2381,18 +2381,20 @@ async function reconcileMergedPull(repo, repoIdentity, issue, task, projectLinks
   // Status-only closed fetches may omit `state`. Those issues came from the closed list.
   const issueClosed = String(issue.state || "CLOSED").toUpperCase() === "CLOSED";
   const existingPull = activePullLink(task, projectLinks);
-  if (!issueClosed) {
-    if (!existingPull) return null;
-    plan(args.dryRun, "clear merged pull link", `task ${task.id} issue #${issue.number} reopened`);
-    if (!args.dryRun) {
-      await externalApi.clearMergedPull(task.id, args.actor);
-      for (let i = projectLinks.length - 1; i >= 0; i--) {
-        if (projectLinks[i].taskId === task.id && isPullLink(projectLinks[i])) projectLinks.splice(i, 1);
-      }
-      if (Array.isArray(task.externalLinks)) {
-        task.externalLinks = task.externalLinks.filter((link) => !isPullLink(link));
-      }
+  const clearExistingPull = async (reason) => {
+    if (!existingPull) return;
+    plan(args.dryRun, "clear merged pull link", `task ${task.id} issue #${issue.number} ${reason}`);
+    if (args.dryRun) return;
+    await externalApi.clearMergedPull(task.id, args.actor);
+    for (let i = projectLinks.length - 1; i >= 0; i--) {
+      if (projectLinks[i].taskId === task.id && isPullLink(projectLinks[i])) projectLinks.splice(i, 1);
     }
+    if (Array.isArray(task.externalLinks)) {
+      task.externalLinks = task.externalLinks.filter((link) => !isPullLink(link));
+    }
+  };
+  if (!issueClosed) {
+    await clearExistingPull("reopened");
     return null;
   }
 
@@ -2407,7 +2409,14 @@ async function reconcileMergedPull(repo, repoIdentity, issue, task, projectLinks
     return null;
   }
   const pull = selectMergedClosingPull(issueNode);
-  if (!pull) return null;
+  // A successful closer read that selects no merged PR is authoritative. Drop a
+  // previously stored merged link so a later commit close, or a close with no
+  // closer, cannot keep showing the old pull. A failed read returns above and
+  // leaves the stored link in place.
+  if (!pull) {
+    await clearExistingPull("latest close has no merged pull request");
+    return null;
+  }
   const already = existingPull
     && existingPull.externalNumber === pull.number
     && String(existingPull.pullState || "").toLowerCase() === "merged"
@@ -3634,12 +3643,26 @@ async function backfillMergedPrs(repo, args) {
       continue;
     }
     const pull = selectMergedClosingPull(issueNode);
+    const existing = activePullLink(task, projectLinks);
     if (!pull) {
+      if (existing) {
+        const action = apply
+          ? "clear stale ExternalWorkItemLink kind=PullRequest"
+          : "would clear stale ExternalWorkItemLink kind=PullRequest";
+        console.log(`  card ${task.id}  issue #${issueLink.externalNumber}  PR none  ${action}`);
+        totals.wouldClear++;
+        if (!apply) continue;
+        await externalApi.clearMergedPull(task.id, args.actor);
+        for (let i = projectLinks.length - 1; i >= 0; i--) {
+          if (projectLinks[i].taskId === task.id && isPullLink(projectLinks[i])) projectLinks.splice(i, 1);
+        }
+        totals.cleared++;
+        continue;
+      }
       totals.skipped++;
       console.log(`  card ${task.id}  issue #${issueLink.externalNumber}  PR none  record nothing`);
       continue;
     }
-    const existing = activePullLink(task, projectLinks);
     const already = existing
       && existing.externalNumber === pull.number
       && String(existing.pullState || "").toLowerCase() === "merged"
@@ -3735,7 +3758,7 @@ ${HELP}`);
   const runners = { sync: syncRepo, "restore-content": restoreContent, onboard: onboardRepo, "push-issue": pushIssues, "backfill-links": backfillLinks, "backfill-merged-prs": backfillMergedPrs };
   const run = runners[args.command];
   if (args.command === "backfill-merged-prs") {
-    args.backfillTotals = { projects: 0, cards: 0, wouldWrite: 0, wrote: 0, alreadyLinked: 0, skipped: 0 };
+    args.backfillTotals = { projects: 0, cards: 0, wouldWrite: 0, wrote: 0, wouldClear: 0, cleared: 0, alreadyLinked: 0, skipped: 0 };
   }
   for (const repo of repos) {
     try {
@@ -3762,7 +3785,7 @@ ${HELP}`);
   }
   if (args.command === "backfill-merged-prs") {
     const totals = args.backfillTotals;
-    console.log(`totals: projects=${totals.projects} cards=${totals.cards} wouldWrite=${totals.wouldWrite} wrote=${totals.wrote} alreadyLinked=${totals.alreadyLinked} skipped=${totals.skipped}`);
+    console.log(`totals: projects=${totals.projects} cards=${totals.cards} wouldWrite=${totals.wouldWrite} wrote=${totals.wrote} wouldClear=${totals.wouldClear} cleared=${totals.cleared} alreadyLinked=${totals.alreadyLinked} skipped=${totals.skipped}`);
     return;
   }
 

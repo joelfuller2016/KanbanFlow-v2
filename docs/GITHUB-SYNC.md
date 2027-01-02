@@ -65,14 +65,18 @@ When a mirrored issue is closed, sync reads GitHub's close event and
 card's identity. A close by commit, or a close with no closer, records nothing. If the closer is
 a pull request that did not merge, sync picks a merged closing reference: latest `mergedAt`,
 then the lowest pull-request number. A merged closer wins over the other references. Reopening
-the issue deletes the merged-pull link. The open-PR description line is not treated as that
-record, and sync does not replace a stored pull URL with `**Open PR:** none` once the merged
-link is known.
+the issue deletes the merged-pull link. A later successful closer read that selects no merged
+pull request also deletes a previously stored link, so a commit close or a close with no closer
+cannot keep showing the old pull. A failed closer read leaves the stored link in place. The
+open-PR description line is not treated as that record, and sync does not replace a stored pull
+URL with `**Open PR:** none` once the merged link is known.
 
 `backfill-merged-prs` repairs Done cards that were mirrored before this link existed. It is a
 dry run unless `--apply` is passed. Each project line prints the card id, issue, pull request,
-and the row it would write, then a totals line. A second `--apply` run writes nothing. Run it
-only against a local board (`KANBANFLOW_API_URL` on loopback). It refuses any other host.
+and the row it would write, then a totals line. If a Done card still has a merged-pull link and
+the latest close selects no merged pull request, the dry run prints that it would clear the
+stale link, and `--apply` deletes it. A second `--apply` run writes nothing. Run it only against
+a local board (`KANBANFLOW_API_URL` on loopback). It refuses any other host.
 
 New tasks and repairs of incomplete legacy descriptions list all linked open PRs in ascending
 PR-number order and identify draft PRs. The task editor opens each listed PR and still accepts

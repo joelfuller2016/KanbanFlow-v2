@@ -110,11 +110,15 @@ public sealed class MergedPrDoneStateTests
             Assert.Contains("Open PR:** none", await DescriptionAsync(dbPath));
 
             await File.WriteAllTextAsync(closerMode, "commit");
-            await ClearPullAsync(dbPath);
             var commitSync = await RunSyncAsync(root, baseUrl, ghDir, "sync", "--repos", "owner/repo", "--no-comments");
             Assert.Equal(0, commitSync.ExitCode);
             await AssertPullLinkAsync(dbPath, expectMerged: false);
             Assert.Null(await ChipAsync(dbPath));
+
+            await File.WriteAllTextAsync(closerMode, "merged");
+            var mergedAgain = await RunSyncAsync(root, baseUrl, ghDir, "sync", "--repos", "owner/repo", "--no-comments");
+            Assert.Equal(0, mergedAgain.ExitCode);
+            await AssertPullLinkAsync(dbPath, expectMerged: true);
 
             await File.WriteAllTextAsync(closerMode, "none");
             var noneSync = await RunSyncAsync(root, baseUrl, ghDir, "sync", "--repos", "owner/repo", "--no-comments");
@@ -406,13 +410,6 @@ public sealed class MergedPrDoneStateTests
     {
         await using var db = Open(dbPath);
         return (await db.Tasks.SingleAsync()).Id;
-    }
-
-    private static async Task ClearPullAsync(string dbPath)
-    {
-        await using var db = Open(dbPath);
-        db.ExternalWorkItemLinks.RemoveRange(db.ExternalWorkItemLinks.Where(l => l.Kind == ExternalLinkKind.PullRequest));
-        await db.SaveChangesAsync();
     }
 
     private static AppDbContext Open(string dbPath) =>
