@@ -48,7 +48,8 @@ public sealed class FleetLiveService(
         {
             Machines = inventory.Machines.Select(m => m with
             {
-                Lanes = MergeLanes(heartbeats?.WorkerLanes(m.Key, now) ?? [], reporters.GetValueOrDefault(m.Key) ?? [], now)
+                Lanes = MergeLanes(heartbeats?.WorkerLanes(m.Key, now) ?? [],
+                    reporters.GetValueOrDefault(m.Key) ?? [], now, workers?.GetValueOrDefault(m.Key)?.Online == true)
             }).ToArray()
         };
         await assignments.RegisterMachinesAsync(
@@ -60,10 +61,13 @@ public sealed class FleetLiveService(
         return Build(inventory, registered, assigned, claims, activeLeases, workers);
     }
 
-    internal static FleetLane[] MergeLanes(IReadOnlyList<FleetLane> workers, IReadOnlyList<FleetLane> reporters, DateTimeOffset now)
+    internal static FleetLane[] MergeLanes(IReadOnlyList<FleetLane> workers, IReadOnlyList<FleetLane> reporters,
+        DateTimeOffset now, bool workerOnline = false)
     {
         var fresh = workers.Where(l => !l.Stale).Select(l => l.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var visible = reporters.Where(l => fresh.Count == 0 || !fresh.Contains(l.Name) &&
+        // PC presence survives a restart, but worker lanes arrive with the next lane-bearing heartbeat.
+        var awaitingLanes = workerOnline && workers.Count == 0;
+        var visible = reporters.Where(l => (fresh.Count == 0 && !awaitingLanes) || !fresh.Contains(l.Name) &&
             (l.State is "working" or "finishing" || l.CardId != null || !string.IsNullOrWhiteSpace(l.Reference)));
         return workers.Concat(visible.Select(l => l with
         {

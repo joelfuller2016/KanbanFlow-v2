@@ -213,19 +213,19 @@ public sealed class FleetMapTests
             pcs = new[] { new { name = "T00FJLE", reachable = true, lanes = reporters } }
         });
         string[] workers = ["gsd-claude-1", "gsd-codex-1"];
-        await store.RecordAsync(new("T00FJLE", null, null, null, null, null, null, 3620, null, null, null, null,
-            Lanes: JsonSerializer.SerializeToElement(workers.Select(laneId => new { laneId, state = "idle" }))), default);
+        FleetHeartbeatRequest heartbeat = new("T00FJLE", null, null, null, null, null, null, 3620, null, null, null, null);
 
-        async Task CheckMaps(FleetHeartbeatStore beats, string[] expected)
+        async Task CheckMaps(FleetHeartbeatStore beats, string[] expected, string status = "online")
         {
+            var now = clock.GetUtcNow();
             var composer = new FleetLiveComposer(beats, azure, clock);
             var live = new FleetLiveService(db, assignments, new FleetLeaseStore(db, clock, assignments), beats, clock);
-            var inventory = TeamMapFeed.ParseInventory(json, Now);
+            var inventory = TeamMapFeed.ParseInventory(json, now);
             Assert.Equal(9, Assert.Single(inventory.Machines).ReporterLanes!.Count);
             async Task<TeamSnapshot> ProjectFeed(int boardId)
             {
                 var board = JsonSerializer.Serialize(new { projectId = boardId, schemaVersion = 1 });
-                var parsed = TeamMapFeed.Parse(51, board, json, Now);
+                var parsed = TeamMapFeed.Parse(51, board, json, now);
                 return TeamMapState.Next(null, await composer.OverlayAsync(parsed, default)).Snapshot;
             }
 
@@ -235,16 +235,27 @@ public sealed class FleetMapTests
                 var snapshot = await live.GetAsync(new FleetInventory(feed.At, !feed.VmReadFailed, feed.Machines));
                 var model = FleetMapModel.Build(snapshot, feed, new(feed.ProjectId, false, [], 0, 0, 0, 0, false),
                     feed.ProjectId == 51 ? [new TaskItem { Id = 3620, Name = "Done card", Status = WorkStatus.Done }] : [],
-                    feed.ProjectId == 0 ? [new FleetMapCard(3620, 51, "Done card", "Done", null, false, Done: true)] : [], Now);
+                    feed.ProjectId == 0 ? [new FleetMapCard(3620, 51, "Done card", "Done", null, false, Done: true)] : [], now);
                 var room = Assert.Single(model.Rooms);
                 Assert.Equal("pc:T00FJLE", room.Machine.MachineId);
+                Assert.Equal(status, room.Machine.WorkerStatus);
                 Assert.Equal(expected, room.Lanes.Select(l => l.Name));
             }
         }
 
+        await store.RecordAsync(heartbeat, default);
+        await CheckMaps(store, []);
+        await store.RecordAsync(heartbeat with
+        {
+            Lanes = JsonSerializer.SerializeToElement(workers.Select(laneId => new { laneId, state = "idle" }))
+        }, default);
         await CheckMaps(store, workers);
         // Only the machine heartbeat survives a restart, until another lane report arrives.
-        await CheckMaps(new FleetHeartbeatStore(db, clock, options), reporters.Select(r => r.name).ToArray());
+        var restarted = new FleetHeartbeatStore(db, clock, options);
+        await CheckMaps(restarted, []);
+        // Once the worker is offline, the still-current inventory supplies all nine lanes again.
+        clock.Advance(options.HeartbeatOfflineAfter);
+        await CheckMaps(restarted, reporters.Select(r => r.name).ToArray(), "offline");
     }
 
     [Fact]
@@ -260,6 +271,10 @@ public sealed class FleetMapTests
         Assert.Equal(7, Assert.Single(room.Lanes, l => l.Busy).Card?.Id);
         Assert.Contains(idle, FleetLiveService.MergeLanes([worker with { Stale = true }], [idle], Now));
         Assert.Contains(idle, FleetLiveService.MergeLanes([], [idle], Now));
+        FleetLane working = new("running", "working", HeartbeatAt: Now);
+        FleetLane finishing = new("ending", "finishing", HeartbeatAt: Now);
+        Assert.Equal([working, finishing, card, reference], FleetLiveService.MergeLanes(
+            [], [idle, working, finishing, card, reference], Now, workerOnline: true));
     }
 
     [Fact]
