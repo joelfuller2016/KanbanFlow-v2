@@ -153,7 +153,10 @@
                                     @foreach (var meter in room.Meters)
                                     {
                                         <small class="@(meter.High ? "attention" : "")">@meter.Label
-                                            <span><b style="@FormattableString.Invariant($"width:{meter.Percent:0.##}%")"></b></span>
+                                            @if (meter.Percent is double percent)
+                                            {
+                                                <span><b style="@FormattableString.Invariant($"width:{percent:0.##}%")"></b></span>
+                                            }
                                         </small>
                                     }
                                 </div>

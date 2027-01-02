@@ -129,8 +129,8 @@ public sealed class FleetHeartbeatStore(
                 row.DiskLow = FleetHandoffPipelineService.IsDiskLow(disk, request.DiskLow);
                 row.ReceivedAt = received.UtcDateTime;
                 var prior = ReadSample(row);
-                if (snapshot != null && (prior == null ||
-                    snapshot.SampledAt != prior.Snapshot.SampledAt && snapshot.SampledAt > prior.EffectiveAt))
+                // The persisted worker timestamp is the high-water mark, even when receipt caps freshness.
+                if (snapshot != null && (prior == null || snapshot.SampledAt > prior.Snapshot.SampledAt))
                 {
                     // Freeze the skew ceiling at first receipt. Replaying a sample cannot renew it.
                     var at = snapshot.SampledAt > received ? received : snapshot.SampledAt;
@@ -143,7 +143,8 @@ public sealed class FleetHeartbeatStore(
                             db.FleetPcSamples.Add(new()
                             {
                                 MachineName = row.MachineName, At = at.UtcDateTime, PollIntervalMs = snapshot.PollIntervalMs,
-                                Cpu = snapshot.CpuPercent, Ram = snapshot.RamPercent
+                                CpuMissing = snapshot.CpuPercent is null, Cpu = snapshot.CpuPercent.GetValueOrDefault(),
+                                Ram = snapshot.RamPercent
                             });
                     }
                 }

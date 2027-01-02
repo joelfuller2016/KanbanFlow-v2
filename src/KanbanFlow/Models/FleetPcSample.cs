@@ -9,7 +9,7 @@ public sealed record PcDisk(string Name, long FreeBytes, long TotalBytes)
 
 public sealed record PcLane(string LaneId, int AgentProcesses);
 
-public sealed record PcSnapshot(DateTimeOffset SampledAt, double CpuPercent, long RamUsedBytes,
+public sealed record PcSnapshot(DateTimeOffset SampledAt, double? CpuPercent, long RamUsedBytes,
     long RamTotalBytes, PcDisk[] Disks, PcLane[] Lanes, int PollIntervalMs = 40000)
 {
     public double RamPercent => 100d * RamUsedBytes / RamTotalBytes;
@@ -27,7 +27,7 @@ public sealed record PcSnapshot(DateTimeOffset SampledAt, double CpuPercent, lon
         {
             var s = json.Deserialize<PcSnapshot>(Wire);
             if (s == null || s.SampledAt == default || s.PollIntervalMs is < 1 or > 600000 ||
-                !double.IsFinite(s.CpuPercent) || s.CpuPercent is < 0 or > 100 ||
+                (s.CpuPercent is double cpu && (!double.IsFinite(cpu) || cpu is < 0 or > 100)) ||
                 s.RamTotalBytes <= 0 || s.RamUsedBytes < 0 || s.RamUsedBytes > s.RamTotalBytes ||
                 s.Disks is not { Length: <= 64 } || s.Lanes is not { Length: <= 32 } ||
                 s.Disks.Any(d => d == null || !Valid(d.Name) || d.TotalBytes <= 0 || d.FreeBytes < 0 || d.FreeBytes > d.TotalBytes) ||
@@ -54,6 +54,7 @@ public sealed class FleetPcSample
     public required string MachineName { get; set; }
     public DateTime At { get; set; }
     public int PollIntervalMs { get; set; }
+    public bool CpuMissing { get; set; }
     public double Cpu { get; set; }
     public double Ram { get; set; }
 }

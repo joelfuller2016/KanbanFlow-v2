@@ -132,7 +132,11 @@ public sealed record FleetMapModel(IReadOnlyList<FleetMapRoom> Rooms,
             if (machine.Sample is { } report)
             {
                 foreach (var slot in report.Snapshot.Lanes)
-                    lanes.TryAdd(slot.LaneId, new(slot.LaneId, slot.AgentProcesses > 0 ? "working" : "idle"));
+                {
+                    if (!lanes.TryGetValue(slot.LaneId, out var existing) ||
+                        (machine.Online && existing.Stale && !leases.ContainsKey(slot.LaneId)))
+                        lanes[slot.LaneId] = new(slot.LaneId, slot.AgentProcesses > 0 ? "working" : "idle");
+                }
             }
 
             // A heartbeat may be the only report from a worker without an inventory lane.

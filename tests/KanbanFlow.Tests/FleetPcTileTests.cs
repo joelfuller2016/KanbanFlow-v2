@@ -52,10 +52,76 @@ public sealed class FleetPcTileTests : IDisposable
     }
 
     [Fact]
+    public async Task AlternatingFutureReplaysCannotRenewPresenceOrReplaceLaterReadings()
+    {
+        var a = Sample with { SampledAt = clock.GetUtcNow().AddHours(1) };
+        var b = a with { SampledAt = a.SampledAt.AddSeconds(10), CpuPercent = 25 };
+        await Send(a);
+        clock.Advance(TimeSpan.FromSeconds(10));
+        var accepted = await Send(b);
+        var stored = Assert.IsType<StoredPcSnapshot>(Store.Presence(accepted, clock.GetUtcNow()).Sample);
+        Assert.Equal(b.SampledAt, stored.Snapshot.SampledAt);
+        Assert.Equal(clock.GetUtcNow(), stored.EffectiveAt);
+        clock.Advance(TimeSpan.FromSeconds(80));
+        foreach (var replay in new[] { a, b, a, b })
+        {
+            var row = await Send(replay);
+            Assert.Equal(accepted.SnapshotJson, row.SnapshotJson);
+            Assert.True(Store.Presence(row, clock.GetUtcNow()).NotReporting);
+            clock.Advance(TimeSpan.FromSeconds(10));
+        }
+        Assert.Equal(2, (await Store.HistoryAsync(clock.GetUtcNow(), default)).Length);
+    }
+
+    private async Task<FleetMapRoom> DeskRoom(FleetHeartbeatStore store)
+    {
+        var assignments = new FleetAssignmentStore(db);
+        var live = new FleetLiveService(db, assignments, new(db, clock, assignments), store, clock);
+        var now = clock.GetUtcNow();
+        var snapshot = await live.GetAsync(new FleetInventory(now, true, []));
+        var map = FleetMapModel.Build(snapshot, TeamSnapshot.Empty(0), new(0, false, [], 0, 0, 0, 0, false),
+            [], [], now, history: await store.HistoryAsync(now, default));
+        return Assert.Single(map.Rooms);
+    }
+
+    [Fact]
+    public async Task FreshSnapshotCountsReplaceOnlyStaleDetailedLane()
+    {
+        var store = Store;
+        await store.RecordAsync(new("Desk", null, null, null, null, null, null, null, null, null, null, null,
+            Lanes: JsonSerializer.SerializeToElement(new[] { new { laneId = "A", state = "idle" } }),
+            Snapshot: JsonSerializer.SerializeToElement(Sample)), default);
+        Assert.False((await DeskRoom(store)).Lanes.Single(l => l.Name == "A").Busy);
+        clock.Advance(TimeSpan.FromSeconds(121));
+        await Send(Sample);
+        Assert.True(Assert.Single(store.WorkerLanes("pc:Desk", clock.GetUtcNow())).Stale);
+        var lane = (await DeskRoom(store)).Lanes.Single(l => l.Name == "A");
+        Assert.True(lane.Busy);
+        Assert.Equal("Working", lane.State);
+    }
+
+    [Fact]
+    public async Task NullCpuKeepsTileUpAndDoesNotCountAsZero()
+    {
+        await Send(Sample with { CpuPercent = null });
+        var room = await DeskRoom(Store);
+        Assert.Equal("Up", room.Condition);
+        Assert.Null(Assert.IsType<StoredPcSnapshot>(room.Machine.Sample).Snapshot.CpuPercent);
+        Assert.Equal("CPU not measured yet", room.Meters[0].Label);
+        Assert.Null(room.Meters[0].Percent);
+        Assert.False(room.Meters[0].High);
+        Assert.Empty(PcMeter.Path(room.History, clock.GetUtcNow().UtcDateTime, true));
+        Assert.NotEmpty(PcMeter.Path(room.History, clock.GetUtcNow().UtcDateTime, false));
+        clock.Advance(TimeSpan.FromSeconds(40));
+        await Send(Sample);
+        Assert.Equal(80d, (await DeskRoom(Store)).Meters[0].Percent);
+    }
+
+    [Fact]
     public async Task InvalidSamplesLeaveLegacyHeartbeatUsableAndDoNotReplaceValidSample()
     {
         foreach (object bad in new object[] { "oops", new { sampledAt = clock.GetUtcNow() },
-            Sample with { PollIntervalMs = 0 }, Sample with { CpuPercent = 101 },
+            Sample with { PollIntervalMs = 0 }, Sample with { CpuPercent = -1 }, Sample with { CpuPercent = 101 },
             Sample with { RamUsedBytes = 101 }, Sample with { Disks = [new("D", -1, 100)] },
             Sample with { Lanes = [new("lane", -1)] } })
         {

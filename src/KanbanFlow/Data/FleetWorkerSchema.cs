@@ -51,6 +51,7 @@ public static class FleetWorkerSchema
                     MachineId TEXT COLLATE NOCASE PRIMARY KEY NOT NULL, Retired INTEGER NOT NULL
                 );
                 """);
+            AddColumn(connection, "FleetPcSamples", "CpuMissing", "INTEGER NOT NULL DEFAULT 0");
             AddColumn(connection, "FleetPcHeartbeats", "DiskLow", "INTEGER NOT NULL DEFAULT 0");
             AddColumn(connection, "Tasks", "LeaseExpiresAt", "TEXT NULL");
             AddColumn(connection, "Tasks", "StallRetryCount", "INTEGER NOT NULL DEFAULT 0");
