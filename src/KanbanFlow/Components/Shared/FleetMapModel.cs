@@ -4,7 +4,7 @@ using KanbanFlow.Services;
 namespace KanbanFlow.Components.Shared;
 
 public sealed record FleetMapCard(int Id, int ProjectId, string Name, string? Stage,
-    DateTime? Started, bool Blocked);
+    DateTime? Started, bool Blocked, bool Done = false);
 
 public sealed record FleetMapLane(string Name, string? Provider, FleetMapCard? Card,
     string? Reference, bool Busy, string? Problem, string? Elapsed)
@@ -19,7 +19,7 @@ public sealed record FleetMapLane(string Name, string? Provider, FleetMapCard? C
 }
 
 public sealed record FleetMapRoom(FleetLiveMachine Machine, IReadOnlyList<FleetMapLane> Lanes,
-    string Heartbeat, string? Warning)
+    string? Heartbeat, string? Warning)
 {
     public int Busy => Lanes.Count(l => l.Busy);
     public bool Online => IsOnline(Machine);
@@ -28,8 +28,12 @@ public sealed record FleetMapRoom(FleetLiveMachine Machine, IReadOnlyList<FleetM
         ? machine.Status == "online"
         : machine.WorkerStatus == "online" && machine.WorkerHeartbeatAt != null;
 
-    internal static DateTimeOffset? LastSeen(FleetLiveMachine machine) =>
-        machine.Kind == "vm" ? machine.HeartbeatAt : machine.WorkerHeartbeatAt;
+    internal static DateTimeOffset? LastSeen(FleetLiveMachine machine)
+    {
+        if (machine.Kind != "vm") return machine.WorkerHeartbeatAt;
+        // Inventory is sampled even while a VM is stopped.
+        return IsOnline(machine) ? machine.HeartbeatAt : null;
+    }
 
     public bool Inactive => !Online && Busy == 0 && Machine.ActiveClaims.Count == 0
         && !Machine.Assignments.Any(a => a.Enabled && a.MaxLanes > 0) && !Lanes.Any(l => l.StuckCard != null);
@@ -70,7 +74,8 @@ public sealed record FleetMapModel(IReadOnlyList<FleetMapRoom> Rooms,
             feed.Tickets.TryGetValue(id, out var ticket);
             return new(id, queue.ProjectId, task.Name,
                 item?.Stage ?? ticket?.Stage ?? (task.Status == WorkStatus.Review ? "review" : "build"),
-                item?.DispatchedAt ?? task.ClaimedAt ?? ticket?.TurnAt?.UtcDateTime, task.WorkerBlocked);
+                item?.DispatchedAt ?? task.ClaimedAt ?? ticket?.TurnAt?.UtcDateTime, task.WorkerBlocked,
+                task.Status == WorkStatus.Done);
         }
 
         var rooms = live.Machines.Select(machine =>
@@ -91,7 +96,7 @@ public sealed record FleetMapModel(IReadOnlyList<FleetMapRoom> Rooms,
             string? heartbeatLane = null;
             if (!lanes.Values.Any(l => l.Source == "worker" && !l.Stale)
                 && source?.CurrentCardId is int id && !machine.ActiveLeases.Any(l => l.TaskId == id)
-                && byId.GetValueOrDefault(id)?.Status != WorkStatus.Done)
+                && !ResolveCard(id, null).Done)
             {
                 var available = lanes.Values.Where(l => !leases.ContainsKey(l.Name)).ToArray();
                 var running = available.Where(l => l.State is "working" or "finishing").ToArray();
@@ -136,8 +141,9 @@ public sealed record FleetMapModel(IReadOnlyList<FleetMapRoom> Rooms,
                     start.HasValue ? Age(now.UtcDateTime - start.Value) : null) { Status = status, Worker = worker, StuckCard = stuckCard };
             }).OrderByDescending(l => l.Worker is { Stale: false })
                 .ThenByDescending(l => l.Busy).ThenByDescending(l => l.Problem != null).ToArray();
-            return new FleetMapRoom(machine, tiles,
-                FleetMapRoom.LastSeen(machine) is { } at ? $"Last seen {Age(now - at)} ago" : "Never seen", warning);
+            var heartbeat = FleetMapRoom.LastSeen(machine) is { } at ? $"Last seen {Age(now - at)} ago"
+                : machine.Kind == "vm" ? null : "Never seen";
+            return new FleetMapRoom(machine, tiles, heartbeat, warning);
         }).OrderByDescending(r => r.Online).ThenBy(r => r.Inactive)
             .ThenByDescending(r => r.Lanes.Any(l => l.Card?.ProjectId == queue.ProjectId))
             .ThenByDescending(r => r.Machine.Assignments.Any(a => a.ProjectId == queue.ProjectId && a.Enabled))

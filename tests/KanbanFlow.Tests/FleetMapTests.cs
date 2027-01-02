@@ -1,3 +1,4 @@
+using System.Text.Json;
 using KanbanFlow.Components.Shared;
 using KanbanFlow.Models;
 using KanbanFlow.Services;
@@ -5,6 +6,8 @@ using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 
 namespace KanbanFlow.Tests;
 
@@ -47,15 +50,26 @@ public sealed class FleetMapTests
     }
 
     [Fact]
-    public void StoppedVmIsOfflineEvenWithRecentInventory()
+    public async Task StoppedVmIsOfflineEvenWithRecentInventory()
     {
         var vm = Pc with { MachineId = "vm:Desk", Kind = "vm", Status = "offline", WorkerStatus = null,
-            WorkerHeartbeatAt = null, ActiveLeases = [] };
+            WorkerHeartbeatAt = null, HeartbeatAt = Now.AddSeconds(-41), ActiveLeases = [] };
         var model = Build(vm);
         var room = Assert.Single(model.Rooms);
         Assert.False(room.Online);
         Assert.Equal(0, model.Idle);
-        Assert.Equal("offline", new FleetLaneDrawerModel(vm, room.Lanes[0], null, Now.UtcDateTime).State);
+        var drawer = new FleetLaneDrawerModel(vm, room.Lanes[0], null, Now.UtcDateTime);
+        Assert.Equal("offline", drawer.State);
+        Assert.Equal("unknown", drawer.Heartbeat);
+        Assert.Null(room.Heartbeat);
+
+        await using var services = new ServiceCollection().AddLogging().BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        var html = await renderer.Dispatcher.InvokeAsync(async () =>
+            (await renderer.RenderComponentAsync<FleetMap>(ParameterView.FromDictionary(
+                new Dictionary<string, object?> { ["Model"] = model }))).ToHtmlString());
+        Assert.Contains("0/2 lanes busy</small>", html);
+        Assert.DoesNotContain("Last seen", html);
     }
 
     [Fact]
@@ -184,6 +198,67 @@ public sealed class FleetMapTests
     }
 
     [Fact]
+    public async Task BothMapsUseWorkerLanesAndAgreeAfterRestartWithACompletedHeartbeatCard()
+    {
+        using var db = new SqliteTestFactory();
+        var clock = new FakeTimeProvider(Now);
+        var options = new FleetWorkerOptions();
+        var azure = new AzureVmDiscovery(options, NullLogger<AzureVmDiscovery>.Instance);
+        var assignments = new FleetAssignmentStore(db);
+        var store = new FleetHeartbeatStore(db, clock, options);
+        var reporters = Enumerable.Range(1, 9).Select(i => new { name = $"TQ-claude{i}", state = "idle" }).ToArray();
+        var json = JsonSerializer.Serialize(new
+        {
+            generated = Now.AddMinutes(-4),
+            pcs = new[] { new { name = "T00FJLE", reachable = true, lanes = reporters } }
+        });
+        string[] workers = ["gsd-claude-1", "gsd-codex-1"];
+        FleetHeartbeatRequest heartbeat = new("T00FJLE", null, null, null, null, null, null, 3620, null, null, null, null);
+
+        async Task CheckMaps(FleetHeartbeatStore beats, string[] expected, string status = "online")
+        {
+            var now = clock.GetUtcNow();
+            var composer = new FleetLiveComposer(beats, azure, clock);
+            var live = new FleetLiveService(db, assignments, new FleetLeaseStore(db, clock, assignments), beats, clock);
+            var inventory = TeamMapFeed.ParseInventory(json, now);
+            Assert.Equal(9, Assert.Single(inventory.Machines).ReporterLanes!.Count);
+            async Task<TeamSnapshot> ProjectFeed(int boardId)
+            {
+                var board = JsonSerializer.Serialize(new { projectId = boardId, schemaVersion = 1 });
+                var parsed = TeamMapFeed.Parse(51, board, json, now);
+                return TeamMapState.Next(null, await composer.OverlayAsync(parsed, default)).Snapshot;
+            }
+
+            foreach (var input in new[] { await ProjectFeed(51), TeamSnapshot.Empty(0), await ProjectFeed(52) })
+            {
+                var feed = await composer.ForMapAsync(input, _ => Task.FromResult(inventory), default);
+                var snapshot = await live.GetAsync(new FleetInventory(feed.At, !feed.VmReadFailed, feed.Machines));
+                var model = FleetMapModel.Build(snapshot, feed, new(feed.ProjectId, false, [], 0, 0, 0, 0, false),
+                    feed.ProjectId == 51 ? [new TaskItem { Id = 3620, Name = "Done card", Status = WorkStatus.Done }] : [],
+                    feed.ProjectId == 0 ? [new FleetMapCard(3620, 51, "Done card", "Done", null, false, Done: true)] : [], now);
+                var room = Assert.Single(model.Rooms);
+                Assert.Equal("pc:T00FJLE", room.Machine.MachineId);
+                Assert.Equal(status, room.Machine.WorkerStatus);
+                Assert.Equal(expected, room.Lanes.Select(l => l.Name));
+            }
+        }
+
+        await store.RecordAsync(heartbeat, default);
+        await CheckMaps(store, []);
+        await store.RecordAsync(heartbeat with
+        {
+            Lanes = JsonSerializer.SerializeToElement(workers.Select(laneId => new { laneId, state = "idle" }))
+        }, default);
+        await CheckMaps(store, workers);
+        // Only the machine heartbeat survives a restart, until another lane report arrives.
+        var restarted = new FleetHeartbeatStore(db, clock, options);
+        await CheckMaps(restarted, []);
+        // Once the worker is offline, the still-current inventory supplies all nine lanes again.
+        clock.Advance(options.HeartbeatOfflineAfter);
+        await CheckMaps(restarted, reporters.Select(r => r.name).ToArray(), "offline");
+    }
+
+    [Fact]
     public void OnlyFreshWorkersSuppressIdleReporterLanes()
     {
         FleetLane worker = new("CX", "idle", Source: "worker");
@@ -196,6 +271,10 @@ public sealed class FleetMapTests
         Assert.Equal(7, Assert.Single(room.Lanes, l => l.Busy).Card?.Id);
         Assert.Contains(idle, FleetLiveService.MergeLanes([worker with { Stale = true }], [idle], Now));
         Assert.Contains(idle, FleetLiveService.MergeLanes([], [idle], Now));
+        FleetLane working = new("running", "working", HeartbeatAt: Now);
+        FleetLane finishing = new("ending", "finishing", HeartbeatAt: Now);
+        Assert.Equal([working, finishing, card, reference], FleetLiveService.MergeLanes(
+            [], [idle, working, finishing, card, reference], Now, workerOnline: true));
     }
 
     [Fact]

@@ -75,7 +75,7 @@
                             <span class="device" aria-hidden="true">@(pc.Kind == "vm" ? "VM" : "PC")</span>
                             <div>
                                 <h2>@pc.Name</h2>
-                                <small>@room.Busy/@room.Lanes.Count lanes busy · @room.Heartbeat</small>
+                                <small>@room.Busy/@room.Lanes.Count lanes busy@(room.Heartbeat is { } heartbeat ? $" · {heartbeat}" : null)</small>
                             </div>
                             <span class="chip @(room.Online ? "online" : "text-bg-warning")">@(room.Online ? "Online" : "Offline")</span>
                         </div>

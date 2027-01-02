@@ -65,6 +65,7 @@ public sealed record TeamSnapshot(
     public bool PartialBoard { get; init; }
     public DateTimeOffset? ManualCheckAt { get; init; }
     public bool VmReadFailed { get; init; }
+    internal bool InventoryDiscarded { get; init; }
     public string? VmWarning { get; init; }
     public IReadOnlyList<string> Attention { get; init; } = [];
     // Retain only event identifiers for the brief time they could still pulse.
@@ -118,9 +119,8 @@ public static class TeamMapFeed
 
     public static async Task<FleetInventory> ReadInventoryAsync(CancellationToken ct)
     {
-        var now = DateTimeOffset.UtcNow;
         var json = await ReadJsonAsync("fleet.json", InventoryLimit, ct).ConfigureAwait(false);
-        return ParseInventory(json, now);
+        return ParseInventory(json, DateTimeOffset.UtcNow);
     }
 
     public static FleetInventory ParseInventory(string? json, DateTimeOffset now)
@@ -328,7 +328,7 @@ public static class TeamMapFeed
     {
         var now = empty.At;
         if (Number(doc, "schemaVersion") != 1 || Number(doc, "projectId") != empty.ProjectId)
-            return TeamSnapshot.Empty(empty.ProjectId) with { At = now };
+            return TeamSnapshot.Empty(empty.ProjectId) with { At = now, InventoryDiscarded = true };
         if (!Yes(doc, "boardOk") || !Fresh(Time(doc, "now"), now, 30) || !Fresh(Time(doc, "boardAt"), now, 30) ||
             !ValidArray(doc, "cards", MaxCards)) return empty;
 
