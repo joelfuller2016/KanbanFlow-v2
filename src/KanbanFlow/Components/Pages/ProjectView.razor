@@ -16,6 +16,7 @@
 @inject NeedsYouService Inbox
 @inject FleetStuckCache StuckCache
 @inject FleetHandoffPipelineService FleetPipeline
+@inject FleetCardEventStore FleetEvents
 @implements IAsyncDisposable
 
 <PageTitle>@(project?.Name ?? "Project") - KanbanFlow</PageTitle>
@@ -885,6 +886,12 @@ else
                          DisplayName="GetStatusDisplayName"
                          Guidance="Drag cards between columns, drag column headers to reorder, or drag column edges to resize. Click a card for details.">
                 <HeaderExtra>
+                    @if (project is not null)
+                    {
+                        <span class="badge rounded-pill text-bg-light border text-dark"
+                              data-testid="board-finish-rule"
+                              title="How cards on this project finish">@ProjectFinishPresentation.FinishRuleLabel(project.FleetMergedIsEnough)</span>
+                    }
                     <label class="small d-flex align-items-center gap-1">
                         <input type="checkbox" class="form-check-input mt-0" data-testid="board-preview"
                                disabled="@(bulkBusy || briefPromptTaskId.HasValue)"
@@ -1008,6 +1015,7 @@ else
                                 IsSelected="selectedCardIds.Contains(task.Id)"
                                 QueueBadge="@QueueBadgeFor(task.Id)"
                                 FleetStatus="@FleetStatusFor(task.Id)"
+                                MergedPullLabel="@MergedPullLabelFor(task.Id)"
                                 QueueBadgeTitle="@QueueBadgeTitleFor(task.Id)"
                                 OnSelectToggle="ToggleCardSelection"
                                 OnOpenFleetStatus="OpenFleetForCard"
@@ -1258,6 +1266,7 @@ else
     InitialReadme="@editModalReadme"
     InitialOrganizationId="@editModalOrganizationId"
     InitialReadinessPolicy="editModalReadinessPolicy"
+    InitialMergedIsEnough="editModalMergedIsEnough"
     InitialRepositoryName="@editModalRepositoryName"
     InitialRepositoryUrl="@editModalRepositoryUrl"
     InitialSystemMapStudioUrl="@editModalSystemMapStudioUrl"
@@ -1362,6 +1371,7 @@ else
     private int? lastSelectedCardId;
     private Dictionary<int, FleetWorkQueueItemView> fleetQueueByTask = [];
     private Dictionary<int, FleetCardStatusView> fleetCardStatusByTask = [];
+    private Dictionary<int, string> mergedPullByTask = [];
     private HashSet<int> fleetLiveLeaseTaskIds = [];
     private string queueTargetEngine = "";
     private string queueTargetMachine = "";
@@ -1726,6 +1736,7 @@ else
     private string? editModalReadme;
     private int? editModalOrganizationId;
     private ReadinessPolicy editModalReadinessPolicy;
+    private bool editModalMergedIsEnough;
     private string? editModalRepositoryName;
     private string? editModalRepositoryUrl;
     private string? editModalSystemMapStudioUrl;
@@ -2878,6 +2889,7 @@ else
         editModalReadme = project.Readme;
         editModalOrganizationId = project.OrganizationId;
         editModalReadinessPolicy = project.ReadinessPolicy;
+        editModalMergedIsEnough = project.FleetMergedIsEnough;
         editModalProjectCardTypes = project.CardTypes;
         editModalRepositoryName = project.RepositoryName;
         editModalRepositoryUrl = project.RepositoryUrl;
@@ -3353,6 +3365,7 @@ else
             fleetQueueByTask = [];
             fleetCardStatusByTask = [];
             fleetLiveLeaseTaskIds = [];
+            mergedPullByTask = [];
             return;
         }
         var projectId = project.Id;
@@ -3380,10 +3393,20 @@ else
                 .ToDictionary(p => p.Key, p => p.Value);
         }
         catch { fleetCardStatusByTask = []; }
+        try
+        {
+            var doneIds = allTasks.Where(t => t.Status == WorkStatus.Done).Select(t => t.Id).ToArray();
+            mergedPullByTask = (await FleetEvents.MergedPullLabelsAsync(doneIds, _cts.Token))
+                .ToDictionary(p => p.Key, p => p.Value);
+        }
+        catch { mergedPullByTask = []; }
     }
 
     private FleetCardStatusView? FleetStatusFor(int taskId) =>
         fleetCardStatusByTask.TryGetValue(taskId, out var status) ? status : null;
+
+    private string? MergedPullLabelFor(int taskId) =>
+        mergedPullByTask.TryGetValue(taskId, out var label) ? label : null;
 
     private void OpenFleetForCard(TaskItem task) =>
         Nav.NavigateTo($"/project/{Id}?view=fleet&card={task.Id}");

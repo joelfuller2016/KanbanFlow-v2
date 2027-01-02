@@ -31,7 +31,7 @@ internal sealed record FleetPullLink(string Owner, string Repo, int Number)
     // A completed packet identifies the PR being handed downstream. Earlier cards can
     // already have a runner PR milestone or a PR attachment before their first packet.
     internal static IQueryable<CardLink> Links(AppDbContext db, int? taskId = null, int? projectId = null, int[]? taskIds = null) =>
-        db.FleetCardPipelines.Where(p => taskId.HasValue ? p.TaskId == taskId : p.Stage != FleetPipelineStages.Done)
+        db.FleetCardPipelines.Where(p => taskId.HasValue || taskIds != null || p.Stage != FleetPipelineStages.Done)
             .Where(p => taskIds == null || taskIds.Contains(p.TaskId))
             .Where(p => projectId == null || p.ProjectId == projectId)
             .Select(p => new CardLink(p.TaskId,

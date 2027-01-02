@@ -200,6 +200,18 @@
                                           Description="@Task.Description"
                                           CssClass="badge rounded-pill text-bg-light border text-decoration-none d-inline-flex"
                                           TestId="task-detail-github-link" />
+                        @if (Project is not null)
+                        {
+                            <span class="badge text-bg-light border text-dark"
+                                  title="How cards on this project finish"
+                                  data-testid="task-detail-finish-rule-pill">@ProjectFinishPresentation.FinishRuleLabel(Project.FleetMergedIsEnough)</span>
+                        }
+                        @if (!string.IsNullOrWhiteSpace(mergedPullLabel))
+                        {
+                            <span class="badge text-bg-light border text-dark"
+                                  title="@mergedPullLabel"
+                                  data-testid="task-detail-pr-merged-pill">@mergedPullLabel</span>
+                        }
                     </div>
                     <div class="task-detail-summary-actions">
                         <button type="button"
@@ -1647,6 +1659,7 @@
     private int activityRefreshToken;
     private Task<FleetCardBoardView>? fleetRead;
     private FleetCardBoardView? fleetBoard;
+    private string? mergedPullLabel;
     private DateTime? lastSeenTaskUpdatedAt;
 
     private async Task RefreshFleetBoard()
@@ -1663,6 +1676,25 @@
         {
             // The timeline displays the read error. Keep the GSD fallback available.
             if (fleetRead == read) fleetBoard = null;
+        }
+    }
+
+    private async Task RefreshMergedPullLabelAsync()
+    {
+        if (Task is not { } card)
+        {
+            mergedPullLabel = null;
+            return;
+        }
+        var taskId = card.Id;
+        try
+        {
+            var label = await FleetEvents.MergedPullLabelAsync(taskId, card.Status);
+            if (Task?.Id == taskId) mergedPullLabel = label;
+        }
+        catch
+        {
+            if (Task?.Id == taskId) mergedPullLabel = null;
         }
     }
 
@@ -1701,9 +1733,11 @@
         {
             fleetRead = null;
             fleetBoard = null;
+            mergedPullLabel = null;
         }
         // Phase and lease changes can arrive without replacing or editing the task.
         var refreshFleet = IsOpen ? RefreshFleetBoard() : null;
+        var refreshMerged = IsOpen ? RefreshMergedPullLabelAsync() : null;
 
         if (freshOpen || taskChanged || !IsOpen)
         {
@@ -1873,6 +1907,7 @@
             await EnsureStudioCatalogLoadedAsync();
         }
         if (refreshFleet != null) await refreshFleet;
+        if (refreshMerged != null) await refreshMerged;
 
         // Both reads handle their own errors. A subsequent parameter render can
         // finish first, so only the original, still-current load may signal.

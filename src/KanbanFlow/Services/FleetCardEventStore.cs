@@ -108,6 +108,13 @@ public sealed class FleetCardEventStore(
             db.FleetCardChecklistItems.Remove(row);
     }
 
+    public Task<IReadOnlyDictionary<int, string>> MergedPullLabelsAsync(
+        IReadOnlyCollection<int> doneTaskIds, CancellationToken ct = default) =>
+        FleetCardPull.MergedLabelsAsync(factory, github, doneTaskIds, ct);
+
+    public Task<string?> MergedPullLabelAsync(int taskId, WorkStatus status, CancellationToken ct = default) =>
+        FleetCardPull.MergedLabelAsync(factory, github, taskId, status, ct);
+
     public async Task<FleetCardBoardView> GetBoardAsync(int taskId, CancellationToken ct = default)
     {
         await using var db = await factory.CreateDbContextAsync(ct);

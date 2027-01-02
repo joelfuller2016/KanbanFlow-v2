@@ -72,6 +72,39 @@ internal sealed record FleetDecision(string Stage, FleetActor Actor, string? Pri
         };
     }
 
+    // Same packet, handoff, mirrored-description and pipeline order the card panel uses.
+    internal static string? LinkedPullUrl(string? linked, string? latestHandoffPrUrl, string? description, string? pipelineUrl) =>
+        linked ?? latestHandoffPrUrl
+        ?? MirroredDescription.PullRequestUrls(description).FirstOrDefault()
+        ?? pipelineUrl;
+
+    // Same stored state, fresh cache and observation order the card panel uses.
+    internal static string? LinkedPullState(string? url, string? pipelineUrl, string? pipelineState,
+        GitHubReadCache? cache, IEnumerable<(string Kind, string? Detail)> observationsNewestFirst)
+    {
+        var state = pipelineUrl == null || FleetPullLink.Same(url, pipelineUrl)
+            ? pipelineState?.ToLowerInvariant() : null;
+        if (FleetPullLink.TryParse(url, out var link) && cache != null &&
+            cache.TryGetFreshPull(link.Owner, link.Repo, link.Number, out var hit) && hit != null)
+        {
+            // A cached open response may predate the sync that recorded closure.
+            if (state != "merged" && (state != "closed" || hit.State == "merged"))
+                state = hit.State;
+        }
+        if (state == null && link != null)
+        {
+            var kind = observationsNewestFirst.FirstOrDefault(e => FleetPullLink.Same(url, e.Detail)).Kind;
+            state = kind switch
+            {
+                FleetCardEventKinds.Merged => "merged",
+                FleetCardEventKinds.PrClosed => "closed",
+                FleetCardEventKinds.Status => "open",
+                _ => cache?.LastKnownPullState(link) ?? (kind == FleetCardEventKinds.PrOpened ? "open" : null)
+            };
+        }
+        return state;
+    }
+
     private static bool RequestsHumanQa(string? text) =>
         text?.Contains("human must QA", StringComparison.OrdinalIgnoreCase) == true
         || text?.Contains("gave up", StringComparison.OrdinalIgnoreCase) == true;
@@ -124,8 +157,8 @@ internal sealed record FleetDecision(string Stage, FleetActor Actor, string? Pri
             }).AsSplitQuery().ToListAsync(ct);
         var decisions = rows.ToDictionary(r => r.TaskId, r =>
         {
-            var url = links.GetValueOrDefault(r.TaskId) ?? r.Handoffs.FirstOrDefault()?.PrUrl
-                ?? MirroredDescription.PullRequestUrls(r.Mirror).FirstOrDefault() ?? r.GitHubPrUrl;
+            var url = LinkedPullUrl(links.GetValueOrDefault(r.TaskId), r.Handoffs.FirstOrDefault()?.PrUrl,
+                r.Mirror, r.GitHubPrUrl);
             // A later packet can replace the reviewed pull without clearing the verdict.
             var reviewedUrl = r.Handoffs.Where(h => h.CreatedAt <= (r.ReviewAt ?? r.UpdatedAt))
                 .OrderByDescending(h => r.ReviewAt == null && h.Id == r.LastHandoffId)
@@ -133,26 +166,8 @@ internal sealed record FleetDecision(string Stage, FleetActor Actor, string? Pri
             var reviewed = r.ReviewRecorded && r.ReviewVerdict == FleetReviewVerdicts.Approved
                 && !string.IsNullOrWhiteSpace(r.Reviewer) && !FleetHandoffPipelineService.IsBotActor(r.Reviewer)
                 && FleetPullLink.Same(url, reviewedUrl);
-            var state = r.GitHubPrUrl == null || FleetPullLink.Same(url, r.GitHubPrUrl)
-                ? r.GitHubPrState?.ToLowerInvariant() : null;
-            if (FleetPullLink.TryParse(url, out var link) && cache != null &&
-                cache.TryGetFreshPull(link.Owner, link.Repo, link.Number, out var hit) && hit != null)
-            {
-                // A cached open response may predate the sync that recorded closure.
-                if (state != "merged" && (state != "closed" || hit.State == "merged"))
-                    state = hit.State;
-            }
-            if (state == null && link != null)
-            {
-                var kind = r.Observations.FirstOrDefault(e => FleetPullLink.Same(url, e.Detail))?.Kind;
-                state = kind switch
-                {
-                    FleetCardEventKinds.Merged => "merged",
-                    FleetCardEventKinds.PrClosed => "closed",
-                    FleetCardEventKinds.Status => "open",
-                    _ => cache?.LastKnownPullState(link) ?? (kind == FleetCardEventKinds.PrOpened ? "open" : null)
-                };
-            }
+            var state = LinkedPullState(url, r.GitHubPrUrl, r.GitHubPrState, cache,
+                r.Observations.Select(e => (e.Kind, Detail: (string?)e.Detail)));
             var humanQa = r.WorkerBlocked && r.QaPassed == false || RequestsHumanQa(r.QaDecision ?? r.QaFindings);
             var formal = (r.Stage == "deploy" || r.Stage == "qa" && r.ReviewRecorded)
                 && !FleetHandoffPipelineGates.HasReviewApproval(r.ReviewRecorded, r.ReviewVerdict);

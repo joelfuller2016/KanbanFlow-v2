@@ -21,7 +21,7 @@ Follow a KanbanFlow-v2 card through review, QA and deploy approval, and see who 
 
 ## Steps
 1. Find a KanbanFlow-v2 card with a PR, through **Needs you** or search.
-   - **What you should see:** The card with its stage and PR link and PR state.
+   - **What you should see:** The card with its stage and PR link and PR state. The board and card show **Needs deploy approval**.
    - ![Follow a web app card to deploy step 1](../user-tests/runs/assets/2027-01-02-3d37418/ut-004-step5-deploy.webp)
 2. Read the review and QA results, or open the card's **⋯** menu and click **View evidence**.
    - **What you should see:** Review verdict and QA result on TEST with dates.
@@ -30,7 +30,7 @@ Follow a KanbanFlow-v2 card through review, QA and deploy approval, and see who 
    - **What you should see:** **Approve deploy to PROD** only if the PR is open or merged; otherwise the reason, for example "PR #738 was closed without merging".
    - ![Follow a web app card to deploy step 3](../user-tests/runs/assets/2027-01-02-3d37418/ut-006-step2-card.webp)
 4. After approval (sandbox or a real approved card), look for the deploy result.
-   - **What you should see:** A deploy receipt from the Hub; the card becomes Done.
+   - **What you should see:** A deploy receipt from the Hub; the card becomes Done. A Done card whose linked PR merged shows **PR #N merged**.
    - _Screenshot: to verify in next live run._
 
 ## How to check it worked

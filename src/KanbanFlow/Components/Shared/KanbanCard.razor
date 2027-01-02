@@ -89,11 +89,22 @@
                               TestId="@($"board-card-{Task.Id}-github-link")" />
         </div>
 
-        @if (IsDone && Task.CompletedAt is DateTime completed)
+        @if (IsDone && (Task.CompletedAt is DateTime || !string.IsNullOrWhiteSpace(MergedPullLabel)))
         {
-            var local = ActivityTimelineBuilder.AsUtc(completed).ToLocalTime();
-            <time class="d-block small text-muted" datetime="@local.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)"
-                  title="@ActivityTimelineBuilder.FormatTooltip(completed)">Done @local.ToString("MMM d", System.Globalization.CultureInfo.InvariantCulture)</time>
+            <div class="d-flex flex-wrap align-items-center gap-1">
+                @if (Task.CompletedAt is DateTime completed)
+                {
+                    var local = ActivityTimelineBuilder.AsUtc(completed).ToLocalTime();
+                    <time class="small text-muted" datetime="@local.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)"
+                          title="@ActivityTimelineBuilder.FormatTooltip(completed)">Done @local.ToString("MMM d", System.Globalization.CultureInfo.InvariantCulture)</time>
+                }
+                @if (!string.IsNullOrWhiteSpace(MergedPullLabel))
+                {
+                    <span class="badge rounded-pill board-card-type-pill"
+                          title="@MergedPullLabel"
+                          data-testid="board-card-@Task.Id-pr-merged">@MergedPullLabel</span>
+                }
+            </div>
         }
 
         @if (!string.IsNullOrWhiteSpace(Task.SystemMapNodeId))
@@ -244,6 +255,7 @@
     [Parameter] public bool IsSelected { get; set; }
     [Parameter] public string? QueueBadge { get; set; }
     [Parameter] public FleetCardStatusView? FleetStatus { get; set; }
+    [Parameter] public string? MergedPullLabel { get; set; }
     [Parameter] public string? QueueBadgeTitle { get; set; }
     [Parameter] public EventCallback<(TaskItem Task, bool ShiftKey)> OnSelectToggle { get; set; }
     [Parameter] public EventCallback OnWorkerChanged { get; set; }
