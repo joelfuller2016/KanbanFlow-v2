@@ -45,6 +45,20 @@ public sealed class FleetLiveComposer(
         return await OverlayAsync(feed, ct).ConfigureAwait(false);
     }
 
+    internal async Task<TeamSnapshot> ForMapAsync(TeamSnapshot feed,
+        Func<CancellationToken, Task<FleetInventory>> readInventory, CancellationToken ct)
+    {
+        if (feed.ProjectId != 0 && !feed.InventoryDiscarded) return feed;
+
+        // A rejected board scope discards diagnostics. Use the same independent
+        // inventory as /fleet without trusting anything from the rejected board.
+        var inventory = await readInventory(ct);
+        return await OverlayAsync(TeamSnapshot.Empty(feed.ProjectId) with
+        {
+            At = inventory.At, Machines = inventory.Machines, VmReadFailed = !inventory.Ok
+        }, ct);
+    }
+
     public async Task<TeamSnapshot> OverlayAsync(TeamSnapshot feed, CancellationToken ct)
     {
         var now = clock.GetUtcNow();

@@ -173,15 +173,8 @@ else
         var ct = lifetime.Token;
         try
         {
-            if (Project == null)
-            {
-                var inventory = await TeamMapFeed.ReadInventoryAsync(ct);
-                feed = await Composer.OverlayAsync(feed with
-                {
-                    At = inventory.At, Machines = inventory.Machines, VmReadFailed = !inventory.Ok
-                }, ct);
-                previous = feed;
-            }
+            feed = await Composer.ForMapAsync(feed, TeamMapFeed.ReadInventoryAsync, ct);
+            if (Project == null) previous = feed;
             var queue = Project == null ? new FleetWorkQueueView(0, false, [], 0, 0, 0, 0, false)
                 : await Queue.GetAsync(Project.Id, ct);
             var live = await Live.GetAsync(new FleetInventory(feed.At, !feed.VmReadFailed, feed.Machines), ct);
@@ -199,7 +192,7 @@ else
                     .Select(t => new FleetMapCard(t.Id, t.Feature.ProjectId, t.Name,
                         db.FleetWorkQueueItems.Where(i => i.TaskId == t.Id && i.Status == FleetWorkQueueStatuses.Dispatched)
                             .Select(i => i.Stage).FirstOrDefault() ?? t.Status.ToString(),
-                        t.ClaimedAt, t.WorkerBlocked)).ToListAsync(ct);
+                        t.ClaimedAt, t.WorkerBlocked, t.Status == WorkStatus.Done)).ToListAsync(ct);
             }
             var stuck = await StuckCache.GetAsync(Inbox, ct);
             var lastTasks = stuck.Count == 0 ? null : await Phases.LastTasksAsync(ct);
