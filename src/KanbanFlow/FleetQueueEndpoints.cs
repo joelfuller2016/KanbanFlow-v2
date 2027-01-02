@@ -15,6 +15,30 @@ public static class FleetQueueEndpoints
 {
     public static WebApplication MapFleetQueueEndpoints(this WebApplication app)
     {
+        app.MapGet("/api/projects/{projectId:int}/worker-lanes", async (
+            int projectId, [FromServices] WorkerActionService actions, CancellationToken ct) =>
+            Results.Ok(await actions.LanesAsync(projectId, ct)));
+
+        app.MapGet("/api/fleet/cards/{taskId:int}/actions", async (
+            int taskId, [FromServices] WorkerActionService actions, CancellationToken ct) =>
+        {
+            try { return Results.Ok(await actions.GetAsync(taskId, ct)); }
+            catch (TaskNotFoundException ex) { return Results.NotFound(new { message = ex.Message }); }
+        });
+
+        app.MapPost("/api/fleet/cards/{taskId:int}/actions/{action}", async (
+            int taskId, string action, WorkerCommand command, [FromServices] WorkerActionService actions, CancellationToken ct) =>
+        {
+            try
+            {
+                var result = await actions.ExecuteAsync(taskId, action, command, ct);
+                return result.Stale ? Results.Conflict(result) : Results.Ok(result);
+            }
+            catch (TaskNotFoundException ex) { return Results.NotFound(new { message = ex.Message }); }
+            catch (TaskClaimConflictException ex) { return Results.Conflict(new { message = ex.Message }); }
+            catch (ValidationException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
+        });
+
         app.MapGet("/api/projects/{projectId:int}/fleet-card-status", async (
             int projectId, [FromServices] FleetCardStatusService status, CancellationToken ct) =>
         {

@@ -185,6 +185,8 @@ public sealed class FleetOverviewAndBadgeTests
         var before = await renderer.Dispatcher.InvokeAsync(rendered.ToHtmlString);
         Assert.Contains("data-testid=\"task-detail-status-pill\"", before);
         Assert.Contains(">To Do<", before);
+        Assert.Contains("data-testid=\"worker-bar-header\"", before);
+        Assert.Contains("Complete the Fleet brief first.", before);
 
         var panel = GetComponent<TaskDetailPanel>(renderer, rendered);
         await renderer.Dispatcher.InvokeAsync(async () =>
@@ -311,6 +313,9 @@ public sealed class FleetOverviewAndBadgeTests
             .AddScoped<FleetWorkQueueStore>()
             .AddScoped<FleetCardEventStore>()
             .AddScoped<FleetHandoffPipelineService>()
+            .AddScoped<WorkerActionService>()
+            .AddScoped<FleetPhaseEventStore>()
+            .AddSingleton(new ClaimTtlSetting(ClaimPolicy.DefaultTtl))
             .AddScoped<FleetRoutingService>()
             .AddScoped<FleetCardActivityStore>()
             .AddSingleton<IFileViewerService, UnusedFileViewerService>()

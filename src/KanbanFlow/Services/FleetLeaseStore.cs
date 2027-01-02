@@ -37,9 +37,12 @@ public sealed class FleetLeaseStore(
     }
 
     public Task<FleetTaskLeaseView> AcquireAsync(int taskId, FleetLeaseWrite write, CancellationToken ct = default) =>
-        SqliteConcurrency.ExecuteWithRetryAsync(() => AcquireOnceAsync(taskId, write, ct), ct);
+        SqliteConcurrency.ExecuteWithRetryAsync(() => AcquireOnceAsync(taskId, write, false, ct), ct);
 
-    private async Task<FleetTaskLeaseView> AcquireOnceAsync(int taskId, FleetLeaseWrite write, CancellationToken ct)
+    internal Task<FleetTaskLeaseView> DispatchAsync(int taskId, FleetLeaseWrite write, CancellationToken ct) =>
+        SqliteConcurrency.ExecuteWithRetryAsync(() => AcquireOnceAsync(taskId, write, true, ct), ct);
+
+    private async Task<FleetTaskLeaseView> AcquireOnceAsync(int taskId, FleetLeaseWrite write, bool dispatch, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(write);
         var machineId = FleetAssignmentStore.NormalizeMachineId(write.MachineId);
@@ -52,6 +55,7 @@ public sealed class FleetLeaseStore(
         await using var db = await factory.CreateDbContextAsync(ct);
         var (projectId, _) = await FleetCoordination.RequireTaskAsync(db, taskId, ct);
         await ExpireStaleAsync(db, ct);
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
         var now = clock.GetUtcNow().UtcDateTime;
         var existing = await db.FleetTaskLeases.FirstOrDefaultAsync(l => l.TaskId == taskId, ct);
         if (existing != null && existing.ExpiresAt > now && !SameHolder(existing, machineId, laneId))
@@ -60,6 +64,8 @@ public sealed class FleetLeaseStore(
         var claimedNow = existing == null || existing.ExpiresAt <= now || !SameHolder(existing, machineId, laneId);
         if (existing == null)
         {
+            if (!dispatch)
+                await CheckStopAsync(db, taskId, $"{machineId}/{laneId}", ct);
             existing = new FleetTaskLease { TaskId = taskId, MachineId = machineId, LaneId = laneId };
             db.FleetTaskLeases.Add(existing);
             existing.AcquiredAt = now;
@@ -78,6 +84,7 @@ public sealed class FleetLeaseStore(
         existing.HeartbeatAt = now;
         existing.ExpiresAt = now.AddSeconds(ttl);
         await db.SaveChangesWithAuditAsync($"{machineId}/{laneId}", ct);
+        await tx.CommitAsync(ct);
         if (claimedNow && Events != null)
             await Events.TryRecordAsync(taskId, FleetCardEventKinds.Claimed, $"{machineId}/{laneId}",
                 $"Claimed by {laneId} on {machineId}.", machineId, laneId, null, ct);
@@ -96,8 +103,11 @@ public sealed class FleetLeaseStore(
         await using var db = await factory.CreateDbContextAsync(ct);
         var (projectId, _) = await FleetCoordination.RequireTaskAsync(db, taskId, ct);
         await ExpireStaleAsync(db, ct);
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
         var now = clock.GetUtcNow().UtcDateTime;
         var existing = await db.FleetTaskLeases.FirstOrDefaultAsync(l => l.TaskId == taskId, ct);
+        if (existing == null)
+            await CheckStopAsync(db, taskId, $"{machineId}/{laneId}", ct);
         if (existing == null || existing.ExpiresAt <= now)
             throw new ValidationException($"Task {taskId} has no active lease to renew.");
         if (!SameHolder(existing, machineId, laneId))
@@ -108,6 +118,7 @@ public sealed class FleetLeaseStore(
             Archive(db, existing, now, "rateLimited");
             db.FleetTaskLeases.Remove(existing);
             await db.SaveChangesWithAuditAsync($"{machineId}/{laneId}", ct);
+            await tx.CommitAsync(ct);
             if (Queue != null)
                 await Queue.OnLeaseExpiredAsync(taskId, ct);
             return new(null, true, $"Lease released because {machineId}/{laneId} reported a provider rate limit.");
@@ -120,6 +131,7 @@ public sealed class FleetLeaseStore(
         if (!string.IsNullOrWhiteSpace(write.Provider))
             existing.Provider = FleetCoordination.NormalizeProvider(write.Provider);
         await db.SaveChangesWithAuditAsync($"{machineId}/{laneId}", ct);
+        await tx.CommitAsync(ct);
         return new(ToView(existing, projectId), false, null);
     }
 
@@ -135,7 +147,7 @@ public sealed class FleetLeaseStore(
     }
 
     internal Task<FleetTaskLeaseView?> ReleaseAssignmentAsync(FleetAssignRequest request, string actor, CancellationToken ct) =>
-        ReleaseOnceAsync(request.TaskId, new(request.MachineId ?? "", request.LaneId ?? "", Reason: request.Reason), ct, actor);
+        ReleaseOnceAsync(request.TaskId, new(request.MachineId ?? "", request.LaneId ?? "", Reason: request.Reason, LeaseId: request.LeaseId), ct, actor);
 
     private async Task<FleetTaskLeaseView?> ReleaseOnceAsync(int taskId, FleetLeaseWrite write,
         CancellationToken ct, string? unassignActor = null, int? expectedLeaseId = null)
@@ -152,6 +164,8 @@ public sealed class FleetLeaseStore(
             var task = await db.Tasks.Include(t => t.Feature).FirstOrDefaultAsync(t => t.Id == taskId, ct)
                 ?? throw new TaskNotFoundException(taskId);
             var existing = await db.FleetTaskLeases.FirstOrDefaultAsync(l => l.TaskId == taskId, ct);
+            if (write.LeaseId != null && existing?.Id != write.LeaseId)
+                return null; // Late cleanup must never release a replacement on the same lane.
             if (expectedLeaseId != null && (existing?.Id != expectedLeaseId || existing.ExpiresAt <= clock.GetUtcNow().UtcDateTime))
                 throw new ValidationException("This claim changed. Refresh the lane before retrying.");
             machineId = unassignActor != null && (string.IsNullOrWhiteSpace(write.MachineId)
@@ -239,12 +253,28 @@ public sealed class FleetLeaseStore(
         return released;
     }
 
-    internal static async Task ReleaseForHandoffAsync(AppDbContext db, int taskId, DateTime now, CancellationToken ct)
+    internal const string OwnerStop = "stopped by owner";
+
+    // Inspect the latest archive for the whole card before matching the holder.
+    // Even a later ordinary expiry on another lane supersedes an owner stop.
+    internal static async Task CheckStopAsync(AppDbContext db, int taskId, string? actor, CancellationToken ct)
+    {
+        if (FleetHolderLabel(actor) == null) return;
+        var last = await db.FleetTaskLeaseHistories.AsNoTracking()
+            .Where(h => h.TaskId == taskId && !db.FleetTaskLeases.Any(l => l.TaskId == taskId))
+            .OrderByDescending(h => h.Id)
+            .Select(h => new { h.EndReason, h.MachineId, h.LaneId }).FirstOrDefaultAsync(ct);
+        if (last?.EndReason == OwnerStop && IsOutgoingHolder(actor, last.MachineId, last.LaneId))
+            throw new FleetLeaseRevokedException();
+    }
+
+    internal static async Task ReleaseForHandoffAsync(AppDbContext db, int taskId, DateTime now, CancellationToken ct,
+        bool ownerStop = false)
     {
         var lease = await db.FleetTaskLeases.SingleOrDefaultAsync(l => l.TaskId == taskId, ct);
         if (lease is null) return;
         var task = await db.Tasks.Include(t => t.Feature).SingleAsync(t => t.Id == taskId, ct);
-        Archive(db, lease, now, lease.ExpiresAt <= now ? "expired" : "released");
+        Archive(db, lease, now, lease.ExpiresAt <= now ? "expired" : ownerStop ? OwnerStop : "released");
         db.FleetTaskLeases.Remove(lease);
         ClearOutgoingAssignment(db, task, lease.MachineId, lease.LaneId, null, now);
     }

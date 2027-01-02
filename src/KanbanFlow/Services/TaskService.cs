@@ -2566,6 +2566,14 @@ public sealed partial class TaskService(
         // up front rather than on first write — the same pattern ChangeStatusAsync uses.
         await using var tx = await db.Database.BeginTransactionAsync(ct);
 
+        var result = await ClaimInContextAsync(db, taskId, trimmedActor, _clock(), _claimTtl, assignToActor, ct);
+        await tx.CommitAsync(ct);
+        return result;
+    }
+
+    internal static async Task<TaskItem> ClaimInContextAsync(AppDbContext db, int taskId,
+        string trimmedActor, DateTime now, TimeSpan ttl, bool? assignToActor, CancellationToken ct)
+    {
         // #195: AsNoTracking — the claim is persisted via the conditional ExecuteUpdateAsync
         // below, so the loaded entity is only for validation + the audit snapshot. Not tracking
         // it stops SaveChanges from emitting a redundant Tasks UPDATE next to the event insert.
@@ -2578,14 +2586,13 @@ public sealed partial class TaskService(
         if (task.Feature is null)
             throw new InvalidOperationException($"Task {taskId} has no feature; cannot resolve project for audit.");
 
-        var now = _clock();
-
         GuardOrdinaryClaim(task, trimmedActor);
+        await FleetLeaseStore.CheckStopAsync(db, taskId, trimmedActor, ct);
         // A claim past its TTL is abandoned and may be taken over (#429). Without this a crashed
         // or rate-limited agent holds its task forever and nothing can recover it: ClaimedAt was
         // written and displayed but never compared to the clock anywhere in src/.
         var existingClaimIsStale = ClaimPolicy.IsStale(
-            task.ClaimedBy, task.ClaimedAt, now, _claimTtl);
+            task.ClaimedBy, task.ClaimedAt, now, ttl);
         var previousHolder = task.ClaimedBy;
         var previousClaimedAt = task.ClaimedAt;
 
@@ -2660,7 +2667,6 @@ public sealed partial class TaskService(
                 task.Assignee = current.Assignee;
                 if (!string.IsNullOrWhiteSpace(current.ClaimedBy))
                 {
-                    await tx.CommitAsync(ct);
                     return task;
                 }
             }
@@ -2678,7 +2684,7 @@ public sealed partial class TaskService(
                         db, task.Feature.ProjectId, "Task", task.Id, trimmedActor,
                         "TaskClaimRenewed", beforeRenew, TaskActivitySnapshot(task),
                         $"Task '{task.Name}' claim renewed by {trimmedActor} "
-                        + $"({ClaimPolicy.DescribeClaimAge(now, previousClaimedAt, _claimTtl)})");
+                        + $"({ClaimPolicy.DescribeClaimAge(now, previousClaimedAt, ttl)})");
                     await db.SaveChangesWithAuditAsync(trimmedActor, ct);
                 }
                 else
@@ -2691,8 +2697,6 @@ public sealed partial class TaskService(
                     await db.SaveChangesWithAuditAsync(trimmedActor, ct);
                 }
 
-                // MUST commit.
-                await tx.CommitAsync(ct);
                 return task;
             }
         }
@@ -2702,7 +2706,7 @@ public sealed partial class TaskService(
         // Race-safe claim (R4) with atomic assignee sync when unassigned (or assignToActor=true).
         var isUnclaimedHolder = string.IsNullOrWhiteSpace(task.ClaimedBy);
         var capturedClaimedBy = task.ClaimedBy;   // captured for EF Core closure
-        var staleCutoff = ClaimPolicy.StaleCutoff(now, _claimTtl);
+        var staleCutoff = ClaimPolicy.StaleCutoff(now, ttl);
         var skewHorizon = now + ClaimPolicy.MaxClockSkew;
         var shouldAssign = assignToActor == true || (assignToActor is null && string.IsNullOrWhiteSpace(task.Assignee));
         var targetAssignee = shouldAssign ? trimmedActor : task.Assignee;
@@ -2758,7 +2762,7 @@ public sealed partial class TaskService(
                 db, task.Feature.ProjectId, "Task", task.Id, trimmedActor,
                 "TaskClaimStolen", before, TaskActivitySnapshot(task),
                 $"Task '{task.Name}' claim taken over by {trimmedActor} from {previousHolder} "
-                + $"({ClaimPolicy.DescribeClaimAge(now, previousClaimedAt, _claimTtl)})");
+                + $"({ClaimPolicy.DescribeClaimAge(now, previousClaimedAt, ttl)})");
         }
         else
         {
@@ -2768,8 +2772,7 @@ public sealed partial class TaskService(
                 $"Task '{task.Name}' claimed by {trimmedActor}");
         }
 
-        await db.SaveChangesWithAuditAsync(actor, ct);
-        await tx.CommitAsync(ct);
+        await db.SaveChangesWithAuditAsync(trimmedActor, ct);
         return task;
     }
 
@@ -2820,6 +2823,7 @@ public sealed partial class TaskService(
         if (claim)
         {
             GuardOrdinaryClaim(task, claimActor);
+            await FleetLeaseStore.CheckStopAsync(db, taskId, claimActor, ct);
             var previousHolder = task.ClaimedBy;
             var previousClaimedAt = task.ClaimedAt;
             var existingClaimIsStale = ClaimPolicy.IsStale(previousHolder, previousClaimedAt, now, _claimTtl);
@@ -2952,6 +2956,12 @@ public sealed partial class TaskService(
         var trimmedActor = actor.Trim();
 
         await using var db = await dbFactory.CreateDbContextAsync(ct);
+        return await ReleaseInContextAsync(db, taskId, trimmedActor, ct);
+    }
+
+    internal static async Task<TaskItem> ReleaseInContextAsync(AppDbContext db, int taskId,
+        string trimmedActor, CancellationToken ct)
+    {
         // The conditional update persists the release. The loaded task supplies the response
         // and audit snapshot, with no tracked entity update to duplicate the write.
         var candidates = db.Tasks.Include(t => t.Feature).AsNoTracking();
@@ -2974,7 +2984,7 @@ public sealed partial class TaskService(
         var now = DateTime.UtcNow;
 
         // The claim clear and TaskReleased event commit together (#156).
-        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        await using var tx = db.Database.CurrentTransaction == null ? await db.Database.BeginTransactionAsync(ct) : null;
 
         // Match the exact authorized lease snapshot. SQLite does not participate in actor
         // case folding, and a renewal or re-claim may change the lease with the same holder.
@@ -3009,8 +3019,8 @@ public sealed partial class TaskService(
             "TaskReleased", before, TaskActivitySnapshot(task),
             $"Task '{task.Name}' released by {trimmedActor}");
 
-        await db.SaveChangesWithAuditAsync(actor, ct);
-        await tx.CommitAsync(ct);
+        await db.SaveChangesWithAuditAsync(trimmedActor, ct);
+        if (tx != null) await tx.CommitAsync(ct);
         return task;
     }
 

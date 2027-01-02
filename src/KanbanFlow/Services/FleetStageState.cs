@@ -21,6 +21,14 @@ internal sealed record FleetStageState(string Stage, string? Status, string? Lan
     };
     public string DrawerStep => Stage == "build" ? "Building" : Name;
 
+    public string JourneyStep => Stage == "build" ? (Status, Phase, Held) switch
+    {
+        ("queued", _, false) => "Queued",
+        ("dispatched", null or "claimed", true) => "Claimed",
+        (_, "pr-opened", _) => "PR",
+        _ => DrawerStep
+    } : DrawerStep;
+
     public string? Activity => Held ? Phase switch
     {
         "tests" => "running tests",
@@ -47,7 +55,7 @@ internal sealed record FleetStageState(string Stage, string? Status, string? Lan
     public string Next => Stage switch
     {
         "done" => "Fleet work is complete.",
-        "deploy" when !Held => "Awaiting deployment. Check Fleet for deploy approval.",
+        "deploy" when !Held => "Waiting for deployment.",
         _ when !Held => $"Waiting for a bot to pick up the {Name} stage.",
         _ when Phase == "stalled" => $"{Name} bot {Lane} has stalled. Check Fleet activity.",
         "qa" => $"QA bot {Lane} is testing this card. No action needed until QA records a result.",

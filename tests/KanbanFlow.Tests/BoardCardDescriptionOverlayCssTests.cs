@@ -87,7 +87,7 @@ public sealed class BoardCardDescriptionOverlayCssTests
     }
 
     [Fact]
-    public void QueueButton_IsLabeledAndBulkSelectionIsSeparateFromDone()
+    public void WorkerPrimary_ReplacesQueueButtonAndBulkSelectionIsSeparateFromDone()
     {
         var markup = RepositorySource.Read(CardMarkupPath);
         Assert.Single(Regex.Matches(markup, "type=\"checkbox\""));
@@ -95,10 +95,9 @@ public sealed class BoardCardDescriptionOverlayCssTests
         Assert.Contains("aria-pressed=\"@(IsSelected", markup);
         Assert.Contains("@onclick=\"OnSelectClick\"", markup);
         var footer = markup[markup.IndexOf("board-card-fleet-row", StringComparison.Ordinal)..];
-        Assert.Contains("@onclick=\"OnQueueButtonClick\"", footer);
-        Assert.Contains("IsQueued ? \"Queued ▾\" : \"Send to fleet\"", footer);
-        Assert.Contains("open menu to remove from queue", footer);
-        Assert.Contains("IsQueued ? OnQueuedButton.InvokeAsync(Task) : OnQueueForFleet.InvokeAsync(Task)", footer);
+        Assert.Contains("WorkerActionRegistry", footer);
+        Assert.Contains("Surface=\"face\"", footer);
+        Assert.DoesNotContain("OnQueueButtonClick", footer);
         Assert.Contains(".board-card-fleet-row button:focus-visible", RepositorySource.Read(StylesheetPath));
     }
 
@@ -126,7 +125,7 @@ public sealed class BoardCardDescriptionOverlayCssTests
         Assert.Contains("aria-describedby=", markup, StringComparison.Ordinal);
         Assert.Contains("board-card-@Task.Id-excerpt-full", markup, StringComparison.Ordinal);
         Assert.DoesNotContain("board-card-excerpt-full mb-0\" aria-hidden=\"true\"", markup, StringComparison.Ordinal);
-        Assert.Contains("board-card-@Task.Id-queue-fleet-btn", markup, StringComparison.Ordinal);
+        Assert.Contains("OnWorkerChanged", markup, StringComparison.Ordinal);
         Assert.Contains("board-card-fleet-row", markup, StringComparison.Ordinal);
     }
 

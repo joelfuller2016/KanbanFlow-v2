@@ -657,6 +657,7 @@ window.KanbanFlow = {
             (dialog._kfKeydownTarget || dialog).removeEventListener('keydown', dialog._kfKeydown, !!dialog._kfKeydownCapture);
         }
         dialog._kfKeydown = function (event) {
+            if (event.target.closest?.('dialog.worker-sheet[open]')) return;
             if (event.key === 'Escape') {
                 // EditableMarkdown owns Escape while its textarea is active: it discards only
                 // that field's draft and restores read mode. This native dialog listener runs
@@ -1559,11 +1560,13 @@ window.KanbanFlow = {
         window._kfSysMapBridge = { handler: handler, dotNetRef: dotNetRef };
     },
 
+    showWorkerSheet: function (sheet) {
+        if (!sheet.open) sheet.showModal();
+    },
+
     placeBoardCardMenu: function (taskId) {
         var menu = document.querySelector('[data-testid="board-card-menu-overlay"]');
-        var toggle = menu && menu.querySelector('[data-testid="board-card-' + taskId + '-remove-queue"]')
-            ? document.querySelector('[data-testid="board-card-' + taskId + '-queue-fleet-btn"]')
-            : document.querySelector('[data-testid="board-card-' + taskId + '-menu"]');
+        var toggle = document.querySelector('[data-testid="board-card-' + taskId + '-menu"]');
         if (!toggle || !menu) return;
         var rect = toggle.getBoundingClientRect();
         menu.style.position = 'fixed';
@@ -1581,14 +1584,14 @@ window.KanbanFlow = {
     bindBoardCardMenuDismiss: function (dotNetRef) {
         if (window._kfBoardCardMenuDismiss) return;
         var onKey = function (event) {
-            if (event.key === 'Escape')
+            if (event.key === 'Escape' && !event.target.closest?.('dialog.worker-sheet[open]'))
                 dotNetRef.invokeMethodAsync('CloseBoardCardMenu').catch(function () { });
         };
         var onPointer = function (event) {
             var menu = document.querySelector('[data-testid="board-card-menu-overlay"]');
             if (!menu) return;
             if (menu.contains(event.target)) return;
-            if (event.target.closest && (event.target.closest('.board-card-menu-toggle') || event.target.closest('.board-card-queue-btn'))) return;
+            if (event.target.closest && event.target.closest('.board-card-menu-toggle')) return;
             dotNetRef.invokeMethodAsync('CloseBoardCardMenu').catch(function () { });
         };
         document.addEventListener('keydown', onKey);

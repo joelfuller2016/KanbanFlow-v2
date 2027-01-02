@@ -1,0 +1,35 @@
+@inject WorkerActionService Service
+
+@if (valid)
+{
+    <button type="button" class="btn btn-link" @onclick="Undo">Undo</button>
+}
+@if (message != null) { <span role="status">@message</span> }
+
+@code {
+    [Parameter, EditorRequired] public FleetCardEventView Row { get; set; } = default!;
+    [Parameter] public EventCallback OnChanged { get; set; }
+    private bool valid = true;
+    private string? message;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        var delay = Row.CreatedAt.AddSeconds(8) - DateTime.UtcNow;
+        if (delay > TimeSpan.Zero) await Task.Delay(delay);
+        valid = false;
+        StateHasChanged();
+    }
+
+    private async Task Undo()
+    {
+        valid = false;
+        try
+        {
+            var card = await Service.GetAsync(Row.TaskId);
+            message = (await Service.ExecuteAsync(Row.TaskId, "undo", new(card.Version, UndoEventId: Row.Id))).Message;
+            await OnChanged.InvokeAsync();
+        }
+        catch (Exception ex) { message = ex.Message; }
+    }
+}

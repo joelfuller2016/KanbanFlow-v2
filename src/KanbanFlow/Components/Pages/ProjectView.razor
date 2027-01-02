@@ -1005,16 +1005,13 @@ else
                                 OnOpenSystemMapNode="OpenSystemMapAtNodeAsync"
                                 SelectMode="@(!boardPreview || selectMode || targetingLane)"
                                 IsSelected="selectedCardIds.Contains(task.Id)"
-                                HasFleetLease="fleetLiveLeaseTaskIds.Contains(task.Id)"
                                 QueueBadge="@QueueBadgeFor(task.Id)"
                                 FleetStatus="@FleetStatusFor(task.Id)"
                                 QueueBadgeTitle="@QueueBadgeTitleFor(task.Id)"
                                 OnSelectToggle="ToggleCardSelection"
-                                OnQueueForFleet="QueueOneCardForFleetAsync"
                                 OnOpenFleetStatus="OpenFleetForCard"
-                                OnQueuedButton="OpenQueuedCardMenu"
                                 MenuOpen="@(openCardMenuTaskId == task.Id)"
-                                OnMenuToggle="ToggleCardMenu" />
+                                OnWorkerChanged="LoadProject" OnMenuToggle="ToggleCardMenu" />
                 </CardTemplate>
                 <ColumnHeaderActions Context="status">
                     <button class="btn btn-sm btn-outline-secondary py-0 px-2 ms-auto d-flex align-items-center gap-1" style="line-height: 1;"
@@ -1060,28 +1057,10 @@ else
             </KanbanBoard>
             @if (openCardMenuTaskId is int menuTaskId)
             {
-                <ul class="dropdown-menu show board-card-menu-overlay"
-                    data-testid="board-card-menu-overlay"
-                    role="menu"
-                    @onclick:stopPropagation="true">
-                    <li>
-                        @if (fleetQueueByTask.TryGetValue(menuTaskId, out var menuQueue) && string.Equals(menuQueue.Status, FleetWorkQueueStatuses.Queued, StringComparison.OrdinalIgnoreCase))
-                        {
-                            <button type="button" class="dropdown-item"
-                                    data-testid="board-card-@menuTaskId-remove-queue"
-                                    @onclick="RemoveOpenMenuCardAsync"
-                                    @onclick:stopPropagation="true">Remove from queue</button>
-                        }
-                        else
-                        {
-                            <button type="button" class="dropdown-item"
-                                    data-testid="board-card-@menuTaskId-queue-fleet"
-                                    disabled="@AlreadyInFleet(menuTaskId)" title="@(AlreadyInFleet(menuTaskId) ? "Already in Fleet" : null)"
-                                    @onclick="QueueOpenMenuCardAsync"
-                                    @onclick:stopPropagation="true">Queue for Fleet</button>
-                        }
-                    </li>
-                </ul>
+                <div class="dropdown-menu show board-card-menu-overlay" data-testid="board-card-menu-overlay"
+                     @onclick:stopPropagation="true">
+                    <WorkerBar @key="menuTaskId" TaskId="menuTaskId" Surface="menu" OnChanged="LoadProject" />
+                </div>
             }
             @if (targetingLane || (!boardPreview && selectedCardIds.Count > 0))
             {
@@ -3288,9 +3267,6 @@ else
     private void OpenFleetForCard(TaskItem task) =>
         Nav.NavigateTo($"/project/{Id}?view=fleet&card={task.Id}");
 
-    private void OpenQueuedCardMenu(TaskItem task) =>
-        openCardMenuTaskId = task.Id;
-
     private void ToggleCardMenu(TaskItem task) =>
         openCardMenuTaskId = openCardMenuTaskId == task.Id ? null : task.Id;
 
@@ -3300,31 +3276,6 @@ else
         if (openCardMenuTaskId is null) return;
         openCardMenuTaskId = null;
         _ = InvokeAsync(StateHasChanged);
-    }
-
-    private async Task QueueOpenMenuCardAsync()
-    {
-        if (openCardMenuTaskId is not int taskId) return;
-        openCardMenuTaskId = null;
-        var task = allTasks.FirstOrDefault(t => t.Id == taskId);
-        if (task is not null)
-            await QueueOneCardForFleetAsync(task);
-    }
-
-    private async Task RemoveOpenMenuCardAsync()
-    {
-        if (openCardMenuTaskId is not int taskId || project is null) return;
-        openCardMenuTaskId = null;
-        try
-        {
-            await FleetQueue.RemoveAsync(project.Id, taskId, "owner");
-            await LoadFleetQueueAsync();
-            ApplyFilter();
-        }
-        catch (Exception ex)
-        {
-            queueActionError = ex.Message;
-        }
     }
 
     private IEnumerable<TaskItem> OrderTasksInColumn(IEnumerable<TaskItem> tasks) =>

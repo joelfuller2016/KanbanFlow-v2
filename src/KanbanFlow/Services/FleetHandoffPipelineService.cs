@@ -354,13 +354,20 @@ public sealed partial class FleetHandoffPipelineService(
     public async Task<FleetCardPipelineView> ApproveDeployAsync(int taskId, FleetDeployApproveWrite write, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(write);
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var pipeline = await ApproveDeployInContextAsync(db, taskId, write, ct);
+        await db.SaveChangesWithAuditAsync(pipeline.DeployApprovedBy!, ct);
+        return ToPipeline(pipeline);
+    }
+
+    internal async Task<FleetCardPipeline> ApproveDeployInContextAsync(AppDbContext db, int taskId,
+        FleetDeployApproveWrite write, CancellationToken ct)
+    {
         if (!write.OwnerApproved)
             throw new ValidationException("Deploy approval requires the owner's Approve deploy action.");
         var actor = Actor(write.Actor);
         if (IsBotActor(actor))
             throw new ValidationException("Bots can never self-approve deploy.");
-
-        await using var db = await factory.CreateDbContextAsync(ct);
         var pipeline = await RequirePipelineAsync(db, taskId, ct);
         if (!string.Equals(pipeline.Stage, FleetWorkQueueStages.Deploy, StringComparison.OrdinalIgnoreCase))
             throw new ValidationException("Deploy can be approved only while the card is in the deploy stage.");
@@ -368,9 +375,12 @@ public sealed partial class FleetHandoffPipelineService(
         pipeline.DeployApprovedBy = actor;
         pipeline.DeployApprovedAt = clock.GetUtcNow().UtcDateTime;
         pipeline.UpdatedAt = pipeline.DeployApprovedAt.Value;
-        await db.SaveChangesWithAuditAsync(actor, ct);
-        await events.TryRecordAsync(taskId, FleetCardEventKinds.DeployApproved, actor, $"Deploy approved by {actor}.", null, null, null, ct);
-        return ToPipeline(pipeline);
+        db.FleetCardEvents.Add(new FleetCardEvent
+        {
+            TaskId = taskId, Kind = FleetCardEventKinds.DeployApproved, Actor = actor,
+            Message = $"Deploy approved by {actor}.", CreatedAt = pipeline.UpdatedAt
+        });
+        return pipeline;
     }
 
     public Task<FleetCardPipelineView> AdvanceAsync(int taskId, FleetAdvanceWrite write, CancellationToken ct = default) =>

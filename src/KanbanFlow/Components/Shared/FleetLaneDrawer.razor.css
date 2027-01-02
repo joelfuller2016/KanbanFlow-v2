@@ -83,6 +83,9 @@ button { border-radius: 8px; border: 1px solid var(--line2); background: white; 
 :is(a, button, summary):focus-visible { outline: 3px solid #155ab2; outline-offset: 2px; }
 @media (max-width: 600px) {
     .drawer { width: 100%; inset: 0; border: 0; }
+    .drawer .rail9 { display: none; }
+    .drawer .worker-step { display: block; }
+    .drawer .db { flex: 1; }
     .drawer .dh, .drawer .db { padding: 12px 14px; }
     .back { display: block; border: 0; padding: 6px 0; margin-bottom: 6px; font-weight: 700; }
     .crumb, .close { display: none; }

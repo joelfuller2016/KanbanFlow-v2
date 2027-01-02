@@ -226,7 +226,6 @@ public partial class ProjectView
     private string? QueueSelectionReason => selectedCardIds.Any(AlreadyInFleet)
         ? "Deselect cards already in Fleet before sending this selection." : null;
 
-    private Task QueueOneCardForFleetAsync(TaskItem task) => QueueCardsForFleetAsync([task.Id]);
     private Task QueueSelectedForFleetAsync() => QueueCardsForFleetAsync(selectedCardIds);
 
     private IReadOnlyList<int>? briefPromptTaskIds;

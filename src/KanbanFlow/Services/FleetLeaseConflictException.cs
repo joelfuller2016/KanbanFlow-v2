@@ -12,6 +12,8 @@ public sealed class FleetLeaseConflictException : Exception
     }
 }
 
+internal sealed class FleetLeaseRevokedException() : Exception(FleetLeaseStore.OwnerStop);
+
 public sealed record FleetTaskLeaseView(
     int Id, int TaskId, int ProjectId, string MachineId, string LaneId, string? Provider,
     int TtlSeconds, DateTime AcquiredAt, DateTime HeartbeatAt, DateTime ExpiresAt);

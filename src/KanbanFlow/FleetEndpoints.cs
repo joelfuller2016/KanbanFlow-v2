@@ -100,6 +100,7 @@ public static class FleetEndpoints
                 if (machine is not null && worker is null) return Results.Ok(machine);
                 return Results.Ok(new { heartbeat = worker, machine });
             }
+            catch (FleetLeaseRevokedException) { return Revoked(); }
             catch (ValidationException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
             catch (JsonException) { return Results.UnprocessableEntity(new { message = "Heartbeat body is not valid JSON." }); }
             catch (DecoderFallbackException) { return Results.UnprocessableEntity(new { message = "Heartbeat body is not valid UTF-8." }); }
@@ -318,11 +319,11 @@ public static class FleetEndpoints
             await DispatchLeaseWriteAsync(taskId, http, services, heartbeat: true, ct));
 
         app.MapDelete("/api/tasks/{taskId:int}/lease", async (
-            int taskId, string? machineId, string? laneId, string? reason, [FromServices] FleetLeaseStore leases, CancellationToken ct) =>
+            int taskId, string? machineId, string? laneId, string? reason, int? leaseId, [FromServices] FleetLeaseStore leases, CancellationToken ct) =>
         {
             try
             {
-                await leases.ReleaseAsync(taskId, new(machineId ?? "", laneId ?? "", Reason: reason), ct);
+                await leases.ReleaseAsync(taskId, new(machineId ?? "", laneId ?? "", Reason: reason, LeaseId: leaseId), ct);
                 return Results.NoContent();
             }
             catch (TaskNotFoundException ex) { return Results.NotFound(new { message = ex.Message }); }
@@ -337,6 +338,7 @@ public static class FleetEndpoints
         {
             try { return Results.Ok(await assign.ExecuteAsync(request, ct)); }
             catch (TaskNotFoundException ex) { return Results.NotFound(new { message = ex.Message }); }
+            catch (FleetLeaseRevokedException) { return Revoked(); }
             catch (FleetLeaseConflictException ex) { return Conflict(ex); }
             catch (TaskClaimConflictException ex)
             {
@@ -501,7 +503,10 @@ public static class FleetEndpoints
 
     private static readonly JsonSerializerOptions LeaseJson = new(JsonSerializerDefaults.Web);
 
-    private static async Task<IResult> DispatchLeaseWriteAsync(
+    internal static IResult Revoked() =>
+        Results.Conflict(new { code = "LEASE_REVOKED", revokedBy = "owner", reason = FleetLeaseStore.OwnerStop });
+
+    internal static async Task<IResult> DispatchLeaseWriteAsync(
         int taskId, HttpRequest http, IServiceProvider services, bool heartbeat, CancellationToken ct)
     {
         JsonDocument doc;
@@ -533,7 +538,9 @@ public static class FleetEndpoints
             if (hasFleet)
             {
                 var request = root.Deserialize<FleetLeaseWriteRequest>(LeaseJson) ?? new(null, null, null, null);
-                var leases = services.GetRequiredService<FleetLeaseStore>();
+                var leases = services.GetService<FleetLeaseStore>();
+                if (leases is null)
+                    return Results.UnprocessableEntity(new { message = "Lane leases require the Fleet lease store." });
                 try
                 {
                     return heartbeat
@@ -541,6 +548,7 @@ public static class FleetEndpoints
                         : Results.Ok(await leases.AcquireAsync(taskId, ToLease(request), ct));
                 }
                 catch (TaskNotFoundException ex) { return Results.NotFound(new { message = ex.Message }); }
+                catch (FleetLeaseRevokedException) { return Revoked(); }
                 catch (FleetLeaseConflictException ex) { return Conflict(ex); }
                 catch (ValidationException ex) { return Results.UnprocessableEntity(new { message = ex.Message }); }
             }
@@ -565,6 +573,7 @@ public static class FleetEndpoints
                     return Results.Ok(state);
                 }
                 catch (TaskNotFoundException) { return Results.NotFound(new { message = $"Task {taskId} not found." }); }
+                catch (FleetLeaseRevokedException) { return Revoked(); }
                 catch (TaskClaimConflictException ex)
                 {
                     return Results.Conflict(new { message = ex.Message, ex.ClaimedBy, ex.ClaimedAt });

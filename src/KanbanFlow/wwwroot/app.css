@@ -285,18 +285,6 @@ h1:focus {
 .board-card-fleet-chip.is-stuck { background: #fff0ee; color: #9b2c20; border-color: #f3b8b1; }
 .board-card-fleet-chip.is-done { background: #eaf9ef; color: #166534; border-color: #b7e4c7; }
 .board-card-fleet-chip.is-idle { background: #f1f3f5; color: #52606d; border-color: #dde2e6; }
-.board-card-queue-btn {
-    margin-left: auto;
-    min-height: 1.7rem;
-    font-size: 0.72rem;
-    font-weight: 650;
-    border: 1px solid #a7c4e4;
-    border-radius: 0.5rem;
-    background: white;
-    color: #174a86;
-    padding: 0.15rem 0.45rem;
-    flex-shrink: 0;
-}
 .board-card-fleet-chip.is-working::before {
     content: "";
     display: inline-block;
@@ -305,12 +293,6 @@ h1:focus {
     margin-right: 0.35rem;
     border-radius: 50%;
     background: currentColor;
-}
-.board-card-queue-btn:disabled { cursor: not-allowed; opacity: 0.65; }
-.board-card-queue-btn:enabled:hover,
-.board-card-queue-btn.is-queued { background: #e7f1ff; }
-@media (max-width: 576px) {
-    .board-card-queue-btn { min-height: 2rem; }
 }
 /* Task board layout. The Ideas board shares the column components. */
 .task-board .kanban-board-topbar {
@@ -3582,4 +3564,118 @@ body.kf-resizing-ns * {
 .project-system-map-empty-card {
     max-width: 720px;
     width: 100%;
+}
+
+/* Shared Fleet owner controls */
+.board-card-menu-overlay {
+    width: min(22rem, calc(100vw - 16px));
+    max-height: calc(100dvh - 1rem);
+    overflow: auto;
+    background: #fff;
+    color: #182b40;
+    border: 1px solid #cbd6e0;
+    border-radius: .8rem;
+    box-shadow: 0 12px 36px #142c4933;
+}
+.worker-bar, .worker-sheet {
+    --worker-border: #cbd6e0;
+    background: #fff;
+    color: #182b40;
+    font-size: .875rem;
+    line-height: 1.4;
+}
+.worker-bar { display: flex; align-items: center; gap: .5rem; }
+.worker-header, .worker-drawer { padding: .65rem 1rem; border-bottom: 1px solid var(--worker-border); }
+.worker-menu { display: block; padding: .5rem .85rem; }
+.worker-face { flex-wrap: wrap; justify-content: end; gap: .25rem; background: transparent; }
+.worker-turn { color: #854d0e; font-size: .78rem; white-space: nowrap; }
+.worker-bar button, .worker-sheet button, .worker-choice a {
+    display: block;
+    padding: .5rem .8rem;
+    border-radius: .55rem;
+    color: #fff;
+    background: #175fa8;
+    border: 1px solid transparent;
+    font: inherit;
+    font-weight: 600;
+    text-decoration: none;
+}
+.worker-bar .worker-more, .worker-sheet button, .worker-options button, .worker-options a {
+    background: #fff;
+    border-color: var(--worker-border);
+    color: #182b40;
+}
+.worker-bar .worker-more { font-weight: bold; font-size: 1.1rem; line-height: 1; }
+.worker-options { display: grid; gap: .25rem; margin-block: .5rem; }
+.worker-options button, .worker-options a { text-align: left; width: 100%; border-color: transparent; }
+.worker-choice small { display: block; font-size: .76rem; font-weight: 400; margin-top: .2rem; }
+.worker-options .worker-choice > small { margin: 0 .8rem .4rem; color: #854d0e; }
+.worker-bar .worker-gold, .worker-sheet .worker-gold { background: #ffc44d; color: #412700; }
+.worker-sheet .worker-stop { background: #b12635; color: #fff; }
+.worker-bar button:disabled, .worker-sheet button:disabled { background: #f1f4f8; color: #536476; }
+.worker-bar button:enabled:hover, .worker-sheet button:enabled:hover, .worker-choice a:hover { filter: brightness(.94); }
+.worker-sheet {
+    width: min(26rem, 95vw);
+    max-height: 88dvh;
+    padding: 1.25rem;
+    border: none;
+    border-radius: 1rem;
+    box-shadow: 0 12px 48px #10203340;
+    overflow-wrap: anywhere;
+}
+.worker-sheet::backdrop { background: #10203370; }
+.worker-sheet h3 { margin-block: .75rem; font-size: 1.2rem; }
+.worker-sheet > button { width: 100%; margin-top: .6rem; }
+.worker-sheet pre { white-space: pre-wrap; }
+.worker-toast {
+    position: fixed;
+    z-index: 2100;
+    bottom: 5.5rem;
+    left: 50%;
+    transform: translateX(-50%);
+    width: max-content;
+    max-width: 92%;
+    padding: .6rem 1rem;
+    background: #152b43;
+    color: #fff;
+    border-radius: .8rem;
+    box-shadow: 0 6px 18px #10203330;
+}
+.worker-toast button { background: transparent; color: #ffda84; font-weight: bold; border: none; }
+.worker-journey { font-size: .8rem; padding: .5rem 1rem; }
+.worker-step { display: none; }
+@media (max-width: 540px) {
+    .worker-header, .worker-drawer {
+        position: sticky;
+        bottom: 0;
+        order: 99;
+        z-index: 30;
+        border-top: 1px solid #cbd6e0;
+        padding: .6rem .8rem calc(.6rem + env(safe-area-inset-bottom));
+    }
+    .worker-journey .board-card-rail { display: none; }
+    .worker-header, .worker-drawer { flex-shrink: 0; }
+    .worker-header .worker-choice, .worker-drawer .worker-choice { flex: 1; }
+    .worker-header .worker-choice > :first-child, .worker-drawer .worker-choice > :first-child { width: 100%; text-align: center; }
+    .worker-bar button, .worker-choice a, .worker-sheet button, .worker-toast button, .board-card-menu-toggle {
+        min-width: 44px;
+        min-height: 44px;
+    }
+    .worker-sheet, .board-card-menu-overlay {
+        position: fixed;
+        inset: auto 0 0 !important;
+        margin: 0;
+        width: 100%;
+        max-height: 86dvh;
+        padding-bottom: calc(1rem + env(safe-area-inset-bottom));
+        border-radius: 1rem 1rem 0 0;
+    }
+    .board-card-rail span:not(.worker-step), .drawer .rail9 { display: none; }
+    .worker-step, .board-card-rail span.worker-step {
+        display: block;
+        height: auto;
+        background: transparent;
+        font-size: .8rem;
+        font-weight: 600;
+    }
 }

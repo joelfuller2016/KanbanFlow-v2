@@ -3,6 +3,36 @@
 Runner-facing request shapes for card updates, handoff packets, and lease release.
 USER-GUIDE.md remains the product overview. This file is the exact contract.
 
+## Owner controls
+
+Read `GET /api/fleet/cards/{id}/actions` before acting. The response includes the current state, opaque `version`, primary action, available actions and any `disabledReason`. For reassignment, read `GET /api/projects/{projectId}/worker-lanes` for the assigned machines' reported lanes and busy status.
+
+Send `POST /api/fleet/cards/{id}/actions/{action}` with the exact `version` from that read. The UI uses the same service with actor `owner`. A changed snapshot returns HTTP 409 with `Card #N moved to X. Refreshed.` and makes no change. Fetch the actions again before asking the owner to choose. An unavailable action returns HTTP 422.
+
+| Action | Additional fields and effect |
+|---|---|
+| `send`, `top`, `up`, `down`, `remove` | Queue the card, move it or remove it. Build admission requires the existing brief. |
+| `undo` | Send `undoEventId` from the move or removal response and the **post-action** version. Undo expires at `undoUntil` (eight seconds), on subsequent Fleet activity or when the relevant card or queue state changes. |
+| `stop` | Revoke the active lease and requeue the same stage. |
+| `retry` | Release the lease, clear a worker block and requeue the same stage. |
+| `reassign` | Send `machineId` and `laneId`. Revoke the active lease and requeue the stage targeted to this lane. |
+| `take`, `release` | Claim the card manually or release the owner's claim. |
+| `review`, `log`, `evidence` | Record the view. The actions read includes the PR URL and checks. The log action returns `log`. |
+| `approve` | Requires `ownerApproved: true` and uses the same deploy approval rules as `approve-deploy`. The label uses the environment of the latest deployment receipt for this merge, defaulting to PROD. |
+| `reopen` | Return a Done card to To Do using normal status and pipeline reopening rules. |
+
+### Owner stop and renewal
+
+Stop & requeue and Reassign archive an active lease with its original lease ID and end reason `stopped by owner`. While this is the latest lease for the card, `POST /api/tasks/{id}/lease/heartbeat` from that machine and lane (case-insensitive) returns HTTP 409 with the following body.
+
+```json
+{"code":"LEASE_REVOKED","revokedBy":"owner","reason":"stopped by owner"}
+```
+
+Stop the agent and skip reclaim. Repeated heartbeats report the same stop. Direct acquisition and `/api/fleet/assign` in assign or claim mode cannot reclaim the stopped holder's lease. A fresh queue dispatch through `POST /api/fleet/next` can grant a new lease even to the same lane. Compare the returned lease ID on every renewal and stop the old run if it changes. A different current holder produces the usual HTTP 409 with `holder`. Ordinary expiry still returns HTTP 422 with `Task {id} has no active lease to renew.` A later expiry never reactivates an older stop.
+
+With no active lease, `DELETE /api/tasks/{id}/lease?machineId=...&laneId=...` returns 204 and leaves the requeue intact even with `reason=failed`. Include the original `leaseId` in the DELETE query or the assign release body so delayed cleanup becomes a no-op if the lease has changed. Without it, a release from the same machine and lane identifies the current run.
+
 ## `POST /api/fleet/cards/{id}/update`
 
 Milestone check-in. One accepted update per lane per minute. A second update inside that window returns HTTP 429 with `{ "message": "..." }`.

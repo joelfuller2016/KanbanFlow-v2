@@ -16,8 +16,9 @@ public sealed record FleetAssignRequest(
     string? IssueUrl,
     bool Transfer = false,
     bool OwnerAssigned = false,
-    bool FromQueue = false,
-    string? Reason = null);
+    [property: System.Text.Json.Serialization.JsonIgnore] bool FromQueue = false,
+    string? Reason = null,
+    int? LeaseId = null);
 
 public sealed record FleetAssignResult(
     int TaskId, int? LeaseId, string? MachineId, string? Engine, string? LaneId,
@@ -120,7 +121,10 @@ public sealed class FleetAssignService(
         FleetTaskLeaseView? lease = null;
         try
         {
-            lease = await leases.AcquireAsync(task.Id, new(machineId, laneId, provider), ct);
+            var write = new FleetLeaseWrite(machineId, laneId, provider);
+            lease = request.FromQueue
+                ? await leases.DispatchAsync(task.Id, write, ct)
+                : await leases.AcquireAsync(task.Id, write, ct);
             var startWork = mode == "claim";
             var updated = await tasks.AssignAsync(task.Id, assignee, actor, claim: true, startWork, ct);
             await LinkAsync(task.Id, prUrl, "Pull request", actor, createdLinks, ct);
@@ -134,7 +138,8 @@ public sealed class FleetAssignService(
         }
         catch
         {
-            await CompensateAsync(task.Id, previous, actor, lease, machineId, laneId, released, createdLinks, ct);
+            if (lease != null || released != null)
+                await CompensateAsync(task.Id, previous, actor, lease, machineId, laneId, released, createdLinks, ct);
             throw;
         }
     }

@@ -82,6 +82,7 @@ public sealed class WorkerLeaseService(
         await using var db = await factory.CreateDbContextAsync(ct);
         var task = await db.Tasks.AsNoTracking().FirstOrDefaultAsync(t => t.Id == taskId, ct)
             ?? throw new TaskNotFoundException(taskId);
+        await FleetLeaseStore.CheckStopAsync(db, taskId, trimmed, ct);
         if (!ClaimPolicy.IsSameActor(task.ClaimedBy, trimmed) || task.LeaseExpiresAt is null)
             throw new TaskClaimConflictException(taskId, task.ClaimedBy ?? "", task.ClaimedAt);
 
