@@ -26,7 +26,7 @@ public sealed class WorkerActionService(IDbContextFactory<AppDbContext> factory,
     private const string Owner = "owner";
     private sealed record UndoData(int ItemId, int Index, string Version);
     private sealed record Snapshot(WorkerControls Controls, TaskItem Card, FleetCardPipeline? Pipeline,
-        FleetWorkQueueItem? Item, List<FleetWorkQueueItem> Order, FleetCardBrief? Brief, string Stage);
+        FleetWorkQueueItem? Item, List<FleetWorkQueueItem> Order, FleetCardBrief? Brief, string Stage, bool Ready);
 
     public async Task<WorkerLane[]> LanesAsync(int projectId, CancellationToken ct = default)
     {
@@ -88,7 +88,7 @@ public sealed class WorkerActionService(IDbContextFactory<AppDbContext> factory,
             (row?.QaPassed switch { true => "passed", false => "failed", _ => "not recorded" }) +
             $" · Checks: {row?.GitHubChecks ?? "not recorded"}";
         var actions = WorkerActionRegistry.For(state, order.FindIndex(i => i.TaskId == id), order.Count, ready, pr, environment,
-            item is { Status: "dispatched", DispatchedLeaseId: null } && lease == null)
+            item is { Status: "dispatched", DispatchedLeaseId: null } && lease == null, held: work?.Held == true)
             .Select(a => a with { Api = a.Api.Replace("{taskId}", id.ToString()) }).ToArray();
         // Exclude lease heartbeats, but bind a confirmation to the exact run, stage and evidence.
         var version = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
@@ -100,13 +100,20 @@ public sealed class WorkerActionService(IDbContextFactory<AppDbContext> factory,
             Order = item?.Status is "queued" or "removed" ? order.Select(i => i.Id) : null
         })));
         return new(new(id, project, state, version, environment, pr, checks, commit, actions) { Work = work, RequiredRole = requiredRole },
-            task, row, item, order, brief, stage);
+            task, row, item, order, brief, stage, ready);
     }
 
     public async Task<WorkerResult> ExecuteAsync(int id, string action, WorkerCommand request, CancellationToken ct = default)
     {
         // AssignmentStore owns a separate SQLite transaction. Read lane inventory before taking the writer lock.
         WorkerLane[] lanes = action == "reassign" ? await LanesAsync((await GetAsync(id, ct)).ProjectId, ct) : [];
+        // Match dispatch lock order, including implicit queue changes such as reopen.
+        return await queue.WithGate(() => ExecuteUnderGateAsync(id, action, request, lanes, ct), ct);
+    }
+
+    private async Task<WorkerResult> ExecuteUnderGateAsync(int id, string action, WorkerCommand request,
+        WorkerLane[] lanes, CancellationToken ct)
+    {
         await using var db = await factory.CreateDbContextAsync(ct);
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         var s = await ReadAsync(db, id, ct);
@@ -151,7 +158,7 @@ public sealed class WorkerActionService(IDbContextFactory<AppDbContext> factory,
             case "release":
                 await TaskService.ReleaseInContextAsync(db, id, Owner, ct);
                 message = "Released";
-                if (index >= 0 || (s.Stage == "build" && s.Brief == null)) break;
+                if (index >= 0 || !s.Ready) break;
                 goto case "send";
             case "send":
                 await queue.TrackAddAsync(db, view.ProjectId, [id], new(null, null, null), s.Stage,

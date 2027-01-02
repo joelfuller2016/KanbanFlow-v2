@@ -88,6 +88,69 @@ public sealed partial class FleetHandoffPipelineTests
     }
 
     [Fact]
+    public async Task DispatchSkipsCandidateRemovedAfterSelection()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (_, id) = await SeedAsync(factory);
+        await using var app = await StartAsync(factory);
+        using var client = Client(app);
+        await Act(client, id, "send");
+        await using var dispatch = factory.CreateDbContext();
+        var candidate = dispatch.FleetWorkQueueItems.Single(i => i.TaskId == id && i.Status == "queued");
+        await Act(client, id, "remove");
+
+        Assert.False(await FleetWorkQueueStore.TryDispatchAsync(dispatch, candidate, "pc:Dell",
+            "De-codex-1", WorkStatus.Todo, TimeProvider.System, CancellationToken.None));
+        await using var db = factory.CreateDbContext();
+        Assert.Equal("removed", db.FleetWorkQueueItems.Single(i => i.Id == candidate.Id).Status);
+    }
+
+    [Fact]
+    public async Task WorkerReleasesIncompleteBuildWithoutQueueing()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (_, id) = await SeedAsync(factory);
+        await using (var db = factory.CreateDbContext())
+        {
+            db.FleetCardBriefs.Single(b => b.TaskId == id).TestPlan = "  ";
+            await db.SaveChangesWithAuditAsync("owner");
+        }
+        await using var app = await StartAsync(factory);
+        using var client = Client(app);
+        Assert.NotNull((await Controls(client, id)).Primary!.DisabledReason);
+        await Act(client, id, "take");
+        Assert.Equal("Mine", (await Controls(client, id)).State);
+        await Act(client, id, "release");
+        await using var check = factory.CreateDbContext();
+        Assert.Null(check.Tasks.Single(t => t.Id == id).ClaimedBy);
+        Assert.Empty(check.FleetWorkQueueItems.Where(i => i.TaskId == id));
+    }
+
+    [Fact]
+    public async Task WorkerApprovesWhileDeployerHoldsLease()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (project, id) = await SeedAsync(factory);
+        await SeedMachineAsync(factory, project);
+        await using var app = await StartAsync(factory);
+        using var client = Client(app);
+        await AdvanceToAsync(client, project, id, "deploy");
+        var taken = await client.PostAsJsonAsync("/api/fleet/next", new
+        {
+            machineId = "pc:Dell", laneId = "De-codex-1", engine = "codex", role = "deployer"
+        });
+        Assert.Equal(HttpStatusCode.OK, taken.StatusCode);
+        var view = await Controls(client, id);
+        Assert.Equal("Awaiting deploy", view.State);
+        Assert.Equal("approve", view.Primary?.Id);
+        Assert.Contains(view.Actions, a => a.Id == "stop" && !a.Primary && a.DisabledReason == null);
+        await Act(client, id, "approve");
+        await using var db = factory.CreateDbContext();
+        Assert.True(db.FleetCardPipelines.Single(p => p.TaskId == id).DeployApproved);
+        Assert.Equal("De-codex-1", db.FleetTaskLeases.Single(l => l.TaskId == id).LaneId);
+    }
+
+    [Fact]
     public async Task WorkerMovesClaimsAndUndo()
     {
         using var factory = new SqliteFileTestFactory();

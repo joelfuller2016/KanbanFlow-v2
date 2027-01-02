@@ -27,7 +27,7 @@ internal static class WorkerActionRegistry
         new("retry", "Retry", "↻", ["Stalled", "Error"], "Release the current run and retry this stage.", Primary: true, Gold: true),
         new("reassign", "Reassign to lane…", "⇄", ["Queued", "Claimed", "Building", "Tests", "Stalled", "Error"],
             "Send this stage to a specific lane.", Sheet: true),
-        new("stop", "Stop & requeue", "■", ["Claimed", "Building", "Tests", "Stalled", "Error"],
+        new("stop", "Stop & requeue", "■", ["Claimed", "Building", "Tests", "Stalled", "Error", "Awaiting deploy"],
             "Revoke the lease and queue this stage again.", Primary: true, Sheet: true),
         new("remove", "Remove from queue", "−", ["Queued"], "Remove this card from Fleet pickup.", Undo: true),
         new("log", "Open log", "≡", ["Stalled", "Error"], "Read the last worker log."),
@@ -47,6 +47,7 @@ internal static class WorkerActionRegistry
         FleetLaneStatus? lane = null, string? holder = null) => work switch
     {
         { Stage: "done" } => "Done",
+        { Stage: "deploy" } when !approved => "Awaiting deploy",
         { Phase: "stalled" } => "Stalled",
         _ when lane?.StalledReason != null => "Stalled",
         _ when lane?.Error != null || blocked && work != null => "Error",
@@ -57,16 +58,16 @@ internal static class WorkerActionRegistry
             _ => "Building"
         },
         _ when !string.IsNullOrWhiteSpace(holder) => ClaimPolicy.IsSameActor(holder, "owner") ? "Mine" : "Taken",
-        { Stage: "deploy" } when !approved => "Awaiting deploy",
         { Stage: "review" } => "Review",
         { Status: "queued" } => "Queued",
         _ => "Ready"
     };
 
     internal static WorkerAction[] For(string state, int index, int count, bool brief, string? pr, string environment,
-        bool dispatchPending = false) =>
+        bool dispatchPending = false, bool held = false) =>
         Actions.Where(a => a.AllowedStates.Contains(state))
-        .Select(a => a.Id == "stop" && state is "Stalled" or "Error" ? a with { Primary = false } : a)
+        .Where(a => a.Id != "stop" || state != "Awaiting deploy" || held)
+        .Select(a => a.Id == "stop" && state is "Stalled" or "Error" or "Awaiting deploy" ? a with { Primary = false } : a)
         .Select(a => a.Id switch
         {
             "stop" or "retry" or "reassign" when dispatchPending =>

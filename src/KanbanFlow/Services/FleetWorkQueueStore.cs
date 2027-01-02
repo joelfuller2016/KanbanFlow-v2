@@ -292,13 +292,7 @@ public sealed class FleetWorkQueueStore(
                 if (!await MachineCanRunAsync(task, machineId, machine, assignmentRoles, ct))
                     continue;
 
-                item.Status = FleetWorkQueueStatuses.Dispatched;
-                item.DispatchedMachineId = machineId;
-                item.DispatchedLaneId = laneId;
-                item.DispatchedAt = clock.GetUtcNow().UtcDateTime;
-                item.PreviousStatus ??= (int)task.Status;
-                item.UpdatedAt = item.DispatchedAt.Value;
-                await db.SaveChangesWithAuditAsync($"{machineId}/{laneId}", ct);
+                if (!await TryDispatchAsync(db, item, machineId, laneId, task.Status, clock, ct)) continue;
                 taken = item;
                 break;
             }
@@ -309,6 +303,25 @@ public sealed class FleetWorkQueueStore(
         }
 
         return new(taken, taken is null && buildCapped);
+    }
+
+    internal static async Task<bool> TryDispatchAsync(AppDbContext db, FleetWorkQueueItem item,
+        string machineId, string laneId, WorkStatus status, TimeProvider clock, CancellationToken ct)
+    {
+        // Some lease writers bypass Gate. Keep the database check and dispatch under one writer lock.
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        if (!await db.FleetWorkQueueItems.AnyAsync(i => i.Id == item.Id &&
+            i.Status == FleetWorkQueueStatuses.Queued, ct)) return false;
+
+        item.Status = FleetWorkQueueStatuses.Dispatched;
+        item.DispatchedMachineId = machineId;
+        item.DispatchedLaneId = laneId;
+        item.DispatchedAt = clock.GetUtcNow().UtcDateTime;
+        item.PreviousStatus ??= (int)status;
+        item.UpdatedAt = item.DispatchedAt.Value;
+        await db.SaveChangesWithAuditAsync($"{machineId}/{laneId}", ct);
+        await tx.CommitAsync(ct);
+        return true;
     }
 
     public async Task<string> ExplainMissAsync(
@@ -1329,7 +1342,7 @@ public sealed class FleetWorkQueueStore(
     private static string Actor(string? actor) =>
         string.IsNullOrWhiteSpace(actor) ? "owner" : actor.Trim();
 
-    private async Task<T> WithGate<T>(Func<Task<T>> action, CancellationToken ct)
+    internal async Task<T> WithGate<T>(Func<Task<T>> action, CancellationToken ct)
     {
         await Gate.WaitAsync(ct).ConfigureAwait(false);
         try { return await action().ConfigureAwait(false); }
