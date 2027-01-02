@@ -4816,6 +4816,42 @@ async function main() {
       await runSettingsAllAndAssert(page, baseUrl);
     });
 
+    await test("Phone card panel stays inside 390x844 and Fleet close returns to Fleet (#3722)", async () => {
+      const phoneProject = await api("POST", "/api/projects", { name: `Phone card ${stamp}`, actor: "ui-e2e" });
+      const phoneFeature = await api("POST", `/api/projects/${phoneProject.id}/features`, { name: "Unsorted", actor: "ui-e2e" });
+      const phoneTask = await api("POST", `/api/features/${phoneFeature.id}/tasks`, {
+        name: "Phone card panel", actor: "ui-e2e",
+      });
+      const saved = page.viewportSize();
+      try {
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.goto(`${baseUrl}/project/${phoneProject.id}?task=${phoneTask.id}`);
+        const panel = page.locator('[data-testid="task-detail-panel"]');
+        await panel.waitFor({ state: "visible" });
+        const left = await panel.evaluate((el) => el.getBoundingClientRect().left);
+        assert(left >= 0, `phone card panel left edge ${left} is outside the viewport`);
+        await page.addStyleTag({ content: "html { overflow-y: scroll !important; scrollbar-gutter: stable; } ::-webkit-scrollbar { width: 15px !important; }" });
+        const gutterLeft = await panel.evaluate((el) => el.getBoundingClientRect().left);
+        assert(gutterLeft >= 0, `phone card panel left edge ${gutterLeft} after a scrollbar gutter`);
+
+        const from = "/fleet?lane=CX&machine=pc%3ADesk";
+        await page.goto(`${baseUrl}/project/${phoneProject.id}?task=${phoneTask.id}&from=${encodeURIComponent(from)}`);
+        await panel.waitFor({ state: "visible" });
+        await page.locator('[data-testid="task-detail-close-button"]').click();
+        await page.waitForURL((url) => url.pathname === "/fleet" && url.searchParams.get("lane") === "CX");
+
+        await page.goto(`${baseUrl}/project/${phoneProject.id}?task=${phoneTask.id}`);
+        await panel.waitFor({ state: "visible" });
+        await page.locator('[data-testid="task-detail-close-button"]').click();
+        await panel.waitFor({ state: "hidden" });
+        assert(new URL(page.url()).pathname === `/project/${phoneProject.id}`,
+          `closing a board card left the project: ${page.url()}`);
+      } finally {
+        if (saved) await page.setViewportSize(saved);
+        await api("DELETE", `/api/projects/${phoneProject.id}`).catch(() => {});
+      }
+    });
+
     // ── Cleanup of API-created data (best effort) ──
     await api("DELETE", `/api/projects/${proj.id}`).catch(() => {});
     await api("DELETE", `/api/projects/${orderProj.id}`).catch(() => {});

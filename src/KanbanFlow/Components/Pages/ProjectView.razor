@@ -1665,6 +1665,13 @@ else
         selectedTask = null;
         detailPanelAddSubtaskParentId = null;
         detailPanelExpandSubtasks = false;
+        // Show in outline closes the panel to reveal the project outline. That is not a
+        // card close, so a Fleet origin stays on the project for that path.
+        if (returnFocus && FleetCardLinks.SafeFleetReturn(QueryValue(Nav.Uri, "from")) is { } fleetReturn)
+        {
+            Nav.NavigateTo(fleetReturn);
+            return;
+        }
         await LoadProject();
     }
 
@@ -3098,6 +3105,11 @@ else
             if (DeepLinkTaskId is int taskId)
             {
                 query = query.Length == 0 ? $"?task={taskId}" : $"{query}&task={taskId}";
+            }
+            if (FleetCardLinks.SafeFleetReturn(QueryValue(Nav.Uri, "from")) is { } fleetReturn)
+            {
+                var encoded = Uri.EscapeDataString(fleetReturn);
+                query = query.Length == 0 ? $"?from={encoded}" : $"{query}&from={encoded}";
             }
             if (WorkflowRequestId is Guid requestId)
             {

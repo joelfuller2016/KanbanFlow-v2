@@ -33,7 +33,7 @@ else
     @if (drawer != null)
     {
         <FleetLaneDrawer @key="selected" Model="drawer" OnClose="CloseAsync" OnRetry="ReloadAsync"
-                         ProjectId="@(Project?.Id ?? 0)" />
+                         ProjectId="@(Project?.Id ?? 0)" ReturnPath="@LaneReturnPath" />
     }
 }
 
@@ -60,6 +60,18 @@ else
     private IJSObjectReference? module;
     private DotNetObjectReference<FleetMapView>? self;
     private int selectionVersion;
+    private string LaneReturnPath
+    {
+        get
+        {
+            var path = selected is { } key
+                ? FleetCardLinks.LanePath(key.Machine, key.Lane)
+                : "/fleet";
+            if (Project is not { } project) return path;
+            var separator = path.Contains('?', StringComparison.Ordinal) ? '&' : '?';
+            return $"{path}{separator}project={project.Id}";
+        }
+    }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {

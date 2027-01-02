@@ -24,7 +24,7 @@
                 @stuck.Reason
                 @if (Model.Lane.Card?.Id != stuck.TaskId)
                 {
-                    <div class="acts"><a href="/project/@(stuck.ProjectId)?task=@stuck.TaskId">Open card</a></div>
+                    <div class="acts"><a href="@CardHref(stuck.ProjectId, stuck.TaskId)">Open card</a></div>
                 }
             </div>
         }
@@ -49,7 +49,7 @@
         {
             <div>
                 <div class="lbl">Current card</div>
-                <a class="cur @Model.State" href="@Model.CardUrl">
+                <a class="cur @Model.State" href="@(Model.CardUrl is { } cardUrl ? FleetCardLinks.WithFleetReturn(cardUrl, ReturnPath) : null)">
                     <div class="ct">#@card.Id · @card.Name</div>
                     @if (Model.CardUrl != null) { <div class="cm">Open card detail →</div> }
                 </a>
@@ -74,7 +74,7 @@
             @if (Status?.LastTaskId is int last)
             {
                 <div><div class="lbl">Last card</div>
-                    <a class="cur" href="/project/@(Status.LastProjectId)?task=@last">#@last · @Status.LastTitle</a>
+                    <a class="cur" href="@CardHref(Status.LastProjectId, last)">#@last · @Status.LastTitle</a>
                 </div>
             }
         }
@@ -138,8 +138,11 @@
 @code {
     [Parameter, EditorRequired] public FleetLaneDrawerModel Model { get; set; } = default!;
     [Parameter] public int ProjectId { get; set; }
+    [Parameter] public string? ReturnPath { get; set; }
     [Parameter] public EventCallback OnClose { get; set; }
     [Parameter] public EventCallback OnRetry { get; set; }
+    private string CardHref(int? projectId, int taskId) =>
+        projectId is int id ? FleetCardLinks.WithFleetReturn($"/project/{id}?task={taskId}", ReturnPath) : "";
     private FleetLaneStatus? Status => Model.Status;
     private string SendUrl => $"/project/{ProjectId}?sendMachine={Uri.EscapeDataString(Model.Machine.MachineId)}&sendLane={Uri.EscapeDataString(Model.Lane.Name)}";
     private bool SameLane(FleetTaskLeaseView lease) => lease.LaneId.Equals(Model.Lane.Name, StringComparison.OrdinalIgnoreCase);

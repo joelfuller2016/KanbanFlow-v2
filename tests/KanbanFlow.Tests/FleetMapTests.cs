@@ -133,10 +133,15 @@ public sealed class FleetMapTests
             Assert.Contains("2 cards stuck", map);
             Assert.Contains("Stuck #3620", map);
             var drawer = (await renderer.RenderComponentAsync<FleetLaneDrawer>(ParameterView.FromDictionary(
-                new Dictionary<string, object?> { ["Model"] = new FleetLaneDrawerModel(Pc, idle, null, Now.UtcDateTime) }))).ToHtmlString();
+                new Dictionary<string, object?>
+                {
+                    ["Model"] = new FleetLaneDrawerModel(Pc, idle, null, Now.UtcDateTime),
+                    ["ReturnPath"] = FleetCardLinks.LanePath(Pc.MachineId, idle.Name)
+                }))).ToHtmlString();
             Assert.Contains("Last card #3620 is stuck", drawer);
             Assert.Contains("Checks failed.", drawer);
-            Assert.Contains("/project/10?task=3620", drawer);
+            Assert.Contains("/project/10?task=3620&amp;from=", drawer);
+            Assert.Contains(Uri.EscapeDataString(FleetCardLinks.LanePath(Pc.MachineId, idle.Name)), drawer);
             Assert.DoesNotContain(">Ready<", drawer);
         });
     }
