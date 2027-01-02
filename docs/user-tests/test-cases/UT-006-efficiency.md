@@ -6,6 +6,8 @@
 
 **Starting point:** Home page of the site, https://kanbanflow.heystack.studio. Navigate only by visible UI.
 
+**How to do the steps:** help article [`common-jobs`](../../help/common-jobs.md). Tester setup is in its "For testers" section.
+
 ## Steps
 1. Check the health of all bots.
    - **Expected:** One click or the home page itself shows every bot's health, freshness and problems in under 15 seconds.
@@ -26,3 +28,6 @@
 
 ## Latest run
 2027-01-02, build 3ea3529: Partial — 5 clicks; ≥36 s estimated. See `../runs/2027-01-02-3ea3529.md`.
+
+## Reset
+Nothing to reset.

@@ -6,6 +6,8 @@
 
 **Starting point:** Home page of the site, https://kanbanflow.heystack.studio. Navigate only by visible UI.
 
+**How to do the steps:** help article [`stop-requeue-reassign`](../../help/stop-requeue-reassign.md). Tester setup is in its "For testers" section.
+
 ## Steps
 1. Find a card a bot is building.
    - **Expected:** The card shows which bot is building it and in which project.
@@ -28,4 +30,7 @@
 - Multi-repo: every step the owner must do is possible from the UI, or the screen says plainly who does it and how. A step that needs a config file, API call or server change without saying so is a finding (severity 3 or higher).
 
 ## Latest run
-Not run yet. Written Jan 2, 2027 against build 4bf6cd5. Guide: [`../guide/UT-015-stop-reassign.md`](../guide/UT-015-stop-reassign.md).
+Not run yet. Written Jan 2, 2027 against build 4bf6cd5.
+
+## Reset
+Remove the sandbox card from the queue.

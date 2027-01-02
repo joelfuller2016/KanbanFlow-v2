@@ -2,9 +2,11 @@
 
 **Persona and goal:** Owner with many projects: "I have a new GitHub repo. I want the fleet to be able to work on it, and I want to know when it is ready."
 
-**Preconditions:** A sandbox project and throwaway repo (see the sandbox proposal in `../guide/README.md`). Until the sandbox exists, walk the setup screens read-only on the live site and stop before saving. Desktop browser.
+**Preconditions:** A sandbox project and throwaway repo (see the sandbox proposal in [`../../help/README.md`](../../help/README.md)). Until the sandbox exists, walk the setup screens read-only on the live site and stop before saving. Desktop browser.
 
 **Starting point:** Home page of the site, https://kanbanflow.heystack.studio. Navigate only by visible UI.
+
+**How to do the steps:** help article [`add-repo-to-fleet`](../../help/add-repo-to-fleet.md). Tester setup is in its "For testers" section.
 
 ## Steps
 1. Find how to start a new project.
@@ -28,4 +30,7 @@
 - Multi-repo: every step the owner must do is possible from the UI, or the screen says plainly who does it and how. A step that needs a config file, API call or server change without saying so is a finding (severity 3 or higher).
 
 ## Latest run
-Not run yet. Written Jan 2, 2027 against build 4bf6cd5. Guide: [`../guide/UT-008-add-project.md`](../guide/UT-008-add-project.md).
+Not run yet. Written Jan 2, 2027 against build 4bf6cd5.
+
+## Reset
+Remove the sandbox card from the queue. Keep the sandbox project for the next run.

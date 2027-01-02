@@ -6,6 +6,8 @@
 
 **Starting point:** Home page of the site, https://kanbanflow.heystack.studio. Navigate only by visible UI.
 
+**How to do the steps:** help article [`read-board`](../../help/read-board.md). Tester setup is in its "For testers" section.
+
 ## Steps
 1. Open the KanbanFlow-v2 project.
    - **Expected:** The project is visible on the home page; one click opens its board within 3 seconds.
@@ -28,3 +30,6 @@
 
 ## Latest run
 2027-01-02, build 3ea3529: Partial — ~61 s, 10 clicks/filter selections. See `../runs/2027-01-02-3ea3529.md`.
+
+## Reset
+Clear filters.

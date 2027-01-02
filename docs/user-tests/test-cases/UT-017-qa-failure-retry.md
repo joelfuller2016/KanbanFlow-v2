@@ -6,6 +6,8 @@
 
 **Starting point:** Home page of the site, https://kanbanflow.heystack.studio. Navigate only by visible UI.
 
+**How to do the steps:** help article [`qa-failure-retry`](../../help/qa-failure-retry.md). Tester setup is in its "For testers" section.
+
 ## Steps
 1. Find cards whose tests failed.
    - **Expected:** The attention list shows failed QA with the project name.
@@ -28,4 +30,7 @@
 - Multi-repo: every step the owner must do is possible from the UI, or the screen says plainly who does it and how. A step that needs a config file, API call or server change without saying so is a finding (severity 3 or higher).
 
 ## Latest run
-Not run yet. Written Jan 2, 2027 against build 4bf6cd5. Guide: [`../guide/UT-017-qa-failure-retry.md`](../guide/UT-017-qa-failure-retry.md).
+Not run yet. Written Jan 2, 2027 against build 4bf6cd5.
+
+## Reset
+Remove the sandbox card.

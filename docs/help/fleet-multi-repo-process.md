@@ -1,10 +1,19 @@
+---
+id: fleet-multi-repo-process
+title: Fleet across many repos, how the process works
+pages: [/fleet, /project/:id?view=fleet, /needs-you]
+audience: owner, server admin, PC admin
+last_verified_build: 4bf6cd5 (read from code; not walked in the UI)
+related_test_cases: [UT-008, UT-009, UT-010, UT-011, UT-012, UT-013, UT-014, UT-015, UT-016, UT-017, UT-018, UT-019]
+---
+
 # Fleet across many repos: how the process works
 
 This page maps how a project (one KanbanFlow project linked to one GitHub repo) gets onto the KanbanFlow + GSD fleet, and how one of its cards travels from Queued to Done. For every step it says whether a normal owner can do it from the KanbanFlow UI, or whether it needs a config file, an API call, a script on a PC, or a server change.
 
 - **Read from code at:** KanbanFlow-v2 `4bf6cd5` (live build on Jan 2, 2027) and gsd-workflow `cb5932d` (the version both workers run).
 - **Written:** Jan 2, 2027. Docs only; nothing here was run against the live queue.
-- **Used by:** the multi-repo test cases UT-008 to UT-019 and the guide pages in [`../user-tests/guide/`](../user-tests/guide/README.md).
+- **Used by:** the multi-repo test cases UT-008 to UT-019 and their help articles (see [README.md](README.md)).
 
 ## Words used here
 
@@ -18,6 +27,8 @@ This page maps how a project (one KanbanFlow project linked to one GitHub repo) 
 | Lease | The time-limited hold a lane has on a card while it works. |
 
 ## The flow
+
+**Canonical map: System Map Studio (link pending).** The diagram below is a stand-in until that link is added.
 
 ```mermaid
 flowchart TD

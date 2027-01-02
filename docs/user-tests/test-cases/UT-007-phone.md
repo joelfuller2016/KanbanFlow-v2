@@ -6,6 +6,8 @@
 
 **Starting point:** Home page of the site, https://kanbanflow.heystack.studio. Navigate only by visible UI.
 
+**How to do the steps:** help article [`phone-first-glance`](../../help/phone-first-glance.md). Tester setup is in its "For testers" section.
+
 ## Steps
 1. Open the home page and read it without clicking.
    - **Expected:** Within 3 seconds the page loads and shows a plain-language summary of working, idle and stuck bots, their work, and items needing the owner. All navigation is reachable and labelled.
@@ -28,3 +30,6 @@
 
 ## Latest run
 2027-01-02, build 3ea3529: Success, with mobile friction — ~37 s, 3 clicks to open card plus 1 to close. See `../runs/2027-01-02-3ea3529.md`.
+
+## Reset
+Nothing to reset.
