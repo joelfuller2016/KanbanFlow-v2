@@ -213,9 +213,10 @@ public sealed class FleetPhaseEventStore(IDbContextFactory<AppDbContext> factory
             heartbeat = worker?.HeartbeatAt?.UtcDateTime ?? heartbeat;
             var stallText = WorkerStall(worker) ?? stalled;
             var role = worker?.Role ?? pair.Worker?.Role;
-            var plan = FleetNextStep.Plan(now, heartbeat, l.ExpiresAt, l.TaskId,
+            var phase = latest?.Phase ?? worker?.Phase;
+            var plan = FleetNextStep.Plan(now, l.HeartbeatAt, l.ExpiresAt, l.TaskId,
                 FleetNextStep.PcOffline(presence?.GetValueOrDefault(l.MachineId)),
-                stallText != null || latest?.Phase == "stalled" || worker?.State is "stalled" or "error",
+                stallText != null || phase == "stalled" || worker?.State is "stalled" or "error",
                 c.StallRetryCount, retries);
             return new FleetLaneStatus(l.MachineId, l.LaneId, worker?.Provider ?? l.Provider,
                 worker != null ? !worker.Stale : online, l.TaskId, c.Name,
@@ -227,8 +228,8 @@ public sealed class FleetPhaseEventStore(IDbContextFactory<AppDbContext> factory
                 Work = FleetStageState.Resolve(c.Status == WorkStatus.Done ? FleetPipelineStages.Done : c.Pipeline,
                     c.Dispatch, c.Dispatch == null ? null : "dispatched",
                     l.LaneId, l.MachineId, latest?.Phase),
-                Now = FleetBotText.Now(latest?.Detail, statusNotes.GetValueOrDefault(l.TaskId), latest?.Phase),
-                Next = FleetNextStep.Next(role, latest?.Phase, c.Pipeline ?? c.Dispatch),
+                Now = FleetBotText.Now(latest?.Detail, statusNotes.GetValueOrDefault(l.TaskId), phase),
+                Next = FleetNextStep.Next(role, phase, c.Pipeline ?? c.Dispatch),
                 Plan = plan.Text,
                 PlanAt = plan.At
             };

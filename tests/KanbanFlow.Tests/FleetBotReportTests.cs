@@ -239,6 +239,109 @@ public sealed class FleetBotReportTests
         Assert.Equal(expires, lane.PlanAt);
     }
 
+    [Fact]
+    public async Task LiveComposerUsesTheLaneClaimWhenASupersededLeaseIsStillListed()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var clock = new Clock { Now = DateTimeOffset.Parse("2027-01-02T14:00:00Z") };
+        int currentId;
+        int priorId;
+        await using (var db = factory.CreateDbContext())
+        {
+            var feature = new Feature { Name = "Build", Project = new Project { Name = "App" } };
+            var prior = new TaskItem { Name = "Old card", StallRetryCount = 2, Feature = feature };
+            var current = new TaskItem { Name = "New card", StallRetryCount = 0, Feature = feature };
+            db.Tasks.AddRange(prior, current);
+            await db.SaveChangesAsync();
+            priorId = prior.Id;
+            currentId = current.Id;
+            db.FleetCardPipelines.AddRange(
+                new FleetCardPipeline { TaskId = priorId, ProjectId = feature.ProjectId, Stage = "build" },
+                new FleetCardPipeline { TaskId = currentId, ProjectId = feature.ProjectId, Stage = "qa" });
+            db.FleetPhaseEvents.AddRange(
+                new FleetPhaseEvent
+                {
+                    TaskId = priorId, MachineId = "pc:TDesk", LaneId = "codex-3", LeaseId = 1,
+                    Phase = "working", Detail = "Old card detail",
+                    OccurredAt = clock.Now.UtcDateTime, ReceivedAt = clock.Now.UtcDateTime
+                },
+                new FleetPhaseEvent
+                {
+                    TaskId = currentId, MachineId = "pc:TDesk", LaneId = "codex-3", LeaseId = 2,
+                    Phase = "qa", Detail = "Clicking through Done cards on TEST",
+                    OccurredAt = clock.Now.UtcDateTime, ReceivedAt = clock.Now.UtcDateTime
+                });
+            await db.SaveChangesAsync();
+        }
+
+        var expires = clock.Now.AddMinutes(20).UtcDateTime;
+        var live = new FleetLiveSnapshot(clock.Now, true,
+        [
+            new FleetLiveMachine("pc:TDesk", "TDesk", "pc", "online", true, clock.Now,
+                [new FleetLane("codex-3", "working", Provider: "codex", Source: "worker", CardId: currentId,
+                    LeaseId: 2, Phase: "qa", HeartbeatAt: clock.Now, Role: "qa")],
+                [], [], [],
+                [
+                    new FleetTaskLeaseView(1, priorId, 1, "pc:TDesk", "codex-3", "codex", 600,
+                        clock.Now.AddHours(-1).UtcDateTime, clock.Now.AddMinutes(-3).UtcDateTime, expires),
+                    new FleetTaskLeaseView(2, currentId, 1, "pc:TDesk", "codex-3", "codex", 600,
+                        clock.Now.UtcDateTime, clock.Now.UtcDateTime, expires)
+                ],
+                [], ["qa"], null, "online", clock.Now)
+        ]);
+        var composer = new FleetLiveComposer(new FleetHeartbeatStore(factory, clock, new()),
+            new AzureVmDiscovery(new FleetWorkerOptions(), Microsoft.Extensions.Logging.Abstractions.NullLogger<AzureVmDiscovery>.Instance),
+            clock, dbFactory: factory);
+        var lane = Assert.Single(Assert.Single((await composer.WithBotReportsAsync(live, default)).Machines).Lanes);
+        Assert.Equal("Clicking through Done cards on TEST", lane.Now);
+        Assert.Equal("Pass it to Ship, or send it back with the failed step", lane.Next);
+        Assert.Null(lane.Plan);
+    }
+
+    [Fact]
+    public async Task LanePlanUsesTheLeaseHeartbeatAndWorkerPhaseWhenNoPhaseEventExists()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var clock = new Clock { Now = DateTimeOffset.Parse("2027-01-02T14:00:00Z") };
+        int taskId;
+        int leaseId;
+        await using (var db = factory.CreateDbContext())
+        {
+            var task = new TaskItem
+            {
+                Name = "Heartbeat only",
+                Feature = new Feature { Name = "Build", Project = new Project { Name = "App" } }
+            };
+            db.Tasks.Add(task);
+            await db.SaveChangesAsync();
+            taskId = task.Id;
+            var lease = new FleetTaskLease
+            {
+                TaskId = taskId, MachineId = "pc:Desk", LaneId = "codex-3", Provider = "Codex",
+                AcquiredAt = clock.Now.AddHours(-1).UtcDateTime,
+                HeartbeatAt = clock.Now.AddMinutes(-3).UtcDateTime,
+                ExpiresAt = clock.Now.AddMinutes(20).UtcDateTime
+            };
+            db.FleetTaskLeases.Add(lease);
+            db.FleetCardPipelines.Add(new FleetCardPipeline { TaskId = taskId, ProjectId = task.Feature.ProjectId, Stage = "build" });
+            await db.SaveChangesAsync();
+            leaseId = lease.Id;
+        }
+
+        var beats = new FleetHeartbeatStore(factory, clock, new());
+        await beats.RecordAsync(new("Desk", null, null, null, null, null, null, null, null, null, null, null,
+            Lanes: System.Text.Json.JsonSerializer.SerializeToElement(new[]
+            {
+                new { laneId = "codex-3", state = "working", cardId = taskId, leaseId, role = "dev", phase = "tests" }
+            })), default);
+        var lane = await new FleetPhaseEventStore(factory, clock, beats).GetLaneAsync("pc:Desk", "codex-3");
+        Assert.Equal("Tests", lane.Now);
+        Assert.Equal("Open the PR", lane.Next);
+        var expiry = clock.Now.AddMinutes(20).UtcDateTime;
+        Assert.Equal($"Requeues at {FleetNextStep.LocalClock(expiry)}", lane.Plan);
+        Assert.Equal(expiry, lane.PlanAt);
+    }
+
     private sealed class Clock : TimeProvider
     {
         public DateTimeOffset Now { get; set; }

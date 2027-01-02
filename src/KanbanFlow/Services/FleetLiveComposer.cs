@@ -224,9 +224,7 @@ public sealed class FleetLiveComposer(
         IReadOnlyDictionary<int, int> retries, IReadOnlyDictionary<int, string> stages,
         DateTime now, int maxRetries)
     {
-        var lease = leases.FirstOrDefault(l =>
-            l.LaneId.Equals(lane.Name, StringComparison.OrdinalIgnoreCase)
-            && l.MachineId.Equals(machine.MachineId, StringComparison.OrdinalIgnoreCase));
+        var lease = CurrentLease(machine, lane, leases);
         var taskId = lease?.TaskId ?? lane.CardId;
         if (taskId is not int id) return lane;
         latestPhase.TryGetValue(lease?.Id ?? lane.LeaseId ?? 0, out var phaseEvent);
@@ -245,5 +243,22 @@ public sealed class FleetLiveComposer(
             Plan = plan.Text,
             PlanAt = plan.At is DateTime at ? new DateTimeOffset(at, TimeSpan.Zero) : null
         };
+    }
+
+    private static FleetTaskLeaseView? CurrentLease(
+        FleetLiveMachine machine, FleetLane lane, IReadOnlyList<FleetTaskLeaseView> leases)
+    {
+        var onLane = leases.Where(l =>
+            l.LaneId.Equals(lane.Name, StringComparison.OrdinalIgnoreCase)
+            && l.MachineId.Equals(machine.MachineId, StringComparison.OrdinalIgnoreCase));
+        if (lane.LeaseId is int leaseId)
+        {
+            var byId = onLane.FirstOrDefault(l => l.Id == leaseId);
+            if (byId != null) return byId;
+        }
+        if (lane.CardId is int cardId)
+            return onLane.Where(l => l.TaskId == cardId)
+                .OrderByDescending(l => l.AcquiredAt).ThenByDescending(l => l.Id).FirstOrDefault();
+        return onLane.OrderByDescending(l => l.AcquiredAt).ThenByDescending(l => l.Id).FirstOrDefault();
     }
 }
