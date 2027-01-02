@@ -1,4 +1,6 @@
 @implements IDisposable
+@inject NeedsYouService Inbox
+@inject FleetStuckCache StuckCache
 @inject FleetLiveService Live
 @inject FleetLiveComposer Composer
 @inject FleetPhaseEventStore Phases
@@ -199,9 +201,12 @@ else
                             .Select(i => i.Stage).FirstOrDefault() ?? t.Status.ToString(),
                         t.ClaimedAt, t.WorkerBlocked)).ToListAsync(ct);
             }
+            var stuck = await StuckCache.GetAsync(Inbox, ct);
+            var lastTasks = stuck.Count == 0 ? null : await Phases.LastTasksAsync(ct);
             var statuses = await Phases.ActiveAsync(null, null, ct);
             if (ct.IsCancellationRequested || request != version) return;
-            model = FleetMapModel.Build(live, feed, queue, Tasks, other, Clock.GetUtcNow(), statuses.ToDictionary(s => s.LeaseId!.Value));
+            model = FleetMapModel.Build(live, feed, queue, Tasks, other, Clock.GetUtcNow(),
+                statuses.ToDictionary(s => s.LeaseId!.Value), stuck, lastTasks);
             error = null;
             await RefreshDrawerAsync();
         }

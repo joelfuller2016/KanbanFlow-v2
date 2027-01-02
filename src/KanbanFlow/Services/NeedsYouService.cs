@@ -9,7 +9,11 @@ namespace KanbanFlow.Services;
 public sealed record NeedsYouItem(int TaskId, int ProjectId, string ProjectName, string Title,
     string Reason, string ReasonKind, DateTime Since, string ActionLabel, string ActionUrl);
 
-public sealed record NeedsYouInbox(IReadOnlyList<NeedsYouItem> Items, Dictionary<string, int> CountsByKind);
+public sealed record NeedsYouInbox(IReadOnlyList<NeedsYouItem> Items, Dictionary<string, int> CountsByKind)
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    public int OwnerCount => Items.Count(i => i.ReasonKind is NeedsYouService.Stuck or NeedsYouService.Deploy or NeedsYouService.Review);
+}
 
 public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, TimeProvider clock,
     IConfiguration configuration, GitHubReadCache? github = null, ClaimTtlSetting? claimTtl = null)

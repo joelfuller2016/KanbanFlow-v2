@@ -9,6 +9,7 @@ public sealed record FleetMapCard(int Id, int ProjectId, string Name, string? St
 public sealed record FleetMapLane(string Name, string? Provider, FleetMapCard? Card,
     string? Reference, bool Busy, string? Problem, string? Elapsed)
 {
+    public NeedsYouItem? StuckCard { get; init; }
     public FleetLaneStatus? Status { get; init; }
     public FleetLane? Worker { get; init; }
     public string State => Worker?.State == "offline" ? "Offline"
@@ -21,12 +22,25 @@ public sealed record FleetMapRoom(FleetLiveMachine Machine, IReadOnlyList<FleetM
     string Heartbeat, string? Warning)
 {
     public int Busy => Lanes.Count(l => l.Busy);
-    public bool Inactive => Machine.Status == "offline" && Busy == 0 && !Lanes.Any(l => l.Worker is { Stale: false });
+    public bool Online => IsOnline(Machine);
+
+    internal static bool IsOnline(FleetLiveMachine machine) => machine.Kind == "vm"
+        ? machine.Status == "online"
+        : machine.WorkerStatus == "online" && machine.WorkerHeartbeatAt != null;
+
+    internal static DateTimeOffset? LastSeen(FleetLiveMachine machine) =>
+        machine.Kind == "vm" ? machine.HeartbeatAt : machine.WorkerHeartbeatAt;
+
+    public bool Inactive => !Online && Busy == 0 && Machine.ActiveClaims.Count == 0
+        && !Machine.Assignments.Any(a => a.Enabled && a.MaxLanes > 0) && !Lanes.Any(l => l.StuckCard != null);
 }
 
 public sealed record FleetMapModel(IReadOnlyList<FleetMapRoom> Rooms,
     IReadOnlyList<FleetWorkQueueItemView> Waiting, string? Reason)
 {
+    public int StuckCount { get; init; }
+    public int Idle => Rooms.Where(r => r.Online).Sum(r => r.Lanes.Count(l => l.State == "Idle"));
+    public int Working => Rooms.Where(r => r.Online).Sum(r => r.Busy);
     public DateTime AsOf { get; init; }
 
     public string? UniqueMachineForLane(string lane)
@@ -39,7 +53,9 @@ public sealed record FleetMapModel(IReadOnlyList<FleetMapRoom> Rooms,
         machine.Assignments.Any(a => a.ProjectId == projectId && a.Enabled && a.MaxLanes > 0);
 
     public static FleetMapModel Build(FleetLiveSnapshot live, TeamSnapshot feed, FleetWorkQueueView queue,
-        IReadOnlyList<TaskItem> tasks, IReadOnlyList<FleetMapCard> otherCards, DateTimeOffset now, IReadOnlyDictionary<int, FleetLaneStatus>? statuses = null)
+        IReadOnlyList<TaskItem> tasks, IReadOnlyList<FleetMapCard> otherCards, DateTimeOffset now, IReadOnlyDictionary<int, FleetLaneStatus>? statuses = null,
+        IReadOnlyDictionary<int, NeedsYouItem>? stuck = null,
+        IReadOnlyDictionary<(string Machine, string Lane), int>? lastTasks = null)
     {
         var items = queue.Items.ToDictionary(i => i.TaskId);
         var cards = otherCards.ToDictionary(c => c.Id);
@@ -101,7 +117,8 @@ public sealed record FleetMapModel(IReadOnlyList<FleetMapRoom> Rooms,
                 var problem = worker?.Stale == true ? "Worker offline"
                     : lane.State == "stalled" ? lane.Error ?? "Worker stalled"
                     : lane.State == "error" ? lane.Error ?? "Worker error"
-                    : worker == null && machine.Status == "offline" && busy ? "PC offline"
+                    : worker == null && busy && !FleetMapRoom.IsOnline(machine)
+                        ? (machine.Kind == "vm" ? "VM offline" : "PC offline")
                     : lane.State == "unknown" && !busy ? "Lane status unknown"
                     : lane.State == "stuck" ? lane.Reference ?? "Worker is stuck"
                     : lane.State == "stale" ? "Lane report is stale"
@@ -111,28 +128,31 @@ public sealed record FleetMapModel(IReadOnlyList<FleetMapRoom> Rooms,
                         ? "No recent lease heartbeat"
                     : busy ? warning : null;
                 var status = lease == null ? null : statuses?.GetValueOrDefault(lease.Id);
+                var lastId = status?.LastTaskId ?? lastTasks?.GetValueOrDefault(
+                    (machine.MachineId.ToUpperInvariant(), lane.Name.ToUpperInvariant()));
+                var stuckCard = stuck?.GetValueOrDefault(taskId ?? 0) ?? stuck?.GetValueOrDefault(lastId ?? 0);
                 var start = lease?.AcquiredAt ?? card?.Started;
                 return new FleetMapLane(lane.Name, worker?.Provider ?? lease?.Provider, card, lane.Reference, busy, problem,
-                    start.HasValue ? Age(now.UtcDateTime - start.Value) : null) { Status = status, Worker = worker };
+                    start.HasValue ? Age(now.UtcDateTime - start.Value) : null) { Status = status, Worker = worker, StuckCard = stuckCard };
             }).OrderByDescending(l => l.Worker is { Stale: false })
                 .ThenByDescending(l => l.Busy).ThenByDescending(l => l.Problem != null).ToArray();
             return new FleetMapRoom(machine, tiles,
-                machine.HeartbeatAt is { } at ? $"{Age(now - at)} ago" : "No heartbeat", warning);
-        }).OrderBy(r => r.Inactive)
+                FleetMapRoom.LastSeen(machine) is { } at ? $"Last seen {Age(now - at)} ago" : "Never seen", warning);
+        }).OrderByDescending(r => r.Online).ThenBy(r => r.Inactive)
             .ThenByDescending(r => r.Lanes.Any(l => l.Card?.ProjectId == queue.ProjectId))
             .ThenByDescending(r => r.Machine.Assignments.Any(a => a.ProjectId == queue.ProjectId && a.Enabled))
             .ThenByDescending(r => r.Busy).ToArray();
 
         var waiting = queue.Items.Where(i => i.Status == FleetWorkQueueStatuses.Queued)
             .OrderBy(i => i.Position).ToArray();
-        return new(rooms, waiting, Explain(rooms, waiting, queue, byId)) { AsOf = now.UtcDateTime };
+        return new(rooms, waiting, Explain(rooms, waiting, queue, byId)) { AsOf = now.UtcDateTime, StuckCount = stuck?.Count ?? 0 };
     }
 
     private static string? Explain(FleetMapRoom[] rooms, FleetWorkQueueItemView[] waiting,
         FleetWorkQueueView queue, Dictionary<int, TaskItem> tasks)
     {
         if (waiting.Length == 0) return null;
-        var online = rooms.Where(r => r.Machine.Status == "online")
+        var online = rooms.Where(r => r.Online)
             .SelectMany(r => r.Machine.Assignments
                 .Where(a => a.Enabled && a.ProjectId == queue.ProjectId && a.MaxLanes > 0)
                 .Select(a => (Room: r, Assignment: a))).ToArray();

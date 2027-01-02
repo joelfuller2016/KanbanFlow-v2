@@ -7,6 +7,7 @@ using KanbanFlow.Services.ExternalSync;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.JSInterop;
@@ -736,6 +737,9 @@ public sealed class FleetDashboardTests
             .AddSingleton<FleetLiveComposer>()
             .AddScoped<FleetLiveService>()
             .AddScoped<FleetPhaseEventStore>()
+            .AddSingleton<IConfiguration>(new ConfigurationBuilder().Build())
+            .AddScoped<NeedsYouService>()
+            .AddSingleton<FleetStuckCache>()
             .AddScoped<FleetWorkPreviewStore>()
             .AddScoped<ITaskService, TaskService>()
             .AddSingleton(new TaskAttachmentStorage(attachments))
