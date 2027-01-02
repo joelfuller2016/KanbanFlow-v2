@@ -6,6 +6,8 @@ using KanbanFlow.Data;
 using KanbanFlow.Models;
 using KanbanFlow.Services;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Web;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -331,6 +333,107 @@ public sealed class FleetPhaseTests : IDisposable
         var restored = await db.FleetWorkQueueItems.AsNoTracking().SingleAsync();
         Assert.Equal(FleetWorkQueueStatuses.Queued, restored.Status);
         Assert.Equal(3, restored.Position);
+    }
+
+    [Theory]
+    [InlineData("qa", "QA")]
+    [InlineData("review", "Review")]
+    [InlineData("deploy", "Deploy")]
+    public async Task PipelineStageOwnsDrawerDuringTests(string stage, string label)
+    {
+        await PrepareDispatch(stage);
+        var lane = await store.GetLaneAsync(Pc, Bot);
+        var model = new FleetLaneDrawerModel(null!, null!, lane, clock.Now.UtcDateTime);
+        Assert.Equal(label, model.Current);
+        Assert.Equal("running tests", model.SubPhase);
+        Assert.False(model.Reported("Building"));
+    }
+
+    private async Task<TaskItem> PrepareDispatch(string stage)
+    {
+        using var db = factory.CreateDbContext();
+        var card = db.Tasks.Include(t => t.Feature).Single();
+        card.Status = WorkStatus.Review;
+        db.FleetCardPipelines.Add(new() { TaskId = taskId, ProjectId = card.Feature.ProjectId, Stage = stage });
+        db.FleetWorkQueueItems.Add(new()
+        {
+            ProjectId = card.Feature.ProjectId, TaskId = taskId, QueuedBy = "owner", Position = 1,
+            Status = "dispatched", Stage = stage, DispatchedLeaseId = db.FleetTaskLeases.Single().Id,
+            DispatchedMachineId = Pc, DispatchedLaneId = Bot
+        });
+        await db.SaveChangesAsync();
+        await store.RecordAsync(taskId, new(Pc, Bot, "tests"));
+        return card;
+    }
+
+    [Theory]
+    [InlineData("board")]
+    [InlineData("queue")]
+    [InlineData("header")]
+    [InlineData("timeline")]
+    [InlineData("ticket")]
+    public async Task QaInReviewColumnShowsLiveWork(string surface)
+    {
+        var card = await PrepareDispatch("qa");
+        var events = new FleetCardEventStore(factory, clock, new TaskService(factory));
+        await using var services = new ServiceCollection().AddLogging().AddSingleton(events)
+            .AddSingleton<IDbContextFactory<AppDbContext>>(factory).BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        Task<string> Render<T>(Dictionary<string, object?> args) where T : IComponent =>
+            renderer.Dispatcher.InvokeAsync(async () => WebUtility.HtmlDecode(
+                (await renderer.RenderComponentAsync<T>(ParameterView.FromDictionary(args))).ToHtmlString()));
+
+        if (surface is "board" or "queue")
+        {
+            var beats = new FleetHeartbeatStore(factory, clock, new());
+            var statuses = new FleetCardStatusService(factory, new(factory, clock, new(factory), beats, services),
+                new(factory, clock, new(factory)), beats, clock);
+            var status = (await statuses.ListAsync(card.Feature.ProjectId))[taskId];
+            var html = await Render<KanbanCard>(new() { ["Task"] = card, ["FleetStatus"] = status });
+            if (surface == "board")
+            {
+                Assert.Contains("is-working", html);
+                Assert.Contains("In QA · running tests · " + Bot, html);
+                return;
+            }
+            Assert.Contains("Already in Fleet", html);
+            Assert.Contains("disabled", html.Split("board-card-queue-btn")[1].Split('>')[0]);
+        }
+        else if (surface == "header")
+        {
+            var html = await Render<FleetCardSummaryHeader>(new() { ["TaskId"] = taskId });
+            Assert.Contains(">QA</strong>", html);
+            Assert.Contains("running tests", html);
+        }
+        else if (surface == "timeline")
+        {
+            var html = await Render<FleetCardTimeline>(new() { ["TaskId"] = taskId });
+            Assert.Contains("QA · running tests", html);
+            Assert.DoesNotContain("Being built", html);
+        }
+        else
+        {
+            var board = await events.GetBoardAsync(taskId);
+            var team = TeamMapState.Next(null, new(card.Feature.ProjectId, clock.Now, true, true,
+                null, null, null, new Dictionary<int, TeamTicketInfo>(), [], []));
+            RenderFragment ticket = b =>
+            {
+                b.OpenComponent<TeamTicket>(0);
+                b.AddAttribute(1, "Item", card);
+                b.CloseComponent();
+            };
+            RenderFragment detail = b =>
+            {
+                b.OpenComponent<CascadingValue<FleetCardBoardView>>(0);
+                b.AddAttribute(1, "Value", board);
+                b.AddAttribute(2, "ChildContent", ticket);
+                b.CloseComponent();
+            };
+            var html = await Render<CascadingValue<TeamMapState>>(new() { ["Value"] = team, ["ChildContent"] = detail });
+            Assert.Contains($"QA bot {Bot} is testing this card", html);
+            Assert.Contains($"Desk · {Bot}", html);
+            Assert.DoesNotContain("No PC observed", html);
+        }
     }
 
     [Theory]

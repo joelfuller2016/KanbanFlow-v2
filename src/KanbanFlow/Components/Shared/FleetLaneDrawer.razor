@@ -82,7 +82,7 @@
                 </div>
             }
         }
-        else if (Status?.Events.Count > 0)
+        else if (Model.Current != null || Status?.Events.Count > 0)
         {
             <div>
                 <div class="lbl">Journey</div>

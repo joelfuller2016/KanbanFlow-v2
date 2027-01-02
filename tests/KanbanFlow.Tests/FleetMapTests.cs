@@ -135,6 +135,16 @@ public sealed class FleetMapTests
     }
 
     [Fact]
+    public void DrawerShowsDispatchedQaBeforeFirstPhase()
+    {
+        var model = Build(Pc, Item with { TaskId = 7, Stage = "qa", Status = "dispatched" });
+        var lane = Assert.Single(model.Rooms).Lanes[0];
+        var drawer = new FleetLaneDrawerModel(Pc, lane, null, Now.UtcDateTime);
+        Assert.Equal("QA", drawer.Current);
+        Assert.Equal("dispatched", drawer.SubPhase);
+    }
+
+    [Fact]
     public void LeaseJoinsInventoryByLaneAndUsesDispatchedStage()
     {
         var model = Build(Pc, Item with { TaskId = 7, Stage = "qa", Status = "dispatched" });

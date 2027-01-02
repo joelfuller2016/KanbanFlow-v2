@@ -2,7 +2,7 @@
 
 @if (holder != null)
 {
-    <div class="small text-muted">Being built by @holder</div>
+    <div class="small text-muted">@holder</div>
 }
 <section class="task-detail-disclosure mt-2" data-testid="fleet-card-timeline-section" aria-labelledby="fleet-card-timeline-heading">
     <button type="button" class="task-detail-disclosure-trigger" data-testid="fleet-card-timeline-toggle"
@@ -43,7 +43,7 @@
 
 @code {
     [Parameter] public int TaskId { get; set; }
-    [Parameter] public int RefreshKey { get; set; }
+    [Parameter] public Task<FleetCardBoardView>? Snapshot { get; set; }
     private bool expanded = true;
     private bool showAllCommits;
     private string? holder;
@@ -56,8 +56,9 @@
         holder = null;
         try
         {
-            var board = await Events.GetBoardAsync(TaskId);
-            if (board.HasActiveLease) holder = $"{board.Lane} on {board.MachineId}";
+            var board = await (Snapshot ?? Events.GetBoardAsync(TaskId));
+            if (board.Work is { Held: true } work)
+                holder = $"{work.Summary} · {work.Observation ?? work.Lane}";
             rows = board.Events;
         }
         catch (Exception ex)

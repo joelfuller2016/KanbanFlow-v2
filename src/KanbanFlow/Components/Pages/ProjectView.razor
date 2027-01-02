@@ -1005,6 +1005,7 @@ else
                                 OnOpenSystemMapNode="OpenSystemMapAtNodeAsync"
                                 SelectMode="@(!boardPreview || selectMode || targetingLane)"
                                 IsSelected="selectedCardIds.Contains(task.Id)"
+                                HasFleetLease="fleetLiveLeaseTaskIds.Contains(task.Id)"
                                 QueueBadge="@QueueBadgeFor(task.Id)"
                                 FleetStatus="@FleetStatusFor(task.Id)"
                                 QueueBadgeTitle="@QueueBadgeTitleFor(task.Id)"
@@ -1075,6 +1076,7 @@ else
                         {
                             <button type="button" class="dropdown-item"
                                     data-testid="board-card-@menuTaskId-queue-fleet"
+                                    disabled="@AlreadyInFleet(menuTaskId)" title="@(AlreadyInFleet(menuTaskId) ? "Already in Fleet" : null)"
                                     @onclick="QueueOpenMenuCardAsync"
                                     @onclick:stopPropagation="true">Queue for Fleet</button>
                         }
@@ -1090,7 +1092,7 @@ else
                     }
                     <strong>@selectedCardIds.Count selected</strong>
                     <button type="button" class="btn btn-sm btn-primary" data-testid="board-queue-n-for-fleet"
-                            disabled="@(selectedCardIds.Count == 0)" @onclick="QueueSelectedForFleetAsync">Queue @selectedCardIds.Count for Fleet</button>
+                            title="@QueueSelectionReason" disabled="@(selectedCardIds.Count == 0 || QueueSelectionReason != null)" @onclick="QueueSelectedForFleetAsync">Queue @selectedCardIds.Count for Fleet</button>
                     @FleetTargetControls
                     <button type="button" class="btn btn-sm btn-outline-secondary" data-testid="board-queue-clear"
                             @onclick="ClearCardSelection">Clear</button>
@@ -1101,7 +1103,7 @@ else
                 <fieldset class="board-fleet-queue-bar board-bulk" data-testid="board-fleet-queue-bar" disabled="@bulkBusy">
                     <strong>@selectedCardIds.Count selected</strong>
                     <button type="button" class="btn btn-sm btn-primary" data-testid="board-queue-n-for-fleet"
-                            disabled="@briefPromptTaskId.HasValue" @onclick="QueueSelectedForFleetAsync">Send to fleet</button>
+                            title="@QueueSelectionReason" disabled="@(briefPromptTaskId.HasValue || QueueSelectionReason != null)" @onclick="QueueSelectedForFleetAsync">Send to fleet</button>
                     <select class="form-select form-select-sm" aria-label="Move to status" disabled="@briefPromptTaskId.HasValue"
                             @onchange="MoveSelectedAsync" @key="@($"move-{bulkBusy}")">
                         <option value="">Move to…</option>

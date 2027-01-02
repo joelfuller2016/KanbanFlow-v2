@@ -73,7 +73,7 @@ public sealed record FleetMapModel(IReadOnlyList<FleetMapRoom> Rooms,
                     item?.Stage, item?.DispatchedAt, false);
             feed.Tickets.TryGetValue(id, out var ticket);
             return new(id, queue.ProjectId, task.Name,
-                item?.Stage ?? ticket?.Stage ?? (task.Status == WorkStatus.Review ? "review" : "build"),
+                item?.Stage,
                 item?.DispatchedAt ?? task.ClaimedAt ?? ticket?.TurnAt?.UtcDateTime, task.WorkerBlocked,
                 task.Status == WorkStatus.Done);
         }

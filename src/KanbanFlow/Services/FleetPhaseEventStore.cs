@@ -13,6 +13,7 @@ public sealed record FleetLaneStatus(string MachineId, string LaneId, string? Pr
     int? ProjectId, int? LeaseId, DateTime? AcquiredAt, DateTime? HeartbeatAt, string? Error,
     string? PrUrl, int? LastTaskId = null, string? LastTitle = null)
 {
+    internal FleetStageState? Work { get; init; }
     public bool Queued { get; init; }
     public int? LastProjectId { get; init; }
     public string Url => $"/fleet?lane={Uri.EscapeDataString(LaneId)}&machine={Uri.EscapeDataString(MachineId)}";
@@ -161,7 +162,9 @@ public sealed class FleetPhaseEventStore(IDbContextFactory<AppDbContext> factory
                            select new
                            {
                                Lease = l, t.Name, t.Feature.ProjectId, t.WorkerBlocked,
-                               Queued = db.FleetWorkQueueItems.Any(q => q.TaskId == t.Id && q.DispatchedLeaseId == l.Id),
+                               Pipeline = db.FleetCardPipelines.Where(p => p.TaskId == t.Id).Select(p => p.Stage).FirstOrDefault(),
+                               Dispatch = db.FleetWorkQueueItems.Where(q => q.TaskId == t.Id && q.DispatchedLeaseId == l.Id)
+                                   .OrderByDescending(q => q.Id).Select(q => q.Stage).FirstOrDefault(),
                                Pr = db.FleetTaskHandoffs.Where(h => h.TaskId == t.Id && h.Packet && h.PrUrl != null)
                                    .OrderByDescending(h => h.CreatedAt).Select(h => h.PrUrl).FirstOrDefault()
                            }).ToListAsync(ct);
@@ -199,7 +202,13 @@ public sealed class FleetPhaseEventStore(IDbContextFactory<AppDbContext> factory
                 worker != null ? !worker.Stale : online, l.TaskId, c.Name,
                 latest?.Phase, since, seconds, latest?.OccurredAt > activity ? latest.OccurredAt : activity,
                 WorkerStall(worker) ?? stalled, rows, c.ProjectId, l.Id, DateTime.SpecifyKind(l.AcquiredAt, DateTimeKind.Utc), heartbeat,
-                WorkerError(worker) ?? (c.WorkerBlocked ? "Worker reported a blocker." : null), c.Pr) { Queued = c.Queued };
+                WorkerError(worker) ?? (c.WorkerBlocked ? "Worker reported a blocker." : null), c.Pr)
+            {
+                Queued = c.Dispatch != null,
+                Work = c.Pipeline == null && c.Dispatch == null ? null :
+                    FleetStageState.Resolve(c.Pipeline, c.Dispatch, c.Dispatch == null ? null : "dispatched",
+                        l.LaneId, l.MachineId, latest?.Phase)
+            };
         }).ToArray();
     }
 

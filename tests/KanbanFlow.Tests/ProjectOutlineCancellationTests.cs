@@ -602,6 +602,43 @@ public sealed class ProjectOutlineCancellationTests
         });
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task MixedSelectionDisablesFleetSendUntilActiveCardIsDeselected(bool preview)
+    {
+        using var factory = new SqliteTestFactory();
+        using var db = factory.CreateDbContext();
+        var feature = new Feature { Name = "Feature", Project = new Project { Name = "Board" } };
+        var idle = new TaskItem { Name = "Idle", Feature = feature, Status = WorkStatus.Todo };
+        var active = new TaskItem { Name = "QA", Feature = feature, Status = WorkStatus.Review };
+        db.AddRange(idle, active);
+        await db.SaveChangesAsync();
+        db.FleetCardPipelines.Add(new() { TaskId = active.Id, ProjectId = feature.ProjectId, Stage = "qa" });
+        await db.SaveChangesAsync();
+        await using var services = CreateProjectViewServices(factory, factory);
+        await using var renderer = new ProjectViewRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var output = renderer.BeginRenderingComponent(typeof(ProjectView),
+                ParameterView.FromDictionary(new Dictionary<string, object?> { [nameof(ProjectView.Id)] = feature.ProjectId }));
+            await output.QuiescenceTask;
+            var view = Assert.IsType<ProjectView>(renderer.View);
+            SetField(view, "boardPreview", preview);
+            SetField(view, "selectMode", true);
+            var toggle = EventCallback.Factory.Create<TaskItem>(view, card =>
+                (Task)InvokeMethod(view, "ToggleCardSelection", (card, false))!);
+            string Button() => output.ToHtmlString().Split("board-queue-n-for-fleet")[1].Split('>')[0];
+            await toggle.InvokeAsync(idle);
+            Assert.DoesNotContain("disabled", Button());
+            await toggle.InvokeAsync(active);
+            Assert.Contains("disabled", Button());
+            Assert.Contains("already in Fleet", Button());
+            await toggle.InvokeAsync(active);
+            Assert.DoesNotContain("disabled", Button());
+        });
+    }
+
     [Fact]
     public async Task ChangingProjectClearsFleetCardSelection()
     {

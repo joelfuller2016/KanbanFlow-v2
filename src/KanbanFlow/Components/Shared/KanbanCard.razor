@@ -3,6 +3,8 @@
 
 @{
     var journey = GetJourney();
+    var work = FleetStatus?.Work;
+    var chip = work?.ChipText(journey) ?? journey.Text;
     var selectionLabel = IsSelected ? "Selected" : "Select";
 }
 <div class="card mb-2 board-card @(HasIncompleteBlockers ? "board-card-blocked" : null) @(IsSelected ? "board-card-selected" : null)"
@@ -199,15 +201,16 @@
         }
         <div class="board-card-fleet-row">
             <button type="button"
-                    class="board-card-fleet-chip is-@journey.Status"
-                    title="@($"{journey.Text} · {QueueBadgeTitle ?? QueueBadge ?? journey.Label}")"
+                    class="board-card-fleet-chip is-@journey.Status @(work?.Held == true ? "is-working" : null)"
+                    title="@($"{chip} · {QueueBadgeTitle ?? QueueBadge ?? journey.Label}")"
                     data-testid="board-card-@Task.Id-fleet-status"
                     @onclick="OpenFleetStatus"
-                    @onclick:stopPropagation="true">@journey.Text</button>
+                    @onclick:stopPropagation="true">@chip</button>
             <button type="button"
                     class="board-card-queue-btn @(IsQueued ? "is-queued" : null)"
-                    title="@(IsQueued ? $"Queued #{FleetStatus?.QueuePosition} - open menu to remove from queue" : "Send to fleet")"
-                    aria-label="@(IsQueued ? "Queued - open menu to remove from queue" : "Send to fleet")"
+                    disabled="@QueueDisabled"
+                    title="@(QueueDisabled ? "Already in Fleet" : IsQueued ? $"Queued #{FleetStatus?.QueuePosition} - open menu to remove from queue" : "Send to fleet")"
+                    aria-label="@(QueueDisabled ? "Already in Fleet" : IsQueued ? "Queued - open menu to remove from queue" : "Send to fleet")"
                     data-testid="board-card-@Task.Id-queue-fleet-btn"
                     @onclick="OnQueueButtonClick"
                     @onclick:stopPropagation="true">@(IsQueued ? "Queued ▾" : "Send to fleet")</button>
@@ -231,6 +234,7 @@
     [Parameter] public EventCallback<(string? ViewSlug, string? NodeId)> OnOpenSystemMapNode { get; set; }
     [Parameter] public bool SelectMode { get; set; }
     [Parameter] public bool IsSelected { get; set; }
+    [Parameter] public bool HasFleetLease { get; set; }
     [Parameter] public string? QueueBadge { get; set; }
     [Parameter] public FleetCardStatusView? FleetStatus { get; set; }
     [Parameter] public string? QueueBadgeTitle { get; set; }
@@ -267,8 +271,11 @@
             linkedPr, HasIncompleteBlockers);
     }
 
-    private bool IsQueued => FleetStatus is { Kind: "queued" }
+    private bool IsQueued => FleetStatus is { Kind: "queued" } || FleetStatus?.Work?.Status == "queued"
         || QueueBadge?.StartsWith("Queued #", StringComparison.Ordinal) == true;
+
+    private bool QueueDisabled => !IsQueued && (HasFleetLease || QueueBadge != null
+        || FleetStatus != null && FleetCardStatusComposer.IsActiveBoardWork(FleetStatus));
     private string ResolvedPhaseColor => string.IsNullOrWhiteSpace(PhaseColor) ? TaskVisuals.DefaultPhaseColor : PhaseColor;
     private bool IsDone => Task.Status == WorkStatus.Done;
 

@@ -84,7 +84,7 @@ else if (Team is { } team && Item.Id > 0 && Item.Feature is { ProjectId: > 0 } f
                     <div><dt>Planned machine</dt><dd>@planned · Planning only</dd></div>
                 }
                 <div><dt>Last recorded model</dt><dd>@(observed ?? lastSeat?.Model ?? "No verified model")</dd></div>
-                <div><dt>Observed machine</dt><dd>@(ticket?.Pc ?? "No PC observed")</dd></div>
+                <div><dt>Observed machine</dt><dd>@(Work?.Observation ?? ticket?.Pc ?? "No PC observed")</dd></div>
                 @if (ticket?.TurnAt is DateTimeOffset turn)
                 {
                     <div><dt>Last turn</dt><dd>@(ticket.Stage ?? "Unknown") · @(ticket.State ?? "Unknown")</dd></div>
@@ -137,6 +137,8 @@ else if (Team is { } team && Item.Id > 0 && Item.Feature is { ProjectId: > 0 } f
     [Parameter] public bool ActionOnly { get; set; }
     [Parameter] public TimeSpan ClaimTtl { get; set; } = ClaimPolicy.DefaultTtl;
     [Parameter] public TaskReadinessResult? Readiness { get; set; }
+    [CascadingParameter] public FleetCardBoardView? FleetBoard { get; set; }
+    private FleetStageState? Work => FleetBoard?.TaskId == Item.Id ? FleetBoard.Work : null;
     [CascadingParameter] public TeamMapState? Team { get; set; }
     [CascadingParameter] public StationSession? Session { get; set; }
 
@@ -166,6 +168,7 @@ else if (Team is { } team && Item.Id > 0 && Item.Feature is { ProjectId: > 0 } f
 
     private string Next(TeamSnapshot snapshot, TeamTicketInfo? ticket, bool claimed, bool stale, string[] waiting)
     {
+        if (Work != null) return Work.Next;
         if (stale) return "The board claim expired. Check the holder and last turn before reassigning.";
         if (Item.Status == WorkStatus.Done) return "This ticket is closed. Use Fleet to inspect recorded history.";
         if (waiting.Length > 0) return $"Waiting on {string.Join(", ", waiting)}. Check dependency blockers in Details.";

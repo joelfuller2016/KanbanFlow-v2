@@ -2,7 +2,8 @@
 
 @if (board is not null)
 {
-    var empty = string.IsNullOrWhiteSpace(board.Stage) && board.ChecklistCount == 0 && board.Events.Count == 0;
+    var work = board.Work;
+    var empty = work == null && string.IsNullOrWhiteSpace(board.Stage) && board.ChecklistCount == 0 && board.Events.Count == 0;
     <section class="fleet-card-summary border rounded p-2 mb-2" data-testid="fleet-card-summary">
         <div class="small">
             @if (empty)
@@ -11,10 +12,10 @@
             }
             else
             {
-                <strong data-testid="fleet-card-summary-stage">@(string.IsNullOrWhiteSpace(board.Stage) ? "Fleet" : board.Stage)</strong>
-                @if (!string.IsNullOrWhiteSpace(board.Status))
+                <strong data-testid="fleet-card-summary-stage">@(work?.Name ?? "Fleet")</strong>
+                @if (!string.IsNullOrWhiteSpace(work?.Activity ?? board.Status))
                 {
-                    <span data-testid="fleet-card-summary-status"> · @board.Status</span>
+                    <span data-testid="fleet-card-summary-status"> · @(work?.Activity ?? board.Status)</span>
                 }
                 <span data-testid="fleet-card-summary-completed"> · Completed: @board.CompletedCount of @board.ChecklistCount</span>
             }
@@ -61,12 +62,12 @@
 
 @code {
     [Parameter] public int TaskId { get; set; }
-    [Parameter] public int RefreshKey { get; set; }
+    [Parameter] public Task<FleetCardBoardView>? Snapshot { get; set; }
     private FleetCardBoardView? board;
 
     protected override async Task OnParametersSetAsync()
     {
-        try { board = await Events.GetBoardAsync(TaskId); }
+        try { board = await (Snapshot ?? Events.GetBoardAsync(TaskId)); }
         catch { board = null; }
     }
 }
