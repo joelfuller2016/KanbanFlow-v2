@@ -113,8 +113,10 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
             // A workflow report also creates a verification comment. Don't resurrect a superseded report.
             if (evidence == null && c.Evidence != null && verification?.Text.StartsWith("Reported result for task #") == true)
                 verification = null;
+            // Acceptance covers verification through that decision, including the report's own comment.
             var needsReview = c.Status == WorkStatus.Review && c.Stage != FleetWorkQueueStages.Deploy
-                && c.Evidence?.AcceptedAt == null;
+                && (evidence?.AcceptedAt is not { } acceptedAt
+                    || verification != null && verification.CreatedAt > acceptedAt && PendingReview.IsMatch(verification.Text));
             var humanApproved = c.Reviewed == true && c.ReviewVerdict == FleetReviewVerdicts.Approved
                 && !string.IsNullOrWhiteSpace(c.Reviewer) && !FleetHandoffPipelineService.IsBotActor(c.Reviewer);
             var packetFailure = Failed(c.Outcome) ? $"outcome '{c.Outcome}'"
@@ -207,6 +209,8 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
     }
 
     private const RegexOptions TextOptions = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking;
+    private static readonly Regex PendingReview = new(
+        @"\b(?:(?:review|acceptance)\s+(?:is\s+)?pending|(?:pending|awaiting)\s+(?:human\s+|your\s+)?(?:review|acceptance))\b", TextOptions);
     private static readonly Regex Highlights = new(
         @"\b(?:[\d,]+(?: tests?)? passed|human (?:review|acceptance) (?:is )?pending|[^.;\r\n]{0,45}\bpassed on the final revision)\b", TextOptions);
 

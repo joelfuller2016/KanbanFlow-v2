@@ -522,6 +522,48 @@ public sealed class NeedsYouTests : IDisposable
     }
 
     [Fact]
+    public async Task RankedStaleAcceptanceDoesNotHideReplacementPullOrNewVerification()
+    {
+        var card = Card(WorkStatus.Done);
+        var work = await ReportAsync(card, "Tests passed.");
+        db.SaveChanges();
+        work.Evidence.Single().AcceptedAt = Now;
+        work.Evidence.Single().AcceptedBy = "Joel";
+        db.SaveChanges();
+
+        work.SpecificationVersion++;
+        card.Status = WorkStatus.Review;
+        card.Attachments.Add(new() { SourceUrl = Pr });
+        Assert.True(Assert.Single((await Read()).Items).IsPullReview);
+
+        var comment = new TaskComment { Type = CommentType.Verification, CreatedAt = Now.AddMinutes(1),
+            Text = "Revised checks passed." };
+        card.Comments.Add(comment);
+        var item = Assert.Single((await Read()).Items);
+        Assert.StartsWith("Waiting for your review/acceptance", item.Reason);
+        Assert.EndsWith($"#verification-{comment.Id}", item.ActionUrl);
+    }
+
+    [Fact]
+    public async Task RankedCurrentAcceptanceOnlyYieldsToLaterPendingVerification()
+    {
+        var card = Card(WorkStatus.Review);
+        var work = await ReportAsync(card, "Tests passed.");
+        db.SaveChanges();
+        work.Evidence.Single().AcceptedAt = Now.AddMinutes(1);
+        work.Evidence.Single().AcceptedBy = "Joel";
+        const string pending = "Human acceptance is pending.";
+        card.Comments.Add(new() { Type = CommentType.Verification, CreatedAt = Now.AddMinutes(1), Text = pending });
+        Assert.Empty((await Read()).Items);
+        card.Comments.Add(new() { Type = CommentType.Verification, CreatedAt = Now.AddMinutes(2), Text = "Acceptance recorded." });
+        Assert.Empty((await Read()).Items);
+        card.Comments.Add(new() { Type = CommentType.Verification, CreatedAt = Now.AddMinutes(3), Text = pending });
+        var item = Assert.Single((await Read()).Items);
+        Assert.StartsWith("Waiting for your review/acceptance", item.Reason);
+        Assert.Equal(Now.AddMinutes(3), item.Since);
+    }
+
+    [Fact]
     public async Task RankedSeverityPrecedesAgeAndGroupsOnlyPulls()
     {
         var pr = Card(WorkStatus.Review, 100);
