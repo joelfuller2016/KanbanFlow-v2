@@ -38,7 +38,7 @@
         <button class="btn btn-primary mt-3" @onclick="GoHome">Back to Projects</button>
     </div>
 }
-else if (project is null)
+else if (project is null || deferBoard)
 {
     <div class="text-center py-5">
         @if (notFound)
@@ -391,7 +391,7 @@ else
                             <span>Board Filters</span>
                             @if (FiltersActive)
                             {
-                                <span class="badge text-bg-primary ms-auto">@filteredTasks.Count/@allTasks.Count</span>
+                                <span class="badge text-bg-primary ms-auto">@filteredTasks.Count/@filterTotal</span>
                             }
                             else
                             {
@@ -406,7 +406,7 @@ else
                                         Claimants="workerFilterOptions"
                                         TextResetToken="filterTextResetToken"
                                         MatchCount="filteredTasks.Count"
-                                        TotalCount="@(filter.ShowSubtasks || filter.Blocked == BlockedFilterMode.Blocked || extraFilters.Fleet == BoardFleetState.Stuck ? allTasks.Count : topLevelTaskCount)"
+                                        TotalCount="filterTotal"
                                         OnSearchChanged="OnSearchChanged"
                                         OnFeatureChanged="OnFeatureChanged"
                                         OnAssigneeChanged="OnAssigneeChanged"
@@ -944,7 +944,7 @@ else
                                 class="btn btn-sm btn-outline-primary py-0 px-2"
                                 data-testid="board-header-open-filters"
                                 @onclick="OpenHeaderMenuAsync">
-                            Filters: @filteredTasks.Count/@(filter.ShowSubtasks ? allTasks.Count : topLevelTaskCount)
+                            Filters: @filteredTasks.Count/@filterTotal
                         </button>
                         <button type="button"
                                 class="btn btn-sm btn-outline-secondary py-0 px-2"
@@ -1339,6 +1339,7 @@ else
     /// not re-open a dismissed task, but following another task link must open its panel.
     /// </summary>
     private bool deepLinkApplied;
+    private bool deferBoard;
     private int? observedDeepLinkTaskId;
     private string activeView = "board";
     private ProjectVelocitySnapshot? projectVelocity;
@@ -1452,6 +1453,7 @@ else
     private Dictionary<int, string> parentTaskNameById = [];
     private HashSet<int> parentTaskIds = [];
     private int topLevelTaskCount;
+    private int filterTotal;
     private int childTaskCount;
     private bool detailPanelExpandSubtasks;
     private ElementReference outlineRevealNotice;
@@ -1956,6 +1958,8 @@ else
         var task = allTasks.FirstOrDefault(t => t.Id == taskId);
         if (task is not null)
         {
+            // Send the panel (with its complete editing graph) in its own render batch.
+            deferBoard = activeView == "board" && !sortablesInitialized;
             OpenTaskDetail(task);
         }
     }
@@ -1968,6 +1972,12 @@ else
             await SignalLoadingAsync(null);
         }
         if (firstRender) await LoadBoardPreferencesAsync();
+        if (deferBoard)
+        {
+            deferBoard = false;
+            StateHasChanged();
+            return; // Initialize drag/drop only after the board DOM exists.
+        }
 
         var requestProject = pendingRequestsProject;
         pendingRequestsProject = null;
@@ -2952,6 +2962,8 @@ else
             : null;
         var active = FleetVisibleTaskIds();
         if (extraFilters.Fleet == BoardFleetState.Stuck) active.UnionWith(stuckTaskIds);
+        filterTotal = filter.ShowSubtasks || filter.Blocked == BlockedFilterMode.Blocked || extraFilters.Fleet == BoardFleetState.Stuck
+            ? allTasks.Count : topLevelTaskCount + allTasks.Count(t => t.ParentTaskId.HasValue && active.Contains(t.Id));
         filteredTasks = TaskFilter.Apply(allTasks, filter, allowedFeatures, active, stuckTaskIds);
         if (extraFilters.Active)
             filteredTasks.RemoveAll(t => !extraFilters.Matches(t, labelsByTask.GetValueOrDefault(t.Id) ?? [],

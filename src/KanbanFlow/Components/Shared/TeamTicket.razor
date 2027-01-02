@@ -168,7 +168,7 @@ else if (Team is { } team && Item.Id > 0 && Item.Feature is { ProjectId: > 0 } f
 
     private string Next(TeamSnapshot snapshot, TeamTicketInfo? ticket, bool claimed, bool stale, string[] waiting)
     {
-        if (Work is { Held: true } or { Decision.StuckReason: not null } or { Decision.Actor: FleetActor.Owner })
+        if (Work is { Held: true } or { Decision.Next: not null })
             return Work.Next;
         if (stale) return "The board claim expired. Check the holder and last turn before reassigning.";
         if (Item.Status == WorkStatus.Done) return "This ticket is closed. Use Fleet to inspect recorded history.";

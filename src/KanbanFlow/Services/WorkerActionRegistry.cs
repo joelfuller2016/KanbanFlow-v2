@@ -14,7 +14,7 @@ public sealed record WorkerControls(int TaskId, int ProjectId, string State, str
     internal FleetStageState? Work { get; init; }
     internal string RequiredRole { get; init; } = Models.FleetWorkQueueRoles.Dev;
     public WorkerAction? Primary => Actions.SingleOrDefault(a => a.Primary);
-    public bool YourTurn => WorkerActionRegistry.IsOwnerTurn(State);
+    public bool YourTurn { get; init; } = WorkerActionRegistry.IsOwnerTurn(State);
 }
 
 internal static class WorkerActionRegistry
@@ -41,7 +41,7 @@ internal static class WorkerActionRegistry
     ];
 
     internal static bool ShowOnBoard(FleetDecision? decision) =>
-        decision is { Actor: FleetActor.Owner } or { DeployBlocked: true };
+        decision is { Actor: FleetActor.Owner };
 
     internal static bool IsOwnerTurn(string state) => state is "Review" or "Awaiting deploy";
 

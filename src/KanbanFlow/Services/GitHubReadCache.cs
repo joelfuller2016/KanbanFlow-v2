@@ -503,6 +503,15 @@ public sealed partial class GitHubReadCache(
         return true;
     }
 
+    // Display fallback only. Dispatch and check gates still require fresh observations.
+    internal string? LastKnownPullState(FleetPullLink link)
+    {
+        var key = Normalize(link.Owner, link.Repo);
+        if (pullCache.TryGetValue(key + "#" + link.Number, out var hit)) return hit.Status.State;
+        return cache.TryGetValue(key, out var entry)
+            ? entry.Snapshot.Pulls.FirstOrDefault(p => p.Number == link.Number)?.State : null;
+    }
+
     /// <summary>Refreshes one pull in the background. Failures stay in the cache path.</summary>
     public void RefreshPullInBackground(string owner, string repo, int number)
     {

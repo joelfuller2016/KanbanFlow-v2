@@ -1,5 +1,6 @@
 @implements IDisposable
 @inject NeedsYouService Inbox
+@inject IServiceProvider Services
 @inject FleetStuckCache StuckCache
 @inject FleetLiveService Live
 @inject FleetHeartbeatStore Beats
@@ -207,14 +208,18 @@ else
             var live = await Live.GetAsync(new FleetInventory(feed.At, !feed.VmReadFailed, feed.Machines), ct);
             // The board already supplies this project's tasks. Fetch only missing live card
             // labels in one batch, including work from other projects on shared machines.
-            var missing = live.Machines.SelectMany(m => m.ActiveLeases.Select(l => l.TaskId))
+            var currentIds = live.Machines.SelectMany(m => m.ActiveLeases.Select(l => l.TaskId))
                 .Concat(live.Machines.SelectMany(m => m.Lanes).Select(l => l.CardId).OfType<int>())
                 .Concat(feed.Machines.Select(m => m.CurrentCardId).OfType<int>())
-                .Except(Tasks.Select(t => t.Id)).ToArray();
+                .Distinct().ToArray();
+            var missing = currentIds.Except(Tasks.Select(t => t.Id)).ToArray();
+            await using var db = await Factory.CreateDbContextAsync(ct);
+            var decisionIds = currentIds.Union(queue.Items.Select(i => i.TaskId)).ToArray();
+            var decisions = decisionIds.Length == 0 ? [] : await FleetDecision.ReadAsync(db,
+                Services.GetService<GitHubReadCache>(), ct, taskIds: decisionIds, utcNow: Clock.GetUtcNow().UtcDateTime);
             List<FleetMapCard> other = [];
             if (missing.Length > 0)
             {
-                await using var db = await Factory.CreateDbContextAsync(ct);
                 other = await db.Tasks.Where(t => missing.Contains(t.Id))
                     .Select(t => new FleetMapCard(t.Id, t.Feature.ProjectId, t.Name,
                         db.FleetWorkQueueItems.Where(i => i.TaskId == t.Id && i.Status == FleetWorkQueueStatuses.Dispatched)
@@ -227,7 +232,8 @@ else
             var history = await Beats.HistoryAsync(Clock.GetUtcNow(), ct);
             if (ct.IsCancellationRequested || request != version) return;
             model = FleetMapModel.Build(live, feed, queue, Tasks, other, Clock.GetUtcNow(),
-                statuses.ToDictionary(s => s.LeaseId!.Value), stuck, lastTasks, history, Options);
+                statuses.ToDictionary(s => s.LeaseId!.Value), stuck, lastTasks, history, Options,
+                decisions.ToDictionary(p => p.Key, p => p.Value.Next));
             expiry?.Cancel();
             expiry?.Dispose();
             expiry = CancellationTokenSource.CreateLinkedTokenSource(ct);

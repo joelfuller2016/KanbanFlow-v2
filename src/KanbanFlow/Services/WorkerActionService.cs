@@ -68,7 +68,7 @@ public sealed class WorkerActionService(IDbContextFactory<AppDbContext> factory,
             FleetWorkQueueStatuses.IsActive(item?.Status) ? item!.Stage : null, done ? "done" : item?.Status,
             lease?.LaneId, lease?.MachineId, lane?.Phase);
         if (work != null && row != null)
-            work = work with { Decision = (await FleetDecision.ReadAsync(db, github, ct, id)).GetValueOrDefault(id) };
+            work = work with { Decision = (await FleetDecision.ReadAsync(db, github, ct, id, utcNow: now)).GetValueOrDefault(id) };
         var holder = ClaimPolicy.IsStale(task.ClaimedBy, task.ClaimedAt, now, ttl.Value) ? null : task.ClaimedBy;
         var state = WorkerActionRegistry.State(work, task.WorkerBlocked, lane, holder);
         var stage = work?.Stage ?? row?.Stage ?? item?.Stage ?? "build";
@@ -99,8 +99,12 @@ public sealed class WorkerActionService(IDbContextFactory<AppDbContext> factory,
             Item = item?.Id, QueueStatus = item?.Status, QueueUpdate = item?.UpdatedAt.Ticks, Brief = brief?.UpdatedAt,
             Order = item?.Status is "queued" or "removed" ? order.Select(i => i.Id) : null
         })));
-        return new(new(id, project, state, version, environment, pr, checks, commit, actions) { Work = work, RequiredRole = requiredRole },
-            task, row, item, order, brief, stage, ready);
+        var controls = new WorkerControls(id, project, state, version, environment, pr, checks, commit, actions)
+        {
+            Work = work, RequiredRole = requiredRole,
+            YourTurn = work?.Decision is { } decision ? decision.Actor == FleetActor.Owner : WorkerActionRegistry.IsOwnerTurn(state)
+        };
+        return new(controls, task, row, item, order, brief, stage, ready);
     }
 
     public async Task<WorkerResult> ExecuteAsync(int id, string action, WorkerCommand request, CancellationToken ct = default)

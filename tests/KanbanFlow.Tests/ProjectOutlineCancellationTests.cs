@@ -308,7 +308,7 @@ public sealed class ProjectOutlineCancellationTests
         var waiting = new TaskItem { Name = "Waiting", Feature = feature };
         waiting.Dependencies.Add(new() { Project = feature.Project, DependsOnTaskItem = ready });
         var stuck = new TaskItem { Name = "QA failed", Feature = feature };
-        db.AddRange(ready, waiting, stuck);
+        db.AddRange(ready, waiting, stuck, new TaskItem { Name = "Child", Feature = feature, ParentTask = ready });
         await db.SaveChangesAsync();
         db.FleetCardPipelines.Add(new() { TaskId = stuck.Id, ProjectId = feature.ProjectId, QaPassed = false });
         await db.SaveChangesAsync();
@@ -323,6 +323,11 @@ public sealed class ProjectOutlineCancellationTests
             await board.QuiescenceTask;
             var doc = new AngleSharp.Html.Parser.HtmlParser().ParseDocument(board.ToHtmlString());
             var titles = doc.QuerySelectorAll(".board-card-title").Select(t => t.TextContent.Trim()).ToHashSet();
+            if (blocked)
+            {
+                Assert.Contains("Showing 2 of 4 tasks", doc.Body!.TextContent);
+                Assert.Contains("Filters: 2/4", doc.Body.TextContent);
+            }
             Assert.Equal(blocked, titles.Contains(stuck.Name));
             Assert.Equal(blocked, titles.Contains(waiting.Name));
             Assert.Equal(!blocked, titles.Contains(ready.Name));

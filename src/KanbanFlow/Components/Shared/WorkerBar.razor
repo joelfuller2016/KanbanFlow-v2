@@ -5,12 +5,12 @@
 {
     <div class="worker-bar worker-@Surface" data-testid="worker-bar-@Surface" @onclick:stopPropagation="true"
          id="@(Surface == "header" && card.State == "Awaiting deploy" ? "deploy-approval" : null)">
-        @if (card.Work?.Decision is { } decision && (decision.Stage == "deploy" || decision.StuckReason != null))
+        @if (card.Work?.Decision is { } decision && (decision.Stage == "deploy" || decision.Next != null))
         {
             <small>
-                @if (decision.StuckReason != null)
+                @if (decision.Next != null && (Surface != "face" || decision.StuckReason != null))
                 {
-                    <span class="d-block">@decision.StuckReason</span>
+                    <span class="d-block">@decision.Next</span>
                 }
                 @if (decision.PrUrl != null)
                 {
@@ -40,7 +40,7 @@
         var steps = FleetLaneDrawerModel.Steps;
         var current = Array.IndexOf(steps, work.JourneyStep);
         <div class="worker-journey" aria-label="Journey" data-testid="worker-journey">
-            <span>@work.JourneyStep · step @(current + 1) of @steps.Length</span>
+            <span>@(work.Decision?.ClosedPull != null ? work.Decision.StageLabel : work.JourneyStep) · step @(current + 1) of @steps.Length</span>
             <div class="board-card-rail" aria-hidden="true">
                 @foreach (var step in steps)
                 {

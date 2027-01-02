@@ -39,6 +39,7 @@
                     <span>@lane.Phase · @PhaseAge(lane)</span>
                     @if (lane.Problem != null) { <span class="problem">@lane.Problem</span> }
                     @if (lane.StuckCard is { } stuck) { <span class="problem">Stuck #@stuck.TaskId · @stuck.Reason</span> }
+                    else if (lane.Next != null) { <span>@lane.Next</span> }
                 </button>
             }
         </section>
@@ -79,7 +80,8 @@
                 @foreach (var item in Model.Waiting)
                 {
                     <div class="queue-card @(FocusCardId == item.TaskId ? "focused" : "")" @key="item.TaskId">
-                        <small>#@item.Position in line · @item.Stage</small>
+                        <small>#@item.Position in line · @FleetStageState.StageName(item.Stage)</small>
+                        @if (Model.NextByTask?.GetValueOrDefault(item.TaskId) is { } next) { <small>@next</small> }
                         <button class="title" type="button" @onclick="() => OnOpenTask.InvokeAsync(item.TaskId)">
                             #@item.TaskId · @item.TaskName
                         </button>
@@ -132,7 +134,7 @@
                                             title="@($"{lane.Provider} · {lane.Name} · {lane.Card?.Name} · {lane.Problem}")"
                                             id="@TileId(key)" @onclick="() => OnLane.InvokeAsync(key)">
                                         <span aria-label="@lane.Provider">@BotIcon(lane)</span>
-                                        @(lane.StuckCard is { } stuck ? $"Stuck #{stuck.TaskId} · {stuck.Reason}" : $"#{lane.Card!.Id}")
+                                        @(lane.StuckCard is { } stuck ? $"Stuck #{stuck.TaskId} · {stuck.Reason}" : $"#{lane.Card!.Id}" + (lane.Next == null ? "" : $" · {lane.Next}"))
                                     </button>
                                 }
                                 @if (cards.Length > 4)

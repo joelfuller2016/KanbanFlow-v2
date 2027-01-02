@@ -142,7 +142,7 @@ public sealed class FleetCardEventStore(
         var work = FleetStageState.Resolve(stage, queue?.Stage, latestStatus,
             active?.LaneId, active?.MachineId, phase);
         if (work != null && pipeline != null)
-            work = work with { Decision = (await FleetDecision.ReadAsync(db, github, ct, taskId)).GetValueOrDefault(taskId) };
+            work = work with { Decision = (await FleetDecision.ReadAsync(db, github, ct, taskId, utcNow: clock.GetUtcNow().UtcDateTime)).GetValueOrDefault(taskId) };
         var status = taskStatus == WorkStatus.Done ? FleetWorkQueueStatuses.Done : queue?.Status
             ?? (string.Equals(stage, FleetPipelineStages.Done, StringComparison.OrdinalIgnoreCase) ? FleetWorkQueueStatuses.Done : "");
         return new(

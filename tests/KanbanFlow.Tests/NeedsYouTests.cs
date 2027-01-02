@@ -189,6 +189,36 @@ public sealed class NeedsYouTests : IDisposable
         Assert.Empty((await Read()).Items);
     }
 
+    [Theory]
+    [InlineData(null, "state not synced yet")]
+    [InlineData("pr-opened", "open")]
+    [InlineData("merged", "merged")]
+    [InlineData("pr-closed", "closed")]
+    [InlineData("status", "open")]
+    public async Task HandoffPullUsesOnlyMatchingObservationsOnBoardAndSearch(string? kind, string expected)
+    {
+        var card = Card(WorkStatus.Review);
+        db.FleetCardPipelines.Add(new() { TaskId = card.Id, ProjectId = feature.ProjectId, Stage = "deploy" });
+        db.FleetTaskHandoffs.Add(new() { TaskId = card.Id, Packet = true, PrUrl = Pr, Summary = "Ready", AgentName = "worker" });
+        if (kind != null)
+        {
+            db.FleetCardEvents.Add(new() { TaskId = card.Id, Kind = "pr-closed", Actor = "github-sync",
+                Detail = Pr, Message = "Closed", CreatedAt = Now.AddMinutes(-2) });
+            db.FleetCardEvents.Add(new() { TaskId = card.Id, Kind = kind, Actor = "github-sync",
+                Detail = Pr, Message = "PR #12 reopened.", CreatedAt = Now.AddMinutes(-1) });
+        }
+        db.FleetCardEvents.Add(new() { TaskId = card.Id, Kind = "merged", Actor = "github-sync",
+            Detail = "https://github.com/example/other/pull/12", Message = "Merged", CreatedAt = Now });
+        await db.SaveChangesAsync();
+        var decision = (await FleetDecision.ReadAsync(db, null, default))[card.Id];
+        Assert.Equal($"PR #12 · {expected}", decision.PrLabel);
+        var match = Assert.Single(await CardSearch.FindAsync(db, $"#{card.Id}", null, default));
+        Assert.Equal(expected == "closed" ? "Deploy · PR #12 was closed without merging" : "Deploy", match.Column);
+        var work = new FleetStageState(decision.Stage, "queued", null, null, null) { Decision = decision };
+        Assert.StartsWith(match.Column, work.ChipText(FleetCardJourney.Map(new(card.Status, "deploy"))));
+        Assert.Equal(WorkStatus.Review, card.Status);
+    }
+
     [Fact]
     public async Task CachedClosureBlocksDeployWithoutAnotherFetch()
     {
@@ -199,9 +229,12 @@ public sealed class NeedsYouTests : IDisposable
         db.SaveChanges();
         var client = new FakeGitHub();
         using var logs = LoggerFactory.Create(_ => { });
-        var cache = new GitHubReadCache(client, new FleetWorkerOptions(), new Clock(),
+        var clock = new Clock();
+        var cache = new GitHubReadCache(client, new FleetWorkerOptions(), clock,
             logs.CreateLogger<GitHubReadCache>(), GitHubRepoAllowlist.AllowAll);
         await cache.GetPullAsync("example", "repo", 13, default);
+        clock.Current = clock.Current.AddHours(1);
+        Assert.False(cache.TryGetFreshPull("example", "repo", 13, out _));
         var before = client.Calls;
         var inbox = await new NeedsYouService(factory, new Clock(), new ConfigurationManager(), cache).GetAsync();
         var item = Assert.Single(inbox.Items);

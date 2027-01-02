@@ -10,7 +10,7 @@ public sealed record NeedsYouItem(int TaskId, int ProjectId, string ProjectName,
     string Reason, string ReasonKind, DateTime Since, string ActionLabel, string ActionUrl)
 {
     [System.Text.Json.Serialization.JsonIgnore]
-    public bool IsPullReview => ReasonKind == NeedsYouService.Review && Reason == NeedsYouService.PullReview;
+    public bool IsPullReview => ReasonKind == NeedsYouService.Review && ActionLabel == "Open PR";
 }
 
 public sealed record NeedsYouInbox(IReadOnlyList<NeedsYouItem> Items, Dictionary<string, int> CountsByKind)
@@ -57,14 +57,14 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
                 t.ClaimedBy, t.ClaimedAt, t.LeaseExpiresAt, t.WorkerBlocked,
                 Dependency = t.Dependencies.Where(d => d.DependsOnTaskItem.Status != WorkStatus.Done)
                     .Min(d => (DateTime?)d.CreatedAt),
-                p.Stage, p.QaPassed, ReviewRecorded = (bool?)p.ReviewRecorded, p.ReviewVerdict,
+                p.Stage, p.QaPassed,
                 PipelineAt = (DateTime?)p.UpdatedAt, Expiry = (DateTime?)l.ExpiresAt,
                 last.EndReason, Ended = (DateTime?)last.EndedAt, Expired = (DateTime?)last.ExpiresAt,
                 QaAt = db.FleetCardEvents.Where(e => e.TaskId == t.Id && e.Kind == FleetCardEventKinds.Qa)
                     .Max(e => (DateTime?)e.CreatedAt),
                 DeployedAt = db.FleetCardEvents.Where(e => e.TaskId == t.Id && e.Kind == FleetCardEventKinds.Deployed)
                     .Max(e => (DateTime?)e.CreatedAt),
-                p.QaEnvironment, PacketId = (int?)packet.Id, PacketStage = packet.Stage,
+                PacketId = (int?)packet.Id, PacketStage = packet.Stage,
                 packet.Outcome, PacketStatus = packet.Status, PacketAt = (DateTime?)packet.CreatedAt,
                 Evidence = db.TaskEvidence.Where(e => e.WorkItem.TaskItemId == t.Id)
                     .OrderByDescending(e => e.CreatedAt).ThenByDescending(e => e.Id)
@@ -85,7 +85,7 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
                     .Select(a => new { Url = a.Url!, At = a.UpdatedAt, a.Id }).ToList()
             }).AsSplitQuery().ToListAsync(ct);
 
-        var decisions = await FleetDecision.ReadAsync(db, github, ct);
+        var decisions = await FleetDecision.ReadAsync(db, github, ct, utcNow: now);
         var reports = cards.Where(c => c.Evidence != null)
             .ToDictionary(c => c.Evidence!.Id, c => ParseChecks(c.Evidence!.Checks));
         var current = await CurrentReportsAsync(db, cards.Where(c => c.Evidence != null &&
@@ -114,9 +114,6 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
             // A workflow report also creates a verification comment. Don't resurrect a superseded report.
             if (evidence == null && c.Evidence != null && verification?.Text.StartsWith("Reported result for task #") == true)
                 verification = null;
-            // Automated review can advance the pipeline without satisfying the Done gate.
-            var formalReviewPending = c.Stage is FleetWorkQueueStages.Qa or FleetWorkQueueStages.Deploy
-                && !FleetHandoffPipelineGates.HasReviewApproval(c.ReviewRecorded == true, c.ReviewVerdict);
             // Acceptance covers verification through that decision, including the report's own comment.
             var needsReview = c.Status == WorkStatus.Review && (decision == null || decision.Primary == "review")
                 && (evidence?.AcceptedAt is not { } acceptedAt
@@ -135,8 +132,9 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
             }.Max();
             bool Unresolved(DateTime? at) => passedAt == null || at >= passedAt;
             static string PullPath(string url) => string.Concat(new Uri(url).Segments.Take(5)).TrimEnd('/');
-            if (decision?.StuckReason is { } reason && (decision.Stage == "deploy" || !(c.DeployedAt > qaAt)))
-                Add(Stuck, reason, qaAt, source: "#fleet-status", label: decision.Stage == "deploy" ? "Inspect PR link" : "Inspect QA");
+            if (decision is { Actor: FleetActor.Bot, Next: not null }) continue;
+            if (decision?.StuckReason != null && (decision.Stage == "deploy" || !(c.DeployedAt > qaAt)))
+                Add(Stuck, decision.Next!, qaAt, source: "#fleet-status", label: decision.QaFailure ? "Inspect QA" : "Inspect PR link");
             else if (pull is { State: "open" or "draft", Checks: "fail" })
                 Add(Stuck, $"Checks failed: PR #{pull.Pull.Number} · {pull.FailedCheck ?? "GitHub checks"}.",
                     pr: $"https://github.com{PullPath(pr!)}/checks");
@@ -151,11 +149,12 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
             else if (unclaimed && FleetLeaseReleaseReasons.IsFailed(c.EndReason))
                 Add(Stuck, "The worker released this card with an error.", c.Ended, source: "#fleet-status", label: "Inspect worker");
             else if (decision?.Primary == "approve")
-                Add(Deploy, formalReviewPending ? $"{decision.Attention} Formal review is also required." : decision.Attention!,
+                Add(Deploy, decision.Attention!,
                     c.PipelineAt, source: "#deploy-approval", label: "Review deploy");
-            else if (formalReviewPending)
-                Add(Review, decision?.PrUrl == null ? "Formal review approval is required." : PullReview,
-                    c.PipelineAt, pr: decision?.PrUrl);
+            else if (decision is { Actor: FleetActor.Owner, FormalReviewPending: true })
+                Add(Review, decision.Next!, c.PipelineAt, pr: decision.PrUrl);
+            else if (decision?.Primary == "review")
+                Add(Review, decision.Next!, pr: decision.PrUrl);
             else if (needsReview && (verification != null || evidence != null && report.Failure == null))
             {
                 var useComment = verification != null && (evidence == null || verification.CreatedAt >= evidence.CreatedAt);

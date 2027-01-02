@@ -115,7 +115,7 @@ public sealed partial class FleetHandoffPipelineTests
         }
         using var client = Client(app);
         var view = await Controls(client, id);
-        Assert.Equal(allowed, view.YourTurn);
+        Assert.True(view.YourTurn);
         Assert.Equal(allowed, view.Actions.Any(a => a.Id == "approve"));
         await using var scope = app.Services.CreateAsyncScope();
         var controls = scope.ServiceProvider.GetRequiredService<WorkerActionService>();
@@ -179,7 +179,22 @@ public sealed partial class FleetHandoffPipelineTests
         Assert.Contains(decision.StuckReason!, journey.Text);
         var inbox = new NeedsYouService(factory, TimeProvider.System, app.Configuration);
         var map = await new FleetStuckCache(TimeProvider.System).GetAsync(inbox, default);
-        Assert.Equal(decision.StuckReason, map[id].Reason);
+        Assert.DoesNotContain(id, map.Keys);
+        Assert.DoesNotContain((await inbox.GetAsync()).Items, i => i.TaskId == id);
+        Assert.Equal(detail.Work.Next, controls.Work!.Next);
+        Assert.Contains(detail.Work.Next, board.Work!.ChipText(journey));
+        await using var services = new ServiceCollection().AddLogging()
+            .AddSingleton(provider.GetRequiredService<WorkerActionService>())
+            .AddSingleton<IJSRuntime>(new StaticJs()).BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        foreach (var surface in new[] { "header", "drawer" })
+        {
+            var html = await renderer.Dispatcher.InvokeAsync(async () =>
+                (await renderer.RenderComponentAsync<WorkerBar>(ParameterView.FromDictionary(
+                    new Dictionary<string, object?> { ["TaskId"] = id, ["Surface"] = surface }))).ToHtmlString());
+            Assert.Contains(detail.Work.Next, html);
+            Assert.DoesNotContain("Your turn", html);
+        }
         var queue = await provider.GetRequiredService<FleetWorkQueueStore>().GetAsync(project);
         await using var check = factory.CreateDbContext();
         var model = FleetBoardComposer.Build(new(check.Projects.Single(p => p.Id == project),
@@ -188,8 +203,24 @@ public sealed partial class FleetHandoffPipelineTests
         {
             Decisions = new Dictionary<int, FleetDecision> { [id] = decision }
         });
-        Assert.Equal(1, model.NeedsYouCount);
-        Assert.Equal(decision.StuckReason, Assert.Single(model.Columns.SelectMany(c => c.Tiles)).StatusLine);
+        Assert.Equal(0, model.NeedsYouCount);
+        Assert.Equal(detail.Work.Next, Assert.Single(model.Columns.SelectMany(c => c.Tiles)).StatusLine);
+
+        var pipeline = check.FleetCardPipelines.Single(p => p.TaskId == id);
+        pipeline.Stage = "qa";
+        check.FleetCardEvents.Add(new() { TaskId = id, Kind = FleetCardEventKinds.Status, Actor = "worker",
+            Message = "A human must QA this card.", CreatedAt = DateTime.UtcNow });
+        await check.SaveChangesWithAuditAsync("owner");
+        var human = await provider.GetRequiredService<WorkerActionService>().GetAsync(id);
+        Assert.True(human.YourTurn);
+        Assert.Equal(FleetActor.Owner, human.Work!.Decision!.Actor);
+        Assert.Equal(human.Work.Next, Assert.Single((await inbox.GetAsync()).Items, i => i.TaskId == id).Reason);
+        Assert.Contains("human must QA", human.Work.Next);
+        check.FleetCardEvents.Add(new() { TaskId = id, Kind = FleetCardEventKinds.Qa, Actor = "worker",
+            Message = "QA failed on TEST.", CreatedAt = DateTime.UtcNow.AddSeconds(1) });
+        await check.SaveChangesWithAuditAsync("owner");
+        Assert.Equal(FleetActor.Bot, (await FleetDecision.ReadAsync(check, null, default))[id].Actor);
+        Assert.DoesNotContain((await inbox.GetAsync()).Items, i => i.TaskId == id);
     }
 
     [Fact]

@@ -175,10 +175,16 @@ public static class FleetBoardComposer
                 var reason = decision.Attention;
                 tiles[i] = tile with
                 {
-                    Column = decision.Stage == "deploy" ? FleetBoardColumn.Deploy : tile.Column,
-                    NeedsYou = reason != null || tile.NeedsYou,
-                    NeedsYouReason = reason ?? tile.NeedsYouReason,
-                    StatusLine = reason ?? tile.StatusLine
+                    Column = decision.Stage switch
+                    {
+                        "review" => FleetBoardColumn.Review,
+                        "qa" => FleetBoardColumn.Qa,
+                        "deploy" => FleetBoardColumn.Deploy,
+                        _ => tile.Column
+                    },
+                    NeedsYou = decision.Actor == FleetActor.Owner,
+                    NeedsYouReason = reason,
+                    StatusLine = decision.Next ?? tile.StatusLine
                 };
             }
         }

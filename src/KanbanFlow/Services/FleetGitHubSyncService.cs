@@ -37,7 +37,7 @@ public sealed class FleetGitHubSyncService(IServiceScopeFactory scopes, IDbConte
             }
             catch (Exception ex) when (!ct.IsCancellationRequested)
             {
-                logger.LogDebug("Fleet GitHub read for {Repo} PR {Number} unavailable ({ErrorType}).",
+                logger.LogInformation("Fleet GitHub read for {Repo} PR {Number} unavailable ({ErrorType}).",
                     group.Key.Repo, group.Key.Number, ex.GetType().Name);
                 continue;
             }
