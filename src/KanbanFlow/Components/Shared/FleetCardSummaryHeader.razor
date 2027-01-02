@@ -4,7 +4,7 @@
 {
     var work = board.Work;
     var empty = work == null && string.IsNullOrWhiteSpace(board.Stage) && board.ChecklistCount == 0 && board.Events.Count == 0;
-    <section class="fleet-card-summary border rounded p-2 mb-2" data-testid="fleet-card-summary">
+    <section id="fleet-status" class="fleet-card-summary border rounded p-2 mb-2" data-testid="fleet-card-summary">
         <div class="small">
             @if (empty)
             {

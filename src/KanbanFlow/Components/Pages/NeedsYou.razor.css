@@ -63,7 +63,9 @@ article {
     text-decoration: none;
 }
 .action:hover { background: #164e86; }
-.action:focus-visible { outline: 3px solid #153957; outline-offset: 3px; }
+summary { cursor: pointer; font-weight: 600; }
+.pulls[open] summary { margin-bottom: 12px; }
+summary:focus-visible, .action:focus-visible { outline: 3px solid #153957; outline-offset: 3px; }
 ul { padding-left: 18px; line-height: 1.65; }
 @media (max-width: 800px) {
     .inbox { grid-template-columns: 1fr; gap: 0; }

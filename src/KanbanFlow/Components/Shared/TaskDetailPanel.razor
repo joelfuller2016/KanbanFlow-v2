@@ -90,7 +90,8 @@
         var staleCriterionIdSet = readiness.PlanDrift.StaleCompletedCriterionIds.ToHashSet();
 
         <div class="offcanvas-body task-detail-body">
-            @if (CheckSource is not null)
+            @* Deploy approval lives in the header Worker bar (#deploy-approval), not the brief panel. *@
+            @if (CheckSource is not null && CheckSource != "deploy-approval")
             {
                 <CardCheckSource TaskId="Task.Id" Source="@CheckSource" @key="(Task.Id, CheckSource)" />
             }

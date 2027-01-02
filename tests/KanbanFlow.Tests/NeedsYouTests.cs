@@ -260,7 +260,7 @@ public sealed class NeedsYouTests : IDisposable
         var work = await ReportAsync(card, checks);
         if (!failed)
         {
-            Assert.Empty((await Read()).Items);
+            Assert.Equal("review", Assert.Single((await Read()).Items).ReasonKind);
             return;
         }
         var item = Assert.Single((await Read()).Items);
@@ -450,6 +450,176 @@ public sealed class NeedsYouTests : IDisposable
         Card().WorkerBlocked = true;
         Card().LeaseExpiresAt = Now.AddMinutes(-5);
         db.SaveChanges();
+        var doc = await RenderAsync(path);
+        Assert.Single(doc.QuerySelectorAll("article.stuck"));
+        Assert.Equal(!filtered, doc.QuerySelector("article.blocked") != null);
+        Assert.Equal(!filtered, doc.QuerySelector("details:not([open]) article.stale") != null);
+    }
+
+    [Theory]
+    [InlineData("The baseline failed. All 6 fixtures and 1,296 extra combinations passed on the final revision.", "review")]
+    [InlineData("The baseline failed. 6 fixtures passed on the final revision", "review")]
+    [InlineData("The baseline failed; all 6 fixtures passed", "review")]
+    [InlineData("The baseline failed; baseline passed", "review")]
+    [InlineData("The baseline failed; the candidate run passed", "review")]
+    [InlineData("The baseline failed then passed", "review")]
+    [InlineData("The baseline failed as expected; final checks passed", "review")]
+    [InlineData("Expected baseline failure. Final checks passed", "review")]
+    [InlineData("baseline · expected-failure · exit 1; final checks passed", "review")]
+    [InlineData("baseline · expected-failure · exit 1", "stuck")]
+    [InlineData("The baseline failed; lint passed", "stuck")]
+    [InlineData("The baseline failed as expected; lint passed", "stuck")]
+    [InlineData("The baseline failed as expected; lint checks passed", "stuck")]
+    [InlineData("The baseline failed as expected; passed", "stuck")]
+    [InlineData("The baseline failed as expected", "stuck")]
+    [InlineData("Final checks passed; the baseline failed", "stuck")]
+    [InlineData("Build failed; the baseline failed as expected; final checks passed", "stuck")]
+    public async Task RankedBaselineRequiresLaterPassAndPreservesOtherFailures(string checks, string kind)
+    {
+        var card = Card(WorkStatus.Review);
+        await ReportAsync(card, checks);
+        var item = Assert.Single((await Read()).Items);
+        Assert.Equal(kind, item.ReasonKind);
+        if (kind == "review") Assert.Contains("passed", item.Reason);
+    }
+
+    [Fact]
+    public async Task RankedReviewSkipsOverrideAuditsBeforeSelectingVerification()
+    {
+        var card = Card(WorkStatus.Review);
+        card.Comments.Add(new() { Type = CommentType.Verification, CreatedAt = Now,
+            Text = TaskReadinessEvaluator.ReadinessOverrideCommentPrefix + " missing plan" });
+        card.Comments.Add(new() { Type = CommentType.Verification, CreatedAt = Now.AddMinutes(1),
+            Text = TaskReadinessEvaluator.DoneOverrideCommentPrefix + " missing checks" });
+        Assert.Empty((await Read()).Items);
+
+        var checks = new TaskComment { Type = CommentType.Verification, CreatedAt = Now.AddHours(-1),
+            Text = "Integration tests passed" };
+        card.Comments.Add(checks);
+        var item = Assert.Single((await Read()).Items);
+        Assert.Equal("review", item.ReasonKind);
+        Assert.Contains(checks.Text, item.Reason);
+        Assert.EndsWith($"#verification-{checks.Id}", item.ActionUrl);
+    }
+
+    [Fact]
+    public async Task RankedVerificationOpensLatestCommentUntilHumanApproval()
+    {
+        var card = Card(WorkStatus.Review);
+        card.Comments.Add(new() { Type = CommentType.Verification, Text = "Old run", CreatedAt = Now.AddDays(-1) });
+        var latest = new TaskComment { Type = CommentType.Verification, CreatedAt = Now,
+            Text = new string('x', 500) + " 3,270 passed, no skipped or failed tests. Human acceptance is pending." };
+        card.Comments.Add(latest);
+        var item = Assert.Single((await Read()).Items);
+        Assert.Equal("review", item.ReasonKind);
+        Assert.Contains("Waiting for your review/acceptance", item.Reason);
+        Assert.Contains("3,270 passed", item.Reason);
+        Assert.Contains("Human acceptance is pending", item.Reason);
+        Assert.Equal(Now, item.Since);
+        Assert.EndsWith($"#verification-{latest.Id}", item.ActionUrl);
+
+        await using var services = new ServiceCollection().AddLogging()
+            .AddSingleton<IDbContextFactory<AppDbContext>>(factory).BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        var source = new Uri("http://localhost" + item.ActionUrl).Fragment[1..];
+        var html = await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var parameters = ParameterView.FromDictionary(new Dictionary<string, object?>
+                { ["TaskId"] = card.Id, ["Source"] = source });
+            var root = await renderer.RenderComponentAsync<KanbanFlow.Components.Shared.CardCheckSource>(parameters);
+            return root.ToHtmlString();
+        });
+        var doc = new AngleSharp.Html.Parser.HtmlParser().ParseDocument(html);
+        Assert.Contains(latest.Text, doc.GetElementById(source)!.TextContent);
+
+        db.FleetCardPipelines.Add(new() { TaskId = card.Id, ProjectId = feature.ProjectId, Stage = "review",
+            ReviewRecorded = true, ReviewVerdict = "approved", Reviewer = "Joel" });
+        Assert.Empty((await Read()).Items);
+    }
+
+    [Fact]
+    public async Task RankedAcceptedEvidenceClearsPendingReview()
+    {
+        var card = Card(WorkStatus.Review);
+        var work = await ReportAsync(card, "3,270 passed. Human acceptance is pending.");
+        Assert.Equal("review", Assert.Single((await Read()).Items).ReasonKind);
+        work.Evidence.Single().AcceptedAt = Now;
+        work.Evidence.Single().AcceptedBy = "Joel";
+        Assert.Empty((await Read()).Items);
+    }
+
+    [Fact]
+    public async Task RankedStaleAcceptanceDoesNotHideReplacementPullOrNewVerification()
+    {
+        var card = Card(WorkStatus.Done);
+        var work = await ReportAsync(card, "Tests passed.");
+        db.SaveChanges();
+        work.Evidence.Single().AcceptedAt = Now;
+        work.Evidence.Single().AcceptedBy = "Joel";
+        db.SaveChanges();
+
+        work.SpecificationVersion++;
+        card.Status = WorkStatus.Review;
+        card.Attachments.Add(new() { SourceUrl = Pr });
+        Assert.True(Assert.Single((await Read()).Items).IsPullReview);
+
+        var comment = new TaskComment { Type = CommentType.Verification, CreatedAt = Now.AddMinutes(1),
+            Text = "Revised checks passed." };
+        card.Comments.Add(comment);
+        var item = Assert.Single((await Read()).Items);
+        Assert.StartsWith("Waiting for your review/acceptance", item.Reason);
+        Assert.EndsWith($"#verification-{comment.Id}", item.ActionUrl);
+    }
+
+    [Fact]
+    public async Task RankedCurrentAcceptanceOnlyYieldsToLaterPendingVerification()
+    {
+        var card = Card(WorkStatus.Review);
+        var work = await ReportAsync(card, "Tests passed.");
+        db.SaveChanges();
+        work.Evidence.Single().AcceptedAt = Now.AddMinutes(1);
+        work.Evidence.Single().AcceptedBy = "Joel";
+        const string pending = "Human acceptance is pending.";
+        card.Comments.Add(new() { Type = CommentType.Verification, CreatedAt = Now.AddMinutes(1), Text = pending });
+        Assert.Empty((await Read()).Items);
+        card.Comments.Add(new() { Type = CommentType.Verification, CreatedAt = Now.AddMinutes(2), Text = "Acceptance recorded." });
+        Assert.Empty((await Read()).Items);
+        card.Comments.Add(new() { Type = CommentType.Verification, CreatedAt = Now.AddMinutes(3), Text = pending });
+        var item = Assert.Single((await Read()).Items);
+        Assert.StartsWith("Waiting for your review/acceptance", item.Reason);
+        Assert.Equal(Now.AddMinutes(3), item.Since);
+    }
+
+    [Fact]
+    public async Task RankedSeverityPrecedesAgeAndGroupsOnlyPulls()
+    {
+        var pr = Card(WorkStatus.Review, 100);
+        pr.Attachments.Add(new() { SourceUrl = Pr });
+        var second = Card(WorkStatus.Review, 150);
+        second.Attachments.Add(new() { SourceUrl = Pr + "3" });
+        var review = Card(WorkStatus.Review);
+        review.Comments.Add(new() { Type = CommentType.Verification, Text = "Human acceptance is pending.", CreatedAt = Now.AddHours(-5) });
+        var deploy = Card(WorkStatus.Review);
+        db.FleetCardPipelines.Add(new() { TaskId = deploy.Id, ProjectId = feature.ProjectId, Stage = "deploy", UpdatedAt = Now.AddHours(-1) });
+        var stuck = Card();
+        stuck.LeaseExpiresAt = Now;
+        var inbox = await Read();
+        Assert.Equal([stuck.Id, deploy.Id, review.Id, second.Id, pr.Id], inbox.Items.Select(i => i.TaskId));
+        Assert.EndsWith("#deploy-approval", inbox.Items[1].ActionUrl);
+        Assert.Equal(5, inbox.OwnerCount);
+        Assert.Equal(3, inbox.CountsByKind["review"]);
+        var doc = await RenderAsync("/needs-you");
+        Assert.Contains("Sorted by urgency", doc.Body!.TextContent);
+        Assert.Contains("5", doc.QuerySelector("h1")!.TextContent);
+        var group = Assert.Single(doc.QuerySelectorAll("details:not([open])"));
+        Assert.Contains("2 pull requests need your review", group.QuerySelector("summary")!.TextContent);
+        Assert.Equal(2, group.QuerySelectorAll("article.review").Length);
+        Assert.Equal(["stuck", "deploy", "review"], doc.QuerySelectorAll("section > h2").Select(s => s.Id));
+        Assert.All(doc.QuerySelectorAll("article"), row => Assert.Single(row.QuerySelectorAll("a.action")));
+    }
+
+    private async Task<AngleSharp.Dom.IDocument> RenderAsync(string path)
+    {
         var nav = new InboxNavigation(path);
         await using var services = new ServiceCollection().AddLogging()
             .AddSingleton<NavigationManager>(nav)
@@ -463,10 +633,7 @@ public sealed class NeedsYouTests : IDisposable
             var root = await renderer.RenderComponentAsync<KanbanFlow.Components.Pages.NeedsYou>();
             return root.ToHtmlString();
         });
-        var doc = new AngleSharp.Html.Parser.HtmlParser().ParseDocument(html);
-        Assert.Single(doc.QuerySelectorAll("article.stuck"));
-        Assert.Equal(!filtered, doc.QuerySelector("article.blocked") != null);
-        Assert.Equal(!filtered, doc.QuerySelector("details:not([open]) article.stale") != null);
+        return new AngleSharp.Html.Parser.HtmlParser().ParseDocument(html);
     }
 
     [Fact]

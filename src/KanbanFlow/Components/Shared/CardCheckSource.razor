@@ -23,6 +23,14 @@
                 .Select(e => e.Checks).SingleOrDefaultAsync();
             if (report != null) heading = "Reported checks";
         }
+        else if (Source.StartsWith("verification-") && int.TryParse(Source[13..], out var commentId))
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            report = await db.TaskComments.Where(m => m.TaskItemId == TaskId && m.Id == commentId
+                    && m.Type == CommentType.Verification)
+                .Select(m => m.Text).SingleOrDefaultAsync();
+            if (report != null) heading = "Verification";
+        }
         else if (Source.StartsWith("handoff-") && int.TryParse(Source[8..], out var packetId))
         {
             await using var db = await DbFactory.CreateDbContextAsync();

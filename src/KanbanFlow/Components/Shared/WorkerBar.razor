@@ -3,7 +3,8 @@
 
 @if (view is { } card)
 {
-    <div class="worker-bar worker-@Surface" data-testid="worker-bar-@Surface" @onclick:stopPropagation="true">
+    <div class="worker-bar worker-@Surface" data-testid="worker-bar-@Surface" @onclick:stopPropagation="true"
+         id="@(Surface == "header" && card.State == "Awaiting deploy" ? "deploy-approval" : null)">
         @if (Surface == "menu")
         {
             <strong>#@TaskId · @card.State @(card.YourTurn ? "· Your turn" : "")</strong>
