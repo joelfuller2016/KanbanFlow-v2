@@ -6,6 +6,8 @@ namespace KanbanFlow.Services;
 
 /// <summary>
 /// Batch read of a Done card's linked PR, using the same URL and state helpers as the card panel.
+/// A mirrored issue can show the merged chip from its durable pull-request link even when the
+/// card has no <see cref="FleetCardPipeline"/> row.
 /// </summary>
 internal static class FleetCardPull
 {
@@ -49,6 +51,28 @@ internal static class FleetCardPull
             {
                 labels[row.TaskId] = ProjectFinishPresentation.MergedPullLabel(link.Number);
             }
+        }
+
+        // One batched read for every Done card, including mirrored issues that never entered
+        // the Fleet pipeline. The pull-request row is the durable merged state.
+        var mergedPulls = await (
+            from link in db.ExternalWorkItemLinks.AsNoTracking()
+            join task in db.Tasks.AsNoTracking() on link.TaskId equals task.Id
+            where taskIds.Contains(link.TaskId)
+                && task.Status == WorkStatus.Done
+                && link.Provider == ExternalProvider.GitHub
+                && link.Kind == ExternalLinkKind.PullRequest
+                && link.State == ExternalLinkState.Active
+                && link.PullState == "merged"
+            select new { link.TaskId, link.Url, link.ExternalNumber }
+        ).ToListAsync(ct);
+        foreach (var pull in mergedPulls)
+        {
+            if (labels.ContainsKey(pull.TaskId)) continue;
+            if (FleetPullLink.TryParse(pull.Url, out var parsed))
+                labels[pull.TaskId] = ProjectFinishPresentation.MergedPullLabel(parsed.Number);
+            else if (pull.ExternalNumber is int number && number > 0)
+                labels[pull.TaskId] = ProjectFinishPresentation.MergedPullLabel(number);
         }
         return labels;
     }

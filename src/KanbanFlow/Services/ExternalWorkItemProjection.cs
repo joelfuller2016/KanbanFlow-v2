@@ -32,6 +32,7 @@ public sealed partial class ExternalWorkItemService
         var existing = await db.ExternalWorkItemLinks
             .Include(l => l.Task).ThenInclude(t => t.Feature)
             .FirstOrDefaultAsync(l => l.Provider == ExternalProvider.GitHub &&
+                l.Kind == ExternalLinkKind.Issue &&
                 l.ExternalNodeId == identity.ExternalNodeId, ct);
         if (existing is not null)
         {
@@ -63,7 +64,7 @@ public sealed partial class ExternalWorkItemService
         // Recheck the human decision under the same writer reservation as creation: a direct
         // caller or a sync cache read before quarantine must not create a replacement card.
         var quarantined = await db.ExternalWorkItemLinks.AsNoTracking().FirstOrDefaultAsync(
-            l => l.Provider == identity.Provider && l.State == ExternalLinkState.Quarantined &&
+            l => l.Provider == identity.Provider && l.Kind == ExternalLinkKind.Issue && l.State == ExternalLinkState.Quarantined &&
                 l.RepositoryExternalId == identity.RepositoryExternalId &&
                 (l.ExternalNumber == identity.ExternalNumber ||
                  (l.ExternalNumber == null && l.Task.Feature.ProjectId == projectId)), ct);

@@ -107,7 +107,7 @@ public sealed partial class ExternalWorkItemService : IExternalWorkItemService
         var existingLink = await db.ExternalWorkItemLinks
             .AsNoTracking()
             .FirstOrDefaultAsync(
-                l => l.TaskId == request.TaskId && l.Provider == request.Provider,
+                l => l.TaskId == request.TaskId && l.Provider == request.Provider && l.Kind == ExternalLinkKind.Issue,
                 ct);
         if (existingLink is not null)
         {
@@ -604,7 +604,7 @@ public sealed partial class ExternalWorkItemService : IExternalWorkItemService
         var externalState = await db.ExternalWorkItemLinks
             .AsNoTracking()
             .FirstOrDefaultAsync(
-                l => l.TaskId == operation.TaskId && l.Provider == operation.Provider,
+                l => l.TaskId == operation.TaskId && l.Provider == operation.Provider && l.Kind == ExternalLinkKind.Issue,
                 ct);
         if (externalState is not null)
         {
@@ -707,7 +707,7 @@ public sealed partial class ExternalWorkItemService : IExternalWorkItemService
             var completedLink = await db.ExternalWorkItemLinks
                 .AsNoTracking()
                 .FirstOrDefaultAsync(
-                    l => l.TaskId == operation.TaskId && l.Provider == operation.Provider,
+                    l => l.TaskId == operation.TaskId && l.Provider == operation.Provider && l.Kind == ExternalLinkKind.Issue,
                     ct);
             if (completedLink is not null &&
                 CompletedResultMatches(operation, completedLink, externalNodeId, request.ExternalNumber, url))
@@ -748,7 +748,7 @@ public sealed partial class ExternalWorkItemService : IExternalWorkItemService
 
         var taskLink = await db.ExternalWorkItemLinks
             .FirstOrDefaultAsync(
-                l => l.TaskId == operation.TaskId && l.Provider == operation.Provider,
+                l => l.TaskId == operation.TaskId && l.Provider == operation.Provider && l.Kind == ExternalLinkKind.Issue,
                 ct);
         if (taskLink is not null)
         {
@@ -841,7 +841,7 @@ public sealed partial class ExternalWorkItemService : IExternalWorkItemService
 
         var existing = await db.ExternalWorkItemLinks
             .FirstOrDefaultAsync(
-                l => l.TaskId == normalized.TaskId && l.Provider == normalized.Provider,
+                l => l.TaskId == normalized.TaskId && l.Provider == normalized.Provider && l.Kind == ExternalLinkKind.Issue,
                 ct);
         if (existing is not null)
         {
@@ -1102,7 +1102,7 @@ public sealed partial class ExternalWorkItemService : IExternalWorkItemService
 
         var existing = await db.ExternalWorkItemLinks
             .FirstOrDefaultAsync(
-                l => l.TaskId == request.TaskId && l.Provider == request.Provider,
+                l => l.TaskId == request.TaskId && l.Provider == request.Provider && l.Kind == ExternalLinkKind.Issue,
                 ct);
         if (existing is not null)
         {
@@ -1179,6 +1179,110 @@ public sealed partial class ExternalWorkItemService : IExternalWorkItemService
             .FirstOrDefaultAsync(o => o.OperationId == operationId, ct);
     }
 
+    public async Task<ExternalWorkItemLink> RegisterMergedPullAsync(
+        RegisterMergedPullRequest request,
+        string? actor,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (request.TaskId <= 0) throw new ValidationException("TaskId must be positive.");
+        if (request.ExternalNumber <= 0) throw new ValidationException("ExternalNumber must be positive.");
+        if (!string.Equals(request.PullState, "merged", StringComparison.OrdinalIgnoreCase))
+            throw new ValidationException("PullState must be merged.");
+        if (!FleetPullLink.TryParse(request.Url, out var parsed)
+            || parsed.Number != request.ExternalNumber
+            || !string.Equals(parsed.Owner, request.RepositoryOwner, StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(parsed.Repo, request.RepositoryName, StringComparison.OrdinalIgnoreCase))
+            throw new ValidationException("Url must be the canonical https://github.com pull request URL for this repository and number.");
+        var nodeId = Required(request.ExternalNodeId, "ExternalNodeId");
+        var repositoryExternalId = Required(request.RepositoryExternalId, "RepositoryExternalId");
+
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        var task = await db.Tasks.Include(t => t.Feature).AsNoTracking()
+            .FirstOrDefaultAsync(t => t.Id == request.TaskId, ct)
+            ?? throw new TaskNotFoundException(request.TaskId);
+        var existing = await db.ExternalWorkItemLinks.FirstOrDefaultAsync(
+            l => l.TaskId == request.TaskId && l.Provider == ExternalProvider.GitHub && l.Kind == ExternalLinkKind.PullRequest, ct);
+        var now = UtcNow();
+        if (existing is not null
+            && existing.State == ExternalLinkState.Active
+            && existing.ExternalNumber == request.ExternalNumber
+            && string.Equals(existing.Url, parsed.CanonicalUrl, StringComparison.Ordinal)
+            && string.Equals(existing.PullState, "merged", StringComparison.Ordinal)
+            && string.Equals(existing.ExternalNodeId, nodeId, StringComparison.Ordinal))
+        {
+            await tx.CommitAsync(ct);
+            return existing;
+        }
+
+        if (existing is null)
+        {
+            existing = new ExternalWorkItemLink
+            {
+                TaskId = request.TaskId,
+                Provider = ExternalProvider.GitHub,
+                Kind = ExternalLinkKind.PullRequest,
+                State = ExternalLinkState.Active,
+                RepositoryExternalId = repositoryExternalId,
+                RepositoryOwner = parsed.Owner,
+                RepositoryName = parsed.Repo,
+                ExternalNodeId = nodeId,
+                ExternalNumber = request.ExternalNumber,
+                Url = parsed.CanonicalUrl,
+                PullState = "merged",
+                CreatedAt = now,
+                UpdatedAt = now
+            };
+            db.ExternalWorkItemLinks.Add(existing);
+        }
+        else
+        {
+            existing.State = ExternalLinkState.Active;
+            existing.RepositoryExternalId = repositoryExternalId;
+            existing.RepositoryOwner = parsed.Owner;
+            existing.RepositoryName = parsed.Repo;
+            existing.ExternalNodeId = nodeId;
+            existing.ExternalNumber = request.ExternalNumber;
+            existing.Url = parsed.CanonicalUrl;
+            existing.PullState = "merged";
+            existing.QuarantineReason = null;
+            existing.UpdatedAt = now;
+        }
+
+        AddActivityEvent(db, task.Feature.ProjectId, task.Id, actor, "ExternalWorkItemMergedPullLinked",
+            new { pull = parsed.CanonicalUrl, number = parsed.Number, state = "merged" },
+            $"Task {task.Id} linked to merged GitHub PR #{parsed.Number}.", now);
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+        return existing;
+    }
+
+    public async Task ClearMergedPullAsync(int taskId, string? actor, CancellationToken ct = default)
+    {
+        if (taskId <= 0) throw new ValidationException("TaskId must be positive.");
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        var task = await db.Tasks.Include(t => t.Feature).AsNoTracking()
+            .FirstOrDefaultAsync(t => t.Id == taskId, ct)
+            ?? throw new TaskNotFoundException(taskId);
+        var existing = await db.ExternalWorkItemLinks.FirstOrDefaultAsync(
+            l => l.TaskId == taskId && l.Provider == ExternalProvider.GitHub && l.Kind == ExternalLinkKind.PullRequest, ct);
+        if (existing is null)
+        {
+            await tx.CommitAsync(ct);
+            return;
+        }
+
+        db.ExternalWorkItemLinks.Remove(existing);
+        var now = UtcNow();
+        AddActivityEvent(db, task.Feature.ProjectId, task.Id, actor, "ExternalWorkItemMergedPullCleared",
+            new { pull = existing.Url, number = existing.ExternalNumber },
+            $"Task {task.Id} cleared its merged GitHub pull request link.", now);
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+    }
+
     public async Task<ExternalWorkItemLink?> GetActiveLinkAsync(
         int taskId,
         ExternalProvider provider,
@@ -1192,6 +1296,7 @@ public sealed partial class ExternalWorkItemService : IExternalWorkItemService
             .AsNoTracking()
             .FirstOrDefaultAsync(
                 l => l.TaskId == taskId && l.Provider == provider &&
+                     l.Kind == ExternalLinkKind.Issue &&
                      l.State == ExternalLinkState.Active,
                 ct);
     }
@@ -1206,6 +1311,7 @@ public sealed partial class ExternalWorkItemService : IExternalWorkItemService
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         return await db.ExternalWorkItemLinks
             .Where(l => l.Provider == provider &&
+                        l.Kind == ExternalLinkKind.Issue &&
                         l.RepositoryExternalId == normalizedRepositoryId &&
                         l.State == ExternalLinkState.Active)
             .OrderBy(l => l.ExternalNumber)
@@ -1234,7 +1340,7 @@ public sealed partial class ExternalWorkItemService : IExternalWorkItemService
         var nodeOwner = await db.ExternalWorkItemLinks
             .AsNoTracking()
             .FirstOrDefaultAsync(
-                l => l.Provider == provider && l.ExternalNodeId == externalNodeId,
+                l => l.Provider == provider && l.Kind == ExternalLinkKind.Issue && l.ExternalNodeId == externalNodeId,
                 ct);
         if (nodeOwner is not null && nodeOwner.TaskId != taskId)
         {
@@ -1249,6 +1355,7 @@ public sealed partial class ExternalWorkItemService : IExternalWorkItemService
             .AsNoTracking()
             .FirstOrDefaultAsync(
                 l => l.Provider == provider &&
+                     l.Kind == ExternalLinkKind.Issue &&
                      l.State == ExternalLinkState.Active &&
                      l.RepositoryExternalId == repositoryExternalId &&
                      l.ExternalNumber == externalNumber,

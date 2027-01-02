@@ -4486,6 +4486,7 @@ public static class ApiEndpoints
                     .AsNoTracking()
                     .SingleOrDefaultAsync(candidate =>
                         candidate.Provider == ExternalProvider.GitHub &&
+                        candidate.Kind == ExternalLinkKind.Issue &&
                         candidate.State == ExternalLinkState.Active &&
                         candidate.ExternalNodeId == externalNodeId!.Trim(),
                         ct);
@@ -4571,6 +4572,43 @@ public static class ApiEndpoints
                     ct);
 
                 return Results.Ok(MapExternalWorkItemLink(link));
+            }));
+
+        // The merged PR that closed a mirrored issue. Separate from the issue identity PUT so a
+        // pull-request row cannot replace the durable issue link.
+        app.MapPut("/api/tasks/{taskId:int}/external-work-item-links/github-pull", async (
+            int taskId,
+            RegisterMergedPullDto? dto,
+            Services.IExternalWorkItemService service,
+            CancellationToken ct) =>
+            await ExecuteExternalWorkItemEndpointAsync(async () =>
+            {
+                if (dto is null)
+                    return Results.BadRequest(new { message = "Request body is required." });
+                var link = await service.RegisterMergedPullAsync(
+                    new Services.RegisterMergedPullRequest(
+                        taskId,
+                        dto.RepositoryExternalId ?? "",
+                        dto.RepositoryOwner ?? "",
+                        dto.RepositoryName ?? "",
+                        dto.ExternalNodeId ?? "",
+                        dto.ExternalNumber ?? 0,
+                        dto.Url ?? "",
+                        dto.PullState ?? ""),
+                    dto.Actor,
+                    ct);
+                return Results.Ok(MapExternalWorkItemLink(link));
+            }));
+
+        app.MapDelete("/api/tasks/{taskId:int}/external-work-item-links/github-pull", async (
+            int taskId,
+            string? actor,
+            Services.IExternalWorkItemService service,
+            CancellationToken ct) =>
+            await ExecuteExternalWorkItemEndpointAsync(async () =>
+            {
+                await service.ClearMergedPullAsync(taskId, actor, ct);
+                return Results.NoContent();
             }));
 
         // Ambiguous legacy candidates are persisted for review, never promoted from mutable text.
@@ -5720,7 +5758,9 @@ public static class ApiEndpoints
                 link.Url,
                 link.QuarantineReason,
                 AsUtc(link.CreatedAt),
-                AsUtc(link.UpdatedAt)))
+                AsUtc(link.UpdatedAt),
+                link.Kind.ToString(),
+                link.PullState))
             .ToList();
 
     private static ExternalWorkItemLinkResponse MapExternalWorkItemLink(ExternalWorkItemLink link) =>
@@ -6863,6 +6903,16 @@ public sealed record RegisterExternalWorkItemLinkDto(
     string? Url,
     string? Actor = null);
 
+public sealed record RegisterMergedPullDto(
+    string? RepositoryExternalId,
+    string? RepositoryOwner,
+    string? RepositoryName,
+    string? ExternalNodeId,
+    int? ExternalNumber,
+    string? Url,
+    string? PullState,
+    string? Actor = null);
+
 public sealed record QuarantineExternalWorkItemDto(
     string? Provider,
     string? RepositoryExternalId,
@@ -6931,7 +6981,9 @@ public sealed record ExternalWorkItemLinkResponse(
     string? Url,
     string? QuarantineReason,
     DateTime CreatedAt,
-    DateTime UpdatedAt);
+    DateTime UpdatedAt,
+    string Kind = "Issue",
+    string? PullState = null);
 
 public sealed record ExternalWorkItemNodeLookupResponse(
     int ProjectId,

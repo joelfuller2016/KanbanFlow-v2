@@ -91,7 +91,7 @@ public static partial class FleetRepoResolver
         if (project is null)
             return null;
         var link = task.ExternalLinks
-            .Where(l => l.Provider == ExternalProvider.GitHub && l.State == ExternalLinkState.Active)
+            .Where(l => l.Provider == ExternalProvider.GitHub && l.Kind == ExternalLinkKind.Issue && l.State == ExternalLinkState.Active)
             .OrderBy(l => l.Id)
             .FirstOrDefault();
         return ResolveRepository(task.RepositoryOverride, task.Description, link?.RepositoryOwner, link?.RepositoryName, project);

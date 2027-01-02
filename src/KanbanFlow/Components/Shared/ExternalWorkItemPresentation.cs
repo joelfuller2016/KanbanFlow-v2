@@ -68,7 +68,8 @@ internal static class ExternalWorkItemPresentation
         IEnumerable<ExternalWorkItemLink>? links,
         string? description)
     {
-        var githubLinks = links?.Where(link => link.Provider == ExternalProvider.GitHub).ToArray();
+        var githubLinks = links?.Where(link => link.Provider == ExternalProvider.GitHub
+            && link.Kind == ExternalLinkKind.Issue).ToArray();
         // A quarantined or invalid durable row is still authoritative: mutable legacy text must
         // not restore the trusted-looking issue control that the recorded identity rejects.
         return githubLinks is { Length: > 0 }
@@ -84,6 +85,7 @@ internal static class ExternalWorkItemPresentation
 
         foreach (var link in links
                      .Where(link => link.Provider == ExternalProvider.GitHub
+                         && link.Kind == ExternalLinkKind.Issue
                          && link.State == ExternalLinkState.Active)
                      .OrderBy(link => link.Id))
         {

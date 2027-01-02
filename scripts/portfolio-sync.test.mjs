@@ -2662,3 +2662,26 @@ test("the kanban-portfolio skill no longer teaches the pre-#336 contracts", () =
   assert.match(skill, /promotes/);
   assert.match(mapping, /backfill-links owner\/repo/);
 });
+
+test("merged closing PR selection records a merged closer and ignores commit or missing closers", async () => {
+  const { selectMergedClosingPull } = await import("./portfolio-sync.mjs?merged-closer");
+  const pull = (number, mergedAt) => ({
+    __typename: "PullRequest", id: `PR_${number}`, number,
+    url: `https://github.com/owner/repo/pull/${number}`, merged: true, mergedAt, state: "MERGED",
+    repository: { id: "R_repo", nameWithOwner: "owner/repo" },
+  });
+  const issue = (closer, refs = []) => ({
+    timelineItems: { nodes: closer ? [{ closer }] : [] },
+    closedByPullRequestsReferences: { nodes: refs },
+  });
+
+  assert.equal(selectMergedClosingPull(issue(pull(614, "2026-12-02T00:00:00Z"))).number, 614);
+  assert.equal(selectMergedClosingPull(issue({ __typename: "Commit", oid: "abc" }, [pull(623, "2026-12-03T00:00:00Z")])), null);
+  assert.equal(selectMergedClosingPull(issue(null, [pull(614, "2026-12-02T00:00:00Z")])), null);
+  const openCloser = { ...pull(700, "2026-12-04T00:00:00Z"), merged: false, state: "OPEN" };
+  assert.equal(selectMergedClosingPull(issue(openCloser, [
+    pull(12, "2026-12-01T00:00:00Z"),
+    pull(11, "2026-12-05T00:00:00Z"),
+    pull(10, "2026-12-05T00:00:00Z"),
+  ])).number, 10);
+});

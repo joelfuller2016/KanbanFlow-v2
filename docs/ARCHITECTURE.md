@@ -387,6 +387,7 @@ truncation are reported rather than silently presented as complete.
 | `/api/external-work-item-links/github/by-node` | `GET` — global Active-link lookup by immutable issue node (`?externalNodeId=`) |
 | `/api/projects/{id}/external-work-item-links` | `GET` — Active and Quarantined project rows |
 | `/api/tasks/{id}/external-work-item-links/github` | `PUT` — verified idempotent registration/metadata transfer |
+| `/api/tasks/{id}/external-work-item-links/github-pull` | `PUT` — record the merged PR that closed the mirrored issue; `DELETE` — clear that link when the issue is reopened |
 | `/api/tasks/{id}/external-work-item-quarantines/github` | `POST` — persist ambiguous legacy evidence |
 | `/api/tasks/{id}/external-write-operations` | `POST` — prepare/freeze one outbound create |
 | `/api/external-write-operations/{uuid}` | `GET` — read durable operation state |
