@@ -11,6 +11,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 
 namespace KanbanFlow.Tests;
@@ -166,7 +167,7 @@ public sealed class OrchestratorDecisionTests
     {
         using var factory = new SqliteTestFactory();
         var clock = new FakeTimeProvider(new DateTimeOffset(2027, 1, 2, 0, 0, 0, TimeSpan.Zero));
-        var store = new OrchestratorDecisionStore(factory, clock);
+        var store = new OrchestratorDecisionStore(factory, clock, NullLogger<OrchestratorDecisionStore>.Instance);
         using (var db = factory.CreateDbContext())
         {
             db.OrchestratorDecisions.Add(new OrchestratorDecision
@@ -195,10 +196,33 @@ public sealed class OrchestratorDecisionTests
     }
 
     [Fact]
+    public async Task Prune_KeepsOpenAndDeferredRowsOlderThanNinetyDays()
+    {
+        using var factory = new SqliteTestFactory();
+        var clock = new FakeTimeProvider(new DateTimeOffset(2027, 1, 2, 0, 0, 0, TimeSpan.Zero));
+        var store = new OrchestratorDecisionStore(factory, clock, NullLogger<OrchestratorDecisionStore>.Instance);
+        var old = clock.GetUtcNow().UtcDateTime.AddDays(-100);
+        using (var db = factory.CreateDbContext())
+        {
+            db.OrchestratorDecisions.AddRange(
+                new OrchestratorDecision { At = old, Actor = "orch", Kind = "spend", Summary = "open spend", Status = "open", AmountUsd = 12.5 },
+                new OrchestratorDecision { At = old, Actor = "orch", Kind = "defer", Summary = "snoozed", Status = "deferred" },
+                new OrchestratorDecision { At = old, Actor = "orch", Kind = "requeue", Summary = "closed", Status = "done" });
+            db.SaveChanges();
+        }
+
+        var listed = await store.ListAsync(new());
+        Assert.Equal(2, listed.Count);
+        Assert.Contains(listed, d => d.Summary == "open spend" && d.Status == "open");
+        Assert.Contains(listed, d => d.Summary == "snoozed" && d.Status == "deferred");
+        Assert.DoesNotContain(listed, d => d.Summary == "closed");
+    }
+
+    [Fact]
     public async Task McpTools_RecordAndListDecisions()
     {
         using var factory = new SqliteTestFactory();
-        var store = new OrchestratorDecisionStore(factory, TimeProvider.System);
+        var store = new OrchestratorDecisionStore(factory, TimeProvider.System, NullLogger<OrchestratorDecisionStore>.Instance);
         var saved = await FleetMcpTools.RecordOrchestratorDecision(store, "orch", "review-approve", "Approved the PR");
         Assert.Equal("review-approve", saved.Kind);
         var listed = await FleetMcpTools.ListOrchestratorDecisions(store);
@@ -295,7 +319,7 @@ public sealed class OrchestratorDecisionTests
                 taskId = task.Id;
             }
             var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
-            var store = new OrchestratorDecisionStore(factory, clock);
+            var store = new OrchestratorDecisionStore(factory, clock, NullLogger<OrchestratorDecisionStore>.Instance);
             var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
             builder.Logging.ClearProviders();
             builder.WebHost.UseUrls("http://127.0.0.1:0");

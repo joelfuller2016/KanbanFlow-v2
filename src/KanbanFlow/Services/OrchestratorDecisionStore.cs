@@ -2,6 +2,7 @@ using System.Text.Json;
 using KanbanFlow.Data;
 using KanbanFlow.Models;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace KanbanFlow.Services;
 
@@ -19,7 +20,7 @@ public sealed record OrchestratorDecisionView(
     string Audience, string Status, DateTime? DeferredUntil, string? Recommendation, double? AmountUsd,
     DateTime? ResolvedAt, string? ResolvedBy, string? OwnerNote);
 
-public sealed class OrchestratorDecisionStore(IDbContextFactory<AppDbContext> factory, TimeProvider clock)
+public sealed class OrchestratorDecisionStore(IDbContextFactory<AppDbContext> factory, TimeProvider clock, ILogger<OrchestratorDecisionStore> logger)
 {
     private static readonly HashSet<string> Kinds = new(
         ["requeue", "retry", "reassign", "review-approve", "review-changes", "merge", "mark-blocked",
@@ -95,15 +96,15 @@ public sealed class OrchestratorDecisionStore(IDbContextFactory<AppDbContext> fa
         }
         try
         {
-            var stale = await db.OrchestratorDecisions.Where(d => d.At < now.AddDays(-90)).ToListAsync(ct);
+            var stale = await db.OrchestratorDecisions.Where(d => d.At < now.AddDays(-90) && (d.Status == "done" || d.Status == "resolved" || d.Status == "declined")).ToListAsync(ct);
             if (stale.Count == 0) return;
             db.OrchestratorDecisions.RemoveRange(stale);
             await db.SaveChangesWithAuditAsync("orchestrator-prune", ct);
         }
-        catch
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            lock (_pruneGate) { _lastPruneUtc = previous; }
-            throw;
+            db.ChangeTracker.Clear(); lock (_pruneGate) { _lastPruneUtc = previous; }
+            logger.LogWarning(ex, "Orchestrator decision prune failed; the write or read continues.");
         }
     }
 

@@ -41,7 +41,7 @@ HTTP 201 returns the stored row, including `id`, `at`, `status` (`done`), and `a
 
 `GET /api/fleet/decisions?since=&taskId=&audience=&status=&limit=` lists decisions newest first. An omitted `status` returns every status, including `deferred`. `limit` defaults to 50 and is capped at 200. `since` is an ISO 8601 timestamp. `status` is `done`, `open`, `deferred`, `resolved`, or `declined`. Each item includes `amountUsd` (`null` unless the kind is `spend`).
 
-Rows older than 90 days are pruned at most once a day. Native MCP tools `record_orchestrator_decision` and `list_orchestrator_decisions` use the same store.
+Closed rows (`done`, `resolved`, `declined`) older than 90 days are pruned at most once a day. `open` and `deferred` rows stay. A prune failure is logged and does not fail the write or list. Native MCP tools `record_orchestrator_decision` and `list_orchestrator_decisions` use the same store.
 
 ## PC samples and the Fleet map (#3730, #3716)
 

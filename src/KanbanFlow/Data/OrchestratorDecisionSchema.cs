@@ -4,7 +4,6 @@ using Microsoft.EntityFrameworkCore;
 
 namespace KanbanFlow.Data;
 
-/// <summary>Additive OrchestratorDecisions table. One transaction; indexes created only when missing.</summary>
 public static class OrchestratorDecisionSchema
 {
     public static void EnsureSchema(AppDbContext db)
