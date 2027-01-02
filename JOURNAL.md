@@ -54,6 +54,8 @@ A review of the repository and a test run on 2026-09-26 filed findings as issues
 
 ## Entries (newest first)
 
+- 2027-01-02 17:46Z CI on PR #763 commit `d8ccb1707ffd635f3158b8dadc47d265e68434fe`: `build-and-test` and `gitleaks` both succeeded. CodeRabbit skipped. Review threads `PRRT_kwDOSA8y6s7LYEmO` and `PRRT_kwDOSA8y6s7LYEmQ` are resolved. Journal entries stay on the PR branch. Next: owner review. Do not merge or deploy.
+
 - 2027-01-02 17:39Z PR #763 Codex review: recopied `docs/plans/fleet-redesign-2027-01.md` from the corrected source plan. The diff is only the three review lines: P1.1 writes follow the established open-access contract, and P3.1/P3.2 now say a deferred request stays visible, still counts in the badge, and shows its reminder time (UT-033). Grep of `docs/help` and `docs/user-tests` found no other hidden-until, snooze, or tailnet/API-key claim that contradicts those rules. Journal entries stay on the PR branch. Next: gitleaks, commit, push, reply and resolve both review threads, wait for CI, do not merge.
 
 - 2027-01-02 17:30Z CI on PR #763 commit `775b28c990715d7c89103a8598993b10fdb5eefb`: `build-and-test` and `gitleaks` both succeeded. CodeRabbit skipped. The PR is mergeable and still blocked on owner review. `npm run backlog:check` remains failed on the pre-existing #503 milestone gap. Journal entries stay on the PR branch. Next: owner review. Do not merge or deploy.
