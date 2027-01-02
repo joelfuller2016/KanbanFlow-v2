@@ -25,7 +25,8 @@ public sealed class NeedsYouTests : IDisposable
 
     private sealed class Clock : TimeProvider
     {
-        public override DateTimeOffset GetUtcNow() => Now;
+        public DateTimeOffset Current { get; set; } = Now;
+        public override DateTimeOffset GetUtcNow() => Current;
     }
 
     public NeedsYouTests() => db = factory.CreateDbContext();
@@ -50,6 +51,27 @@ public sealed class NeedsYouTests : IDisposable
         var config = new ConfigurationManager();
         if (hours != null) config["NeedsYou:StaleHours"] = hours.ToString();
         return await new NeedsYouService(factory, new Clock(), config).GetAsync();
+    }
+
+    [Fact]
+    public async Task MapSharesOnlyStuckCardsAcrossViewersUntilExpiry()
+    {
+        var clock = new Clock();
+        var cache = new FleetStuckCache(clock);
+        NeedsYouService Viewer() => new(factory, clock, new ConfigurationManager());
+        var failed = Card();
+        Card().WorkerBlocked = true;
+        db.FleetTaskHandoffs.Add(new() { TaskId = failed.Id, AgentName = "worker", Summary = "CI", Outcome = "failed" });
+        await db.SaveChangesAsync();
+
+        var first = await cache.GetAsync(Viewer(), default);
+        Assert.Equal(failed.Id, Assert.Single(first).Key);
+        failed.Status = WorkStatus.Done;
+        await db.SaveChangesAsync();
+        clock.Current = clock.Current.AddSeconds(4);
+        Assert.Same(first, await cache.GetAsync(Viewer(), default));
+        clock.Current = clock.Current.AddSeconds(1);
+        Assert.Empty(await cache.GetAsync(Viewer(), default));
     }
 
     [Fact]

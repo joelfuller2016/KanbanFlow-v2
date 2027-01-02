@@ -29,6 +29,36 @@ public sealed class FleetMapTests
     }
 
     [Fact]
+    public void RunningVmCountsAsOnlineAndCanAcceptWorkWithoutAWorkerHeartbeat()
+    {
+        var vm = Pc with { MachineId = "vm:Desk", Kind = "vm", WorkerStatus = null, WorkerHeartbeatAt = null,
+            ActiveLeases = [Lease with { MachineId = "vm:Desk" }] };
+        var model = Build(vm);
+        var room = Assert.Single(model.Rooms);
+        Assert.True(room.Online);
+        Assert.Equal(1, model.Rooms.Count(r => r.Online));
+        Assert.Equal("Last seen 1m ago", room.Heartbeat);
+        Assert.Null(model.Reason);
+        Assert.Null(Assert.Single(room.Lanes, l => l.Busy).Problem);
+        var drawer = new FleetLaneDrawerModel(vm, Assert.Single(room.Lanes, l => !l.Busy), null, Now.UtcDateTime);
+        Assert.Equal("ready", drawer.State);
+        Assert.Equal("60s ago", drawer.Heartbeat);
+        Assert.False(Build(vm with { Assignments = [], ActiveLeases = [], HeartbeatAt = null }).Rooms[0].Inactive);
+    }
+
+    [Fact]
+    public void StoppedVmIsOfflineEvenWithRecentInventory()
+    {
+        var vm = Pc with { MachineId = "vm:Desk", Kind = "vm", Status = "offline", WorkerStatus = null,
+            WorkerHeartbeatAt = null, ActiveLeases = [] };
+        var model = Build(vm);
+        var room = Assert.Single(model.Rooms);
+        Assert.False(room.Online);
+        Assert.Equal(0, model.Idle);
+        Assert.Equal("offline", new FleetLaneDrawerModel(vm, room.Lanes[0], null, Now.UtcDateTime).State);
+    }
+
+    [Fact]
     public void WorkerPresenceOverridesInventoryAndKeepsAssignedOfflineMachinesVisible()
     {
         var offline = Pc with { WorkerStatus = "offline", WorkerHeartbeatAt = Now.AddHours(-3),

@@ -24,12 +24,12 @@ public sealed record FleetLaneDrawerModel(FleetLiveMachine Machine, FleetMapLane
     public string? Error => Lane.Worker?.State == "error" ? Lane.Problem : Status?.Error;
     public string? Stall => Lane.Worker?.State is "offline" or "error" ? null : Status?.StalledReason ?? (Status?.Error == null ? Lane.Problem : null);
     public string State => Lane.Worker?.Stale == true ? "offline" : Stall != null ? "stalled" : Error != null ? "error" : Lane.Busy ? "working" :
-        Machine.WorkerStatus == "online" ? "ready" : "offline";
+        FleetMapRoom.IsOnline(Machine) ? "ready" : "offline";
     public string? CardUrl => Lane.Card is { ProjectId: > 0 } c ? $"/project/{c.ProjectId}?task={c.Id}" : null;
     public string? PrUrl => Uri.TryCreate(Status?.PrUrl, UriKind.Absolute, out var url)
         && url.Scheme is "https" or "http" ? url.AbsoluteUri : null;
     public string Age(DateTime? at) => at == null ? "unknown" : Duration((long)(Now - at.Value).TotalSeconds) + " ago";
-    public string Heartbeat => Age(Lane.Worker?.HeartbeatAt?.UtcDateTime ?? Status?.HeartbeatAt ?? Machine.WorkerHeartbeatAt?.UtcDateTime);
+    public string Heartbeat => Age(Lane.Worker?.HeartbeatAt?.UtcDateTime ?? Status?.HeartbeatAt ?? FleetMapRoom.LastSeen(Machine)?.UtcDateTime);
     public static string Progress(FleetLaneStatus? status, DateTime now) =>
         status is { Events.Count: > 0, Phase: { } phase, TimeInPhaseSeconds: long seconds, LastActivityAt: DateTime activity }
             ? $"In {FleetPhaseEventStore.Label(phase)} for {Math.Max(0, seconds) / 60} min · last activity {Duration((long)(now - activity).TotalSeconds)} ago"

@@ -22,7 +22,15 @@ public sealed record FleetMapRoom(FleetLiveMachine Machine, IReadOnlyList<FleetM
     string Heartbeat, string? Warning)
 {
     public int Busy => Lanes.Count(l => l.Busy);
-    public bool Online => Machine.WorkerStatus == "online" && Machine.WorkerHeartbeatAt != null;
+    public bool Online => IsOnline(Machine);
+
+    internal static bool IsOnline(FleetLiveMachine machine) => machine.Kind == "vm"
+        ? machine.Status == "online"
+        : machine.WorkerStatus == "online" && machine.WorkerHeartbeatAt != null;
+
+    internal static DateTimeOffset? LastSeen(FleetLiveMachine machine) =>
+        machine.Kind == "vm" ? machine.HeartbeatAt : machine.WorkerHeartbeatAt;
+
     public bool Inactive => !Online && Busy == 0 && Machine.ActiveClaims.Count == 0
         && !Machine.Assignments.Any(a => a.Enabled && a.MaxLanes > 0) && !Lanes.Any(l => l.StuckCard != null);
 }
@@ -109,7 +117,8 @@ public sealed record FleetMapModel(IReadOnlyList<FleetMapRoom> Rooms,
                 var problem = worker?.Stale == true ? "Worker offline"
                     : lane.State == "stalled" ? lane.Error ?? "Worker stalled"
                     : lane.State == "error" ? lane.Error ?? "Worker error"
-                    : worker == null && machine.WorkerStatus != "online" && busy ? "PC offline"
+                    : worker == null && busy && !FleetMapRoom.IsOnline(machine)
+                        ? (machine.Kind == "vm" ? "VM offline" : "PC offline")
                     : lane.State == "unknown" && !busy ? "Lane status unknown"
                     : lane.State == "stuck" ? lane.Reference ?? "Worker is stuck"
                     : lane.State == "stale" ? "Lane report is stale"
@@ -128,7 +137,7 @@ public sealed record FleetMapModel(IReadOnlyList<FleetMapRoom> Rooms,
             }).OrderByDescending(l => l.Worker is { Stale: false })
                 .ThenByDescending(l => l.Busy).ThenByDescending(l => l.Problem != null).ToArray();
             return new FleetMapRoom(machine, tiles,
-                machine.WorkerHeartbeatAt is { } at ? $"Last seen {Age(now - at)} ago" : "Never seen", warning);
+                FleetMapRoom.LastSeen(machine) is { } at ? $"Last seen {Age(now - at)} ago" : "Never seen", warning);
         }).OrderByDescending(r => r.Online).ThenBy(r => r.Inactive)
             .ThenByDescending(r => r.Lanes.Any(l => l.Card?.ProjectId == queue.ProjectId))
             .ThenByDescending(r => r.Machine.Assignments.Any(a => a.ProjectId == queue.ProjectId && a.Enabled))

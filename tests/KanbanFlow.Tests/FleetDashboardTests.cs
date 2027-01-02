@@ -739,6 +739,7 @@ public sealed class FleetDashboardTests
             .AddScoped<FleetPhaseEventStore>()
             .AddSingleton<IConfiguration>(new ConfigurationBuilder().Build())
             .AddScoped<NeedsYouService>()
+            .AddSingleton<FleetStuckCache>()
             .AddScoped<FleetWorkPreviewStore>()
             .AddScoped<ITaskService, TaskService>()
             .AddSingleton(new TaskAttachmentStorage(attachments))

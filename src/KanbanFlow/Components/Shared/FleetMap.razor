@@ -79,7 +79,7 @@
                             </div>
                             <span class="chip @(room.Online ? "online" : "text-bg-warning")">@(room.Online ? "Online" : "Offline")</span>
                         </div>
-                        @if (!room.Online && !room.Inactive)
+                        @if (pc.Kind != "vm" && !room.Online && !room.Inactive)
                         {
                             <strong class="problem">@(pc.WorkerHeartbeatAt == null ? "Runner not started" : "Runner stopped checking in")</strong>
                         }

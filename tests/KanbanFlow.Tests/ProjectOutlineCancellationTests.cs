@@ -689,6 +689,7 @@ public sealed class ProjectOutlineCancellationTests
             .AddSingleton<FleetCardEventStore>()
             .AddSingleton<FleetPhaseEventStore>()
             .AddScoped<NeedsYouService>()
+            .AddSingleton<FleetStuckCache>()
             .AddSingleton<FleetHandoffPipelineService>()
             .AddSingleton<AzureVmDiscovery>()
             .AddSingleton<FleetLiveComposer>()
