@@ -362,6 +362,27 @@ public sealed class FleetPhaseTests : IDisposable
         Assert.True(lane.Work?.Held);
     }
 
+    [Fact]
+    public async Task DoneDirectLeaseOverridesWorkingPhaseInDetailAndDrawer()
+    {
+        await store.RecordAsync(taskId, new(Pc, Bot, "working"));
+        using var db = factory.CreateDbContext();
+        db.Tasks.Single().Status = WorkStatus.Done;
+        await db.SaveChangesAsync();
+
+        var board = await new FleetCardEventStore(factory, clock, new TaskService(factory)).GetBoardAsync(taskId);
+        Assert.True(board.HasActiveLease);
+        Assert.Equal("done", board.Stage);
+        Assert.Equal("Done", board.Work?.Summary);
+        Assert.False(board.Work?.Held);
+
+        var lane = await store.GetLaneAsync(Pc, Bot);
+        var drawer = new FleetLaneDrawerModel(null!, null!, lane, clock.Now.UtcDateTime);
+        Assert.Equal("Done", drawer.Current);
+        Assert.Null(drawer.SubPhase);
+        Assert.False(lane.Work?.Held);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

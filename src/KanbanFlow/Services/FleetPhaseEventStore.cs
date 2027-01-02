@@ -161,7 +161,7 @@ public sealed class FleetPhaseEventStore(IDbContextFactory<AppDbContext> factory
                            orderby l.AcquiredAt descending, l.Id descending
                            select new
                            {
-                               Lease = l, t.Name, t.Feature.ProjectId, t.WorkerBlocked,
+                               Lease = l, t.Name, t.Status, t.Feature.ProjectId, t.WorkerBlocked,
                                Pipeline = db.FleetCardPipelines.Where(p => p.TaskId == t.Id).Select(p => p.Stage).FirstOrDefault(),
                                Dispatch = db.FleetWorkQueueItems.Where(q => q.TaskId == t.Id && q.DispatchedLeaseId == l.Id)
                                    .OrderByDescending(q => q.Id).Select(q => q.Stage).FirstOrDefault(),
@@ -205,7 +205,8 @@ public sealed class FleetPhaseEventStore(IDbContextFactory<AppDbContext> factory
                 WorkerError(worker) ?? (c.WorkerBlocked ? "Worker reported a blocker." : null), c.Pr)
             {
                 Queued = c.Dispatch != null,
-                Work = FleetStageState.Resolve(c.Pipeline, c.Dispatch, c.Dispatch == null ? null : "dispatched",
+                Work = FleetStageState.Resolve(c.Status == WorkStatus.Done ? FleetPipelineStages.Done : c.Pipeline,
+                    c.Dispatch, c.Dispatch == null ? null : "dispatched",
                     l.LaneId, l.MachineId, latest?.Phase)
             };
         }).ToArray();

@@ -106,7 +106,8 @@ public sealed class FleetCardEventStore(
     public async Task<FleetCardBoardView> GetBoardAsync(int taskId, CancellationToken ct = default)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
-        await FleetCoordination.RequireTaskAsync(db, taskId, ct);
+        var taskStatus = await db.Tasks.Where(t => t.Id == taskId)
+            .Select(t => (WorkStatus?)t.Status).SingleOrDefaultAsync(ct) ?? throw new TaskNotFoundException(taskId);
         var pipeline = await db.FleetCardPipelines.AsNoTracking().FirstOrDefaultAsync(p => p.TaskId == taskId, ct);
         var latest = await db.FleetWorkQueueItems.AsNoTracking().Where(i => i.TaskId == taskId)
             .OrderByDescending(i => i.Status == FleetWorkQueueStatuses.Queued || i.Status == FleetWorkQueueStatuses.Dispatched)
@@ -131,14 +132,15 @@ public sealed class FleetCardEventStore(
         var phase = active == null ? null : phases
             .Where(e => e.LeaseId == active.Id && e.OccurredAt >= active.AcquiredAt)
             .OrderByDescending(e => e.OccurredAt).ThenByDescending(e => e.Id).FirstOrDefault()?.Phase;
-        var work = FleetStageState.Resolve(pipeline?.Stage, queue?.Stage, latest?.Status,
+        var stage = taskStatus == WorkStatus.Done ? FleetPipelineStages.Done : pipeline?.Stage;
+        var latestStatus = taskStatus == WorkStatus.Done ? FleetWorkQueueStatuses.Done : latest?.Status;
+        var work = FleetStageState.Resolve(stage, queue?.Stage, latestStatus,
             active?.LaneId, active?.MachineId, phase);
-        var stage = pipeline?.Stage ?? "";
-        var status = queue?.Status
+        var status = taskStatus == WorkStatus.Done ? FleetWorkQueueStatuses.Done : queue?.Status
             ?? (string.Equals(stage, FleetPipelineStages.Done, StringComparison.OrdinalIgnoreCase) ? FleetWorkQueueStatuses.Done : "");
         return new(
             taskId,
-            stage,
+            stage ?? "",
             status,
             lease?.LaneId ?? queue?.DispatchedLaneId,
             lease?.MachineId ?? queue?.DispatchedMachineId ?? pipeline?.PreferredMachineId,

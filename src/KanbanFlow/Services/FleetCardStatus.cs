@@ -22,19 +22,20 @@ public static class FleetCardStatusComposer
     {
         var queued = queue?.Status == FleetWorkQueueStatuses.Queued;
         var dispatched = queue?.Status == FleetWorkQueueStatuses.Dispatched;
-        var lane = lease?.LaneId ?? (dispatched ? queue?.DispatchedLaneId : null)
-            ?? (queued ? null : heartbeatLane);
+        var lane = lease?.LaneId;
         if (task.Status == WorkStatus.Done || pipeline == "done")
             return new(task.Id, "Done", "done", queue?.Position, lane, true);
 
         var work = FleetStageState.Resolve(pipeline, queued || dispatched ? queue?.Stage : null,
-            queue?.Status, lane, lease?.MachineId ?? (dispatched ? queue?.DispatchedMachineId : null), phase);
+            queue?.Status, lane, lease?.MachineId, phase);
+        if (work == null && heartbeatLane != null && !queued && !dispatched)
+            return new(task.Id, $"Building · {heartbeatLane}", "building", queue?.Position, null, true);
         if (work == null) return null;
         var (kind, label) = work.Stage switch
         {
             "build" when queued && lease == null => ("queued", $"Queued #{queue!.Position}"),
-            "build" when lease != null || heartbeatLane != null => ("building", $"Building · {lane}"),
-            "build" when dispatched => ("dispatched", $"Dispatched · {lane ?? "bot"}"),
+            "build" when lease != null => ("building", $"Building · {lane}"),
+            "build" when dispatched => ("dispatched", $"Dispatched · {queue?.DispatchedLaneId ?? "bot"}"),
             "build" => ("building", "Build"),
             "deploy" => ("deploy", "Awaiting deploy"),
             _ => (work.Stage, work.Name)

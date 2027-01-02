@@ -73,6 +73,24 @@ public sealed class FleetCardStatusTests
         Assert.Null(FleetCardStatusComposer.Map(Task(7, WorkStatus.Todo), null, null, null));
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("former-bot")]
+    public void ReleasedDispatchKeepsLabelWithoutLiveHolder(string? heartbeat)
+    {
+        var dispatch = Queue(1, 1, "dispatched", "build") with
+        {
+            DispatchedLaneId = "former-bot", DispatchedMachineId = "pc:Desk"
+        };
+        var status = FleetCardStatusComposer.Map(Task(1, WorkStatus.InProgress), dispatch, null, heartbeat);
+        Assert.Equal("Dispatched · former-bot", status?.Label);
+        Assert.Null(status!.LaneId);
+        Assert.False(status.Work?.Held);
+        Assert.Null(status.Work?.Lane);
+        Assert.Null(status.Work?.Machine);
+        Assert.Equal("Build", status.Work?.Chip);
+    }
+
     [Fact]
     public void ActiveBoardTaskIdsKeepOpenFleetWorkAndHideDoneSubtasks()
     {
