@@ -2,8 +2,9 @@ namespace KanbanFlow.Services;
 
 public sealed record WorkerAction(string Id, string Label, string Icon, string[] AllowedStates,
     string Consequence, bool Primary = false, bool Sheet = false, bool Undo = false, bool Gold = false,
-    string? DisabledReason = null, string? Link = null)
+    string? DisabledReason = null, string? Link = null, bool ReadOnly = false)
 {
+    public string ConsequenceLabel => ReadOnly ? "Read-only" : Undo ? "Undo available" : "Can't be undone";
     public string Api { get; init; } = $"/api/fleet/cards/{{taskId}}/actions/{Id}";
 }
 
@@ -27,27 +28,32 @@ internal static class WorkerActionRegistry
         new("retry", "Retry", "↻", ["Stalled", "Error"], "Release the current run and retry this stage.", Primary: true, Gold: true),
         new("reassign", "Reassign to lane…", "⇄", ["Queued", "Claimed", "Building", "Tests", "Stalled", "Error"],
             "Send this stage to a specific lane.", Sheet: true),
-        new("stop", "Stop & requeue", "■", ["Claimed", "Building", "Tests", "Stalled", "Error", "Awaiting deploy"],
+        new("stop", "Stop & requeue", "■", ["Claimed", "Building", "Tests", "Stalled", "Error", "Awaiting deploy", "Deploy blocked"],
             "Revoke the lease and queue this stage again.", Primary: true, Sheet: true),
         new("remove", "Remove from queue", "−", ["Queued"], "Remove this card from Fleet pickup.", Undo: true),
-        new("log", "Open log", "≡", ["Stalled", "Error"], "Read the last worker log."),
-        new("review", "Review PR", "↗", ["Review"], "Open the linked pull request.", Primary: true),
+        new("log", "Open log", "≡", ["Stalled", "Error"], "Read the last worker log.", ReadOnly: true),
+        new("review", "Review PR", "↗", ["Review"], "Open the linked pull request.", Primary: true, ReadOnly: true),
         new("approve", "Approve deploy", "✓", ["Awaiting deploy"], "Allow the deploy stage to proceed.", Primary: true, Sheet: true, Gold: true),
-        new("evidence", "View evidence", "≡", ["Awaiting deploy"], "Inspect the review and QA results."),
+        new("evidence", "View evidence", "≡", ["Awaiting deploy", "Deploy blocked"], "Inspect the review and QA results.", ReadOnly: true),
         new("reopen", "Reopen", "↶", ["Done"], "Return this card to To Do."),
         new("take", "Take it myself", "♙", ["Ready", "Queued"], "Stops bot pickup, doesn't start an agent."),
         new("release", "Release to queue", "↪", ["Mine"], "Release your claim and allow bot pickup.")
     ];
 
+    internal static bool ShowOnBoard(FleetDecision? decision) =>
+        decision is { Actor: FleetActor.Owner } or { DeployBlocked: true };
+
     internal static bool IsOwnerTurn(string state) => state is "Review" or "Awaiting deploy";
 
     internal static bool CanUndo(string kind) => Actions.Any(a => a.Undo && kind == $"owner-{a.Id}");
 
-    internal static string State(FleetStageState? work, bool approved, bool blocked = false,
+    internal static string State(FleetStageState? work, bool blocked = false,
         FleetLaneStatus? lane = null, string? holder = null) => work switch
     {
         { Stage: "done" } => "Done",
-        { Stage: "deploy" } when !approved => "Awaiting deploy",
+        { Decision.DeployBlocked: true } => "Deploy blocked",
+        { Decision.Primary: "approve" } => "Awaiting deploy",
+        { Stage: "deploy", Decision: null } => "Deploy blocked",
         { Phase: "stalled" } => "Stalled",
         _ when lane?.StalledReason != null => "Stalled",
         _ when lane?.Error != null || blocked && work != null => "Error",
@@ -58,7 +64,9 @@ internal static class WorkerActionRegistry
             _ => "Building"
         },
         _ when !string.IsNullOrWhiteSpace(holder) => ClaimPolicy.IsSameActor(holder, "owner") ? "Mine" : "Taken",
-        { Stage: "review" } => "Review",
+        { Decision.Primary: "review" } => "Review",
+        { Decision.StuckReason: not null, Status: not "queued" } => "Stuck",
+        { Stage: "review", Status: not "queued" } => "Review pending",
         { Status: "queued" } => "Queued",
         _ => "Ready"
     };
@@ -66,8 +74,8 @@ internal static class WorkerActionRegistry
     internal static WorkerAction[] For(string state, int index, int count, bool brief, string? pr, string environment,
         bool dispatchPending = false, bool held = false) =>
         Actions.Where(a => a.AllowedStates.Contains(state))
-        .Where(a => a.Id != "stop" || state != "Awaiting deploy" || held)
-        .Select(a => a.Id == "stop" && state is "Stalled" or "Error" or "Awaiting deploy" ? a with { Primary = false } : a)
+        .Where(a => a.Id != "stop" || state is not ("Awaiting deploy" or "Deploy blocked") || held)
+        .Select(a => a.Id == "stop" && state is "Stalled" or "Error" or "Awaiting deploy" or "Deploy blocked" ? a with { Primary = false } : a)
         .Select(a => a.Id switch
         {
             "stop" or "retry" or "reassign" when dispatchPending =>

@@ -659,9 +659,12 @@
         catch (OperationCanceledException) { }
     }
 
+    private IReadOnlyDictionary<int, FleetDecision> decisions = new Dictionary<int, FleetDecision>();
+
     private async Task LoadLinksAsync()
     {
         await using var db = await DbFactory.CreateDbContextAsync(lifetime.Token);
+        decisions = await FleetDecision.ReadAsync(db, Services.GetService<GitHubReadCache>(), lifetime.Token, projectId: Project.Id);
         var ids = PipelineTaskIds();
         links = [];
         if (ids.Length == 0)
@@ -712,7 +715,7 @@
             Project, Tasks, snapshot?.Machines ?? [], leases, previews,
             links.ToDictionary(p => p.Key, p => (IReadOnlyList<FleetBoardLink>)p.Value),
             memory, Readiness, DateTime.UtcNow,
-            Dispatches: pipelineItems));
+            Dispatches: pipelineItems) { Decisions = decisions });
         TrackLeaving(next);
         model = next;
         ExpandColumnForFocusedCard();

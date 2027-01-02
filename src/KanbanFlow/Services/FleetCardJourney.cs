@@ -7,7 +7,7 @@ public sealed record FleetJourneyInput(
     bool Rework = false, bool HasPr = false, bool Blocked = false, bool LeaseLost = false,
     string? ReviewVerdict = null, bool? QaPassed = null, bool Merged = false,
     bool DeployApproved = false, bool Deployed = false, bool ReviewQueued = false,
-    bool DeployApprovalPending = false);
+    bool DeployApprovalPending = false, string? StuckReason = null, bool OwnerReview = false);
 
 public sealed record FleetJourneySegment(string Name, string State)
 {
@@ -35,7 +35,9 @@ public sealed record FleetCardJourney(string Status, string Text, string Label, 
             QaPassed: evidence?.QaPassed == false || fleet?.Kind is "qa" or "deploy" or "done" ? evidence?.QaPassed : null,
             DeployApproved: fleet?.Kind is "deploy" or "done" && evidence?.DeployApproved == true,
             ReviewQueued: queued && fleet is { Kind: "review", LaneId: null },
-            DeployApprovalPending: evidence is { PipelineStage: FleetWorkQueueStages.Deploy, DeployApproved: false }));
+            DeployApprovalPending: fleet?.Work?.Decision is { } decision ? decision.Primary == "approve"
+                : evidence is { PipelineStage: FleetWorkQueueStages.Deploy, DeployApproved: false },
+            StuckReason: fleet?.Work?.Decision?.StuckReason, OwnerReview: fleet?.Work?.Decision?.Primary == "review"));
 
     public static FleetCardJourney Map(FleetJourneyInput input)
     {
@@ -65,6 +67,8 @@ public sealed record FleetCardJourney(string Status, string Text, string Label, 
         var (status, text) = stage switch
         {
             Stage.Done => ("done", "Done"),
+            _ when input.StuckReason != null => ("stuck", $"Stuck: {input.StuckReason}"),
+            Stage.Review when input.OwnerReview => ("you", "Your turn: review"),
             Stage.Qa when input.QaPassed == false => ("stuck", "Stuck: QA failed"),
             Stage.Review when input.ReviewVerdict == FleetReviewVerdicts.Changes => ("stuck", "Stuck: changes requested"),
             _ when input.LeaseLost => ("stuck", "Stuck: lease lost"),

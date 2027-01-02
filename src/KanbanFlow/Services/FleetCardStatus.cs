@@ -96,7 +96,7 @@ public sealed class FleetCardStatusService(
     FleetWorkQueueStore queue,
     FleetLeaseStore leases,
     FleetHeartbeatStore heartbeats,
-    TimeProvider clock)
+    TimeProvider clock, GitHubReadCache? github = null)
 {
     public async Task<IReadOnlyDictionary<int, FleetCardStatusView>> ListAsync(
         int projectId, CancellationToken ct = default) =>
@@ -139,6 +139,7 @@ public sealed class FleetCardStatusService(
                     .OrderByDescending(e => e.OccurredAt).ThenByDescending(e => e.Id).Select(e => e.Phase).FirstOrDefault()
             }).ToDictionaryAsync(l => l.Id, l => l.Phase, ct);
 
+        var decisions = await FleetDecision.ReadAsync(db, github, ct, projectId: projectId);
         var result = new Dictionary<int, FleetCardStatusView>();
         foreach (var row in taskRows)
         {
@@ -153,6 +154,8 @@ public sealed class FleetCardStatusService(
             var pipelineStage = row.LastQueue == FleetWorkQueueStatuses.Removed && lease == null ? null : row.Pipeline;
             var status = FleetCardStatusComposer.Map(task, item, lease, lane, pipelineStage,
                 lease == null ? null : phases.GetValueOrDefault(lease.Id));
+            if (status?.Work is { } work && decisions.TryGetValue(task.Id, out var decision))
+                status = status with { Work = work with { Decision = decision }, Label = decision.StuckReason ?? status.Label };
             if (status is not null)
                 result[task.Id] = status;
         }

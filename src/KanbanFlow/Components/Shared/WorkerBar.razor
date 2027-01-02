@@ -5,6 +5,19 @@
 {
     <div class="worker-bar worker-@Surface" data-testid="worker-bar-@Surface" @onclick:stopPropagation="true"
          id="@(Surface == "header" && card.State == "Awaiting deploy" ? "deploy-approval" : null)">
+        @if (card.Work?.Decision is { } decision && (decision.Stage == "deploy" || decision.StuckReason != null))
+        {
+            <small>
+                @if (decision.StuckReason != null)
+                {
+                    <span class="d-block">@decision.StuckReason</span>
+                }
+                @if (decision.PrUrl != null)
+                {
+                    <a href="@decision.PrUrl" target="_blank" rel="noopener noreferrer">@decision.PrLabel</a>
+                }
+            </small>
+        }
         @if (Surface == "menu")
         {
             <strong>#@TaskId · @card.State @(card.YourTurn ? "· Your turn" : "")</strong>
@@ -53,11 +66,11 @@
                 {
                     <p>The branch and PR are kept. Unsaved work since the last commit
                         @if (card.LastCommit is DateTime at) { <span>(@at.ToString("u"))</span> }
-                        will be lost. This can't be undone.</p>
+                        will be lost. @action.ConsequenceLabel.</p>
                 }
                 @if (action.Id is "approve" or "evidence")
                 {
-                    <p>@card.Environment · @card.Checks</p>
+                    <p>@card.Environment · @card.Work?.Decision?.PrLabel · @card.Checks</p>
                     @if (card.PrUrl != null) { <a href="@card.PrUrl" target="_blank" rel="noopener noreferrer">Review PR ↗</a> }
                     else { <p>No PR linked.</p> }
                     <p>The deployment can be rolled back.</p>
@@ -141,7 +154,7 @@
         {
             <a href="@action.Link" target="_blank" rel="noopener noreferrer" @onclick="() => Choose(action)">
                 @action.Icon @action.Label
-                @if (option) { <small>@action.Consequence · Can't be undone</small> }
+                @if (option) { <small>@action.Consequence · @action.ConsequenceLabel</small> }
             </a>
         }
         else
@@ -152,7 +165,7 @@
                 <span aria-hidden="true">@action.Icon</span> @action.Label
                 @if (option)
                 {
-                    <small>@action.Consequence · @(action.Undo ? "Undo available" : "Can't be undone")</small>
+                    <small>@action.Consequence · @action.ConsequenceLabel</small>
                 }
             </button>
         }

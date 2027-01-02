@@ -588,8 +588,8 @@ public sealed partial class GitHubReadCache(
                     checks = "pending";
             }
 
-            var state = string.Equals(pull.State, "closed", StringComparison.OrdinalIgnoreCase)
-                ? "closed"
+            var state = pull.State is "closed" or "merged"
+                ? pull.State
                 : pull.Draft ? "draft" : "open";
             var status = new GitHubPullStatus(pull, checks, state) { FailedCheck = failedCheck };
             pullCache[key] = new PullCacheEntry(status, now + options.GitHubCacheTtl);
@@ -788,6 +788,9 @@ public sealed partial class GitHubReadCache(
         }
         if (item.TryGetProperty("user", out var userEl) && userEl.ValueKind == JsonValueKind.Object)
             user = userEl.TryGetProperty("login", out var loginEl) ? loginEl.GetString() : null;
+        if (item.TryGetProperty("merged", out var merged) && merged.ValueKind == JsonValueKind.True
+            || item.TryGetProperty("merged_at", out var mergedAt) && mergedAt.ValueKind == JsonValueKind.String)
+            state = "merged";
         return new GitHubPullSummary(number, title, headRef, sha, url, draft, user, state);
     }
 

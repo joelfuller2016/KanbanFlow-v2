@@ -57,11 +57,8 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
                 t.ClaimedBy, t.ClaimedAt, t.LeaseExpiresAt, t.WorkerBlocked,
                 Dependency = t.Dependencies.Where(d => d.DependsOnTaskItem.Status != WorkStatus.Done)
                     .Min(d => (DateTime?)d.CreatedAt),
-                p.Stage, Reviewed = (bool?)p.ReviewRecorded, p.ReviewVerdict, p.Reviewer, p.QaPassed, Approved = (bool?)p.DeployApproved,
+                p.Stage, p.QaPassed,
                 PipelineAt = (DateTime?)p.UpdatedAt, Expiry = (DateTime?)l.ExpiresAt,
-                p.LastHandoffId,
-                ReviewAt = db.FleetCardEvents.Where(e => e.TaskId == t.Id && e.Kind == FleetCardEventKinds.Review)
-                    .Max(e => (DateTime?)e.CreatedAt),
                 last.EndReason, Ended = (DateTime?)last.EndedAt, Expired = (DateTime?)last.ExpiresAt,
                 QaAt = db.FleetCardEvents.Where(e => e.TaskId == t.Id && e.Kind == FleetCardEventKinds.Qa)
                     .Max(e => (DateTime?)e.CreatedAt),
@@ -88,6 +85,7 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
                     .Select(a => new { Url = a.Url!, At = a.UpdatedAt, a.Id }).ToList()
             }).AsSplitQuery().ToListAsync(ct);
 
+        var decisions = await FleetDecision.ReadAsync(db, github, ct);
         var reports = cards.Where(c => c.Evidence != null)
             .ToDictionary(c => c.Evidence!.Id, c => ParseChecks(c.Evidence!.Checks));
         var current = await CurrentReportsAsync(db, cards.Where(c => c.Evidence != null &&
@@ -108,7 +106,8 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
             var candidates = c.External.Concat(c.Attachments).Concat(c.Handoffs)
                 .OrderByDescending(link => link.At).ThenByDescending(link => link.Id)
                 .Select(link => link.Url).Concat(MirroredDescription.PullRequestUrls(c.Mirror));
-            var (pr, pull) = CurrentPull(candidates);
+            var decision = decisions.GetValueOrDefault(c.Id);
+            var (pr, pull) = CurrentPull(decision?.PrUrl is { } selected ? [selected] : candidates);
             var evidence = c.Evidence is { } latest && current.Contains(latest.Id) ? latest : null;
             var report = evidence != null ? reports[evidence.Id] : default;
             var verification = c.Verification;
@@ -116,11 +115,9 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
             if (evidence == null && c.Evidence != null && verification?.Text.StartsWith("Reported result for task #") == true)
                 verification = null;
             // Acceptance covers verification through that decision, including the report's own comment.
-            var needsReview = c.Status == WorkStatus.Review && c.Stage != FleetWorkQueueStages.Deploy
+            var needsReview = c.Status == WorkStatus.Review && (decision == null || decision.Primary == "review")
                 && (evidence?.AcceptedAt is not { } acceptedAt
                     || verification != null && verification.CreatedAt > acceptedAt && PendingReview.IsMatch(verification.Text));
-            var humanApproved = c.Reviewed == true && c.ReviewVerdict == FleetReviewVerdicts.Approved
-                && !string.IsNullOrWhiteSpace(c.Reviewer) && !FleetHandoffPipelineService.IsBotActor(c.Reviewer);
             var packetFailure = Failed(c.Outcome) ? $"outcome '{c.Outcome}'"
                 : Failed(c.PacketStatus) ? $"status '{c.PacketStatus}'" : null;
             var qaAt = c.QaAt ?? c.PipelineAt;
@@ -135,19 +132,8 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
             }.Max();
             bool Unresolved(DateTime? at) => passedAt == null || at >= passedAt;
             static string PullPath(string url) => string.Concat(new Uri(url).Segments.Take(5)).TrimEnd('/');
-            bool HumanApproved(string selected)
-            {
-                if (!humanApproved) return false;
-
-                // Later packets can move LastHandoffId without clearing the card-wide approval.
-                var reviewed = c.Handoffs.Where(h => h.At <= (c.ReviewAt ?? c.PipelineAt))
-                    .OrderByDescending(h => c.ReviewAt == null && h.Id == c.LastHandoffId)
-                    .ThenByDescending(h => h.At).ThenByDescending(h => h.Id)
-                    .Select(h => PrUrl(h.Url)).FirstOrDefault(url => url != null);
-                return reviewed != null && PullPath(reviewed).Equals(PullPath(selected), StringComparison.OrdinalIgnoreCase);
-            }
-            if (c.QaPassed == false && !(c.DeployedAt > qaAt))
-                Add(Stuck, $"QA failed on {c.QaEnvironment ?? "TEST"}.", qaAt, source: "#fleet-status", label: "Inspect QA");
+            if (decision?.StuckReason is { } reason && (decision.Stage == "deploy" || !(c.DeployedAt > qaAt)))
+                Add(Stuck, reason, qaAt, source: "#fleet-status", label: decision.Stage == "deploy" ? "Inspect PR link" : "Inspect QA");
             else if (pull is { State: "open" or "draft", Checks: "fail" })
                 Add(Stuck, $"Checks failed: PR #{pull.Pull.Number} · {pull.FailedCheck ?? "GitHub checks"}.",
                     pr: $"https://github.com{PullPath(pr!)}/checks");
@@ -161,10 +147,9 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
                 Add(Stuck, "The worker’s lease expired.", expiry ?? c.Expired, source: "#fleet-status", label: "Inspect worker");
             else if (unclaimed && FleetLeaseReleaseReasons.IsFailed(c.EndReason))
                 Add(Stuck, "The worker released this card with an error.", c.Ended, source: "#fleet-status", label: "Inspect worker");
-            else if (c.Stage == FleetWorkQueueStages.Deploy && c.Approved != true)
-                Add(Deploy, c.QaPassed == true ? $"QA passed on {c.QaEnvironment ?? "TEST"} · awaiting deploy approval."
-                    : "Fleet reached the deploy stage · awaiting approval.", c.PipelineAt, source: "#deploy-approval", label: "Review deploy");
-            else if (needsReview && !humanApproved && (verification != null || evidence != null && report.Failure == null))
+            else if (decision?.Primary == "approve")
+                Add(Deploy, decision.Attention!, c.PipelineAt, source: "#deploy-approval", label: "Review deploy");
+            else if (needsReview && (verification != null || evidence != null && report.Failure == null))
             {
                 var useComment = verification != null && (evidence == null || verification.CreatedAt >= evidence.CreatedAt);
                 var checks = useComment ? verification!.Text : evidence!.Checks;
@@ -173,7 +158,7 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
                 Add(Review, $"Waiting for your review/acceptance · {VerificationExcerpt(checks)}", at,
                     source: source, label: "Review checks");
             }
-            else if (needsReview && pr != null && !HumanApproved(pr))
+            else if (needsReview && pr != null)
                 Add(Review, PullReview, pr: pr);
             else if (c.WorkerBlocked || c.Dependency != null)
                 Add(Blocked, c.WorkerBlocked ? "The worker marked this card blocked." : "Waiting on an unfinished dependency.", c.Dependency);
@@ -205,7 +190,7 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
         {
             if (PrUrl(candidate) is not { } url) continue;
             var status = CachedPull(url);
-            if (status?.State != "closed") return (url, status);
+            if (status?.State is not ("closed" or "merged")) return (url, status);
         }
         return (null, null);
     }

@@ -17,6 +17,7 @@
                 {
                     <span data-testid="fleet-card-summary-status"> · @(work?.Activity ?? board.Status)</span>
                 }
+                @if (work?.Decision?.StuckReason is { } reason) { <span> · @reason</span> }
                 <span data-testid="fleet-card-summary-completed"> · Completed: @board.CompletedCount of @board.ChecklistCount</span>
             }
         </div>
