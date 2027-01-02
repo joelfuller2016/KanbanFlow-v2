@@ -485,6 +485,24 @@ public sealed class FleetWorkQueueStore(
         var actor = Actor(request.QueuedBy);
 
         await using var db = await factory.CreateDbContextAsync(ct);
+        var added = await TrackAddAsync(db, projectId, ids, target, stage, role, actor, request.HandoffId, ct);
+        await db.SaveChangesWithAuditAsync(actor, ct);
+        if (Events != null)
+        {
+            foreach (var taskId in added)
+            {
+                await Events.TryRecordAsync(taskId, FleetCardEventKinds.Queued, actor,
+                    $"Queued for {stage} ({role}).", target.MachineId, target.LaneId, stage, ct);
+                var brief = await db.FleetCardBriefs.AsNoTracking().FirstOrDefaultAsync(b => b.TaskId == taskId, ct);
+                if (brief != null)
+                    await Events.SyncChecklistFromBriefAsync(taskId, brief.DoneWhen, ct);
+            }
+        }
+    }
+
+    internal async Task<List<int>> TrackAddAsync(AppDbContext db, int projectId, int[] ids,
+        FleetWorkQueueTarget target, string stage, string role, string actor, int? handoffId, CancellationToken ct)
+    {
         await RequireProjectAsync(db, projectId, ct);
         var tasks = await db.Tasks.AsNoTracking().Include(t => t.Feature)
             .Where(t => ids.Contains(t.Id))
@@ -534,7 +552,7 @@ public sealed class FleetWorkQueueStore(
                 TargetLaneId = target.LaneId,
                 Stage = stage,
                 Role = role,
-                HandoffId = request.HandoffId,
+                HandoffId = handoffId,
                 Status = FleetWorkQueueStatuses.Queued,
                 PreviousStatus = (int)queuedTask.Status,
                 UpdatedAt = now
@@ -558,18 +576,7 @@ public sealed class FleetWorkQueueStore(
             }
         }
 
-        await db.SaveChangesWithAuditAsync(actor, ct);
-        if (Events != null)
-        {
-            foreach (var taskId in added)
-            {
-                await Events.TryRecordAsync(taskId, FleetCardEventKinds.Queued, actor,
-                    $"Queued for {stage} ({role}).", target.MachineId, target.LaneId, stage, ct);
-                var brief = await db.FleetCardBriefs.AsNoTracking().FirstOrDefaultAsync(b => b.TaskId == taskId, ct);
-                if (brief != null)
-                    await Events.SyncChecklistFromBriefAsync(taskId, brief.DoneWhen, ct);
-            }
-        }
+        return added;
     }
 
     private async Task<FleetWorkQueueView> EnqueueAtTopOnceAsync(
@@ -968,7 +975,7 @@ public sealed class FleetWorkQueueStore(
         task.UpdatedAt = now;
     }
 
-    private static async Task RestorePreviousStatusAsync(
+    internal static async Task RestorePreviousStatusAsync(
         AppDbContext db, FleetWorkQueueItem item, CancellationToken ct)
     {
         var task = await db.Tasks.FirstOrDefaultAsync(t => t.Id == item.TaskId, ct);
@@ -1313,7 +1320,7 @@ public sealed class FleetWorkQueueStore(
         return (max ?? 0) + 1;
     }
 
-    private static void Mark(FleetWorkQueueItem item, string status, DateTime now)
+    internal static void Mark(FleetWorkQueueItem item, string status, DateTime now)
     {
         item.Status = status;
         item.UpdatedAt = now;

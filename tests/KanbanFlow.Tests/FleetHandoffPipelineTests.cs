@@ -909,7 +909,7 @@ public sealed partial class FleetHandoffPipelineTests
     private static HttpClient Client(WebApplication app) => new() { BaseAddress = new Uri(app.Urls.Single()) };
 
     private static async Task<WebApplication> StartAsync(SqliteFileTestFactory factory, string? deployToken = null,
-        IGitHubReadClient? gitHubClient = null)
+        IGitHubReadClient? gitHubClient = null, TimeProvider? clock = null)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
         builder.Configuration["Fleet:DeployCallbackToken"] = deployToken;
@@ -925,9 +925,10 @@ public sealed partial class FleetHandoffPipelineTests
         builder.Services.AddHttpClient();
         builder.Services.AddDbContextFactory<AppDbContext>(options => options.UseSqlite(factory.ConnectionString + ";Default Timeout=5"));
         builder.Services.AddSingleton(new ClaimTtlSetting(ClaimPolicy.DefaultTtl));
-        builder.Services.AddSingleton(TimeProvider.System);
+        builder.Services.AddSingleton(clock ?? TimeProvider.System);
         builder.Services.AddSingleton(new FleetWorkerOptions { AzureVmDiscoveryEnabled = false, LeaseSweeperEnabled = false });
         builder.Services.AddSingleton<FleetHeartbeatStore>();
+        builder.Services.AddScoped<WorkerActionService>();
         builder.Services.AddScoped<FleetLiveService>();
         builder.Services.AddScoped<FleetPhaseEventStore>();
         builder.Services.AddScoped<FleetAssignmentStore>();

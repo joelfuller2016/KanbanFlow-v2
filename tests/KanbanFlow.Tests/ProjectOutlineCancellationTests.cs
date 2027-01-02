@@ -731,6 +731,7 @@ public sealed class ProjectOutlineCancellationTests
             .AddScoped<NeedsYouService>()
             .AddSingleton<FleetStuckCache>()
             .AddSingleton<FleetHandoffPipelineService>()
+            .AddSingleton<WorkerActionService>()
             .AddSingleton<AzureVmDiscovery>()
             .AddSingleton<FleetLiveComposer>()
             .AddSingleton<FleetLiveService>()

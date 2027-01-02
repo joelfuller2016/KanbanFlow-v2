@@ -1,0 +1,231 @@
+@inject WorkerActionService Service
+@inject IJSRuntime JS
+
+@if (view is { } card)
+{
+    <div class="worker-bar worker-@Surface" data-testid="worker-bar-@Surface" @onclick:stopPropagation="true">
+        @if (Surface == "menu")
+        {
+            <strong>#@TaskId · @card.State @(card.YourTurn ? "· Your turn" : "")</strong>
+            @Options(card.Actions)
+        }
+        else if (Surface != "face" || card.YourTurn)
+        {
+            @if (card.YourTurn) { <strong class="worker-turn">Your turn</strong> }
+            @if (card.Primary is { } primary) { @Button(primary, false) }
+            @if (Surface != "face" && card.Actions.Any(a => !a.Primary))
+            {
+                <button type="button" class="worker-more" aria-label="More worker actions" aria-haspopup="dialog"
+                        @onclick="ShowMore">⋯</button>
+            }
+            @if (card.Actions.Length == 0) { <span>@card.State</span> }
+        }
+    </div>
+    @if (Surface == "header" && card.Work is { } work)
+    {
+        var steps = FleetLaneDrawerModel.Steps;
+        var current = Array.IndexOf(steps, work.JourneyStep);
+        <div class="worker-journey" aria-label="Journey" data-testid="worker-journey">
+            <span>@work.JourneyStep · step @(current + 1) of @steps.Length</span>
+            <div class="board-card-rail" aria-hidden="true">
+                @foreach (var step in steps)
+                {
+                    <span class="@(step == work.JourneyStep ? "current" : null)" title="@step"></span>
+                }
+            </div>
+        </div>
+    }
+    @if (more || selected != null)
+    {
+        <dialog class="worker-sheet" @ref="sheet" aria-label="Worker actions" @onclose="Close"
+                @onclick:stopPropagation="true" @onkeydown:stopPropagation="true">
+            <strong>#@TaskId · @card.State</strong>
+            @if (more)
+            {
+                @Options(card.Actions.Where(a => !a.Primary))
+                <button type="button" @onclick="Close">Close</button>
+            }
+            else if (selected is { } action)
+            {
+                <h3>@action.Label</h3>
+                @if (action.Id is "stop" or "reassign")
+                {
+                    <p>The branch and PR are kept. Unsaved work since the last commit
+                        @if (card.LastCommit is DateTime at) { <span>(@at.ToString("u"))</span> }
+                        will be lost. This can't be undone.</p>
+                }
+                @if (action.Id is "approve" or "evidence")
+                {
+                    <p>@card.Environment · @card.Checks</p>
+                    @if (card.PrUrl != null) { <a href="@card.PrUrl" target="_blank" rel="noopener noreferrer">Review PR ↗</a> }
+                    else { <p>No PR linked.</p> }
+                    <p>The deployment can be rolled back.</p>
+                }
+                @if (log != null) { <pre>@log</pre> }
+                <button type="button" class="worker-safe" @ref="safe" @onclick="Close">
+                    @(action.Id == "stop" ? "Keep working" : action.Sheet ? "Cancel" : "Close")
+                </button>
+                @if (action.Id == "reassign")
+                {
+                    @if (lanes.Length == 0) { <p>No online lanes assigned to this project.</p> }
+                    @foreach (var lane in lanes)
+                    {
+                        <button type="button" disabled="@busy" @onclick="() => Run(action.Id, lane)">
+                            @lane.MachineId › @lane.Name · @(lane.Busy ? "busy" : "idle")
+                        </button>
+                    }
+                }
+                else if (action.Sheet)
+                {
+                    <button type="button" disabled="@busy" class="@(action.Gold ? "worker-gold" : "worker-stop")"
+                            @onclick="() => Run(action.Id)">@action.Label</button>
+                }
+            }
+        </dialog>
+    }
+}
+@if (notice != null)
+{
+    <div class="worker-toast" role="status" @onclick:stopPropagation="true">
+        @notice.Message
+        @if (notice.UndoEventId is int eventId)
+        {
+            <button type="button" disabled="@busy" @onclick='() => Run("undo", undo: eventId)'>Undo</button>
+        }
+    </div>
+}
+
+@code {
+    [Parameter] public int TaskId { get; set; }
+    [Parameter] public string Surface { get; set; } = "header";
+    [Parameter] public object? RefreshKey { get; set; }
+    [Parameter] public EventCallback OnChanged { get; set; }
+
+    private WorkerControls? view;
+    private WorkerAction? selected;
+    private WorkerResult? notice;
+    private WorkerLane[] lanes = [];
+    private bool busy, more, showSheet;
+    private ElementReference sheet, safe;
+    private string? log;
+    private object? previous;
+    private int revision;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (busy || selected != null || more || (view?.TaskId == TaskId && Equals(previous, RefreshKey))) return;
+        previous = RefreshKey;
+        await Refresh();
+    }
+
+    private async Task Refresh()
+    {
+        var current = ++revision;
+        try
+        {
+            var result = await Service.GetAsync(TaskId);
+            if (current == revision) view = result;
+        }
+        catch (Exception ex) { if (current == revision) Notify(new(ex.Message)); }
+    }
+
+    private RenderFragment Options(IEnumerable<WorkerAction> actions) => @<div class="worker-options">
+        @foreach (var action in actions) { @Button(action, true) }
+    </div>;
+
+    private RenderFragment Button(WorkerAction action, bool option) => @<div class="worker-choice">
+        @if (action.Link != null)
+        {
+            <a href="@action.Link" target="_blank" rel="noopener noreferrer" @onclick="() => Choose(action)">
+                @action.Icon @action.Label
+                @if (option) { <small>@action.Consequence · Can't be undone</small> }
+            </a>
+        }
+        else
+        {
+            <button type="button" class="@(action.Gold ? "worker-gold" : null)" data-worker-action="@action.Id"
+                    disabled="@(busy || action.DisabledReason != null)" title="@(action.DisabledReason ?? action.Consequence)"
+                    @onclick="() => Choose(action)">
+                <span aria-hidden="true">@action.Icon</span> @action.Label
+                @if (option)
+                {
+                    <small>@action.Consequence · @(action.Undo ? "Undo available" : "Can't be undone")</small>
+                }
+            </button>
+        }
+        @if (action.DisabledReason != null) { <small>@action.DisabledReason</small> }
+    </div>;
+
+    private void ShowMore() => more = showSheet = true;
+    private void Close()
+    {
+        selected = null;
+        more = showSheet = false;
+        log = null;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (Surface == "menu" && view != null) await JS.InvokeVoidAsync("KanbanFlow.placeBoardCardMenu", TaskId);
+        if (!showSheet) return;
+        showSheet = false;
+        await JS.InvokeVoidAsync("KanbanFlow.showWorkerSheet", sheet);
+        if (selected != null) await safe.FocusAsync();
+    }
+
+    private async Task Choose(WorkerAction action)
+    {
+        if (busy || view == null) return;
+        if (action.Sheet)
+        {
+            selected = action;
+            if (action.Id == "reassign")
+            {
+                lanes = [];
+                try { lanes = await Service.LanesAsync(view.ProjectId); }
+                catch (Exception ex) { Close(); Notify(new(ex.Message)); return; }
+            }
+            if (selected != action) return;
+            more = false;
+            showSheet = true;
+        }
+        else await Run(action.Id);
+    }
+
+    private async Task Run(string id, WorkerLane? lane = null, int? undo = null)
+    {
+        if (busy || view == null) return;
+        busy = true;
+        var action = view.Actions.FirstOrDefault(a => a.Id == id);
+        var command = new WorkerCommand(view.Version, lane?.MachineId, lane?.Name, undo, id == "approve" && selected == action);
+        Close();
+        try
+        {
+            var result = await Service.ExecuteAsync(TaskId, id, command);
+            if (!result.Stale && id is "log" or "evidence")
+            {
+                selected = action;
+                log = result.Log;
+                showSheet = true;
+            }
+            else Notify(result);
+            await Refresh();
+            await OnChanged.InvokeAsync();
+        }
+        catch (Exception ex) { Notify(new(ex.Message)); await Refresh(); }
+        finally { busy = false; }
+    }
+
+    private void Notify(WorkerResult result)
+    {
+        notice = result;
+        _ = ClearAsync(result);
+    }
+
+    private async Task ClearAsync(WorkerResult result)
+    {
+        var delay = result.UndoUntil is DateTime until ? until - DateTime.UtcNow : TimeSpan.FromSeconds(5);
+        if (delay > TimeSpan.Zero) await Task.Delay(delay);
+        if (ReferenceEquals(result, notice)) { notice = null; await InvokeAsync(StateHasChanged); }
+    }
+}

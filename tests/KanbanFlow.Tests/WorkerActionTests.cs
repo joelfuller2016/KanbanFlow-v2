@@ -1,0 +1,195 @@
+using System.Net;
+using System.Net.Http.Json;
+using KanbanFlow.Models;
+using KanbanFlow.Services;
+
+namespace KanbanFlow.Tests;
+
+public sealed partial class FleetHandoffPipelineTests
+{
+    [Theory]
+    [InlineData("Ready", "send", "send take")]
+    [InlineData("Queued", "top", "top up down reassign remove take")]
+    [InlineData("Claimed", "stop", "reassign stop")]
+    [InlineData("Building", "stop", "reassign stop")]
+    [InlineData("Tests", "stop", "reassign stop")]
+    [InlineData("Stalled", "retry", "retry reassign stop log")]
+    [InlineData("Error", "retry", "retry reassign stop log")]
+    [InlineData("Review", "review", "review")]
+    [InlineData("Awaiting deploy", "approve", "approve evidence")]
+    [InlineData("Done", null, "reopen")]
+    [InlineData("Mine", null, "release")]
+    public void WorkerRegistry(string state, string? primary, string ids)
+    {
+        var actions = WorkerActionRegistry.For(state, 1, 3, true, null, "PROD");
+        Assert.Equal(ids, string.Join(" ", actions.Select(a => a.Id)));
+        Assert.Equal(primary, actions.SingleOrDefault(a => a.Primary)?.Id);
+        Assert.All(actions, a => Assert.Equal(a.Id is "top" or "up" or "down" or "remove", a.Undo));
+    }
+
+    private static async Task<WorkerControls> Controls(HttpClient client, int id) =>
+        (await client.GetFromJsonAsync<WorkerControls>($"/api/fleet/cards/{id}/actions"))!;
+
+    private static async Task<WorkerResult> Act(HttpClient client, int id, string action, int? undo = null)
+    {
+        var view = await Controls(client, id);
+        var activity = $"/api/fleet/cards/{id}/activity";
+        var before = (await client.GetFromJsonAsync<FleetCardBoardView>(activity))!.Events.Count;
+        var endpoint = action == "undo" ? $"/api/fleet/cards/{id}/actions/undo" : view.Actions.Single(a => a.Id == action).Api;
+        var response = await client.PostAsJsonAsync(endpoint,
+            new WorkerCommand(view.Version, "pc:Dell", "other", undo, action == "approve"));
+        Assert.True(response.IsSuccessStatusCode, $"{action}: {await response.Content.ReadAsStringAsync()}");
+        var events = (await client.GetFromJsonAsync<FleetCardBoardView>(activity))!.Events;
+        Assert.Equal(before + 1, events.Count);
+        Assert.Contains(events, e => e.Actor == "owner");
+        return (await response.Content.ReadFromJsonAsync<WorkerResult>())!;
+    }
+
+    private sealed class ActionClock : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = DateTimeOffset.UtcNow;
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    [Fact]
+    public async Task WorkerMovesClaimsAndUndo()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (project, id) = await SeedAsync(factory);
+        var tasks = new TaskService(factory);
+        var done = await tasks.ToggleDoneAsync(id, "owner");
+        var second = await tasks.CreateAsync(new(done.FeatureId, "Second"), "owner");
+        var clock = new ActionClock();
+        await using var app = await StartAsync(factory, clock: clock);
+        using var client = Client(app);
+        await Act(client, id, "reopen");
+        await Act(client, id, "send");
+        await Act(client, id, "take");
+        Assert.Equal("Mine", (await Controls(client, id)).State);
+        await Act(client, id, "release");
+        (await client.PutAsJsonAsync($"/api/fleet/cards/{second.Id}/brief", BriefBody())).EnsureSuccessStatusCode();
+        await Act(client, second.Id, "send");
+        async Task<int[]> Order() => (await client.GetFromJsonAsync<FleetWorkQueueView>($"/api/projects/{project}/fleet-queue"))!
+            .Items.Select(i => i.TaskId).ToArray();
+        foreach (var action in new[] { "up", "top", "down", "remove" })
+        {
+            var target = action == "down" ? id : second.Id;
+            var result = await Act(client, target, action);
+            Assert.NotNull(result.UndoEventId);
+            Assert.Equal(action == "remove" ? new[] { id } : [second.Id, id], await Order());
+            await Act(client, target, "undo", result.UndoEventId);
+            Assert.Equal([id, second.Id], await Order());
+        }
+        var removed = await Act(client, id, "remove");
+        clock.Now = clock.Now.AddSeconds(8);
+        var expired = await client.PostAsJsonAsync($"/api/fleet/cards/{id}/actions/undo",
+            new WorkerCommand((await Controls(client, id)).Version, UndoEventId: removed.UndoEventId));
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, expired.StatusCode);
+        Assert.Equal([second.Id], await Order());
+    }
+
+    [Theory]
+    [InlineData("stop")]
+    [InlineData("retry")]
+    [InlineData("reassign")]
+    public async Task WorkerInterruptRetainsQaStage(string action)
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (project, id) = await SeedAsync(factory);
+        await SeedMachineAsync(factory, project);
+        await using var app = await StartAsync(factory);
+        using var client = Client(app);
+        await AdvanceToAsync(client, project, id, "qa");
+        (await client.PostAsJsonAsync("/api/fleet/next", new { machineId = "pc:Dell", laneId = "De-codex-1", engine = "codex", role = "qa" })).EnsureSuccessStatusCode();
+        var old = await Controls(client, id);
+        (await client.PostAsJsonAsync($"/api/fleet/cards/{id}/phase",
+            new FleetPhaseWrite("pc:Dell", "De-codex-1", "stalled", "No progress"))).EnsureSuccessStatusCode();
+        var stale = await client.PostAsJsonAsync($"/api/fleet/cards/{id}/actions/stop", new WorkerCommand(old.Version));
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        Assert.Equal($"Card #{id} moved to Stalled. Refreshed.", (await stale.Content.ReadFromJsonAsync<WorkerResult>())!.Message);
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync($"/api/tasks/{id}/lease")).StatusCode);
+        if (action == "reassign")
+            (await client.PostAsJsonAsync("/api/fleet/heartbeat", new { machineId = "pc:Dell", workerVersion = "2", lanesSchema = 1,
+                lanes = new[] { new { laneId = "other", state = "idle", provider = "codex" } } })).EnsureSuccessStatusCode();
+        if (action == "reassign")
+        {
+            var lanes = await client.GetFromJsonAsync<WorkerLane[]>($"/api/projects/{project}/worker-lanes");
+            Assert.Contains(new WorkerLane("pc:Dell", "other", false), lanes!);
+        }
+        if (action == "retry") await Act(client, id, "log");
+        Assert.Null((await Act(client, id, action)).UndoEventId);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync($"/api/tasks/{id}/lease")).StatusCode);
+        var renew = await client.PostAsJsonAsync($"/api/tasks/{id}/lease/heartbeat",
+            new { machineId = "pc:Dell", laneId = "De-codex-1" });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, renew.StatusCode);
+        var item = Assert.Single((await client.GetFromJsonAsync<FleetWorkQueueView>($"/api/projects/{project}/fleet-queue"))!.Items);
+        Assert.Equal(("queued", "qa", "qa"), (item.Status, item.Stage, item.Role));
+        if (action == "reassign") Assert.Equal(("pc:Dell", "other"), (item.TargetMachineId, item.TargetLaneId));
+    }
+
+    [Theory]
+    [InlineData("review")]
+    [InlineData("deploy")]
+    public async Task WorkerOwnerTurn(string stage)
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (project, id) = await SeedAsync(factory);
+        await SeedMachineAsync(factory, project);
+        await using var app = await StartAsync(factory);
+        using var client = Client(app);
+        await AdvanceToAsync(client, project, id, stage);
+        var view = await Controls(client, id);
+        Assert.True(view.YourTurn);
+        Assert.NotNull(view.PrUrl);
+        if (stage == "deploy")
+        {
+            await Act(client, id, "evidence");
+            var rejected = await client.PostAsJsonAsync($"/api/fleet/cards/{id}/actions/approve", new WorkerCommand(view.Version));
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, rejected.StatusCode);
+        }
+        await Act(client, id, view.Primary!.Id);
+    }
+
+    [Fact]
+    public async Task WorkerStopRejectsAReplacementClaimEvenInTheSameState()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (project, id) = await SeedAsync(factory);
+        await SeedMachineAsync(factory, project);
+        await using var app = await StartAsync(factory);
+        using var client = Client(app);
+        await QueueAndTakeAsync(client, project, id);
+        var first = await Controls(client, id);
+        Assert.Equal("Claimed", first.State);
+        await Act(client, id, "stop");
+        Assert.Equal("Queued", (await Controls(client, id)).State);
+        await QueueAndTakeAsync(client, project, id);
+        var second = await Controls(client, id);
+        Assert.Equal(first.State, second.State);
+        Assert.NotEqual(first.Version, second.Version);
+        var conflict = await client.PostAsJsonAsync(first.Primary!.Api, new WorkerCommand(first.Version));
+        Assert.Equal(HttpStatusCode.Conflict, conflict.StatusCode);
+        Assert.Equal(second.Version, (await Controls(client, id)).Version);
+        var activity = await client.GetFromJsonAsync<FleetCardBoardView>($"/api/fleet/cards/{id}/activity");
+        Assert.Single(activity!.Events, e => e.Kind == "owner-stop");
+        Assert.True(activity.HasActiveLease);
+    }
+
+    [Fact]
+    public void WorkerMarkupAndPhone()
+    {
+        string Shared(string name) => RepositorySource.Read($"src/KanbanFlow/Components/Shared/{name}.razor");
+        Assert.Contains("Surface=\"header\"", Shared("TaskDetailPanel"));
+        Assert.DoesNotContain("AssignAndStartWorkAsync", Shared("TaskDetailPanel"));
+        Assert.DoesNotContain("ApproveDeployAsync", Shared("FleetCardBriefPanel"));
+        Assert.Contains("Surface=\"drawer\"", Shared("FleetLaneDrawer"));
+        Assert.Contains("Surface=\"menu\"", RepositorySource.Read("src/KanbanFlow/Components/Pages/ProjectView.razor"));
+        Assert.Contains("safe.FocusAsync", Shared("WorkerBar"));
+        Assert.Contains("of 9", Shared("KanbanCard"));
+        Assert.Contains("worker-journey", Shared("WorkerBar"));
+        var css = RepositorySource.Read("src/KanbanFlow/wwwroot/app.css");
+        Assert.Contains(".worker-sheet", css);
+        Assert.Contains(".worker-header", css);
+        Assert.Contains("min-height: 44px", css);
+    }
+}

@@ -478,8 +478,8 @@ public sealed class FleetPhaseTests : IDisposable
                 Assert.Contains("In QA · running tests · " + Bot, html);
                 return;
             }
-            Assert.Contains("Already in Fleet", html);
-            Assert.Contains("disabled", html.Split("board-card-queue-btn")[1].Split('>')[0]);
+            Assert.DoesNotContain("board-card-queue-btn", html);
+            Assert.DoesNotContain("worker-face", html);
         }
         else if (surface == "header")
         {

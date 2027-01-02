@@ -1,7 +1,3 @@
-@inject FleetLeaseStore Leases
-@inject WorkerLeaseService Workers
-@inject IDbContextFactory<AppDbContext> Factory
-
 <div class="drawer @Model.State" role="dialog" aria-labelledby="fleet-lane-heading">
     <header class="dh">
         <button type="button" class="back" @onclick="OnClose">‹ Fleet map</button>
@@ -16,13 +12,20 @@
         </div>
         <div class="hb"><span class="dot @Model.State"></span> @(Model.State == "ready" ? "Idle" : char.ToUpperInvariant(Model.State[0]) + Model.State[1..]) · heartbeat @Model.Heartbeat</div>
     </header>
+    @if (Model.Lane.Card is { } active)
+    {
+        <WorkerBar @key="active.Id" TaskId="active.Id" Surface="drawer" RefreshKey="Status" OnChanged="OnRetry" />
+    }
     <div class="db">
         @if (Model.Lane.StuckCard is { } stuck)
         {
             <div class="banner stalled" role="status">
                 <div class="bt">@(Model.Lane.Card?.Id == stuck.TaskId ? "Card" : "Last card") #@stuck.TaskId is stuck</div>
                 @stuck.Reason
-                <div class="acts"><a href="/project/@(stuck.ProjectId)?task=@stuck.TaskId">Open card</a></div>
+                @if (Model.Lane.Card?.Id != stuck.TaskId)
+                {
+                    <div class="acts"><a href="/project/@(stuck.ProjectId)?task=@stuck.TaskId">Open card</a></div>
+                }
             </div>
         }
         @if (Model.Stall is { } reason)
@@ -30,25 +33,18 @@
             <div class="banner stalled" role="status">
                 <div class="bt">Stalled · @reason</div>
                 Check the runner and its connection on @Model.Machine.Name. Review the log before restarting.
-                <div class="acts"><a href="@(Model.CardUrl ?? "/fleet")">Needs you →</a></div>
             </div>
         }
         else if (Model.Error is { } error)
         {
             <div class="banner error" role="alert">
                 <div class="bt">Error · @error</div>
-                <div class="acts">
-                    <button type="button" @onclick="OpenLogAsync">Open log</button>
-                    <button type="button" disabled="@(retrying || Status?.Error == null)" @onclick="RetryAsync">Retry</button>
-                </div>
             </div>
         }
         @if (Model.Lane.Problem != null && Model.Lane.Problem != Model.Stall && Model.Lane.Problem != Model.Error?.TrimEnd('.'))
         {
             <div class="banner stalled">@Model.Lane.Problem</div>
         }
-        @if (message != null) { <div role="status">@message</div> }
-        @if (log != null) { <pre tabindex="-1" @ref="logPanel">@log</pre> }
         @if (Model.Lane.Card is { } card)
         {
             <div>
@@ -86,6 +82,10 @@
         {
             <div>
                 <div class="lbl">Journey</div>
+                @if (Model.Current is string stepName)
+                {
+                    <div class="worker-step">@stepName · step @(Array.IndexOf(FleetLaneDrawerModel.Steps, stepName) + 1) of 9</div>
+                }
                 <div class="rail9" role="img" aria-label="Journey @Model.Current @Model.SubPhase">
                     @foreach (var step in FleetLaneDrawerModel.Steps)
                     {
@@ -124,18 +124,7 @@
                 </details>
             }
         </div>
-        @if (Model.Lane.Card is { } currentCard)
-        {
-            <div>
-                <div class="lbl">Links</div>
-                <div class="links2">
-                    @if (Model.PrUrl != null) { <a href="@Model.PrUrl">PR ↗</a> }
-                    else { <span class="off">PR · no link yet</span> }
-                    <button type="button" @onclick="OpenLogAsync">Logs</button>
-                    <a href="@Model.CardUrl">Card #@currentCard.Id →</a>
-                </div>
-            </div>
-        }
+        @if (Model.PrUrl != null) { <a href="@Model.PrUrl">PR ↗</a> }
         <div class="claims">
             <b>Claims</b> · @Model.Machine.ActiveLeases.Count(l => SameLane(l)) active
             @foreach (var lease in Model.Machine.ActiveLeases.Where(SameLane))
@@ -154,44 +143,10 @@
     private FleetLaneStatus? Status => Model.Status;
     private string SendUrl => $"/project/{ProjectId}?sendMachine={Uri.EscapeDataString(Model.Machine.MachineId)}&sendLane={Uri.EscapeDataString(Model.Lane.Name)}";
     private bool SameLane(FleetTaskLeaseView lease) => lease.LaneId.Equals(Model.Lane.Name, StringComparison.OrdinalIgnoreCase);
-    private ElementReference heading, logPanel;
-    private bool retrying, focusLog;
-    private string? message, log;
-    private int? taskId;
-
-    protected override void OnParametersSet()
-    {
-        if (taskId != Model.Lane.Card?.Id) log = message = null;
-        taskId = Model.Lane.Card?.Id;
-    }
+    private ElementReference heading;
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         if (firstRender) await heading.FocusAsync();
-        if (focusLog && log != null) { focusLog = false; await logPanel.FocusAsync(); }
-    }
-
-    private async Task OpenLogAsync()
-    {
-        var id = taskId;
-        await using var db = await Factory.CreateDbContextAsync();
-        var lines = await db.Tasks.Where(t => t.Id == id).Select(t => t.LastWorkerLog).FirstOrDefaultAsync();
-        if (id != taskId) return;
-        log = string.IsNullOrWhiteSpace(lines) ? "No worker log reported." : lines;
-        focusLog = true;
-    }
-
-    private async Task RetryAsync()
-    {
-        if (retrying || Status is not { Error: not null, CurrentTaskId: int id, LeaseId: not null } lane) return;
-        retrying = true;
-        try
-        {
-            await Leases.RollbackAsync(lane);
-            await Workers.UnblockAsync(id, "Fleet UI", CancellationToken.None);
-            await OnRetry.InvokeAsync();
-        }
-        catch (Exception ex) { message = $"Could not confirm retry. {ex.Message}"; }
-        finally { retrying = false; }
     }
 }

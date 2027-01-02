@@ -193,6 +193,11 @@
         {
             <div class="board-card-rail" role="img" aria-label="@journey.Label"
                  data-testid="board-card-@Task.Id-journey">
+                @{ var step = journey.Segments.ToList().FindIndex(s => s.State is "current" or "your-turn" or "stuck"); }
+                @if (step >= 0)
+                {
+                    <span class="worker-step">@journey.Segments[step].Name · step @(step + 1) of 9</span>
+                }
                 @foreach (var segment in journey.Segments)
                 {
                     <span class="@segment.State" title="@segment.Title"></span>
@@ -206,14 +211,10 @@
                     data-testid="board-card-@Task.Id-fleet-status"
                     @onclick="OpenFleetStatus"
                     @onclick:stopPropagation="true">@chip</button>
-            <button type="button"
-                    class="board-card-queue-btn @(IsQueued ? "is-queued" : null)"
-                    disabled="@QueueDisabled"
-                    title="@(QueueDisabled ? "Already in Fleet" : IsQueued ? $"Queued #{FleetStatus?.QueuePosition} - open menu to remove from queue" : "Send to fleet")"
-                    aria-label="@(QueueDisabled ? "Already in Fleet" : IsQueued ? "Queued - open menu to remove from queue" : "Send to fleet")"
-                    data-testid="board-card-@Task.Id-queue-fleet-btn"
-                    @onclick="OnQueueButtonClick"
-                    @onclick:stopPropagation="true">@(IsQueued ? "Queued ▾" : "Send to fleet")</button>
+            @if (WorkerActionRegistry.IsOwnerTurn(WorkerActionRegistry.State(work, evidence?.DeployApproved == true, Task.WorkerBlocked, holder: Task.ClaimedBy)))
+            {
+                <WorkerBar @key="Task.Id" TaskId="Task.Id" Surface="face" RefreshKey="FleetStatus" OnChanged="OnWorkerChanged" />
+            }
         </div>
     </div>
 </div>
@@ -234,14 +235,12 @@
     [Parameter] public EventCallback<(string? ViewSlug, string? NodeId)> OnOpenSystemMapNode { get; set; }
     [Parameter] public bool SelectMode { get; set; }
     [Parameter] public bool IsSelected { get; set; }
-    [Parameter] public bool HasFleetLease { get; set; }
     [Parameter] public string? QueueBadge { get; set; }
     [Parameter] public FleetCardStatusView? FleetStatus { get; set; }
     [Parameter] public string? QueueBadgeTitle { get; set; }
     [Parameter] public EventCallback<(TaskItem Task, bool ShiftKey)> OnSelectToggle { get; set; }
-    [Parameter] public EventCallback<TaskItem> OnQueueForFleet { get; set; }
+    [Parameter] public EventCallback OnWorkerChanged { get; set; }
     [Parameter] public EventCallback<TaskItem> OnOpenFleetStatus { get; set; }
-    [Parameter] public EventCallback<TaskItem> OnQueuedButton { get; set; }
     [Parameter] public bool MenuOpen { get; set; }
     [Parameter] public EventCallback<TaskItem> OnMenuToggle { get; set; }
     private FleetJourneyEvidence? evidence;
@@ -274,8 +273,6 @@
     private bool IsQueued => FleetStatus is { Kind: "queued" } || FleetStatus?.Work?.Status == "queued"
         || QueueBadge?.StartsWith("Queued #", StringComparison.Ordinal) == true;
 
-    private bool QueueDisabled => !IsQueued && (HasFleetLease || QueueBadge != null
-        || FleetStatus != null && FleetCardStatusComposer.IsActiveBoardWork(FleetStatus));
     private string ResolvedPhaseColor => string.IsNullOrWhiteSpace(PhaseColor) ? TaskVisuals.DefaultPhaseColor : PhaseColor;
     private bool IsDone => Task.Status == WorkStatus.Done;
 
@@ -292,8 +289,6 @@
 
     private Task ToggleMenu() => OnMenuToggle.InvokeAsync(Task);
     private Task OpenFleetStatus() => OnOpenFleetStatus.InvokeAsync(Task);
-    private Task OnQueueButtonClick() =>
-        IsQueued ? OnQueuedButton.InvokeAsync(Task) : OnQueueForFleet.InvokeAsync(Task);
     private bool IsClaimStale => !string.IsNullOrWhiteSpace(Task.ClaimedBy)
         && ClaimPolicy.IsStale(Task.ClaimedBy, Task.ClaimedAt, DateTime.UtcNow, ClaimTtl);
     private IReadOnlyList<TaskDependency> IncompleteBlockers => Task.Dependencies

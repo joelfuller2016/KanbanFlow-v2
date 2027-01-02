@@ -6,7 +6,7 @@ export function listen(component) {
     const options = { signal: listeners.signal };
     window.addEventListener("popstate", () => component.invokeMethodAsync("DismissAsync"), options);
     window.addEventListener("keydown", event => {
-        if (event.key === "Escape" && document.getElementById("fleet-lane-heading")) {
+        if (event.key === "Escape" && !event.target.closest?.("dialog.worker-sheet[open]") && document.getElementById("fleet-lane-heading")) {
             event.preventDefault();
             component.invokeMethodAsync("EscapeAsync");
         }

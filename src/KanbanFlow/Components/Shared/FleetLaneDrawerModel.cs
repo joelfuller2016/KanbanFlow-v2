@@ -20,7 +20,7 @@ public sealed record FleetLaneDrawerModel(FleetLiveMachine Machine, FleetMapLane
         ? FleetStageState.Resolve(null, stage, "dispatched", Lane.Name, Machine.MachineId, Status?.Phase ?? LastPhase)
         : null);
     private string? LastPhase => Status?.Events.LastOrDefault(e => e.Phase != "stalled")?.Phase;
-    public string? Current => Work?.DrawerStep ?? Step(LastPhase);
+    public string? Current => Work?.JourneyStep ?? Step(LastPhase);
     public string? SubPhase => Current == "Building" && (Work == null || Work.Phase == "stalled") && LastPhase is { } phase
         ? FleetPhaseEventStore.Label(phase) : Work?.Activity;
     public bool Reported(string step) => step == "Queued" && Status?.Queued == true ||

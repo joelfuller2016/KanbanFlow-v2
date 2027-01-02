@@ -26,8 +26,20 @@
                     @foreach (var row in VisibleRows())
                     {
                         <li data-testid="fleet-card-timeline-@row.Kind">
-                            <strong>@row.Kind</strong> · @row.Actor · @row.CreatedAt.ToString("u")
-                            <div>@row.Message</div>
+                            @if (row.Kind.StartsWith("owner-", StringComparison.Ordinal))
+                            {
+                                <span>@row.Message · @row.CreatedAt.ToString("h:mm:ss tt") UTC</span>
+                            }
+                            else
+                            {
+                                <span><strong>@row.Kind</strong> · @row.Actor · @row.CreatedAt.ToString("u")</span>
+                                <div>@row.Message</div>
+                            }
+                            @if (row == rows.LastOrDefault() && WorkerActionRegistry.CanUndo(row.Kind)
+                                && row.CreatedAt.AddSeconds(8) > DateTime.UtcNow)
+                            {
+                                <WorkerUndo @key="row.Id" Row="row" OnChanged="OnChanged" />
+                            }
                         </li>
                     }
                 </ol>
@@ -42,6 +54,7 @@
 </section>
 
 @code {
+    [Parameter] public EventCallback OnChanged { get; set; }
     [Parameter] public int TaskId { get; set; }
     [Parameter] public Task<FleetCardBoardView>? Snapshot { get; set; }
     private bool expanded = true;

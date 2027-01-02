@@ -70,6 +70,7 @@
 
     @if (Task is not null)
     {
+        <WorkerBar @key="Task.Id" TaskId="Task.Id" Surface="header" RefreshKey="fleetRead" OnChanged="OnTaskUpdated" />
         var phaseFlow = BuildPhaseFlow();
         var folderSnapshot = BuildFolderSnapshot();
         var ancestorList = folderSnapshot?.Ancestors ?? [];
@@ -460,65 +461,9 @@
                                 }
                             </div>
 
-                            @* Manual board claims are separate from an approved GSD dispatch. *@
-                            <div class="task-detail-meta-field" style="grid-column: 1 / -1;" data-testid="task-detail-claim-section">
-                                @{
-                                    var panelClaimStale = !string.IsNullOrWhiteSpace(Task.ClaimedBy)
-                                        && ClaimPolicy.IsStale(Task.ClaimedBy, Task.ClaimedAt, DateTime.UtcNow, ClaimTtl);
-                                }
-                                <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-1">
-                                    <label class="form-label small text-muted mb-0" for="task-detail-worker-input">Manual board claim</label>
-                                    @if (!string.IsNullOrWhiteSpace(Task.ClaimedBy))
-                                    {
-                                        <span class="badge border @(panelClaimStale ? "board-card-claimed-stale" : "board-card-claimed-active")"
-                                              data-testid="task-detail-claim-status">
-                                            @(panelClaimStale ? $"Stale claim: {Task.ClaimedBy}" : $"Claimed: {Task.ClaimedBy}")
-                                        </span>
-                                    }
-                                    else
-                                    {
-                                        <span class="badge text-bg-light border text-secondary" data-testid="task-detail-claim-status">Unclaimed</span>
-                                    }
-                                </div>
-                                <div id="task-claim-note" class="form-text mb-2" data-testid="task-detail-claim-note">
-                                    These controls update KanbanFlow only. A manual claim prevents GSD pickup and does not launch an agent.
-                                </div>
+                            <div class="task-detail-meta-field">
                                 <div class="d-flex flex-wrap align-items-center gap-1">
-                                    <input id="task-detail-worker-input"
-                                           data-testid="task-detail-worker-input"
-                                           aria-describedby="task-claim-note"
-                                           type="text"
-                                           class="form-control form-control-sm flex-grow-1"
-                                           style="min-width: 11rem;"
-                                           list="task-detail-worker-options"
-                                           placeholder="Name of the person or worker claiming this ticket"
-                                           @bind="workerInput" />
-                                    <button type="button"
-                                            class="btn btn-sm btn-primary"
-                                            disabled="@(claimActionBusy || savingAssignment)"
-                                            aria-describedby="task-claim-note"
-                                            data-testid="task-detail-start-work-button"
-                                            @onclick="AssignAndStartWorkAsync">
-                                        @(Task.Status is WorkStatus.Backlog or WorkStatus.Todo ? "Claim & mark In Progress" : "Assign & claim")
-                                    </button>
-                                    <button type="button"
-                                            class="btn btn-sm btn-outline-primary"
-                                            disabled="@(claimActionBusy || savingAssignment)"
-                                            data-testid="task-detail-claim-button"
-                                            @onclick="ClaimFromPanelAsync">
-                                        Claim
-                                    </button>
                                     <TeamTicket Item="Task" ActionOnly="true" />
-                                    @if (!string.IsNullOrWhiteSpace(Task.ClaimedBy))
-                                    {
-                                        <button type="button"
-                                                class="btn btn-sm btn-outline-secondary"
-                                                disabled="@claimActionBusy"
-                                                data-testid="task-detail-release-button"
-                                                @onclick="ReleaseFromPanelAsync">
-                                            Release
-                                        </button>
-                                    }
                                     @if (Task.WorkerBlocked)
                                     {
                                         <button type="button"
@@ -1421,7 +1366,7 @@
             }
 
             <FleetCardBriefPanel @key="Task.Id" TaskId="Task.Id" OnChanged="RefreshFleetBoard" />
-            <FleetCardTimeline @key="(nameof(FleetCardTimeline), Task.Id)" TaskId="Task.Id" Snapshot="fleetRead" />
+            <FleetCardTimeline @key="(nameof(FleetCardTimeline), Task.Id)" TaskId="Task.Id" Snapshot="fleetRead" OnChanged="OnTaskUpdated" />
             <FleetCardActivityPanel TaskId="Task.Id" />
 
             @* ── D. Comments & History: collapsible disclosure panel + collapsible timeline items (#328) ── *@
@@ -1668,8 +1613,6 @@
     private string? subtaskError;
     private string? storyPointsError;
     private int? storyPointsErrorTaskId;
-    private string? workerInput;
-    private string? lastSyncedClaimHolder;
     private string? claimError;
     private bool claimActionBusy;
 
@@ -1867,11 +1810,6 @@
             ClearDefinitionOfReadyState();
             deleteError = null;
             claimError = null;
-            if (freshOpen || taskChanged || !string.Equals(lastSyncedClaimHolder, Task?.ClaimedBy, StringComparison.Ordinal))
-            {
-                workerInput = Task?.ClaimedBy ?? ManualOwner(Task?.Assignee);
-                lastSyncedClaimHolder = Task?.ClaimedBy;
-            }
             if (Task?.Attachments is { Count: > 0 })
             {
                 attachments = Task.Attachments
@@ -2286,7 +2224,6 @@
     private DefinitionOfReadyNotMetException? _dorBlocked;
     private string? _dorOverrideReason;
     private WorkStatus? _dorPendingStatus;
-    private string? _dorPendingAssignWorker;
     private int? _dorPendingTaskId;
     private string? _dorValidationError;
     private ElementReference _dorReasonInput;
@@ -2297,7 +2234,6 @@
         _dorBlocked = null;
         _dorOverrideReason = null;
         _dorPendingStatus = null;
-        _dorPendingAssignWorker = null;
         _dorPendingTaskId = null;
         _dorValidationError = null;
     }
@@ -2314,12 +2250,6 @@
         if (Task is null || _dorPendingTaskId != Task.Id)
         {
             ClearDefinitionOfReadyState();
-            return;
-        }
-
-        if (_dorPendingAssignWorker is string pendingWorker)
-        {
-            await AssignAndStartWorkInternalAsync(pendingWorker, _dorOverrideReason);
             return;
         }
 
@@ -2428,7 +2358,6 @@
             ClearDefinitionOfDoneState();
             _dorBlocked = ex;
             _dorPendingStatus = newStatus;
-            _dorPendingAssignWorker = null;
             _dorPendingTaskId = requestedTaskId;
             _dorValidationError = null;
             detailsExpanded = true;
@@ -2581,9 +2510,6 @@
     private int assignmentVersion;
     private string? assignmentError;
 
-    private static string ManualOwner(string? owner) =>
-        TeamTicket.PinnedModel(owner) == null ? owner ?? "" : "";
-
     private static string? ModelHold(TaskItem item, string? model)
     {
         if (item.Status is not (WorkStatus.Backlog or WorkStatus.Todo))
@@ -2661,7 +2587,6 @@
             if (Task?.Id != item.Id) return;
             item.Assignee = updated.Assignee;
             item.UpdatedAt = updated.UpdatedAt;
-            workerInput = item.ClaimedBy ?? ManualOwner(updated.Assignee);
             await OnTaskUpdated.InvokeAsync();
         }
         catch (ValidationException ex)
@@ -2883,132 +2808,6 @@
 
     // ── Active worker / claim actions ──
 
-    private Task AssignAndStartWorkAsync()
-    {
-        if (Task is null) return System.Threading.Tasks.Task.CompletedTask;
-        var worker = workerInput?.Trim();
-        if (string.IsNullOrWhiteSpace(worker))
-        {
-            claimError = "Enter a name to assign and claim this ticket on the board.";
-            return System.Threading.Tasks.Task.CompletedTask;
-        }
-        if (worker.StartsWith("GSD · ", StringComparison.Ordinal))
-        {
-            claimError = "Use GSD worker preference for model assignments. Enter a name for a manual board claim.";
-            return System.Threading.Tasks.Task.CompletedTask;
-        }
-
-        return AssignAndStartWorkInternalAsync(worker, overrideReason: null);
-    }
-
-    private async Task AssignAndStartWorkInternalAsync(string worker, string? overrideReason)
-    {
-        if (Task is null) return;
-        var requestedTaskId = Task.Id;
-
-        claimActionBusy = true;
-        claimError = null;
-        try
-        {
-            var updated = await TaskSvc.AssignAsync(
-                Task.Id,
-                assignee: worker,
-                actor: worker,
-                claim: true,
-                startWork: true,
-                overrideReason: overrideReason);
-            Task.Assignee = updated.Assignee;
-            Task.ClaimedBy = updated.ClaimedBy;
-            Task.ClaimedAt = updated.ClaimedAt;
-            Task.Status = updated.Status;
-            Task.CompletedAt = updated.CompletedAt;
-            Task.UpdatedAt = updated.UpdatedAt;
-            workerInput = updated.ClaimedBy ?? updated.Assignee ?? worker;
-            lastSyncedClaimHolder = updated.ClaimedBy;
-            statusSelectToken++;
-            ClearDefinitionOfReadyState();
-
-            await InvokeAsync(StateHasChanged);
-            await OnTaskUpdated.InvokeAsync();
-            await InvokeAsync(StateHasChanged);
-        }
-        catch (DefinitionOfReadyNotMetException ex)
-        {
-            if (Task is null || Task.Id != requestedTaskId)
-                return;
-
-            ClearDefinitionOfDoneState();
-            _dorBlocked = ex;
-            _dorPendingStatus = null;
-            _dorPendingAssignWorker = worker;
-            _dorPendingTaskId = requestedTaskId;
-            _dorValidationError = null;
-            detailsExpanded = true;
-            _dorFocusPending = true;
-        }
-        catch (TaskClaimConflictException ex)
-        {
-            claimError = $"Task is actively claimed by {ex.ClaimedBy}; release or wait for claim TTL expiry.";
-        }
-        catch (ValidationException ex)
-        {
-            if (_dorBlocked is not null && _dorPendingTaskId == requestedTaskId)
-                _dorValidationError = ex.Message;
-            else
-                claimError = ex.Message;
-        }
-        catch (TaskNotFoundException)
-        {
-            await OnTaskUpdated.InvokeAsync();
-        }
-        finally
-        {
-            claimActionBusy = false;
-        }
-    }
-
-    private async Task ClaimFromPanelAsync()
-    {
-        if (Task is null) return;
-        var worker = workerInput?.Trim();
-        if (string.IsNullOrWhiteSpace(worker))
-        {
-            claimError = "Enter a person or AI worker name before claiming this task.";
-            return;
-        }
-
-        claimActionBusy = true;
-        claimError = null;
-        try
-        {
-            var claimed = await TaskSvc.ClaimAsync(Task.Id, worker);
-            Task.Assignee = claimed.Assignee;
-            Task.ClaimedBy = claimed.ClaimedBy;
-            Task.ClaimedAt = claimed.ClaimedAt;
-            Task.UpdatedAt = claimed.UpdatedAt;
-            workerInput = claimed.ClaimedBy ?? claimed.Assignee ?? worker;
-            lastSyncedClaimHolder = claimed.ClaimedBy;
-
-            await OnTaskUpdated.InvokeAsync();
-        }
-        catch (TaskClaimConflictException ex)
-        {
-            claimError = $"Task is actively claimed by {ex.ClaimedBy}; release or wait for claim TTL expiry.";
-        }
-        catch (ValidationException ex)
-        {
-            claimError = ex.Message;
-        }
-        catch (TaskNotFoundException)
-        {
-            await OnTaskUpdated.InvokeAsync();
-        }
-        finally
-        {
-            claimActionBusy = false;
-        }
-    }
-
     private async Task UnblockWorkerAsync()
     {
         if (Task is null || !Task.WorkerBlocked) return;
@@ -3017,7 +2816,7 @@
         claimError = null;
         try
         {
-            var actor = string.IsNullOrWhiteSpace(workerInput) ? "User" : workerInput.Trim();
+            const string actor = "owner";
             var state = await WorkerLeases.UnblockAsync(Task.Id, actor, CancellationToken.None);
             Task.WorkerBlocked = state.WorkerBlocked;
             Task.StallRetryCount = state.StallRetryCount;
@@ -3026,42 +2825,6 @@
         catch (ValidationException ex)
         {
             claimError = ex.Message;
-        }
-        catch (TaskNotFoundException)
-        {
-            await OnTaskUpdated.InvokeAsync();
-        }
-        finally
-        {
-            claimActionBusy = false;
-        }
-    }
-
-    private async Task ReleaseFromPanelAsync()
-    {
-        if (Task is null || string.IsNullOrWhiteSpace(Task.ClaimedBy)) return;
-
-        claimActionBusy = true;
-        claimError = null;
-        try
-        {
-            var released = await TaskSvc.ReleaseAsync(Task.Id, Task.ClaimedBy);
-            Task.ClaimedBy = released.ClaimedBy;
-            Task.ClaimedAt = released.ClaimedAt;
-            Task.UpdatedAt = released.UpdatedAt;
-            workerInput = ManualOwner(Task.Assignee);
-            lastSyncedClaimHolder = null;
-
-            await OnTaskUpdated.InvokeAsync();
-        }
-        catch (TaskClaimConflictException ex)
-        {
-            claimError = $"Task is claimed by {ex.ClaimedBy}; only that actor can release it.";
-        }
-        catch (TaskClaimStateChangedException ex)
-        {
-            claimError = ex.Message;
-            await OnTaskUpdated.InvokeAsync();
         }
         catch (TaskNotFoundException)
         {

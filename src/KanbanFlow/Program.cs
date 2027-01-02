@@ -56,6 +56,7 @@ builder.Services.AddScoped<FleetLiveService>();
 builder.Services.AddScoped<FleetAssignService>();
 builder.Services.AddScoped<FleetWorkQueueStore>();
 builder.Services.AddScoped<FleetCardStatusService>();
+builder.Services.AddScoped<WorkerActionService>();
 builder.Services.AddScoped<FleetWorkQueueService>();
 builder.Services.AddScoped<FleetPhaseEventStore>();
 builder.Services.AddScoped<NeedsYouService>();

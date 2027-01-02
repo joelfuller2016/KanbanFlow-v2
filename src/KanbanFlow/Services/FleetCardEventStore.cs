@@ -75,8 +75,14 @@ public sealed class FleetCardEventStore(
 
     public async Task SyncChecklistFromBriefAsync(int taskId, string doneWhen, CancellationToken ct = default)
     {
-        var items = FleetBotText.ParseDoneWhen(doneWhen);
         await using var db = await factory.CreateDbContextAsync(ct);
+        await TrackChecklistAsync(db, taskId, doneWhen, ct);
+        await db.SaveChangesWithAuditAsync("fleet-brief", ct);
+    }
+
+    internal static async Task TrackChecklistAsync(AppDbContext db, int taskId, string doneWhen, CancellationToken ct)
+    {
+        var items = FleetBotText.ParseDoneWhen(doneWhen);
         var existing = await db.FleetCardChecklistItems.Where(i => i.TaskId == taskId).ToListAsync(ct);
         var kept = new HashSet<int>();
         for (var i = 0; i < items.Count; i++)
@@ -100,7 +106,6 @@ public sealed class FleetCardEventStore(
         }
         foreach (var row in existing.Where(e => !kept.Contains(e.Id) && items.All(t => !string.Equals(t, e.Text, StringComparison.Ordinal))))
             db.FleetCardChecklistItems.Remove(row);
-        await db.SaveChangesWithAuditAsync("fleet-brief", ct);
     }
 
     public async Task<FleetCardBoardView> GetBoardAsync(int taskId, CancellationToken ct = default)

@@ -30,10 +30,6 @@
             <label class="form-label small" for="fleet-brief-done">Done when</label>
             <textarea id="fleet-brief-done" class="form-control form-control-sm mb-2" rows="2" data-testid="fleet-brief-done" @bind="doneWhen"></textarea>
             <button type="button" class="btn btn-sm btn-primary" data-testid="fleet-brief-save" @onclick="SaveAsync">Save brief</button>
-            @if (pipeline?.Stage == "deploy" && pipeline.DeployApproved == false)
-            {
-                <button type="button" class="btn btn-sm btn-warning ms-2" data-testid="fleet-approve-deploy" @onclick="ApproveDeployAsync">Approve deploy</button>
-            }
             <FleetHandoffPacketView TaskId="TaskId" />
         </div>
     }
@@ -80,18 +76,6 @@
         try
         {
             await Pipeline.SaveBriefAsync(TaskId, new(goal, files, test, doneWhen, "owner"));
-            await LoadAsync();
-            await OnChanged.InvokeAsync();
-        }
-        catch (Exception ex) { error = ex.Message; }
-    }
-
-    private async Task ApproveDeployAsync()
-    {
-        error = null;
-        try
-        {
-            await Pipeline.ApproveDeployAsync(TaskId, new("owner", OwnerApproved: true));
             await LoadAsync();
             await OnChanged.InvokeAsync();
         }

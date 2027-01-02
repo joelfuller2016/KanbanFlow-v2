@@ -3,6 +3,23 @@
 Runner-facing request shapes for card updates, handoff packets, and lease release.
 USER-GUIDE.md remains the product overview. This file is the exact contract.
 
+## Owner controls
+
+Read `GET /api/fleet/cards/{id}/actions` before acting. The response includes the current state, opaque `version`, primary action, available actions and any `disabledReason`. For reassignment, read `GET /api/projects/{projectId}/worker-lanes` for the assigned machines' reported lanes and busy status.
+
+Send `POST /api/fleet/cards/{id}/actions/{action}` with the exact `version` from that read. The UI uses the same service with actor `owner`. A changed snapshot returns HTTP 409 with `Card #N moved to X. Refreshed.` and makes no change. Fetch the actions again before asking the owner to choose. An unavailable action returns HTTP 422.
+
+| Action | Additional fields and effect |
+|---|---|
+| `send`, `top`, `up`, `down`, `remove` | Queue the card, move it or remove it. Build admission requires the existing brief. |
+| `undo` | Send `undoEventId` from the move or removal response and the **post-action** version. Undo expires at `undoUntil` (eight seconds), on subsequent Fleet activity or when the relevant card or queue state changes. |
+| `stop`, `retry` | Archive and revoke any active lease and requeue the same stage. The next heartbeat without a matching active lease fails. Retry also clears a worker block. |
+| `reassign` | Send `machineId` and `laneId`. Requeue the stage targeted to this lane. |
+| `take`, `release` | Claim the card manually or release the owner's claim. |
+| `review`, `log`, `evidence` | Record the view. The actions read includes the PR URL and checks. The log action returns `log`. |
+| `approve` | Requires `ownerApproved: true` and uses the same deploy approval rules as `approve-deploy`. The label uses the environment of the latest deployment receipt for this merge, defaulting to PROD. |
+| `reopen` | Return a Done card to To Do using normal status and pipeline reopening rules. |
+
 ## `POST /api/fleet/cards/{id}/update`
 
 Milestone check-in. One accepted update per lane per minute. A second update inside that window returns HTTP 429 with `{ "message": "..." }`.
