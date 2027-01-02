@@ -24,7 +24,11 @@ public sealed record GitHubPullSummary(
     string? User,
     string State = "open");
 
-public sealed record GitHubPullStatus(GitHubPullSummary Pull, string? Checks, string State);
+public sealed record GitHubPullStatus(GitHubPullSummary Pull, string? Checks, string State)
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? FailedCheck { get; init; }
+}
 
 public sealed record GitHubCheckSummary(
     string Name,
@@ -564,14 +568,18 @@ public sealed partial class GitHubReadCache(
             var json = await GetCachedAsync(pullUrl, credential, ct).ConfigureAwait(false);
             var pull = ParsePull(json);
             string? checks = null;
+            string? failedCheck = null;
             if (!string.IsNullOrWhiteSpace(pull.HeadSha))
             {
                 var checkPage = await FetchPagesAsync(
                     $"https://api.github.com/repos/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(repo)}/commits/{Uri.EscapeDataString(pull.HeadSha)}/check-runs?per_page={ChecksPerPage}",
                     ChecksPerPage, MaxCheckPages, body => ParseChecks(body, pull.HeadSha), credential, budget, ct).ConfigureAwait(false);
                 var runs = checkPage.Items;
-                if (runs.Any(c => c.Conclusion is "failure" or "cancelled" or "timed_out" or "action_required"))
+                if (runs.FirstOrDefault(c => c.Conclusion is "failure" or "cancelled" or "timed_out" or "action_required") is { } failed)
+                {
+                    failedCheck = failed.Name;
                     checks = "fail";
+                }
                 else if (checkPage.Truncated || checkPage.BudgetHit)
                     checks = null;
                 else if (runs.Count > 0 && runs.All(c => c.Conclusion is "success" or "neutral" or "skipped"))
@@ -583,7 +591,7 @@ public sealed partial class GitHubReadCache(
             var state = string.Equals(pull.State, "closed", StringComparison.OrdinalIgnoreCase)
                 ? "closed"
                 : pull.Draft ? "draft" : "open";
-            var status = new GitHubPullStatus(pull, checks, state);
+            var status = new GitHubPullStatus(pull, checks, state) { FailedCheck = failedCheck };
             pullCache[key] = new PullCacheEntry(status, now + options.GitHubCacheTtl);
             return status;
         }
