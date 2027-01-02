@@ -64,6 +64,7 @@ builder.Services.AddSingleton<FleetStuckCache>();
 builder.Services.AddScoped<FleetCardEventStore>();
 builder.Services.AddScoped<FleetDeploymentStore>();
 builder.Services.AddScoped<FleetHandoffPipelineService>();
+builder.Services.AddSingleton<OrchestratorDecisionStore>();
 builder.Services.AddScoped<FleetWorkPreviewStore>();
 builder.Services.AddScoped<FleetCardActivityStore>();
 builder.Services.AddScoped<FleetRoutingService>();
@@ -310,6 +311,7 @@ using (var scope = app.Services.CreateScope())
     SchemaPatcher.EnsureCardTypeColumns(db);
     SchemaPatcher.EnsureReadinessSchema(db);
     FleetWorkerSchema.EnsureSchema(db);
+    OrchestratorDecisionSchema.EnsureSchema(db);
     SchemaPatcher.EnsureFleetCoordinationTables(db);
     SchemaPatcher.EnsureFleetPhase3Schema(db);
     FleetWorkPreviewSchema.EnsureSchema(db);
