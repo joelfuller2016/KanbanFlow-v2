@@ -10,7 +10,7 @@ public sealed class ExternalWorkItemSchemaTests
     [
         "IX_ExternalWorkItemLinks_Provider_ExternalNodeId",
         "IX_ExternalWorkItemLinks_Provider_RepositoryExternalId_ExternalNumber",
-        "IX_ExternalWorkItemLinks_TaskId_Provider",
+        "IX_ExternalWorkItemLinks_TaskId_Provider_Kind",
     ];
 
     private static readonly string[] OperationIndexes =
@@ -40,8 +40,10 @@ public sealed class ExternalWorkItemSchemaTests
 
         var linkIndexSql = await GetIndexSqlAsync(connection, "IX_ExternalWorkItemLinks_Provider_ExternalNodeId");
         Assert.Contains("WHERE \"ExternalNodeId\" IS NOT NULL", linkIndexSql, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("\"Kind\" = 0", linkIndexSql, StringComparison.OrdinalIgnoreCase);
         var numberIndexSql = await GetIndexSqlAsync(connection, "IX_ExternalWorkItemLinks_Provider_RepositoryExternalId_ExternalNumber");
         Assert.Contains("WHERE \"State\" = 0", numberIndexSql, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("\"Kind\" = 0", numberIndexSql, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

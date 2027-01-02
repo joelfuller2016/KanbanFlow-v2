@@ -31,7 +31,8 @@ internal sealed record FleetPullLink(string Owner, string Repo, int Number)
     // A completed packet identifies the PR being handed downstream. Earlier cards can
     // already have a runner PR milestone or a PR attachment before their first packet.
     internal static IQueryable<CardLink> Links(AppDbContext db, int? taskId = null, int? projectId = null, int[]? taskIds = null) =>
-        db.FleetCardPipelines.Where(p => taskId.HasValue || taskIds != null || p.Stage != FleetPipelineStages.Done)
+        db.FleetCardPipelines.Where(p => taskId.HasValue || taskIds != null || p.Stage != FleetPipelineStages.Done
+                || (p.GitHubPrState != "merged" && p.GitHubPrState != "closed"))
             .Where(p => taskIds == null || taskIds.Contains(p.TaskId))
             .Where(p => projectId == null || p.ProjectId == projectId)
             .Select(p => new CardLink(p.TaskId,
@@ -43,8 +44,10 @@ internal sealed record FleetPullLink(string Owner, string Repo, int Number)
                 ?? db.TaskAttachments.Where(a => a.TaskItemId == p.TaskId && a.SourceUrl.Contains("github.com/") && a.SourceUrl.Contains("/pull/"))
                     .OrderByDescending(a => a.Id).Select(a => a.SourceUrl).FirstOrDefault()
                 ?? db.ExternalWorkItemLinks.Where(l => l.TaskId == p.TaskId && l.Provider == ExternalProvider.GitHub
+                    && l.Kind == ExternalLinkKind.PullRequest
                     && l.State == ExternalLinkState.Active && l.Url != null && l.Url.Contains("/pull/"))
-                    .OrderByDescending(l => l.UpdatedAt).ThenByDescending(l => l.Id).Select(l => l.Url).FirstOrDefault()));
+                    .OrderByDescending(l => l.UpdatedAt).ThenByDescending(l => l.Id).Select(l => l.Url).FirstOrDefault()
+                ?? p.GitHubPrUrl));
 
     internal static async Task<string?> GetLinkedPrUrlAsync(AppDbContext db, int taskId, CancellationToken ct) =>
         (await Links(db, taskId).FirstOrDefaultAsync(ct))?.Url;

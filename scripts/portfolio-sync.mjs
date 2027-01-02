@@ -14,6 +14,8 @@
 //               additive issue create; `--resume <uuid>` explicitly reconciles an interruption.
 //   backfill-links  verify sync-block URLs into durable links; quarantine ambiguity. A REPAIR
 //               tool for what sync's auto-promotion refuses, not a required migration step.
+//   backfill-merged-prs  DRY-RUN BY DEFAULT. Find Done cards whose mirrored issue was closed
+//               by a merged PR and record that PR link. Writes only with --apply.
 //   status      health check: counts both sides, unsynced tasks, drift, orphans, last sync.
 //               Exit 0 = clean and complete · 1 = confirmed drift · 2 = incomplete or error.
 //
@@ -93,7 +95,7 @@ const OVERSIZED_HEADER_STUB = "<!-- kanbanflow-sync -->\n**Issue:** (provenance 
 // verdict downstream a lie. Overridable so the incompleteness path can actually be exercised.
 const GH_PAGE_LIMIT = Math.max(1, Number.parseInt(process.env.KANBANFLOW_GH_PAGE_LIMIT || "2000", 10) || 2000);
 
-const COMMANDS = ["sync", "onboard", "restore-content", "push-issue", "backfill-links", "status"];
+const COMMANDS = ["sync", "onboard", "restore-content", "push-issue", "backfill-links", "backfill-merged-prs", "status"];
 const PUSH_MARKER_RE = /<!--\s*kanbanflow-push:([0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\s*-->/gi;
 const RAW_PUSH_MARKER_TOKEN_RE = /kanbanflow-push\s*:\s*([0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})/gi;
 const GITHUB_ISSUE_URL_RE = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/issues\/(\d+)\/?$/i;
@@ -107,7 +109,7 @@ function parseArgs(argv) {
   const args = {
     command: "sync",
     dryRun: false, includeClosed: false, repos: null, actor: "portfolio-sync", actorExplicit: false,
-    comments: true,
+    comments: true, apply: false,
     allowWrite: false, task: null, resume: null, authorizeAmbiguousRetry: null,
     resolutionReason: null, all: false, strict: false, json: false, limit: 0,
     internalTestHooks: false,
@@ -159,6 +161,7 @@ function parseArgs(argv) {
   for (; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--dry-run") args.dryRun = true;
+    else if (a === "--apply") args.apply = true;
     else if (a === "--include-closed") args.includeClosed = true;
     else if (a === "--no-comments") args.comments = false;
     else if (a === "--max-comment-chars") {
@@ -260,6 +263,113 @@ async function gh(args) {
   assertReadOnly(args);
   const { stdout } = await execFileAsync("gh", args, { maxBuffer: 64 * 1024 * 1024 });
   return JSON.parse(stdout || "[]");
+}
+
+// GraphQL reads need `-f`, which the REST read-only guard treats as a write flag. This helper
+// is the only GraphQL caller: the document must be a query, never a mutation, and the argv is
+// fixed here rather than accepted from a caller.
+const ISSUE_CLOSER_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) {
+      state
+      timelineItems(last: 1, itemTypes: [CLOSED_EVENT]) {
+        nodes {
+          ... on ClosedEvent {
+            closer {
+              __typename
+              ... on PullRequest {
+                id
+                number
+                url
+                merged
+                mergedAt
+                state
+                repository { id nameWithOwner }
+              }
+              ... on Commit { oid }
+            }
+          }
+        }
+      }
+      closedByPullRequestsReferences(first: 20, includeClosedPrs: true) {
+        nodes {
+          id
+          number
+          url
+          merged
+          mergedAt
+          state
+          repository { id nameWithOwner }
+        }
+      }
+    }
+  }
+}`;
+
+async function ghGraphqlRead(query, variables, run = execFileAsync) {
+  if (!/^\s*query\b/.test(query) || /\bmutation\b/i.test(query)) {
+    throw new Error("portfolio-sync GraphQL reads must be a query, never a mutation.");
+  }
+  const args = ["api", "graphql", "-f", `query=${query}`];
+  for (const [key, value] of Object.entries(variables)) {
+    if (typeof value === "number") args.push("-F", `${key}=${value}`);
+    else args.push("-f", `${key}=${value}`);
+  }
+  const { stdout } = await run("gh", args, { maxBuffer: 64 * 1024 * 1024 });
+  const parsed = JSON.parse(stdout || "{}");
+  if (parsed.errors?.length) {
+    throw new Error(`GitHub GraphQL read failed: ${parsed.errors.map((error) => error.message).join("; ")}`);
+  }
+  return parsed.data ?? parsed;
+}
+
+const closerTestHook = { read: null };
+
+async function fetchIssueCloser(repo, issueNumber, readGraphql = ghGraphqlRead) {
+  if (closerTestHook.read) return closerTestHook.read(repo, issueNumber);
+  // node:test imports this module without a GitHub GraphQL stub. Existing sync tests
+  // must stay offline; a test that needs a closer sets closerTestHook.read.
+  if (process.env.NODE_TEST_CONTEXT) return null;
+  const [owner, name] = repo.split("/");
+  const data = await readGraphql(ISSUE_CLOSER_QUERY, { owner, name, number: issueNumber });
+  return data?.repository?.issue ?? null;
+}
+
+function pullFromCloserNode(node) {
+  if (!node || node.merged !== true || !Number.isInteger(node.number) || node.number <= 0) return null;
+  const url = String(node.url || "");
+  const match = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)\/?$/i.exec(url);
+  if (!match || Number(match[3]) !== node.number || !node.id) return null;
+  return {
+    nodeId: node.id,
+    number: node.number,
+    url: `https://github.com/${match[1]}/${match[2]}/pull/${node.number}`,
+    owner: match[1],
+    repo: match[2],
+    repositoryExternalId: node.repository?.id || null,
+    mergedAt: node.mergedAt || "",
+  };
+}
+
+// Closing-PR selection:
+//   * the latest close event's closer is a Commit → record nothing, even if
+//     closedByPullRequestsReferences still lists a PR (GitHub can keep that list after a
+//     commit close);
+//   * no closer → record nothing;
+//   * closer is a merged pull request → that PR wins;
+//   * closer is a pull request that is not merged → among merged closing references, pick
+//     the latest mergedAt, then the lowest PR number.
+function selectMergedClosingPull(issue) {
+  if (!issue) return null;
+  const closer = issue.timelineItems?.nodes?.at(-1)?.closer ?? null;
+  if (!closer) return null;
+  if (closer.__typename === "Commit") return null;
+  if (closer.__typename === "PullRequest" && closer.merged === true) return pullFromCloserNode(closer);
+  const merged = (issue.closedByPullRequestsReferences?.nodes || [])
+    .map(pullFromCloserNode)
+    .filter(Boolean)
+    .sort((left, right) => right.mergedAt.localeCompare(left.mergedAt) || left.number - right.number);
+  return merged[0] || null;
 }
 
 function assertGhIssueCreateAllowed(options) {
@@ -1116,6 +1226,10 @@ const externalApi = {
   },
   registerLink: (taskId, request) =>
     api("PUT", `/api/tasks/${taskId}/external-work-item-links/github`, request),
+  registerMergedPull: (taskId, request) =>
+    api("PUT", `/api/tasks/${taskId}/external-work-item-links/github-pull`, request),
+  clearMergedPull: (taskId, actor) =>
+    api("DELETE", `/api/tasks/${taskId}/external-work-item-links/github-pull?actor=${encodeURIComponent(actor || "portfolio-sync")}`),
   projectIssue: (featureId, request) =>
     api("POST", `/api/features/${featureId}/external-work-item-projections/github`, request),
   quarantine: (taskId, request) =>
@@ -1154,7 +1268,22 @@ function githubLinksOf(task, projectLinks = []) {
   return [...projectLinks.filter((link) => link.taskId === task?.id), ...embedded]
     .filter((link, index, all) => all.findIndex((other) =>
       other.id != null && link.id != null ? other.id === link.id : other === link) === index)
-    .filter((link) => link.provider === 0 || String(link.provider).toLowerCase() === "github");
+    .filter((link) => link.provider === 0 || String(link.provider).toLowerCase() === "github")
+    .filter((link) => link.kind == null || link.kind === 0 || String(link.kind).toLowerCase() === "issue");
+}
+
+function isPullLink(link) {
+  return link && (link.kind === 1 || String(link.kind || "").toLowerCase() === "pullrequest");
+}
+
+function activePullLink(task, projectLinks = []) {
+  const embedded = Array.isArray(task?.externalLinks) ? task.externalLinks : [];
+  const matches = [...projectLinks.filter((link) => link.taskId === task?.id), ...embedded]
+    .filter((link, index, all) => all.findIndex((other) =>
+      other.id != null && link.id != null ? other.id === link.id : other === link) === index)
+    .filter((link) => (link.provider === 0 || String(link.provider).toLowerCase() === "github")
+      && isPullLink(link) && isActiveLink(link));
+  return matches[0] || null;
 }
 
 function activeGithubLink(task, repositoryExternalId, projectLinks = []) {
@@ -2247,6 +2376,72 @@ async function refreshEditedIssueText(repo, issue, task, linkedPrs, args) {
   return writeDescriptionIfCurrent(repo, issue, task, refresh.description, args, "refresh edited issue text", "earlier issue text");
 }
 
+async function reconcileMergedPull(repo, repoIdentity, issue, task, projectLinks, args) {
+  if (!task) return null;
+  // Status-only closed fetches may omit `state`. Those issues came from the closed list.
+  const issueClosed = String(issue.state || "CLOSED").toUpperCase() === "CLOSED";
+  const existingPull = activePullLink(task, projectLinks);
+  const clearExistingPull = async (reason) => {
+    if (!existingPull) return;
+    plan(args.dryRun, "clear merged pull link", `task ${task.id} issue #${issue.number} ${reason}`);
+    if (args.dryRun) return;
+    await externalApi.clearMergedPull(task.id, args.actor);
+    for (let i = projectLinks.length - 1; i >= 0; i--) {
+      if (projectLinks[i].taskId === task.id && isPullLink(projectLinks[i])) projectLinks.splice(i, 1);
+    }
+    if (Array.isArray(task.externalLinks)) {
+      task.externalLinks = task.externalLinks.filter((link) => !isPullLink(link));
+    }
+  };
+  if (!issueClosed) {
+    await clearExistingPull("reopened");
+    return null;
+  }
+
+  const readCloser = args.readCloser || ((ownerRepo, number) => fetchIssueCloser(ownerRepo, number));
+  let issueNode;
+  try {
+    issueNode = await readCloser(repo, issue.number);
+  } catch (error) {
+    const note = `${repo}#${issue.number}: could not read the closing pull request (${error.message})`;
+    console.error(`  ! ${note}`);
+    stats.incomplete.push(note);
+    return null;
+  }
+  const pull = selectMergedClosingPull(issueNode);
+  // A successful closer read that selects no merged PR is authoritative. Drop a
+  // previously stored merged link so a later commit close, or a close with no
+  // closer, cannot keep showing the old pull. A failed read returns above and
+  // leaves the stored link in place.
+  if (!pull) {
+    await clearExistingPull("latest close has no merged pull request");
+    return null;
+  }
+  const already = existingPull
+    && existingPull.externalNumber === pull.number
+    && String(existingPull.pullState || "").toLowerCase() === "merged"
+    && existingPull.url === pull.url;
+  if (already) return pull;
+  plan(args.dryRun, "record merged pull link",
+    `task ${task.id} issue #${issue.number} → ${pull.url} state merged`);
+  if (!args.dryRun) {
+    const written = await externalApi.registerMergedPull(task.id, {
+      repositoryExternalId: pull.repositoryExternalId || repoIdentity.externalId,
+      repositoryOwner: pull.owner,
+      repositoryName: pull.repo,
+      externalNodeId: pull.nodeId,
+      externalNumber: pull.number,
+      url: pull.url,
+      pullState: "merged",
+      actor: args.actor,
+    });
+    const index = projectLinks.findIndex((link) => link.id === written.id);
+    if (index >= 0) projectLinks[index] = written;
+    else projectLinks.push(written);
+  }
+  return pull;
+}
+
 async function syncTasks(repo, repoIdentity, projectId, issues, closedByNumber, prsByIssue, featureIds, args, existing, projectLinks, operationTasks, blockedIssues = new Set()) {
   const { actor, dryRun } = args;
   const index = buildTaskIdentityIndex(existing, repoIdentity, projectLinks, operationTasks);
@@ -2336,6 +2531,7 @@ async function syncTasks(repo, repoIdentity, projectId, issues, closedByNumber, 
     }
     if (statusOnly) {
       if (!task) continue;
+      await reconcileMergedPull(repo, repoIdentity, { ...issue, state: issue.state || "CLOSED" }, task, projectLinks, args);
       if (task.status === "Done") { stats.tasksUnchanged++; continue; }
       plan(dryRun, "close task", `${task.name} -> Done (issue #${issue.number} closed)`);
       if (!dryRun) await updateMirroredTask(repo, issue.number, task.id, "PATCH", `/api/tasks/${task.id}/status`, { status: "Done", actor });
@@ -2376,6 +2572,7 @@ async function syncTasks(repo, repoIdentity, projectId, issues, closedByNumber, 
         stats.linksRegistered++;
       }
       if (args.comments) await syncComments(issue, linkedPrs, projection.task.id, args);
+      await reconcileMergedPull(repo, repoIdentity, issue, projection.task, projectLinks, args);
       continue;
     }
 
@@ -2430,7 +2627,11 @@ async function syncTasks(repo, repoIdentity, projectId, issues, closedByNumber, 
     // separate PR-record refresh runs only when no such write was attempted.
     const textRefresh = refreshedDescription === null
       ? await refreshEditedIssueText(repo, issue, task, linkedPrs, args) : null;
+    const mergedPull = await reconcileMergedPull(repo, repoIdentity, issue, task, projectLinks, args);
+    // A merged closing PR is durable link state. Do not replace a stored open-PR URL with
+    // "Open PR: none" just because the open-PR list no longer contains the merged pull.
     const metadataRefreshed = textRefresh === null && args.completePrList && !needsContentRestoration(task.description)
+      && !mergedPull
       && await refreshPrMetadata(repo, issue, task, linkedPrs, args);
     const descriptionWritten = textRefresh === true || metadataRefreshed;
 
@@ -2529,7 +2730,8 @@ async function syncRepo(repo, args, { header = true, repoIdentity: suppliedRepoI
   projectLinks.push(...reconciliation.finalizedLinks);
   await syncTasks(
     repo, repoIdentity, projectId, issues, closedByNumber, prsByIssue, featureIds,
-    { ...args, commentsByIssue, completePrList: prs.length < GH_PAGE_LIMIT },
+    { ...args, commentsByIssue, completePrList: prs.length < GH_PAGE_LIMIT,
+      readCloser: (ownerRepo, number) => fetchIssueCloser(ownerRepo, number) },
     existingTasks, projectLinks, reconciliation.operationTasks, reconciliation.blockedIssues,
   );
 }
@@ -3293,6 +3495,10 @@ async function statusAll(repos, args) {
 
 function commandValidationError(args) {
   if (args.allowWrite && args.command !== "push-issue") return "--allow-write is valid only with push-issue.";
+  if (args.apply && args.command !== "backfill-merged-prs") return "--apply is valid only with backfill-merged-prs.";
+  if (args.command === "backfill-merged-prs" && args.apply && args.dryRun) {
+    return "--apply writes merged pull links and cannot be combined with --dry-run.";
+  }
   if (args.authorizeAmbiguousRetry !== null) {
     if (!args.resume || args.authorizeAmbiguousRetry.toLowerCase() !== args.resume.toLowerCase()) {
       return "--authorize-ambiguous-retry must exactly repeat the UUID supplied to --resume.";
@@ -3335,11 +3541,16 @@ the visualisation. Every command is idempotent and honours --dry-run.
                               ambiguous/title-only candidates are quarantined. Run it AFTER a
                               first sync: live, it quarantines title-only "#<n> " tasks that
                               sync would have promoted.
+  backfill-merged-prs         DRY-RUN BY DEFAULT. Find Done cards whose mirrored issue was
+                              closed by a merged PR and print the pull link that would be
+                              written. Pass --apply to write. Idempotent. Local board only.
   status                      health check both sides.
                               exit 0 = clean and complete · 1 = drift · 2 = incomplete/error
 
 common
   --dry-run              print exactly what WOULD be written, write nothing
+  --apply                backfill-merged-prs only: write the merged pull links. Without it
+                         that command is a dry run.
   --repos a/b,c/d        override the repo list (bare "owner/repo" args work too)
   --actor <name>         actor recorded on the audit trail (default: portfolio-sync)
 
@@ -3391,6 +3602,96 @@ function reportIncomplete() {
   process.exitCode = 1;
 }
 
+function assertLocalBoardUrl(url) {
+  let parsed;
+  try { parsed = new URL(url); }
+  catch { throw new Error(`backfill-merged-prs needs a local board URL, not ${url}`); }
+  const host = parsed.hostname.replace(/^\[|\]$/g, "");
+  if (host !== "127.0.0.1" && host !== "localhost" && host !== "::1") {
+    throw new Error(`backfill-merged-prs only runs against a local board, not ${parsed.origin}`);
+  }
+}
+
+async function backfillMergedPrs(repo, args) {
+  const apply = args.apply === true;
+  console.log(`\n${repo}  (backfill-merged-prs${apply ? "" : " — DRY RUN"})`);
+  const [projects, repoIdentity] = await Promise.all([
+    api("GET", "/api/projects"),
+    fetchRepositoryIdentity(repo),
+  ]);
+  const projectLink = resolveProjectLink(repo, projects, repoIdentity);
+  if (projectLink.conflict) throw new Error(projectLink.conflict);
+  if (!projectLink.project) throw new Error(`${repo} has no linked board project; run onboard first`);
+
+  const [tasks, projectLinks] = await Promise.all([
+    api("GET", `/api/projects/${projectLink.project.id}/tasks`),
+    externalApi.listProjectLinks(projectLink.project.id),
+  ]);
+  const totals = args.backfillTotals;
+  totals.projects++;
+  console.log(`project ${projectLink.project.id} ${projectLink.project.name}`);
+
+  for (const task of tasks) {
+    if (task.status !== "Done") continue;
+    const issueLink = activeGithubLink(task, repoIdentity.externalId, projectLinks);
+    if (!issueLink?.externalNumber) continue;
+    totals.cards++;
+    const issueNode = await fetchIssueCloser(repo, issueLink.externalNumber);
+    if (String(issueNode?.state || "").toUpperCase() === "OPEN") {
+      totals.skipped++;
+      console.log(`  card ${task.id}  issue #${issueLink.externalNumber}  skipped: issue is open`);
+      continue;
+    }
+    const pull = selectMergedClosingPull(issueNode);
+    const existing = activePullLink(task, projectLinks);
+    if (!pull) {
+      if (existing) {
+        const action = apply
+          ? "clear stale ExternalWorkItemLink kind=PullRequest"
+          : "would clear stale ExternalWorkItemLink kind=PullRequest";
+        console.log(`  card ${task.id}  issue #${issueLink.externalNumber}  PR none  ${action}`);
+        totals.wouldClear++;
+        if (!apply) continue;
+        await externalApi.clearMergedPull(task.id, args.actor);
+        for (let i = projectLinks.length - 1; i >= 0; i--) {
+          if (projectLinks[i].taskId === task.id && isPullLink(projectLinks[i])) projectLinks.splice(i, 1);
+        }
+        totals.cleared++;
+        continue;
+      }
+      totals.skipped++;
+      console.log(`  card ${task.id}  issue #${issueLink.externalNumber}  PR none  record nothing`);
+      continue;
+    }
+    const already = existing
+      && existing.externalNumber === pull.number
+      && String(existing.pullState || "").toLowerCase() === "merged"
+      && existing.url === pull.url;
+    const action = already
+      ? "already linked; write nothing"
+      : `would write ExternalWorkItemLink kind=PullRequest url=${pull.url} pullState=merged`;
+    console.log(`  card ${task.id}  issue #${issueLink.externalNumber}  PR #${pull.number}  ${apply && !already ? action.replace("would write", "write") : action}`);
+    if (already) {
+      totals.alreadyLinked++;
+      continue;
+    }
+    totals.wouldWrite++;
+    if (!apply) continue;
+    const written = await externalApi.registerMergedPull(task.id, {
+      repositoryExternalId: pull.repositoryExternalId || repoIdentity.externalId,
+      repositoryOwner: pull.owner,
+      repositoryName: pull.repo,
+      externalNodeId: pull.nodeId,
+      externalNumber: pull.number,
+      url: pull.url,
+      pullState: "merged",
+      actor: args.actor,
+    });
+    projectLinks.push(written);
+    totals.wrote++;
+  }
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.help) { console.log(HELP); return; }
@@ -3428,6 +3729,15 @@ ${HELP}`);
   }
 
   const repos = resolveRepos(args);
+  if (args.command === "backfill-merged-prs") {
+    try { assertLocalBoardUrl(apiBaseUrl); }
+    catch (err) {
+      console.error(err.message);
+      process.exitCode = 2;
+      return;
+    }
+    if (!args.apply) args.dryRun = true;
+  }
   console.log(`portfolio-sync ${args.command} → ${apiBaseUrl}${args.dryRun ? "  (DRY RUN — no writes)" : ""}`);
   console.log(`${repos.length} repos: ${repos.join(", ")}`);
 
@@ -3445,8 +3755,11 @@ ${HELP}`);
     return;
   }
 
-  const runners = { sync: syncRepo, "restore-content": restoreContent, onboard: onboardRepo, "push-issue": pushIssues, "backfill-links": backfillLinks };
+  const runners = { sync: syncRepo, "restore-content": restoreContent, onboard: onboardRepo, "push-issue": pushIssues, "backfill-links": backfillLinks, "backfill-merged-prs": backfillMergedPrs };
   const run = runners[args.command];
+  if (args.command === "backfill-merged-prs") {
+    args.backfillTotals = { projects: 0, cards: 0, wouldWrite: 0, wrote: 0, wouldClear: 0, cleared: 0, alreadyLinked: 0, skipped: 0 };
+  }
   for (const repo of repos) {
     try {
       await run(repo, args);
@@ -3468,6 +3781,11 @@ ${HELP}`);
   if (args.command === "backfill-links") {
     console.log(`links registered: ${stats.linksRegistered}`);
     console.log(`links quarantined:${String(stats.linksQuarantined).padStart(3)}`);
+    return;
+  }
+  if (args.command === "backfill-merged-prs") {
+    const totals = args.backfillTotals;
+    console.log(`totals: projects=${totals.projects} cards=${totals.cards} wouldWrite=${totals.wouldWrite} wrote=${totals.wrote} wouldClear=${totals.wouldClear} cleared=${totals.cleared} alreadyLinked=${totals.alreadyLinked} skipped=${totals.skipped}`);
     return;
   }
 
@@ -3527,6 +3845,7 @@ export {
   buildTaskIdentityIndex,
   classifyBackfillCandidate,
   completedOperationMatchesIssue,
+  closerTestHook,
   commandValidationError,
   commentTextFor,
   completeCommentIds,
@@ -3542,7 +3861,9 @@ export {
   exhaustiveMarkerDisposition,
   fetchOpenIssues,
   fetchClosedIssues,
+  fetchIssueCloser,
   fetchOpenPrs,
+  selectMergedClosingPull,
   ghIssueCreate,
   globalNodeLinkDisposition,
   githubLinksOf,

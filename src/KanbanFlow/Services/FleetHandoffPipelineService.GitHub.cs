@@ -22,7 +22,16 @@ public sealed partial class FleetHandoffPipelineService
                 if (!FleetPullLink.Same(await FleetPullLink.GetLinkedPrUrlAsync(db, taskId, ct), link.CanonicalUrl))
                     return; // The runner replaced the packet while GitHub was being read.
                 row = await RequirePipelineAsync(db, taskId, ct);
-                if (row.Stage == FleetPipelineStages.Done) return;
+                // Done cards still need the stored PR state to catch up. A card that reached
+                // Done while GitHub still said "open" would otherwise stay open forever, and
+                // the merged chip would never appear. Recording the observation does not
+                // reopen the pipeline or advance it.
+                if (row.Stage == FleetPipelineStages.Done)
+                {
+                    await RecordGitHubObservationsAsync(db, row, link, facts, ct);
+                    await transaction.CommitAsync(ct);
+                    return;
+                }
                 await RecordGitHubObservationsAsync(db, row, link, facts, ct);
                 await transaction.CommitAsync(ct);
             }

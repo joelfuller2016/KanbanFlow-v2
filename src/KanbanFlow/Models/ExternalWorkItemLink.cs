@@ -17,6 +17,9 @@ public sealed class ExternalWorkItemLink
     public int? ExternalNumber { get; set; }
     public string? Url { get; set; }
     public string? QuarantineReason { get; set; }
+    public ExternalLinkKind Kind { get; set; } = ExternalLinkKind.Issue;
+    /// <summary>Pull-request lifecycle for a <see cref="ExternalLinkKind.PullRequest"/> row. Issue rows leave this null.</summary>
+    public string? PullState { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 
@@ -35,4 +38,13 @@ public enum ExternalLinkState
 {
     Active = 0,
     Quarantined = 1
+}
+
+// ON-DISK CONTRACT: persisted as a raw ordinal int. Append only; never reorder/remove.
+// Issue rows are the durable GitHub identity. A pull-request row records the merged PR that
+// closed that issue, without replacing the issue link.
+public enum ExternalLinkKind
+{
+    Issue = 0,
+    PullRequest = 1
 }

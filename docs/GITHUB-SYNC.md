@@ -17,6 +17,7 @@ node scripts/portfolio-sync.mjs --help
 | `restore-content <owner/repo>` | GitHub → existing descriptions | **No** | Recover incomplete legacy imports for one explicit repo, preserving differing board text and unrelated task fields. Older imports are upgraded only when their text is exactly the beginning of the current issue. |
 | `push-issue <owner/repo>` | board → GitHub | Preview: **No**. Explicit live mode: **one issue** | Preview by default. `--allow-write --task <id>` enables one additive create through the durable journal; `--resume <uuid>` reconciles an interrupted operation. |
 | `backfill-links <owner/repo>` | GitHub → board identity | **No** | **Repair/audit, not a required migration step** — an ordinary `sync` promotes a legacy prefix by itself. Verifies authoritative URLs already stored in sync blocks, persists durable links, and quarantines ambiguous legacy candidates. |
+| `backfill-merged-prs` | GitHub → board merged-PR link | **No** | **Dry-run by default.** Finds Done cards whose mirrored issue was closed by a merged PR and prints the pull-request link it would write. Writes only with `--apply`. Idempotent. Refuses a non-local `KANBANFLOW_API_URL`. |
 | `status` | both | **No** | Health check. Exit `0` clean · `1` drift · `2` incomplete/error. |
 
 > **The GitHub write surface is one additive primitive.** Generic `gh()` remains checked against
@@ -57,6 +58,25 @@ deduplicated comments as the task import. A comment linked to two tasks counts t
 each task receives its own copy. Empty review records with no verdict do not count. GitHub adds one
 for each batch of inline comments; when a run leaves any out, it says how many on the line after the
 count, so the gap between the count and what was mirrored is never unexplained.
+
+When a mirrored issue is closed, sync reads GitHub's close event and
+`closedByPullRequestsReferences`. A merged closing pull request is stored as a second GitHub
+`ExternalWorkItemLink` with the `/pull/` URL and `PullState` `merged`. The issue link stays the
+card's identity. A close by commit, or a close with no closer, records nothing. If the closer is
+a pull request that did not merge, sync picks a merged closing reference: latest `mergedAt`,
+then the lowest pull-request number. A merged closer wins over the other references. Reopening
+the issue deletes the merged-pull link. A later successful closer read that selects no merged
+pull request also deletes a previously stored link, so a commit close or a close with no closer
+cannot keep showing the old pull. A failed closer read leaves the stored link in place. The
+open-PR description line is not treated as that record, and sync does not replace a stored pull
+URL with `**Open PR:** none` once the merged link is known.
+
+`backfill-merged-prs` repairs Done cards that were mirrored before this link existed. It is a
+dry run unless `--apply` is passed. Each project line prints the card id, issue, pull request,
+and the row it would write, then a totals line. If a Done card still has a merged-pull link and
+the latest close selects no merged pull request, the dry run prints that it would clear the
+stale link, and `--apply` deletes it. A second `--apply` run writes nothing. Run it only against
+a local board (`KANBANFLOW_API_URL` on loopback). It refuses any other host.
 
 New tasks and repairs of incomplete legacy descriptions list all linked open PRs in ascending
 PR-number order and identify draft PRs. The task editor opens each listed PR and still accepts
@@ -303,6 +323,8 @@ indistinguishable from a human's in the history.
 | `POST /api/external-write-operations/{uuid}/finalize` | after an exact issue result or marker recovery | sends current repository node/owner/name with the issue result; the service pins the immutable node, validates the URL against the current path, then atomically completes the operation and inserts the Active link |
 | `POST /api/external-write-operations/{uuid}/authorize-ambiguous-retry` | operator accepts residual risk after an exhaustive raw zero-marker scan | records actor/reason and `ManualRetryAuthorized`; exits without a GitHub write and requires a separate resume |
 | `PUT /api/tasks/{id}/external-work-item-links/github` | verified sync/backfill identity | idempotent registration; database uniqueness is authoritative |
+| `PUT /api/tasks/{id}/external-work-item-links/github-pull` | a mirrored issue closed by a merged PR | records the `/pull/` URL and `merged` state without replacing the issue link |
+| `DELETE /api/tasks/{id}/external-work-item-links/github-pull` | the mirrored issue was reopened | removes a stale merged-pull link |
 | `GET /api/external-work-item-links/github/by-node?externalNodeId=…` | before fallback matching/task creation | global immutable-node owner lookup; 404 means unlinked |
 | `POST /api/tasks/{id}/external-work-item-quarantines/github` | ambiguous legacy candidate | persists the reason instead of guessing |
 

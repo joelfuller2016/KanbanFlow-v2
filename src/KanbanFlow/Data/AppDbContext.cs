@@ -194,13 +194,16 @@ public class AppDbContext : DbContext
 
         modelBuilder.Entity<ExternalWorkItemLink>(e =>
         {
+            e.Property(l => l.PullState).HasMaxLength(16);
             e.HasIndex(l => new { l.Provider, l.ExternalNodeId })
                 .IsUnique()
-                .HasFilter("\"ExternalNodeId\" IS NOT NULL");
-            e.HasIndex(l => new { l.TaskId, l.Provider }).IsUnique();
+                .HasFilter("\"ExternalNodeId\" IS NOT NULL AND \"Kind\" = 0");
+            e.HasIndex(l => new { l.TaskId, l.Provider, l.Kind })
+                .IsUnique()
+                .HasDatabaseName("IX_ExternalWorkItemLinks_TaskId_Provider_Kind");
             e.HasIndex(l => new { l.Provider, l.RepositoryExternalId, l.ExternalNumber })
                 .IsUnique()
-                .HasFilter("\"State\" = 0 AND \"ExternalNumber\" IS NOT NULL");
+                .HasFilter("\"State\" = 0 AND \"ExternalNumber\" IS NOT NULL AND \"Kind\" = 0");
         });
 
         modelBuilder.Entity<ExternalWriteOperation>(e =>

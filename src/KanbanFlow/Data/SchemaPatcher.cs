@@ -120,6 +120,8 @@ public static class SchemaPatcher
                 ExternalNumber INTEGER NULL,
                 Url TEXT NULL,
                 QuarantineReason TEXT NULL,
+                Kind INTEGER NOT NULL DEFAULT 0,
+                PullState TEXT NULL,
                 CreatedAt TEXT NOT NULL,
                 UpdatedAt TEXT NOT NULL,
                 CONSTRAINT FK_ExternalWorkItemLinks_Tasks_TaskId FOREIGN KEY (TaskId)
@@ -159,12 +161,22 @@ public static class SchemaPatcher
             )
             """);
 
+        AddColumnIfMissing(connection, transaction, "ExternalWorkItemLinks", "Kind", "INTEGER NOT NULL DEFAULT 0");
+        AddColumnIfMissing(connection, transaction, "ExternalWorkItemLinks", "PullState", "TEXT NULL");
+        // Issue identity stays one row per task. A merged closing PR is a second GitHub row,
+        // so the old (TaskId, Provider) unique index has to go. One PR may close several issues,
+        // so pull-request node and number uniqueness is per task, not global.
+        Execute(connection, transaction, "DROP INDEX IF EXISTS IX_ExternalWorkItemLinks_TaskId_Provider");
+        Execute(connection, transaction, "DROP INDEX IF EXISTS IX_ExternalWorkItemLinks_Provider_ExternalNodeId");
+        Execute(connection, transaction, "DROP INDEX IF EXISTS IX_ExternalWorkItemLinks_Provider_RepositoryExternalId_ExternalNumber");
         Execute(connection, transaction,
-            "CREATE UNIQUE INDEX IF NOT EXISTS IX_ExternalWorkItemLinks_Provider_ExternalNodeId ON ExternalWorkItemLinks (Provider, ExternalNodeId) WHERE \"ExternalNodeId\" IS NOT NULL");
+            "CREATE UNIQUE INDEX IF NOT EXISTS IX_ExternalWorkItemLinks_Provider_ExternalNodeId ON ExternalWorkItemLinks (Provider, ExternalNodeId) WHERE \"ExternalNodeId\" IS NOT NULL AND \"Kind\" = 0");
+        Execute(connection, transaction, "DROP INDEX IF EXISTS IX_ExternalWorkItemLinks_TaskId_Provider_Issue");
+        Execute(connection, transaction, "DROP INDEX IF EXISTS IX_ExternalWorkItemLinks_TaskId_Provider_Pull");
         Execute(connection, transaction,
-            "CREATE UNIQUE INDEX IF NOT EXISTS IX_ExternalWorkItemLinks_TaskId_Provider ON ExternalWorkItemLinks (TaskId, Provider)");
+            "CREATE UNIQUE INDEX IF NOT EXISTS IX_ExternalWorkItemLinks_TaskId_Provider_Kind ON ExternalWorkItemLinks (TaskId, Provider, Kind)");
         Execute(connection, transaction,
-            "CREATE UNIQUE INDEX IF NOT EXISTS IX_ExternalWorkItemLinks_Provider_RepositoryExternalId_ExternalNumber ON ExternalWorkItemLinks (Provider, RepositoryExternalId, ExternalNumber) WHERE \"State\" = 0 AND \"ExternalNumber\" IS NOT NULL");
+            "CREATE UNIQUE INDEX IF NOT EXISTS IX_ExternalWorkItemLinks_Provider_RepositoryExternalId_ExternalNumber ON ExternalWorkItemLinks (Provider, RepositoryExternalId, ExternalNumber) WHERE \"State\" = 0 AND \"ExternalNumber\" IS NOT NULL AND \"Kind\" = 0");
         Execute(connection, transaction,
             "CREATE UNIQUE INDEX IF NOT EXISTS IX_ExternalWriteOperations_OperationId ON ExternalWriteOperations (OperationId)");
         Execute(connection, transaction,

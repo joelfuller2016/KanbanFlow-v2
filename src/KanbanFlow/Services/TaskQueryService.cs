@@ -473,6 +473,7 @@ public sealed class TaskQueryService(
             .ToList();
 
         var externalLinks = task.ExternalLinks
+            .Where(l => l.Kind == ExternalLinkKind.Issue)
             .OrderBy(l => l.Id)
             .Select(l => new TaskQueryExternalLink(
                 Provider: l.Provider.ToString(),

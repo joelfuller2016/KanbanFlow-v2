@@ -18,6 +18,7 @@
 @inject FleetHandoffPipelineService FleetPipeline
 @inject FleetCardEventStore FleetEvents
 @inject FleetAssignmentStore FleetAssignments
+@inject ILogger<ProjectView> Logger
 @implements IAsyncDisposable
 
 <PageTitle>@(project?.Name ?? "Project") - KanbanFlow</PageTitle>
@@ -3373,8 +3374,13 @@ else
             return FleetMapModel.ProjectUsesFleet(
                 await FleetAssignments.ListAsync(projectId, ct: _cts.Token), projectId);
         }
-        catch
+        catch (OperationCanceledException)
         {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Could not load Fleet assignments for project {ProjectId}; hiding the finish-rule label", projectId);
             return false;
         }
     }

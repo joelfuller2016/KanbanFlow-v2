@@ -90,7 +90,7 @@ public sealed record FleetMapModel(IReadOnlyList<FleetMapRoom> Rooms,
     }
 
     public static bool IsAssigned(FleetLiveMachine machine, int projectId) =>
-        machine.Assignments.Any(a => a.ProjectId == projectId && a.Enabled && a.MaxLanes > 0);
+        machine.Assignments.Any(a => AssignmentTakesWork(a.ProjectId, a.Enabled, a.MaxLanes, projectId));
 
     /// <summary>
     /// The Fleet UI treats a project as on the fleet when at least one PC assignment
@@ -99,7 +99,12 @@ public sealed record FleetMapModel(IReadOnlyList<FleetMapRoom> Rooms,
     /// A linked repository alone is GitHub sync, not fleet membership.
     /// </summary>
     public static bool ProjectUsesFleet(IEnumerable<FleetAssignment> assignments, int projectId) =>
-        assignments.Any(a => a.ProjectId == projectId && a.Enabled && a.MaxLanes > 0);
+        assignments.Any(a => AssignmentTakesWork(a.ProjectId, a.Enabled, a.MaxLanes, projectId));
+
+    // FleetLiveAssignment and FleetAssignment share these fields; the two public
+    // predicates take different collections, so the check itself lives here.
+    internal static bool AssignmentTakesWork(int assignmentProjectId, bool enabled, int maxLanes, int projectId) =>
+        assignmentProjectId == projectId && enabled && maxLanes > 0;
 
     public static FleetMapModel Build(FleetLiveSnapshot live, TeamSnapshot feed, FleetWorkQueueView queue,
         IReadOnlyList<TaskItem> tasks, IReadOnlyList<FleetMapCard> otherCards, DateTimeOffset now, IReadOnlyDictionary<int, FleetLaneStatus>? statuses = null,

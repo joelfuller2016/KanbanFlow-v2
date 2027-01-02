@@ -91,7 +91,7 @@ public sealed class FleetWorkQueueService(
             .FirstAsync(t => t.Id == item.TaskId, ct);
         var project = await db.Projects.AsNoTracking().FirstAsync(p => p.Id == item.ProjectId, ct);
         var link = task.ExternalLinks
-            .Where(l => l.Provider == ExternalProvider.GitHub && l.State == ExternalLinkState.Active)
+            .Where(l => l.Provider == ExternalProvider.GitHub && l.Kind == ExternalLinkKind.Issue && l.State == ExternalLinkState.Active)
             .OrderBy(l => l.Id)
             .FirstOrDefault();
         var repository = FleetRepoResolver.ResolveRepository(

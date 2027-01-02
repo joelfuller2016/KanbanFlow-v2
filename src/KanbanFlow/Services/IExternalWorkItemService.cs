@@ -50,6 +50,15 @@ public interface IExternalWorkItemService
         string? actor,
         CancellationToken ct = default);
 
+    /// <summary>Record the merged pull request that closed a mirrored issue. Idempotent.</summary>
+    Task<ExternalWorkItemLink> RegisterMergedPullAsync(
+        RegisterMergedPullRequest request,
+        string? actor,
+        CancellationToken ct = default);
+
+    /// <summary>Drop a stale merged-pull link after the issue is reopened. Idempotent.</summary>
+    Task ClearMergedPullAsync(int taskId, string? actor, CancellationToken ct = default);
+
     Task<ExternalWorkItemLink> QuarantineAsync(
         QuarantineExternalWorkItemRequest request,
         string? actor,
@@ -69,6 +78,16 @@ public interface IExternalWorkItemService
         string repositoryExternalId,
         CancellationToken ct = default);
 }
+
+public sealed record RegisterMergedPullRequest(
+    int TaskId,
+    string RepositoryExternalId,
+    string RepositoryOwner,
+    string RepositoryName,
+    string ExternalNodeId,
+    int ExternalNumber,
+    string Url,
+    string PullState);
 
 /// <summary>The exact immutable outbound request frozen before any remote contact.</summary>
 public sealed record PrepareExternalWriteRequest(

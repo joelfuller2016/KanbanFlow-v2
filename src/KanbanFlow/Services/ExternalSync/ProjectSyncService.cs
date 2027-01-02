@@ -98,7 +98,7 @@ public sealed partial class ProjectSyncService : IProjectSyncService
         foreach (var task in allTasks)
         {
             var activeLink = task.ExternalLinks
-                .Where(l => l.Provider == externalProvider && l.State == ExternalLinkState.Active && l.ExternalNumber is > 0)
+                .Where(l => l.Provider == externalProvider && l.Kind == ExternalLinkKind.Issue && l.State == ExternalLinkState.Active && l.ExternalNumber is > 0)
                 .OrderBy(l => l.Id)
                 .FirstOrDefault();
 
