@@ -6,6 +6,8 @@
 
 **Starting point:** Home page of the site, https://kanbanflow.heystack.studio. Navigate only by visible UI.
 
+**How to do the steps:** help article [`find-card`](../../help/find-card.md). Tester setup is in its "For testers" section.
+
 ## Steps
 1. From the home page, look for a way to find a known numbered item.
    - **Expected:** A visible search box, labelled as searching cards/tasks, is on the home page or in the global header.
@@ -30,3 +32,6 @@
 
 ## Latest run
 2027-01-02, build 3ea3529: Partial — ~32 s, 5 clicks plus setup. See `../runs/2027-01-02-3ea3529.md`.
+
+## Reset
+Nothing to reset.

@@ -6,6 +6,8 @@
 
 **Starting point:** Home page of the site, https://kanbanflow.heystack.studio. Navigate only by visible UI.
 
+**How to do the steps:** help article [`needs-you`](../../help/needs-you.md). Tester setup is in its "For testers" section.
+
 ## Steps
 1. From the home page, find the list of things needing your attention.
    - **Expected:** A prominent, clearly named entry shows a count matching the list.
@@ -30,3 +32,6 @@
 
 ## Latest run
 2027-01-02, build 3ea3529: Partial — ~40 s, 7 clicks plus setup. See `../runs/2027-01-02-3ea3529.md`.
+
+## Reset
+Nothing to reset.

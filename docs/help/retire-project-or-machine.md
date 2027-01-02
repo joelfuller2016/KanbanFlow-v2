@@ -1,19 +1,25 @@
-# Guide UT-018 — Retire a project or a computer
+---
+id: retire-project-or-machine
+title: Retire a project or a computer
+pages: [/fleet, /]
+audience: owner
+last_verified_build: unverified
+related_test_cases: [UT-018]
+---
 
-Test case: [`../test-cases/UT-018-retire.md`](../test-cases/UT-018-retire.md) · Guide index: [README.md](README.md) · Process map: [`../../guides/fleet-multi-repo-process.md`](../../guides/fleet-multi-repo-process.md)
+# Retire a project or a computer
 
-## 1. What this does and when to use it
+Help article `retire-project-or-machine` · Help index: [README.md](README.md) · Test case: [UT-018](../user-tests/test-cases/UT-018-retire.md)
+
+## What this does and when to use it
 Take an unused computer or project out of the fleet without losing history.
 
-## 2. Who it's for and what you need first
+## Who it's for and what you need first
 - **Who:** The owner.
 - **You need:** Sandbox project or spare machine entry.
 - **Changes state?** Yes. Sandbox only.
 
-## 3. Setup from zero
-1. Use the sandbox project and throwaway repo described in the [guide index](README.md#sandbox-proposal). Do not use live projects for steps that change state.
-
-## 4. Steps
+## Steps
 1. Open **Fleet** and click **Manage machines**.
    - **What you should see:** Each machine shows **Retire**.
    - _Screenshot: to verify in next live run._
@@ -27,17 +33,21 @@ Take an unused computer or project out of the fleet without losing history.
    - **What you should see:** It returns to the map.
    - _Screenshot: to verify in next live run._
 
-## 5. How to check it worked
+## How to check it worked
 The retired machine is hidden and can be restored; the project is hidden without deletion.
 
-## 6. If it goes wrong
+## If it goes wrong
 - **Only Delete is offered for a project.** There is no archive.
 
-## 7. Reset / clean up
-Restore any retired machine.
-
-## 8. Known gaps
+## Known gaps
 - No project archive; only Delete (severity 3).
 - Retiring a machine appears to hide it only; it may keep its assignments and keep claiming (to verify).
+
+## For testers
+Tester-only setup for repeating UT-018. Not shown to end users by default. Reset steps are in the test case.
+
+**Setup from zero**
+
+1. Use the sandbox project and throwaway repo described in the [sandbox proposal](README.md#sandbox-proposal). Do not use live projects for steps that change state.
 
 **Last verified:** not verified as a guide. Screenshots come from the Jan 2, 2027 run on build 3d37418 (Hub deploy 183). Later fixes shipped in build 4bf6cd5 (deploy 185), so some labels may have changed. Process facts come from code at 4bf6cd5.

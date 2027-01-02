@@ -12,9 +12,9 @@ docs/user-tests/
   test-cases/UT-<nnn>-<slug>.md      one user test case per file, stable ID (UT-001, UT-002, ...)
   runs/YYYY-MM-DD-<build>.md         one log per run
   runs/assets/<run>/                 screenshots for that run
-  guide/UT-<nnn>-<slug>.md           step-by-step user guide for that test case
-  guide/README.md                    guide index: scenario matrix, reading order, sandbox
 ```
+
+Step-by-step help for each test case lives in the central help folder [`../help/`](../help/README.md), one article per test case. There is no separate guide folder.
 
 ## How to run
 
@@ -44,21 +44,13 @@ Full run (all lenses, all test cases) for new apps, big UI changes and release c
 - Add a test case for each new feature or each new friction point worth tracking. Keep run results in the run log, not inside the test case.
 - If a feature changes so a test case no longer applies, note it in the run log and add a new ID rather than rewriting the old goal.
 
-## Scenarios and the step-by-step user guide (always)
+## Scenarios and central help articles (always)
 
-Every test case ships with a guide page in `guide/`. Before writing test cases, build a scenario matrix covering every project or repo type in use, adding a new one, each role, and each lifecycle stage (set up, day-to-day, hand-off, failure and recovery, retire), on desktop and phone. Keep the matrix in `guide/README.md`.
+Every test case links to a help article in [`../help/`](../help/README.md), which holds the step-by-step instructions. Before writing test cases, build a scenario matrix covering every project or repo type in use, adding a new one, each role, and each lifecycle stage (set up, day-to-day, hand-off, failure and recovery, retire), on desktop and phone. The matrix is in [`../help/README.md`](../help/README.md).
 
-Each guide page has, in this order:
-1. What this does and when to use it.
-2. Who it's for and what you need first.
-3. Setup from zero, so the guide stands alone. Say plainly when setup needs an admin step outside the UI, and who does it.
-4. Numbered steps, one action each, with the exact on-screen label in bold, where it is, what you should see, and the screenshot from the latest run.
-5. How to check it worked, by visible proof.
-6. If it goes wrong.
-7. Reset / clean up.
-8. Known gaps, with card links, and the date and build last verified.
+A test case keeps only the test-specific parts: persona and goal, preconditions, a link to its help article id, steps as goals with expected results, path budget, pass/fail criteria with the five lenses, and reset. The help article holds the how: what it does, who it is for, numbered steps with on-screen labels and screenshots, how to check it worked, if it goes wrong, known gaps, and a "For testers" setup section.
 
-A step that cannot be done from the UI is a finding (severity 3 or higher when a normal user must do it). After each run, refresh the guides and commit them with the test cases and run log.
+A step that cannot be done from the UI is a finding (severity 3 or higher when a normal user must do it). After each run, refresh the help articles and commit them with the test cases and run log.
 
 ## Five lenses
 
@@ -86,27 +78,27 @@ Never put secrets, tokens or live personal/customer data in logs, screenshots or
 
 ## Current test cases
 
-| ID | Goal | Guide |
+| ID | Goal | Help article |
 |---|---|---|
-| [UT-001](test-cases/UT-001-first-glance.md) | First glance: what are my bots doing, and does anything need me? | [guide](guide/UT-001-first-glance.md) |
-| [UT-002](test-cases/UT-002-find-card.md) | Find card #3617: stage, worker, next step | [guide](guide/UT-002-find-card.md) |
-| [UT-003](test-cases/UT-003-needs-me.md) | What needs me, most important first, and why | [guide](guide/UT-003-needs-me.md) |
-| [UT-004](test-cases/UT-004-take-control.md) | Intervene in a bot's active work: stop, pause, retry, hand off, undo | [guide](guide/UT-004-take-control.md) |
-| [UT-005](test-cases/UT-005-read-board.md) | Read the board: in progress, blocked, done today | [guide](guide/UT-005-read-board.md) |
-| [UT-006](test-cases/UT-006-efficiency.md) | Efficiency of common jobs: fleet health, review a finished card, one bot's work | [guide](guide/UT-006-efficiency.md) |
-| [UT-007](test-cases/UT-007-phone.md) | Phone-width first glance and opening a card | [guide](guide/UT-007-phone.md) |
-| [UT-008](test-cases/UT-008-add-project.md) | Add a new repo to the fleet | [guide](guide/UT-008-add-project.md) |
-| [UT-009](test-cases/UT-009-assign-pcs.md) | Choose which PCs and bots work on a project | [guide](guide/UT-009-assign-pcs.md) |
-| [UT-010](test-cases/UT-010-two-repos-at-once.md) | Watch work in two repos at the same time | [guide](guide/UT-010-two-repos-at-once.md) |
-| [UT-011](test-cases/UT-011-web-app-deploy-path.md) | Follow a web app card to deploy | [guide](guide/UT-011-web-app-deploy-path.md) |
-| [UT-012](test-cases/UT-012-library-no-deploy.md) | Follow a library or CLI card that has no deploy | [guide](guide/UT-012-library-no-deploy.md) |
-| [UT-013](test-cases/UT-013-dead-lane-pin.md) | Free a card pinned to a lane that no longer exists | [guide](guide/UT-013-dead-lane-pin.md) |
-| [UT-014](test-cases/UT-014-worker-offline.md) | Recover when a PC stops mid-card | [guide](guide/UT-014-worker-offline.md) |
-| [UT-015](test-cases/UT-015-stop-reassign.md) | Stop a bot's work or hand it to another bot | [guide](guide/UT-015-stop-reassign.md) |
-| [UT-016](test-cases/UT-016-daily-check-all-projects.md) | Daily check across all projects | [guide](guide/UT-016-daily-check-all-projects.md) |
-| [UT-017](test-cases/UT-017-qa-failure-retry.md) | Handle a QA failure in one project | [guide](guide/UT-017-qa-failure-retry.md) |
-| [UT-018](test-cases/UT-018-retire.md) | Retire a project or a computer | [guide](guide/UT-018-retire.md) |
-| [UT-019](test-cases/UT-019-phone-multi-project.md) | Phone check across projects | [guide](guide/UT-019-phone-multi-project.md) |
+| [UT-001](test-cases/UT-001-first-glance.md) | First glance: what are my bots doing, and does anything need me? | [`first-glance`](../help/first-glance.md) |
+| [UT-002](test-cases/UT-002-find-card.md) | Find card #3617: stage, worker, next step | [`find-card`](../help/find-card.md) |
+| [UT-003](test-cases/UT-003-needs-me.md) | What needs me, most important first, and why | [`needs-you`](../help/needs-you.md) |
+| [UT-004](test-cases/UT-004-take-control.md) | Intervene in a bot's active work: stop, pause, retry, hand off, undo | [`take-control`](../help/take-control.md) |
+| [UT-005](test-cases/UT-005-read-board.md) | Read the board: in progress, blocked, done today | [`read-board`](../help/read-board.md) |
+| [UT-006](test-cases/UT-006-efficiency.md) | Efficiency of common jobs: fleet health, review a finished card, one bot's work | [`common-jobs`](../help/common-jobs.md) |
+| [UT-007](test-cases/UT-007-phone.md) | Phone-width first glance and opening a card | [`phone-first-glance`](../help/phone-first-glance.md) |
+| [UT-008](test-cases/UT-008-add-project.md) | Add a new repo to the fleet | [`add-repo-to-fleet`](../help/add-repo-to-fleet.md) |
+| [UT-009](test-cases/UT-009-assign-pcs.md) | Choose which PCs and bots work on a project | [`assign-pcs-to-project`](../help/assign-pcs-to-project.md) |
+| [UT-010](test-cases/UT-010-two-repos-at-once.md) | Watch work in two repos at the same time | [`two-repos-at-once`](../help/two-repos-at-once.md) |
+| [UT-011](test-cases/UT-011-web-app-deploy-path.md) | Follow a web app card to deploy | [`web-app-deploy-path`](../help/web-app-deploy-path.md) |
+| [UT-012](test-cases/UT-012-library-no-deploy.md) | Follow a library or CLI card that has no deploy | [`library-no-deploy-path`](../help/library-no-deploy-path.md) |
+| [UT-013](test-cases/UT-013-dead-lane-pin.md) | Free a card pinned to a lane that no longer exists | [`dead-lane-pin`](../help/dead-lane-pin.md) |
+| [UT-014](test-cases/UT-014-worker-offline.md) | Recover when a PC stops mid-card | [`worker-offline-recovery`](../help/worker-offline-recovery.md) |
+| [UT-015](test-cases/UT-015-stop-reassign.md) | Stop a bot's work or hand it to another bot | [`stop-requeue-reassign`](../help/stop-requeue-reassign.md) |
+| [UT-016](test-cases/UT-016-daily-check-all-projects.md) | Daily check across all projects | [`daily-check-all-projects`](../help/daily-check-all-projects.md) |
+| [UT-017](test-cases/UT-017-qa-failure-retry.md) | Handle a QA failure in one project | [`qa-failure-retry`](../help/qa-failure-retry.md) |
+| [UT-018](test-cases/UT-018-retire.md) | Retire a project or a computer | [`retire-project-or-machine`](../help/retire-project-or-machine.md) |
+| [UT-019](test-cases/UT-019-phone-multi-project.md) | Phone check across projects | [`phone-multi-project`](../help/phone-multi-project.md) |
 
 ## Runs
 

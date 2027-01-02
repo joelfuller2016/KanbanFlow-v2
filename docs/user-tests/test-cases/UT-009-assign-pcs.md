@@ -6,6 +6,8 @@
 
 **Starting point:** Home page of the site, https://kanbanflow.heystack.studio. Navigate only by visible UI.
 
+**How to do the steps:** help article [`assign-pcs-to-project`](../../help/assign-pcs-to-project.md). Tester setup is in its "For testers" section.
+
 ## Steps
 1. Open the GSD project and find where computers are connected to it.
    - **Expected:** The project's fleet view shows which PCs work on this project, and a clearly named control to change that.
@@ -28,4 +30,7 @@
 - Multi-repo: every step the owner must do is possible from the UI, or the screen says plainly who does it and how. A step that needs a config file, API call or server change without saying so is a finding (severity 3 or higher).
 
 ## Latest run
-Not run yet. Written Jan 2, 2027 against build 4bf6cd5. Guide: [`../guide/UT-009-assign-pcs.md`](../guide/UT-009-assign-pcs.md).
+Not run yet. Written Jan 2, 2027 against build 4bf6cd5.
+
+## Reset
+Close the panel without saving.
