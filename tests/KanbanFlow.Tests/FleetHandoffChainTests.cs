@@ -110,6 +110,73 @@ public sealed class FleetHandoffChainTests
         Assert.Equal("pc:Desk", row.GetProperty("machineId").GetString());
     }
 
+    [Fact]
+    public async Task QaPhaseWithoutVerdictIsNotReportedAsPassed()
+    {
+        using var env = await ChainHost.StartAsync(assignmentRoles: ["qa"]);
+        await env.HoldAsync("pc:Desk", "qa-1", "GSD");
+        await env.PhaseAsync(env.TaskId, "pc:Desk", "qa-1", "qa");
+        await env.ReleaseAsync(env.TaskId, "pc:Desk", "qa-1");
+
+        var chain = await env.Client.GetFromJsonAsync<JsonElement>($"/api/tasks/{env.TaskId}/handoff-chain");
+        var row = Assert.Single(chain.EnumerateArray());
+        Assert.Equal("qa", row.GetProperty("role").GetString());
+        Assert.Equal("released", row.GetProperty("outcome").GetString());
+    }
+
+    [Fact]
+    public async Task RecordedQaVerdictsSetPassedAndFailedOutcomes()
+    {
+        using var env = await ChainHost.StartAsync(assignmentRoles: ["qa"]);
+        await env.HoldAsync("pc:Desk", "qa-1", "GSD");
+        await env.PhaseAsync(env.TaskId, "pc:Desk", "qa-1", "qa");
+        env.RecordQaEvent(env.TaskId, passed: false);
+        await env.ReleaseAsync(env.TaskId, "pc:Desk", "qa-1");
+
+        var failed = await env.Client.GetFromJsonAsync<JsonElement>($"/api/tasks/{env.TaskId}/handoff-chain");
+        Assert.Equal("qa-failed", Assert.Single(failed.EnumerateArray()).GetProperty("outcome").GetString());
+
+        await env.HoldAsync("pc:Desk", "qa-1", "GSD");
+        env.RecordQaEvent(env.TaskId, passed: true);
+        await env.ReleaseAsync(env.TaskId, "pc:Desk", "qa-1");
+
+        var chain = await env.Client.GetFromJsonAsync<JsonElement>($"/api/tasks/{env.TaskId}/handoff-chain");
+        Assert.Equal(2, chain.GetArrayLength());
+        Assert.Equal("qa-failed", chain[0].GetProperty("outcome").GetString());
+        Assert.Equal("qa-passed", chain[1].GetProperty("outcome").GetString());
+    }
+
+    [Fact]
+    public async Task HandoffFromAnotherLaneOnTheSameMachineIsNotConsumed()
+    {
+        using var env = await ChainHost.StartAsync();
+        await env.HoldAsync("pc:Desk", "claude-build", "Claude");
+        await env.PacketAsync(env.TaskId, "pc:Desk", "codex-review", "Codex", "review");
+        await env.ReleaseAsync(env.TaskId, "pc:Desk", "claude-build");
+
+        var chain = await env.Client.GetFromJsonAsync<JsonElement>($"/api/tasks/{env.TaskId}/handoff-chain");
+        Assert.Equal(2, chain.GetArrayLength());
+        Assert.Equal("claude-build", chain[0].GetProperty("laneId").GetString());
+        Assert.Equal("build", chain[0].GetProperty("role").GetString());
+        Assert.Equal("released", chain[0].GetProperty("outcome").GetString());
+        Assert.Equal("codex-review", chain[1].GetProperty("laneId").GetString());
+        Assert.Equal("review", chain[1].GetProperty("role").GetString());
+        Assert.Equal("reviewed", chain[1].GetProperty("outcome").GetString());
+    }
+
+    [Fact]
+    public async Task RoleNeutralPhaseKeepsQaAssignmentFallback()
+    {
+        using var env = await ChainHost.StartAsync(assignmentRoles: ["qa"]);
+        await env.HoldAsync("pc:Desk", "qa-1", "GSD");
+        await env.PhaseAsync(env.TaskId, "pc:Desk", "qa-1", "working");
+
+        var chain = await env.Client.GetFromJsonAsync<JsonElement>($"/api/tasks/{env.TaskId}/handoff-chain");
+        var row = Assert.Single(chain.EnumerateArray());
+        Assert.Equal("qa", row.GetProperty("role").GetString());
+        Assert.Equal("in-progress", row.GetProperty("outcome").GetString());
+    }
+
     private sealed class ChainHost : IDisposable
     {
         public required HttpClient Client { get; init; }
@@ -211,6 +278,21 @@ public sealed class FleetHandoffChainTests
             lease.ExpiresAt = DateTime.UtcNow.AddMinutes(-1);
             db.SaveChanges();
             await Leases.GetAsync(taskId);
+        }
+
+        public void RecordQaEvent(int taskId, bool passed)
+        {
+            using var db = Factory.CreateDbContext();
+            db.FleetCardEvents.Add(new FleetCardEvent
+            {
+                TaskId = taskId,
+                Kind = FleetCardEventKinds.Qa,
+                Actor = "qa-1",
+                Message = passed ? "QA passed on TEST." : "QA failed on TEST.",
+                Detail = passed ? "pass" : "fail",
+                CreatedAt = DateTime.UtcNow
+            });
+            db.SaveChanges();
         }
 
         public void Dispose()

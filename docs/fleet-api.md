@@ -118,13 +118,13 @@ Each row is `{ actor, machineId, laneId, provider, role, startedAt, endedAt?, du
 
 | Field | Values |
 |---|---|
-| `role` | `build`, `review`, `qa`, `deploy`, or `owner`. Taken from the overlapping handoff `stage`, then from phase reports (`review`, `qa`, `deploy`). A legacy lease with no stage uses the machine's assignment role (`qa` → `qa`, `deployer` → `deploy`, otherwise `build`). |
-| `outcome` | `handed-off`, `pr-opened`, `reviewed`, `qa-passed`, `qa-failed`, `expired`, `released`, or `in-progress`. |
+| `role` | `build`, `review`, `qa`, `deploy`, or `owner`. Taken from the overlapping handoff `stage`, then from role-specific phase reports (`pr-opened` → `build`, `review`, `qa`, `deploy`/`merge`). Role-neutral phases (`claimed`, `brief-read`, `working`, `tests`, `handoff`) do not choose a role. A legacy lease with no stage uses the machine's assignment role (`qa` → `qa`, `deployer` → `deploy`, otherwise `build`). A handoff matches a lease only when its `machineId` is absent and `agentName` equals the lane, or when both `machineId` and `agentName` match the holder. |
+| `outcome` | `handed-off`, `pr-opened`, `reviewed`, `qa-passed`, `qa-failed`, `expired`, `released`, or `in-progress`. `qa-passed` and `qa-failed` require an explicit QA verdict: a `FleetCardEvents` QA row (`pass`/`fail`) or a handoff outcome/status that records pass or fail. Entering the `qa` phase is not a pass. |
 | `endedAt` | Omitted while the lease is still active. |
 | `durationSeconds` | Whole seconds from `startedAt` to `endedAt`, or to now while in progress. |
 | `actor` | Provider when present, otherwise the lane or handoff agent name. |
 
-The projection reads `GET /api/tasks/{id}/fleet-activity` leases and handoffs plus `FleetPhaseEvents`. It does not write.
+The projection reads `GET /api/tasks/{id}/fleet-activity` leases and handoffs plus `FleetPhaseEvents` and QA `FleetCardEvents`. It does not write.
 
 ## Handoff packet
 

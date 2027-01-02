@@ -35,6 +35,10 @@ public sealed class FleetHandoffChain(
             .Where(e => e.TaskId == taskId)
             .OrderBy(e => e.OccurredAt).ThenBy(e => e.Id)
             .ToListAsync(ct);
+        var qaEvents = await db.FleetCardEvents.AsNoTracking()
+            .Where(e => e.TaskId == taskId && e.Kind == FleetCardEventKinds.Qa)
+            .OrderBy(e => e.CreatedAt).ThenBy(e => e.Id)
+            .ToListAsync(ct);
 
         var now = clock.GetUtcNow().UtcDateTime;
         var used = new HashSet<int>();
@@ -42,11 +46,11 @@ public sealed class FleetHandoffChain(
 
         foreach (var past in card.PastLeases)
             entries.Add(FromLease(past.MachineId, past.LaneId, past.Provider, past.AcquiredAt, past.EndedAt,
-                past.EndReason, card, phases, used, now, active: false));
+                past.EndReason, card, phases, qaEvents, used, now, active: false));
 
         if (card.ActiveLease is { } active)
             entries.Add(FromLease(active.MachineId, active.LaneId, active.Provider, active.AcquiredAt, endedAt: null,
-                endReason: null, card, phases, used, now, active: true));
+                endReason: null, card, phases, qaEvents, used, now, active: true));
 
         foreach (var handoff in card.Handoffs.Where(h => !used.Contains(h.Id)))
             entries.Add(FromHandoff(handoff, card));
@@ -59,19 +63,24 @@ public sealed class FleetHandoffChain(
 
     private static FleetHandoffChainEntry FromLease(
         string machineId, string laneId, string? provider, DateTime startedAt, DateTime? endedAt, string? endReason,
-        FleetCardActivity card, IReadOnlyList<FleetPhaseEvent> phases, HashSet<int> used, DateTime now, bool active)
+        FleetCardActivity card, IReadOnlyList<FleetPhaseEvent> phases, IReadOnlyList<FleetCardEvent> qaEvents,
+        HashSet<int> used, DateTime now, bool active)
     {
         var end = endedAt ?? now;
         var leaseHandoffs = card.Handoffs.Where(h => MatchesLease(h, machineId, laneId, startedAt, end)).ToArray();
         foreach (var handoff in leaseHandoffs) used.Add(handoff.Id);
         var leasePhases = phases.Where(p => MatchesHolder(p.MachineId, p.LaneId, machineId, laneId)
             && p.OccurredAt >= startedAt && p.OccurredAt <= end).ToArray();
+        var leaseQa = qaEvents.Where(e => e.CreatedAt >= startedAt && e.CreatedAt <= end
+            && (string.IsNullOrWhiteSpace(e.LaneId) || e.LaneId.Equals(laneId, StringComparison.OrdinalIgnoreCase))
+            && (string.IsNullOrWhiteSpace(e.MachineId) || e.MachineId.Equals(machineId, StringComparison.OrdinalIgnoreCase)))
+            .ToArray();
 
         var role = RoleFromStage(leaseHandoffs.Select(h => h.Stage).FirstOrDefault(s => !string.IsNullOrWhiteSpace(s)))
             ?? RoleFromPhases(leasePhases)
             ?? RoleFromAssignments(card, machineId);
         var actor = FirstNonEmpty(provider, leaseHandoffs.Select(h => h.AgentName).FirstOrDefault(), laneId) ?? laneId;
-        var outcome = Outcome(active, endReason, role, leaseHandoffs, leasePhases);
+        var outcome = Outcome(active, endReason, role, leaseHandoffs, leasePhases, leaseQa);
         return new(actor, machineId, laneId, provider, role, startedAt, endedAt,
             Math.Max(0, (long)(end - startedAt).TotalSeconds), outcome);
     }
@@ -80,7 +89,7 @@ public sealed class FleetHandoffChain(
     {
         var role = RoleFromStage(handoff.Stage) ?? RoleFromAssignments(card, handoff.MachineId);
         var actor = FirstNonEmpty(handoff.Provider, handoff.AgentName) ?? handoff.AgentName;
-        var outcome = Outcome(active: false, endReason: "released", role, [handoff], []);
+        var outcome = Outcome(active: false, endReason: "released", role, [handoff], [], []);
         return new(actor, handoff.MachineId, handoff.AgentName, handoff.Provider, role,
             handoff.CreatedAt, handoff.CreatedAt, 0, outcome);
     }
@@ -88,10 +97,9 @@ public sealed class FleetHandoffChain(
     private static bool MatchesLease(FleetHandoffView handoff, string machineId, string laneId, DateTime start, DateTime end)
     {
         if (handoff.CreatedAt < start || handoff.CreatedAt > end) return false;
-        if (!string.IsNullOrWhiteSpace(handoff.MachineId)
-            && handoff.MachineId.Equals(machineId, StringComparison.OrdinalIgnoreCase))
-            return true;
-        return handoff.AgentName.Equals(laneId, StringComparison.OrdinalIgnoreCase);
+        var agentMatches = handoff.AgentName.Equals(laneId, StringComparison.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(handoff.MachineId)) return agentMatches;
+        return handoff.MachineId.Equals(machineId, StringComparison.OrdinalIgnoreCase) && agentMatches;
     }
 
     private static bool MatchesHolder(string machineId, string laneId, string leaseMachine, string leaseLane) =>
@@ -113,8 +121,7 @@ public sealed class FleetHandoffChain(
         if (phases.Any(p => p.Phase is "deploy" or "merge")) return "deploy";
         if (phases.Any(p => p.Phase == "qa")) return "qa";
         if (phases.Any(p => p.Phase == "review")) return "review";
-        if (phases.Any(p => p.Phase is "claimed" or "brief-read" or "working" or "tests" or "pr-opened" or "handoff"))
-            return "build";
+        if (phases.Any(p => p.Phase == "pr-opened")) return "build";
         return null;
     }
 
@@ -130,16 +137,20 @@ public sealed class FleetHandoffChain(
 
     private static string Outcome(
         bool active, string? endReason, string role,
-        IReadOnlyList<FleetHandoffView> handoffs, IReadOnlyList<FleetPhaseEvent> phases)
+        IReadOnlyList<FleetHandoffView> handoffs, IReadOnlyList<FleetPhaseEvent> phases,
+        IReadOnlyList<FleetCardEvent> qaEvents)
     {
         if (active) return "in-progress";
         if (string.Equals(endReason, "expired", StringComparison.OrdinalIgnoreCase)) return "expired";
 
-        var failed = handoffs.Any(h => IsFail(h.Outcome) || IsFail(h.Status));
         if (role == "qa")
         {
-            if (failed) return "qa-failed";
-            if (handoffs.Count > 0 || phases.Any(p => p.Phase == "qa")) return "qa-passed";
+            if (qaEvents.Any(e => IsFail(e.Detail) || IsFail(e.Message))
+                || handoffs.Any(h => IsFail(h.Outcome) || IsFail(h.Status)))
+                return "qa-failed";
+            if (qaEvents.Any(e => IsPass(e.Detail) || IsPass(e.Message))
+                || handoffs.Any(h => IsPass(h.Outcome) || IsPass(h.Status)))
+                return "qa-passed";
         }
         if (role == "review" && (handoffs.Count > 0 || phases.Any(p => p.Phase == "review")))
             return "reviewed";
@@ -150,8 +161,13 @@ public sealed class FleetHandoffChain(
     }
 
     private static bool IsFail(string? value) =>
-        value != null && (value.Contains("fail", StringComparison.OrdinalIgnoreCase)
-            || value.Equals("qa-failed", StringComparison.OrdinalIgnoreCase));
+        value != null && value.Contains("fail", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsPass(string? value) =>
+        value != null && (value.Equals("pass", StringComparison.OrdinalIgnoreCase)
+            || value.Equals("passed", StringComparison.OrdinalIgnoreCase)
+            || value.Contains("QA passed", StringComparison.OrdinalIgnoreCase)
+            || value.StartsWith("QA not applicable", StringComparison.OrdinalIgnoreCase));
 
     private static string? FirstNonEmpty(params string?[] values) =>
         values.FirstOrDefault(v => !string.IsNullOrWhiteSpace(v));
