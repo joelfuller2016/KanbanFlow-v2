@@ -11,6 +11,8 @@ related_test_cases: [UT-015]
 
 Help article `stop-requeue-reassign` · Help index: [README.md](README.md) · Test case: [UT-015](../user-tests/test-cases/UT-015-stop-reassign.md)
 
+Changing with the Fleet redesign: [`fleet-bot-sheet`](fleet-bot-sheet.md).
+
 ## What this does and when to use it
 Stop a running card and requeue it, or move it to another lane.
 

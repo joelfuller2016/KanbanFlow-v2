@@ -14,7 +14,7 @@ docs/user-tests/
   runs/assets/<run>/                 screenshots for that run
 ```
 
-Step-by-step help for each test case lives in the central help folder [`../help/`](../help/README.md), one article per test case. There is no separate guide folder.
+Step-by-step help lives in the central help folder [`../help/`](../help/README.md). UT-001 to UT-019 each have one article. UT-020 to UT-042 share topic articles. There is no separate guide folder.
 
 ## How to run
 
@@ -99,9 +99,33 @@ Never put secrets, tokens or live personal/customer data in logs, screenshots or
 | [UT-017](test-cases/UT-017-qa-failure-retry.md) | Handle a QA failure in one project | [`qa-failure-retry`](../help/qa-failure-retry.md) |
 | [UT-018](test-cases/UT-018-retire.md) | Retire a project or a computer | [`retire-project-or-machine`](../help/retire-project-or-machine.md) |
 | [UT-019](test-cases/UT-019-phone-multi-project.md) | Phone check across projects | [`phone-multi-project`](../help/phone-multi-project.md) |
+| [UT-020](test-cases/UT-020-see-bot-now.md) | See what one bot is doing right now | [`fleet-bot-sheet`](../help/fleet-bot-sheet.md) |
+| [UT-021](test-cases/UT-021-fleet-first-glance.md) | First glance: is the fleet OK and is anything waiting on me? | [`fleet-rooms`](../help/fleet-rooms.md) |
+| [UT-022](test-cases/UT-022-filter-fleet-by-step.md) | Filter the Fleet by step | [`fleet-rooms`](../help/fleet-rooms.md) |
+| [UT-023](test-cases/UT-023-strip-totals-match.md) | Strip totals match what the rooms show | [`fleet-rooms`](../help/fleet-rooms.md) |
+| [UT-024](test-cases/UT-024-stalled-bot-orchestrator.md) | Find a stalled bot and what the orchestrator will do | [`orchestrator-decisions`](../help/orchestrator-decisions.md) |
+| [UT-025](test-cases/UT-025-why-pc-paused.md) | Find out why a PC is paused | [`orchestrator-decisions`](../help/orchestrator-decisions.md) |
+| [UT-026](test-cases/UT-026-offline-pc-work-waiting.md) | An offline PC has work waiting | [`fleet-offline-pcs`](../help/fleet-offline-pcs.md) |
+| [UT-027](test-cases/UT-027-nothing-needs-me.md) | Check that nothing needs me | [`orchestrator-decisions`](../help/orchestrator-decisions.md) |
+| [UT-028](test-cases/UT-028-reverse-decision.md) | Reverse an orchestrator decision | [`orchestrator-decisions`](../help/orchestrator-decisions.md) |
+| [UT-029](test-cases/UT-029-handoff-chain.md) | See who worked on a card | [`fleet-bot-sheet`](../help/fleet-bot-sheet.md) |
+| [UT-030](test-cases/UT-030-approve-prod-deploy.md) | Approve a production deploy | [`needs-you-requests`](../help/needs-you-requests.md) |
+| [UT-031](test-cases/UT-031-decline-prod-deploy.md) | Decline a production deploy with a note | [`needs-you-requests`](../help/needs-you-requests.md) |
+| [UT-032](test-cases/UT-032-rollback-deploy.md) | Roll back a deploy I just approved | [`needs-you-requests`](../help/needs-you-requests.md) |
+| [UT-033](test-cases/UT-033-defer-request.md) | Put a request off until later | [`needs-you-requests`](../help/needs-you-requests.md) |
+| [UT-034](test-cases/UT-034-stop-reassign-retry.md) | Stop, reassign or retry a bot | [`fleet-bot-sheet`](../help/fleet-bot-sheet.md) |
+| [UT-035](test-cases/UT-035-desktop-problem-day.md) | Fleet on desktop during a problem day | [`fleet-rooms`](../help/fleet-rooms.md) |
+| [UT-036](test-cases/UT-036-four-problem-bots.md) | Four problem bots in one room | [`fleet-problem-room`](../help/fleet-problem-room.md) |
+| [UT-037](test-cases/UT-037-show-hide-offline-pcs.md) | Show or hide offline PCs | [`fleet-offline-pcs`](../help/fleet-offline-pcs.md) |
+| [UT-038](test-cases/UT-038-silent-pc-never-hidden.md) | A silent PC is never hidden | [`fleet-offline-pcs`](../help/fleet-offline-pcs.md) |
+| [UT-039](test-cases/UT-039-red-only-needs-you.md) | Red only means needs you | [`fleet-colors`](../help/fleet-colors.md) |
+| [UT-040](test-cases/UT-040-rooms-never-jump.md) | Rooms stay the same height and the grid never jumps | [`fleet-rooms`](../help/fleet-rooms.md) |
+| [UT-041](test-cases/UT-041-every-bot-on-pc.md) | See every bot on a PC | [`fleet-rooms`](../help/fleet-rooms.md) |
+| [UT-042](test-cases/UT-042-equal-grid-desktop.md) | Equal-size grid on desktop | [`fleet-rooms`](../help/fleet-rooms.md) |
 
 ## Runs
 
 | Run | Build | Log |
 |---|---|---|
 | 2027-01-02 (baseline) | 3ea3529 | [runs/2027-01-02-3ea3529.md](runs/2027-01-02-3ea3529.md) |
+| 2027-01-02 (Fleet redesign mockup, round 4) | mockup-r4 | [runs/2027-01-02-r4-mockup.md](runs/2027-01-02-r4-mockup.md) |
