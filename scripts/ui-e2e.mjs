@@ -36,6 +36,7 @@ import { verifyProjectFiles } from "./project-files.browser.mjs";
 import { verifySystemMapNavigationAndLinking } from "./system-map-nav.browser.mjs";
 import { verifyTextAttributesAndCardHeadings } from "./text-attributes-card-headings.browser.mjs";
 import { verifyCardQueueHover } from "./card-queue-hover.browser.mjs";
+import { verifyPhoneCardPanelWidth } from "./phone-card-panel.browser.mjs";
 import { spawn, spawnSync, execSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
@@ -4814,6 +4815,10 @@ async function main() {
     await test("Settings 'Run all' reports an all-passed result", async () => {
       await verifySettingsReadinessDuringNegotiation(page, baseUrl);
       await runSettingsAllAndAssert(page, baseUrl);
+    });
+
+    await test("Phone card panel stays inside 390x844 (#3722)", async () => {
+      await verifyPhoneCardPanelWidth(page, baseUrl, api);
     });
 
     // ── Cleanup of API-created data (best effort) ──
