@@ -271,19 +271,36 @@ public sealed class NeedsYouTests : IDisposable
     }
 
     [Theory]
-    [InlineData("build", FleetCardEventKinds.Status)]
-    [InlineData("review", FleetCardEventKinds.Qa)]
-    public async Task NewReportSupersedesRetainedHumanQaFindingsUnlessBlocked(string stage, string kind)
+    [InlineData(null, FleetCardEventKinds.Qa)]
+    [InlineData(FleetCardEventKinds.Status, "owner-retry")]
+    [InlineData(FleetCardEventKinds.Qa, "owner-reassign")]
+    [InlineData(FleetCardEventKinds.Status, "owner-stop")]
+    public async Task HumanQaSurvivesRequeueReopenAndProgressUntilResultOrOwnerAction(string? request, string reset)
     {
+        const string stage = "build";
         var card = Card();
         db.FleetCardPipelines.Add(new() { TaskId = card.Id, ProjectId = feature.ProjectId, Stage = stage,
-            QaPassed = false, QaFindings = "Worker gave up. A human must QA this card.", UpdatedAt = Now });
+            GitHubPrUrl = Pr, GitHubPrState = "open", QaPassed = false,
+            QaFindings = request == null ? "A human must QA this card." : "QA failed.", UpdatedAt = Now });
+        if (request != null)
+            db.FleetCardEvents.Add(new() { TaskId = card.Id, Kind = request, Actor = "worker",
+                Message = "Worker gave up.", CreatedAt = Now });
         db.FleetWorkQueueItems.Add(new() { TaskId = card.Id, ProjectId = feature.ProjectId, Stage = stage,
             Status = "queued", QueuedBy = "owner", Position = 1 });
         Assert.Contains("human must QA", Assert.Single((await Read()).Items).Reason);
 
-        db.FleetCardEvents.Add(new() { TaskId = card.Id, Kind = kind, Actor = "replacement",
-            Message = "Reworking the failing test.", CreatedAt = Now.AddMinutes(1) });
+        foreach (var (actor, message) in new[] { (FleetPullLink.SyncActor, "PR #12 reopened."), ("replacement", "Reworking the failing test.") })
+        {
+            db.FleetCardEvents.Add(new() { TaskId = card.Id, Kind = FleetCardEventKinds.Status, Actor = actor,
+                Message = message, Detail = Pr, CreatedAt = Now.AddMinutes(1) });
+            var item = Assert.Single((await Read()).Items);
+            var decision = (await FleetDecision.ReadAsync(db, null, default))[card.Id];
+            Assert.Equal(FleetActor.Owner, decision.Actor);
+            Assert.Contains("A human must QA this card.", decision.Next);
+            Assert.Equal(decision.Next, item.Reason);
+        }
+        db.FleetCardEvents.Add(new() { TaskId = card.Id, Kind = reset, Actor = "owner",
+            Message = reset == FleetCardEventKinds.Qa ? "QA failed on TEST." : "Requeued", CreatedAt = Now.AddMinutes(2) });
         Assert.Empty((await Read()).Items);
         Assert.Equal(FleetActor.Bot, (await FleetDecision.ReadAsync(db, null, default))[card.Id].Actor);
 
@@ -296,7 +313,11 @@ public sealed class NeedsYouTests : IDisposable
     public async Task OnlyLiveLanesOnTheTargetMachineResolvePinsAndDeployNeedsALiveRole()
     {
         var clock = new Clock();
-        var beats = new FleetHeartbeatStore(factory, clock, new FleetWorkerOptions());
+        await new FleetAssignmentStore(factory).EnsureReadyAsync();
+        var beats = new FleetHeartbeatStore(factory, clock, new FleetWorkerOptions())
+        {
+            ReadInventory = _ => Task.FromResult(new FleetInventory(Now, true, []))
+        };
         var inbox = new NeedsYouService(factory, clock, new ConfigurationManager(), heartbeats: beats);
         var build = Card();
         var deploy = Card();
@@ -319,7 +340,7 @@ public sealed class NeedsYouTests : IDisposable
         Assert.DoesNotContain(vm.Id, items.Keys);
         Assert.Equal("Pinned to lane Old, which no longer exists. Unpin or reassign.", items[build.Id].Reason);
         Assert.EndsWith("#worker-bar", items[build.Id].ActionUrl);
-        Assert.Contains("No lane has the deployer role", items[deploy.Id].Reason);
+        Assert.Contains("No lane configured has the deployer role", items[deploy.Id].Reason);
         Assert.Contains("PR #12 was closed", items[deploy.Id].Reason);
         Assert.Equal("Old", (await db.FleetWorkQueueItems.AsNoTracking().SingleAsync(q => q.TaskId == build.Id)).TargetLaneId);
         var snapshot = new PcSnapshot(Now, null, 1, 2, [], [new("old", 0)]);
@@ -331,7 +352,45 @@ public sealed class NeedsYouTests : IDisposable
         Assert.Equal(deploy.Id, closed.TaskId);
         Assert.DoesNotContain("deployer", closed.Reason);
         clock.Current = Now.AddMinutes(4);
-        Assert.Equal(2, (await inbox.GetAsync()).OwnerCount);
+        items = (await inbox.GetAsync()).Items.ToDictionary(i => i.TaskId);
+        Assert.Equal(2, items.Count);
+        Assert.Contains("No online lane has the deployer role", items[deploy.Id].Reason);
+    }
+
+    [Theory]
+    [InlineData("machine", "running", null)]
+    [InlineData("machine", "stopped", "No online lane has the deployer role")]
+    [InlineData("assignment", "running", null)]
+    [InlineData("assignment", "deallocated", "No online lane has the deployer role")]
+    [InlineData("slot", "running", null)]
+    [InlineData("slot", "stopped", "No online lane has the deployer role")]
+    [InlineData("azure", null, "No online lane has the deployer role")]
+    [InlineData("machine", null, null)]
+    [InlineData("unavailable", null, null)]
+    [InlineData("none", "running", "No lane configured has the deployer role")]
+    public async Task DeployWarningUsesVmInventoryAndRegistry(string source, string? power, string? expected)
+    {
+        var card = Card();
+        var registry = new FleetAssignmentStore(factory);
+        await registry.HeartbeatAsync(new("vm:Runner", Roles: source is "machine" or "azure" ? ["deployer"] : ["qa"]));
+        if (source == "assignment")
+            await registry.UpsertAsync(new("vm:Runner", feature.ProjectId, Roles: ["deployer"]));
+        var json = System.Text.Json.JsonSerializer.Serialize(new { generated = Now, pcs = Array.Empty<object>(),
+            vms = new[] { new { name = "Runner", power, slots = new[] { new { slot = 1, role = source == "slot" ? "deployer" : "qa" } } } } });
+        var azure = new AzureVmDiscovery(new FleetWorkerOptions(), Microsoft.Extensions.Logging.Abstractions.NullLogger<AzureVmDiscovery>.Instance);
+        if (source == "azure")
+            azure.ReplaceSnapshot(new(Now, [new TeamMachine("Runner", false) { IsVm = true, Power = "stopped" }], null));
+        var beats = new FleetHeartbeatStore(factory, new Clock(), new FleetWorkerOptions(), azure)
+        {
+            ReadInventory = _ => Task.FromResult(TeamMapFeed.ParseInventory(source == "unavailable" ? null : json, Now))
+        };
+        db.FleetWorkQueueItems.Add(new() { TaskId = card.Id, ProjectId = feature.ProjectId, Status = "queued",
+            QueuedBy = "owner", Stage = "deploy", Role = "deployer", Position = 1 });
+        await db.SaveChangesAsync();
+        var decisions = await FleetDecision.ReadAsync(db, null, default, utcNow: Now, heartbeats: beats);
+        Assert.Equal(expected, decisions.GetValueOrDefault(card.Id)?.QueueWarning);
+        var inbox = await new NeedsYouService(factory, new Clock(), new ConfigurationManager(), heartbeats: beats).GetAsync();
+        Assert.Equal(expected, inbox.Items.SingleOrDefault()?.Reason);
     }
 
     [Fact]

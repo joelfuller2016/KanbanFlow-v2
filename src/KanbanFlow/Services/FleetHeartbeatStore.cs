@@ -35,7 +35,7 @@ internal sealed record FleetWorkerPresence(FleetPcHeartbeat Heartbeat, bool Onli
 public sealed class FleetHeartbeatStore(
     IDbContextFactory<AppDbContext> factory,
     TimeProvider clock,
-    FleetWorkerOptions options)
+    FleetWorkerOptions options, AzureVmDiscovery? azure = null)
 {
     private static readonly Regex MachineNamePattern = new(@"\A[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}\z", RegexOptions.CultureInvariant);
     private static readonly SemaphoreSlim WriteGate = new(1, 1);
@@ -81,12 +81,16 @@ public sealed class FleetHeartbeatStore(
             ? l with { State = "offline", Stale = true } : l).ToArray();
     }
 
-    internal async Task<List<WorkerLane>> LiveLanesAsync(AppDbContext db, DateTimeOffset now, CancellationToken ct)
+    internal Func<CancellationToken, Task<FleetInventory>> ReadInventory { get; init; } = TeamMapFeed.ReadInventoryAsync;
+
+    internal async Task<(List<WorkerLane> Lanes, string? DeployWarning)> LiveLanesAsync(
+        AppDbContext db, DateTimeOffset now, bool checkDeploy, CancellationToken ct)
     {
         var retired = await db.FleetMachinePreferences.AsNoTracking().Where(p => p.Retired)
             .Select(p => p.MachineId).ToHashSetAsync(StringComparer.OrdinalIgnoreCase, ct);
         List<WorkerLane> lanes = [];
-        foreach (var (machine, presence) in await ListPresenceAsync(now, ct))
+        var workers = await ListPresenceAsync(now, ct);
+        foreach (var (machine, presence) in workers)
         {
             if (!presence.Online || retired.Contains(machine)) continue;
             foreach (var lane in WorkerLanes(machine, now).Where(l => !l.Stale && l.State != "offline"))
@@ -95,7 +99,33 @@ public sealed class FleetHeartbeatStore(
             foreach (var lane in presence.Sample?.Snapshot.Lanes ?? [])
                 lanes.Add(new(machine, lane.LaneId, lane.AgentProcesses > 0, null));
         }
-        return lanes;
+        static bool Deployer(string? role) => string.Equals(role, FleetWorkQueueRoles.Deployer, StringComparison.OrdinalIgnoreCase);
+        if (!checkDeploy || lanes.Any(l => Deployer(l.Role))) return (lanes, null);
+
+        var inventory = await ReadInventory(ct);
+        var discovery = azure?.Current;
+        if (!inventory.Complete || discovery?.Warning != null) return (lanes, null);
+        var machines = inventory.Machines.ToDictionary(m => m.Key, StringComparer.OrdinalIgnoreCase);
+        if (discovery != null) FleetLiveComposer.OverlayVms(machines, discovery);
+        inventory = inventory with
+        {
+            Machines = machines.Values.Select(m => m.ConfiguredLanes is { Count: > 0 } configuredLanes
+                ? m with { Lanes = configuredLanes } : m).ToArray()
+        };
+        var fleet = await FleetAssignmentStore.ReadWorkersAsync(db, inventory, workers, ct);
+        var configured = workers.Keys.Any(id => !retired.Contains(id) && WorkerLanes(id, now).Any(l => Deployer(l.Role)));
+        foreach (var machine in fleet.Machines.Where(m => !retired.Contains(m.MachineId)))
+        {
+            var role = machine.Roles.Any(Deployer) ||
+                machine.Assignments.Any(a => a.Enabled && a.MaxLanes > 0 && a.Roles.Any(Deployer));
+            var deployers = machine.Lanes.Where(l => Deployer(l.Role)).ToArray();
+            if (!role && deployers.Length == 0) continue;
+            if (machine.Kind == "vm" && machine.Status == "unknown") return (lanes, null);
+            if (machine.Online && (role || deployers.Any(l => !l.Stale && l.State is not ("stale" or "offline" or "stopped"))))
+                return (lanes, null);
+            configured = true;
+        }
+        return (lanes, configured ? "No online lane has the deployer role" : "No lane configured has the deployer role");
     }
 
     public async Task<FleetPcHeartbeat> RecordAsync(FleetHeartbeatRequest request, CancellationToken ct)

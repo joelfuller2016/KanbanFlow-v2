@@ -4,6 +4,7 @@ using System.Text.RegularExpressions;
 using KanbanFlow.Data;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace KanbanFlow.Services;
 
@@ -300,6 +301,26 @@ public sealed class FleetAssignmentStore(IDbContextFactory<AppDbContext> factory
 
     private static string DisplayName(string machineId) =>
         machineId.Length > 3 ? machineId[3..] : machineId;
+
+    // Card reads can already be inside an owner action transaction. Reuse it and
+    // avoid registering machines or running schema/backfill writes on this path.
+    internal static async Task<FleetLiveSnapshot> ReadWorkersAsync(AppDbContext db, FleetInventory inventory,
+        IReadOnlyDictionary<string, FleetWorkerPresence> workers, CancellationToken ct)
+    {
+        await db.Database.OpenConnectionAsync(ct);
+        try
+        {
+            var current = (SqliteTransaction?)db.Database.CurrentTransaction?.GetDbTransaction();
+            using var read = current == null
+                ? ((SqliteConnection)db.Database.GetDbConnection()).BeginTransaction(deferred: true) : null;
+            var tx = current ?? read!;
+            return FleetLiveService.Build(inventory, ReadMachines(tx), ReadAssignments(tx), [], workers: workers);
+        }
+        finally
+        {
+            await db.Database.CloseConnectionAsync();
+        }
+    }
 
     private static IReadOnlyList<FleetMachineRecord> ReadMachines(SqliteTransaction tx)
     {

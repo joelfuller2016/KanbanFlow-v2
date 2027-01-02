@@ -50,6 +50,7 @@ internal sealed record FleetDecision(string Stage, FleetActor Actor, string? Pri
             "deploy" when link == null => "No pull request is linked to this card. Link a PR before deploying.",
             _ when closed != null => $"{closed}. Reopen it or link a replacement PR.",
             _ when qaPassed == false => $"QA failed on {environment ?? "TEST"}.",
+            _ when humanQa => "A human must QA this card.",
             _ => null
         };
         var primary = reason != null ? null : stage switch
@@ -89,10 +90,13 @@ internal sealed record FleetDecision(string Stage, FleetActor Actor, string? Pri
             select new
             {
                 p.TaskId, p.Stage, p.GitHubPrUrl, p.GitHubPrState, p.QaPassed, p.QaEnvironment, p.QaFindings, t.WorkerBlocked,
-                // A requeue can follow a worker asking for human QA. A later result or
-                // progress report supersedes that request, even if the card is still queued.
-                LastReport = db.FleetCardEvents.Where(e => e.TaskId == p.TaskId &&
-                        (e.Kind == FleetCardEventKinds.Status || e.Kind == FleetCardEventKinds.Qa))
+                // Only a QA result or an explicit owner intervention supersedes a request.
+                // WorkerActionService records these actions when clearing a worker block.
+                QaDecision = db.FleetCardEvents.Where(e => e.TaskId == p.TaskId && e.Actor != FleetPullLink.SyncActor &&
+                        (e.Kind == FleetCardEventKinds.Qa ||
+                         e.Kind == FleetCardEventKinds.Status &&
+                            (e.Message.ToLower().Contains("human must qa") || e.Message.ToLower().Contains("gave up")) ||
+                         e.Actor == "owner" && (e.Kind == "owner-retry" || e.Kind == "owner-reassign" || e.Kind == "owner-stop")))
                     .OrderByDescending(e => e.CreatedAt).ThenByDescending(e => e.Id)
                     .Select(e => e.Message).FirstOrDefault(),
                 Observations = db.FleetCardEvents.Where(e => e.TaskId == p.TaskId && e.Detail != null &&
@@ -149,8 +153,7 @@ internal sealed record FleetDecision(string Stage, FleetActor Actor, string? Pri
                     _ => cache?.LastKnownPullState(link) ?? (kind == FleetCardEventKinds.PrOpened ? "open" : null)
                 };
             }
-            // RecordQaAsync includes the findings in the QA event. Use retained findings only without a report.
-            var humanQa = r.WorkerBlocked || RequestsHumanQa(r.LastReport ?? r.QaFindings);
+            var humanQa = r.WorkerBlocked && r.QaPassed == false || RequestsHumanQa(r.QaDecision ?? r.QaFindings);
             var formal = (r.Stage == "deploy" || r.Stage == "qa" && r.ReviewRecorded)
                 && !FleetHandoffPipelineGates.HasReviewApproval(r.ReviewRecorded, r.ReviewVerdict);
             var decision = Decide(r.Stage, r.Queued || r.Lease != null, r.Approved, r.QaPassed, r.QaEnvironment,
@@ -173,8 +176,8 @@ internal sealed record FleetDecision(string Stage, FleetActor Actor, string? Pri
                 && db.Tasks.Any(t => t.Id == q.TaskId && t.Status != WorkStatus.Done))
             .Select(q => new { q.TaskId, q.Stage, q.Role, q.TargetMachineId, q.TargetLaneId }).ToListAsync(ct);
         if (waiting.Count == 0) return decisions;
-        var lanes = await heartbeats.LiveLanesAsync(db, now, ct);
-        var hasDeployer = lanes.Any(l => string.Equals(l.Role, "deployer", StringComparison.OrdinalIgnoreCase));
+        var (lanes, deployWarning) = await heartbeats.LiveLanesAsync(db, now,
+            waiting.Any(q => q.Stage == "deploy" && q.Role == "deployer"), ct);
         foreach (var item in waiting)
         {
             List<string> warnings = [];
@@ -185,8 +188,8 @@ internal sealed record FleetDecision(string Stage, FleetActor Actor, string? Pri
                 (string.IsNullOrWhiteSpace(item.TargetMachineId) || l.MachineId.Equals(item.TargetMachineId, StringComparison.OrdinalIgnoreCase))
                 && l.Name.Equals(item.TargetLaneId, StringComparison.OrdinalIgnoreCase)))
                 warnings.Add($"Pinned to lane {item.TargetLaneId}, which no longer exists. Unpin or reassign.");
-            if (!hasDeployer && item.Stage == "deploy" && item.Role == "deployer")
-                warnings.Add("No lane has the deployer role");
+            if (deployWarning != null && item.Stage == "deploy" && item.Role == "deployer")
+                warnings.Add(deployWarning);
             if (warnings.Count == 0) continue;
             var decision = decisions.GetValueOrDefault(item.TaskId)
                 ?? new FleetDecision(item.Stage, FleetActor.Owner, null, null, null, null);

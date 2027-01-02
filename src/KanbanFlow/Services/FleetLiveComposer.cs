@@ -81,6 +81,17 @@ public sealed class FleetLiveComposer(
         }, ct);
     }
 
+    internal static void OverlayVms(Dictionary<string, TeamMachine> machines, AzureVmDiscoverySnapshot azureSnap)
+    {
+        foreach (var vm in azureSnap.Machines)
+        {
+            if (!machines.ContainsKey(vm.Key))
+                machines[vm.Key] = vm;
+            else if (machines[vm.Key].IsVm && machines[vm.Key].Power is null)
+                machines[vm.Key] = machines[vm.Key] with { Power = vm.Power, SampleAt = vm.SampleAt ?? machines[vm.Key].SampleAt };
+        }
+    }
+
     public async Task<TeamSnapshot> OverlayAsync(TeamSnapshot feed, CancellationToken ct)
     {
         var now = clock.GetUtcNow();
@@ -136,13 +147,7 @@ public sealed class FleetLiveComposer(
             };
         }
 
-        foreach (var vm in azureSnap.Machines)
-        {
-            if (!machines.ContainsKey(vm.Key))
-                machines[vm.Key] = vm;
-            else if (machines[vm.Key].IsVm && machines[vm.Key].Power is null)
-                machines[vm.Key] = machines[vm.Key] with { Power = vm.Power, SampleAt = vm.SampleAt ?? machines[vm.Key].SampleAt };
-        }
+        OverlayVms(machines, azureSnap);
 
         var vmWarning = azureSnap.Warning;
         // A later discovery failure keeps the last VM inventory, but the guided dashboard
