@@ -101,7 +101,7 @@ public sealed class MergedPrDoneStateTests
         using var app = StartBoard(root, dbPath, baseUrl);
         try
         {
-            await WaitForBoardAsync(baseUrl);
+            await WaitForBoardAsync(app, baseUrl);
 
             var sync = await RunSyncAsync(root, baseUrl, ghDir, "sync", "--repos", "owner/repo", "--no-comments");
             Assert.Equal(0, sync.ExitCode);
@@ -157,7 +157,6 @@ public sealed class MergedPrDoneStateTests
         {
             TryDelete(dbPath);
             try { Directory.Delete(ghDir, recursive: true); } catch (IOException) { }
-            if (!app.HasExited) app.Kill(entireProcessTree: true);
         }
     }
 
@@ -314,12 +313,14 @@ public sealed class MergedPrDoneStateTests
         return app;
     }
 
-    private static Process StartBoard(string root, string dbPath, string baseUrl)
+    private static BoardProcess StartBoard(string root, string dbPath, string baseUrl)
     {
+        // CI builds Release and tests with --no-build -c Release, so `dotnet run` would look for a
+        // Debug binary that is not there. Launch whichever configuration was actually built.
         var start = new ProcessStartInfo
         {
             FileName = "dotnet",
-            Arguments = $"run --project \"{Path.Combine(root, "src/KanbanFlow/KanbanFlow.csproj")}\" --no-build --no-launch-profile --urls {baseUrl}",
+            Arguments = $"\"{BuiltAppDll(root)}\" --urls {baseUrl}",
             WorkingDirectory = root,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
@@ -328,18 +329,36 @@ public sealed class MergedPrDoneStateTests
         start.Environment["KANBANFLOW_DB_PATH"] = dbPath;
         start.Environment["ASPNETCORE_ENVIRONMENT"] = "Development";
         var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start KanbanFlow.");
+        var board = new BoardProcess(process);
+        process.OutputDataReceived += (_, e) => board.Append(e.Data);
+        process.ErrorDataReceived += (_, e) => board.Append(e.Data);
         process.BeginOutputReadLine();
         process.BeginErrorReadLine();
-        return process;
+        return board;
     }
 
-    private static async Task WaitForBoardAsync(string baseUrl)
+    private static string BuiltAppDll(string root)
+    {
+        var debug = Path.Combine(root, "src/KanbanFlow/bin/Debug/net10.0/KanbanFlow.dll");
+        var release = Path.Combine(root, "src/KanbanFlow/bin/Release/net10.0/KanbanFlow.dll");
+        var debugExists = File.Exists(debug);
+        var releaseExists = File.Exists(release);
+        if (debugExists && releaseExists)
+            return File.GetLastWriteTimeUtc(release) >= File.GetLastWriteTimeUtc(debug) ? release : debug;
+        if (releaseExists) return release;
+        if (debugExists) return debug;
+        throw new InvalidOperationException("KanbanFlow has not been built. Build the app before this test.");
+    }
+
+    private static async Task WaitForBoardAsync(BoardProcess app, string baseUrl)
     {
         using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(2) };
         var deadline = DateTime.UtcNow.AddSeconds(60);
         Exception? last = null;
         while (DateTime.UtcNow < deadline)
         {
+            if (app.Process.HasExited)
+                throw new InvalidOperationException($"KanbanFlow exited before listening at {baseUrl}. {app.Output}");
             try
             {
                 using var response = await client.GetAsync($"{baseUrl}/api/projects");
@@ -351,7 +370,35 @@ public sealed class MergedPrDoneStateTests
             }
             await Task.Delay(250);
         }
-        throw new TimeoutException($"KanbanFlow did not start at {baseUrl}. {last?.Message}");
+        throw new TimeoutException($"KanbanFlow did not start at {baseUrl}. {last?.Message} {app.Output}");
+    }
+
+    private sealed class BoardProcess(Process process) : IDisposable
+    {
+        private readonly StringBuilder output = new();
+        public Process Process { get; } = process;
+        public string Output
+        {
+            get { lock (output) return output.ToString(); }
+        }
+
+        public void Append(string? line)
+        {
+            if (line is null) return;
+            lock (output) output.AppendLine(line);
+        }
+
+        public void Dispose()
+        {
+            try
+            {
+                if (!Process.HasExited) Process.Kill(entireProcessTree: true);
+            }
+            catch (InvalidOperationException)
+            {
+            }
+            Process.Dispose();
+        }
     }
 
     private static async Task<(int ExitCode, string Output)> RunSyncAsync(string root, string baseUrl, string ghDir, params string[] args)
