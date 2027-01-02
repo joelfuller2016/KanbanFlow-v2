@@ -261,6 +261,14 @@ else
                                 <InputText id="project-repo-url" @bind-Value="editingProject.RepositoryUrl" class="form-control form-control-sm" placeholder="https://github.com/owner/repo" />
                             </div>
                         </div>
+                        @if (editingProject.Id != 0)
+                        {
+                            <div class="mb-3">
+                                <div class="form-label">Finish rule</div>
+                                <div class="form-control-plaintext py-0" data-testid="home-project-finish-rule">@ProjectFinishPresentation.FinishRuleLabel(editingProject.FleetMergedIsEnough)</div>
+                                <div class="form-text">Cards on this project follow this rule. The setting is changed through Fleet queue settings.</div>
+                            </div>
+                        }
                         <div class="mb-3">
                             <label class="form-label" for="home-project-modal-readiness-policy">Definition of Ready Policy</label>
                             <select id="home-project-modal-readiness-policy"
@@ -1181,7 +1189,8 @@ else
                     Goals = project.Goals,
                     RepositoryName = quickDraft is not null ? quickDraft.RepositoryName : project.RepositoryName,
                     RepositoryUrl = quickDraft is not null ? quickDraft.RepositoryUrl : project.RepositoryUrl,
-                    ReadinessPolicy = project.ReadinessPolicy
+                    ReadinessPolicy = project.ReadinessPolicy,
+                    FleetMergedIsEnough = project.FleetMergedIsEnough
                 };
                 saveError = null;
                 showEditModal = true;
@@ -1444,5 +1453,6 @@ else
         public string? RepositoryName { get; set; }
         public string? RepositoryUrl { get; set; }
         public ReadinessPolicy ReadinessPolicy { get; set; } = ReadinessPolicy.Warn;
+        public bool FleetMergedIsEnough { get; set; }
     }
 }

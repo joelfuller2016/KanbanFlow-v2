@@ -24,13 +24,13 @@ See a GSD card finish after merge without a deploy.
    - **What you should see:** The card with its stage and PR.
    - _Screenshot: to verify in next live run._
 2. Look for how this project finishes.
-   - **What you should see:** Plain words saying whether it finishes at merge or needs a deploy.
+   - **What you should see:** The board, the open card, and Project Settings show **Finishes when merged**.
    - _Screenshot: to verify in next live run._
 3. Check whether deploy approval is requested.
    - **What you should see:** For a no-deploy project, no deploy approval and no wait for a deploy result.
    - _Screenshot: to verify in next live run._
 4. Look at a merged GSD card.
-   - **What you should see:** Done, with a date.
+   - **What you should see:** Done, with a date, and **PR #N merged** when the linked pull request was merged.
    - _Screenshot: to verify in next live run._
 
 ## How to check it worked
@@ -40,8 +40,7 @@ A merged GSD card reaches Done without a deploy approval.
 - **Card waits for deploy approval.** The project is not marked merged-is-enough; that setting is API only.
 
 ## Known gaps
-- merged-is-enough is API only (severity 3).
-- The UI does not show the project's finish rule; to verify.
+- Changing merged-is-enough is still an API call (severity 3). The board, card, and Project Settings show the current finish rule.
 
 ## For testers
 Tester-only setup for repeating UT-012. Not shown to end users by default. Reset steps are in the test case.

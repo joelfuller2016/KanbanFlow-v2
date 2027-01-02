@@ -148,6 +148,12 @@
                         </div>
                     </div>
 
+                    <div class="mb-3">
+                        <div class="form-label small text-muted mb-1">Finish rule</div>
+                        <div class="form-control-plaintext py-0" data-testid="edit-project-finish-rule">@ProjectFinishPresentation.FinishRuleLabel(InitialMergedIsEnough)</div>
+                        <div class="form-text small">Cards on this project follow this rule. The setting is changed through Fleet queue settings.</div>
+                    </div>
+
                     <div class="row g-2 mb-3">
                         <div class="col-12 col-md-5">
                             <label class="form-label small text-muted mb-1" for="edit-project-repo-name">Repository</label>
@@ -650,6 +656,8 @@
     /// <summary>The project's organization (KF-44), or null.</summary>
     [Parameter] public int? InitialOrganizationId { get; set; }
     [Parameter] public ReadinessPolicy InitialReadinessPolicy { get; set; } = ReadinessPolicy.Off;
+    /// <summary>The project's stored <c>FleetMergedIsEnough</c> flag. Display only.</summary>
+    [Parameter] public bool InitialMergedIsEnough { get; set; }
     [Parameter] public string? InitialRepositoryName { get; set; }
     [Parameter] public string? InitialRepositoryUrl { get; set; }
     [Parameter] public string? InitialSystemMapStudioUrl { get; set; }

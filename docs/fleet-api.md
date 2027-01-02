@@ -214,7 +214,7 @@ Send `POST /api/fleet/cards/{id}/deploy` with `Content-Type: application/json` a
 
 **When the card reaches Done.** The hub stores callbacks even when GitHub has yet to report the merge. By default the card needs review approval, passing TEST QA, owner deploy approval, completed acceptance criteria and a successful receipt. The deployed SHA must equal the linked PR's merge commit or have it as a Git ancestor. The poller verifies descendants against the PR's repository and retries when GitHub is unavailable. Exact SHA matches need no comparison. An authenticated success from the named environment counts, so Heystack should report success only for a deployment that qualifies for that project's completion policy. The next eligible poll advances the card. Inspect all receipts in the `deployments` array of the card brief.
 
-Projects that finish at merge can opt in through `PUT /api/projects/{projectId}/fleet-queue/settings` with `{ "mergedIsEnough": true, "actor": "owner" }`. The default is `false`. Enabling it waives the deployment receipt and deploy approval for that project. Review approval, TEST QA, the confirmed merge of the current PR, and acceptance criteria still apply.
+Projects that finish at merge can opt in through `PUT /api/projects/{projectId}/fleet-queue/settings` with `{ "mergedIsEnough": true, "actor": "owner" }`. The default is `false`. Enabling it waives the deployment receipt and deploy approval for that project. Review approval, TEST QA, the confirmed merge of the current PR, and acceptance criteria still apply. The board, card panel, and Project Settings show **Finishes when merged** when this is true, otherwise **Needs deploy approval**.
 
 ## Worker heartbeat and queue summary
 

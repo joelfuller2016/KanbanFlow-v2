@@ -319,6 +319,7 @@ public sealed class FleetOverviewAndBadgeTests
             .AddScoped<FleetHandoffStore>()
             .AddScoped<FleetWorkQueueStore>()
             .AddScoped<FleetCardEventStore>()
+            .AddScoped<CardFinishLabels>()
             .AddScoped<FleetHandoffPipelineService>()
             .AddScoped<WorkerActionService>()
             .AddScoped<FleetPhaseEventStore>()
