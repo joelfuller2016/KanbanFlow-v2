@@ -7,7 +7,11 @@ using Microsoft.EntityFrameworkCore;
 namespace KanbanFlow.Services;
 
 public sealed record NeedsYouItem(int TaskId, int ProjectId, string ProjectName, string Title,
-    string Reason, string ReasonKind, DateTime Since, string ActionLabel, string ActionUrl);
+    string Reason, string ReasonKind, DateTime Since, string ActionLabel, string ActionUrl)
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsPullReview => ReasonKind == NeedsYouService.Review && Reason == NeedsYouService.PullReview;
+}
 
 public sealed record NeedsYouInbox(IReadOnlyList<NeedsYouItem> Items, Dictionary<string, int> CountsByKind)
 {
@@ -19,7 +23,8 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
     IConfiguration configuration, GitHubReadCache? github = null, ClaimTtlSetting? claimTtl = null)
 {
     public const string Stuck = "stuck", Review = "review", Deploy = "deploy", Blocked = "blocked", Stale = "stale";
-    public static readonly IReadOnlyList<string> Kinds = [Stuck, Review, Deploy, Blocked, Stale];
+    public static readonly IReadOnlyList<string> Kinds = [Stuck, Deploy, Review, Blocked, Stale];
+    public const string PullReview = "The pull request needs your review.";
     public int StaleHours { get; } = configuration.GetValue<int?>("NeedsYou:StaleHours") is > 0 and var hours ? hours : 24;
 
     // The layout and page render together in a single static SSR request.
@@ -66,7 +71,10 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
                 packet.Outcome, PacketStatus = packet.Status, PacketAt = (DateTime?)packet.CreatedAt,
                 Evidence = db.TaskEvidence.Where(e => e.WorkItem.TaskItemId == t.Id)
                     .OrderByDescending(e => e.CreatedAt).ThenByDescending(e => e.Id)
-                    .Select(e => new { e.Id, e.Checks, e.CreatedAt }).FirstOrDefault(),
+                    .Select(e => new { e.Id, e.Checks, e.CreatedAt, e.AcceptedAt }).FirstOrDefault(),
+                Verification = db.TaskComments.Where(m => m.TaskItemId == t.Id && m.Type == CommentType.Verification)
+                    .OrderByDescending(m => m.CreatedAt).ThenByDescending(m => m.Id)
+                    .Select(m => new { m.Id, m.Text, m.CreatedAt }).FirstOrDefault(),
                 Mirror = (t.Description ?? "").Contains("**Open PR") ? t.Description : null,
                 Handoffs = db.FleetTaskHandoffs
                     .Where(h => h.TaskId == t.Id && h.PrUrl != null && h.PrUrl.Contains("/pull/"))
@@ -81,15 +89,15 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
         var reports = cards.Where(c => c.Evidence != null)
             .ToDictionary(c => c.Evidence!.Id, c => ParseChecks(c.Evidence!.Checks));
         var current = await CurrentReportsAsync(db, cards.Where(c => c.Evidence != null &&
-            (reports[c.Evidence.Id].Failure != null || Failed(c.Outcome) || Failed(c.PacketStatus)))
+            (c.Status == WorkStatus.Review || reports[c.Evidence.Id].Failure != null || Failed(c.Outcome) || Failed(c.PacketStatus)))
             .Select(c => c.Evidence!.Id).ToArray(), ct);
         List<NeedsYouItem> items = [];
         foreach (var c in cards)
         {
-            void Add(string kind, string reason, DateTime? since = null, string? pr = null, string? source = null) =>
+            void Add(string kind, string reason, DateTime? since = null, string? pr = null, string? source = null, string label = "Open card") =>
                 items.Add(new(c.Id, c.ProjectId, c.ProjectName, c.Name, reason, kind,
                     DateTime.SpecifyKind(since ?? c.UpdatedAt, DateTimeKind.Utc),
-                    pr == null ? "Open card" : "Open PR", pr ?? $"/project/{c.ProjectId}?task={c.Id}{source}"));
+                    pr == null ? label : "Open PR", pr ?? $"/project/{c.ProjectId}?task={c.Id}{source}"));
 
             // One row per card. A failure takes precedence over a pending approval.
             var expiry = c.Expiry ?? c.LeaseExpiresAt;
@@ -99,7 +107,16 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
                 .OrderByDescending(link => link.At).ThenByDescending(link => link.Id)
                 .Select(link => link.Url).Concat(MirroredDescription.PullRequestUrls(c.Mirror));
             var (pr, pull) = CurrentPull(candidates);
-            var report = c.Evidence is { } evidence && current.Contains(evidence.Id) ? reports[evidence.Id] : default;
+            var evidence = c.Evidence is { } latest && current.Contains(latest.Id) ? latest : null;
+            var report = evidence != null ? reports[evidence.Id] : default;
+            var verification = c.Verification;
+            // A workflow report also creates a verification comment. Don't resurrect a superseded report.
+            if (evidence == null && c.Evidence != null && verification?.Text.StartsWith("Reported result for task #") == true)
+                verification = null;
+            var needsReview = c.Status == WorkStatus.Review && c.Stage != FleetWorkQueueStages.Deploy
+                && c.Evidence?.AcceptedAt == null;
+            var humanApproved = c.Reviewed == true && c.ReviewVerdict == FleetReviewVerdicts.Approved
+                && !string.IsNullOrWhiteSpace(c.Reviewer) && !FleetHandoffPipelineService.IsBotActor(c.Reviewer);
             var packetFailure = Failed(c.Outcome) ? $"outcome '{c.Outcome}'"
                 : Failed(c.PacketStatus) ? $"status '{c.PacketStatus}'" : null;
             var qaAt = c.QaAt ?? c.PipelineAt;
@@ -116,9 +133,7 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
             static string PullPath(string url) => string.Concat(new Uri(url).Segments.Take(5)).TrimEnd('/');
             bool HumanApproved(string selected)
             {
-                if (c.Reviewed != true || c.ReviewVerdict != FleetReviewVerdicts.Approved
-                    || string.IsNullOrWhiteSpace(c.Reviewer) || FleetHandoffPipelineService.IsBotActor(c.Reviewer))
-                    return false;
+                if (!humanApproved) return false;
 
                 // Later packets can move LastHandoffId without clearing the card-wide approval.
                 var reviewed = c.Handoffs.Where(h => h.At <= (c.ReviewAt ?? c.PipelineAt))
@@ -128,32 +143,44 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
                 return reviewed != null && PullPath(reviewed).Equals(PullPath(selected), StringComparison.OrdinalIgnoreCase);
             }
             if (c.QaPassed == false && !(c.DeployedAt > qaAt))
-                Add(Stuck, $"QA failed on {c.QaEnvironment ?? "TEST"}.", qaAt);
+                Add(Stuck, $"QA failed on {c.QaEnvironment ?? "TEST"}.", qaAt, source: "#fleet-status", label: "Inspect QA");
             else if (pull is { State: "open" or "draft", Checks: "fail" })
                 Add(Stuck, $"Checks failed: PR #{pull.Pull.Number} · {pull.FailedCheck ?? "GitHub checks"}.",
                     pr: $"https://github.com{PullPath(pr!)}/checks");
             else if (report.Failure is { } failure && Unresolved(c.Evidence!.CreatedAt)
                 && (packetFailure == null || c.Evidence.CreatedAt >= c.PacketAt))
-                Add(Stuck, $"Checks failed: evidence ‘{failure}’.", c.Evidence.CreatedAt, source: $"#evidence-{c.Evidence.Id}");
+                Add(Stuck, $"Checks failed: evidence ‘{Excerpt(failure)}’.", c.Evidence.CreatedAt, source: $"#evidence-{c.Evidence.Id}", label: "Inspect checks");
             else if (packetFailure != null && Unresolved(c.PacketAt))
                 Add(Stuck, $"Checks failed: {c.PacketStage ?? "Fleet"} handoff #{c.PacketId} reported {packetFailure}.",
-                    c.PacketAt, source: $"#handoff-{c.PacketId}");
+                    c.PacketAt, source: $"#handoff-{c.PacketId}", label: "Inspect handoff");
             else if (expiry <= now || (unclaimed && c.EndReason == "expired"))
-                Add(Stuck, "The worker’s lease expired.", expiry ?? c.Expired);
+                Add(Stuck, "The worker’s lease expired.", expiry ?? c.Expired, source: "#fleet-status", label: "Inspect worker");
             else if (unclaimed && FleetLeaseReleaseReasons.IsFailed(c.EndReason))
-                Add(Stuck, "The worker released this card with an error.", c.Ended);
+                Add(Stuck, "The worker released this card with an error.", c.Ended, source: "#fleet-status", label: "Inspect worker");
             else if (c.Stage == FleetWorkQueueStages.Deploy && c.Approved != true)
-                Add(Deploy, "Ready for deploy approval.", c.PipelineAt);
-            else if (c.Status == WorkStatus.Review && c.Stage != FleetWorkQueueStages.Deploy
-                && pr != null && !HumanApproved(pr))
-                Add(Review, "The pull request needs your review.", pr: pr);
+                Add(Deploy, c.QaPassed == true ? $"QA passed on {c.QaEnvironment ?? "TEST"} · awaiting deploy approval."
+                    : "Fleet reached the deploy stage · awaiting approval.", c.PipelineAt, source: "#deploy-approval", label: "Review deploy");
+            else if (needsReview && !humanApproved && (verification != null || evidence != null && report.Failure == null))
+            {
+                var useComment = verification != null && (evidence == null || verification.CreatedAt >= evidence.CreatedAt);
+                var checks = useComment ? verification!.Text : evidence!.Checks;
+                var at = useComment ? verification!.CreatedAt : evidence!.CreatedAt;
+                var source = useComment ? $"#verification-{verification!.Id}" : $"#evidence-{evidence!.Id}";
+                Add(Review, $"Waiting for your review/acceptance · {VerificationExcerpt(checks)}", at,
+                    source: source, label: "Review checks");
+            }
+            else if (needsReview && pr != null && !HumanApproved(pr))
+                Add(Review, PullReview, pr: pr);
             else if (c.WorkerBlocked || c.Dependency != null)
                 Add(Blocked, c.WorkerBlocked ? "The worker marked this card blocked." : "Waiting on an unfinished dependency.", c.Dependency);
             else if (c.Status == WorkStatus.InProgress && unclaimed && (now - c.UpdatedAt).TotalHours >= StaleHours)
                 Add(Stale, "In progress without a claim.");
         }
 
-        var sorted = items.OrderBy(i => i.ReasonKind switch { Stuck => 0, Review or Deploy => 1, Blocked => 2, _ => 3 })
+        var sorted = items.OrderBy(i => i.ReasonKind switch
+            {
+                Stuck => 0, Deploy => 1, Review when !i.IsPullReview => 2, Review => 3, Blocked => 4, _ => 5
+            })
             .ThenBy(i => i.Since).ThenBy(i => i.TaskId).ToArray();
         return new(sorted, Kinds.ToDictionary(kind => kind, kind => sorted.Count(i => i.ReasonKind == kind)));
     }
@@ -179,7 +206,28 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
         return (null, null);
     }
 
+    private const RegexOptions TextOptions = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking;
+    private static readonly Regex Highlights = new(
+        @"\b(?:[\d,]+(?: tests?)? passed|human (?:review|acceptance) (?:is )?pending|[^.;\r\n]{0,45}\bpassed on the final revision)\b", TextOptions);
+
+    private static string VerificationExcerpt(string text)
+    {
+        var highlights = Highlights.Matches(text).Select(m => m.Value.Trim()).Distinct().TakeLast(2);
+        var summary = string.Join(" · ", highlights);
+        return Excerpt(summary.Length == 0 ? text : summary);
+    }
+
+    private static string Excerpt(string text)
+    {
+        var line = Regex.Replace(text, @"\s+", " ").Trim();
+        return line.Length <= 120 ? line : line[..119] + "…";
+    }
+
+    private static readonly Regex FinalRun = new(
+        @"\b(?:final|candidate|revision|rerun|all|tests?|checks?|fixtures?|suite)\b", TextOptions);
+
     private static readonly Regex Result = new(
+        @"\b(?<baseline>expected baseline failure|baseline (?:checks? )?(?:failed|failure)|baseline\s*[·:=-]\s*expected-failure)\b|" +
         @"\b(?:(?:no|zero|0+|not|never)\s+(?:(?:skipped|errors?)\s+(?:or|and)\s+|[\p{L}-]{1,24}\s+)?(?:failed|passed|succeeded)\b" +
         @"|(?:failed|passed)\s*[:=]\s*0+\b|(?<failed>failed)\b|(?<passed>passed|succeeded)\b)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
@@ -194,14 +242,22 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
         if (Failed(checks)) return (checks.Trim(), false);
         if (Passed(checks)) return (null, true);
         var failures = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        string? baselineFailure = null;
         var passed = false;
         foreach (var part in checks.Split([";", "\n", "\r", ", ", ". "],
             StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
         {
+            // Only a subsequent pass can retire a baseline. Other failed checks stay independent.
             var start = 0;
             var previousName = "";
             foreach (Match match in Result.Matches(part))
             {
+                if (match.Groups["baseline"].Success)
+                {
+                    baselineFailure = part;
+                    start = match.Index + match.Length;
+                    continue;
+                }
                 var subject = part[start..match.Index].Trim(' ', '\t', ':', '-');
                 var name = Conjunction.Replace(subject, "");
                 // A shorthand rerun ("build failed then passed") inherits the preceding subject.
@@ -217,11 +273,15 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
                 {
                     // Equal summary counts ("1 failed, 1 passed") don't identify a rerun.
                     if (name.Any(char.IsLetter)) failures.Remove(name);
+                    if (baselineFailure != null && (FinalRun.IsMatch(part) || name.Length == 0
+                        || baselineFailure.Contains("expected", StringComparison.OrdinalIgnoreCase)))
+                        baselineFailure = null;
                     passed = true;
                 }
             }
         }
-        return (failures.Values.LastOrDefault(), passed && failures.Count == 0);
+        var failure = failures.Values.LastOrDefault() ?? baselineFailure;
+        return (failure, passed && failure == null);
     }
 
     private static bool Passed(string? value) => value?.Trim().ToLowerInvariant() is

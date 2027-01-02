@@ -6,6 +6,7 @@
 
 <header>
     <h1>Needs you @(result == null ? "" : $"· {(StuckOnly ? result.CountsByKind[NeedsYouService.Stuck] : result.OwnerCount)}")</h1>
+    <p>Sorted by urgency, then longest waiting.</p>
     @if (StuckOnly)
     {
         <a href="/needs-you">Show all groups</a>
@@ -36,14 +37,29 @@ else if (result != null)
             {
                 <section aria-labelledby="@kind">
                     <h2 id="@kind">@Heading(kind) · @result.CountsByKind[kind]</h2>
-                    @Rows(kind)
+                    @Rows(result.Items.Where(i => i.ReasonKind == kind && !i.IsPullReview))
+                    @if (kind == NeedsYouService.Review)
+                    {
+                        var pulls = result.Items.Where(i => i.IsPullReview).ToArray();
+                        @if (pulls.Length > 1)
+                        {
+                            <details class="panel pulls">
+                                <summary>@pulls.Length pull requests need your review</summary>
+                                @Rows(pulls)
+                            </details>
+                        }
+                        else
+                        {
+                            @Rows(pulls)
+                        }
+                    }
                 </section>
             }
             @if (!StuckOnly && result.CountsByKind[NeedsYouService.Stale] > 0)
             {
                 <details>
                     <summary>Clean up · @result.CountsByKind[NeedsYouService.Stale] stale</summary>
-                    @Rows(NeedsYouService.Stale)
+                    @Rows(result.Items.Where(i => i.ReasonKind == NeedsYouService.Stale))
                 </details>
             }
         </div>
@@ -51,7 +67,7 @@ else if (result != null)
             <h2>What counts toward the badge</h2>
             <ul>
                 <li>Failed QA or checks, expired leases and worker errors</li>
-                <li>Pull requests to review and deployments to approve</li>
+                <li>Deploy approvals, card reviews and each pull request, even when grouped</li>
             </ul>
             <h2>Also tracked</h2>
             <ul>
@@ -66,13 +82,19 @@ else if (result != null)
     [SupplyParameterFromQuery] public string? Kind { get; set; }
     private bool StuckOnly => Kind == NeedsYouService.Stuck;
 
-    private RenderFragment Rows(string kind) => @<div>
-        @foreach (var item in result!.Items.Where(i => i.ReasonKind == kind))
+    private RenderFragment Rows(IEnumerable<NeedsYouItem> items) => @<div>
+        @foreach (var item in items)
         {
-            <article class="@kind">
+            <article class="@item.ReasonKind">
                 <div>
                     <h3>#@item.TaskId · @item.Title</h3>
-                    <div class="reason">@item.Reason</div>
+                    <div class="reason">
+                        @item.Reason
+                        @if (item.IsPullReview)
+                        {
+                            <span> · @(new Uri(item.ActionUrl).AbsolutePath.Trim('/'))</span>
+                        }
+                    </div>
                     <div class="meta">
                         <span>@item.ProjectName</span>
                         <time datetime="@item.Since.ToString("O")" title="@item.Since.ToString("u")">Waiting @Age(item.Since)</time>

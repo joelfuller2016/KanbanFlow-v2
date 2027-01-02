@@ -89,7 +89,11 @@
         var staleCriterionIdSet = readiness.PlanDrift.StaleCompletedCriterionIds.ToHashSet();
 
         <div class="offcanvas-body task-detail-body">
-            @if (CheckSource is not null)
+            @if (CheckSource == "deploy-approval")
+            {
+                <FleetCardBriefPanel @key="Task.Id" TaskId="Task.Id" OnChanged="RefreshFleetBoard" />
+            }
+            else if (CheckSource is not null)
             {
                 <CardCheckSource TaskId="Task.Id" Source="@CheckSource" @key="(Task.Id, CheckSource)" />
             }
@@ -1420,7 +1424,10 @@
                 <TaskMailSection TaskId="Task.Id" ProjectId="mailProjectId" />
             }
 
-            <FleetCardBriefPanel @key="Task.Id" TaskId="Task.Id" OnChanged="RefreshFleetBoard" />
+            @if (CheckSource != "deploy-approval")
+            {
+                <FleetCardBriefPanel @key="Task.Id" TaskId="Task.Id" OnChanged="RefreshFleetBoard" />
+            }
             <FleetCardTimeline @key="(nameof(FleetCardTimeline), Task.Id)" TaskId="Task.Id" Snapshot="fleetRead" />
             <FleetCardActivityPanel TaskId="Task.Id" />
 
