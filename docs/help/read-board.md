@@ -24,7 +24,7 @@ Open a project board and tell what is in progress, what is blocked, and what was
    - **What you should see:** The board with columns and counts.
    - ![Read the board step 1](../user-tests/runs/assets/2027-01-02-3d37418/ut-005-step1.webp)
 2. Read the columns.
-   - **What you should see:** Stages with counts; the board header shows **Finishes when merged** or **Needs deploy approval**. Done cards show their completion date (added in #751). A Done card whose linked PR merged also shows **PR #N merged**.
+   - **What you should see:** Stages with counts. On a fleet-enabled project the board header shows **Finishes when merged** or **Needs deploy approval**; a project with no fleet PC assignment hides that label. Done cards show their completion date (added in #751). A Done card whose linked PR merged also shows **PR #N merged**.
    - ![Read the board step 2](../user-tests/runs/assets/2027-01-02-3d37418/ut-005-step2.webp)
 3. Look at card density.
    - **What you should see:** Each card shows title, one status and assignee.

@@ -17,6 +17,7 @@
 @inject FleetStuckCache StuckCache
 @inject FleetHandoffPipelineService FleetPipeline
 @inject FleetCardEventStore FleetEvents
+@inject FleetAssignmentStore FleetAssignments
 @implements IAsyncDisposable
 
 <PageTitle>@(project?.Name ?? "Project") - KanbanFlow</PageTitle>
@@ -886,11 +887,11 @@ else
                          DisplayName="GetStatusDisplayName"
                          Guidance="Drag cards between columns, drag column headers to reorder, or drag column edges to resize. Click a card for details.">
                 <HeaderExtra>
-                    @if (project is not null)
+                    @if (project is not null && ProjectFinishPresentation.VisibleFinishRuleLabel(projectUsesFleet, project.FleetMergedIsEnough) is { } boardFinishRule)
                     {
                         <span class="badge rounded-pill text-bg-light border text-dark"
                               data-testid="board-finish-rule"
-                              title="How cards on this project finish">@ProjectFinishPresentation.FinishRuleLabel(project.FleetMergedIsEnough)</span>
+                              title="How cards on this project finish">@boardFinishRule</span>
                     }
                     <label class="small d-flex align-items-center gap-1">
                         <input type="checkbox" class="form-check-input mt-0" data-testid="board-preview"
@@ -1229,6 +1230,7 @@ else
     Task="selectedTask"
     CheckSource="@(selectedTask?.Id == DeepLinkTaskId ? new Uri(Nav.Uri).Fragment.TrimStart('#') : null)"
     Project="project"
+    ProjectUsesFleet="projectUsesFleet"
     Features="project?.Features?.ToList()"
     AllProjectTasks="allTasks"
     ProjectDocuments="project?.Documents?.ToList()"
@@ -1267,6 +1269,7 @@ else
     InitialOrganizationId="@editModalOrganizationId"
     InitialReadinessPolicy="editModalReadinessPolicy"
     InitialMergedIsEnough="editModalMergedIsEnough"
+    InitialUsesFleet="editModalUsesFleet"
     InitialRepositoryName="@editModalRepositoryName"
     InitialRepositoryUrl="@editModalRepositoryUrl"
     InitialSystemMapStudioUrl="@editModalSystemMapStudioUrl"
@@ -1364,6 +1367,7 @@ else
     private string? observedMapNodeParam;
 
     private Project? project;
+    private bool projectUsesFleet;
     private List<TaskItem> allTasks = [];
     private readonly HashSet<int> selectedCardIds = [];
     private int? openCardMenuTaskId;
@@ -1737,6 +1741,7 @@ else
     private int? editModalOrganizationId;
     private ReadinessPolicy editModalReadinessPolicy;
     private bool editModalMergedIsEnough;
+    private bool editModalUsesFleet;
     private string? editModalRepositoryName;
     private string? editModalRepositoryUrl;
     private string? editModalSystemMapStudioUrl;
@@ -2368,6 +2373,7 @@ else
             if (loaded is null)
             {
                 project = null;
+                projectUsesFleet = false;
                 allTasks = [];
                 featureFilterOptions = [];
                 assigneeFilterOptions = [];
@@ -2378,6 +2384,7 @@ else
 
             project = loaded;
             notFound = false;
+            projectUsesFleet = await LoadProjectUsesFleetAsync(projectId);
             historyRefreshToken++;
             allTasks = project.Features.SelectMany(f => f.Tasks).ToList();
             parentTaskNameById = allTasks.ToDictionary(t => t.Id, t => t.Name);
@@ -2890,6 +2897,7 @@ else
         editModalOrganizationId = project.OrganizationId;
         editModalReadinessPolicy = project.ReadinessPolicy;
         editModalMergedIsEnough = project.FleetMergedIsEnough;
+        editModalUsesFleet = projectUsesFleet;
         editModalProjectCardTypes = project.CardTypes;
         editModalRepositoryName = project.RepositoryName;
         editModalRepositoryUrl = project.RepositoryUrl;
@@ -3357,6 +3365,19 @@ else
 
     private string? QueueBadgeTitleFor(int taskId) =>
         FleetStatusFor(taskId)?.Label ?? QueueBadgeFor(taskId);
+
+    private async Task<bool> LoadProjectUsesFleetAsync(int projectId)
+    {
+        try
+        {
+            return FleetMapModel.ProjectUsesFleet(
+                await FleetAssignments.ListAsync(projectId, ct: _cts.Token), projectId);
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     private async Task LoadFleetQueueAsync()
     {
