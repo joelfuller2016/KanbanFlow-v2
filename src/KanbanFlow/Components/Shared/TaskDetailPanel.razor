@@ -88,6 +88,10 @@
         var staleCriterionIdSet = readiness.PlanDrift.StaleCompletedCriterionIds.ToHashSet();
 
         <div class="offcanvas-body task-detail-body">
+            @if (CheckSource is not null)
+            {
+                <CardCheckSource TaskId="Task.Id" Source="@CheckSource" @key="(Task.Id, CheckSource)" />
+            }
             <FleetCardSummaryHeader TaskId="Task.Id" RefreshKey="fleetBoardRefreshToken" />
             @if (ancestorList.Count > 0)
             {
@@ -1567,6 +1571,7 @@
     [Inject] private ITaskResourceService? ResourceSvc { get; set; }
 
     [Parameter] public TaskItem? Task { get; set; }
+    [Parameter] public string? CheckSource { get; set; }
     [Parameter] public Project? Project { get; set; }
     [Parameter] public List<Feature>? Features { get; set; }
     [Parameter] public IReadOnlyList<TaskItem>? AllProjectTasks { get; set; }

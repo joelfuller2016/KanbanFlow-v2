@@ -152,6 +152,22 @@ public sealed class NeedsYouTests : IDisposable
     }
 
     [Fact]
+    public async Task HandoffFailureNamesSourceUntilSuccessfulDeployment()
+    {
+        var card = Card(WorkStatus.Review);
+        db.FleetTaskHandoffs.Add(new() { TaskId = card.Id, AgentName = "worker", Summary = "CI",
+            Stage = "build", Outcome = "failed", CreatedAt = Now.AddHours(-2) });
+        var item = Assert.Single((await Read()).Items);
+        Assert.Contains("handoff", item.Reason);
+        Assert.Contains("build", item.Reason);
+        Assert.Contains("failed", item.Reason);
+        Assert.Equal($"/project/{feature.ProjectId}?task={card.Id}#handoff-{db.FleetTaskHandoffs.Single().Id}", item.ActionUrl);
+        db.FleetCardEvents.Add(new() { TaskId = card.Id, Kind = FleetCardEventKinds.Deployed,
+            Message = "Deployed", Actor = "worker", CreatedAt = Now });
+        Assert.Empty((await Read()).Items);
+    }
+
+    [Fact]
     public async Task FreshCachedChecksOverrideReviewWithoutFetching()
     {
         Card(WorkStatus.Review).Attachments.Add(new TaskAttachment { SourceUrl = Pr });
@@ -166,7 +182,8 @@ public sealed class NeedsYouTests : IDisposable
         await cache.GetPullAsync("example", "repo", 12, default);
         var item = Assert.Single((await service.GetAsync()).Items);
         Assert.Equal("stuck", item.ReasonKind);
-        Assert.Equal(Pr, item.ActionUrl);
+        Assert.Equal(Pr + "/checks", item.ActionUrl);
+        Assert.Contains("build", item.Reason);
         Assert.Equal(2, client.Calls);
     }
 
@@ -197,11 +214,29 @@ public sealed class NeedsYouTests : IDisposable
 
         await cache.GetPullAsync("example", "repo", 13, default);
         item = Assert.Single((await service.GetAsync()).Items);
-        Assert.Equal(Pr, item.ActionUrl);
+        Assert.Equal(Pr + "/checks", item.ActionUrl);
         Assert.Equal("stuck", item.ReasonKind);
     }
 
+    private async Task<PlannedTask> ReportAsync(TaskItem card, string checks)
+    {
+        var request = new WorkRequest { Title = "Work", Idea = new Idea { Title = "Work" } };
+        var brief = new BriefRevision { Request = request, Outcome = "OK", Acceptance = "OK", Author = "User" };
+        var work = new PlannedTask { Request = request, Task = card, SpecificationHash = "hash", SpecificationJson = "{}",
+            Plan = new PlanVersion { Request = request, Brief = brief, DraftJson = "{}" } };
+        db.TaskEvidence.Add(new() { WorkItem = work, SpecificationVersion = work.SpecificationVersion,
+            SpecificationHash = work.SpecificationHash, TaskStateHash = await WorkspaceService.TaskStateHashAsync(db, card.Id),
+            Summary = "CI", Checks = checks, CodeReference = "abc", Author = "agent", CreatedAt = Now });
+        return work;
+    }
+
     [Theory]
+    [InlineData("3,270 passed, no skipped or failed tests, zero build warnings. Production deployment 148 succeeded.", false)]
+    [InlineData("no failed tests; build failed", true)]
+    [InlineData("tests passed but lint failed", true)]
+    [InlineData("0 failed, build failed", true)]
+    [InlineData("build failed; build passed", false)]
+    [InlineData("build failed; tests passed", true)]
     [InlineData("failed", true)]
     [InlineData("dotnet test: 1 failed, 3566 passed", true)]
     [InlineData("build FAILED", true)]
@@ -210,20 +245,19 @@ public sealed class NeedsYouTests : IDisposable
     [InlineData("Passed! - Failed: 0, Passed: 12", false)]
     public async Task FailedEvidenceMustMatchCurrentSpecificationAndBoardState(string checks, bool failed)
     {
-        var card = Card();
-        var request = new WorkRequest { Title = "Work", Idea = new Idea { Title = "Work" } };
-        var brief = new BriefRevision { Request = request, Outcome = "OK", Acceptance = "OK", Author = "User" };
-        var work = new PlannedTask { Request = request, Task = card, SpecificationHash = "hash", SpecificationJson = "{}",
-            Plan = new PlanVersion { Request = request, Brief = brief, DraftJson = "{}" } };
-        db.TaskEvidence.Add(new() { WorkItem = work, SpecificationVersion = work.SpecificationVersion,
-            SpecificationHash = work.SpecificationHash, TaskStateHash = await WorkspaceService.TaskStateHashAsync(db, card.Id),
-            Summary = "CI", Checks = checks, CodeReference = "abc", Author = "agent", CreatedAt = Now });
+        var card = Card(WorkStatus.Review);
+        var work = await ReportAsync(card, checks);
         if (!failed)
         {
             Assert.Empty((await Read()).Items);
             return;
         }
-        Assert.Equal("stuck", Assert.Single((await Read()).Items).ReasonKind);
+        var item = Assert.Single((await Read()).Items);
+        Assert.Equal("stuck", item.ReasonKind);
+        Assert.Contains("evidence", item.Reason);
+        Assert.Equal(Now, item.Since);
+        Assert.Equal($"/project/{feature.ProjectId}?task={card.Id}#evidence-{work.Evidence.Single().Id}", item.ActionUrl);
+        if (checks == "build FAILED") Assert.Contains("build", item.Reason);
         work.SpecificationVersion++;
         var revised = await Read();
         Assert.Empty(revised.Items);
@@ -233,6 +267,29 @@ public sealed class NeedsYouTests : IDisposable
         Assert.Empty((await Read()).Items);
         work.SpecificationHash = "hash";
         card.Name = "Changed scope";
+        Assert.Empty((await Read()).Items);
+    }
+
+    [Theory]
+    [InlineData("handoff")]
+    [InlineData("qa")]
+    public async Task OnlyLaterSuccessResolvesCurrentEvidence(string source)
+    {
+        var card = Card(WorkStatus.Review);
+        await ReportAsync(card, "build failed");
+        void Success(DateTime at)
+        {
+            if (source == "handoff")
+                db.FleetTaskHandoffs.Add(new() { TaskId = card.Id, AgentName = "worker", Summary = "CI", Outcome = "passed", CreatedAt = at });
+            else
+                db.FleetCardEvents.Add(new() { TaskId = card.Id, Kind = FleetCardEventKinds.Qa, Detail = "pass",
+                    Actor = "worker", Message = "Passed", CreatedAt = at });
+        }
+        if (source == "qa")
+            db.FleetCardPipelines.Add(new() { TaskId = card.Id, ProjectId = feature.ProjectId, QaPassed = true });
+        Success(Now.AddMinutes(-1));
+        Assert.Single((await Read()).Items);
+        Success(Now.AddMinutes(1));
         Assert.Empty((await Read()).Items);
     }
 

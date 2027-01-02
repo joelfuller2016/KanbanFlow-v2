@@ -1,0 +1,37 @@
+@inject IDbContextFactory<AppDbContext> DbFactory
+
+@if (heading is not null)
+{
+    <section class="border rounded p-3 mb-3 text-break" id="@Source">
+        <h3 class="h6">@heading</h3>
+        <div style="white-space: pre-wrap">@report</div>
+    </section>
+}
+
+@code {
+    [Parameter, EditorRequired] public int TaskId { get; set; }
+    [Parameter, EditorRequired] public string Source { get; set; } = "";
+    private string? heading;
+    private string? report;
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (Source.StartsWith("evidence-") && Guid.TryParse(Source[9..], out var evidenceId))
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            report = await db.TaskEvidence.Where(e => e.WorkItem.TaskItemId == TaskId && e.Id == evidenceId)
+                .Select(e => e.Checks).SingleOrDefaultAsync();
+            if (report != null) heading = "Reported checks";
+        }
+        else if (Source.StartsWith("handoff-") && int.TryParse(Source[8..], out var packetId))
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var packet = await db.FleetTaskHandoffs.AsNoTracking()
+                .SingleOrDefaultAsync(h => h.TaskId == TaskId && h.Id == packetId);
+            if (packet == null) return;
+            heading = $"Handoff #{packet.Id} · {packet.Stage}";
+            report = string.Join("\n", new[] { packet.Outcome, packet.Status, packet.Summary, packet.TestsRun }
+                .Where(s => !string.IsNullOrWhiteSpace(s)));
+        }
+    }
+}
