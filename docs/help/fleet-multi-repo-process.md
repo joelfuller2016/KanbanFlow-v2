@@ -5,6 +5,7 @@ pages: [/fleet, /project/:id?view=fleet, /needs-you]
 audience: owner, server admin, PC admin
 last_verified_build: 4bf6cd5 (read from code; not walked in the UI)
 related_test_cases: [UT-008, UT-009, UT-010, UT-011, UT-012, UT-013, UT-014, UT-015, UT-016, UT-017, UT-018, UT-019]
+related_maps: ["https://systemmap.heystack.studio/#/kanbanflow-fleet/workflow", "https://systemmap.heystack.studio/#/kanbanflow-fleet/network"]
 ---
 
 # Fleet across many repos: how the process works
@@ -28,7 +29,11 @@ This page maps how a project (one KanbanFlow project linked to one GitHub repo) 
 
 ## The flow
 
-**Canonical map: System Map Studio (link pending).** The diagram below is a stand-in until that link is added.
+**Canonical maps:** System Map Studio. Both maps sit behind Cloudflare Access, so sign-in is required.
+- Workflow: https://systemmap.heystack.studio/#/kanbanflow-fleet/workflow
+- Network: https://systemmap.heystack.studio/#/kanbanflow-fleet/network
+
+The diagram below is the offline fallback.
 
 ```mermaid
 flowchart TD

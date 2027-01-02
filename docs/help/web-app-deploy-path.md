@@ -3,7 +3,7 @@ id: web-app-deploy-path
 title: Follow a web app card to deploy
 pages: [/needs-you, /project/:id?view=board]
 audience: owner, approver
-last_verified_build: unverified
+last_verified_build: 4bf6cd5
 related_test_cases: [UT-011]
 ---
 
@@ -23,7 +23,7 @@ Follow a KanbanFlow-v2 card through review, QA and deploy approval, and see who 
 1. Find a KanbanFlow-v2 card with a PR, through **Needs you** or search.
    - **What you should see:** The card with its stage and PR link and PR state. The board and card show **Needs deploy approval**.
    - ![Follow a web app card to deploy step 1](../user-tests/runs/assets/2027-01-02-3d37418/ut-004-step5-deploy.webp)
-2. Read the review and QA results, or open **View evidence**.
+2. Read the review and QA results, or open the card's **⋯** menu and click **View evidence**.
    - **What you should see:** Review verdict and QA result on TEST with dates.
    - _Screenshot: to verify in next live run._
 3. Look at the approval area.
@@ -50,4 +50,4 @@ Tester-only setup for repeating UT-011. Not shown to end users by default. Reset
 
 1. Open https://kanbanflow.heystack.studio in a desktop browser. You start on the home page with the list of projects.
 
-**Last verified:** not verified as a guide. Screenshots come from the Jan 2, 2027 run on build 3d37418 (Hub deploy 183). Later fixes shipped in build 4bf6cd5 (deploy 185), so some labels may have changed. Process facts come from code at 4bf6cd5.
+**Last verified:** numbered steps 1–3 checked on build 4bf6cd5 (Jan 2, 2027). Step 4 was not verified because approving a deploy changes data. Screenshots for steps 1 and 3 come from the Jan 2, 2027 run on build 3d37418 (Hub deploy 183).
