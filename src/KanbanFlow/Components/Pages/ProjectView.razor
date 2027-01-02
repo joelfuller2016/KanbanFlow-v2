@@ -38,7 +38,7 @@
         <button class="btn btn-primary mt-3" @onclick="GoHome">Back to Projects</button>
     </div>
 }
-else if (project is null)
+else if (project is null || deferBoard)
 {
     <div class="text-center py-5">
         @if (notFound)
@@ -391,7 +391,7 @@ else
                             <span>Board Filters</span>
                             @if (FiltersActive)
                             {
-                                <span class="badge text-bg-primary ms-auto">@filteredTasks.Count/@allTasks.Count</span>
+                                <span class="badge text-bg-primary ms-auto">@filteredTasks.Count/@filterTotal</span>
                             }
                             else
                             {
@@ -406,7 +406,7 @@ else
                                         Claimants="workerFilterOptions"
                                         TextResetToken="filterTextResetToken"
                                         MatchCount="filteredTasks.Count"
-                                        TotalCount="@(filter.ShowSubtasks || filter.Blocked == BlockedFilterMode.Blocked || extraFilters.Fleet == BoardFleetState.Stuck ? allTasks.Count : topLevelTaskCount)"
+                                        TotalCount="filterTotal"
                                         OnSearchChanged="OnSearchChanged"
                                         OnFeatureChanged="OnFeatureChanged"
                                         OnAssigneeChanged="OnAssigneeChanged"
@@ -944,7 +944,7 @@ else
                                 class="btn btn-sm btn-outline-primary py-0 px-2"
                                 data-testid="board-header-open-filters"
                                 @onclick="OpenHeaderMenuAsync">
-                            Filters: @filteredTasks.Count/@(filter.ShowSubtasks ? allTasks.Count : topLevelTaskCount)
+                            Filters: @filteredTasks.Count/@filterTotal
                         </button>
                         <button type="button"
                                 class="btn btn-sm btn-outline-secondary py-0 px-2"
@@ -1339,6 +1339,7 @@ else
     /// not re-open a dismissed task, but following another task link must open its panel.
     /// </summary>
     private bool deepLinkApplied;
+    private bool deferBoard, loadBoardAfterPanel;
     private int? observedDeepLinkTaskId;
     private string activeView = "board";
     private ProjectVelocitySnapshot? projectVelocity;
@@ -1452,6 +1453,7 @@ else
     private Dictionary<int, string> parentTaskNameById = [];
     private HashSet<int> parentTaskIds = [];
     private int topLevelTaskCount;
+    private int filterTotal;
     private int childTaskCount;
     private bool detailPanelExpandSubtasks;
     private ElementReference outlineRevealNotice;
@@ -1799,8 +1801,50 @@ else
         observedMapViewParam = InitialMapView;
         observedMapNodeParam = InitialMapNode;
         // The drawer can only open interactively. Avoid rendering the whole board twice.
-        if (RendererInfo.IsInteractive || !DeepLinkTaskId.HasValue)
-            await LoadProject();
+        await LoadInitialProjectAsync();
+    }
+
+    internal static Task<TaskItem?> LoadLinkedTaskAsync(AppDbContext db, int projectId, int taskId, CancellationToken ct) =>
+        db.Tasks.Where(t => t.Id == taskId && t.Feature.ProjectId == projectId)
+            .Include(t => t.Feature).ThenInclude(f => f.Project)
+            .Include(t => t.Subtasks)
+            .Include(t => t.AcceptanceCriteria)
+            .Include(t => t.ExternalLinks)
+            .Include(t => t.Attachments)
+            .Include(t => t.DocumentLinks).ThenInclude(l => l.ProjectDocument)
+            .Include(t => t.Dependencies).ThenInclude(d => d.DependsOnTaskItem)
+            .AsSplitQuery().SingleOrDefaultAsync(ct);
+
+    private async Task LoadInitialProjectAsync()
+    {
+        deferBoard = loadBoardAfterPanel = false;
+        if (DeepLinkTaskId is int taskId)
+        {
+            if (!RendererInfo.IsInteractive) return;
+            var projectId = Id;
+            var generation = ++projectLoadGeneration;
+            using var db = await DbFactory.CreateDbContextAsync(_cts.Token);
+            TaskItem? card;
+            try
+            {
+                card = await LoadLinkedTaskAsync(db, projectId, taskId, _cts.Token);
+            }
+            catch (OperationCanceledException) when (_cts.IsCancellationRequested) { return; }
+            catch (Exception ex)
+            {
+                if (generation == projectLoadGeneration && Id == projectId) loadError = ex.Message;
+                return;
+            }
+            if (generation != projectLoadGeneration || Id != projectId || _cts.IsCancellationRequested) return;
+            if (card != null && DeepLinkTaskId == taskId)
+            {
+                project = card.Feature.Project;
+                allTasks = [card];
+                loadBoardAfterPanel = true;
+                return;
+            }
+        }
+        await LoadProject();
     }
 
     private string? CurrentViewParam() =>
@@ -1888,7 +1932,7 @@ else
             sortablesInitialized = false;
             dotNetRef?.Dispose();
             dotNetRef = null;
-            await LoadProject();
+            await LoadInitialProjectAsync();
         }
 
         var currentViewParam = CurrentViewParam();
@@ -1956,6 +2000,8 @@ else
         var task = allTasks.FirstOrDefault(t => t.Id == taskId);
         if (task is not null)
         {
+            // Send the panel (with its complete editing graph) in its own render batch.
+            deferBoard = loadBoardAfterPanel;
             OpenTaskDetail(task);
         }
     }
@@ -1963,11 +2009,24 @@ else
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         hasRenderedInteractively = true;
+        // Only start the graph read after the browser has received the panel batch.
+        if (deferBoard && loadBoardAfterPanel)
+        {
+            loadBoardAfterPanel = false;
+            var projectId = Id;
+            await LoadProject();
+            if (Id != projectId || _cts.IsCancellationRequested) return;
+            deferBoard = false;
+            StateHasChanged();
+            if (firstRender) await LoadBoardPreferencesAsync();
+            return;
+        }
         if (loadingKind == "view" || (loadingKind == "card" && !detailPanelOpen))
         {
             await SignalLoadingAsync(null);
         }
         if (firstRender) await LoadBoardPreferencesAsync();
+        if (deferBoard) return;
 
         var requestProject = pendingRequestsProject;
         pendingRequestsProject = null;
@@ -2952,6 +3011,8 @@ else
             : null;
         var active = FleetVisibleTaskIds();
         if (extraFilters.Fleet == BoardFleetState.Stuck) active.UnionWith(stuckTaskIds);
+        filterTotal = filter.ShowSubtasks || filter.Blocked == BlockedFilterMode.Blocked || extraFilters.Fleet == BoardFleetState.Stuck
+            ? allTasks.Count : topLevelTaskCount + allTasks.Count(t => t.ParentTaskId.HasValue && active.Contains(t.Id));
         filteredTasks = TaskFilter.Apply(allTasks, filter, allowedFeatures, active, stuckTaskIds);
         if (extraFilters.Active)
             filteredTasks.RemoveAll(t => !extraFilters.Matches(t, labelsByTask.GetValueOrDefault(t.Id) ?? [],

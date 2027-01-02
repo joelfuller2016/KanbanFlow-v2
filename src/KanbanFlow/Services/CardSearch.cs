@@ -9,7 +9,7 @@ public sealed record CardMatch(int Id, string Title, int ProjectId, string Proje
 
 public static class CardSearch
 {
-    public static async Task<List<CardMatch>> FindAsync(AppDbContext db, string? query, int[]? projectIds, CancellationToken ct)
+    public static async Task<List<CardMatch>> FindAsync(AppDbContext db, string? query, int[]? projectIds, CancellationToken ct, GitHubReadCache? cache = null)
     {
         if (string.IsNullOrWhiteSpace(query) || projectIds is []) return [];
         var term = query.Trim();
@@ -26,9 +26,13 @@ public static class CardSearch
             cards = cards.Where(t => Regex.IsMatch(t.Name, pattern));
         }
 
-        return await cards.OrderByDescending(t => t.UpdatedAt).ThenByDescending(t => t.Id).Take(20)
+        var matches = await cards.OrderByDescending(t => t.UpdatedAt).ThenByDescending(t => t.Id).Take(20)
             .Select(t => new CardMatch(t.Id, t.Name, t.Feature.ProjectId, t.Feature.Project.Name,
                 t.Status == WorkStatus.InProgress ? "In Progress" : t.Status == WorkStatus.Todo ? "To Do" : t.Status.ToString()))
             .ToListAsync(ct);
+        if (matches.Count == 0) return matches;
+        var decisions = await FleetDecision.ReadAsync(db, cache, ct, taskIds: matches.Select(m => m.Id).ToArray());
+        return matches.Select(m => decisions.TryGetValue(m.Id, out var decision)
+            ? m with { Column = decision.StageLabel } : m).ToList();
     }
 }

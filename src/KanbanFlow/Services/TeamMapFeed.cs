@@ -26,6 +26,7 @@ public sealed record TeamMachine(string Name, bool? Reachable)
     public DateTimeOffset? SampleAt { get; init; }
     // Keep reporter data for Fleet even when host telemetry expires or a PC heartbeat replaces SampleAt.
     internal IReadOnlyList<FleetLane>? ReporterLanes { get; init; }
+    internal IReadOnlyList<FleetLane>? ConfiguredLanes { get; init; }
     public IReadOnlyList<FleetLane> Lanes { get; init; } = [];
     public IReadOnlyList<FleetLane> Scheduled { get; init; } = [];
     public double? CpuPercent { get; init; }
@@ -48,7 +49,10 @@ public sealed record TeamTicketInfo(
     public bool Held { get; init; }
     public string? ObservedModel { get; init; }
 }
-public sealed record FleetInventory(DateTimeOffset At, bool Ok, IReadOnlyList<TeamMachine> Machines);
+public sealed record FleetInventory(DateTimeOffset At, bool Ok, IReadOnlyList<TeamMachine> Machines)
+{
+    internal bool Complete { get; init; } = Ok;
+}
 
 public sealed record TeamSnapshot(
     int ProjectId, DateTimeOffset At, bool BoardOk, bool RunOk, string? PlanId, string? RunStatus,
@@ -133,7 +137,11 @@ public static class TeamMapFeed
             if (doc.RootElement.ValueKind != JsonValueKind.Object) return new(now, false, []);
             var empty = TeamSnapshot.Empty(1) with { At = now };
             var parsed = Inventory(doc.RootElement, empty);
-            return new(parsed.At, true, parsed.Machines);
+            return new(parsed.At, true, parsed.Machines)
+            {
+                Complete = Fresh(Stamp(doc.RootElement, "generated"), now, 180) && !parsed.VmReadFailed &&
+                    Get(doc.RootElement, "vms").ValueKind == JsonValueKind.Array
+            };
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException or ArgumentException)
         {
@@ -200,6 +208,8 @@ public static class TeamMapFeed
             var sample = vm ? Vm(unknown, row, at) : Pc(unknown, row, at);
             machines[unknown.Key] = (fresh ? sample : unknown) with
             {
+                // Offline machines hide activity on the map but can still declare lane roles.
+                ConfiguredLanes = fresh && sample.Lanes.Count == 0 ? Lanes(row, vm) : null,
                 ReporterLanes = at != null && at <= empty.At.AddSeconds(5)
                     ? sample.Lanes.Select(l => l with { HeartbeatAt = at }).ToArray() : null
             };
@@ -318,7 +328,7 @@ public static class TeamMapFeed
             if (state is "working" or "finishing" or "stale")
                 reference = Digits(item, "pr") is string pr ? $"PR #{pr}"
                     : !vm && Digits(item, "issue") is string issue ? $"Issue #{issue}" : null;
-            if (!result.TryAdd(name, new(name, state, reference)))
+            if (!result.TryAdd(name, new(name, state, reference, Role: Label(item, "role"))))
                 result[name] = new(result[name].Name, "unknown");
         }
         return result.Values.ToArray();

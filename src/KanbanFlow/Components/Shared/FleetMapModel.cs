@@ -9,6 +9,7 @@ public sealed record FleetMapCard(int Id, int ProjectId, string Name, string? St
 public sealed record FleetMapLane(string Name, string? Provider, FleetMapCard? Card,
     string? Reference, bool Busy, string? Problem, string? Elapsed)
 {
+    public string? Next { get; init; }
     public NeedsYouItem? StuckCard { get; init; }
     public FleetLaneStatus? Status { get; init; }
     public FleetLane? Worker { get; init; }
@@ -63,6 +64,7 @@ public sealed record FleetMapModel(IReadOnlyList<FleetMapRoom> Rooms,
     IReadOnlyList<FleetWorkQueueItemView> Waiting, string? Reason)
 {
     public FleetMapRoom[] Retired { get; init; } = [];
+    public IReadOnlyDictionary<int, string?>? NextByTask { get; init; }
     public int StuckCount { get; init; }
     public int Idle => Rooms.Where(r => r.Online).Sum(r => r.Lanes.Count(l => l.State == "Idle"));
     public int Working => Rooms.Where(r => r.Online).Sum(r => r.Busy);
@@ -94,7 +96,8 @@ public sealed record FleetMapModel(IReadOnlyList<FleetMapRoom> Rooms,
         IReadOnlyList<TaskItem> tasks, IReadOnlyList<FleetMapCard> otherCards, DateTimeOffset now, IReadOnlyDictionary<int, FleetLaneStatus>? statuses = null,
         IReadOnlyDictionary<int, NeedsYouItem>? stuck = null,
         IReadOnlyDictionary<(string Machine, string Lane), int>? lastTasks = null,
-        FleetPcSample[]? history = null, FleetWorkerOptions? options = null)
+        FleetPcSample[]? history = null, FleetWorkerOptions? options = null,
+        IReadOnlyDictionary<int, string?>? nextByTask = null)
     {
         var samples = (history ?? []).ToLookup(s => s.MachineName, StringComparer.OrdinalIgnoreCase);
         options ??= new();
@@ -182,12 +185,22 @@ public sealed record FleetMapModel(IReadOnlyList<FleetMapRoom> Rooms,
                 var status = lease == null ? null : statuses?.GetValueOrDefault(lease.Id);
                 var lastId = status?.LastTaskId ?? lastTasks?.GetValueOrDefault(
                     (machine.MachineId.ToUpperInvariant(), lane.Name.ToUpperInvariant()));
-                var stuckCard = stuck?.GetValueOrDefault(taskId ?? 0) ?? stuck?.GetValueOrDefault(lastId ?? 0);
+                var stuckCard = stuck?.GetValueOrDefault(taskId ?? (busy ? 0 : lastId ?? 0));
                 var start = lease?.AcquiredAt ?? card?.Started;
                 return new FleetMapLane(lane.Name, worker?.Provider ?? lease?.Provider, card, lane.Reference, busy, problem,
-                    start.HasValue ? Age(now.UtcDateTime - start.Value) : null) { Status = status, Worker = worker, StuckCard = stuckCard };
+                    start.HasValue ? Age(now.UtcDateTime - start.Value) : null)
+                {
+                    Status = status, Worker = worker, StuckCard = stuckCard,
+                    Next = card == null ? null : nextByTask?.GetValueOrDefault(card.Id)
+                };
             }).OrderByDescending(l => l.Worker is { Stale: false })
                 .ThenByDescending(l => l.Busy).ThenByDescending(l => l.Problem != null).ToArray();
+            // Prefer a current holder to lane history, regardless of inventory order.
+            var shown = new HashSet<int>();
+            foreach (var index in Enumerable.Range(0, tiles.Length).OrderByDescending(i => tiles[i].Card != null))
+                if (tiles[index].StuckCard is { } stuckItem && !shown.Add(stuckItem.TaskId))
+                    tiles[index] = tiles[index] with { StuckCard = null };
+
             var heartbeat = FleetMapRoom.LastSeen(machine) is { } at ? $"Last seen {Age(now - at)} ago"
                 : machine.Kind == "vm" ? null : "Never seen";
             var points = machine.Sample == null ? [] : samples[machine.MachineId[3..]].ToArray();
@@ -206,7 +219,7 @@ public sealed record FleetMapModel(IReadOnlyList<FleetMapRoom> Rooms,
             .Except(rooms.SelectMany(r => r.Lanes).Select(l => l.StuckCard?.TaskId).OfType<int>()).ToHashSet();
         return new(rooms, waiting, Explain(rooms, waiting, queue, byId))
         {
-            Retired = retired, AsOf = now.UtcDateTime,
+            Retired = retired, AsOf = now.UtcDateTime, NextByTask = nextByTask,
             StuckCount = stuck?.Keys.Count(id => !hidden.Contains(id)) ?? 0
         };
     }

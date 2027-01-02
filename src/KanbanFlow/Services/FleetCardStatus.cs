@@ -140,7 +140,7 @@ public sealed class FleetCardStatusService(
                     .OrderByDescending(e => e.OccurredAt).ThenByDescending(e => e.Id).Select(e => e.Phase).FirstOrDefault()
             }).ToDictionaryAsync(l => l.Id, l => l.Phase, ct);
 
-        var decisions = await FleetDecision.ReadAsync(db, github, ct, projectId: projectId);
+        var decisions = await FleetDecision.ReadAsync(db, github, ct, projectId: projectId, utcNow: now.UtcDateTime, heartbeats: heartbeats);
         var result = new Dictionary<int, FleetCardStatusView>();
         foreach (var row in taskRows)
         {
@@ -156,7 +156,7 @@ public sealed class FleetCardStatusService(
             var status = FleetCardStatusComposer.Map(task, item, lease, lane, pipelineStage,
                 lease == null ? null : phases.GetValueOrDefault(lease.Id));
             if (status?.Work is { } work && decisions.TryGetValue(task.Id, out var decision))
-                status = status with { Work = work with { Decision = decision }, Label = decision.StuckReason ?? status.Label };
+                status = status with { Work = work with { Decision = decision }, Label = decision.Stage == "build" ? status.Label : decision.StageLabel };
             if (status is not null)
                 result[task.Id] = status;
         }

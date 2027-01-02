@@ -67,8 +67,8 @@ public sealed class WorkerActionService(IDbContextFactory<AppDbContext> factory,
         var work = FleetStageState.Resolve(done ? "done" : row?.Stage,
             FleetWorkQueueStatuses.IsActive(item?.Status) ? item!.Stage : null, done ? "done" : item?.Status,
             lease?.LaneId, lease?.MachineId, lane?.Phase);
-        if (work != null && row != null)
-            work = work with { Decision = (await FleetDecision.ReadAsync(db, github, ct, id)).GetValueOrDefault(id) };
+        if (work != null && (row != null || item?.Status == "queued"))
+            work = work with { Decision = (await FleetDecision.ReadAsync(db, github, ct, id, utcNow: now, heartbeats: beats)).GetValueOrDefault(id) };
         var holder = ClaimPolicy.IsStale(task.ClaimedBy, task.ClaimedAt, now, ttl.Value) ? null : task.ClaimedBy;
         var state = WorkerActionRegistry.State(work, task.WorkerBlocked, lane, holder);
         var stage = work?.Stage ?? row?.Stage ?? item?.Stage ?? "build";
@@ -88,7 +88,8 @@ public sealed class WorkerActionService(IDbContextFactory<AppDbContext> factory,
             (row?.QaPassed switch { true => "passed", false => "failed", _ => "not recorded" }) +
             $" · Checks: {row?.GitHubChecks ?? "not recorded"}";
         var actions = WorkerActionRegistry.For(state, order.FindIndex(i => i.TaskId == id), order.Count, ready, pr, environment,
-            item is { Status: "dispatched", DispatchedLeaseId: null } && lease == null, held: work?.Held == true)
+            item is { Status: "dispatched", DispatchedLeaseId: null } && lease == null, held: work?.Held == true,
+            pinned: item?.Status == "queued" && !string.IsNullOrWhiteSpace(item.TargetLaneId) && lease == null)
             .Select(a => a with { Api = a.Api.Replace("{taskId}", id.ToString()) }).ToArray();
         // Exclude lease heartbeats, but bind a confirmation to the exact run, stage and evidence.
         var version = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
@@ -99,8 +100,12 @@ public sealed class WorkerActionService(IDbContextFactory<AppDbContext> factory,
             Item = item?.Id, QueueStatus = item?.Status, QueueUpdate = item?.UpdatedAt.Ticks, Brief = brief?.UpdatedAt,
             Order = item?.Status is "queued" or "removed" ? order.Select(i => i.Id) : null
         })));
-        return new(new(id, project, state, version, environment, pr, checks, commit, actions) { Work = work, RequiredRole = requiredRole },
-            task, row, item, order, brief, stage, ready);
+        var controls = new WorkerControls(id, project, state, version, environment, pr, checks, commit, actions)
+        {
+            Work = work, RequiredRole = requiredRole,
+            YourTurn = work?.Decision is { } decision ? decision.Actor == FleetActor.Owner : WorkerActionRegistry.IsOwnerTurn(state)
+        };
+        return new(controls, task, row, item, order, brief, stage, ready);
     }
 
     public async Task<WorkerResult> ExecuteAsync(int id, string action, WorkerCommand request, CancellationToken ct = default)
@@ -151,6 +156,11 @@ public sealed class WorkerActionService(IDbContextFactory<AppDbContext> factory,
                 await db.SaveChangesWithAuditAsync(Owner, ct);
                 detail = JsonSerializer.Serialize(new UndoData(s.Item!.Id, index, (await ReadAsync(db, id, ct)).Controls.Version));
                 message = action switch { "remove" => "Removed from queue", "top" => "Moved to top", "up" => "Moved up", _ => "Moved down" };
+                break;
+            case "unpin":
+                s.Item!.TargetLaneId = null;
+                s.Item.UpdatedAt = now;
+                message = "Unpinned lane";
                 break;
             case "take":
                 await TaskService.ClaimInContextAsync(db, id, Owner, now, ttl.Value, false, ct);

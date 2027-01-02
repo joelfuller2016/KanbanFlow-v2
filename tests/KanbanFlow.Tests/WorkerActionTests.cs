@@ -115,7 +115,7 @@ public sealed partial class FleetHandoffPipelineTests
         }
         using var client = Client(app);
         var view = await Controls(client, id);
-        Assert.Equal(allowed, view.YourTurn);
+        Assert.True(view.YourTurn);
         Assert.Equal(allowed, view.Actions.Any(a => a.Id == "approve"));
         await using var scope = app.Services.CreateAsyncScope();
         var controls = scope.ServiceProvider.GetRequiredService<WorkerActionService>();
@@ -179,7 +179,22 @@ public sealed partial class FleetHandoffPipelineTests
         Assert.Contains(decision.StuckReason!, journey.Text);
         var inbox = new NeedsYouService(factory, TimeProvider.System, app.Configuration);
         var map = await new FleetStuckCache(TimeProvider.System).GetAsync(inbox, default);
-        Assert.Equal(decision.StuckReason, map[id].Reason);
+        Assert.DoesNotContain(id, map.Keys);
+        Assert.DoesNotContain((await inbox.GetAsync()).Items, i => i.TaskId == id);
+        Assert.Equal(detail.Work.Next, controls.Work!.Next);
+        Assert.Contains(detail.Work.Next, board.Work!.ChipText(journey));
+        await using var services = new ServiceCollection().AddLogging()
+            .AddSingleton(provider.GetRequiredService<WorkerActionService>())
+            .AddSingleton<IJSRuntime>(new StaticJs()).BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        foreach (var surface in new[] { "header", "drawer" })
+        {
+            var html = await renderer.Dispatcher.InvokeAsync(async () =>
+                (await renderer.RenderComponentAsync<WorkerBar>(ParameterView.FromDictionary(
+                    new Dictionary<string, object?> { ["TaskId"] = id, ["Surface"] = surface }))).ToHtmlString());
+            Assert.Contains(detail.Work.Next, html);
+            Assert.DoesNotContain("Your turn", html);
+        }
         var queue = await provider.GetRequiredService<FleetWorkQueueStore>().GetAsync(project);
         await using var check = factory.CreateDbContext();
         var model = FleetBoardComposer.Build(new(check.Projects.Single(p => p.Id == project),
@@ -188,8 +203,24 @@ public sealed partial class FleetHandoffPipelineTests
         {
             Decisions = new Dictionary<int, FleetDecision> { [id] = decision }
         });
-        Assert.Equal(1, model.NeedsYouCount);
-        Assert.Equal(decision.StuckReason, Assert.Single(model.Columns.SelectMany(c => c.Tiles)).StatusLine);
+        Assert.Equal(0, model.NeedsYouCount);
+        Assert.Equal(detail.Work.Next, Assert.Single(model.Columns.SelectMany(c => c.Tiles)).StatusLine);
+
+        var pipeline = check.FleetCardPipelines.Single(p => p.TaskId == id);
+        pipeline.Stage = "qa";
+        check.FleetCardEvents.Add(new() { TaskId = id, Kind = FleetCardEventKinds.Status, Actor = "worker",
+            Message = "A human must QA this card.", CreatedAt = DateTime.UtcNow });
+        await check.SaveChangesWithAuditAsync("owner");
+        var human = await provider.GetRequiredService<WorkerActionService>().GetAsync(id);
+        Assert.True(human.YourTurn);
+        Assert.Equal(FleetActor.Owner, human.Work!.Decision!.Actor);
+        Assert.Equal(human.Work.Next, Assert.Single((await inbox.GetAsync()).Items, i => i.TaskId == id).Reason);
+        Assert.Contains("human must QA", human.Work.Next);
+        check.FleetCardEvents.Add(new() { TaskId = id, Kind = FleetCardEventKinds.Qa, Actor = "worker",
+            Message = "QA failed on TEST.", CreatedAt = DateTime.UtcNow.AddSeconds(1) });
+        await check.SaveChangesWithAuditAsync("owner");
+        Assert.Equal(FleetActor.Bot, (await FleetDecision.ReadAsync(check, null, default))[id].Actor);
+        Assert.DoesNotContain((await inbox.GetAsync()).Items, i => i.TaskId == id);
     }
 
     [Fact]
@@ -309,6 +340,33 @@ public sealed partial class FleetHandoffPipelineTests
         await using var db = factory.CreateDbContext();
         Assert.True(db.FleetCardPipelines.Single(p => p.TaskId == id).DeployApproved);
         Assert.Equal("De-codex-1", db.FleetTaskLeases.Single(l => l.TaskId == id).LaneId);
+    }
+
+    [Fact]
+    public async Task MissingLaneOffersExplicitUnpinWithoutChangingQueueOrderOrOtherTargets()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (project, id) = await SeedAsync(factory);
+        await using var app = await StartAsync(factory);
+        await using var scope = app.Services.CreateAsyncScope();
+        var service = scope.ServiceProvider.GetRequiredService<WorkerActionService>();
+        await using var db = factory.CreateDbContext();
+        db.FleetWorkQueueItems.Add(new() { ProjectId = project, TaskId = id, QueuedBy = "owner",
+            Status = "queued", TargetMachineId = "pc:Desk", TargetEngine = "codex", TargetLaneId = "gone", Position = 7 });
+        await db.SaveChangesWithAuditAsync("owner");
+        var controls = await service.GetAsync(id);
+        Assert.True(controls.YourTurn);
+        Assert.Contains(controls.Actions, a => a.Id == "unpin");
+        Assert.Contains(controls.Actions, a => a.Id == "reassign");
+        var detail = await scope.ServiceProvider.GetRequiredService<FleetCardEventStore>().GetBoardAsync(id);
+        Assert.Equal(controls.Work!.Next, detail.Work!.Next);
+        Assert.Contains("Pinned to lane gone", detail.Work.Next);
+        Assert.False((await service.ExecuteAsync(id, "unpin", new(controls.Version))).Stale);
+        db.ChangeTracker.Clear();
+        var row = db.FleetWorkQueueItems.Single(i => i.TaskId == id);
+        Assert.Null(row.TargetLaneId);
+        Assert.Equal(("queued", 7, "pc:Desk", "codex"), (row.Status, row.Position, row.TargetMachineId, row.TargetEngine));
+        Assert.DoesNotContain((await service.GetAsync(id)).Actions, a => a.Id == "unpin");
     }
 
     [Fact]

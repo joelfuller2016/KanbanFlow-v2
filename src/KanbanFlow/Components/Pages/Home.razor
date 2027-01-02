@@ -7,6 +7,7 @@
 @inject ITaskService TaskSvc
 @inject ClaimTtlSetting ClaimTtlSetting
 @inject IJSRuntime JS
+@inject IServiceProvider Services
 
 <PageTitle>KanbanFlow</PageTitle>
 
@@ -778,7 +779,7 @@ else
             await Task.Delay(250, search.Token);
             var ids = OrganizationProjects().Select(p => p.Id).ToArray();
             await using var db = await DbFactory.CreateDbContextAsync(search.Token);
-            var matches = await CardSearch.FindAsync(db, searchQuery, ids, search.Token);
+            var matches = await CardSearch.FindAsync(db, searchQuery, ids, search.Token, Services.GetService<GitHubReadCache>());
             if (!search.IsCancellationRequested) cardMatches = matches;
         }
         catch (OperationCanceledException) when (search.IsCancellationRequested) { }

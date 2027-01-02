@@ -202,7 +202,11 @@ public sealed partial class FleetHandoffPipelineTests
         await db.SaveChangesAsync();
         using var poller = ActivatorUtilities.CreateInstance<FleetGitHubSyncService>(app.Services);
         await poller.PollAsync(default);
-        var inbox = new NeedsYouService(factory, TimeProvider.System, app.Configuration);
+        // Keep the review gate isolated from missing-deployer alerts after QA passes.
+        var beats = app.Services.GetRequiredService<FleetHeartbeatStore>();
+        await beats.RecordAsync(new("Dell", null, null, null, null, null, null, null, null, null, null, null,
+            Lanes: JsonSerializer.SerializeToElement(new[] { new { laneId = "deploy", state = "idle", role = "deployer" } })), default);
+        var inbox = new NeedsYouService(factory, TimeProvider.System, app.Configuration, heartbeats: beats);
         var decision = (await FleetDecision.ReadAsync(db, null, default))[taskId];
         Assert.Equal("qa", decision.Stage);
         Assert.Null(decision.Primary);

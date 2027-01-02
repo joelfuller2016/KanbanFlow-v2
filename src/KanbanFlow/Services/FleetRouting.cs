@@ -26,7 +26,7 @@ public sealed record FleetMachineEligibility(
 public static class FleetRouting
 {
     public static readonly IReadOnlyList<string> KnownClis = ["claude", "codex", "agy"];
-    public static readonly IReadOnlyList<string> KnownRoles = ["frontend", "backend", "qa", "infra", "any"];
+    public static readonly IReadOnlyList<string> KnownRoles = ["frontend", "backend", "qa", "infra", "deployer", "any"];
     public const string DefaultRole = "any";
 
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
@@ -66,7 +66,7 @@ public static class FleetRouting
         if (string.IsNullOrWhiteSpace(role)) return DefaultRole;
         var trimmed = role.Trim().ToLowerInvariant();
         if (!KnownRoles.Contains(trimmed, StringComparer.Ordinal))
-            throw new ValidationException("Squad role must be frontend, backend, qa, infra, or any.");
+            throw new ValidationException("Squad role must be frontend, backend, qa, infra, deployer, or any.");
         return trimmed;
     }
 

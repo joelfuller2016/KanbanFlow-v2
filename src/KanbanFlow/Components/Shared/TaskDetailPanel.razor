@@ -91,7 +91,7 @@
 
         <div class="offcanvas-body task-detail-body">
             @* Deploy approval lives in the header Worker bar (#deploy-approval), not the brief panel. *@
-            @if (CheckSource is not null && CheckSource != "deploy-approval")
+            @if (CheckSource is not (null or "deploy-approval" or "worker-bar"))
             {
                 <CardCheckSource TaskId="Task.Id" Source="@CheckSource" @key="(Task.Id, CheckSource)" />
             }
@@ -1680,13 +1680,16 @@
 
         wasOpen = IsOpen;
 
-        // Reset editing state when task changes
-        isEditingName = false;
-        confirmingDelete = false;
-        newSubtaskText = null;
-        newAcceptanceCriterionText = null;
-        addingChildSubtaskToId = AddSubtaskParentId;
-        newChildSubtaskText = null;
+        // The board replaces the quick-loaded task while the user may already be editing.
+        if (freshOpen || !IsOpen || Task?.Id != loadedCommentsTaskId)
+        {
+            isEditingName = false;
+            confirmingDelete = false;
+            newSubtaskText = null;
+            newAcceptanceCriterionText = null;
+            addingChildSubtaskToId = AddSubtaskParentId;
+            newChildSubtaskText = null;
+        }
         if (AddSubtaskParentId.HasValue || ExpandSubtasksOnOpen)
         {
             subtasksExpanded = true;

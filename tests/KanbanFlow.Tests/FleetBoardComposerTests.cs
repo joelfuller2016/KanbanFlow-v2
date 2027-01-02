@@ -8,6 +8,23 @@ public sealed class FleetBoardComposerTests
     private static readonly DateTime Now = new(2026, 12, 30, 4, 0, 0, DateTimeKind.Utc);
 
     [Fact]
+    public void BotDecisionPreservesFailedChecksInOwnerCount()
+    {
+        const string url = "https://github.com/brew/topia/pull/13";
+        var input = Input(Project(), [Task(4, "Failed checks", WorkStatus.Review)],
+            [Lease(4, "pc:Dell", "De-codex-2", "Codex")],
+            new Dictionary<int, IReadOnlyList<FleetBoardLink>> { [4] = [new(url, "PR #13", "open", "fail")] });
+        var model = FleetBoardComposer.Build(input with
+        {
+            Decisions = new Dictionary<int, FleetDecision> { [4] = FleetDecision.Decide("review", true, false, null, null, url, "open") }
+        });
+        var tile = Assert.Single(model.Columns.SelectMany(c => c.Tiles));
+        Assert.True(tile.NeedsYou);
+        Assert.Equal("QA failed", tile.NeedsYouReason);
+        Assert.Equal(1, model.NeedsYouCount);
+    }
+
+    [Fact]
     public void MapsCardsOntoReadyBuildingCheckingNeedsYouAndDone()
     {
         var project = Project();

@@ -12,12 +12,12 @@
             }
             else
             {
-                <strong data-testid="fleet-card-summary-stage">@(work?.Name ?? "Fleet")</strong>
+                <strong data-testid="fleet-card-summary-stage">@(work?.Decision?.StageLabel ?? work?.Name ?? "Fleet")</strong>
                 @if (!string.IsNullOrWhiteSpace(work?.Activity ?? board.Status))
                 {
                     <span data-testid="fleet-card-summary-status"> · @(work?.Activity ?? board.Status)</span>
                 }
-                @if (work?.Decision?.StuckReason is { } reason) { <span> · @reason</span> }
+                @if (work?.Decision?.Next is { } reason) { <span> · @reason</span> }
                 <span data-testid="fleet-card-summary-completed"> · Completed: @board.CompletedCount of @board.ChecklistCount</span>
             }
         </div>

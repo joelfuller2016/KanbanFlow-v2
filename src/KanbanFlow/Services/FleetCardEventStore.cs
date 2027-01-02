@@ -36,7 +36,7 @@ public sealed record FleetCommitWrite(string? Sha, string? Message);
 public sealed class FleetCardEventStore(
     IDbContextFactory<AppDbContext> factory,
     TimeProvider clock,
-    ITaskService tasks, GitHubReadCache? github = null)
+    ITaskService tasks, GitHubReadCache? github = null, FleetHeartbeatStore? heartbeats = null)
 {
     public const int StatusNoteMaxLength = 500;
     public static readonly TimeSpan UpdateInterval = TimeSpan.FromMinutes(1);
@@ -141,8 +141,9 @@ public sealed class FleetCardEventStore(
         var latestStatus = taskStatus == WorkStatus.Done ? FleetWorkQueueStatuses.Done : latest?.Status;
         var work = FleetStageState.Resolve(stage, queue?.Stage, latestStatus,
             active?.LaneId, active?.MachineId, phase);
-        if (work != null && pipeline != null)
-            work = work with { Decision = (await FleetDecision.ReadAsync(db, github, ct, taskId)).GetValueOrDefault(taskId) };
+        if (work != null && (pipeline != null || queue?.Status == "queued"))
+            work = work with { Decision = (await FleetDecision.ReadAsync(db, github, ct, taskId, utcNow: clock.GetUtcNow().UtcDateTime,
+                heartbeats: heartbeats ?? new FleetHeartbeatStore(factory, clock, new FleetWorkerOptions()))).GetValueOrDefault(taskId) };
         var status = taskStatus == WorkStatus.Done ? FleetWorkQueueStatuses.Done : queue?.Status
             ?? (string.Equals(stage, FleetPipelineStages.Done, StringComparison.OrdinalIgnoreCase) ? FleetWorkQueueStatuses.Done : "");
         return new(

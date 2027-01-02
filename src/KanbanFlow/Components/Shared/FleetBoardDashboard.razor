@@ -664,7 +664,7 @@
     private async Task LoadLinksAsync()
     {
         await using var db = await DbFactory.CreateDbContextAsync(lifetime.Token);
-        decisions = await FleetDecision.ReadAsync(db, Services.GetService<GitHubReadCache>(), lifetime.Token, projectId: Project.Id);
+        decisions = await FleetDecision.ReadAsync(db, Services.GetService<GitHubReadCache>(), lifetime.Token, projectId: Project.Id, heartbeats: Services.GetService<FleetHeartbeatStore>());
         var ids = PipelineTaskIds();
         links = [];
         if (ids.Length == 0)

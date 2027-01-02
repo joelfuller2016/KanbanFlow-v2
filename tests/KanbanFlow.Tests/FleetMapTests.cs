@@ -85,6 +85,24 @@ public sealed class FleetMapTests
         Assert.True(Build(Pc with { Status = "offline" }).Rooms[0].Online);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void RepeatedLaneHistoryShowsOneFailureAndPrefersCurrentHolder(bool held)
+    {
+        var pc = Pc with { Lanes = [new("a", "idle"), new("b", "idle"), new("cx", "idle")],
+            ActiveLeases = held ? [Lease] : [] };
+        NeedsYouItem item = new(7, 10, "Workshop", "Fix", "QA failed", "stuck", Now.UtcDateTime, "Open", "/");
+        var model = FleetMapModel.Build(new(Now, true, [pc]), TeamSnapshot.Empty(10),
+            new(10, true, [], 0, 0, 0, 0, false), [Card], [], Now,
+            stuck: new Dictionary<int, NeedsYouItem> { [7] = item },
+            lastTasks: pc.Lanes.ToDictionary(l => ("PC:DESK", l.Name.ToUpperInvariant()), _ => 7),
+            nextByTask: new Dictionary<int, string?> { [7] = item.Reason });
+        var lane = Assert.Single(Assert.Single(model.Rooms).Lanes, l => l.StuckCard != null);
+        Assert.Equal(held, lane.Busy);
+        if (held) Assert.Equal(item.Reason, lane.Next);
+    }
+
     [Fact]
     public async Task StuckCardsFlagCurrentAndPreviousWorkWithoutMakingIdleLanesBusy()
     {

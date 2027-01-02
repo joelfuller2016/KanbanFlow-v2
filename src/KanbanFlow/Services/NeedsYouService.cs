@@ -10,7 +10,7 @@ public sealed record NeedsYouItem(int TaskId, int ProjectId, string ProjectName,
     string Reason, string ReasonKind, DateTime Since, string ActionLabel, string ActionUrl)
 {
     [System.Text.Json.Serialization.JsonIgnore]
-    public bool IsPullReview => ReasonKind == NeedsYouService.Review && Reason == NeedsYouService.PullReview;
+    public bool IsPullReview => ReasonKind == NeedsYouService.Review && ActionLabel == "Open PR";
 }
 
 public sealed record NeedsYouInbox(IReadOnlyList<NeedsYouItem> Items, Dictionary<string, int> CountsByKind)
@@ -20,7 +20,8 @@ public sealed record NeedsYouInbox(IReadOnlyList<NeedsYouItem> Items, Dictionary
 }
 
 public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, TimeProvider clock,
-    IConfiguration configuration, GitHubReadCache? github = null, ClaimTtlSetting? claimTtl = null)
+    IConfiguration configuration, GitHubReadCache? github = null, ClaimTtlSetting? claimTtl = null,
+    FleetHeartbeatStore? heartbeats = null)
 {
     public const string Stuck = "stuck", Review = "review", Deploy = "deploy", Blocked = "blocked", Stale = "stale";
     public static readonly IReadOnlyList<string> Kinds = [Stuck, Deploy, Review, Blocked, Stale];
@@ -57,14 +58,14 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
                 t.ClaimedBy, t.ClaimedAt, t.LeaseExpiresAt, t.WorkerBlocked,
                 Dependency = t.Dependencies.Where(d => d.DependsOnTaskItem.Status != WorkStatus.Done)
                     .Min(d => (DateTime?)d.CreatedAt),
-                p.Stage, p.QaPassed, ReviewRecorded = (bool?)p.ReviewRecorded, p.ReviewVerdict,
+                p.Stage, p.QaPassed,
                 PipelineAt = (DateTime?)p.UpdatedAt, Expiry = (DateTime?)l.ExpiresAt,
                 last.EndReason, Ended = (DateTime?)last.EndedAt, Expired = (DateTime?)last.ExpiresAt,
                 QaAt = db.FleetCardEvents.Where(e => e.TaskId == t.Id && e.Kind == FleetCardEventKinds.Qa)
                     .Max(e => (DateTime?)e.CreatedAt),
                 DeployedAt = db.FleetCardEvents.Where(e => e.TaskId == t.Id && e.Kind == FleetCardEventKinds.Deployed)
                     .Max(e => (DateTime?)e.CreatedAt),
-                p.QaEnvironment, PacketId = (int?)packet.Id, PacketStage = packet.Stage,
+                PacketId = (int?)packet.Id, PacketStage = packet.Stage,
                 packet.Outcome, PacketStatus = packet.Status, PacketAt = (DateTime?)packet.CreatedAt,
                 Evidence = db.TaskEvidence.Where(e => e.WorkItem.TaskItemId == t.Id)
                     .OrderByDescending(e => e.CreatedAt).ThenByDescending(e => e.Id)
@@ -85,7 +86,8 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
                     .Select(a => new { Url = a.Url!, At = a.UpdatedAt, a.Id }).ToList()
             }).AsSplitQuery().ToListAsync(ct);
 
-        var decisions = await FleetDecision.ReadAsync(db, github, ct);
+        var decisions = await FleetDecision.ReadAsync(db, github, ct, utcNow: now,
+            heartbeats: heartbeats ?? new FleetHeartbeatStore(factory, clock, new FleetWorkerOptions()));
         var reports = cards.Where(c => c.Evidence != null)
             .ToDictionary(c => c.Evidence!.Id, c => ParseChecks(c.Evidence!.Checks));
         var current = await CurrentReportsAsync(db, cards.Where(c => c.Evidence != null &&
@@ -94,10 +96,19 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
         List<NeedsYouItem> items = [];
         foreach (var c in cards)
         {
-            void Add(string kind, string reason, DateTime? since = null, string? pr = null, string? source = null, string label = "Open card") =>
+            var decision = decisions.GetValueOrDefault(c.Id);
+            void Add(string kind, string reason, DateTime? since = null, string? pr = null, string? source = null, string label = "Open card")
+            {
+                // Keep a single owner row even when a queue problem coincides with a failed check.
+                if (decision?.QueueWarning != null)
+                {
+                    if (reason != decision.Next) reason = $"{decision.Next} · {reason}";
+                    (pr, source, label) = (null, "#worker-bar", "Inspect worker");
+                }
                 items.Add(new(c.Id, c.ProjectId, c.ProjectName, c.Name, reason, kind,
                     DateTime.SpecifyKind(since ?? c.UpdatedAt, DateTimeKind.Utc),
                     pr == null ? label : "Open PR", pr ?? $"/project/{c.ProjectId}?task={c.Id}{source}"));
+            }
 
             // One row per card. A failure takes precedence over a pending approval.
             var expiry = c.Expiry ?? c.LeaseExpiresAt;
@@ -106,7 +117,6 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
             var candidates = c.External.Concat(c.Attachments).Concat(c.Handoffs)
                 .OrderByDescending(link => link.At).ThenByDescending(link => link.Id)
                 .Select(link => link.Url).Concat(MirroredDescription.PullRequestUrls(c.Mirror));
-            var decision = decisions.GetValueOrDefault(c.Id);
             var (pr, pull) = CurrentPull(decision?.PrUrl is { } selected ? [selected] : candidates);
             var evidence = c.Evidence is { } latest && current.Contains(latest.Id) ? latest : null;
             var report = evidence != null ? reports[evidence.Id] : default;
@@ -114,9 +124,6 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
             // A workflow report also creates a verification comment. Don't resurrect a superseded report.
             if (evidence == null && c.Evidence != null && verification?.Text.StartsWith("Reported result for task #") == true)
                 verification = null;
-            // Automated review can advance the pipeline without satisfying the Done gate.
-            var formalReviewPending = c.Stage is FleetWorkQueueStages.Qa or FleetWorkQueueStages.Deploy
-                && !FleetHandoffPipelineGates.HasReviewApproval(c.ReviewRecorded == true, c.ReviewVerdict);
             // Acceptance covers verification through that decision, including the report's own comment.
             var needsReview = c.Status == WorkStatus.Review && (decision == null || decision.Primary == "review")
                 && (evidence?.AcceptedAt is not { } acceptedAt
@@ -135,8 +142,9 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
             }.Max();
             bool Unresolved(DateTime? at) => passedAt == null || at >= passedAt;
             static string PullPath(string url) => string.Concat(new Uri(url).Segments.Take(5)).TrimEnd('/');
-            if (decision?.StuckReason is { } reason && (decision.Stage == "deploy" || !(c.DeployedAt > qaAt)))
-                Add(Stuck, reason, qaAt, source: "#fleet-status", label: decision.Stage == "deploy" ? "Inspect PR link" : "Inspect QA");
+            // Bot ownership applies only to the stage decision. Checks and lease failures are independent.
+            if (decision is { Actor: FleetActor.Owner, StuckReason: not null, QueueWarning: null } && (decision.Stage == "deploy" || !(c.DeployedAt > qaAt)))
+                Add(Stuck, decision.Next!, qaAt, source: "#fleet-status", label: decision.QaFailure ? "Inspect QA" : "Inspect PR link");
             else if (pull is { State: "open" or "draft", Checks: "fail" })
                 Add(Stuck, $"Checks failed: PR #{pull.Pull.Number} · {pull.FailedCheck ?? "GitHub checks"}.",
                     pr: $"https://github.com{PullPath(pr!)}/checks");
@@ -150,12 +158,15 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
                 Add(Stuck, "The worker’s lease expired.", expiry ?? c.Expired, source: "#fleet-status", label: "Inspect worker");
             else if (unclaimed && FleetLeaseReleaseReasons.IsFailed(c.EndReason))
                 Add(Stuck, "The worker released this card with an error.", c.Ended, source: "#fleet-status", label: "Inspect worker");
+            else if (decision?.QueueWarning != null)
+                Add(Stuck, decision.Next!, c.PipelineAt);
             else if (decision?.Primary == "approve")
-                Add(Deploy, formalReviewPending ? $"{decision.Attention} Formal review is also required." : decision.Attention!,
+                Add(Deploy, decision.Attention!,
                     c.PipelineAt, source: "#deploy-approval", label: "Review deploy");
-            else if (formalReviewPending)
-                Add(Review, decision?.PrUrl == null ? "Formal review approval is required." : PullReview,
-                    c.PipelineAt, pr: decision?.PrUrl);
+            else if (decision is { Actor: FleetActor.Owner, FormalReviewPending: true })
+                Add(Review, decision.Next!, c.PipelineAt, pr: decision.PrUrl);
+            else if (decision?.Primary == "review")
+                Add(Review, decision.Next!, pr: decision.PrUrl);
             else if (needsReview && (verification != null || evidence != null && report.Failure == null))
             {
                 var useComment = verification != null && (evidence == null || verification.CreatedAt >= evidence.CreatedAt);

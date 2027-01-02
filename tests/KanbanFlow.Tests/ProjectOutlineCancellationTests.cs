@@ -308,7 +308,7 @@ public sealed class ProjectOutlineCancellationTests
         var waiting = new TaskItem { Name = "Waiting", Feature = feature };
         waiting.Dependencies.Add(new() { Project = feature.Project, DependsOnTaskItem = ready });
         var stuck = new TaskItem { Name = "QA failed", Feature = feature };
-        db.AddRange(ready, waiting, stuck);
+        db.AddRange(ready, waiting, stuck, new TaskItem { Name = "Child", Feature = feature, ParentTask = ready });
         await db.SaveChangesAsync();
         db.FleetCardPipelines.Add(new() { TaskId = stuck.Id, ProjectId = feature.ProjectId, QaPassed = false });
         await db.SaveChangesAsync();
@@ -323,6 +323,11 @@ public sealed class ProjectOutlineCancellationTests
             await board.QuiescenceTask;
             var doc = new AngleSharp.Html.Parser.HtmlParser().ParseDocument(board.ToHtmlString());
             var titles = doc.QuerySelectorAll(".board-card-title").Select(t => t.TextContent.Trim()).ToHashSet();
+            if (blocked)
+            {
+                Assert.Contains("Showing 2 of 4 tasks", doc.Body!.TextContent);
+                Assert.Contains("Filters: 2/4", doc.Body.TextContent);
+            }
             Assert.Equal(blocked, titles.Contains(stuck.Name));
             Assert.Equal(blocked, titles.Contains(waiting.Name));
             Assert.Equal(!blocked, titles.Contains(ready.Name));
@@ -350,6 +355,29 @@ public sealed class ProjectOutlineCancellationTests
             Assert.Equal(3, doc.QuerySelectorAll(".board-card").Length);
             Assert.Equal(["Done Dec 15", "Done Dec 14"], doc.QuerySelectorAll(".board-card time").Select(t => t.TextContent));
         });
+    }
+
+    [Fact]
+    public async Task DeepLinkLoadsOnlyTheRequestedEditingGraphWithinItsProject()
+    {
+        using var factory = new SqliteTestFactory();
+        using var db = factory.CreateDbContext();
+        var feature = new Feature { Name = "Ops", Project = new Project { Name = "Project" } };
+        var card = new TaskItem { Name = "Requested", Feature = feature,
+            AcceptanceCriteria = [new() { Text = "Check" }], Subtasks = [new() { Text = "Step" }],
+            Attachments = [new() { SourceUrl = "https://example.org" }] };
+        db.AddRange(card, new TaskItem { Name = "Unrelated", Feature = feature });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        Assert.Null(await ProjectView.LoadLinkedTaskAsync(db, feature.ProjectId + 1, card.Id, default));
+        var loaded = await ProjectView.LoadLinkedTaskAsync(db, feature.ProjectId, card.Id, default);
+        Assert.NotNull(loaded);
+        Assert.Equal("Project", loaded.Feature.Project.Name);
+        Assert.Single(loaded.AcceptanceCriteria);
+        Assert.Single(loaded.Subtasks);
+        Assert.Single(loaded.Attachments);
+        Assert.Single(db.Tasks.Local);
+        Assert.Same(loaded, Assert.Single(loaded.Feature.Tasks));
     }
 
     [Fact]
