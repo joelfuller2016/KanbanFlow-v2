@@ -77,6 +77,7 @@ public sealed class FleetPhaseTests : IDisposable
         Assert.Equal(current.Name, status.Title);
         Assert.Equal(taskId, status.LastTaskId);
         Assert.Equal(last.ProjectId, status.LastProjectId);
+        Assert.Equal("App", status.LastProjectName);
     }
 
     [Theory]

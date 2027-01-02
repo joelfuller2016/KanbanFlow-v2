@@ -16,6 +16,7 @@ public sealed record FleetLaneStatus(string MachineId, string LaneId, string? Pr
     internal FleetStageState? Work { get; init; }
     public bool Queued { get; init; }
     public int? LastProjectId { get; init; }
+    public string? LastProjectName { get; init; }
     public string Url => $"/fleet?lane={Uri.EscapeDataString(LaneId)}&machine={Uri.EscapeDataString(MachineId)}";
 }
 
@@ -131,7 +132,7 @@ public sealed class FleetPhaseEventStore(IDbContextFactory<AppDbContext> factory
                           where EF.Functions.Collate(h.MachineId, "NOCASE") == machine
                              && EF.Functions.Collate(h.LaneId, "NOCASE") == lane
                           orderby h.EndedAt descending, h.Id descending
-                          select new { h.TaskId, h.Provider, h.EndedAt, t.Name, t.Feature.ProjectId }).FirstOrDefaultAsync(ct);
+                          select new { h.TaskId, h.Provider, h.EndedAt, t.Name, t.Feature.ProjectId, ProjectName = t.Feature.Project.Name }).FirstOrDefaultAsync(ct);
         var heartbeat = await db.FleetPcHeartbeats.Where(h => EF.Functions.Collate(h.MachineName, "NOCASE") == machine.Substring(3)
                 && machine.StartsWith("pc:")).Select(h => (DateTime?)h.ReceivedAt).FirstOrDefaultAsync(ct);
         var worker = CurrentWorker(Worker(machine, lane), hasLease: false);
@@ -143,7 +144,7 @@ public sealed class FleetPhaseEventStore(IDbContextFactory<AppDbContext> factory
             worker?.CardId, current?.Name, null, null, null, worker?.LastActivityAt?.UtcDateTime ?? last?.EndedAt,
             WorkerStall(worker), [], current?.ProjectId, worker?.LeaseId, null,
             worker?.HeartbeatAt?.UtcDateTime ?? heartbeat, WorkerError(worker), null, last?.TaskId, last?.Name)
-            { LastProjectId = last?.ProjectId };
+            { LastProjectId = last?.ProjectId, LastProjectName = last?.ProjectName };
     }
 
     public async Task<IReadOnlyList<FleetLaneStatus>> GetStalledLanesAsync(CancellationToken ct = default) =>

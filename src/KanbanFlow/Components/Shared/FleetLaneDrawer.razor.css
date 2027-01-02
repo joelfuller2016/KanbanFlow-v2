@@ -22,6 +22,7 @@
 .cur.stalled { border-left-color: #f59e0b; }
 .cur.error { border-left-color: var(--red); }
 .cur .ct { font-weight: 700; font-size: 14px; line-height: 1.35; }
+.project { display: inline-block; border-radius: 999px; background: #ebf3ff; color: #134e94; padding: 1px 7px; font-size: 11px; font-weight: 650; margin-right: 4px; }
 .cur .cm { font-size: 12px; color: var(--blue); margin-top: 4px; font-weight: 600; }
 .rail9 { display: grid; grid-template-columns: repeat(9,1fr); position: relative; margin-top: 4px; }
 .rail9 .st { display: flex; flex-direction: column; align-items: center; gap: 4px; position: relative; font-size: 10px; color: var(--ink3); text-align: center; }

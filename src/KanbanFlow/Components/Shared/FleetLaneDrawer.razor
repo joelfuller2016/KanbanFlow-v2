@@ -20,7 +20,10 @@
         @if (Model.Lane.StuckCard is { } stuck)
         {
             <div class="banner stalled" role="status">
-                <div class="bt">@(Model.Lane.Card?.Id == stuck.TaskId ? "Card" : "Last card") #@stuck.TaskId is stuck</div>
+                <div class="bt">
+                    @if (!string.IsNullOrWhiteSpace(stuck.ProjectName)) { <span class="project">@stuck.ProjectName</span> }
+                    @(Model.Lane.Card?.Id == stuck.TaskId ? "Card" : "Last card") #@stuck.TaskId is stuck
+                </div>
                 @stuck.Reason
                 @if (Model.Lane.Card?.Id != stuck.TaskId)
                 {
@@ -50,7 +53,10 @@
             <div>
                 <div class="lbl">Current card</div>
                 <a class="cur @Model.State" href="@Model.CardUrl">
-                    <div class="ct">#@card.Id · @card.Name</div>
+                    <div class="ct">
+                        @if (CurrentProject(card) is { } projectName) { <span class="project">@projectName</span> }
+                        #@card.Id · @card.Name
+                    </div>
                     @if (Model.CardUrl != null) { <div class="cm">Open card detail →</div> }
                 </a>
             </div>
@@ -74,7 +80,10 @@
             @if (Status?.LastTaskId is int last)
             {
                 <div><div class="lbl">Last card</div>
-                    <a class="cur" href="/project/@(Status.LastProjectId)?task=@last">#@last · @Status.LastTitle</a>
+                    <a class="cur" href="/project/@(Status.LastProjectId)?task=@last">
+                        @if (LastProject() is { } lastProject) { <span class="project">@lastProject</span> }
+                        #@last · @Status.LastTitle
+                    </a>
                 </div>
             }
         }
@@ -144,6 +153,12 @@
     private string SendUrl => $"/project/{ProjectId}?sendMachine={Uri.EscapeDataString(Model.Machine.MachineId)}&sendLane={Uri.EscapeDataString(Model.Lane.Name)}";
     private bool SameLane(FleetTaskLeaseView lease) => lease.LaneId.Equals(Model.Lane.Name, StringComparison.OrdinalIgnoreCase);
     private ElementReference heading;
+    private string? CurrentProject(FleetMapCard card) =>
+        !string.IsNullOrWhiteSpace(card.ProjectName) ? card.ProjectName
+        : Model.Lane.StuckCard is { } stuck && stuck.TaskId == card.Id ? stuck.ProjectName : null;
+    private string? LastProject() =>
+        !string.IsNullOrWhiteSpace(Status?.LastProjectName) ? Status.LastProjectName
+        : Model.Lane.StuckCard is { } stuck && stuck.TaskId == Status?.LastTaskId ? stuck.ProjectName : null;
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {

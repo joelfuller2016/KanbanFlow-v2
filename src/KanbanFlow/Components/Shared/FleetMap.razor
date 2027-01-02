@@ -35,10 +35,19 @@
                 <button type="button" class="lane @lane.State" id="@TileId(key)" @key="key"
                         aria-expanded="@(Selected == key ? "true" : "false")" @onclick="() => OnLane.InvokeAsync(key)">
                     <span><span title="@lane.Provider" aria-label="@lane.Provider">@BotIcon(lane)</span> @lane.Name</span>
-                    <span>@(lane.Card is { } card ? $"#{card.Id} · {card.Name}" : lane.Reference ?? "—")</span>
+                    <span>
+                        @if (lane.Card != null && LaneProject(lane) is { } projectName) { <span class="project">@projectName</span> }
+                        @(lane.Card is { } card ? $"#{card.Id} · {card.Name}" : lane.Reference ?? "—")
+                    </span>
                     <span>@lane.Phase · @PhaseAge(lane)</span>
                     @if (lane.Problem != null) { <span class="problem">@lane.Problem</span> }
-                    @if (lane.StuckCard is { } stuck) { <span class="problem">Stuck #@stuck.TaskId · @stuck.Reason</span> }
+                    @if (lane.StuckCard is { } stuck)
+                    {
+                        <span class="problem">
+                            @if (lane.Card == null && LaneProject(lane) is { } stuckProject) { <span class="project">@stuckProject</span> }
+                            Stuck #@stuck.TaskId · @stuck.Reason
+                        </span>
+                    }
                     else if (lane.Next != null) { <span>@lane.Next</span> }
                 </button>
             }
@@ -131,9 +140,10 @@
                                 {
                                     var key = (pc.MachineId, lane.Name);
                                     <button type="button" class="chip @lane.State @(FocusCardId != null && lane.Card?.Id == FocusCardId ? "focused" : "")"
-                                            title="@($"{lane.Provider} · {lane.Name} · {lane.Card?.Name} · {lane.Problem}")"
+                                            title="@($"{lane.Provider} · {lane.Name} · {LaneProject(lane)} · {lane.Card?.Name} · {lane.Problem}")"
                                             id="@TileId(key)" @onclick="() => OnLane.InvokeAsync(key)">
                                         <span aria-label="@lane.Provider">@BotIcon(lane)</span>
+                                        @if (LaneProject(lane) is { } projectName) { <span class="project">@projectName</span> }
                                         @(lane.StuckCard is { } stuck ? $"Stuck #{stuck.TaskId} · {stuck.Reason}" : $"#{lane.Card!.Id}" + (lane.Next == null ? "" : $" · {lane.Next}"))
                                     </button>
                                 }
@@ -241,5 +251,13 @@
         if (label.Contains("codex", StringComparison.OrdinalIgnoreCase)) return "⬡";
         if (label.Contains("claude", StringComparison.OrdinalIgnoreCase)) return "✳";
         return "◆";
+    }
+
+    private string? LaneProject(FleetMapLane lane)
+    {
+        if (!string.IsNullOrWhiteSpace(lane.ProjectName)) return lane.ProjectName;
+        if (lane.Card is { } card && Project is { } project && card.ProjectId == project.Id)
+            return project.Name;
+        return null;
     }
 }

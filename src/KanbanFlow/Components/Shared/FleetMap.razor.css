@@ -89,6 +89,7 @@ article { position: relative; padding: 16px; }
 .big { display: block; font-size: 24px; letter-spacing: -.6px; margin: 8px 0; }
 .badges { gap: 5px; margin-bottom: 7px; }
 .chip, .manage { position: relative; font-size: 12px; padding: 4px 8px; background: #edf4fc; color: #15548f; border-radius: 7px; border-color: #cee0f3; }
+.project { display: inline-block; border-radius: 999px; background: #ebf3ff; color: #134e94; padding: 1px 7px; font-size: 11px; font-weight: 650; margin-right: 4px; }
 .manage { margin-top: 10px; }
 .stale .chip, .stale .attention, .stale .big { color: #526071; background: transparent; border-color: #cdd7e1; }
 .phone { display: none; }

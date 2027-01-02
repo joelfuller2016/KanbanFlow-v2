@@ -224,7 +224,7 @@ else
                     .Select(t => new FleetMapCard(t.Id, t.Feature.ProjectId, t.Name,
                         db.FleetWorkQueueItems.Where(i => i.TaskId == t.Id && i.Status == FleetWorkQueueStatuses.Dispatched)
                             .Select(i => i.Stage).FirstOrDefault() ?? t.Status.ToString(),
-                        t.ClaimedAt, t.WorkerBlocked, t.Status == WorkStatus.Done)).ToListAsync(ct);
+                        t.ClaimedAt, t.WorkerBlocked, t.Status == WorkStatus.Done, t.Feature.Project.Name)).ToListAsync(ct);
             }
             var stuck = await StuckCache.GetAsync(Inbox, ct);
             var lastTasks = stuck.Count == 0 ? null : await Phases.LastTasksAsync(ct);

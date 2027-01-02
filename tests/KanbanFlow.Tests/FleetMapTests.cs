@@ -2,12 +2,14 @@ using System.Text.Json;
 using KanbanFlow.Components.Shared;
 using KanbanFlow.Models;
 using KanbanFlow.Services;
+using KanbanFlow.Services.ExternalSync;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
+using Microsoft.JSInterop;
 
 namespace KanbanFlow.Tests;
 
@@ -132,9 +134,11 @@ public sealed class FleetMapTests
             Assert.Contains("/needs-you?kind=stuck", map);
             Assert.Contains("2 cards stuck", map);
             Assert.Contains("Stuck #3620", map);
+            Assert.Matches("class=\"project\"[^>]*>Workshop</span>", map);
             var drawer = (await renderer.RenderComponentAsync<FleetLaneDrawer>(ParameterView.FromDictionary(
                 new Dictionary<string, object?> { ["Model"] = new FleetLaneDrawerModel(Pc, idle, null, Now.UtcDateTime) }))).ToHtmlString();
             Assert.Contains("Last card #3620 is stuck", drawer);
+            Assert.Matches("class=\"project\"[^>]*>Workshop</span>", drawer);
             Assert.Contains("Checks failed.", drawer);
             Assert.Contains("/project/10?task=3620", drawer);
             Assert.DoesNotContain(">Ready<", drawer);
@@ -462,7 +466,80 @@ public sealed class FleetMapTests
         Assert.Contains(problem == null ? "Working focused" : "Stuck focused", html);
         if (problem != null) Assert.Contains(problem, html);
         Assert.Contains("Fix the clock", html);
+        Assert.Contains("Workshop", html);
         Assert.Contains("Remove card 8 from queue", html);
+    }
+
+    [Fact]
+    public async Task AllProjectsMapAndDrawerNameTheCardProject()
+    {
+        var other = Pc with
+        {
+            MachineId = "pc:Other", Name = "Other",
+            ActiveLeases = [Lease with { Id = 2, TaskId = 21, ProjectId = 9, MachineId = "pc:Other" }],
+            Lanes = [new("cx", "idle")]
+        };
+        var model = FleetMapModel.Build(new(Now, true, [Pc, other]), TeamSnapshot.Empty(0),
+            new(0, false, [], 0, 0, 0, 0, false), [],
+            [new(7, 10, "Fix the clock", "build", null, false, ProjectName: "Workshop"),
+             new(21, 9, "Other card", "review", null, false, ProjectName: "KanbanFlow-v2")], Now);
+        Assert.Equal("Workshop", Assert.Single(model.Rooms, r => r.Machine.Name == "Desk").Lanes[0].ProjectName);
+        Assert.Equal("KanbanFlow-v2", Assert.Single(model.Rooms, r => r.Machine.Name == "Other").Lanes[0].Card!.ProjectName);
+
+        var idle = Assert.Single(Build(Pc with { ActiveLeases = [], Lanes = [new("CC", "idle")] }).Rooms).Lanes[0];
+        var last = new FleetLaneStatus("pc:Desk", "CC", "claude", true, null, null, null, null, null, null, null, [],
+            null, null, null, null, null, null, 3689, "Fleet e2e smoke test")
+        { LastProjectId = 51, LastProjectName = "KanbanFlow-v2" };
+
+        using var factory = new SqliteFileTestFactory();
+        var clock = TimeProvider.System;
+        var assignments = new FleetAssignmentStore(factory);
+        var beats = new FleetHeartbeatStore(factory, clock, new());
+        var tasks = new TaskService(factory);
+        var attachments = Path.Combine(Path.GetTempPath(), $"kf-fleet-project-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(attachments);
+        try
+        {
+            var queue = new FleetWorkQueueStore(factory, clock, assignments, beats, new ServiceCollection().BuildServiceProvider());
+            var pipeline = new FleetHandoffPipelineService(factory,
+                new FleetHandoffStore(factory, new TaskResourceService(factory, new TaskAttachmentStorage(attachments)), tasks),
+                queue, new FleetLeaseStore(factory, clock, assignments), tasks, clock, new FleetCardEventStore(factory, clock, tasks));
+            await using var services = new ServiceCollection().AddLogging()
+                .AddSingleton<IJSRuntime>(new DrawerJs())
+                .AddSingleton(new WorkerActionService(factory, clock, queue, pipeline, new FleetPhaseEventStore(factory, clock),
+                    beats, assignments, new ClaimTtlSetting(ClaimPolicy.DefaultTtl)))
+                .BuildServiceProvider();
+            await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+            await renderer.Dispatcher.InvokeAsync(async () =>
+            {
+                var map = (await renderer.RenderComponentAsync<FleetMap>(ParameterView.FromDictionary(
+                    new Dictionary<string, object?> { ["Model"] = model }))).ToHtmlString();
+                Assert.Matches("class=\"project\"[^>]*>Workshop</span>", map);
+                Assert.Matches("class=\"project\"[^>]*>KanbanFlow-v2</span>", map);
+                Assert.Contains("#7", map);
+                Assert.Contains("#21", map);
+
+                var busy = Assert.Single(model.Rooms, r => r.Machine.Name == "Desk").Lanes[0];
+                var current = (await renderer.RenderComponentAsync<FleetLaneDrawer>(ParameterView.FromDictionary(
+                    new Dictionary<string, object?> { ["Model"] = new FleetLaneDrawerModel(Pc, busy, null, Now.UtcDateTime) }))).ToHtmlString();
+                Assert.Contains("Current card", current);
+                Assert.Matches("class=\"project\"[^>]*>Workshop</span>", current);
+                Assert.Contains("#7 · Fix the clock", current);
+
+                var drawer = (await renderer.RenderComponentAsync<FleetLaneDrawer>(ParameterView.FromDictionary(
+                    new Dictionary<string, object?> { ["Model"] = new FleetLaneDrawerModel(Pc, idle, last, Now.UtcDateTime) }))).ToHtmlString();
+                Assert.Contains("Last card", drawer);
+                Assert.Matches("class=\"project\"[^>]*>KanbanFlow-v2</span>", drawer);
+                Assert.Contains("#3689 · Fleet e2e smoke test", drawer);
+            });
+        }
+        finally { Directory.Delete(attachments, true); }
+    }
+
+    private sealed class DrawerJs : IJSRuntime
+    {
+        public ValueTask<T> InvokeAsync<T>(string identifier, object?[]? args) => throw new NotSupportedException();
+        public ValueTask<T> InvokeAsync<T>(string identifier, CancellationToken token, object?[]? args) => throw new NotSupportedException();
     }
 
     [Fact]

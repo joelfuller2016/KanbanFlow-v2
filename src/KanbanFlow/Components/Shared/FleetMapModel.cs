@@ -4,13 +4,14 @@ using KanbanFlow.Services;
 namespace KanbanFlow.Components.Shared;
 
 public sealed record FleetMapCard(int Id, int ProjectId, string Name, string? Stage,
-    DateTime? Started, bool Blocked, bool Done = false);
+    DateTime? Started, bool Blocked, bool Done = false, string? ProjectName = null);
 
 public sealed record FleetMapLane(string Name, string? Provider, FleetMapCard? Card,
     string? Reference, bool Busy, string? Problem, string? Elapsed)
 {
     public string? Next { get; init; }
     public NeedsYouItem? StuckCard { get; init; }
+    public string? ProjectName => StuckCard?.ProjectName ?? Card?.ProjectName;
     public FleetLaneStatus? Status { get; init; }
     public FleetLane? Worker { get; init; }
     public string Phase => Worker?.Phase ?? Status?.Phase ?? Card?.Stage ?? State;
@@ -115,7 +116,7 @@ public sealed record FleetMapModel(IReadOnlyList<FleetMapRoom> Rooms,
             return new(id, queue.ProjectId, task.Name,
                 item?.Stage,
                 item?.DispatchedAt ?? task.ClaimedAt ?? ticket?.TurnAt?.UtcDateTime, task.WorkerBlocked,
-                task.Status == WorkStatus.Done);
+                task.Status == WorkStatus.Done, task.Feature?.Project?.Name);
         }
 
         var rooms = live.Machines.Select(machine =>
