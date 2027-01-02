@@ -21,10 +21,10 @@ See and change which computers work on a project.
 
 ## Steps
 1. Open the GSD project from the home page, then switch to its Fleet view.
-   - **What you should see:** The project Fleet map.
+   - **What you should see:** The view lands on **"GSD · Factory"**. Click **Back to Fleet map** to reach the project Fleet map.
    - _Screenshot: to verify in next live run._
-2. Click **Classic layouts**.
-   - **What you should see:** The classic project Fleet layout, which includes the "Fleet computers" panel.
+2. If you opened the Fleet map, click **Classic layouts** to return to Factory. Click **More ▾**, then **PC table**.
+   - **What you should see:** The **Build computers** panel.
    - _Screenshot: to verify in next live run._
 3. Find the PC and click **Assign projects**.
    - **What you should see:** A list of projects with checkboxes, Lane cap, Priority, Enabled, Role and Preferred CLI.
@@ -40,10 +40,10 @@ See and change which computers work on a project.
 You can say which PCs work on the project and with what limits.
 
 ## If it goes wrong
-- **Cannot find Assign projects on the Fleet map.** It is only in Classic layouts.
+- **Cannot find Assign projects on the Fleet map or Factory view.** Open **More ▾**, then **PC table**. The panel heading is **Build computers**.
 
 ## Known gaps
-- Assignment is hidden behind Classic layouts (severity 3).
+- Assignment is hidden behind **More ▾ → PC table** (severity 3).
 - Assignment is per PC, not per lane; lane roles are set in the PC's worker config file.
 
 ## For testers
