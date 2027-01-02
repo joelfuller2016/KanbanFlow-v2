@@ -121,7 +121,8 @@ public sealed partial class FleetHandoffPipelineTests
         Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync($"/api/tasks/{id}/lease")).StatusCode);
         var renew = await client.PostAsJsonAsync($"/api/tasks/{id}/lease/heartbeat",
             new { machineId = "pc:Dell", laneId = "De-codex-1" });
-        Assert.Equal(HttpStatusCode.UnprocessableEntity, renew.StatusCode);
+        if (action == "retry") Assert.Equal(HttpStatusCode.UnprocessableEntity, renew.StatusCode);
+        else await AssertRevokedAsync(renew);
         var item = Assert.Single((await client.GetFromJsonAsync<FleetWorkQueueView>($"/api/projects/{project}/fleet-queue"))!.Items);
         Assert.Equal(("queued", "qa", "qa"), (item.Status, item.Stage, item.Role));
         if (action == "reassign") Assert.Equal(("pc:Dell", "other"), (item.TargetMachineId, item.TargetLaneId));
@@ -148,6 +149,63 @@ public sealed partial class FleetHandoffPipelineTests
             Assert.Equal(HttpStatusCode.UnprocessableEntity, rejected.StatusCode);
         }
         await Act(client, id, view.Primary!.Id);
+    }
+
+    private static async Task AssertRevokedAsync(HttpResponseMessage response)
+    {
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<Dictionary<string, string>>();
+        Assert.Equal("LEASE_REVOKED", body!["code"]);
+        Assert.Equal("owner", body["revokedBy"]);
+        Assert.Equal("stopped by owner", body["reason"]);
+    }
+
+    [Fact]
+    public async Task OwnerStopBlocksReclaimUntilFreshDispatchAndSurvivesCleanup()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (project, id) = await SeedAsync(factory);
+        await SeedMachineAsync(factory, project);
+        var clock = new ActionClock();
+        await using var app = await StartAsync(factory, clock: clock);
+        using var client = Client(app);
+        await QueueAndTakeAsync(client, project, id);
+        var url = $"/api/tasks/{id}/lease";
+        var first = (await client.GetFromJsonAsync<FleetTaskLeaseView>(url))!;
+        await Act(client, id, "stop");
+        await using (var db = factory.CreateDbContext())
+        {
+            var history = Assert.Single(db.FleetTaskLeaseHistories.Where(h => h.TaskId == id));
+            Assert.Equal(first.Id, history.LeaseId);
+            Assert.Equal("stopped by owner", history.EndReason);
+        }
+
+        var holder = new { machineId = "pc:Dell", laneId = "De-codex-1" };
+        var beat = url + "/heartbeat";
+        var cleanup = url + "?machineId=pc:Dell&laneId=De-codex-1&reason=failed";
+        Assert.Equal(HttpStatusCode.NoContent, (await client.DeleteAsync(cleanup)).StatusCode);
+        await AssertRevokedAsync(await client.PostAsJsonAsync(beat, new { machineId = "PC:DELL", laneId = "de-CODEX-1" }));
+        var actor = new { actor = "pc:Dell/De-codex-1" };
+        await AssertRevokedAsync(await client.PostAsJsonAsync(beat, actor));
+        await AssertRevokedAsync(await client.PostAsJsonAsync($"/api/tasks/{id}/claim", actor));
+        await AssertRevokedAsync(await client.PostAsJsonAsync(url, holder));
+        foreach (var mode in new[] { "assign", "claim" })
+            await AssertRevokedAsync(await client.PostAsJsonAsync("/api/fleet/assign",
+                new { taskId = id, holder.machineId, holder.laneId, mode, engine = "codex", fromQueue = true }));
+        Assert.Equal(HttpStatusCode.UnprocessableEntity,
+            (await client.PostAsJsonAsync(beat, new { holder.machineId, laneId = "other" })).StatusCode);
+        Assert.Equal("Queued", (await Controls(client, id)).State);
+
+        (await client.PostAsJsonAsync("/api/fleet/next", holder)).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.NoContent, (await client.DeleteAsync(cleanup + $"&leaseId={first.Id}")).StatusCode);
+        var renewed = await client.PostAsJsonAsync(beat, holder);
+        renewed.EnsureSuccessStatusCode();
+        var lease = (await renewed.Content.ReadFromJsonAsync<FleetLeaseHeartbeatResult>())!.Lease!;
+        Assert.NotEqual(first.Id, lease.Id);
+        clock.Now = clock.Now.AddSeconds(lease.TtlSeconds + 1);
+        var expired = await client.PostAsJsonAsync(beat, holder);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, expired.StatusCode);
+        Assert.Contains("no active lease to renew", await expired.Content.ReadAsStringAsync());
     }
 
     [Fact]

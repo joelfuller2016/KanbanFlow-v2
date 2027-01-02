@@ -4194,6 +4194,7 @@ public static class ApiEndpoints
                 var claimedTask = await taskSvc.ClaimAsync(id, actor, ct, dto.AssignToActor);
                 return Results.Ok(MapTaskClaimState(claimedTask, claimTtl));
             }
+            catch (Services.FleetLeaseRevokedException) { return FleetEndpoints.Revoked(); }
             catch (Services.TaskNotFoundException)
             {
                 return Results.NotFound(new { message = $"Task {id} not found." });
@@ -4226,6 +4227,7 @@ public static class ApiEndpoints
                     id, dto.Assignee, dto.Actor, dto.Claim, dto.StartWork, dto.OverrideReason, ct);
                 return Results.Ok(MapTaskAssignmentState(updated, claimTtl));
             }
+            catch (Services.FleetLeaseRevokedException) { return FleetEndpoints.Revoked(); }
             catch (Services.FleetLeaseConflictException ex)
             {
                 return Results.Conflict(new { message = ex.Message, holder = ex.Holder });

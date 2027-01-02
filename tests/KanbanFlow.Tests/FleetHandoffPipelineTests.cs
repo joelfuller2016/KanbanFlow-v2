@@ -928,6 +928,7 @@ public sealed partial class FleetHandoffPipelineTests
         builder.Services.AddSingleton(clock ?? TimeProvider.System);
         builder.Services.AddSingleton(new FleetWorkerOptions { AzureVmDiscoveryEnabled = false, LeaseSweeperEnabled = false });
         builder.Services.AddSingleton<FleetHeartbeatStore>();
+        builder.Services.AddScoped<WorkerLeaseService>();
         builder.Services.AddScoped<WorkerActionService>();
         builder.Services.AddScoped<FleetLiveService>();
         builder.Services.AddScoped<FleetPhaseEventStore>();

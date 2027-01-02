@@ -66,11 +66,11 @@ public static class FleetWorkerEndpoints
 
         if (mapWorkerLeaseAcquireAndHeartbeat)
         {
-            app.MapPost("/api/tasks/{id:int}/lease", async (int id, LeaseDto dto, WorkerLeaseService leases, CancellationToken ct) =>
-                await MapLease(id, () => leases.AcquireAsync(id, dto.Actor ?? "", dto.LogLines, ct)));
+            app.MapPost("/api/tasks/{id:int}/lease", async (int id, HttpRequest http, IServiceProvider services, CancellationToken ct) =>
+                await FleetEndpoints.DispatchLeaseWriteAsync(id, http, services, heartbeat: false, ct));
 
-            app.MapPost("/api/tasks/{id:int}/lease/heartbeat", async (int id, LeaseDto dto, WorkerLeaseService leases, CancellationToken ct) =>
-                await MapLease(id, () => leases.HeartbeatAsync(id, dto.Actor ?? "", dto.LogLines, ct)));
+            app.MapPost("/api/tasks/{id:int}/lease/heartbeat", async (int id, HttpRequest http, IServiceProvider services, CancellationToken ct) =>
+                await FleetEndpoints.DispatchLeaseWriteAsync(id, http, services, heartbeat: true, ct));
         }
 
         app.MapPost("/api/tasks/{id:int}/lease/failure", async (int id, LeaseDto dto, WorkerLeaseService leases, CancellationToken ct) =>
@@ -89,6 +89,7 @@ public static class FleetWorkerEndpoints
     {
         try { return Results.Ok(await action()); }
         catch (TaskNotFoundException) { return Results.NotFound(new { message = $"Task {id} not found." }); }
+        catch (FleetLeaseRevokedException) { return FleetEndpoints.Revoked(); }
         catch (TaskClaimConflictException ex)
         {
             return Results.Conflict(new { message = ex.Message, ex.ClaimedBy, ex.ClaimedAt });

@@ -2587,6 +2587,7 @@ public sealed partial class TaskService(
             throw new InvalidOperationException($"Task {taskId} has no feature; cannot resolve project for audit.");
 
         GuardOrdinaryClaim(task, trimmedActor);
+        await FleetLeaseStore.CheckStopAsync(db, taskId, trimmedActor, ct);
         // A claim past its TTL is abandoned and may be taken over (#429). Without this a crashed
         // or rate-limited agent holds its task forever and nothing can recover it: ClaimedAt was
         // written and displayed but never compared to the clock anywhere in src/.
@@ -2822,6 +2823,7 @@ public sealed partial class TaskService(
         if (claim)
         {
             GuardOrdinaryClaim(task, claimActor);
+            await FleetLeaseStore.CheckStopAsync(db, taskId, claimActor, ct);
             var previousHolder = task.ClaimedBy;
             var previousClaimedAt = task.ClaimedAt;
             var existingClaimIsStale = ClaimPolicy.IsStale(previousHolder, previousClaimedAt, now, _claimTtl);

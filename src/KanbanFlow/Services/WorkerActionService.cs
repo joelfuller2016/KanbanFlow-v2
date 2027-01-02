@@ -156,7 +156,7 @@ public sealed class WorkerActionService(IDbContextFactory<AppDbContext> factory,
             case "stop":
                 if (action == "reassign" && !lanes.Any(l => l.MachineId == request.MachineId && l.Name == request.LaneId))
                     throw new ValidationException("Choose an available lane assigned to this project.");
-                await FleetLeaseStore.ReleaseForHandoffAsync(db, id, now, ct);
+                await FleetLeaseStore.ReleaseForHandoffAsync(db, id, now, ct, ownerStop: action is "stop" or "reassign");
                 if (s.Card.WorkerBlocked)
                 {
                     s.Card.WorkerBlocked = false;

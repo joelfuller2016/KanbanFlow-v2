@@ -29,7 +29,7 @@ public sealed record FleetHandoffWrite(
 
 public sealed record FleetLeaseWrite(
     string MachineId, string LaneId, string? Provider = null, int? TtlSeconds = null, bool RateLimited = false,
-    bool Rollback = false, bool Transfer = false, bool Advance = false, string? Reason = null)
+    bool Rollback = false, bool Transfer = false, bool Advance = false, string? Reason = null, int? LeaseId = null)
 {
     public bool FailedRelease => FleetLeaseReleaseReasons.IsFailed(Reason) || Rollback;
 }
