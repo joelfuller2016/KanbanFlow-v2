@@ -2,6 +2,8 @@
 @inject NeedsYouService Inbox
 @inject FleetStuckCache StuckCache
 @inject FleetLiveService Live
+@inject FleetHeartbeatStore Beats
+@inject FleetWorkerOptions Options
 @inject FleetLiveComposer Composer
 @inject FleetPhaseEventStore Phases
 @inject IJSRuntime JS
@@ -26,7 +28,7 @@ else
 {
     <FleetMap Model="model" Project="Project" FocusCardId="FocusCardId" OnOpenTask="OnOpenTask"
               OnBoard="OnBoard" OnAdd="OnAdd" OnRequests="OnRequests" OnTeam="OnTeam"
-              OnQueueChange="ChangeQueueAsync" Saving="saving" Selected="selected" OnLane="OpenAsync" />
+              OnQueueChange="ChangeQueueAsync" Saving="saving" Selected="selected" OnLane="OpenAsync" OnRetire="RetireAsync" />
     @if (drawer != null)
     {
         <FleetLaneDrawer @key="selected" Model="drawer" OnClose="CloseAsync" OnRetry="ReloadAsync"
@@ -61,7 +63,7 @@ else
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         if (!firstRender) return;
-        if (Project == null) _ = PollAsync(lifetime.Token);
+        _ = PollAsync(lifetime.Token);
         module = await JS.InvokeAsync<IJSObjectReference>("import", "./fleetLane.js");
         self = DotNetObjectReference.Create(this);
         var link = await module.InvokeAsync<string[]?>("listen", self);
@@ -118,7 +120,7 @@ else
             key.Machine = machine;
         }
         var request = ++selectionVersion;
-        var room = model.Rooms.FirstOrDefault(r => r.Machine.MachineId.Equals(key.Machine, StringComparison.OrdinalIgnoreCase));
+        var room = model.Rooms.Concat(model.Retired).FirstOrDefault(r => r.Machine.MachineId.Equals(key.Machine, StringComparison.OrdinalIgnoreCase));
         var lane = room?.Lanes.FirstOrDefault(l => l.Name.Equals(key.Lane, StringComparison.OrdinalIgnoreCase));
         if (room == null || lane == null)
         {
@@ -153,6 +155,30 @@ else
         await LoadAsync(feed);
     }
 
+    private CancellationTokenSource? expiry;
+
+    private async Task WatchSamplesAsync(CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested && model != null)
+            {
+                var now = Clock.GetUtcNow();
+                model = model.At(now, Options.SnapshotOfflineAfter);
+                if (drawer != null && selected is { } key &&
+                    model.Rooms.FirstOrDefault(r => r.Machine.MachineId == key.Machine) is { } current)
+                    drawer = drawer with { Machine = current.Machine, Now = now.UtcDateTime };
+                StateHasChanged();
+                var next = model.Rooms.Select(r => r.Machine.Sample).OfType<StoredPcSnapshot>()
+                    .SelectMany(s => new[] { s.StaleAt, s.EffectiveAt + Options.SnapshotOfflineAfter + TimeSpan.FromMilliseconds(1) })
+                    .Where(t => t > now).Cast<DateTimeOffset?>().Min();
+                if (next == null) return;
+                await Task.Delay(next.Value - now + TimeSpan.FromMilliseconds(1), Clock, ct);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+    }
+
     private async Task PollAsync(CancellationToken ct)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(5));
@@ -160,7 +186,8 @@ else
         {
             while (await timer.WaitForNextTickAsync(ct))
             {
-                await LoadAsync(TeamSnapshot.Empty(0));
+                if (previous != null) await ReloadAsync();
+                else if (Project == null) await LoadAsync(TeamSnapshot.Empty(0));
                 if (!ct.IsCancellationRequested) StateHasChanged();
             }
         }
@@ -197,9 +224,14 @@ else
             var stuck = await StuckCache.GetAsync(Inbox, ct);
             var lastTasks = stuck.Count == 0 ? null : await Phases.LastTasksAsync(ct);
             var statuses = await Phases.ActiveAsync(null, null, ct);
+            var history = await Beats.HistoryAsync(Clock.GetUtcNow(), ct);
             if (ct.IsCancellationRequested || request != version) return;
             model = FleetMapModel.Build(live, feed, queue, Tasks, other, Clock.GetUtcNow(),
-                statuses.ToDictionary(s => s.LeaseId!.Value), stuck, lastTasks);
+                statuses.ToDictionary(s => s.LeaseId!.Value), stuck, lastTasks, history, Options);
+            expiry?.Cancel();
+            expiry?.Dispose();
+            expiry = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            _ = WatchSamplesAsync(expiry.Token);
             error = null;
             await RefreshDrawerAsync();
         }
@@ -208,6 +240,21 @@ else
         {
             Logger.LogWarning(ex, "Fleet map refresh failed for project {ProjectId}", Project?.Id);
             if (request == version) error = "Fleet could not refresh. Data may be out of date. Retrying automatically.";
+        }
+    }
+
+    private async Task RetireAsync((string Machine, bool Retired) change)
+    {
+        try
+        {
+            await Beats.SetRetiredAsync(change.Machine, change.Retired, lifetime.Token);
+            await ReloadAsync();
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Could not change retirement for {Machine}", change.Machine);
+            error = "Could not save machine retirement.";
         }
     }
 
@@ -256,6 +303,7 @@ else
         self?.Dispose();
         if (module != null) _ = DisconnectAsync(module);
         lifetime.Cancel();
+        expiry?.Dispose();
         lifetime.Dispose();
     }
 }

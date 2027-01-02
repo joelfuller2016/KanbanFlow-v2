@@ -12,6 +12,18 @@ public sealed record FleetMapLane(string Name, string? Provider, FleetMapCard? C
     public NeedsYouItem? StuckCard { get; init; }
     public FleetLaneStatus? Status { get; init; }
     public FleetLane? Worker { get; init; }
+    public string Phase => Worker?.Phase ?? Status?.Phase ?? Card?.Stage ?? State;
+    public string Bucket => State is "Error" or "Stalled" or "Offline" or "Stuck" ? State.ToLowerInvariant()
+        : !Busy ? "idle" : Phase.ToLowerInvariant() switch
+        {
+            "build" or "building" or "brief-read" or "working" or "tests" => "building",
+            "review" or "reviewing" or "handoff" => "review",
+            "qa" or "testing" => "QA",
+            "merge" => "merge",
+            "deploy" => "deploy",
+            "pr-opened" => "PR",
+            _ => "working"
+        };
     public string State => Worker?.State == "offline" ? "Offline"
         : Worker?.State == "error" ? "Error" : Worker?.State == "stalled" ? "Stalled"
         : Status?.StalledReason != null ? "Stalled" : Status?.Error != null ? "Error"
@@ -21,12 +33,20 @@ public sealed record FleetMapLane(string Name, string? Provider, FleetMapCard? C
 public sealed record FleetMapRoom(FleetLiveMachine Machine, IReadOnlyList<FleetMapLane> Lanes,
     string? Heartbeat, string? Warning)
 {
+    public FleetPcSample[] History { get; init; } = [];
+    public PcMeter[] Meters { get; init; } = [];
+    public string? Alert => Meters.FirstOrDefault(m => m.High)?.Label ?? Warning
+        ?? Lanes.FirstOrDefault(l => l.Problem != null)?.Problem;
+    public bool Silent => Machine.WorkerStatus == "not-reporting";
+    public bool AssignedOffline => !Online && !Silent && !Inactive;
+    public int Priority => AssignedOffline ? 0 : Silent || Alert != null || Lanes.Any(l => l.Problem != null || l.StuckCard != null)
+        ? 1 : Busy > 0 ? 2 : Inactive ? 4 : 3;
+    public string Condition => Silent ? "Not reporting" : Online ? "Up" : AssignedOffline ? "Assigned but offline" : "Offline";
+    public IEnumerable<IGrouping<string, FleetMapLane>> Counts => Lanes.GroupBy(l => l.Bucket).OrderBy(g => g.Key == "idle");
     public int Busy => Lanes.Count(l => l.Busy);
     public bool Online => IsOnline(Machine);
 
-    internal static bool IsOnline(FleetLiveMachine machine) => machine.Kind == "vm"
-        ? machine.Status == "online"
-        : machine.WorkerStatus == "online" && machine.WorkerHeartbeatAt != null;
+    internal static bool IsOnline(FleetLiveMachine machine) => machine.Online;
 
     internal static DateTimeOffset? LastSeen(FleetLiveMachine machine)
     {
@@ -35,17 +55,31 @@ public sealed record FleetMapRoom(FleetLiveMachine Machine, IReadOnlyList<FleetM
         return IsOnline(machine) ? machine.HeartbeatAt : null;
     }
 
-    public bool Inactive => !Online && Busy == 0 && Machine.ActiveClaims.Count == 0
+    public bool Inactive => !Silent && !Online && Busy == 0 && Machine.ActiveClaims.Count == 0
         && !Machine.Assignments.Any(a => a.Enabled && a.MaxLanes > 0) && !Lanes.Any(l => l.StuckCard != null);
 }
 
 public sealed record FleetMapModel(IReadOnlyList<FleetMapRoom> Rooms,
     IReadOnlyList<FleetWorkQueueItemView> Waiting, string? Reason)
 {
+    public FleetMapRoom[] Retired { get; init; } = [];
     public int StuckCount { get; init; }
     public int Idle => Rooms.Where(r => r.Online).Sum(r => r.Lanes.Count(l => l.State == "Idle"));
     public int Working => Rooms.Where(r => r.Online).Sum(r => r.Busy);
     public DateTime AsOf { get; init; }
+
+    // Age the displayed sample independently of network reads and inventory refreshes.
+    public FleetMapModel At(DateTimeOffset now, TimeSpan offlineAfter)
+    {
+        var rooms = Rooms.Select(room =>
+        {
+            if (room.Machine.Sample is not { } sample) return room;
+            var status = sample.StatusAt(now, offlineAfter);
+            return status == room.Machine.WorkerStatus ? room :
+                room with { Machine = room.Machine with { WorkerStatus = status } };
+        }).OrderBy(r => r.Priority).ThenBy(r => r.Machine.MachineId, StringComparer.OrdinalIgnoreCase).ToArray();
+        return this with { Rooms = rooms, AsOf = now.UtcDateTime };
+    }
 
     public string? UniqueMachineForLane(string lane)
     {
@@ -59,8 +93,11 @@ public sealed record FleetMapModel(IReadOnlyList<FleetMapRoom> Rooms,
     public static FleetMapModel Build(FleetLiveSnapshot live, TeamSnapshot feed, FleetWorkQueueView queue,
         IReadOnlyList<TaskItem> tasks, IReadOnlyList<FleetMapCard> otherCards, DateTimeOffset now, IReadOnlyDictionary<int, FleetLaneStatus>? statuses = null,
         IReadOnlyDictionary<int, NeedsYouItem>? stuck = null,
-        IReadOnlyDictionary<(string Machine, string Lane), int>? lastTasks = null)
+        IReadOnlyDictionary<(string Machine, string Lane), int>? lastTasks = null,
+        FleetPcSample[]? history = null, FleetWorkerOptions? options = null)
     {
+        var samples = (history ?? []).ToLookup(s => s.MachineName, StringComparer.OrdinalIgnoreCase);
+        options ??= new();
         var items = queue.Items.ToDictionary(i => i.TaskId);
         var cards = otherCards.ToDictionary(c => c.Id);
         var byId = tasks.ToDictionary(t => t.Id);
@@ -92,6 +129,12 @@ public sealed record FleetMapModel(IReadOnlyList<FleetMapRoom> Rooms,
             foreach (var lease in leases.Values)
                 lanes.TryAdd(lease.LaneId, new(lease.LaneId, "working"));
 
+            if (machine.Sample is { } report)
+            {
+                foreach (var slot in report.Snapshot.Lanes)
+                    lanes.TryAdd(slot.LaneId, new(slot.LaneId, slot.AgentProcesses > 0 ? "working" : "idle"));
+            }
+
             // A heartbeat may be the only report from a worker without an inventory lane.
             string? heartbeatLane = null;
             if (!lanes.Values.Any(l => l.Source == "worker" && !l.Stale)
@@ -111,7 +154,7 @@ public sealed record FleetMapModel(IReadOnlyList<FleetMapRoom> Rooms,
                 leases.TryGetValue(lane.Name, out var lease);
                 var worker = lane.Source == "worker" ? lane : null;
                 if (lease != null && !FleetPhaseEventStore.MatchesClaim(worker, lease.TaskId, lease.Id)) lease = null;
-                if (worker is { Stale: true })
+                if (worker is { Stale: true } && (lease != null || machine.Sample == null || machine.Online))
                 {
                     worker = FleetPhaseEventStore.CurrentWorker(worker, lease != null);
                     lane = worker ?? new(lane.Name, "working");
@@ -119,10 +162,10 @@ public sealed record FleetMapModel(IReadOnlyList<FleetMapRoom> Rooms,
                 var taskId = lease?.TaskId ?? lane.CardId ?? (Same(lane.Name, heartbeatLane) ? source?.CurrentCardId : null);
                 var card = taskId is int key ? ResolveCard(key, lease?.ProjectId) : null;
                 var busy = card != null || lease != null || lane.State is "working" or "finishing";
-                var problem = worker?.Stale == true ? "Worker offline"
+                var problem = worker?.Stale == true && machine.Sample == null ? "Worker offline"
                     : lane.State == "stalled" ? lane.Error ?? "Worker stalled"
                     : lane.State == "error" ? lane.Error ?? "Worker error"
-                    : worker == null && busy && !FleetMapRoom.IsOnline(machine)
+                    : worker == null && busy && !FleetMapRoom.IsOnline(machine) && machine.Sample == null
                         ? (machine.Kind == "vm" ? "VM offline" : "PC offline")
                     : lane.State == "unknown" && !busy ? "Lane status unknown"
                     : lane.State == "stuck" ? lane.Reference ?? "Worker is stuck"
@@ -143,15 +186,25 @@ public sealed record FleetMapModel(IReadOnlyList<FleetMapRoom> Rooms,
                 .ThenByDescending(l => l.Busy).ThenByDescending(l => l.Problem != null).ToArray();
             var heartbeat = FleetMapRoom.LastSeen(machine) is { } at ? $"Last seen {Age(now - at)} ago"
                 : machine.Kind == "vm" ? null : "Never seen";
-            return new FleetMapRoom(machine, tiles, heartbeat, warning);
-        }).OrderByDescending(r => r.Online).ThenBy(r => r.Inactive)
-            .ThenByDescending(r => r.Lanes.Any(l => l.Card?.ProjectId == queue.ProjectId))
-            .ThenByDescending(r => r.Machine.Assignments.Any(a => a.ProjectId == queue.ProjectId && a.Enabled))
-            .ThenByDescending(r => r.Busy).ToArray();
+            var points = machine.Sample == null ? [] : samples[machine.MachineId[3..]].ToArray();
+            return new FleetMapRoom(machine, tiles, heartbeat, warning)
+            {
+                History = points,
+                Meters = machine.Sample is { } sample ? PcMeter.Build(sample, points, options) : []
+            };
+        }).OrderBy(r => r.Priority).ThenBy(r => r.Machine.MachineId, StringComparer.OrdinalIgnoreCase).ToArray();
+        var retired = rooms.Where(r => r.Machine.Retired).ToArray();
+        rooms = rooms.Where(r => !r.Machine.Retired).ToArray();
 
         var waiting = queue.Items.Where(i => i.Status == FleetWorkQueueStatuses.Queued)
             .OrderBy(i => i.Position).ToArray();
-        return new(rooms, waiting, Explain(rooms, waiting, queue, byId)) { AsOf = now.UtcDateTime, StuckCount = stuck?.Count ?? 0 };
+        var hidden = retired.SelectMany(r => r.Lanes).Select(l => l.StuckCard?.TaskId).OfType<int>()
+            .Except(rooms.SelectMany(r => r.Lanes).Select(l => l.StuckCard?.TaskId).OfType<int>()).ToHashSet();
+        return new(rooms, waiting, Explain(rooms, waiting, queue, byId))
+        {
+            Retired = retired, AsOf = now.UtcDateTime,
+            StuckCount = stuck?.Keys.Count(id => !hidden.Contains(id)) ?? 0
+        };
     }
 
     private static string? Explain(FleetMapRoom[] rooms, FleetWorkQueueItemView[] waiting,

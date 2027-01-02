@@ -1,4 +1,5 @@
 @inject FleetLiveService Live
+@inject FleetLiveComposer Composer
 @inject IDbContextFactory<AppDbContext> DbFactory
 
 <section class="fleet-overview" data-testid="fleet-overview">
@@ -91,7 +92,8 @@
         error = null;
         try
         {
-            var live = await Live.GetAsync();
+            var feed = await Composer.ForMapAsync(TeamSnapshot.Empty(0), TeamMapFeed.ReadInventoryAsync, default);
+            var live = await Live.GetAsync(new FleetInventory(feed.At, !feed.VmReadFailed, feed.Machines));
             await using var db = await DbFactory.CreateDbContextAsync();
             var projects = await db.Projects.AsNoTracking()
                 .Include(p => p.Organization)

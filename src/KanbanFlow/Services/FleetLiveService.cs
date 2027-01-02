@@ -20,7 +20,13 @@ public sealed record FleetLiveMachine(
     IReadOnlyList<FleetProviderStatus> Providers, IReadOnlyList<FleetLiveAssignment> Assignments,
     IReadOnlyList<FleetTaskLeaseView> ActiveLeases,
     IReadOnlyList<FleetCliCapability> Capabilities, IReadOnlyList<string> Roles, string? PreferredCli,
-    string? WorkerStatus = null, DateTimeOffset? WorkerHeartbeatAt = null);
+    string? WorkerStatus = null, DateTimeOffset? WorkerHeartbeatAt = null)
+{
+    public bool Retired { get; init; }
+    public StoredPcSnapshot? Sample { get; init; }
+    public bool Online => !Retired && (Kind == "vm" ? Status == "online" :
+        WorkerStatus == "online" && WorkerHeartbeatAt != null);
+}
 
 public sealed record FleetLiveSnapshot(
     DateTimeOffset GeneratedAt, bool InventoryOk, IReadOnlyList<FleetLiveMachine> Machines);
@@ -58,7 +64,11 @@ public sealed class FleetLiveService(
         var assigned = await assignments.ListAsync(ct: ct).ConfigureAwait(false);
         var claims = await LoadClaimsAsync(ct).ConfigureAwait(false);
         var activeLeases = await leases.ListActiveAsync(ct).ConfigureAwait(false);
-        return Build(inventory, registered, assigned, claims, activeLeases, workers);
+        var live = Build(inventory, registered, assigned, claims, activeLeases, workers);
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var retired = await db.FleetMachinePreferences.AsNoTracking().Where(p => p.Retired)
+            .Select(p => p.MachineId).ToHashSetAsync(StringComparer.OrdinalIgnoreCase, ct);
+        return live with { Machines = live.Machines.Select(m => m with { Retired = retired.Contains(m.MachineId) }).ToArray() };
     }
 
     internal static FleetLane[] MergeLanes(IReadOnlyList<FleetLane> workers, IReadOnlyList<FleetLane> reporters,
@@ -98,7 +108,8 @@ public sealed class FleetLiveService(
             var name = observed?.Name ?? record?.DisplayName ?? (id.Length > 3 ? id[3..] : id);
             var kind = id.StartsWith("vm:", StringComparison.OrdinalIgnoreCase) ? "vm" : "pc";
             var worker = workers?.GetValueOrDefault(id);
-            var workerStatus = kind == "vm" ? null : worker?.Online == true ? "online" : "offline";
+            var workerStatus = kind == "vm" ? null : worker?.Online == true ? "online"
+                : worker?.NotReporting == true ? "not-reporting" : "offline";
             var status = Status(observed);
             var machineClaims = claims.Where(c => string.Equals(c.MachineId, id, StringComparison.OrdinalIgnoreCase))
                 .Select(c => c.Claim).ToArray();
@@ -115,7 +126,7 @@ public sealed class FleetLiveService(
                 id, name, kind, status, observed?.Reachable, observed?.SampleAt ?? record?.LastSeenAt,
                 observed?.Lanes ?? [], machineClaims, Providers(observed, capabilities), machineAssignments, machineLeases,
                 capabilities, record?.Roles ?? [FleetRouting.DefaultRole], record?.PreferredCli,
-                workerStatus, worker?.ReceivedAt);
+                workerStatus, worker?.Sample?.EffectiveAt ?? worker?.ReceivedAt) { Sample = worker?.Sample };
         })
         .OrderByDescending(m => m.Status == "online")
         .ThenBy(m => m.Name, StringComparer.OrdinalIgnoreCase)
@@ -149,7 +160,7 @@ public sealed class FleetLiveService(
             machines[key] = machine with
             {
                 Reachable = true,
-                SampleAt = worker.ReceivedAt,
+                SampleAt = worker.Sample?.EffectiveAt ?? worker.ReceivedAt,
                 CpuPercent = beat.CpuPercent ?? machine.CpuPercent,
                 FreeGb = beat.FreeRamGiB ?? machine.FreeGb,
                 DiskGb = beat.FreeDiskGiB ?? machine.DiskGb,

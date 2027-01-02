@@ -28,7 +28,7 @@ public static class FleetOverviewComposer
         IReadOnlyList<FleetOverviewProject> projects)
     {
         var known = projects.ToDictionary(p => p.Id);
-        var machines = live.Machines.Select(machine =>
+        var machines = live.Machines.Where(m => !m.Retired).Select(machine =>
         {
             var links = machine.Assignments
                 .Where(a => known.ContainsKey(a.ProjectId))
@@ -45,7 +45,8 @@ public static class FleetOverviewComposer
                 .ThenBy(link => link.ProjectId)
                 .ToArray();
             return new FleetOverviewMachine(
-                machine.MachineId, machine.Name, machine.Kind, machine.Status, links);
+                machine.MachineId, machine.Name, machine.Kind, machine.Online ? "online" :
+                    machine.Status == "unknown" && machine.WorkerHeartbeatAt == null ? "unknown" : "offline", links);
         }).ToArray();
 
         return new(

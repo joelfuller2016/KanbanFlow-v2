@@ -1753,10 +1753,20 @@ public sealed class FleetWorkerTests
             claudeProcesses = 1,
             codexProcesses = 0,
             worktreeBranch = "feat/heartbeat",
+            snapshot = new
+            {
+                sampledAt = DateTimeOffset.UtcNow, cpuPercent = 42, ramUsedBytes = 50, ramTotalBytes = 100,
+                disks = Array.Empty<object>(), lanes = new[] { new { laneId = "A", agentProcesses = 1 } }
+            },
             cardId = taskId,
             actor = "dell-worker"
         });
         Assert.Equal(HttpStatusCode.OK, heartbeat.StatusCode);
+        await using (var telemetry = factory.CreateDbContext())
+        {
+            Assert.NotNull((await telemetry.FleetPcHeartbeats.SingleAsync()).SnapshotJson);
+            Assert.Equal(42, (await telemetry.FleetPcSamples.SingleAsync()).Cpu);
+        }
 
         var lease = await client.PostAsJsonAsync($"/api/tasks/{taskId}/lease", new { actor = "dell-worker", logLines = new[] { "claimed" } });
         Assert.Equal(HttpStatusCode.OK, lease.StatusCode);
