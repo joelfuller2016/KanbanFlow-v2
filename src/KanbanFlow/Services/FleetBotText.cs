@@ -30,11 +30,32 @@ public static class FleetBotText
         return RequirePlain(value, name, maxLength);
     }
 
+    public const int NowMaxLength = 80;
+
     public static string Fit(string value, int maxLength)
     {
         if (string.IsNullOrEmpty(value) || value.Length <= maxLength) return value;
         if (maxLength <= 1) return value[..maxLength];
         return value[..(maxLength - 1)] + "…";
+    }
+
+    /// <summary>Short Now line: phase Detail, else the last status note, else the phase label.</summary>
+    public static string? Now(string? detail, string? statusNote, string? phase)
+    {
+        var raw = FirstText(detail) ?? FirstText(statusNote) ?? PhaseLabel(phase);
+        if (raw == null) return null;
+        var plain = ToPlain(raw);
+        return string.IsNullOrWhiteSpace(plain) ? null : Fit(plain, NowMaxLength);
+    }
+
+    private static string? FirstText(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    private static string? PhaseLabel(string? phase)
+    {
+        if (string.IsNullOrWhiteSpace(phase)) return null;
+        try { return FleetPhaseEventStore.Label(phase); }
+        catch (ValidationException) { return phase.Trim(); }
     }
 
     public static string ToPlain(string? value)

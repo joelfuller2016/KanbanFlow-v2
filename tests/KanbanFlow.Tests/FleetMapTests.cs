@@ -246,7 +246,7 @@ public sealed class FleetMapTests
         async Task CheckMaps(FleetHeartbeatStore beats, string[] expected, string status = "online")
         {
             var now = clock.GetUtcNow();
-            var composer = new FleetLiveComposer(beats, azure, clock);
+            var composer = new FleetLiveComposer(beats, azure, clock, db, options);
             var live = new FleetLiveService(db, assignments, new FleetLeaseStore(db, clock, assignments), beats, clock);
             var inventory = TeamMapFeed.ParseInventory(json, now);
             Assert.Equal(9, Assert.Single(inventory.Machines).ReporterLanes!.Count);

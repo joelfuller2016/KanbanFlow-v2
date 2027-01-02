@@ -127,7 +127,7 @@ public sealed class FleetWorkerTests
         Assert.Equal(1839, kept.CardId);
 
         var azure = new AzureVmDiscovery(options, LoggerFactory.Create(_ => { }).CreateLogger<AzureVmDiscovery>());
-        var composer = new FleetLiveComposer(store, azure, clock);
+        var composer = new FleetLiveComposer(store, azure, clock, factory, options);
         var snapshot = await composer.OverlayAsync(TeamSnapshot.Empty(11), default);
         var machine = Assert.Single(snapshot.Machines);
         Assert.Equal(77, machine.CpuPercent);
@@ -144,7 +144,7 @@ public sealed class FleetWorkerTests
         await store.RecordAsync(new FleetHeartbeatRequest(
             "T00FJLE", 12, 9.5, 80, 0, 1, "feat/lease", 1841, "worker", false, null, null), default);
         var azure = new AzureVmDiscovery(options, LoggerFactory.Create(_ => { }).CreateLogger<AzureVmDiscovery>());
-        var composer = new FleetLiveComposer(store, azure, TimeProvider.System);
+        var composer = new FleetLiveComposer(store, azure, TimeProvider.System, factory, options);
         var snapshot = await composer.OverlayAsync(TeamSnapshot.Empty(11), default);
         var machine = Assert.Single(snapshot.Machines);
         Assert.Equal("T00FJLE", machine.Name);
@@ -166,7 +166,7 @@ public sealed class FleetWorkerTests
 
         clock.Advance(TimeSpan.FromSeconds(91));
         var azure = new AzureVmDiscovery(options, LoggerFactory.Create(_ => { }).CreateLogger<AzureVmDiscovery>());
-        var composer = new FleetLiveComposer(store, azure, clock);
+        var composer = new FleetLiveComposer(store, azure, clock, factory, options);
 
         var inventory = TeamSnapshot.Empty(11) with
         {
@@ -212,7 +212,7 @@ public sealed class FleetWorkerTests
             null));
         azure.ReplaceSnapshot(azure.Current with { Warning = "Azure CLI is not signed in." });
 
-        var composer = new FleetLiveComposer(store, azure, TimeProvider.System);
+        var composer = new FleetLiveComposer(store, azure, TimeProvider.System, factory, options);
         var snapshot = await composer.OverlayAsync(TeamSnapshot.Empty(11), default);
         Assert.True(snapshot.VmReadFailed);
         Assert.Equal("Azure CLI is not signed in.", snapshot.VmWarning);

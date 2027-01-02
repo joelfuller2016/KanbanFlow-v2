@@ -8,7 +8,13 @@ public sealed record FleetLane(string Name, string State, string? Reference = nu
     string? Provider = null, string Source = "reporter", bool Stale = false, int? CardId = null,
     int? LeaseId = null, string? Phase = null, DateTimeOffset? PhaseSince = null,
     DateTimeOffset? LastActivityAt = null, DateTimeOffset? HeartbeatAt = null, string? Role = null,
-    string? Error = null);
+    string? Error = null)
+{
+    public string? Now { get; init; }
+    public string? Next { get; init; }
+    public string? Plan { get; init; }
+    public DateTimeOffset? PlanAt { get; init; }
+}
 public sealed record TeamMachine(string Name, bool? Reachable)
 {
     public bool IsVm { get; init; }

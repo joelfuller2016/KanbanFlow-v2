@@ -1236,6 +1236,8 @@ public sealed class FleetWorkQueueTests
         builder.Services.AddSingleton(clock ?? TimeProvider.System);
         builder.Services.AddSingleton(new FleetWorkerOptions { AzureVmDiscoveryEnabled = false, LeaseSweeperEnabled = false });
         builder.Services.AddSingleton<FleetHeartbeatStore>();
+        builder.Services.AddSingleton<AzureVmDiscovery>();
+        builder.Services.AddSingleton<FleetLiveComposer>();
         builder.Services.AddScoped<FleetAssignmentStore>();
         builder.Services.AddScoped<FleetLiveService>();
         builder.Services.AddScoped<FleetLeaseStore>();

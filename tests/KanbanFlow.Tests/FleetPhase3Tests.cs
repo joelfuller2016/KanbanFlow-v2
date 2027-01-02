@@ -198,6 +198,10 @@ public sealed class FleetPhase3Tests
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Services.AddDbContextFactory<AppDbContext>(options => options.UseSqlite(factory.ConnectionString));
         builder.Services.AddSingleton(TimeProvider.System);
+        builder.Services.AddSingleton(new FleetWorkerOptions { AzureVmDiscoveryEnabled = false });
+        builder.Services.AddSingleton<FleetHeartbeatStore>();
+        builder.Services.AddSingleton<AzureVmDiscovery>();
+        builder.Services.AddSingleton<FleetLiveComposer>();
         builder.Services.AddSingleton(new TaskAttachmentStorage(attachments));
         builder.Services.AddScoped<ITaskResourceService, TaskResourceService>();
         builder.Services.AddScoped<ITaskService>(_ => new TaskService(factory));
