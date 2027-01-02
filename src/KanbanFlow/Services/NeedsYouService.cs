@@ -72,7 +72,9 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
                 Evidence = db.TaskEvidence.Where(e => e.WorkItem.TaskItemId == t.Id)
                     .OrderByDescending(e => e.CreatedAt).ThenByDescending(e => e.Id)
                     .Select(e => new { e.Id, e.Checks, e.CreatedAt, e.AcceptedAt }).FirstOrDefault(),
-                Verification = db.TaskComments.Where(m => m.TaskItemId == t.Id && m.Type == CommentType.Verification)
+                Verification = db.TaskComments.Where(m => m.TaskItemId == t.Id && m.Type == CommentType.Verification
+                        && !m.Text.StartsWith(TaskReadinessEvaluator.ReadinessOverrideCommentPrefix)
+                        && !m.Text.StartsWith(TaskReadinessEvaluator.DoneOverrideCommentPrefix))
                     .OrderByDescending(m => m.CreatedAt).ThenByDescending(m => m.Id)
                     .Select(m => new { m.Id, m.Text, m.CreatedAt }).FirstOrDefault(),
                 Mirror = (t.Description ?? "").Contains("**Open PR") ? t.Description : null,
@@ -227,8 +229,10 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
         return line.Length <= 120 ? line : line[..119] + "…";
     }
 
-    private static readonly Regex FinalRun = new(
-        @"\b(?:final|candidate|revision|rerun|all|tests?|checks?|fixtures?|suite)\b", TextOptions);
+    private static readonly Regex RunSubject = new(
+        @"^(?:the\s+)?(?:all\b|(?:baseline|final|candidate|overall|full)\b|(?:rerun|tests|checks|suite)$)", TextOptions);
+    private static readonly Regex RunQualifier = new(
+        @"^\s+(?:on|for)\s+(?:the\s+)?(?:baseline|final|candidate|rerun)\b", TextOptions);
 
     private static readonly Regex Result = new(
         @"\b(?<baseline>expected baseline failure|baseline (?:checks? )?(?:failed|failure)|baseline\s*[·:=-]\s*expected-failure)\b|" +
@@ -259,6 +263,7 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
                 if (match.Groups["baseline"].Success)
                 {
                     baselineFailure = part;
+                    previousName = "baseline";
                     start = match.Index + match.Length;
                     continue;
                 }
@@ -277,8 +282,7 @@ public sealed class NeedsYouService(IDbContextFactory<AppDbContext> factory, Tim
                 {
                     // Equal summary counts ("1 failed, 1 passed") don't identify a rerun.
                     if (name.Any(char.IsLetter)) failures.Remove(name);
-                    if (baselineFailure != null && (FinalRun.IsMatch(part) || name.Length == 0
-                        || baselineFailure.Contains("expected", StringComparison.OrdinalIgnoreCase)))
+                    if (baselineFailure != null && (RunSubject.IsMatch(name) || RunQualifier.IsMatch(part.AsSpan(start))))
                         baselineFailure = null;
                     passed = true;
                 }

@@ -458,11 +458,19 @@ public sealed class NeedsYouTests : IDisposable
 
     [Theory]
     [InlineData("The baseline failed. All 6 fixtures and 1,296 extra combinations passed on the final revision.", "review")]
+    [InlineData("The baseline failed. 6 fixtures passed on the final revision", "review")]
+    [InlineData("The baseline failed; all 6 fixtures passed", "review")]
+    [InlineData("The baseline failed; baseline passed", "review")]
+    [InlineData("The baseline failed; the candidate run passed", "review")]
+    [InlineData("The baseline failed then passed", "review")]
     [InlineData("The baseline failed as expected; final checks passed", "review")]
     [InlineData("Expected baseline failure. Final checks passed", "review")]
     [InlineData("baseline · expected-failure · exit 1; final checks passed", "review")]
     [InlineData("baseline · expected-failure · exit 1", "stuck")]
     [InlineData("The baseline failed; lint passed", "stuck")]
+    [InlineData("The baseline failed as expected; lint passed", "stuck")]
+    [InlineData("The baseline failed as expected; lint checks passed", "stuck")]
+    [InlineData("The baseline failed as expected; passed", "stuck")]
     [InlineData("The baseline failed as expected", "stuck")]
     [InlineData("Final checks passed; the baseline failed", "stuck")]
     [InlineData("Build failed; the baseline failed as expected; final checks passed", "stuck")]
@@ -473,6 +481,25 @@ public sealed class NeedsYouTests : IDisposable
         var item = Assert.Single((await Read()).Items);
         Assert.Equal(kind, item.ReasonKind);
         if (kind == "review") Assert.Contains("passed", item.Reason);
+    }
+
+    [Fact]
+    public async Task RankedReviewSkipsOverrideAuditsBeforeSelectingVerification()
+    {
+        var card = Card(WorkStatus.Review);
+        card.Comments.Add(new() { Type = CommentType.Verification, CreatedAt = Now,
+            Text = TaskReadinessEvaluator.ReadinessOverrideCommentPrefix + " missing plan" });
+        card.Comments.Add(new() { Type = CommentType.Verification, CreatedAt = Now.AddMinutes(1),
+            Text = TaskReadinessEvaluator.DoneOverrideCommentPrefix + " missing checks" });
+        Assert.Empty((await Read()).Items);
+
+        var checks = new TaskComment { Type = CommentType.Verification, CreatedAt = Now.AddHours(-1),
+            Text = "Integration tests passed" };
+        card.Comments.Add(checks);
+        var item = Assert.Single((await Read()).Items);
+        Assert.Equal("review", item.ReasonKind);
+        Assert.Contains(checks.Text, item.Reason);
+        Assert.EndsWith($"#verification-{checks.Id}", item.ActionUrl);
     }
 
     [Fact]
