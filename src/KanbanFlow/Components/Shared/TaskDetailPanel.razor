@@ -1533,6 +1533,8 @@
     [Parameter] public int? AddSubtaskParentId { get; set; }
     [Parameter] public bool ExpandSubtasksOnOpen { get; set; }
     [Parameter] public EventCallback OnClose { get; set; }
+    // Signalling JS needs no parent render (which would start another Fleet read).
+    [Parameter] public Func<Task>? OnInitialLoadCompleted { get; set; }
     [Parameter] public EventCallback OnShowInOutline { get; set; }
     [Parameter] public EventCallback<TaskItem> OnSelectTask { get; set; }
     [Parameter] public EventCallback<int> OnOpenDocument { get; set; }
@@ -1835,11 +1837,12 @@
             activityRefreshToken++;
         }
 
+        var loadVersion = commentLoadVersion;
         if (taskChanged)
         {
             loadedCommentsTaskId = taskId;
             commentSaveVersion++;
-            var loadVersion = ++commentLoadVersion;
+            loadVersion = ++commentLoadVersion;
             addingComment = false;
             commentsLoading = false;
             newCommentText = null;
@@ -1867,6 +1870,12 @@
             await EnsureStudioCatalogLoadedAsync();
         }
         if (refreshFleet != null) await refreshFleet;
+
+        // Both reads handle their own errors. A subsequent parameter render can
+        // finish first, so only the original, still-current load may signal.
+        if (taskChanged && taskId is int loadedId && IsCurrentCommentLoad(loadedId, loadVersion)
+            && OnInitialLoadCompleted is not null)
+            await OnInitialLoadCompleted();
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
