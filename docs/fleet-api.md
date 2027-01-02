@@ -110,6 +110,22 @@ Milestone check-in. One accepted update per lane per minute. A second update ins
 
 Success returns the card board view, including `checklist`, `lastStatus`, and `events`. Unknown cards return HTTP 404.
 
+## Card handoff chain
+
+`GET /api/tasks/{id}/handoff-chain` returns the bots that worked the card, oldest first, at most 50 rows. Unknown cards return HTTP 404. A card with no Fleet leases or handoffs returns `[]`.
+
+Each row is `{ actor, machineId, laneId, provider, role, startedAt, endedAt?, durationSeconds, outcome }`.
+
+| Field | Values |
+|---|---|
+| `role` | `build`, `review`, `qa`, `deploy`, or `owner`. Taken from the overlapping handoff `stage`, then from role-specific phase reports (`pr-opened` → `build`, `review`, `qa`, `deploy`/`merge`). Role-neutral phases (`claimed`, `brief-read`, `working`, `tests`, `handoff`) do not choose a role. A legacy lease with no stage uses the machine's assignment role (`qa` → `qa`, `deployer` → `deploy`, otherwise `build`). A handoff matches a lease only when its `machineId` is absent and `agentName` equals the lane, or when both `machineId` and `agentName` match the holder. |
+| `outcome` | `handed-off`, `pr-opened`, `reviewed`, `qa-passed`, `qa-failed`, `expired`, `released`, or `in-progress`. `qa-passed` and `qa-failed` require an explicit QA verdict: a `FleetCardEvents` QA row (`pass`/`fail`) or a handoff outcome/status that records pass or fail. Entering the `qa` phase is not a pass. |
+| `endedAt` | Omitted while the lease is still active. |
+| `durationSeconds` | Whole seconds from `startedAt` to `endedAt`, or to now while in progress. |
+| `actor` | Provider when present, otherwise the lane or handoff agent name. |
+
+The projection reads `GET /api/tasks/{id}/fleet-activity` leases and handoffs plus `FleetPhaseEvents` and QA `FleetCardEvents`. It does not write.
+
 ## Handoff packet
 
 `POST /api/fleet/cards/{id}/handoff` stores a completed packet (`packet` is forced true). `POST /api/tasks/{id}/handoffs` with `"packet": true` uses the same path.

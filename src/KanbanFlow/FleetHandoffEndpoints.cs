@@ -110,6 +110,13 @@ public static class FleetHandoffEndpoints
             catch (TaskNotFoundException ex) { return Results.NotFound(new { message = ex.Message }); }
         });
 
+        app.MapGet("/api/tasks/{id:int}/handoff-chain", async (
+            int id, [FromServices] FleetHandoffChain chain, CancellationToken ct) =>
+        {
+            try { return Results.Ok(await chain.GetAsync(id, ct)); }
+            catch (TaskNotFoundException ex) { return Results.NotFound(new { message = ex.Message }); }
+        });
+
         app.MapPost("/api/fleet/cards/{id:int}/update", async (
             int id, HttpResponse response, FleetCardUpdateWrite request, [FromServices] FleetCardEventStore events, CancellationToken ct) =>
         {
