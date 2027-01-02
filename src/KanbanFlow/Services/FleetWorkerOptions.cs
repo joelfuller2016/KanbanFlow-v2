@@ -8,6 +8,10 @@ public sealed class FleetWorkerOptions
     public bool AzureVmDiscoveryEnabled { get; init; } = true;
     public TimeSpan AzurePollInterval { get; init; } = TimeSpan.FromSeconds(60);
     public TimeSpan HeartbeatOfflineAfter { get; init; } = TimeSpan.FromSeconds(90);
+    public TimeSpan SnapshotOfflineAfter { get; init; } = TimeSpan.FromMinutes(5);
+    public int CpuWarningPercent { get; init; } = 90;
+    public int RamWarningPercent { get; init; } = 90;
+    public int DiskWarningPercent { get; init; } = 90;
     public TimeSpan LeaseTtl { get; init; } = TimeSpan.FromMinutes(10);
     public bool LeaseSweeperEnabled { get; init; } = true;
     public TimeSpan LeaseSweepInterval { get; init; } = TimeSpan.FromSeconds(15);
@@ -40,6 +44,10 @@ public sealed class FleetWorkerOptions
                 && !string.Equals(env("KANBANFLOW_AZURE_DISCOVERY"), "off", StringComparison.OrdinalIgnoreCase),
             AzurePollInterval = TimeSpan.FromSeconds(Math.Clamp(config.GetValue("Azure:PollSeconds", 60), 15, 600)),
             HeartbeatOfflineAfter = TimeSpan.FromSeconds(offlineSeconds),
+            SnapshotOfflineAfter = TimeSpan.FromSeconds(Math.Clamp(config.GetValue("Fleet:SnapshotOfflineSeconds", 300), 1, 86400)),
+            CpuWarningPercent = Math.Clamp(config.GetValue("Fleet:CpuWarningPercent", 90), 0, 100),
+            RamWarningPercent = Math.Clamp(config.GetValue("Fleet:RamWarningPercent", 90), 0, 100),
+            DiskWarningPercent = Math.Clamp(config.GetValue("Fleet:DiskWarningPercent", 90), 0, 100),
             LeaseTtl = TimeSpan.FromMinutes(Math.Clamp(config.GetValue("Fleet:LeaseTtlMinutes", 10), 1, 120)),
             LeaseSweeperEnabled = config.GetValue("Fleet:LeaseSweeperEnabled", true),
             GitHubCacheTtl = TimeSpan.FromSeconds(Math.Clamp(config.GetValue("GitHub:CacheSeconds", 60), 5, 600)),

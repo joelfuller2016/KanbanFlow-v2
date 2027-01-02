@@ -40,6 +40,18 @@ public static class FleetWorkerSchema
                 )
                 """);
 
+            AddColumn(connection, "FleetPcHeartbeats", "SnapshotJson", "TEXT NULL");
+            Execute(connection, """
+                CREATE TABLE IF NOT EXISTS FleetPcSamples (
+                    MachineName TEXT NOT NULL, At TEXT NOT NULL, PollIntervalMs INTEGER NOT NULL,
+                    Cpu REAL NOT NULL, Ram REAL NOT NULL, PRIMARY KEY (MachineName, At)
+                );
+                CREATE INDEX IF NOT EXISTS IX_FleetPcSamples_At ON FleetPcSamples (At);
+                CREATE TABLE IF NOT EXISTS FleetMachinePreferences (
+                    MachineId TEXT COLLATE NOCASE PRIMARY KEY NOT NULL, Retired INTEGER NOT NULL
+                );
+                """);
+            AddColumn(connection, "FleetPcSamples", "CpuMissing", "INTEGER NOT NULL DEFAULT 0");
             AddColumn(connection, "FleetPcHeartbeats", "DiskLow", "INTEGER NOT NULL DEFAULT 0");
             AddColumn(connection, "Tasks", "LeaseExpiresAt", "TEXT NULL");
             AddColumn(connection, "Tasks", "StallRetryCount", "INTEGER NOT NULL DEFAULT 0");

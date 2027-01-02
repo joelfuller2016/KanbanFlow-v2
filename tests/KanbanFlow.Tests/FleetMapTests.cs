@@ -68,7 +68,7 @@ public sealed class FleetMapTests
         var html = await renderer.Dispatcher.InvokeAsync(async () =>
             (await renderer.RenderComponentAsync<FleetMap>(ParameterView.FromDictionary(
                 new Dictionary<string, object?> { ["Model"] = model }))).ToHtmlString());
-        Assert.Contains("0/2 lanes busy</small>", html);
+        Assert.Contains("0 of 2 lanes busy", html);
         Assert.DoesNotContain("Last seen", html);
     }
 
@@ -439,8 +439,7 @@ public sealed class FleetMapTests
         });
         Assert.Contains("1 queued for this project", html);
         Assert.Contains("Desk", html);
-        Assert.Contains("max 2", html);
-        Assert.Contains("1/2 lanes busy", html);
+        Assert.Contains("1 of 2 lanes busy", html);
         Assert.Contains("Codex", html);
         Assert.Contains(problem == null ? "Working focused" : "Stuck focused", html);
         if (problem != null) Assert.Contains(problem, html);

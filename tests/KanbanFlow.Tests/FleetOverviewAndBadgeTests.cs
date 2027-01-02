@@ -40,7 +40,10 @@ public sealed class FleetOverviewAndBadgeTests
                 new FleetAssignment(2, "pc:Birch", 99, "Hidden", 1, 0, ["Codex"], true, now, now),
                 new FleetAssignment(3, "pc:Cedar", 7, "KanbanFlow", 1, 0, ["Claude"], false, now, now)
             ],
-            []);
+            [], workers: new Dictionary<string, FleetWorkerPresence>
+            {
+                ["pc:Birch"] = new(new() { MachineName = "Birch", ReceivedAt = now.UtcDateTime }, true)
+            });
 
         var overview = FleetOverviewComposer.Compose(live,
         [
@@ -260,6 +263,10 @@ public sealed class FleetOverviewAndBadgeTests
         await using var services = new ServiceCollection().AddLogging()
             .AddDbContextFactory<AppDbContext>(options => options.UseSqlite(factory.ConnectionString))
             .AddSingleton(TimeProvider.System)
+            .AddSingleton(new FleetWorkerOptions())
+            .AddSingleton<FleetHeartbeatStore>()
+            .AddSingleton<AzureVmDiscovery>()
+            .AddSingleton<FleetLiveComposer>()
             .AddScoped<FleetAssignmentStore>()
             .AddScoped<FleetLeaseStore>()
             .AddScoped<FleetLiveService>()

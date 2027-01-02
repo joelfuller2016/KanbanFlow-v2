@@ -66,6 +66,8 @@ public class AppDbContext : DbContext
     public DbSet<ProjectTie> ProjectTies => Set<ProjectTie>();
     public DbSet<ProjectFileLocation> ProjectFileLocations => Set<ProjectFileLocation>();
     public DbSet<ProjectFile> ProjectFiles => Set<ProjectFile>();
+    public DbSet<FleetPcSample> FleetPcSamples => Set<FleetPcSample>();
+    public DbSet<FleetMachinePreference> FleetMachinePreferences => Set<FleetMachinePreference>();
     public DbSet<FleetPcHeartbeat> FleetPcHeartbeats => Set<FleetPcHeartbeat>();
     public DbSet<FleetProjectMemoryNote> FleetProjectMemoryNotes => Set<FleetProjectMemoryNote>();
     public DbSet<FleetTaskHandoff> FleetTaskHandoffs => Set<FleetTaskHandoff>();
@@ -152,6 +154,10 @@ public class AppDbContext : DbContext
             e.Property(t => t.LastWorkerLog);
         });
 
+        modelBuilder.Entity<FleetPcSample>().HasKey(s => new { s.MachineName, s.At });
+        modelBuilder.Entity<FleetPcSample>().HasIndex(s => s.At);
+        modelBuilder.Entity<FleetMachinePreference>().HasKey(p => p.MachineId);
+        modelBuilder.Entity<FleetMachinePreference>().Property(p => p.MachineId).UseCollation("NOCASE");
         modelBuilder.Entity<FleetPcHeartbeat>(e =>
         {
             e.ToTable("FleetPcHeartbeats");

@@ -69,9 +69,10 @@ public sealed class FleetLiveComposer(
         foreach (var beat in beats)
         {
             var key = "pc:" + beat.MachineName;
-            var fresh = heartbeats.IsFresh(beat, now);
+            var presence = heartbeats.Presence(beat, now);
+            var fresh = presence.Online;
             machines.TryGetValue(key, out var existing);
-            var beatAt = new DateTimeOffset(DateTime.SpecifyKind(beat.ReceivedAt, DateTimeKind.Utc));
+            var beatAt = presence.Sample?.EffectiveAt ?? new DateTimeOffset(DateTime.SpecifyKind(beat.ReceivedAt, DateTimeKind.Utc));
             if (fresh
                 && existing?.FromHeartbeat == true
                 && existing.SampleAt is DateTimeOffset prior
@@ -98,7 +99,7 @@ public sealed class FleetLiveComposer(
             machines[key] = machine with
             {
                 Reachable = true,
-                SampleAt = new DateTimeOffset(DateTime.SpecifyKind(beat.ReceivedAt, DateTimeKind.Utc)),
+                SampleAt = beatAt,
                 CpuPercent = beat.CpuPercent ?? machine.CpuPercent,
                 FreeGb = beat.FreeRamGiB ?? machine.FreeGb,
                 DiskGb = beat.FreeDiskGiB ?? machine.DiskGb,

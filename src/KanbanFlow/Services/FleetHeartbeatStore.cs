@@ -22,10 +22,13 @@ public sealed record FleetHeartbeatRequest(
     IReadOnlyList<string>? LogLines,
     bool? DiskLow = null,
     JsonElement? Lanes = null,
-    JsonElement? LanesSchema = null);
+    JsonElement? LanesSchema = null,
+    JsonElement? Snapshot = null);
 
 internal sealed record FleetWorkerPresence(FleetPcHeartbeat Heartbeat, bool Online)
 {
+    public StoredPcSnapshot? Sample { get; init; }
+    public bool NotReporting { get; init; }
     public DateTimeOffset ReceivedAt => new(DateTime.SpecifyKind(Heartbeat.ReceivedAt, DateTimeKind.Utc));
 }
 
@@ -95,6 +98,7 @@ public sealed class FleetHeartbeatStore(
         var engine = TrimTo(request.EngineStatus, 80);
         var cardId = request.CardId is > 0 ? request.CardId : null;
         var received = clock.GetUtcNow();
+        var snapshot = PcSnapshot.Parse(request.Snapshot);
         var lanes = ParseLanes(request, received);
         return await SqliteConcurrency.ExecuteWithRetryAsync(async () =>
         {
@@ -124,6 +128,26 @@ public sealed class FleetHeartbeatStore(
                 row.EngineStatus = engine;
                 row.DiskLow = FleetHandoffPipelineService.IsDiskLow(disk, request.DiskLow);
                 row.ReceivedAt = received.UtcDateTime;
+                var prior = ReadSample(row);
+                // The persisted worker timestamp is the high-water mark, even when receipt caps freshness.
+                if (snapshot != null && (prior == null || snapshot.SampledAt > prior.Snapshot.SampledAt))
+                {
+                    // Freeze the skew ceiling at first receipt. Replaying a sample cannot renew it.
+                    var at = snapshot.SampledAt > received ? received : snapshot.SampledAt;
+                    if (prior == null || at > prior.EffectiveAt)
+                    {
+                        row.SnapshotJson = JsonSerializer.Serialize(new StoredPcSnapshot(snapshot, at));
+                        var cutoff = received.UtcDateTime.AddHours(-1);
+                        await db.FleetPcSamples.Where(s => s.At < cutoff).ExecuteDeleteAsync(ct);
+                        if (at.UtcDateTime >= cutoff)
+                            db.FleetPcSamples.Add(new()
+                            {
+                                MachineName = row.MachineName, At = at.UtcDateTime, PollIntervalMs = snapshot.PollIntervalMs,
+                                CpuMissing = snapshot.CpuPercent is null, Cpu = snapshot.CpuPercent.GetValueOrDefault(),
+                                Ram = snapshot.RamPercent
+                            });
+                    }
+                }
                 await db.SaveChangesAsync(ct);
                 if (lanes != null) snapshots["pc:" + row.MachineName] = lanes;
                 return row;
@@ -168,15 +192,52 @@ public sealed class FleetHeartbeatStore(
         return keep;
     }
 
-    public bool IsFresh(FleetPcHeartbeat heartbeat, DateTimeOffset now) =>
-        now - new DateTimeOffset(DateTime.SpecifyKind(heartbeat.ReceivedAt, DateTimeKind.Utc)) < options.HeartbeatOfflineAfter
-        && heartbeat.ReceivedAt <= now.UtcDateTime.AddMinutes(5);
+    private static StoredPcSnapshot? ReadSample(FleetPcHeartbeat row) =>
+        row.SnapshotJson == null ? null : JsonSerializer.Deserialize<StoredPcSnapshot>(row.SnapshotJson);
+
+    internal FleetWorkerPresence Presence(FleetPcHeartbeat heartbeat, DateTimeOffset now)
+    {
+        var sample = ReadSample(heartbeat);
+        if (sample == null)
+            return new(heartbeat, now.UtcDateTime - heartbeat.ReceivedAt < options.HeartbeatOfflineAfter
+                && heartbeat.ReceivedAt <= now.UtcDateTime.AddMinutes(5));
+
+        var status = sample.StatusAt(now, options.SnapshotOfflineAfter);
+        return new(heartbeat, status == "online") { Sample = sample, NotReporting = status == "not-reporting" };
+    }
+
+    public bool IsFresh(FleetPcHeartbeat heartbeat, DateTimeOffset now) => Presence(heartbeat, now).Online;
+
+    internal async Task<FleetPcSample[]> HistoryAsync(DateTimeOffset now, CancellationToken ct)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var cutoff = now.UtcDateTime.AddHours(-1);
+        return await db.FleetPcSamples.AsNoTracking().Where(s => s.At >= cutoff && s.At <= now.UtcDateTime)
+            .OrderBy(s => s.At).ToArrayAsync(ct);
+    }
+
+    public async Task SetRetiredAsync(string machineId, bool retired, CancellationToken ct)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var preference = await db.FleetMachinePreferences.FindAsync([machineId], ct);
+        if ((preference?.Retired ?? false) == retired) return;
+        preference ??= db.FleetMachinePreferences.Add(new() { MachineId = machineId }).Entity;
+        db.ActivityEvents.Add(new()
+        {
+            EntityType = "FleetMachine", EntityKey = machineId, Actor = "owner",
+            EventType = retired ? "FleetMachineRetired" : "FleetMachineRestored",
+            BeforeJson = JsonSerializer.Serialize(new { preference.Retired }),
+            AfterJson = JsonSerializer.Serialize(new { Retired = retired }), CreatedAt = clock.GetUtcNow().UtcDateTime
+        });
+        preference.Retired = retired;
+        await db.SaveChangesAsync(ct);
+    }
 
     internal async Task<IReadOnlyDictionary<string, FleetWorkerPresence>> ListPresenceAsync(DateTimeOffset now, CancellationToken ct)
     {
         var rows = await ListAsync(ct);
         return rows.ToDictionary(row => "pc:" + row.MachineName,
-            row => new FleetWorkerPresence(row, IsFresh(row, now)), StringComparer.OrdinalIgnoreCase);
+            row => Presence(row, now), StringComparer.OrdinalIgnoreCase);
     }
 
     private static double? Bound(double? value, double min, double max) =>

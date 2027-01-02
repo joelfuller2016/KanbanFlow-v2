@@ -16,5 +16,6 @@ public sealed class FleetPcHeartbeat
     public string? Actor { get; set; }
     public bool RateLimited { get; set; }
     public string? EngineStatus { get; set; }
+    public string? SnapshotJson { get; set; }
     public DateTime ReceivedAt { get; set; }
 }

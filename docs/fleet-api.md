@@ -3,6 +3,55 @@
 Runner-facing request shapes for card updates, handoff packets, and lease release.
 USER-GUIDE.md remains the product overview. This file is the exact contract.
 
+## PC samples and the Fleet map (#3730, #3716)
+
+A worker may include a snapshot in `POST /api/fleet/heartbeat`. The existing top-level
+`lanes` report still carries card, provider and phase. Snapshot lane process counts
+supply a fallback when no lease or fresh detailed report covers the lane.
+
+```json
+{
+  "machineName": "Desk",
+  "snapshot": {
+    "sampledAt": "2027-01-02T06:10:00Z",
+    "pollIntervalMs": 40000,
+    "cpuPercent": 51.2,
+    "ramUsedBytes": 12000000000,
+    "ramTotalBytes": 32000000000,
+    "disks": [{"name": "C", "freeBytes": 40000000000, "totalBytes": 450000000000}],
+    "lanes": [{"laneId": "build-1", "agentProcesses": 1}]
+  }
+}
+```
+
+Use an ISO 8601 timestamp with offset. Only the interval is optional within a
+snapshot. It defaults to 40,000 ms and accepts 1 through 600,000 ms.
+Send `cpuPercent` from 0 to 100 or `null` before the first measurement.
+A null reading shows no CPU bar or warning. Byte totals must be positive
+and usage or free space must fit the total. Supply up to 64 disks and 32
+distinct lanes with 0 to 256 processes each.
+Names must contain 1 to 64 characters without control characters. A malformed
+snapshot leaves the last valid sample intact and the heartbeat still succeeds.
+
+Both Fleet views count a PC as up until two poll intervals have elapsed since
+the sample. A reachable inventory host alone cannot establish worker presence.
+VMs retain their power-state rule. Workers without any valid sample use the old
+heartbeat timeout and show no sample meters. A heartbeat without a sample cannot
+renew an existing sample. The first receipt caps future timestamps even for
+small skew (zero tolerance). Display and age use the capped instant. Each new
+`sampledAt` must strictly exceed the last accepted original worker timestamp,
+even if the worker clock was ahead. A silent PC becomes offline after
+`Fleet:SnapshotOfflineSeconds` (default 300).
+
+The hub keeps the latest snapshot and a rolling hour of CPU and RAM points.
+CPU uses the arithmetic mean of measured values in the minute ending at the last
+sample. Disk usage uses the fullest volume and decimal GB. Warnings appear
+strictly above `Fleet:CpuWarningPercent`, `Fleet:RamWarningPercent` and
+`Fleet:DiskWarningPercent` (each defaults to 90). In the map, choose
+**Manage machines** to retire a machine. Use **Show retired machines** and
+**Manage machines** to restore it. Retirement removes it from view totals
+without changing assignments or stopping workers.
+
 ## Owner controls
 
 Read `GET /api/fleet/cards/{id}/actions` before acting. The response includes the current state, opaque `version`, primary action, available actions and any `disabledReason`. For reassignment, read `GET /api/projects/{projectId}/worker-lanes` for the assigned machines' reported lanes and busy status.
