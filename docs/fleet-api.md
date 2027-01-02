@@ -110,6 +110,22 @@ Milestone check-in. One accepted update per lane per minute. A second update ins
 
 Success returns the card board view, including `checklist`, `lastStatus`, and `events`. Unknown cards return HTTP 404.
 
+## Card handoff chain
+
+`GET /api/tasks/{id}/handoff-chain` returns the bots that worked the card, oldest first, at most 50 rows. Unknown cards return HTTP 404. A card with no Fleet leases or handoffs returns `[]`.
+
+Each row is `{ actor, machineId, laneId, provider, role, startedAt, endedAt?, durationSeconds, outcome }`.
+
+| Field | Values |
+|---|---|
+| `role` | `build`, `review`, `qa`, `deploy`, or `owner`. Taken from the overlapping handoff `stage`, then from phase reports (`review`, `qa`, `deploy`). A legacy lease with no stage uses the machine's assignment role (`qa` → `qa`, `deployer` → `deploy`, otherwise `build`). |
+| `outcome` | `handed-off`, `pr-opened`, `reviewed`, `qa-passed`, `qa-failed`, `expired`, `released`, or `in-progress`. |
+| `endedAt` | Omitted while the lease is still active. |
+| `durationSeconds` | Whole seconds from `startedAt` to `endedAt`, or to now while in progress. |
+| `actor` | Provider when present, otherwise the lane or handoff agent name. |
+
+The projection reads `GET /api/tasks/{id}/fleet-activity` leases and handoffs plus `FleetPhaseEvents`. It does not write.
+
 ## Handoff packet
 
 `POST /api/fleet/cards/{id}/handoff` stores a completed packet (`packet` is forced true). `POST /api/tasks/{id}/handoffs` with `"packet": true` uses the same path.

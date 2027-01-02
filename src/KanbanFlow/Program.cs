@@ -66,6 +66,7 @@ builder.Services.AddScoped<FleetDeploymentStore>();
 builder.Services.AddScoped<FleetHandoffPipelineService>();
 builder.Services.AddScoped<FleetWorkPreviewStore>();
 builder.Services.AddScoped<FleetCardActivityStore>();
+builder.Services.AddScoped<FleetHandoffChain>();
 builder.Services.AddScoped<FleetRoutingService>();
 builder.Services.AddScoped<IWorkspaceService>(sp => sp.GetRequiredService<WorkspaceService>());
 
