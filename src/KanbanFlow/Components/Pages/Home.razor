@@ -9,6 +9,7 @@
 @inject IJSRuntime JS
 @inject IServiceProvider Services
 @inject FleetAssignmentStore FleetAssignments
+@inject ILogger<Home> Logger
 
 <PageTitle>KanbanFlow</PageTitle>
 
@@ -1191,8 +1192,9 @@ else
                 {
                     throw;
                 }
-                catch
+                catch (Exception ex)
                 {
+                    Logger.LogWarning(ex, "Could not load Fleet assignments for project {ProjectId}; hiding the finish-rule label", project.Id);
                     usesFleet = false;
                 }
 
