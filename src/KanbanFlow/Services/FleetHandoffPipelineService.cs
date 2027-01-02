@@ -337,12 +337,15 @@ public sealed partial class FleetHandoffPipelineService(
         pipeline.UpdatedAt = clock.GetUtcNow().UtcDateTime;
         await db.SaveChangesWithAuditAsync(Actor(write.Actor), ct);
 
+        var repo = write.Passed == false
+            ? await FleetRepoResolver.ResolveForTaskAsync(db, taskId, ct)
+            : null;
         if (write.Passed == false)
-            await ReturnToBuildAsync(taskId, findings ?? "QA failed.", Actor(write.Actor), ct);
+            await ReturnToBuildAsync(taskId, FleetQaResult.WithRepo(findings ?? "QA failed.", repo), Actor(write.Actor), ct);
 
         var qaMessage = write.Passed switch
         {
-            false => $"QA failed on TEST: {findings}",
+            false => FleetQaResult.FailureMessage(findings!, repo),
             true when string.IsNullOrWhiteSpace(findings) => "QA passed on TEST.",
             true when findings.StartsWith("QA not applicable", StringComparison.OrdinalIgnoreCase) => findings,
             _ => $"QA passed on TEST: {findings}"
@@ -435,7 +438,8 @@ public sealed partial class FleetHandoffPipelineService(
                 throw new ValidationException("QA must be recorded before leaving the QA stage.");
             if (pipeline.QaPassed == false)
             {
-                await ReturnToBuildAsync(taskId, pipeline.QaFindings ?? "QA failed.", actor, ct);
+                var repo = await FleetRepoResolver.ResolveForTaskAsync(db, taskId, ct);
+                await ReturnToBuildAsync(taskId, FleetQaResult.WithRepo(pipeline.QaFindings ?? "QA failed.", repo), actor, ct);
                 return ToPipeline(await ReloadPipelineAsync(taskId, ct));
             }
             await FinishStageAndEnqueueNextAsync(db, pipeline, FleetWorkQueueStages.Deploy, actor, ct);
