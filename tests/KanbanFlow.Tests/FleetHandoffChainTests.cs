@@ -165,6 +165,20 @@ public sealed class FleetHandoffChainTests
     }
 
     [Fact]
+    public async Task PassingQaMessageThatMentionsFailedIsStillPassed()
+    {
+        using var env = await ChainHost.StartAsync(assignmentRoles: ["qa"]);
+        await env.HoldAsync("pc:Desk", "qa-1", "GSD");
+        env.RecordQaEvent(env.TaskId, passed: true, message: "0 failed, QA passed");
+        await env.ReleaseAsync(env.TaskId, "pc:Desk", "qa-1");
+
+        var chain = await env.Client.GetFromJsonAsync<JsonElement>($"/api/tasks/{env.TaskId}/handoff-chain");
+        var row = Assert.Single(chain.EnumerateArray());
+        Assert.Equal("qa", row.GetProperty("role").GetString());
+        Assert.Equal("qa-passed", row.GetProperty("outcome").GetString());
+    }
+
+    [Fact]
     public async Task RoleNeutralPhaseKeepsQaAssignmentFallback()
     {
         using var env = await ChainHost.StartAsync(assignmentRoles: ["qa"]);
@@ -280,7 +294,7 @@ public sealed class FleetHandoffChainTests
             await Leases.GetAsync(taskId);
         }
 
-        public void RecordQaEvent(int taskId, bool passed)
+        public void RecordQaEvent(int taskId, bool passed, string? message = null)
         {
             using var db = Factory.CreateDbContext();
             db.FleetCardEvents.Add(new FleetCardEvent
@@ -288,7 +302,7 @@ public sealed class FleetHandoffChainTests
                 TaskId = taskId,
                 Kind = FleetCardEventKinds.Qa,
                 Actor = "qa-1",
-                Message = passed ? "QA passed on TEST." : "QA failed on TEST.",
+                Message = message ?? (passed ? "QA passed on TEST." : "QA failed on TEST."),
                 Detail = passed ? "pass" : "fail",
                 CreatedAt = DateTime.UtcNow
             });

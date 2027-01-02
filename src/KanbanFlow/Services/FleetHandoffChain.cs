@@ -161,7 +161,9 @@ public sealed class FleetHandoffChain(
     }
 
     private static bool IsFail(string? value) =>
-        value != null && value.Contains("fail", StringComparison.OrdinalIgnoreCase);
+        value != null && (value.Equals("fail", StringComparison.OrdinalIgnoreCase)
+            || value.Equals("failed", StringComparison.OrdinalIgnoreCase)
+            || value.StartsWith("QA failed", StringComparison.OrdinalIgnoreCase));
 
     private static bool IsPass(string? value) =>
         value != null && (value.Equals("pass", StringComparison.OrdinalIgnoreCase)
