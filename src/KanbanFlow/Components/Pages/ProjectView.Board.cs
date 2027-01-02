@@ -219,6 +219,13 @@ public partial class ProjectView
         return RunCardsAsync(selectedCardIds, (id, ct) => TaskSvc.UpdateAsync(id, new TaskUpdate(Priority: priority), "User", ct));
     }
 
+    private bool AlreadyInFleet(int taskId) => fleetLiveLeaseTaskIds.Contains(taskId)
+        || fleetQueueByTask.ContainsKey(taskId)
+        || FleetStatusFor(taskId) is { } status && FleetCardStatusComposer.IsActiveBoardWork(status);
+
+    private string? QueueSelectionReason => selectedCardIds.Any(AlreadyInFleet)
+        ? "Deselect cards already in Fleet before sending this selection." : null;
+
     private Task QueueOneCardForFleetAsync(TaskItem task) => QueueCardsForFleetAsync([task.Id]);
     private Task QueueSelectedForFleetAsync() => QueueCardsForFleetAsync(selectedCardIds);
 
@@ -272,6 +279,7 @@ public partial class ProjectView
     private Task QueueCardsForFleetAsync(IEnumerable<int> ids, bool resume = false)
     {
         var projectId = Id;
+        if (ids.Any(AlreadyInFleet)) return Task.CompletedTask;
         if (!boardPreview) return QueueClassicAsync(ids.ToArray());
         var target = new FleetWorkQueueTarget(NullIfBlank(queueTargetMachine), NullIfBlank(queueTargetEngine), NullIfBlank(queueTargetLane));
         return RunCardsAsync(ids, async (id, ct) =>

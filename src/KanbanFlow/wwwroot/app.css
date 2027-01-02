@@ -297,7 +297,17 @@ h1:focus {
     padding: 0.15rem 0.45rem;
     flex-shrink: 0;
 }
-.board-card-queue-btn:hover,
+.board-card-fleet-chip.is-working::before {
+    content: "";
+    display: inline-block;
+    width: 0.55rem;
+    height: 0.55rem;
+    margin-right: 0.35rem;
+    border-radius: 50%;
+    background: currentColor;
+}
+.board-card-queue-btn:disabled { cursor: not-allowed; opacity: 0.65; }
+.board-card-queue-btn:enabled:hover,
 .board-card-queue-btn.is-queued { background: #e7f1ff; }
 @media (max-width: 576px) {
     .board-card-queue-btn { min-height: 2rem; }

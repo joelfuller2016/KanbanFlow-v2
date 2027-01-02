@@ -16,10 +16,15 @@ public sealed record FleetLaneDrawerModel(FleetLiveMachine Machine, FleetMapLane
         _ => FleetPhaseEventStore.Label(phase)
     };
 
-    public string? Current => Step(Status?.Events.LastOrDefault(e => e.Phase != "stalled")?.Phase);
-    public string? SubPhase => Current == "Building"
-        ? FleetPhaseEventStore.Label(Status!.Events.Last(e => e.Phase != "stalled").Phase) : null;
+    private FleetStageState? Work => Status?.Work ?? (Lane.Card?.Stage is { } stage
+        ? FleetStageState.Resolve(null, stage, "dispatched", Lane.Name, Machine.MachineId, Status?.Phase ?? LastPhase)
+        : null);
+    private string? LastPhase => Status?.Events.LastOrDefault(e => e.Phase != "stalled")?.Phase;
+    public string? Current => Work?.DrawerStep ?? Step(LastPhase);
+    public string? SubPhase => Current == "Building" && (Work == null || Work.Phase == "stalled") && LastPhase is { } phase
+        ? FleetPhaseEventStore.Label(phase) : Work?.Activity;
     public bool Reported(string step) => step == "Queued" && Status?.Queued == true ||
+        (step != "Building" || Work?.Stage is null or "build") &&
         Status?.Events.Any(e => Step(e.Phase) == step) == true;
     public string? Error => Lane.Worker?.State == "error" ? Lane.Problem : Status?.Error;
     public string? Stall => Lane.Worker?.State is "offline" or "error" ? null : Status?.StalledReason ?? (Status?.Error == null ? Lane.Problem : null);

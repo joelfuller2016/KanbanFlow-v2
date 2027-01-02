@@ -16,6 +16,7 @@ public sealed record FleetCardBoardView(
     int CompletedCount, int ChecklistCount, string? LastStatus, DateTime? LastStatusAt, string? LastStatusActor,
     IReadOnlyList<FleetCardChecklistItemView> Checklist, IReadOnlyList<FleetCardEventView> Events)
 {
+    internal FleetStageState? Work { get; init; }
     public bool HasActiveLease { get; init; }
 }
 
@@ -105,12 +106,13 @@ public sealed class FleetCardEventStore(
     public async Task<FleetCardBoardView> GetBoardAsync(int taskId, CancellationToken ct = default)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
-        await FleetCoordination.RequireTaskAsync(db, taskId, ct);
+        var taskStatus = await db.Tasks.Where(t => t.Id == taskId)
+            .Select(t => (WorkStatus?)t.Status).SingleOrDefaultAsync(ct) ?? throw new TaskNotFoundException(taskId);
         var pipeline = await db.FleetCardPipelines.AsNoTracking().FirstOrDefaultAsync(p => p.TaskId == taskId, ct);
-        var queue = await db.FleetWorkQueueItems.AsNoTracking()
-            .Where(i => i.TaskId == taskId && (i.Status == FleetWorkQueueStatuses.Queued || i.Status == FleetWorkQueueStatuses.Dispatched))
-            .OrderByDescending(i => i.UpdatedAt).ThenByDescending(i => i.Id)
-            .FirstOrDefaultAsync(ct);
+        var latest = await db.FleetWorkQueueItems.AsNoTracking().Where(i => i.TaskId == taskId)
+            .OrderByDescending(i => i.Status == FleetWorkQueueStatuses.Queued || i.Status == FleetWorkQueueStatuses.Dispatched)
+            .ThenByDescending(i => i.Id).FirstOrDefaultAsync(ct);
+        var queue = FleetWorkQueueStatuses.IsActive(latest?.Status) ? latest : null;
         var lease = await db.FleetTaskLeases.AsNoTracking().FirstOrDefaultAsync(l => l.TaskId == taskId, ct);
         var packet = await db.FleetTaskHandoffs.AsNoTracking()
             .Where(h => h.TaskId == taskId && h.Packet)
@@ -126,12 +128,19 @@ public sealed class FleetCardEventStore(
             .ToListAsync(ct);
         var phases = await db.FleetPhaseEvents.AsNoTracking().Where(e => e.TaskId == taskId).ToListAsync(ct);
         var last = events.LastOrDefault(e => e.Kind == FleetCardEventKinds.Status) ?? events.LastOrDefault();
-        var stage = pipeline?.Stage ?? "";
-        var status = queue?.Status
+        var active = lease?.ExpiresAt > clock.GetUtcNow().UtcDateTime ? lease : null;
+        var phase = active == null ? null : phases
+            .Where(e => e.LeaseId == active.Id && e.OccurredAt >= active.AcquiredAt)
+            .OrderByDescending(e => e.OccurredAt).ThenByDescending(e => e.Id).FirstOrDefault()?.Phase;
+        var stage = taskStatus == WorkStatus.Done ? FleetPipelineStages.Done : pipeline?.Stage;
+        var latestStatus = taskStatus == WorkStatus.Done ? FleetWorkQueueStatuses.Done : latest?.Status;
+        var work = FleetStageState.Resolve(stage, queue?.Stage, latestStatus,
+            active?.LaneId, active?.MachineId, phase);
+        var status = taskStatus == WorkStatus.Done ? FleetWorkQueueStatuses.Done : queue?.Status
             ?? (string.Equals(stage, FleetPipelineStages.Done, StringComparison.OrdinalIgnoreCase) ? FleetWorkQueueStatuses.Done : "");
         return new(
             taskId,
-            stage,
+            stage ?? "",
             status,
             lease?.LaneId ?? queue?.DispatchedLaneId,
             lease?.MachineId ?? queue?.DispatchedMachineId ?? pipeline?.PreferredMachineId,
@@ -148,7 +157,7 @@ public sealed class FleetCardEventStore(
                     .Where(s => !string.IsNullOrWhiteSpace(s))), e.Detail, e.OccurredAt)))
                 .OrderBy(e => e.CreatedAt).ThenBy(e => Math.Abs(e.Id)).ToArray())
         {
-            HasActiveLease = lease?.ExpiresAt > clock.GetUtcNow().UtcDateTime
+            HasActiveLease = active != null, Work = work
         };
     }
 

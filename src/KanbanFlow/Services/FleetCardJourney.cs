@@ -21,6 +21,7 @@ public sealed record FleetCardJourney(string Status, string Text, string Label, 
         ["Queued", "Claimed", "Building", "PR opened", "Review", "QA", "Merged", "Deploy approval", "Done"];
 
     public bool Visible => Segments.Count > 0;
+    internal bool ReworkingQaFailure { get; init; }
 
     internal static FleetCardJourney ForCard(WorkStatus status, FleetCardStatusView? fleet,
         FleetJourneyEvidence? evidence, bool queued, bool hasBadge = false,
@@ -54,7 +55,8 @@ public sealed record FleetCardJourney(string Status, string Text, string Label, 
             { Kind: "queued" } => Stage.Queued,
             { Kind: "dispatched" } when rework => Stage.Claimed,
             { Kind: "building" } when rework => Stage.Building,
-            { Kind: "review" } or { Status: WorkStatus.Review } => Stage.Review,
+            { Kind: "review" } => Stage.Review,
+            { Status: WorkStatus.Review, Kind: null } => Stage.Review,
             { HasPr: true } => Stage.Pr,
             { Kind: "building" } => Stage.Building,
             { Kind: "dispatched" } => Stage.Claimed,
@@ -98,6 +100,6 @@ public sealed record FleetCardJourney(string Status, string Text, string Label, 
                 : known && (step < stage || step == Stage.Pr && rework) ? "done" : "todo");
         }
         var label = $"Stage {(int)stage + 1} of {segments.Length}. " + string.Join(", ", segments.Select(s => s.Title));
-        return new(status, text, label, segments);
+        return new(status, text, label, segments) { ReworkingQaFailure = input.QaPassed == false };
     }
 }

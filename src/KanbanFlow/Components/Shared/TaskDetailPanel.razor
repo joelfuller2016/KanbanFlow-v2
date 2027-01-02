@@ -5,6 +5,7 @@
 @inject IDbContextFactory<AppDbContext> DbFactory
 @inject IJSRuntime JS
 @inject ITaskService TaskSvc
+@inject FleetCardEventStore FleetEvents
 @inject WorkerLeaseService WorkerLeases
 @inject SystemMapLoader MapLoader
 @inject IConfiguration Configuration
@@ -92,7 +93,7 @@
             {
                 <CardCheckSource TaskId="Task.Id" Source="@CheckSource" @key="(Task.Id, CheckSource)" />
             }
-            <FleetCardSummaryHeader TaskId="Task.Id" RefreshKey="fleetBoardRefreshToken" />
+            <FleetCardSummaryHeader @key="(nameof(FleetCardSummaryHeader), Task.Id)" TaskId="Task.Id" Snapshot="fleetRead" />
             @if (ancestorList.Count > 0)
             {
                 <nav class="task-detail-breadcrumbs" aria-label="Task hierarchy breadcrumbs" data-testid="task-detail-breadcrumbs">
@@ -254,7 +255,9 @@
                     </div>
                 </div>
 
-                <TeamTicket Item="Task" ClaimTtl="ClaimTtl" Readiness="readiness" />
+                <CascadingValue Value="fleetBoard">
+                    <TeamTicket Item="Task" ClaimTtl="ClaimTtl" Readiness="readiness" />
+                </CascadingValue>
 
                 @* Definition-of-Ready refusal / audited override banner *@
                 @if (_dorBlocked is not null)
@@ -1418,7 +1421,7 @@
             }
 
             <FleetCardBriefPanel @key="Task.Id" TaskId="Task.Id" OnChanged="RefreshFleetBoard" />
-            <FleetCardTimeline TaskId="Task.Id" RefreshKey="fleetBoardRefreshToken" />
+            <FleetCardTimeline @key="(nameof(FleetCardTimeline), Task.Id)" TaskId="Task.Id" Snapshot="fleetRead" />
             <FleetCardActivityPanel TaskId="Task.Id" />
 
             @* ── D. Comments & History: collapsible disclosure panel + collapsible timeline items (#328) ── *@
@@ -1696,10 +1699,26 @@
     // Audit trail (#328). ActivityTimeline only re-queries ActivityEvents when TaskId or this
     // token changes, so mutations must announce themselves.
     private int activityRefreshToken;
-    private int fleetBoardRefreshToken;
+    private Task<FleetCardBoardView>? fleetRead;
+    private FleetCardBoardView? fleetBoard;
     private DateTime? lastSeenTaskUpdatedAt;
 
-    private void RefreshFleetBoard() => fleetBoardRefreshToken++;
+    private async Task RefreshFleetBoard()
+    {
+        if (Task is not { } card) return;
+        // The header, ticket and timeline share one read, including on a brief refresh.
+        var read = fleetRead = FleetEvents.GetBoardAsync(card.Id);
+        try
+        {
+            var snapshot = await read;
+            if (fleetRead == read) fleetBoard = snapshot;
+        }
+        catch
+        {
+            // The timeline displays the read error. Keep the GSD fallback available.
+            if (fleetRead == read) fleetBoard = null;
+        }
+    }
 
     protected override async Task OnParametersSetAsync()
     {
@@ -1729,6 +1748,13 @@
 
         var taskId = IsOpen ? Task?.Id : null;
         var taskChanged = taskId != loadedCommentsTaskId;
+        if (taskChanged || !IsOpen)
+        {
+            fleetRead = null;
+            fleetBoard = null;
+        }
+        // Phase and lease changes can arrive without replacing or editing the task.
+        var refreshFleet = IsOpen ? RefreshFleetBoard() : null;
 
         if (freshOpen || taskChanged || !IsOpen)
         {
@@ -1901,6 +1927,7 @@
         {
             await EnsureStudioCatalogLoadedAsync();
         }
+        if (refreshFleet != null) await refreshFleet;
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)

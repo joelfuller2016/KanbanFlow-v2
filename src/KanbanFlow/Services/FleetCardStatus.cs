@@ -10,76 +10,37 @@ public sealed record FleetCardStatusView(
     string Kind,
     int? QueuePosition,
     string? LaneId,
-    bool OnTile);
+    bool OnTile)
+{
+    internal FleetStageState? Work { get; init; }
+}
 
 public static class FleetCardStatusComposer
 {
-    public static FleetCardStatusView? Map(
-        TaskItem task,
-        FleetWorkQueueItemView? queue,
-        FleetTaskLeaseView? lease,
-        string? heartbeatLane)
+    public static FleetCardStatusView? Map(TaskItem task, FleetWorkQueueItemView? queue,
+        FleetTaskLeaseView? lease, string? heartbeatLane, string? pipeline = null, string? phase = null)
     {
-        var queued = string.Equals(queue?.Status, FleetWorkQueueStatuses.Queued, StringComparison.OrdinalIgnoreCase);
-        var dispatched = string.Equals(queue?.Status, FleetWorkQueueStatuses.Dispatched, StringComparison.OrdinalIgnoreCase);
-        var doneQueue = string.Equals(queue?.Status, FleetWorkQueueStatuses.Done, StringComparison.OrdinalIgnoreCase);
-        var stage = string.IsNullOrWhiteSpace(queue?.Stage) ? FleetWorkQueueStages.Build : queue!.Stage;
-        var lane = lease?.LaneId ?? queue?.DispatchedLaneId ?? heartbeatLane;
-
-        if (task.Status == WorkStatus.Done)
+        var queued = queue?.Status == FleetWorkQueueStatuses.Queued;
+        var dispatched = queue?.Status == FleetWorkQueueStatuses.Dispatched;
+        var lane = lease?.LaneId;
+        if (task.Status == WorkStatus.Done || pipeline == "done")
             return new(task.Id, "Done", "done", queue?.Position, lane, true);
 
-        if (queued && string.Equals(stage, FleetWorkQueueStages.Build, StringComparison.OrdinalIgnoreCase))
-            return new(task.Id, $"Queued #{queue!.Position}", "queued", queue.Position, null, false);
-
-        if (lease is not null || !string.IsNullOrWhiteSpace(heartbeatLane))
+        var work = FleetStageState.Resolve(pipeline, queued || dispatched ? queue?.Stage : null,
+            queue?.Status, lane, lease?.MachineId, phase);
+        if (work == null && heartbeatLane != null && !queued && !dispatched)
+            return new(task.Id, $"Building · {heartbeatLane}", "building", queue?.Position, null, true);
+        if (work == null) return null;
+        var (kind, label) = work.Stage switch
         {
-            var bot = string.IsNullOrWhiteSpace(lane) ? "bot" : lane;
-            if (string.Equals(stage, FleetWorkQueueStages.Qa, StringComparison.OrdinalIgnoreCase))
-                return new(task.Id, "QA", "qa", queue?.Position, lane, true);
-            if (string.Equals(stage, FleetWorkQueueStages.Deploy, StringComparison.OrdinalIgnoreCase))
-                return new(task.Id, "Awaiting deploy", "deploy", queue?.Position, lane, true);
-            if (task.Status == WorkStatus.Review || string.Equals(stage, FleetWorkQueueStages.Review, StringComparison.OrdinalIgnoreCase))
-                return new(task.Id, "Review", "review", queue?.Position, lane, true);
-            return new(task.Id, $"Building · {bot}", "building", queue?.Position, lane, true);
-        }
-
-        if (dispatched)
-        {
-            var bot = string.IsNullOrWhiteSpace(lane) ? "bot" : lane;
-            if (string.Equals(stage, FleetWorkQueueStages.Qa, StringComparison.OrdinalIgnoreCase))
-                return new(task.Id, "QA", "qa", queue?.Position, lane, true);
-            if (string.Equals(stage, FleetWorkQueueStages.Deploy, StringComparison.OrdinalIgnoreCase))
-                return new(task.Id, "Awaiting deploy", "deploy", queue?.Position, lane, true);
-            if (task.Status == WorkStatus.Review || string.Equals(stage, FleetWorkQueueStages.Review, StringComparison.OrdinalIgnoreCase))
-                return new(task.Id, "Review", "review", queue?.Position, lane, true);
-            return new(task.Id, $"Dispatched · {bot}", "dispatched", queue?.Position, lane, true);
-        }
-
-        if (queued)
-        {
-            if (string.Equals(stage, FleetWorkQueueStages.Qa, StringComparison.OrdinalIgnoreCase))
-                return new(task.Id, "QA", "qa", queue?.Position, null, true);
-            if (string.Equals(stage, FleetWorkQueueStages.Deploy, StringComparison.OrdinalIgnoreCase))
-                return new(task.Id, "Awaiting deploy", "deploy", queue?.Position, null, true);
-            if (string.Equals(stage, FleetWorkQueueStages.Review, StringComparison.OrdinalIgnoreCase))
-                return new(task.Id, "Review", "review", queue?.Position, null, true);
-        }
-
-        if (task.Status == WorkStatus.Done && doneQueue)
-            return new(task.Id, "Done", "done", queue?.Position, lane, true);
-
-        if (doneQueue || queue is not null)
-        {
-            if (string.Equals(stage, FleetWorkQueueStages.Qa, StringComparison.OrdinalIgnoreCase))
-                return new(task.Id, "QA", "qa", queue?.Position, lane, true);
-            if (string.Equals(stage, FleetWorkQueueStages.Deploy, StringComparison.OrdinalIgnoreCase))
-                return new(task.Id, "Awaiting deploy", "deploy", queue?.Position, lane, true);
-            if (task.Status == WorkStatus.Review || string.Equals(stage, FleetWorkQueueStages.Review, StringComparison.OrdinalIgnoreCase))
-                return new(task.Id, "Review", "review", queue?.Position, lane, true);
-        }
-
-        return null;
+            "build" when queued && lease == null => ("queued", $"Queued #{queue!.Position}"),
+            "build" when lease != null => ("building", $"Building · {lane}"),
+            "build" when dispatched => ("dispatched", $"Dispatched · {queue?.DispatchedLaneId ?? "bot"}"),
+            "build" => ("building", "Build"),
+            "deploy" => ("deploy", "Awaiting deploy"),
+            _ => (work.Stage, work.Name)
+        };
+        return new(task.Id, label, kind, queue?.Position, lane, kind != "queued") { Work = work };
     }
 
     /// <summary>
@@ -147,12 +108,18 @@ public sealed class FleetCardStatusService(
         await using var db = await factory.CreateDbContextAsync(ct);
         var taskRows = await db.Tasks.AsNoTracking()
             .Where(t => t.Feature.ProjectId == projectId)
-            .Select(t => new { t.Id, t.Status })
+            .Select(t => new
+            {
+                t.Id, t.Status,
+                Pipeline = db.FleetCardPipelines.Where(p => p.TaskId == t.Id).Select(p => p.Stage).FirstOrDefault(),
+                LastQueue = db.FleetWorkQueueItems.Where(q => q.TaskId == t.Id)
+                    .OrderByDescending(q => q.Id).Select(q => q.Status).FirstOrDefault()
+            })
             .ToListAsync(ct);
-        var tasks = taskRows.Select(t => new TaskItem { Id = t.Id, Name = "", Status = t.Status }).ToList();
         var queueByTask = pipeline
             .GroupBy(i => i.TaskId)
-            .ToDictionary(g => g.Key, g => g.OrderByDescending(i => i.QueuedAt).First());
+            .ToDictionary(g => g.Key, g => g.OrderByDescending(i => FleetWorkQueueStatuses.IsActive(i.Status))
+                .ThenByDescending(i => i.Id).First());
         var leaseByTask = (await leases.ListActiveAsync(ct))
             .Where(l => l.ProjectId == projectId)
             .GroupBy(l => l.TaskId)
@@ -163,16 +130,29 @@ public sealed class FleetCardStatusService(
             .GroupBy(h => h.CardId!.Value)
             .ToDictionary(g => g.Key, g => g.OrderByDescending(h => h.ReceivedAt).First());
 
+        var leaseIds = leaseByTask.Values.Select(l => l.Id).ToArray();
+        var phases = await db.FleetTaskLeases.AsNoTracking().Where(l => leaseIds.Contains(l.Id))
+            .Select(l => new
+            {
+                l.Id,
+                Phase = db.FleetPhaseEvents.Where(e => e.TaskId == l.TaskId && e.LeaseId == l.Id && e.OccurredAt >= l.AcquiredAt)
+                    .OrderByDescending(e => e.OccurredAt).ThenByDescending(e => e.Id).Select(e => e.Phase).FirstOrDefault()
+            }).ToDictionaryAsync(l => l.Id, l => l.Phase, ct);
+
         var result = new Dictionary<int, FleetCardStatusView>();
-        foreach (var task in tasks)
+        foreach (var row in taskRows)
         {
+            var task = new TaskItem { Id = row.Id, Name = "", Status = row.Status };
             queueByTask.TryGetValue(task.Id, out var item);
             leaseByTask.TryGetValue(task.Id, out var lease);
             heartbeatByCard.TryGetValue(task.Id, out var beat);
             var lane = beat is null
                 ? null
                 : (!string.IsNullOrWhiteSpace(beat.WorktreeBranch) ? beat.WorktreeBranch : beat.MachineName);
-            var status = FleetCardStatusComposer.Map(task, item, lease, lane);
+            // Removing a queue item leaves its pipeline row behind.
+            var pipelineStage = row.LastQueue == FleetWorkQueueStatuses.Removed && lease == null ? null : row.Pipeline;
+            var status = FleetCardStatusComposer.Map(task, item, lease, lane, pipelineStage,
+                lease == null ? null : phases.GetValueOrDefault(lease.Id));
             if (status is not null)
                 result[task.Id] = status;
         }
