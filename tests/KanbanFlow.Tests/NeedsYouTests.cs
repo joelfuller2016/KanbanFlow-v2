@@ -100,6 +100,13 @@ public sealed class NeedsYouTests : IDisposable
         Assert.Equal(Pr, inbox.Items[3].ActionUrl);
         Assert.Equal(Now.AddHours(-2), inbox.Items[1].Since);
         Assert.Equal(DateTimeKind.Utc, inbox.Items[1].Since.Kind);
+        Assert.Same(inbox, inbox.ForProject(null));
+        var other = inbox.ForProject(review.Feature.ProjectId);
+        Assert.Equal([review.Id], other.Items.Select(i => i.TaskId));
+        Assert.Equal(1, other.CountsByKind["review"]);
+        Assert.Equal(0, other.CountsByKind["stuck"]);
+        Assert.Equal(1, other.OwnerCount);
+        Assert.Equal(["Board", "Other"], inbox.ProjectsInUrgencyOrder().Select(p => p.ProjectName));
     }
 
     [Fact]
@@ -680,6 +687,52 @@ public sealed class NeedsYouTests : IDisposable
         Assert.Single(doc.QuerySelectorAll("article.stuck"));
         Assert.Equal(!filtered, doc.QuerySelector("article.blocked") != null);
         Assert.Equal(!filtered, doc.QuerySelector("details:not([open]) article.stale") != null);
+        Assert.Equal("page", doc.QuerySelector("[data-testid=needs-you-project-all]")!.GetAttribute("aria-current"));
+        Assert.Contains("All projects", doc.QuerySelector("[data-testid=needs-you-project-all]")!.TextContent);
+    }
+
+    [Fact]
+    public async Task PageDefaultsToAllProjectsAndFiltersOneProjectFromTheQuery()
+    {
+        var boardStuck = Card();
+        boardStuck.LeaseExpiresAt = Now.AddMinutes(-5);
+        var other = new Feature { Name = "UI", Project = new Project { Name = "Other" } };
+        var otherBlocked = Card(hours: 4, other: other);
+        otherBlocked.WorkerBlocked = true;
+        var otherReview = Card(WorkStatus.Review, 2, other);
+        otherReview.Comments.Add(new() { Type = CommentType.Verification, Text = "Human acceptance is pending.", CreatedAt = Now.AddHours(-2) });
+        db.SaveChanges();
+
+        var all = await RenderAsync("/needs-you");
+        Assert.Equal(3, all.QuerySelectorAll("article").Length);
+        Assert.Contains("Board", all.Body!.TextContent);
+        Assert.Contains("Other", all.Body.TextContent);
+        Assert.Equal(["stuck", "review", "blocked"], all.QuerySelectorAll("section > h2").Select(s => s.Id));
+        Assert.Contains("Sorted by urgency", all.Body.TextContent);
+        Assert.Equal($"/needs-you?project={other.ProjectId}",
+            all.QuerySelector($"[data-testid=needs-you-project-{other.ProjectId}]")!.GetAttribute("href"));
+
+        var filtered = await RenderAsync($"/needs-you?project={other.ProjectId}");
+        Assert.Equal(2, filtered.QuerySelectorAll("article").Length);
+        Assert.All(filtered.QuerySelectorAll("article .meta span"), chip => Assert.Equal("Other", chip.TextContent));
+        Assert.Null(filtered.QuerySelector("article.stuck"));
+        Assert.Equal(["review", "blocked"], filtered.QuerySelectorAll("section > h2").Select(s => s.Id));
+        Assert.Contains("· 1", filtered.QuerySelector("h1")!.TextContent);
+        Assert.Equal("page", filtered.QuerySelector($"[data-testid=needs-you-project-{other.ProjectId}]")!.GetAttribute("aria-current"));
+        Assert.Contains("Board", filtered.QuerySelector("[data-testid=needs-you-project-all]")!.Parent!.TextContent);
+
+        var grouped = await RenderAsync("/needs-you?group=project");
+        Assert.Equal(["project-" + feature.ProjectId, "project-" + other.ProjectId],
+            grouped.QuerySelectorAll("section.project-group > h2").Select(s => s.Id));
+        Assert.Equal(["stuck", "review", "blocked"],
+            grouped.QuerySelectorAll("section.project-group section > h2").Select(s => s.Id!.Split('-')[0]));
+        Assert.Equal(3, grouped.QuerySelectorAll("article").Length);
+        Assert.Contains("Show urgency groups", grouped.QuerySelector("[data-testid=needs-you-group-toggle]")!.TextContent);
+
+        var unknown = await RenderAsync("/needs-you?project=999999");
+        Assert.Empty(unknown.QuerySelectorAll("article"));
+        Assert.Contains("Nothing in this project needs you.", unknown.Body!.TextContent);
+        Assert.Equal("/needs-you", unknown.QuerySelector(".panel a")!.GetAttribute("href"));
     }
 
     [Theory]
@@ -894,5 +947,8 @@ public sealed class NeedsYouTests : IDisposable
         Assert.Contains("bg-warning", nav);
         Assert.Contains(".OwnerCount", nav);
         Assert.Contains("<summary>Clean up", page);
+        Assert.Contains("Filter by project", page);
+        Assert.Contains("group=project", page);
+        Assert.Contains("ForProject", RepositorySource.Read("src/KanbanFlow/Services/NeedsYouService.cs"));
     }
 }
