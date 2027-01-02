@@ -83,6 +83,7 @@ public class AppDbContext : DbContext
     public DbSet<FleetCardEvent> FleetCardEvents => Set<FleetCardEvent>();
     public DbSet<FleetCardChecklistItem> FleetCardChecklistItems => Set<FleetCardChecklistItem>();
     public DbSet<FleetLaneUpdateLimit> FleetLaneUpdateLimits => Set<FleetLaneUpdateLimit>();
+    public DbSet<OrchestratorDecision> OrchestratorDecisions => Set<OrchestratorDecision>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -441,6 +442,19 @@ public class AppDbContext : DbContext
             e.ToTable("FleetLaneUpdateLimits");
             e.HasKey(v => v.LaneId);
             e.Property(v => v.LaneId).HasMaxLength(64);
+        });
+
+        modelBuilder.Entity<OrchestratorDecision>(e =>
+        {
+            e.ToTable("OrchestratorDecisions");
+            e.Property(x => x.Summary).HasMaxLength(140);
+            e.Property(x => x.Reversible).HasDefaultValue(false).ValueGeneratedNever();
+            e.Property(x => x.Audience).HasDefaultValue("orchestrator").ValueGeneratedNever();
+            e.Property(x => x.Status).HasDefaultValue("done").ValueGeneratedNever();
+            e.Property(x => x.At).HasConversion(v => v, v => DateTime.SpecifyKind(v, DateTimeKind.Utc));
+            e.HasIndex(x => x.At).HasDatabaseName("IX_OrchestratorDecisions_At");
+            e.HasIndex(x => new { x.TaskId, x.At }).HasDatabaseName("IX_OrchestratorDecisions_TaskId_At");
+            e.HasIndex(x => new { x.Status, x.Audience }).HasDatabaseName("IX_OrchestratorDecisions_Status_Audience");
         });
     }
 }

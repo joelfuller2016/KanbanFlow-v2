@@ -49,6 +49,8 @@ internal static class WorkerActionRegistry
 
     internal static bool CanUndo(string kind) => Actions.Any(a => a.Undo && kind == $"owner-{a.Id}");
 
+    internal static bool IsKnown(string id) => Actions.Any(a => a.Id == id);
+
     internal static string State(FleetStageState? work, bool blocked = false,
         FleetLaneStatus? lane = null, string? holder = null) => work switch
     {

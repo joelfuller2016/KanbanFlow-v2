@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Text.Json;
 using KanbanFlow.Services;
 using ModelContextProtocol;
 using ModelContextProtocol.Server;
@@ -155,6 +156,33 @@ public static class FleetMcpTools
     {
         try { return await activity.GetAsync(taskId, cancellationToken); }
         catch (TaskNotFoundException ex) { throw new McpException(ex.Message); }
+    }
+
+    [McpServerTool(Name = "record_orchestrator_decision")]
+    [Description("Append an orchestrator decision (kind, summary ≤140, optional card/machine/lane, reverseAction, amountUsd for spend).")]
+    public static async Task<OrchestratorDecisionView> RecordOrchestratorDecision(
+        OrchestratorDecisionStore decisions, string actor, string kind, string summary,
+        int? taskId = null, string? machineId = null, string? laneId = null, string? reason = null,
+        bool reversible = false, string? reverseAction = null, JsonElement? reverseArgs = null, string? audience = null,
+        string? recommendation = null, double? amountUsd = null, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            return await decisions.RecordAsync(new(actor, kind, taskId, machineId, laneId, summary, reason,
+                reversible, reverseAction, reverseArgs, audience, recommendation, amountUsd), cancellationToken);
+        }
+        catch (ValidationException ex) { throw new McpException(ex.Message); }
+    }
+
+    [McpServerTool(Name = "list_orchestrator_decisions")]
+    [Description("List orchestrator decisions newest first. Optional since, taskId, audience, status and limit (default 50, max 200).")]
+    public static async Task<object> ListOrchestratorDecisions(
+        OrchestratorDecisionStore decisions, DateTime? since = null, int? taskId = null,
+        string? audience = null, string? status = null, int? limit = null,
+        CancellationToken cancellationToken = default)
+    {
+        try { return new { decisions = await decisions.ListAsync(new(since, taskId, audience, status, limit), cancellationToken) }; }
+        catch (ValidationException ex) { throw new McpException(ex.Message); }
     }
 
     [McpServerTool(Name = "get_task_fleet_routing")]

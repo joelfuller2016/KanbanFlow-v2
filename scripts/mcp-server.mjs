@@ -1584,6 +1584,32 @@ const tools = [
       properties: { taskId: { type: "integer", minimum: 1 } },
       required: ["taskId"]
     }
+  },
+  {
+    name: "record_orchestrator_decision",
+    description: "Append an orchestrator decision. kind and summary are required; amountUsd is required for spend.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        actor: { type: "string" }, kind: { type: "string" }, summary: { type: "string" },
+        taskId: { type: "integer" }, machineId: { type: "string" }, laneId: { type: "string" },
+        reason: { type: "string" }, reversible: { type: "boolean" }, reverseAction: { type: "string" },
+        reverseArgs: { type: "object" }, audience: { type: "string" }, recommendation: { type: "string" },
+        amountUsd: { type: "number" }
+      },
+      required: ["actor", "kind", "summary"]
+    }
+  },
+  {
+    name: "list_orchestrator_decisions",
+    description: "List orchestrator decisions newest first.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        since: { type: "string" }, taskId: { type: "integer" }, audience: { type: "string" },
+        status: { type: "string" }, limit: { type: "integer" }
+      }
+    }
   }
 ];
 
@@ -2854,6 +2880,35 @@ async function callTool(toolName, args) {
       return restJson(`/api/tasks/${requiredInt(args, "taskId", { min: 1 })}/fleet-activity`);
     case "get_task_fleet_routing":
       return restJson(`/api/tasks/${requiredInt(args, "taskId", { min: 1 })}/fleet-routing`);
+    case "record_orchestrator_decision":
+      return restJson("/api/fleet/decisions", {
+        method: "POST",
+        body: {
+          actor: requiredString(args, "actor"),
+          kind: requiredString(args, "kind"),
+          summary: requiredString(args, "summary", { preserveWhitespace: true }),
+          taskId: optionalInt(args, "taskId"),
+          machineId: optionalString(args, "machineId"),
+          laneId: optionalString(args, "laneId"),
+          reason: optionalString(args, "reason", { preserveWhitespace: true }),
+          reversible: optionalBool(args, "reversible") === true,
+          reverseAction: optionalString(args, "reverseAction"),
+          reverseArgs: args.reverseArgs,
+          audience: optionalString(args, "audience"),
+          recommendation: optionalString(args, "recommendation", { preserveWhitespace: true }),
+          amountUsd: args.amountUsd
+        }
+      });
+    case "list_orchestrator_decisions": {
+      const qs = new URLSearchParams();
+      if (optionalString(args, "since")) qs.set("since", optionalString(args, "since"));
+      if (optionalInt(args, "taskId") != null) qs.set("taskId", String(optionalInt(args, "taskId")));
+      if (optionalString(args, "audience")) qs.set("audience", optionalString(args, "audience"));
+      if (optionalString(args, "status")) qs.set("status", optionalString(args, "status"));
+      if (optionalInt(args, "limit") != null) qs.set("limit", String(optionalInt(args, "limit")));
+      const suffix = qs.toString();
+      return restJson(`/api/fleet/decisions${suffix ? `?${suffix}` : ""}`);
+    }
 
     default:
       throw new McpError(-32601, `Unknown tool: ${toolName}`);

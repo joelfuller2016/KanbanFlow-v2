@@ -3,6 +3,46 @@
 Runner-facing request shapes for card updates, handoff packets, and lease release.
 USER-GUIDE.md remains the product overview. This file is the exact contract.
 
+## Orchestrator decisions (#3916)
+
+`POST /api/fleet/decisions` records one decision. Writes use the same open Fleet API as the other `/api/fleet` routes.
+
+```json
+{
+  "actor": "orchestrator",
+  "kind": "requeue",
+  "taskId": 3916,
+  "machineId": "pc:TDesk",
+  "laneId": "codex-1",
+  "summary": "Lease expired; card returned to the queue",
+  "reason": "Heartbeat older than two minutes",
+  "reversible": false,
+  "reverseAction": null,
+  "reverseArgs": null,
+  "audience": "orchestrator",
+  "recommendation": null
+}
+```
+
+| Field | Contract |
+|---|---|
+| `actor` | Required, up to 200 characters. |
+| `kind` | Required. One of `requeue`, `retry`, `reassign`, `review-approve`, `review-changes`, `merge`, `mark-blocked`, `unblock`, `deploy-test`, `escalate`, `defer`, `reverse`, `spend`, `cleanup-stale`. |
+| `summary` | Required, at most 140 characters. |
+| `taskId`, `machineId`, `laneId` | Optional. `projectId` is filled from the card when the card still exists. History is kept if the card is later deleted. |
+| `reason`, `recommendation` | Optional authored text. |
+| `reversible` | Optional, default `false`. |
+| `reverseAction` | A `WorkerActionRegistry` id, or `null`. |
+| `reverseArgs` | Optional JSON stored with the reverse action. |
+| `audience` | `orchestrator` (default) or `owner`. |
+| `amountUsd` | Required and greater than 0 when `kind` is `spend`. Rejected on every other kind. |
+
+HTTP 201 returns the stored row, including `id`, `at`, `status` (`done`), and `amountUsd`. Missing `summary` or `kind`, a summary longer than 140 characters, an unknown kind or reverse action, and the `amountUsd` rules above return HTTP 422.
+
+`GET /api/fleet/decisions?since=&taskId=&audience=&status=&limit=` lists decisions newest first. An omitted `status` returns every status, including `deferred`. `limit` defaults to 50 and is capped at 200. `since` is an ISO 8601 timestamp. `status` is `done`, `open`, `deferred`, `resolved`, or `declined`. Each item includes `amountUsd` (`null` unless the kind is `spend`).
+
+Closed rows (`done`, `resolved`, `declined`) older than 90 days are pruned at most once a day. `open` and `deferred` rows stay. A prune failure is logged and does not fail the write or list. Native MCP tools `record_orchestrator_decision` and `list_orchestrator_decisions` use the same store.
+
 ## PC samples and the Fleet map (#3730, #3716)
 
 A worker may include a snapshot in `POST /api/fleet/heartbeat`. The existing top-level
