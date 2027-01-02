@@ -3,7 +3,7 @@ id: dead-lane-pin
 title: Free a card pinned to a missing lane
 pages: [/needs-you, /project/:id?view=board]
 audience: owner
-last_verified_build: unverified
+last_verified_build: 4bf6cd5
 related_test_cases: [UT-013]
 ---
 
@@ -29,8 +29,8 @@ Find queued cards pinned to lanes that no longer exist and let any matching bot 
 3. Open **⋯** on the Worker bar.
    - **What you should see:** **Unpin lane**: "Keep the machine, engine and queue position. Allow any matching lane."
    - _Screenshot: to verify in next live run._
-4. Look at the board's queue controls.
-   - **What you should see:** **Lane (optional)** is a free-text field.
+4. Select a card on the board, then look at the bottom queue bar.
+   - **What you should see:** After a card is selected, **Lane (optional)** appears as a free-text field.
    - _Screenshot: to verify in next live run._
 
 ## How to check it worked
@@ -51,4 +51,4 @@ Tester-only setup for repeating UT-013. Not shown to end users by default. Reset
 1. Open https://kanbanflow.heystack.studio in a desktop browser. You start on the home page with the list of projects.
 2. To unpin for real, create a sandbox card and queue it with **Lane (optional)** set to a lane name that does not exist. If a "Brief required for card #…" form appears, fill in **Goal**, **Files to touch**, **Test** and **Done when**, then click **Save brief and queue**.
 
-**Last verified:** not verified as a guide. Screenshots come from the Jan 2, 2027 run on build 3d37418 (Hub deploy 183). Later fixes shipped in build 4bf6cd5 (deploy 185), so some labels may have changed. Process facts come from code at 4bf6cd5.
+**Last verified:** numbered steps checked on build 4bf6cd5 (Jan 2, 2027). Unpinning and "How to check it worked" were not run because they change data.
