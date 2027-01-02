@@ -139,6 +139,7 @@ public sealed class FleetCardEventStore(
             .OrderBy(e => e.CreatedAt).ThenBy(e => e.Id)
             .ToListAsync(ct);
         var phases = await db.FleetPhaseEvents.AsNoTracking().Where(e => e.TaskId == taskId).ToListAsync(ct);
+        var repo = await FleetRepoResolver.ResolveForTaskAsync(db, taskId, ct);
         var last = events.LastOrDefault(e => e.Kind == FleetCardEventKinds.Status) ?? events.LastOrDefault();
         var active = lease?.ExpiresAt > clock.GetUtcNow().UtcDateTime ? lease : null;
         var phase = active == null ? null : phases
@@ -162,11 +163,11 @@ public sealed class FleetCardEventStore(
             work?.Decision?.PrUrl ?? packet?.PrUrl,
             checklist.Count(i => i.Done),
             checklist.Count,
-            last?.Message,
+            last is null ? null : FleetQaResult.Display(last.Kind, last.Message, repo),
             last?.CreatedAt,
             last?.Actor,
             checklist.Select(i => new FleetCardChecklistItemView(i.Id, i.Position, i.Text, i.Done, i.DoneBy, i.DoneAt)).ToArray(),
-            events.Select(ToView).Concat(phases.Select(e => new FleetCardEventView(
+            events.Select(e => ToView(e, repo)).Concat(phases.Select(e => new FleetCardEventView(
                 -e.Id, taskId, "phase", $"{e.LaneId} on {e.MachineId}", e.MachineId, e.LaneId,
                 string.Join(" · ", new[] { FleetPhaseEventStore.Label(e.Phase), e.Reason, e.Detail }
                     .Where(s => !string.IsNullOrWhiteSpace(s))), e.Detail, e.OccurredAt)))
@@ -312,6 +313,7 @@ public sealed class FleetCardEventStore(
         }
     }
 
-    private static FleetCardEventView ToView(FleetCardEvent row) =>
-        new(row.Id, row.TaskId, row.Kind, row.Actor, row.MachineId, row.LaneId, row.Message, row.Detail, row.CreatedAt);
+    private static FleetCardEventView ToView(FleetCardEvent row, string? repo = null) =>
+        new(row.Id, row.TaskId, row.Kind, row.Actor, row.MachineId, row.LaneId,
+            FleetQaResult.Display(row.Kind, row.Message, repo), row.Detail, row.CreatedAt);
 }

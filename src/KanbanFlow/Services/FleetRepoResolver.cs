@@ -1,5 +1,7 @@
 using System.Text.RegularExpressions;
+using KanbanFlow.Data;
 using KanbanFlow.Models;
+using Microsoft.EntityFrameworkCore;
 
 namespace KanbanFlow.Services;
 
@@ -74,6 +76,25 @@ public static partial class FleetRepoResolver
             && TryNormalizeOwnerName($"{linkOwner.Trim()}/{linkName.Trim()}") is { } fromLink)
             return fromLink;
         return ResolveProjectDefault(project);
+    }
+
+    /// <summary>Resolve the GitHub <c>owner/name</c> for a card, or null when none is known.</summary>
+    public static async Task<string?> ResolveForTaskAsync(AppDbContext db, int taskId, CancellationToken ct = default)
+    {
+        var task = await db.Tasks.AsNoTracking()
+            .Include(t => t.Feature)
+            .Include(t => t.ExternalLinks)
+            .FirstOrDefaultAsync(t => t.Id == taskId, ct);
+        if (task?.Feature is null)
+            return null;
+        var project = await db.Projects.AsNoTracking().FirstOrDefaultAsync(p => p.Id == task.Feature.ProjectId, ct);
+        if (project is null)
+            return null;
+        var link = task.ExternalLinks
+            .Where(l => l.Provider == ExternalProvider.GitHub && l.State == ExternalLinkState.Active)
+            .OrderBy(l => l.Id)
+            .FirstOrDefault();
+        return ResolveRepository(task.RepositoryOverride, task.Description, link?.RepositoryOwner, link?.RepositoryName, project);
     }
 
     /// <summary>

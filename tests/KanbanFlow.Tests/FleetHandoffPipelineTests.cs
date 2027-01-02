@@ -236,6 +236,81 @@ public sealed partial class FleetHandoffPipelineTests
     }
 
     [Fact]
+    public async Task QaFailureEventNamesTheRepoAndTheCommand()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (projectId, taskId) = await SeedAsync(factory);
+        await using (var db = factory.CreateDbContext())
+        {
+            var project = await db.Projects.SingleAsync(p => p.Id == projectId);
+            project.RepositoryName = "joelfuller2016/gsd-workflow";
+            await db.SaveChangesAsync();
+        }
+        await SeedMachineAsync(factory, projectId);
+        await using var app = await StartAsync(factory);
+        using var client = Client(app);
+        await AdvanceToAsync(client, projectId, taskId, "qa");
+
+        const string findings = @"npm test in apps\gsd, exit 1, 374778 ms, pass 834 fail 1 skipped 4";
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync($"/api/fleet/cards/{taskId}/qa", new
+        {
+            environment = "TEST", passed = false, findings, actor = "qa"
+        })).StatusCode);
+
+        await using var check = factory.CreateDbContext();
+        var qa = await check.FleetCardEvents.SingleAsync(e => e.TaskId == taskId && e.Kind == FleetCardEventKinds.Qa);
+        Assert.Equal("QA failed on TEST: joelfuller2016/gsd-workflow: " + findings, qa.Message);
+        var requeued = Assert.Single(await check.FleetCardEvents
+            .Where(e => e.TaskId == taskId && e.Kind == FleetCardEventKinds.Requeued && e.Message.Contains("npm test"))
+            .ToListAsync());
+        Assert.Contains("joelfuller2016/gsd-workflow", requeued.Message);
+        Assert.StartsWith("Requeued for build: joelfuller2016/gsd-workflow:", requeued.Message);
+        var comment = Assert.Single(await check.TaskComments.Where(c => c.TaskItemId == taskId && c.Text.Contains("npm test")).ToListAsync());
+        Assert.StartsWith("joelfuller2016/gsd-workflow:", comment.Text);
+        var pipeline = await check.FleetCardPipelines.SingleAsync(p => p.TaskId == taskId);
+        Assert.Equal(findings, pipeline.QaFindings);
+    }
+
+    [Fact]
+    public async Task OlderQaFailureWithoutARepoStillRendersAndShowsTheProjectRepo()
+    {
+        using var factory = new SqliteFileTestFactory();
+        var (projectId, taskId) = await SeedAsync(factory);
+        await using (var db = factory.CreateDbContext())
+        {
+            var project = await db.Projects.SingleAsync(p => p.Id == projectId);
+            project.RepositoryName = "joelfuller2016/gsd-workflow";
+            db.FleetCardEvents.Add(new FleetCardEvent
+            {
+                TaskId = taskId,
+                Kind = FleetCardEventKinds.Qa,
+                Actor = "tdesk-qa-1",
+                Message = @"QA failed on TEST: npm test in apps\gsd, exit 1, 374778 ms, pass 834 fail 1 skipped 4",
+                CreatedAt = DateTime.UtcNow
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var board = await new FleetCardEventStore(factory, TimeProvider.System, new TaskService(factory)).GetBoardAsync(taskId);
+        var qa = Assert.Single(board.Events, e => e.Kind == FleetCardEventKinds.Qa);
+        Assert.Equal(
+            @"QA failed on TEST: joelfuller2016/gsd-workflow: npm test in apps\gsd, exit 1, 374778 ms, pass 834 fail 1 skipped 4",
+            qa.Message);
+        Assert.Equal(qa.Message, board.LastStatus);
+
+        await using (var db = factory.CreateDbContext())
+        {
+            var project = await db.Projects.SingleAsync(p => p.Id == projectId);
+            project.RepositoryName = null;
+            await db.SaveChangesAsync();
+        }
+        var withoutRepo = await new FleetCardEventStore(factory, TimeProvider.System, new TaskService(factory)).GetBoardAsync(taskId);
+        Assert.Equal(
+            @"QA failed on TEST: npm test in apps\gsd, exit 1, 374778 ms, pass 834 fail 1 skipped 4",
+            Assert.Single(withoutRepo.Events, e => e.Kind == FleetCardEventKinds.Qa).Message);
+    }
+
+    [Fact]
     public async Task QaPassAdvancesToDeploy()
     {
         using var factory = new SqliteFileTestFactory();

@@ -24,10 +24,10 @@ See why a card failed QA, and see it get fixed and tested again.
    - **What you should see:** "QA failed on TEST." with the project.
    - ![Handle a QA failure in one project step 1](../user-tests/runs/assets/2027-01-02-3d37418/ut-003-step2.webp)
 2. Open it and read the evidence.
-   - **What you should see:** Failing tests and output, with date.
+   - **What you should see:** Failing tests and output, with date. The QA failure result names the command and the repository (`owner/repo`). Older events recorded without a repository still show the command.
    - _Screenshot: to verify in next live run._
 3. Check the test command belongs to this repo.
-   - **What you should see:** The result names the command and repo.
+   - **What you should see:** The result names the command and repo, for example `QA failed on TEST: joelfuller2016/gsd-workflow: npm test in apps\gsd, exit 1, …`.
    - _Screenshot: to verify in next live run._
 4. Watch the card go back to Build, be fixed, and pass through Review and QA again. Look for **Retry** only if the card is Stalled or in Error.
    - **What you should see:** The card shows it is back in Build ("Fleet reworking: QA failed" or similar). **Retry** ("Release the current run and retry this stage.") appears only for Stalled or Error states, and retries the current stage.
